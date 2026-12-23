@@ -10,8 +10,7 @@ import {
   isSyntheticNode,
   joinTouchingEdits,
   jsDocTagEdit,
-  removeImportEdit,
-  removeStatementEdits,
+  removeCodeEdits,
   reportRetiredName,
   usesOfImport,
   type DiagnosticFix,
@@ -46,7 +45,7 @@ export function reportRetiredRegistration(
         : "Put `/** @extension */` before the declaration of what this call registers, " +
           "and delete the call. The first declaration in the file wins where two have " +
           "the same method.",
-      fix: registrationFix(ctx, name),
+      fix: registrationFix(ctx),
     };
   });
 }
@@ -74,8 +73,11 @@ interface Provider {
   then: ts.Node;
 }
 
-/** Tags what each call of `name` in the file registers, and deletes the calls. */
-function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix | undefined {
+/**
+ * Tags what the file's calls register, and deletes them. One fix for both
+ * functions: which provider of a method is first depends on all the calls.
+ */
+function registrationFix(ctx: MacroContext): DiagnosticFix | undefined {
   if (!isProgramFile(ctx)) return undefined;
   const { sourceFile, typeChecker } = ctx;
   const tags = new Map<ts.Node, FixEdit>();
@@ -92,9 +94,9 @@ function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix |
     const isImported = isImport(declaration);
     const entry: Provider = { provider, now: arg, then: arg };
     if (!isImported) providers.push(entry);
-    if (!registeredBy || registeredAs !== name || !declaration) continue;
+    if (!registeredBy || !declaration) continue;
     if (!isImported) {
-      const target = taggable(typeChecker, declaration, arg, name);
+      const target = taggable(typeChecker, declaration, arg, registeredAs!);
       if (!target) continue;
       if (!hasExtensionMarker(target)) {
         const edit = jsDocTagEdit(sourceFile, target, ["@extension"]);
@@ -116,27 +118,21 @@ function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix |
         supplied[i].some((method) => supplied[j].includes(method))
     )
   );
-  const removals = removeStatementEdits(sourceFile, calls);
-  if (calls.length === 0 || isReordered || !removals) return undefined;
-
-  const edits = [...tags.values(), ...removals];
   const specifiers = new Set(
     [...removed].flatMap((callee) => importSpecifierOf(ctx, callee as ts.Identifier) ?? [])
   );
-  for (const specifier of specifiers) {
-    if (!usesOfImport(ctx, specifier).every((use) => removed.has(use))) continue;
-    const edit = removeImportEdit(sourceFile, specifier);
-    if (edit) edits.push(edit);
-  }
+  const unused = [...specifiers].filter((s) => usesOfImport(ctx, s).every((u) => removed.has(u)));
+  const removals = removeCodeEdits(sourceFile, calls, unused);
+  if (calls.length === 0 || isReordered || !removals) return undefined;
   return {
     id: "registration-to-tag",
     description:
       tags.size > 0
-        ? `Replace ${name}() with /** @extension */ tags`
-        : `Delete ${name}(), which does nothing here`,
+        ? "Replace the registrations with /** @extension */ tags"
+        : "Delete the registrations, which do nothing here",
     preferred: true,
     safe: true,
-    edits: joinTouchingEdits(edits),
+    edits: joinTouchingEdits([...tags.values(), ...removals]),
   };
 }
 
@@ -163,6 +159,8 @@ function taggable(
   const type = checker.getTypeAtLocation(arg);
   const isFunction = type.getCallSignatures().length > 0;
   if (isFunction !== (registeredBy === "registerExtension")) return undefined;
+  // An annotation that hides the names, which the tag's reader refuses.
+  if (type.getStringIndexType()) return undefined;
   if (ts.isFunctionDeclaration(declaration)) {
     // Merged with a namespace, the tag would be the namespace's as well.
     const all = checker.getSymbolAtLocation(arg)!.declarations!;

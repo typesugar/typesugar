@@ -144,6 +144,10 @@ it("a label's older spelling stays inside a loop that has the new one", () => {
     `${DO}export const a = [] as number[][];\npar: for (const _ of [1]) { a.push(...(${block})); break par; }\n`,
     "`all:` is a retired form: write `par:`"
   );
+  // Elsewhere in the file, the loop doesn't matter.
+  const loop = `par: for (const _ of [1]) break par;\n`;
+  const rest = (label: string) => `${DO}${loop}export const b = ${block.replace("all", label)}\n`;
+  check(rest("all"), ["`all:` is a retired form: write `par:`"], rest("par"));
 });
 
 describe("a macro's older name", () => {
@@ -362,16 +366,61 @@ ${call}`;
     unfixed(`${IMPORTS}${HALF}registerExtensions("number", half);\n`, MANY);
   });
 
+  it("both functions' calls go in one fix, with what is left worked out from both", () => {
+    const FIX = "Replace the registrations with /** @extension */ tags";
+    // A name between the two, or two imports: separate edits, that both apply.
+    const ONE_IMPORT = `import { registerExtension, extend, registerExtensions } from "typesugar";\n`;
+    const Ops = `const Ops = { double: (n: number): number => n * 2 };\n`;
+    const calls = `registerExtension("number", half);\nregisterExtensions("number", Ops);\n`;
+    const rest = `export const four = extend(4).double()\n`;
+    const { retired } = transform(`${ONE_IMPORT}${HALF}${Ops}${rest}${calls}`);
+    expect(retired.map((d) => d.data!.message)).toEqual([ONE, MANY]);
+    expect(retired.map((d) => d.data!.fixes.map((f) => f.description))).toEqual([[FIX], [FIX]]);
+    expect(retired[1].data!.fixes).toEqual(retired[0].data!.fixes);
+
+    const tagged = `/** @extension */\n${HALF}/** @extension */\n${Ops}`;
+    // The next line doesn't join the one before them.
+    const next = `(() => console.log((4).half()))();\n`;
+    expect(fixed(`${ONE_IMPORT}${HALF}${Ops}${rest}${calls}${next}`)).toEqual({
+      messages: [ONE, MANY],
+      text: `import { extend } from "typesugar";\n${tagged}${rest};${next}`,
+    });
+    // The file stays a module.
+    const TWO_IMPORTS = `import { registerExtension } from "typesugar";\nimport { registerExtensions } from "typesugar";\n`;
+    const use = `console.log((4).half());\n`;
+    expect(fixed(`${TWO_IMPORTS}${HALF}${Ops}${calls}${use}`).text).toBe(
+      `export {};\n${tagged}${use}`
+    );
+    // An import between other statements goes with the calls after it.
+    const middle = `export const n = 4\nimport { extend, registerExtension, registerExtensions } from "typesugar";\n`;
+    expect(fixed(`${HALF}${Ops}${middle}${calls}${next}`).text).toBe(
+      `${tagged}export const n = 4\nimport { extend } from "typesugar";\n${next}`
+    );
+    expect(fixed(`${HALF}${Ops}${middle.replace("extend, ", "")}${calls}${next}`).text).toBe(
+      `${tagged}export const n = 4\n;${next}`
+    );
+    // A function's method and an object's, of one name: the first call wins, not the first declaration.
+    const Money = `const Money = { half: (n: number): string => "$" + n / 2 };\n`;
+    const both = `registerExtension("number", half);\nregisterExtensions("number", Money);\n`;
+    const texts = transform(
+      `${ONE_IMPORT}${Money}${HALF}${both}export const a = [(4).half(), extend];\n`
+    );
+    expect(texts.retired.map((d) => d.data!.fixes)).toEqual([[], []]);
+  });
+
+  it("an object whose type hides its names is left", () => {
+    const Ops = `const Ops: Record<string, (n: number) => number> = { half: (n) => n / 2 };\n`;
+    unfixed(`${IMPORTS}${Ops}registerExtensions("number", Ops);\n`, MANY);
+  });
+
   it("a call for an import doesn't decide which declaration wins", () => {
     const Ops = `const Ops = { basename: (s: string): string => s + "!" };\n`;
     const use = `export const a = "a/b".basename();\n`;
     const { retired } = transform(
       `import { basename } from "node:path";\n${IMPORTS}${Ops}registerExtension("string", basename);\nregisterExtensions("string", Ops);\n${use}`
     );
-    expect(retired.map((d) => d.data!.fixes.map((f) => f.description))).toEqual([
-      ["Delete registerExtension(), which does nothing here"],
-      ["Replace registerExtensions() with /** @extension */ tags"],
-    ]);
+    const FIX = ["Replace the registrations with /** @extension */ tags"];
+    expect(retired.map((d) => d.data!.fixes.map((f) => f.description))).toEqual([FIX, FIX]);
   });
 
   it("the calls stay when another declaration would win", () => {
@@ -438,7 +487,7 @@ ${rows}registerExtension("Array", first)
     expect(retired[0].data).toMatchObject({
       message:
         "`registerExtensions` is a retired form: delete the call, it does nothing for an import",
-      fixes: [{ description: "Delete registerExtensions(), which does nothing here" }],
+      fixes: [{ description: "Delete the registrations, which do nothing here" }],
     });
     // The help of one without a fix.
     const { retired: own } = transform(`${text}// @ts-ignore\nregisterExtensions("string", p);\n`);
