@@ -149,6 +149,46 @@ export function hasSourceText(node: ts.Node): boolean {
   return !isSyntheticNode(node) && ts.isParseTreeNode(node);
 }
 
+/**
+ * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
+ * file imports or declares, so that generated code can use the name there. False
+ * for a global. It is told by its type: a signature takes a string first and a
+ * function second. An import whose types are missing counts too.
+ */
+export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
+  const parsed = ts.getParseTreeNode(at);
+  const location = parsed && !isSyntheticNode(parsed) ? parsed : ctx.sourceFile;
+  const checker = ctx.typeChecker;
+  const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  const symbol = checker.resolveName(name, location, meaning, /* excludeGlobals */ true);
+  if (!symbol || symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
+  const type = checker.getTypeOfSymbolAtLocation(symbol, location);
+  if (type.flags & ts.TypeFlags.Any) return (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+  return type.getCallSignatures().some((signature) => {
+    const [title, body] = signature
+      .getParameters()
+      .map((p) => checker.getTypeOfSymbolAtLocation(p, location));
+    if (!title || !body || !checker.isTypeAssignableTo(checker.getStringType(), title))
+      return false;
+    return (body.isUnion() ? body.types : [body]).some((t) => t.getCallSignatures().length > 0);
+  });
+}
+
+/**
+ * Whether `call`, of a function that is also a decorator factory (`laws`,
+ * `testCases`), gives a decorator (by its resolved signature) and isn't written
+ * as one (`@laws(…)`).
+ */
+export function isStrayDecoratorCall(ctx: MacroContext, call: ts.CallExpression): boolean {
+  const parsed = ts.getParseTreeNode(call, ts.isCallExpression);
+  if (!parsed || isSyntheticNode(parsed)) return false;
+  let { parent } = parsed;
+  while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (ts.isDecorator(parent)) return false;
+  const signature = ctx.typeChecker.getResolvedSignature(parsed);
+  return !!signature && signature.getReturnType().getCallSignatures().length > 0;
+}
+
 // =============================================================================
 // forEachDescendant — whole-tree walks without one stack frame per level
 // =============================================================================

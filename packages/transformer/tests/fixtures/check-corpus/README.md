@@ -76,6 +76,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `unused-imports.ts`      | ExtensionImport, JSDocDeriveImport                         | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |
+| `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 
