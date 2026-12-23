@@ -335,6 +335,36 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
   });
 });
 
+it("a facade's macros are found from the facade, as with pnpm the project can't see them", () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-facade-")));
+  const [facade, provider] = ["@typesugar/fixture-facade", "@typesugar/fixture-provider"];
+  try {
+    resetLoadedPackages();
+    const store = path.join(dir, "node_modules/.pnpm/facade/node_modules");
+    writeFixturePackage(store, facade, { typesugar: { macros: `${provider}/macros` } });
+    writeFixturePackage(
+      store,
+      provider,
+      { typesugar: { macros: "./macros" } },
+      {
+        "macros.js":
+          `exports.__typesugar_macros__ = [{ kind: "expression", name: "fromFacade", ` +
+          `module: "${provider}", description: "", expand: (_c, call) => call }];`,
+      }
+    );
+    fs.mkdirSync(path.join(dir, "node_modules/@typesugar"));
+    fs.symlinkSync(path.join(store, facade), path.join(dir, "node_modules", facade), "dir");
+    const file = path.join(dir, "main.ts");
+    const text = `import { fromFacade } from "${facade}";\n`;
+    const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    expect(loadMacroPackagesFromFile(sf)).toEqual([]);
+    expect(globalRegistry.getByModuleExport(provider, "fromFacade", "expression")).toBeDefined();
+  } finally {
+    resetLoadedPackages();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 describe("a macro package imported by a relative path (its own examples, a workspace sibling)", () => {
   // `packages/mapper/examples/showcase.ts` imports transformInto from
   // "../src/index.js": the loader only looked at bare specifiers, so
