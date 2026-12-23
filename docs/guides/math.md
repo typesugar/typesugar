@@ -572,8 +572,8 @@ const thirdMeter = scaleByRational(meters(1), third);
 ## Single Import
 
 `@typesugar/math` re-exports the common units from `@typesugar/units`, so you can import units and math types from one
-module. The electrical and frequency units (`volts`, `ohms`, `hertz` and their multiples), `fahrenheit` and
-`assertSameDimensions` come only from `@typesugar/units`:
+module. The electrical and frequency units (`volts`, `ohms`, `hertz` and their multiples) and `fahrenheit`
+come only from `@typesugar/units`:
 
 ```typescript
 import {
