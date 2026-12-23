@@ -126,7 +126,7 @@ describe("derived values, imported, called and re-exported by name", () => {
   it.skipIf(!fs.existsSync(cliPath))(
     "typesugar build reports nothing, and the program runs",
     () => {
-      const dir = makeProject({ declaration: true, outDir: "out" });
+      const dir = makeProject({ declaration: true, outDir: "out", rootDir: "src" });
       const r = spawnSync(process.execPath, [cliPath, "build"], {
         cwd: dir,
         encoding: "utf-8",
@@ -174,6 +174,7 @@ describe("derived values, imported, called and re-exported by name", () => {
             types: [],
             declaration: true,
             outDir: "out",
+            rootDir: "src",
           },
           include: ["src"],
         })

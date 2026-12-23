@@ -59,7 +59,7 @@ export class SchemaBuilder<T> {
     const s = defineSchema(this._name, {
       version: this._version,
       format: this._format,
-      fields: this._fields,
+      fields: [...this._fields],
     });
 
     const errors = validateSchema(s);

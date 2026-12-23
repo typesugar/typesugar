@@ -1461,7 +1461,7 @@ export const after = name.length + top.length;
     expect(reported()).toEqual(["length", "top"]);
   });
 
-  it("suppresses TS2304 on the expression-position preprocessor's __letyield_N tag, right after the comprehension only", () => {
+  it("suppresses TS2304 on the expression-position preprocessor's __labelvalue_N tag, right after the comprehension only", () => {
     // The text arrow-comprehension-preprocess.ts serves for
     // \`(id) => let: {...} yield: ...\` and \`const r = let: {...}\`.
     const { diags, reported } = check(`import "./do.js";
@@ -1469,14 +1469,14 @@ ${DECLS}
 export const g = (id: number) => {
   let: { user << fetchUser(id); }
   yield: user.name;
-  return __letyield_0;
+  return __labelvalue_0;
 };
 let: { a << fetchAge("a"); }
-export const r = __letyield_1;
-export const elsewhere = __letyield_2;
+export const r = __labelvalue_1;
+export const elsewhere = __labelvalue_2;
 `);
     expect(diags.filter((d) => d.code === 2304).length).toBeGreaterThan(2);
-    expect(reported()).toEqual(["__letyield_2"]);
+    expect(reported()).toEqual(["__labelvalue_2"]);
   });
 
   it("reports an ordinary label, and a comprehension label not on a block", () => {

@@ -7,7 +7,9 @@ import ErrorBoundary from "./ErrorBoundary.vue";
 import { EXAMPLE_GROUPS, DEFAULT_CODE } from "./playground-examples";
 import type { ExamplePreset } from "./playground-examples";
 import { TSServerClient } from "./playground-server-client";
-import { PlaygroundLanguageAdapter } from "./playground-language-adapter";
+import { PlaygroundLanguageAdapter, type TypeProblem } from "./playground-language-adapter";
+import { CompileClient, describeProblems } from "./playground-compile-client";
+import { disableBuiltInDiagnostics } from "./playground-monaco";
 import { registerMonacoTypes } from "./playground-package-types";
 
 interface TransformResult {
@@ -37,7 +39,6 @@ interface ConsoleMessage {
 
 const STORAGE_KEYS = {
   code: "typesugar-playground-code",
-  tsVersion: "typesugar-playground-tsVersion",
   showConsole: "typesugar-playground-showConsole",
 };
 
@@ -55,11 +56,8 @@ const outputContainer = ref<HTMLElement | null>(null);
 const inputEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
 const outputEditor = shallowRef<Monaco.editor.IStandaloneCodeEditor | null>(null);
 const monaco = shallowRef<typeof Monaco | null>(null);
-const sandboxIframe = ref<HTMLIFrameElement | null>(null);
-const runtimeCode = ref<string>("");
 
 const fileType = ref<".ts">(".ts");
-const tsVersion = ref("5.8");
 const isLoading = ref(true);
 const isRunning = ref(false);
 const isTransforming = ref(false);
@@ -81,7 +79,7 @@ const selectedPreset = ref<string>("Welcome");
 const strictMode = ref(false);
 
 // Language service adapter — provides completions, hover, and diagnostics
-// via a Web Worker running TypeScript on the transformed code
+// from /api/ls, which runs TypeScript on the transformed code
 const languageAdapter = shallowRef<PlaygroundLanguageAdapter | null>(null);
 
 // Sidebar state — track which groups are collapsed
@@ -90,7 +88,15 @@ const sidebarCollapsed = ref(false);
 
 const fileName = computed(() => `input${fileType.value}`);
 
-const errorCount = computed(() => lastResult.value?.diagnostics?.length ?? 0);
+/** Reported by the compile. */
+const problems = computed(() => describeProblems(lastResult.value?.diagnostics ?? []));
+/** Reported by the type checker, which answers after the compile. */
+const typeProblems = shallowRef<TypeProblem[]>([]);
+const listedProblems = computed(() => [
+  ...(lastResult.value?.diagnostics ?? []),
+  ...typeProblems.value,
+]);
+const listed = computed(() => describeProblems(listedProblems.value));
 
 const statusText = computed(() => {
   if (isLoading.value) return "Loading...";
@@ -100,13 +106,15 @@ const statusText = computed(() => {
   const changed = lastResult.value.changed ? "transformed" : "unchanged";
   const preprocessed = lastResult.value.preprocessed ? " + preprocessed" : "";
   const time = transformTime.value > 0 ? ` (${transformTime.value}ms)` : "";
+  if (problems.value.level === "warning") return `⚠ ${problems.value.text}${time}`;
   return `✓ ${changed}${preprocessed}${time}`;
 });
 
 const statusClass = computed(() => {
   if (isLoading.value) return "loading";
   if (isTransforming.value) return "transforming";
-  if (transformError.value || errorCount.value > 0) return "error";
+  if (transformError.value) return "error";
+  if (problems.value.level === "warning") return "warning";
   return "success";
 });
 
@@ -175,6 +183,8 @@ function registerTypesugarTypes(monacoInstance: typeof Monaco) {
     emitDecoratorMetadata: true,
   });
 
+  disableBuiltInDiagnostics(monacoInstance);
+
   // Register real .d.ts types from packages/*/dist/ (replaces hand-written stubs)
   registerMonacoTypes(monacoInstance);
 }
@@ -238,6 +248,20 @@ const TS_LIB_FILES = [
 
 const LIB_CACHE_KEY = `typesugar-ts-libs-${TS_VERSION}`;
 
+/** In one call: Monaco goes over the open editors again after each change to its libs. */
+function registerLibs(monacoInstance: typeof Monaco, libs: Record<string, string>) {
+  const defaults = monacoInstance.languages.typescript.typescriptDefaults;
+  const added = Object.entries(libs).map(([fileName, content]) => ({
+    filePath: `file:///node_modules/typescript/lib/${fileName}`,
+    content,
+  }));
+  const present = Object.entries(defaults.getExtraLibs()).map(([filePath, { content }]) => ({
+    filePath,
+    content,
+  }));
+  defaults.setExtraLibs([...present, ...added]);
+}
+
 async function loadTypeScriptLibs(monacoInstance: typeof Monaco): Promise<void> {
   if (typeof window === "undefined" || typeof sessionStorage === "undefined") return;
 
@@ -249,12 +273,7 @@ async function loadTypeScriptLibs(monacoInstance: typeof Monaco): Promise<void> 
       cachedLibs = JSON.parse(cached);
       // If we have all libs cached, register them immediately
       if (Object.keys(cachedLibs).length === TS_LIB_FILES.length) {
-        for (const [fileName, content] of Object.entries(cachedLibs)) {
-          monacoInstance.languages.typescript.typescriptDefaults.addExtraLib(
-            content,
-            `file:///node_modules/typescript/lib/${fileName}`
-          );
-        }
+        registerLibs(monacoInstance, cachedLibs);
         console.log(`[Playground] Loaded ${TS_LIB_FILES.length} TS lib files from cache`);
         return;
       }
@@ -289,15 +308,13 @@ async function loadTypeScriptLibs(monacoInstance: typeof Monaco): Promise<void> 
       if (result.status === "fulfilled") {
         const { fileName, content } = result.value;
         allLibs[fileName] = content;
-        monacoInstance.languages.typescript.typescriptDefaults.addExtraLib(
-          content,
-          `file:///node_modules/typescript/lib/${fileName}`
-        );
       } else {
         console.warn(`[Playground] Failed to load lib file:`, result.reason);
       }
     }
   }
+
+  registerLibs(monacoInstance, allLibs);
 
   // Cache in sessionStorage
   try {
@@ -336,101 +353,7 @@ interface RawSourceMap {
   sourcesContent?: string[];
 }
 
-// Client-side cache for compiled results (LRU, 50 entries)
-const compileCache = new Map<string, ServerCompileResult>();
-const COMPILE_CACHE_MAX_SIZE = 50;
-
-function fnv1aHash(str: string): string {
-  let hash = 2166136261;
-  for (let i = 0; i < str.length; i++) {
-    hash ^= str.charCodeAt(i);
-    hash = (hash * 16777619) >>> 0;
-  }
-  return hash.toString(36);
-}
-
-function getCacheKey(code: string, fileName: string): string {
-  return fnv1aHash(code + "\0" + fileName);
-}
-
-function getFromCompileCache(key: string): ServerCompileResult | undefined {
-  const entry = compileCache.get(key);
-  if (!entry) return undefined;
-  // Move to end (most recently used)
-  compileCache.delete(key);
-  compileCache.set(key, entry);
-  return entry;
-}
-
-function setInCompileCache(key: string, value: ServerCompileResult): void {
-  if (compileCache.has(key)) {
-    compileCache.delete(key);
-  }
-  compileCache.set(key, value);
-  if (compileCache.size > COMPILE_CACHE_MAX_SIZE) {
-    const oldest = compileCache.keys().next().value;
-    if (oldest) compileCache.delete(oldest);
-  }
-}
-
-const COMPILE_TIMEOUT_MS = 10000; // 10 second timeout
-
-async function compileCodeOnServer(
-  code: string,
-  fileName: string
-): Promise<ServerCompileResult | null> {
-  // Check client-side cache first
-  const cacheKey = getCacheKey(code, fileName);
-  const cached = getFromCompileCache(cacheKey);
-  if (cached) {
-    return { ...cached, cached: true };
-  }
-
-  // Create abort controller for timeout
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), COMPILE_TIMEOUT_MS);
-
-  try {
-    const response = await fetch("/api/compile", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, fileName, strict: strictMode.value }),
-      signal: controller.signal,
-    });
-
-    clearTimeout(timeoutId);
-
-    if (!response.ok) {
-      if (response.status === 429) {
-        console.warn("[Playground] Server rate limited, using fallback");
-      } else {
-        console.warn(`[Playground] Server compile failed: ${response.status}`);
-      }
-      return null;
-    }
-
-    // Log server cache status for debugging
-    const serverCached = response.headers.get("X-Compile-Cached") === "true";
-    if (serverCached) {
-      console.log("[Playground] Server returned cached result");
-    }
-
-    const result = (await response.json()) as ServerCompileResult;
-
-    // Cache the result
-    setInCompileCache(cacheKey, result);
-
-    return result;
-  } catch (err) {
-    clearTimeout(timeoutId);
-    if (err instanceof Error && err.name === "AbortError") {
-      console.warn("[Playground] Server compile timed out, using fallback");
-    } else {
-      console.warn("[Playground] Server compile error:", err);
-    }
-    return null;
-  }
-}
+const compileClient = new CompileClient<ServerCompileResult>("Playground");
 
 async function warmUpServer(): Promise<void> {
   try {
@@ -447,6 +370,8 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 async function doTransform() {
   if (!inputEditor.value) return;
+  // This run covers the scheduled one, which would only cancel it and start over.
+  if (debounceTimer) clearTimeout(debounceTimer);
 
   const code = inputEditor.value.getValue();
   transformError.value = null;
@@ -461,8 +386,17 @@ async function doTransform() {
   const start = performance.now();
 
   try {
-    const serverResult = await compileCodeOnServer(code, fileName.value);
-    if (serverResult) {
+    const outcome = await compileClient.compile({
+      code,
+      fileName: fileName.value,
+      strict: strictMode.value,
+    });
+    // The newer request owns the page's state now.
+    if (outcome.status === "superseded") return;
+    isTransforming.value = false;
+
+    if (outcome.status === "ok") {
+      const serverResult = outcome.result;
       transformTime.value = serverResult.compileTimeMs ?? Math.round(performance.now() - start);
 
       const diagnostics =
@@ -483,7 +417,7 @@ async function doTransform() {
       };
       outputEditor.value?.setValue(serverResult.code);
 
-      if (diagnostics.length > 0) {
+      if (problems.value.level === "error") {
         transformError.value = diagnostics.map((d) => d.message).join("; ");
       }
 
@@ -492,6 +426,11 @@ async function doTransform() {
       if (languageAdapter.value && serverResult.changed) {
         const checked = serverResult.checked ?? serverResult;
         languageAdapter.value.updateTransformedCode(code, checked.code, checked.sourceMap ?? null);
+      }
+
+      // Code nothing expanded in is checked as it stands.
+      if (!serverResult.changed) {
+        languageAdapter.value?.updateTransformedCode(code, code, null);
       }
 
       // Show macro diagnostics as inline squiggly underlines in the editor
@@ -517,103 +456,24 @@ async function doTransform() {
         monaco.value.editor.setModelMarkers(model, "typesugar", markers);
       }
     } else {
+      languageAdapter.value?.clear();
       transformError.value =
         "Server compilation unavailable. Please check your connection and try again.";
     }
   } catch (e) {
     const err = e instanceof Error ? e : new Error(String(e));
     transformError.value = `Server compilation failed: ${err.message}`;
-  } finally {
     isTransforming.value = false;
   }
 }
 
 function scheduleTransform() {
+  // Its positions are for the text before this edit.
+  compileClient.cancel();
   if (debounceTimer) {
     clearTimeout(debounceTimer);
   }
   debounceTimer = setTimeout(doTransform, 300);
-}
-
-async function loadPlayground() {
-  try {
-    loadingProgress.value = 20;
-    loadingMessage.value = "Loading TypeScript...";
-    const ts = await import("typescript");
-    (window as Record<string, unknown>).ts = ts;
-
-    loadingProgress.value = 60;
-    loadingMessage.value = "Loading runtime libraries...";
-    const runtimeMod = await import("../../../packages/playground/dist/runtime.global.js?raw");
-    runtimeCode.value = runtimeMod.default;
-
-    loadingProgress.value = 80;
-    loadingMessage.value = "Ready";
-  } catch (e) {
-    console.error("Failed to load playground:", e);
-    transformError.value = `Failed to load playground: ${e}`;
-  }
-}
-
-function createSandboxHtml(code: string): string {
-  return `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>body { margin: 0; font-family: monospace; }</style>
-</head>
-<body>
-<script>
-// Console capture
-const originalConsole = { log: console.log, error: console.error, warn: console.warn, info: console.info };
-['log', 'error', 'warn', 'info'].forEach(method => {
-  console[method] = (...args) => {
-    originalConsole[method](...args);
-    parent.postMessage({ type: 'console', method, args: args.map(a => {
-      try { return typeof a === 'object' ? JSON.stringify(a) : String(a); }
-      catch { return String(a); }
-    })}, '*');
-  };
-});
-
-// Error capture
-window.onerror = (msg, url, line, col, err) => {
-  parent.postMessage({ type: 'console', method: 'error', args: [\`Error: \${msg} (line \${line})\`] }, '*');
-  return true;
-};
-
-window.onunhandledrejection = (e) => {
-  parent.postMessage({ type: 'console', method: 'error', args: [\`Unhandled rejection: \${e.reason}\`] }, '*');
-};
-
-// Browser shims for Node.js globals used by bundled dependencies
-if (typeof process === 'undefined') {
-  window.process = { env: {}, argv: [], platform: 'browser', version: '', stdout: {}, stderr: {} };
-}
-if (typeof global === 'undefined') {
-  window.global = window;
-}
-<\/script>
-${runtimeCode.value ? `<script>${runtimeCode.value}<\/script>` : ""}
-<script>
-// Execution timeout
-const __timeout = setTimeout(() => {
-  parent.postMessage({ type: 'console', method: 'error', args: ['Execution timeout (5s)'] }, '*');
-  parent.postMessage({ type: 'done' }, '*');
-}, 5000);
-
-try {
-  ${code}
-  clearTimeout(__timeout);
-  parent.postMessage({ type: 'done' }, '*');
-} catch (e) {
-  clearTimeout(__timeout);
-  parent.postMessage({ type: 'console', method: 'error', args: [e.message || String(e)] }, '*');
-  parent.postMessage({ type: 'done' }, '*');
-}
-<\/script>
-</body>
-</html>`;
 }
 
 async function runCode() {
@@ -657,9 +517,8 @@ async function runCode() {
         });
       }
     } else if (response.status === 403) {
-      // Server-side execution is disabled on the public playground. The
-      // in-browser sandbox (createSandboxHtml) is not wired to a message
-      // listener, so there is no runner to fall back to.
+      // Server-side execution is disabled on the public playground, and there
+      // is no in-browser runner to fall back to.
       consoleMessages.value.push({
         type: "error",
         args: [
@@ -697,10 +556,7 @@ async function runCode() {
 function buildShareUrl(): string {
   const code = inputEditor.value?.getValue() ?? "";
   const compressed = compressToEncodedURIComponent(code);
-  const params = new URLSearchParams({
-    code: compressed,
-    ts: tsVersion.value,
-  });
+  const params = new URLSearchParams({ code: compressed });
   return `${window.location.origin}${window.location.pathname}#${params.toString()}`;
 }
 
@@ -758,7 +614,6 @@ function loadFromUrl(): boolean {
   try {
     const params = new URLSearchParams(hash);
     const compressedCode = params.get("code");
-    const ts = params.get("ts");
 
     if (compressedCode) {
       // Try lz-string decompression first
@@ -777,9 +632,6 @@ function loadFromUrl(): boolean {
         inputEditor.value?.setValue(code);
       }
     }
-    if (ts) {
-      tsVersion.value = ts;
-    }
     return true;
   } catch (e) {
     console.error("Failed to load from URL:", e);
@@ -795,7 +647,6 @@ function saveToStorage() {
   try {
     const code = inputEditor.value?.getValue() ?? "";
     localStorage.setItem(STORAGE_KEYS.code, code);
-    localStorage.setItem(STORAGE_KEYS.tsVersion, tsVersion.value);
     localStorage.setItem(STORAGE_KEYS.showConsole, String(showConsole.value));
   } catch (e) {
     console.warn("Failed to save to localStorage:", e);
@@ -807,14 +658,10 @@ function loadFromStorage(): boolean {
 
   try {
     const savedCode = localStorage.getItem(STORAGE_KEYS.code);
-    const savedTsVersion = localStorage.getItem(STORAGE_KEYS.tsVersion);
     const savedShowConsole = localStorage.getItem(STORAGE_KEYS.showConsole);
 
     if (savedCode && inputEditor.value) {
       inputEditor.value.setValue(savedCode);
-    }
-    if (savedTsVersion) {
-      tsVersion.value = savedTsVersion;
     }
     if (savedShowConsole !== null) {
       showConsole.value = savedShowConsole === "true";
@@ -831,6 +678,7 @@ function loadFromStorage(): boolean {
 
 function loadPreset(preset: ExamplePreset) {
   inputEditor.value?.setValue(preset.code);
+  languageAdapter.value?.clear();
   selectedPreset.value = preset.name;
   doTransform();
 }
@@ -887,8 +735,6 @@ async function initMonaco() {
     // Warm up the server compilation endpoint (non-blocking)
     warmUpServer();
 
-    await loadPlayground();
-
     const isDark = document.documentElement.classList.contains("dark");
     const theme = isDark ? "typesugar-dark" : "typesugar-light";
 
@@ -926,8 +772,8 @@ async function initMonaco() {
     if (outputContainer.value) {
       // Use "javascript" for the output editor so Monaco's built-in TS checker
       // doesn't run diagnostics on the transformed code (which references types
-      // the editor doesn't know about). Real diagnostics come from the worker
-      // and are shown in the Errors tab.
+      // the editor doesn't know about). The server checks it, and the errors
+      // are underlined in the input editor.
       outputEditor.value = monacoInstance.editor.create(outputContainer.value, {
         value: "",
         language: "javascript",
@@ -956,24 +802,20 @@ async function initMonaco() {
       }
     }
 
-    // Initialize the TypeScript language service worker lazily.
-    // Initialize the server-side language service client.
-    // No worker or type stubs needed — the server has real node_modules.
-    setTimeout(() => {
-      const ed = inputEditor.value;
-      const m = ed?.getModel();
-      if (!ed || !m || !monaco.value) return;
+    // Before the first transform, whose reply feeds it.
+    const inputModel = inputEditor.value?.getModel();
+    if (inputModel) {
       try {
-        const client = new TSServerClient();
-        const adapter = new PlaygroundLanguageAdapter(client);
-        adapter.register(monaco.value!, m);
+        const adapter = new PlaygroundLanguageAdapter(new TSServerClient(), (found) => {
+          typeProblems.value = found;
+        });
+        adapter.register(monacoInstance, inputModel);
         adapter.markReady();
         languageAdapter.value = adapter;
-        console.log("[Playground] Language service client ready (server-side)");
       } catch (e) {
-        console.warn("[Playground] Failed to init language service client:", e);
+        console.warn("[Playground] No type errors, hovers or completions:", e);
       }
-    }, 100);
+    }
 
     loadingProgress.value = 100;
     loadingMessage.value = "Ready";
@@ -1008,10 +850,6 @@ function scheduleSave() {
 
 function handleDocumentClick(_event: MouseEvent) {}
 
-watch(tsVersion, () => {
-  saveToStorage();
-});
-
 watch(showConsole, () => {
   saveToStorage();
 });
@@ -1027,6 +865,7 @@ onUnmounted(() => {
   if (saveTimer) {
     clearTimeout(saveTimer);
   }
+  compileClient.cancel();
   document.removeEventListener("click", handleDocumentClick);
   languageAdapter.value?.dispose();
   inputEditor.value?.dispose();
@@ -1064,12 +903,6 @@ onUnmounted(() => {
           >
             <span aria-hidden="true">{{ sidebarCollapsed ? "☰" : "✕" }}</span>
           </button>
-
-          <select v-model="tsVersion" class="ts-version-select" aria-label="TypeScript version">
-            <option value="5.8">TypeScript 5.8</option>
-            <option value="5.7">TypeScript 5.7</option>
-            <option value="5.6">TypeScript 5.6</option>
-          </select>
         </div>
 
         <div class="toolbar-center">
@@ -1194,10 +1027,14 @@ onUnmounted(() => {
                     aria-controls="output-errors-panel"
                     id="output-errors-tab"
                   >
-                    Errors
-                    <span v-if="errorCount > 0" class="error-badge" aria-label="error count">{{
-                      errorCount
-                    }}</span>
+                    Problems
+                    <span
+                      v-if="listedProblems.length > 0"
+                      class="error-badge"
+                      :class="listed.level"
+                      :aria-label="listed.text"
+                      >{{ listedProblems.length }}</span
+                    >
                   </button>
                 </div>
                 <span class="panel-filename">{{ fileName.replace(/\.ts$/, ".js") }}</span>
@@ -1221,10 +1058,12 @@ onUnmounted(() => {
                 role="tabpanel"
                 aria-labelledby="output-errors-tab"
               >
-                <div v-if="errorCount === 0" class="no-errors" role="status">No errors</div>
-                <div v-else class="error-list" role="list" aria-label="Transformation errors">
+                <div v-if="listedProblems.length === 0" class="no-errors" role="status">
+                  No problems
+                </div>
+                <div v-else class="error-list" role="list" aria-label="Problems found">
                   <button
-                    v-for="(diag, i) in lastResult?.diagnostics"
+                    v-for="(diag, i) in listedProblems"
                     :key="i"
                     class="error-item"
                     :class="diag.severity"
@@ -1289,15 +1128,6 @@ onUnmounted(() => {
         <!-- /.editors-column -->
       </main>
 
-      <!-- Hidden sandbox iframe -->
-      <iframe
-        ref="sandboxIframe"
-        class="sandbox-iframe"
-        sandbox="allow-scripts"
-        title="Code execution sandbox"
-        aria-hidden="true"
-      />
-
       <!-- Loading overlay -->
       <div
         v-if="isLoading"
@@ -1325,7 +1155,8 @@ onUnmounted(() => {
 /* Skip link for keyboard navigation */
 .skip-link {
   position: absolute;
-  top: -40px;
+  /* Off the page: the site header is above this container. */
+  top: -9999px;
   left: 0;
   background: var(--vp-c-brand-1);
   color: white;
@@ -1427,20 +1258,6 @@ onUnmounted(() => {
   color: var(--vp-c-brand-1);
 }
 
-.ts-version-select {
-  padding: 6px 12px;
-  border: 1px solid var(--vp-c-divider);
-  background: var(--vp-c-bg);
-  color: var(--vp-c-text-2);
-  border-radius: 4px;
-  font-size: 13px;
-  cursor: pointer;
-}
-
-.ts-version-select:hover {
-  background: var(--vp-c-bg-mute);
-}
-
 .status {
   font-size: 12px;
   font-family: var(--vp-font-family-mono);
@@ -1463,6 +1280,9 @@ onUnmounted(() => {
 }
 .status.success {
   color: var(--vp-c-green-1);
+}
+.status.warning {
+  color: var(--vp-c-yellow-1);
 }
 .status.error {
   color: var(--vp-c-red-1);
@@ -1759,6 +1579,11 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
+.error-badge.warning {
+  background: var(--vp-c-yellow-soft);
+  color: var(--vp-c-yellow-1);
+}
+
 .editor-container {
   flex: 1;
   min-height: 0;
@@ -1962,14 +1787,6 @@ button.error-item.warning {
   color: var(--vp-c-text-1);
 }
 
-.sandbox-iframe {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
-
 .loading-overlay {
   position: absolute;
   inset: 0;
@@ -2162,11 +1979,6 @@ button.error-item.warning {
 
   .toolbar {
     padding: 8px;
-  }
-
-  .ts-version-select {
-    padding: 4px 8px;
-    font-size: 12px;
   }
 
   .share-btn,

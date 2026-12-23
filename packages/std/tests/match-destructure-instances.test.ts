@@ -16,10 +16,9 @@ import * as std from "@typesugar/std";
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 
-import { TransformationPipeline } from "@typesugar/transformer";
+import { sharedPipeline } from "./shared-pipeline.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-let counter = 0;
 
 interface Output {
   code: Record<string, string>;
@@ -34,24 +33,17 @@ interface Output {
  * files and `@typesugar/std` to the real package.
  */
 function run(files: Record<string, string>): Output {
-  const dir = path.resolve(here, `__destructure_${counter++}`);
+  const dir = path.resolve(here, "__destructure");
   const abs = (rel: string) => path.join(dir, rel);
   const byPath = new Map(Object.entries(files).map(([rel, text]) => [abs(rel), text]));
-  const pipeline = new TransformationPipeline(
-    {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: true,
-      skipLibCheck: true,
-      lib: ["lib.es2023.d.ts"],
-    },
-    [...byPath.keys()],
-    {
-      readFile: (f) => byPath.get(f) ?? ts.sys.readFile(f),
-      fileExists: (f) => byPath.has(f) || ts.sys.fileExists(f),
-    }
-  );
+  const pipeline = sharedPipeline(byPath, abs("main.ts"), {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    skipLibCheck: true,
+    lib: ["lib.es2023.d.ts"],
+  });
   const code: Record<string, string> = {};
   const js: Record<string, string> = {};
   const errors: string[] = [];

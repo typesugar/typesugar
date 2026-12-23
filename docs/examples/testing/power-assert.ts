@@ -1,45 +1,48 @@
 //! Power Assert
-//! Sub-expression capture turns "expected true, got false" into real diagnostics
+//! A failing check shows the value of every part of the condition
 
 import "typesugar/required";
 import { assert } from "@typesugar/testing";
-import { staticAssert, comptime } from "typesugar";
 
-// assert() captures every sub-expression on failure.
-// 👀 Check JS Output — the transformer instruments the assertion!
+interface Order {
+  id: string;
+  paid: number;
+  refunded: number;
+  total: number;
+}
 
-const users = ["alice", "bob", "charlie"];
-const admins = ["alice"];
+const orders: Order[] = [
+  { id: "A-1", paid: 50, refunded: 0, total: 50 },
+  { id: "A-2", paid: 80, refunded: 95, total: 80 },
+];
 
-assert(users.length > 0, "need users");
-assert(admins.length <= users.length);
+// One rule over several values. A plain `if (!rule) throw` says only that it
+// failed; assert() says which part, and with what numbers.
+function check(order: Order): void {
+  assert(order.paid <= order.total && order.refunded <= order.paid, order.id);
+}
 
-// Runtime assertions that actually execute:
-const inventory = { apples: 5, oranges: 3, bananas: 0 };
-assert(inventory.apples + inventory.oranges > 0);
-assert(inventory.apples !== inventory.oranges);
+for (const order of orders) {
+  try {
+    check(order);
+    console.log(order.id, "ok");
+  } catch (e) {
+    console.log((e as Error).message);
+  }
+}
 
-console.log("users:", users.length, "admins:", admins.length);
-console.log("inventory:", inventory);
+// Prints:
+//   A-1 ok
+//   Power Assert Failed: A-2
+//
+//     assert(order.paid <= order.total && order.refunded <= order.paid)
+//            |     |    |  |     |     |  |     |        |  |     |
+//            |     80   |  |     80    |  |     95       |  |     80
+//            |          true           false             false
+//            {"id":"A-2","paid":80,"refunded":95,"total":80}|
+//                          {"id":"A-2","paid":80,"refunded":95,"total":80}
+//                                         {"id":"A-2","paid":80,"refunded":95,"total":80}
+//                                                           {"id":"A-2","paid":80,"refunded":95,"total":80}
 
-// staticAssert() proves things at compile time — completely erased from output
-const API_VERSION = "v3";
-const FORMATS = comptime(() => ["json", "xml", "csv"]);
-
-staticAssert(API_VERSION.startsWith("v"), "version must start with 'v'");
-staticAssert(FORMATS.includes("json"), "json support required");
-
-console.log("api:", API_VERSION, "formats:", FORMATS.join(", "));
-console.log("all assertions passed!");
-
-// Uncomment to see power-assert diagnostics:
-// assert(users.length === admins.length);
-//   Power Assert Output:
-//   assert(users.length === admins.length)
-//          |     |      |   |      |
-//          |     3      |   |      1
-//          |            false
-//          |                 ["alice"]
-//          ["alice","bob","charlie"]
-
-// Try: change admins to have more entries than users and watch it fail
+// Try: give A-2 a `paid` of 90. The first half fails, and the second half has
+// no values under it, because && never evaluated it.
