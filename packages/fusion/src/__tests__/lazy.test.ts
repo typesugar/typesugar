@@ -6,7 +6,10 @@ import { lazy, range, iterate, repeat, generate } from "../lazy-entry.js";
 // Helper: counting iterable to verify single-pass behavior
 // ---------------------------------------------------------------------------
 
-function counted<T>(source: Iterable<T>): { iterable: Iterable<T>; reads: () => number } {
+function counted<T>(source: Iterable<T>): {
+  iterable: Iterable<T>;
+  reads: () => number;
+} {
   let reads = 0;
   const iterable: Iterable<T> = {
     [Symbol.iterator]() {
@@ -34,6 +37,26 @@ describe("LazyPipeline — single operations", () => {
         .map((x) => x * 2)
         .toArray()
     ).toEqual([2, 4, 6]);
+  });
+
+  it("map gets each source element itself", () => {
+    const items = [{ value: 1 }, { value: 2 }];
+    const seen = lazy(items)
+      .map((x) => x)
+      .toArray();
+    expect(seen[0]).toBe(items[0]);
+    expect(seen[1]).toBe(items[1]);
+  });
+
+  it("filter calls its predicate once per element", () => {
+    const seen: number[] = [];
+    lazy([1, 2, 3, 4])
+      .filter((x) => {
+        seen.push(x);
+        return x % 2 === 0;
+      })
+      .toArray();
+    expect(seen).toEqual([1, 2, 3, 4]);
   });
 
   it("filter keeps matching elements", () => {
@@ -281,8 +304,16 @@ describe("LazyPipeline — aggregations", () => {
     expect(lazy([] as number[]).min()).toBe(null);
   });
 
+  it("max returns null for empty", () => {
+    expect(lazy([] as number[]).max()).toBe(null);
+  });
+
   it("max returns maximum", () => {
     expect(lazy([3, 1, 4, 1, 5]).max()).toBe(5);
+  });
+
+  it("min with custom comparator", () => {
+    expect(lazy(["ccc", "z", "bb"]).min((a, b) => a.length - b.length)).toBe("z");
   });
 
   it("max with custom comparator", () => {
@@ -420,6 +451,17 @@ describe("LazyPipeline — infinite sources", () => {
     expect(range(5, 0, -1).toArray()).toEqual([5, 4, 3, 2, 1]);
   });
 
+  it("range with a fractional step doesn't add up rounding errors", () => {
+    expect(range(0, 1, 0.1).count()).toBe(10);
+    expect(range(1, 0, -0.1).count()).toBe(10);
+    expect(range(0, 1, 0.1).last()).toBeCloseTo(0.9);
+  });
+
+  it("range with an infinite step or end", () => {
+    expect(range(0, 10, Infinity).toArray()).toEqual([0]);
+    expect(range(0, Infinity, 2).take(3).toArray()).toEqual([0, 2, 4]);
+  });
+
   it("infinite iterate with filter and take", () => {
     const evens = iterate(0, (x) => x + 1)
       .filter((x) => x % 2 === 0)
@@ -480,6 +522,26 @@ describe("LazyPipeline — edge cases", () => {
     ).toEqual([]);
   });
 
+  it("two flatMap steps keep the order", () => {
+    expect(
+      lazy([
+        [1, 2],
+        [3, 4],
+      ])
+        .flatMap((xs) => xs)
+        .flatMap((x) => [x, x * 10])
+        .toArray()
+    ).toEqual([1, 10, 2, 20, 3, 30, 4, 40]);
+  });
+
+  it("flatMap goes on after an empty iterable", () => {
+    expect(
+      lazy([1, 2, 3])
+        .flatMap((x) => (x === 2 ? [] : [x, x]))
+        .toArray()
+    ).toEqual([1, 1, 3, 3]);
+  });
+
   it("every on empty is true (vacuous truth)", () => {
     expect(lazy([]).every(() => false)).toBe(true);
   });
@@ -490,6 +552,10 @@ describe("LazyPipeline — edge cases", () => {
 
   it("count of empty is 0", () => {
     expect(lazy([]).count()).toBe(0);
+  });
+
+  it("reduce of empty is the initial value", () => {
+    expect(lazy([] as number[]).reduce((acc, x) => acc + x, 100)).toBe(100);
   });
 
   it("works with Set as source", () => {
@@ -608,5 +674,73 @@ describe("take before flatMap (FMG-8)", () => {
         .take(3)
         .toArray()
     ).toEqual([1, 1, 2]);
+  });
+});
+
+describe("LazyPipeline — running a pipeline", () => {
+  it("does nothing until a terminal operation, and only what that needs", () => {
+    const seen: number[] = [];
+    const pipeline = lazy([1, 2, 3, 4]).map((x) => {
+      seen.push(x);
+      return x * 2;
+    });
+    expect(seen).toEqual([]);
+    expect(pipeline.take(2).toArray()).toEqual([2, 4]);
+    expect(seen).toEqual([1, 2]);
+  });
+
+  it("starts afresh each time, with the state of its steps", () => {
+    const pipeline = lazy([1, 1, 2, 3, 4, 5])
+      .distinct()
+      .drop(1)
+      .take(3)
+      .scan((a, b) => a + b, 0);
+    expect(pipeline.toArray()).toEqual([2, 5, 9]);
+    expect(pipeline.toArray()).toEqual([2, 5, 9]);
+  });
+
+  it("over a generator object gives nothing the second time", () => {
+    function* gen() {
+      yield 1;
+      yield 2;
+    }
+    const pipeline = lazy(gen());
+    expect(pipeline.toArray()).toEqual([1, 2]);
+    expect(pipeline.toArray()).toEqual([]);
+  });
+
+  it("applies the steps in the order written", () => {
+    const even = (x: number) => x % 2 === 0;
+    expect(range(1, 11).take(3).filter(even).toArray()).toEqual([2]);
+    expect(range(1, 11).filter(even).take(3).toArray()).toEqual([2, 4, 6]);
+  });
+});
+
+describe("LazyPipeline — min and max", () => {
+  it("NaN never replaces a number", () => {
+    expect(lazy([1, NaN, 3, 2]).max()).toBe(3);
+    expect(lazy([3, NaN, 1, 2]).min()).toBe(1);
+  });
+
+  it("compares strings, and keeps the first of equal items", () => {
+    expect(lazy(["banana", "apple", "cherry"]).min()).toBe("apple");
+    const items = [{ v: 1 }, { v: 2 }, { v: 1 }];
+    expect(lazy(items).min((a, b) => a.v - b.v)).toBe(items[0]);
+  });
+});
+
+describe("range — bounds", () => {
+  it("is empty when the end isn't past the start", () => {
+    expect(range(5, 5).toArray()).toEqual([]);
+    expect(range(5, 4).toArray()).toEqual([]);
+  });
+
+  it("takes fractional and negative bounds", () => {
+    expect(range(1.5, 4.9).toArray()).toEqual([1.5, 2.5, 3.5, 4.5]);
+    expect(range(-2, 2).toArray()).toEqual([-2, -1, 0, 1]);
+  });
+
+  it("throws on a step of zero", () => {
+    expect(() => range(1, 10, 0).toArray()).toThrow("step must not be zero");
   });
 });

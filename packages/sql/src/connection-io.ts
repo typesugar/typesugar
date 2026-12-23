@@ -415,6 +415,50 @@ export interface DbConnection {
   rollback(): Promise<void>;
 }
 
+/**
+ * Run `body` between BEGIN and COMMIT, with a ROLLBACK if it or the COMMIT
+ * fails. The caller always gets the error that caused the rollback; if the
+ * ROLLBACK fails too, its error is attached to that one as `rollbackError`.
+ */
+async function inTransaction<A>(
+  conn: DbConnection,
+  begin: () => Promise<void>,
+  body: () => Promise<A>
+): Promise<A> {
+  await begin();
+  try {
+    const result = await body();
+    await conn.commit();
+    return result;
+  } catch (error) {
+    try {
+      await conn.rollback();
+    } catch (rollbackError) {
+      if (error instanceof Error && Object.isExtensible(error)) {
+        Object.assign(error, { rollbackError });
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * BEGIN on a connection that no other call is using. `begin` may fail after the
+ * transaction has opened, so it is rolled back before the connection is given back.
+ */
+async function beginOrReset(conn: DbConnection): Promise<void> {
+  try {
+    await conn.begin();
+  } catch (error) {
+    try {
+      await conn.rollback();
+    } catch {
+      // Expected when no transaction was open; the BEGIN's error is the one to report.
+    }
+    throw error;
+  }
+}
+
 /** Options for a {@link Transactor}. */
 export interface TransactorOptions {
   /** Placeholder dialect for rendering queries (default Postgres `$n`). */
@@ -438,6 +482,8 @@ export interface TransactorOptions {
  */
 export class Transactor {
   private readonly dialect: DialectLike | undefined;
+  /** False when every call gets the same connection, so an open transaction may be another call's. */
+  private ownsConnection = true;
 
   /**
    * @param getConnection - acquire a connection
@@ -472,18 +518,18 @@ export class Transactor {
   }
 
   /**
-   * Run a ConnectionIO program in a transaction.
+   * Run a ConnectionIO program in a transaction. If it fails, the transaction
+   * is rolled back and the program's own error is thrown; if the rollback fails
+   * as well, that second error is attached to it as `rollbackError`.
    */
   async transact<A>(cio: ConnectionIO<A>): Promise<A> {
     const conn = await this.getConnection();
     try {
-      await conn.begin();
-      const result = await this.interpret(cio, conn);
-      await conn.commit();
-      return result;
-    } catch (error) {
-      await conn.rollback();
-      throw error;
+      return await inTransaction(
+        conn,
+        () => (this.ownsConnection ? beginOrReset(conn) : conn.begin()),
+        () => this.interpret(cio, conn)
+      );
     } finally {
       await this.releaseConnection(conn);
     }
@@ -579,17 +625,12 @@ export class Transactor {
       case "ExecuteQueryable":
         return await op.queryable.execute(op.query, conn);
 
-      case "Transact": {
-        await conn.begin();
-        try {
-          const result = await this.interpret(op.cio, conn);
-          await conn.commit();
-          return result;
-        } catch (error) {
-          await conn.rollback();
-          throw error;
-        }
-      }
+      case "Transact":
+        return await inTransaction(
+          conn,
+          () => conn.begin(),
+          () => this.interpret(op.cio, conn)
+        );
 
       case "FlatMap":
         // Handled by interpret()'s loop; unreachable here.
@@ -615,14 +656,18 @@ export class Transactor {
   }
 
   /**
-   * Create a Transactor from a single connection (for testing).
+   * Create a Transactor from a single connection (for testing). Its `begin()` must
+   * clean up after itself if it fails part-way: an open transaction may be another
+   * call's, so it is not rolled back here.
    */
   static fromConnection(conn: DbConnection, options: TransactorOptions = {}): Transactor {
-    return new Transactor(
+    const xa = new Transactor(
       async () => conn,
       async () => {},
       options
     );
+    xa.ownsConnection = false;
+    return xa;
   }
 }
 

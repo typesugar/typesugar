@@ -17,11 +17,6 @@ Starter project templates for different use cases.
 npx typesugar create app my-app
 npx typesugar create library my-lib
 npx typesugar create macro-plugin my-macros
-
-# Or manually copy a template directory
-cp -r templates/app ./my-project
-cd my-project
-npm install
 ```
 
 ## Template Details
@@ -53,19 +48,17 @@ A publishable library with:
 
 A custom macro package with:
 
-- `logged()` expression macro
-- `memo()` expression macro
-- `@derive(Validation)` derive macro
-- Complete test suite
+- `logged()` and `memo()` expression macros, and a `@derive(Validation)` derive macro
+- Tests that run the expanded code
+- `examples/usage.ts`, expanded with the built macros
 
-**Stack:** tsup, TypeScript, Vitest, @typesugar/testing
+**Stack:** tsup, TypeScript, Vitest
 
 ## Customizing Templates
 
-1. Copy the template
-2. Update `package.json` with your package name
-3. Modify source code as needed
-4. Run `npm install && npm run build` to verify setup
+1. Run `npx typesugar create`, which copies the template and sets the package name and versions
+2. Modify source code as needed
+3. Run `npm install && npm run build` to verify setup
 
 ## Adding to Your Project
 
@@ -73,6 +66,9 @@ If you're contributing a new template:
 
 1. Create a new directory under `templates/`
 2. Include: `package.json`, `tsconfig.json`, `README.md`
-3. Include a working example in `src/`
-4. Include tests if applicable
-5. Document in this README
+3. Ask for typesugar packages as `workspace:^` (`create` writes the released version), and
+   name the ignore file `gitignore` (npm doesn't publish a `.gitignore`)
+4. Include a working example in `src/`
+5. Include tests if applicable
+6. Build it in `scripts/build-standalone-examples.mjs`
+7. Document in this README

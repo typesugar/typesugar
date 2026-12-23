@@ -1181,6 +1181,13 @@ describe("runtime match (#6, #17)", () => {
     ).toBe("fb");
   });
 
+  it("matches a function that carries a tag, and never by the function's own name", () => {
+    const tagged = Object.assign(function b() {}, { kind: "a" as const });
+    expect(runtimeMatch(tagged, { a: (f) => f === tagged })).toBe(true);
+    expect(runtimeMatch(tagged as never, { b: () => 1, _: () => 0 } as never)).toBe(0);
+    expect(runtimeMatch(tagged as never, { b: () => 1 } as never, "name" as never)).toBe(1);
+  });
+
   it("MatchError.throw exists and throws a MatchError", () => {
     expect(() => (MatchError as unknown as { throw(v: unknown): never }).throw(5)).toThrow(
       MatchError

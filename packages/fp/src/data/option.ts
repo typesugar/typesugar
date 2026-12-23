@@ -139,6 +139,8 @@ export type None = Option<never>;
 
 /**
  * Create a Some value (just returns the value as-is)
+ *
+ * @opaque-identity
  */
 export function Some<A>(value: A): Option<A> {
   return value as any;

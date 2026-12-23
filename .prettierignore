@@ -4,6 +4,7 @@
 # Build outputs
 dist/
 build/
+packages/vscode/out/
 *.d.ts
 *.d.cts
 *.d.mts

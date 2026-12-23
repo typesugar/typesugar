@@ -9,5 +9,5 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  external: ["@typesugar/core", "typescript"],
+  external: ["@typesugar/core", "@typesugar/macros", "typescript"],
 });

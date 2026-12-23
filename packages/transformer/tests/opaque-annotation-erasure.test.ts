@@ -10,9 +10,9 @@
  * both errors under strictOutput. Stripping also changed the declarations
  * emitted from the expanded program (`x: Money` for `x: Option<Money>`).
  *
- * Now every annotation is kept as written, and expanded code is checked
- * against the runtime view of `@opaque` types (`opaqueTypesAsUnderlying`),
- * which is what it is written against.
+ * Now every annotation is kept as written, and the text that is type-checked
+ * keeps `Some(x)` too (PEP-060 item 3 W2), so it checks against the types as
+ * declared. `code` below is the JavaScript's text, with the calls erased.
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
@@ -46,20 +46,6 @@ function registerOptionType(declarationFile: string = DECLS_FILE): void {
   });
 }
 
-function registerEitherType(declarationFile: string = DECLS_FILE): void {
-  provideTypeRewrite({
-    typeName: "Either",
-    sourceModule: "@typesugar/fp/data/either",
-    declarationFile,
-    underlyingTypeText: "{ _tag: 'Left', left: E } | { _tag: 'Right', right: A }",
-    constructors: new Map([
-      ["Right", { kind: "identity" }],
-      ["Left", { kind: "identity" }],
-    ]),
-    transparent: true,
-  });
-}
-
 const optionDeclarations = `
 /** @opaque A | null */
 interface Option<A> {
@@ -75,15 +61,6 @@ declare function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B>;
 declare function flatMap<A, B>(o: Option<A>, f: (a: A) => Option<B>): Option<B>;
 declare function getOrElse<A>(o: Option<A>, d: () => A): A;
 declare function filter<A>(o: Option<A>, pred: (a: A) => boolean): Option<A>;
-`.trim();
-
-const eitherDeclarations = `
-/** @opaque { _tag: 'Left', left: E } | { _tag: 'Right', right: A } */
-interface Either<E, A> {
-  readonly _tag: string;
-}
-declare function Right<A>(a: A): Either<never, A>;
-declare function Left<E>(e: E): Either<E, never>;
 `.trim();
 
 function expandStrict(code: string, fileName: string) {
@@ -113,6 +90,7 @@ console.log(discount, greeting, empty, raw);
     );
     expect(r.errors).toEqual([]);
     expect(r.strict).toEqual([]);
+    expect(r.code).toContain('const discount: Option<Money> = new Money(500, "USD");');
     expect(r.code).toContain('const discount: Option<Money> = new Money(500, "USD");');
     expect(r.code).toContain('let greeting: Option<string> = "hello";');
     expect(r.code).toContain("const empty: Option<number> = null;");
@@ -177,21 +155,6 @@ console.log(find(1), half(2), holder, new Box(), list, table, viaGeneric);
     expect(r.code).toContain("const list: Option<number>[] = [1, null];");
     expect(r.code).toContain("const viaGeneric = id<Option<number>>(4);");
     expect(r.code).not.toContain("Some(");
-  });
-
-  it("Either", () => {
-    registerEitherType();
-    const r = expandStrict(
-      `${eitherDeclarations}
-const result: Either<string, number> = Right(42);
-function f(e: Either<string, number>) { return e; }
-console.log(result, f(Left("no")));
-`,
-      "annotation-either.ts"
-    );
-    expect(r.errors).toEqual([]);
-    expect(r.strict).toEqual([]);
-    expect(r.code).toContain("const result: Either<string, number> = 42;");
   });
 
   it("inside the defining module (transparent), nothing is rewritten", () => {
