@@ -961,6 +961,9 @@ import type { Refined } from "@typesugar/type-system";
 type Literal42 = Refined<number, "Literal42">;
 ```
 
+`@decidable("compile-time", "constant")` in the comment says the same. In a file that imports
+`@typesugar/contracts`, a wrong level or strategy in that form is an error at the tag.
+
 The decorator form, `@decidable("compile-time", "constant")` on the alias with
 `decidable` imported from `@typesugar/contracts` (directly, renamed, through a
 namespace or through your own re-export), says the same. The macro replaces it
