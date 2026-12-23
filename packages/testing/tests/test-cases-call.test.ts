@@ -43,8 +43,8 @@ function record(code: string) {
   return { exports, tests, imported, done };
 }
 
-function testsOf(source: string) {
-  const { code, errors } = expand(source);
+function testsOf(source: string, fileName?: string) {
+  const { code, errors } = expand(source, fileName);
   expect(errors).toEqual([]);
   return record(code);
 }
@@ -216,6 +216,29 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
     const { imported, tests } = testsOf(`import { it as base } from "vitest";
 const it = ${wrapper};\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
     expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
+  });
+
+  const chosen = (other: string, one = "base") => `import { it as base } from "vitest";
+const it = Date.now() > 0 ? ${one} : ${other};
+function t(a: number) {}\ntestCases(t, [[1]]);`;
+
+  it.each([
+    ["one signature", "(name: string, fn: () => void) => base(name, fn)"],
+    [
+      "overloads",
+      "((name: string, ...rest: unknown[]) => base(name, rest.at(-1) as () => void)) as " +
+        "{ (name: string, o: object, fn: () => void): void; (name: string, fn: () => void): void }",
+    ],
+  ])("uses an `it` that a condition can make one with %s", (_name, other) => {
+    const { imported, tests } = testsOf(chosen(other), RESOLVING);
+    expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
+  });
+
+  it("leaves alone an `it` that a condition can make one with its options second", () => {
+    const one = "(name: string, fn?: () => void) => base(name, fn)";
+    const other = "(name: string, o?: { timeout?: number }, fn?: () => void) => base(name, fn)";
+    const { imported, tests } = testsOf(chosen(other, one), RESOLVING);
+    expect([names(imported), names(tests)]).toEqual([[], ["t (case #1: a=1)"]]);
   });
 
   // Called with a title and a function, such a wrapper would pass without running it.
