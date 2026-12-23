@@ -360,20 +360,22 @@ function renameLabelEdits(
     isInOptedOutScope(sourceFile, node, globalResolutionScope, "macros");
   const labels: ts.Identifier[] = [];
   const exported: ts.Identifier[] = [];
-  let isTaken = false;
+  const fits = (node: ts.LabeledStatement) => statementFitsLabelMacro(node.statement, macro);
+  const isLoopCalledTo = (node: ts.Node) =>
+    ts.isLabeledStatement(node) && node.label.text === to && !fits(node);
+  let isInside = false;
   forEachDescendant(sourceFile, (node) => {
     if (ts.isLabeledStatement(node)) {
-      const fits = statementFitsLabelMacro(node.statement, macro);
-      const isUse = node.label.text === label && fits;
-      if (node.label.text === to && !fits) isTaken = true;
-      if (isUse && !isOff(node)) labels.push(node.label);
+      if (node.label.text !== label || !fits(node) || isOff(node)) return;
+      labels.push(node.label);
+      if (ts.findAncestor(node, isLoopCalledTo)) isInside = true;
     } else if (ts.isExportSpecifier(node)) {
       const local = node.propertyName ?? node.name;
       if (ts.isIdentifier(local) && local.text === label) exported.push(local);
     }
   });
-  // A loop has the new name: a block inside it can't.
-  if (isTaken) return [];
+  // A block inside a loop can't have the loop's name.
+  if (isInside) return [];
   if (via === "named") {
     const specifier = importSpecifierAt(sourceFile, specifierSpan?.start);
     if (!specifier) return [];

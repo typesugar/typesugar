@@ -461,29 +461,59 @@ export function addDeriveEdit(
   return jsDocTagEdit(sourceFile, node, [`@derive(${name})`]);
 }
 
-/**
- * Remove one name of an import, and the import with its last one; undefined when
- * a comment would go with it, or apply to the next line.
- */
+/** Remove one name of an import: {@link removeCodeEdits}. Undefined when it stays. */
 export function removeImportEdit(
   sf: ts.SourceFile,
   specifier: ts.ImportSpecifier
 ): FixEdit | undefined {
+  return removeCodeEdits(sf, [], [specifier])?.[0];
+}
+
+/**
+ * Remove `statements` ({@link removeStatementEdits}), and `names` from their
+ * imports, each import with its last name. A name stays when a comment would go
+ * with it, or apply to the next line. For code that goes together, one call:
+ * what stays next to it is worked out from all of it.
+ */
+export function removeCodeEdits(
+  sf: ts.SourceFile,
+  statements: readonly ts.Statement[],
+  names: readonly ts.ImportSpecifier[]
+): FixEdit[] | undefined {
+  const removed = new Set<ts.Node>([...statements, ...names]);
+  const edits: FixEdit[] = [];
+  for (const name of names) {
+    const { elements, parent: clause } = name.parent;
+    if (elements.some((e) => !removed.has(e))) {
+      const edit = removeNameEdit(sf, name, removed);
+      if (edit) edits.push(edit);
+    } else if (!clause.name && !losesComment(sf, clause.parent as ts.ImportDeclaration)) {
+      removed.add(clause.parent);
+    }
+  }
+  const last = sf.statements.filter((s) => ts.isImportDeclaration(s) && removed.has(s)).at(-1);
+  // Without an import or export, the file's names would be global ones.
+  if (last && !sf.statements.some((s) => !removed.has(s) && makesModule(s))) {
+    removed.delete(last);
+    edits.push(replaceNodeEdit(last, "export {};", sf)!);
+  }
+  const imports = sf.statements.filter((s) => removed.has(s) && !statements.includes(s));
+  const all = [...statements, ...imports].sort((a, b) => a.pos - b.pos);
+  const removals = removeStatementEdits(sf, all);
+  return removals && [...edits, ...removals];
+}
+
+/** Remove `specifier` from an import that keeps a name; the names in `removed` go too. */
+function removeNameEdit(
+  sf: ts.SourceFile,
+  specifier: ts.ImportSpecifier,
+  removed: ReadonlySet<ts.Node>
+): FixEdit | undefined {
   const { elements } = specifier.parent;
-  const clause = specifier.parent.parent;
   const i = elements.indexOf(specifier);
   const file = sf.fileName;
-  if (elements.length === 1) {
-    if (clause.name) return undefined;
-    const removal = removeStatementEdits(sf, [clause.parent as ts.ImportDeclaration])?.[0];
-    if (!removal || sf.statements.some((s) => s !== clause.parent && makesModule(s))) {
-      return removal;
-    }
-    // Without an import or export, the file's names would be global ones.
-    return replaceNodeEdit(clause.parent, "export {};", sf);
-  }
   if (hasCommentInside(sf, specifier)) return undefined;
-  if (i < elements.length - 1) {
+  if (elements.slice(i + 1).some((e) => !removed.has(e))) {
     const end = elements[i + 1].getStart(sf);
     if (hasText(sf, specifier.end, end)) return undefined;
     return { file, start: specifier.getStart(sf), end, newText: "" };
@@ -549,9 +579,8 @@ export function removeStatementEdits(
 ): FixEdit[] | undefined {
   const runs: Array<{ start: number; end: number; first: ts.Statement; last: ts.Statement }> = [];
   for (const stmt of statements) {
+    if (losesComment(sf, stmt)) return undefined;
     const start = stmt.getStart(sf);
-    const above = sf.text.slice(stmt.getFullStart(), start);
-    if (/@ts-(ignore|expect-error)\b/.test(above) || hasCommentInside(sf, stmt)) return undefined;
     const run = runs.at(-1);
     if (run && !sf.text.slice(run.end, start).trim())
       Object.assign(run, { end: stmt.end, last: stmt });
@@ -574,6 +603,12 @@ export function removeStatementEdits(
       /[([`+\-/<]/.test(sf.text[after.getStart(sf)]);
     return joins ? { ...edit, newText: ";" } : edit;
   });
+}
+
+/** Would a comment go with `stmt`, or apply to the next line instead? */
+function losesComment(sf: ts.SourceFile, stmt: ts.Statement): boolean {
+  const above = sf.text.slice(stmt.getFullStart(), stmt.getStart(sf));
+  return /@ts-(ignore|expect-error)\b/.test(above) || hasCommentInside(sf, stmt);
 }
 
 /** Remove the statements from `start` to `stop`. */

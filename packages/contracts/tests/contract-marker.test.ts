@@ -91,6 +91,26 @@ describe("the marker @contract", () => {
     );
   });
 
+  it("leaves the other names of its import when the file needs the labels", () => {
+    const rest = `export const o = old;\n`;
+    same(
+      check(
+        `import { contract, old } from "@typesugar/contracts";\n${rest}@contract\n${half()}`,
+        `import { old } from "@typesugar/contracts";\n${SYNTAX}${rest}${half()}`
+      )
+    );
+  });
+
+  it("goes alone where the file imports the labels that it uses, by name", () => {
+    const named = `import { requires } from "@typesugar/contracts/syntax";\n`;
+    same(check(`${named}/** @contract */\n${half()}`, `${named}${half()}`));
+  });
+
+  it("goes for sure where the file's other labels are no contract blocks", () => {
+    const loop = `export function g(): void {\n  outer: for (;;) break outer;\n}\n`;
+    same(check(`${MARKER}@contract\n${half()}${loop}`, `${SYNTAX}${half()}${loop}`));
+  });
+
   it("leaves what another module calls contract, or invariant", () => {
     // Outside this package: a module in it would be the package's own.
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "contract-marker-"));
