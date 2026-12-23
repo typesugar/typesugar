@@ -98,9 +98,13 @@ describe("registerInstanceMethodsFromAST — declaration identity", () => {
   });
 
   it.each([
-    ["is a variable given another", "let", "eqThing = { equals: () => false };"],
-    ["has a method replaced", "const", "eqThing.equals = () => false;"],
-  ])("@impl: registers nothing for an instance that %s", (_, keyword, change) => {
+    [false, "is a variable given another", "let", "eqThing = { equals: () => false };"],
+    [false, "has a method replaced", "const", "eqThing.equals = () => false;"],
+    [false, "has a method replaced by a pattern", "const", "[eqThing.equals] = [() => false];"],
+    [false, "has a method deleted", "const", "delete (eqThing as any).equals;"],
+    [false, "is given to `Object.assign`", "const", "Object.assign(eqThing, {});"],
+    [true, "shares its name with a changed one", "const", "{ let eqThing = 1; eqThing = 2; }"],
+  ])("@impl: registers (%s) an instance that %s", (registered, _, keyword, change) => {
     const code =
       `interface Eq<A> { equals(a: A, b: A): boolean }\n` +
       `interface Thing { n: number }\n` +
@@ -114,7 +118,8 @@ describe("registerInstanceMethodsFromAST — declaration identity", () => {
           ctx.factory.createStringLiteral("Eq<Thing>"),
         ]);
       });
-      expect(getInstanceMethodsForDeclaration(program, firstVarDecl(sf))).toBeUndefined();
+      const entry = getInstanceMethodsForDeclaration(program, firstVarDecl(sf));
+      expect(entry !== undefined).toBe(registered);
     });
   });
 });
