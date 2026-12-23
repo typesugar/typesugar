@@ -77,6 +77,21 @@ export const label = match(ev, { click: () => "click", key: () => "key" }, "type
     });
   });
 
+  it("handlers given by name: none, some and possibly undefined", () => {
+    const { strict, out } = strictRun(`
+import { match } from "@typesugar/std";
+type Ev = { type: "click"; x: number } | { type: "key"; key: string };
+const ev = { type: "click", x: 3 } as Ev;
+const zero = () => "zero";
+const x = (e: { x: number }) => e.x;
+const maybe = (Math.random() < 2 ? () => "maybe" : undefined) as (() => string) | undefined;
+export const byName = match(ev, { click: x, key: zero });
+export const optional = match(ev, { click: maybe, key: zero });
+`);
+    expect(strict).toEqual([]);
+    expect(out).toEqual({ byName: 3, optional: "maybe" });
+  });
+
   it("legacy { Ok, Err } handlers over a tag-discriminated union (start #8)", () => {
     const { strict, out } = strictRun(`
 import { match } from "@typesugar/std";
@@ -134,5 +149,65 @@ describe("match() argument errors carry catalogue codes (docs review r3 guides-b
     expect(String(du[0].message)).toMatch(/missing variants: "?y"?/);
     const ne = src(`export const f = (n: number) => match(n).case(1).then(1);`);
     expect(ne.map((d: { code?: number }) => d.code)).toEqual([9226]);
+  });
+});
+
+// PEP-070 Wave 0: the handler form was the one form of match() that let a
+// missing variant through to a runtime throw. One program per test: each
+// transformCode call builds a TypeScript program.
+describe("object-form match() is exhaustiveness-checked (PEP-070 Wave 0)", () => {
+  const PRELUDE = `import { match } from "@typesugar/std";
+type Shape = { kind: "circle"; r: number } | { kind: "rect"; w: number; h: number } | { kind: "tri"; b: number };
+type Ev = { type: "click" } | { type: "key" };
+type Flag = { ok: true } | { ok: false };
+enum K { A = "a", B = "b" }
+type T = { kind: K.A } | { kind: K.B };
+`;
+  /** The TS9226 text each statement of `lines` reports, in source order. */
+  const missingIn = (lines: string[]) =>
+    (
+      transformCode(PRELUDE + lines.join("\n"), {
+        fileName: path.resolve(here, `__match_handlers_${n++}.ts`),
+      }).diagnostics ?? []
+    )
+      .filter((d: { severity?: string }) => d.severity === "error")
+      .map((d: { code?: number; message?: string }) => {
+        const missing = /missing ((?:variants|cases): [^\n]*)/.exec(String(d.message))?.[1];
+        return `${d.code} ${missing}`;
+      });
+
+  it("reports every member of the tag's union that no handler names", () => {
+    expect(
+      missingIn([
+        `export const a = (s: Shape) => match(s, { circle: (c) => c.r, rect: (x) => x.w });`,
+        `export const b = (s: Shape) => match(s, { circle: (c) => c.r });`,
+        `export const c = (s: Shape) => match(s, { "circle|rect": () => 1 });`,
+        `export const d = (e: Ev) => match(e, { click: () => 1 }, "type");`,
+        `export const e = (t: T) => match(t, { a: () => 1 });`,
+        `export const f = (s: "a" | "b") => match(s, { a: () => 1 });`,
+        `export const g = (n: 1 | 2) => match(n, { 1: () => "one" });`,
+      ])
+    ).toEqual([
+      `9226 variants: "tri" (discriminant: "kind")`,
+      `9226 variants: "rect", "tri" (discriminant: "kind")`,
+      `9226 variants: "tri" (discriminant: "kind")`,
+      `9226 variants: "key" (discriminant: "type")`,
+      `9226 variants: "b" (discriminant: "kind")`,
+      `9226 cases: "b"`,
+      `9226 cases: 2`,
+    ]);
+  });
+
+  it("accepts handlers that cover the type, a _ handler, and a tag that isn't a literal union", () => {
+    expect(
+      missingIn([
+        `export const a = (s: Shape) => match(s, { circle: () => 1, "rect|tri": () => 2 });`,
+        `export const b = (s: Shape) => match(s, { circle: () => 1, _: () => 0 });`,
+        // Narrowing has already ruled "tri" out.
+        `export const c = (s: Shape) => (s.kind === "tri" ? 0 : match(s, { circle: () => 1, rect: () => 2 }));`,
+        `export const d = (b: Flag) => match(b, { true: () => 1, false: () => 0 }, "ok");`,
+        `export const e = (s: string) => match(s, { a: () => 1 });`,
+      ])
+    ).toEqual([]);
   });
 });

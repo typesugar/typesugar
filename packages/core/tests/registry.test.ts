@@ -69,6 +69,52 @@ describe("MacroRegistry", () => {
       expect(registry.getByModuleExport("module-a", "conflicting", "expression")).toBe(macro1);
       expect(registry.getByModuleExport("module-b", "conflicting", "expression")).toBe(macro2);
     });
+
+    it("should throw when a different macro claims the same module and name", () => {
+      const macro1 = defineExpressionMacro({
+        name: "duplicate",
+        module: "module-a",
+        description: "first",
+        expand: (_ctx, callExpr) => callExpr,
+      });
+      const macro2 = defineExpressionMacro({
+        name: "duplicate",
+        module: "module-a",
+        description: "second",
+        expand: (_ctx, callExpr) => callExpr,
+      });
+
+      registry.register(macro1);
+      expect(() => registry.register(macro2)).toThrow(/already registered/);
+      expect(registry.getByModuleExport("module-a", "duplicate", "expression")).toBe(macro1);
+    });
+
+    it("finds a macro by its exportName, not its internal name", () => {
+      const macro = defineExpressionMacro({
+        name: "internalName",
+        module: "typesugar",
+        exportName: "publicName",
+        expand: (_ctx, callExpr) => callExpr,
+      });
+      registry.register(macro);
+
+      expect(registry.getByModuleExport("typesugar", "publicName")).toBe(macro);
+      expect(registry.getByModuleExport("typesugar", "internalName")).toBeUndefined();
+    });
+
+    it("clear() empties the module index too", () => {
+      registry.register(
+        defineExpressionMacro({
+          name: "comptime",
+          module: "typesugar",
+          expand: (_ctx, callExpr) => callExpr,
+        })
+      );
+      (registry as any).clear();
+
+      expect(registry.getByModuleExport("typesugar", "comptime")).toBeUndefined();
+      expect(registry.getExpression("comptime")).toBeUndefined();
+    });
   });
 
   describe("attribute macros", () => {

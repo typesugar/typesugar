@@ -118,14 +118,14 @@ The transformer processes TypeScript source files during compilation:
 
 ### Supported Macro Types
 
-| Type            | Trigger           | Example                        |
-| --------------- | ----------------- | ------------------------------ |
-| Expression      | Function call     | `comptime(() => 1 + 1)`        |
-| Attribute       | Decorator         | `@typeclass`, `@derive`        |
-| Derive          | `@derive()`       | `@derive(Eq, Clone)`           |
-| Tagged Template | Template literal  | `` sql`SELECT * FROM users` `` |
-| Type            | Type reference    | `type X = Add<1, 2>`           |
-| Labeled Block   | Labeled statement | `let: { x << expr }`           |
+| Type            | Trigger          | Example                        |
+| --------------- | ---------------- | ------------------------------ |
+| Expression      | Function call    | `comptime(() => 1 + 1)`        |
+| Attribute       | Decorator        | `@typeclass`, `@derive`        |
+| Derive          | `@derive()`      | `@derive(Eq, Clone)`           |
+| Tagged Template | Template literal | `` sql`SELECT * FROM users` `` |
+| Type            | Type reference   | `type X = Add<1, 2>`           |
+| Labeled Block   | Labeled block    | `let: { x << expr }`           |
 
 ## CLI Usage
 

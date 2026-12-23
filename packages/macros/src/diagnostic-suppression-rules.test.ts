@@ -1461,7 +1461,7 @@ export const after = name.length + top.length;
     expect(reported()).toEqual(["length", "top"]);
   });
 
-  it("suppresses TS2304 on the expression-position preprocessor's __letyield_N tag, right after the comprehension only", () => {
+  it("suppresses TS2304 on the expression-position preprocessor's __labelvalue_N tag, right after the comprehension only", () => {
     // The text arrow-comprehension-preprocess.ts serves for
     // \`(id) => let: {...} yield: ...\` and \`const r = let: {...}\`.
     const { diags, reported } = check(`import "./do.js";
@@ -1469,14 +1469,14 @@ ${DECLS}
 export const g = (id: number) => {
   let: { user << fetchUser(id); }
   yield: user.name;
-  return __letyield_0;
+  return __labelvalue_0;
 };
 let: { a << fetchAge("a"); }
-export const r = __letyield_1;
-export const elsewhere = __letyield_2;
+export const r = __labelvalue_1;
+export const elsewhere = __labelvalue_2;
 `);
     expect(diags.filter((d) => d.code === 2304).length).toBeGreaterThan(2);
-    expect(reported()).toEqual(["__letyield_2"]);
+    expect(reported()).toEqual(["__labelvalue_2"]);
   });
 
   it("reports an ordinary label, and a comprehension label not on a block", () => {
@@ -1493,7 +1493,7 @@ export function f(): void {
   });
 });
 
-describe("JSDocDeriveImport — an import a JSDoc @derive tag uses is not unused (audit F23)", () => {
+describe("JSDocDeriveImport — an import a JSDoc macro tag uses is not unused (audit F23)", () => {
   const rule = createJSDocDeriveImportRule();
 
   /** The unused-import diagnostics of `code` under noUnusedLocals, and which the rule hides. */
@@ -1562,6 +1562,67 @@ describe("JSDocDeriveImport — an import a JSDoc @derive tag uses is not unused
     );
     expect(r.kept.join(" ")).toContain("Ord");
     expect(r.kept.join(" ")).not.toMatch(/\bEq\b/);
+  });
+
+  it("reads the typeclass and every type an @impl or @instance tag spells", () => {
+    const r = unused(
+      [
+        `import { type Show, type Eq, Option } from "typesugar";`,
+        `import type { Point, Line } from "./shapes";`,
+        `/** @impl Show<Option<Point>[]> */`,
+        `export const showPoints = 1;`,
+        `/** @instance Eq<[Line, "Option"]> */`,
+        `export const eqLine = 1;`,
+      ].join("\n")
+    );
+    expect(r.codes.length).toBeGreaterThan(0);
+    expect(r.kept).toEqual([]);
+  });
+
+  it("does not take a property, a literal or prose in an @impl tag for a use", () => {
+    const r = unused(
+      [
+        `import { type Show } from "typesugar";`,
+        `import type { Point } from "./shapes";`,
+        `import type { Line } from "./shapes";`,
+        `import type { Circle } from "./shapes";`,
+        `/** @impl Show<{ Point: "Line" }> like Circle */`,
+        `export const show = 1;`,
+      ].join("\n")
+    );
+    expect(r.kept.join("\n")).toMatch(/Point[^]*Line[^]*Circle/);
+    expect(r.kept.join("\n")).not.toMatch(/Show/);
+  });
+
+  it("hides the report for a macro imported for its tag, on a local function too", () => {
+    const r = unused(
+      [
+        `import { typeclass, impl } from "typesugar";`,
+        `/** @typeclass */`,
+        `export interface Size<A> { size(a: A): number }`,
+        `export function outer() {`,
+        `  /** @impl Size<string> */`,
+        `  const sizeString = 1;`,
+        `  return sizeString;`,
+        `}`,
+      ].join("\n")
+    );
+    expect(r.codes).toContain(6192);
+    expect(r.kept.filter((text) => /typeclass|impl/.test(text))).toEqual([]);
+  });
+
+  it("keeps the report for an import that only shares a tag's name", () => {
+    const r = unused(
+      [
+        `import { deprecated } from "./notes";`,
+        `import { typeclass } from "./school";`,
+        `/** @deprecated */`,
+        `export const a = 1;`,
+        `/** @typeclass */`,
+        `export interface B<A> { x: A }`,
+      ].join("\n")
+    );
+    expect(r.kept.join("\n")).toMatch(/deprecated[^]*typeclass/);
   });
 
   it("keeps every report in a file with no @derive tag", () => {

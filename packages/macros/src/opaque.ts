@@ -349,6 +349,19 @@ function reportRepresentation(
     );
     return;
   }
+  if (value.problem === "partial") {
+    const rename = `ive the property another name and export a function that reads it`;
+    const whole =
+      more.length > 0 ? "Declare it with the type in the tag" : `Write 'value: ${type}'`;
+    ctx.reportError(
+      at,
+      `'value' of @opaque type '${name}' is declared as the 'value' of the type in the tag, '${type}', ` +
+        `but not every value of that type has one, so a read of it gives undefined or throws unless a test comes first. ` +
+        // Written so already: the type is a member's as well, and is read as one.
+        (value.isWhole ? `G${rename}.` : `${whole} and test 'x.value', or g${rename}.`)
+    );
+    return;
+  }
   const write = more.length > 0 ? "Declare it with the type in the tag" : `Write 'value: ${type}'`;
   ctx.reportError(
     at,

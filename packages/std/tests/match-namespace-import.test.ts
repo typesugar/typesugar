@@ -11,14 +11,14 @@ import { describe, it, expect } from "vitest";
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 
-import { transformCode } from "@typesugar/transformer";
+import { transformShared } from "./shared-pipeline.js";
 
 const SHAPE = `type Shape = { kind: "circle"; r: number } | { kind: "square"; s: number };
 declare const sh: Shape;
 `;
 
-function expand(body: string, fileName: string) {
-  const r = transformCode(`import * as std from "@typesugar/std";\n${SHAPE}${body}`, { fileName });
+function expand(body: string) {
+  const r = transformShared(`import * as std from "@typesugar/std";\n${SHAPE}${body}`);
   return {
     errors: r.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
     code: r.code,
@@ -28,8 +28,7 @@ function expand(body: string, fileName: string) {
 describe("match through a namespace import", () => {
   it("object form: std.match(value, handlers) expands", () => {
     const { errors, code } = expand(
-      `export const a = std.match(sh, { circle: (c) => c.r, square: (q) => q.s });`,
-      "match-ns-object.ts"
+      `export const a = std.match(sh, { circle: (c) => c.r, square: (q) => q.s });`
     );
     expect(errors).toEqual([]);
     expect(code).toContain(`=== "circle"`);
@@ -40,8 +39,7 @@ describe("match through a namespace import", () => {
 
   it("fluent form: std.match(value).case(...) expands", () => {
     const { errors, code } = expand(
-      `export const b = std.match(sh).case({ kind: "circle", r }).then(r).case({ kind: "square", s }).then(s);`,
-      "match-ns-fluent.ts"
+      `export const b = std.match(sh).case({ kind: "circle", r }).then(r).case({ kind: "square", s }).then(s);`
     );
     expect(errors).toEqual([]);
     expect(code).not.toContain("std.match(");
@@ -52,8 +50,7 @@ describe("match through a namespace import", () => {
   it("the namespace import stays while something else still uses it", () => {
     const { errors, code } = expand(
       `export const a = std.match(sh, { circle: (c) => c.r, square: (q) => q.s });
-export const E = std.MatchError;`,
-      "match-ns-kept.ts"
+export const E = std.MatchError;`
     );
     expect(errors).toEqual([]);
     expect(code).not.toContain("std.match(");
@@ -62,8 +59,7 @@ export const E = std.MatchError;`,
 
   it("extension call: sh.match(handlers) expands like std.match(sh, handlers)", () => {
     const { errors, code } = expand(
-      `export const c = sh.match({ circle: (c) => c.r, square: (q) => q.s });`,
-      "match-ns-extension.ts"
+      `export const c = sh.match({ circle: (c) => c.r, square: (q) => q.s });`
     );
     expect(errors).toEqual([]);
     expect(code).toContain(`=== "circle"`);
@@ -71,7 +67,7 @@ export const E = std.MatchError;`,
   });
 
   it("bare import: sh.match(handlers) on a value without .match is an extension call, not a chain root", () => {
-    const r = transformCode(
+    const r = transformShared(
       `import { match } from "@typesugar/std";\n${SHAPE}export const d = sh.match({ circle: (c: { r: number }) => c.r, square: (q: { s: number }) => q.s });`,
       { fileName: "match-bare-extension.ts" }
     );
