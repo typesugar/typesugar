@@ -15,6 +15,7 @@
 import * as ts from "typescript";
 import * as path from "path";
 import type { RawSourceMap } from "@typesugar/core";
+import { copyCompilerOptions } from "@typesugar/transformer-core";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 
 /**
@@ -197,10 +198,9 @@ function resolveModule(
   if (result.resolvedModule || options.moduleResolution === ts.ModuleResolutionKind.Bundler) {
     return result;
   }
-  const asBundler = resolve({
-    ...options,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-  });
+  const asBundler = resolve(
+    copyCompilerOptions(options, { moduleResolution: ts.ModuleResolutionKind.Bundler })
+  );
   return asBundler.resolvedModule ? asBundler : result;
 }
 

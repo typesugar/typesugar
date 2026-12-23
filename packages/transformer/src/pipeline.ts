@@ -69,6 +69,7 @@ import {
   type PreprocessedFile,
 } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
@@ -3005,32 +3006,10 @@ export function createPipeline(
   tsconfigPath: string,
   options?: PipelineOptions
 ): TransformationPipeline {
-  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (configFile.error) {
-    throw new Error(
-      `Error reading ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n")}`
-    );
-  }
-
-  // Passing the config file name sets `compilerOptions.configFilePath`,
-  // which comptime's fs project root prefers (the tsconfig's directory).
-  const parsed = ts.parseJsonConfigFileContent(
-    configFile.config,
-    ts.sys,
-    path.dirname(tsconfigPath),
-    undefined,
-    path.resolve(tsconfigPath)
-  );
-
   // Surface tsconfig problems (unknown options, bad `extends`, invalid
   // values) instead of silently building with a half-parsed config.
-  const configErrors = parsed.errors.filter((d) => d.category === ts.DiagnosticCategory.Error);
-  if (configErrors.length > 0) {
-    throw new Error(
-      `Error in ${tsconfigPath}:\n` +
-        configErrors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("\n")
-    );
-  }
+  const parsed = parseTsConfig(tsconfigPath);
+  if (parsed.errors.length > 0) throw new Error(tsConfigErrorText(tsconfigPath, parsed.errors));
 
   // Load the project's typesugar config (typesugar.config.*, package.json
   // "typesugar") searching from the tsconfig's directory, not process.cwd():

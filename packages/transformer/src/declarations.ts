@@ -31,6 +31,7 @@ import type { RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
+import { parseTsConfig } from "./tsconfig-utils.js";
 import {
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
@@ -252,13 +253,7 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   const project = path.resolve(cwd, opts.project ?? "tsconfig.json");
   const configDir = path.dirname(project);
 
-  const configFile = ts.readConfigFile(project, ts.sys.readFile);
-  if (configFile.error) {
-    throw new Error(
-      `typesugar: cannot read ${project}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n")}`
-    );
-  }
-  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, configDir);
+  const parsed = parseTsConfig(project);
   if (parsed.errors.length > 0) {
     throw new Error(
       `typesugar: errors in ${project}:\n${formatDiagnosticsForConsole(parsed.errors)}`

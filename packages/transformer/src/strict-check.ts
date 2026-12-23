@@ -29,6 +29,7 @@ import {
   type RawSourceMap,
 } from "@typesugar/core";
 import {
+  copyCompilerOptions,
   decodeSourceMap,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
@@ -81,7 +82,7 @@ export function typecheckExpandedProgram(params: {
   };
   const program = ts.createProgram(
     params.rootNames,
-    { ...params.options, noEmit: true },
+    copyCompilerOptions(params.options, { noEmit: true }),
     host,
     params.reuse
   );

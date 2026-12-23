@@ -78,6 +78,7 @@ import {
 } from "./pipeline.js";
 import {
   checkExpandedProgram,
+  copyCompilerOptions,
   createPositionMapper,
   ensureTypeRewriteProviders,
   type CheckExpandedProgramResult,
@@ -1643,7 +1644,8 @@ function watch(options: CliOptions): void {
       holdsOutput = opts.noEmitOnError === true;
       if (holdsOutput) {
         // The same object for the same options, by which the emitter knows them.
-        programOptions = withoutHold.get(opts) ?? { ...opts, noEmitOnError: false };
+        programOptions =
+          withoutHold.get(opts) ?? copyCompilerOptions(opts, { noEmitOnError: false });
         withoutHold.set(opts, programOptions);
       }
     }

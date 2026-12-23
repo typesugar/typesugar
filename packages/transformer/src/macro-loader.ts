@@ -108,9 +108,8 @@ function importerDir(fileName: string): string | undefined {
 /**
  * The directories a program's project-wide loads (the @typesugar/std
  * preload) resolve from: the tsconfig's directory when the host set
- * `configFilePath` (tsserver, tsc/ts-patch; the CLI doesn't, since TypeScript
- * 6 then requires an explicit `rootDir`), the directory holding the program's
- * root files, and its current directory.
+ * `configFilePath`, the directory holding the program's root files, and its
+ * current directory.
  */
 function programDirs(program: ts.Program): string[] {
   const dirs: string[] = [];

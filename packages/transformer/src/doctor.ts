@@ -19,6 +19,7 @@ import {
   findConfig,
   loadsTypesugarPlugin,
 } from "./init.js";
+import { parseTsConfig } from "./tsconfig-utils.js";
 
 type TsConfigPlugin = { name?: string; transform?: string; type?: string };
 
@@ -34,12 +35,8 @@ function readTsConfigPlugins(
   if (configFile.error) {
     return { error: ts.flattenDiagnosticMessageText(configFile.error.messageText, " ") };
   }
-  const parsed = ts.parseJsonConfigFileContent(
-    configFile.config,
-    ts.sys,
-    path.dirname(tsconfigPath)
-  );
-  const plugins = (parsed.options.plugins ?? []) as unknown as TsConfigPlugin[];
+  const plugins = (parseTsConfig(tsconfigPath).options.plugins ??
+    []) as unknown as TsConfigPlugin[];
   return { plugins };
 }
 
@@ -717,10 +714,7 @@ function checkSkipLibCheck(cwd: string): DiagnosticCheck {
   }
 
   try {
-    const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-    const config = ts.parseJsonConfigFileContent(configFile.config, ts.sys, cwd);
-
-    if (!config.options.skipLibCheck) {
+    if (!parseTsConfig(tsconfigPath).options.skipLibCheck) {
       return {
         name: "skipLibCheck enabled",
         status: "warn",
@@ -817,13 +811,11 @@ export function tryMacroExpansion(cwd: string, verbose: boolean): DiagnosticChec
       return { name, status: "skip", message: "typesugar is not installed in this project" };
     }
 
-    const configFile = ts.readConfigFile(configPath, ts.sys.readFile);
-    if (configFile.error) {
+    if ("error" in readTsConfigPlugins(configPath)) {
       return { name, status: "skip", message: "Could not read tsconfig.json" };
     }
 
-    const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, cwd);
-    const compilerOptions: ts.CompilerOptions = { ...parsed.options, noEmit: true };
+    const compilerOptions = { ...parseTsConfig(configPath).options, noEmit: true };
 
     const probePath = path.join(cwd, "__typesugar_doctor_probe__.ts");
     const host = ts.createCompilerHost(compilerOptions);
