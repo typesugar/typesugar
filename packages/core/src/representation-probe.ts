@@ -26,6 +26,7 @@
  */
 
 import * as ts from "typescript";
+import { isErrorType } from "./checker-internals.js";
 import { typeInTag } from "./tag-type.js";
 import { declaredRepresentations } from "./type-rewrite-registry.js";
 import { hostOfProgram } from "./typeclass-ref.js";
@@ -74,7 +75,7 @@ export function askValue(
       const type = probe.declaredType(opaque);
       const whole = type && probe.representationOf(type);
       const property = type && checker.getPropertyOfType(type, "value");
-      if (!whole || !property || isError(whole)) return undefined;
+      if (!whole || !property || isErrorType(whole)) return undefined;
       const declared = checker.getTypeOfSymbol(property);
       const own = probe.partsOf(whole).flatMap((t) => {
         const member = checker.getPropertyOfType(t, "value");
@@ -126,7 +127,7 @@ export function askMember(
   return ask(program, opaque, tag, (probe) => {
     const type = probe.declaredType(opaque);
     const whole = type && probe.representationOf(type);
-    if (!whole || isError(whole)) return undefined;
+    if (!whole || isErrorType(whole)) return undefined;
     const parameters = (type as ts.InterfaceType).typeParameters ?? [];
     return probe.partsOf(whole, parameters).map((t) => {
       const parameter = parameters.indexOf(t as ts.TypeParameter);
@@ -197,14 +198,6 @@ function openMember(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined
 
 function isNullish(type: ts.Type): boolean {
   return (type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0;
-}
-
-/** The type of a name that isn't in scope: an `any`, but not one that was written. */
-function isError(type: ts.Type): boolean {
-  return (
-    (type.flags & ts.TypeFlags.Any) !== 0 &&
-    (type as unknown as { intrinsicName?: string }).intrinsicName !== "any"
-  );
 }
 
 // ---------------------------------------------------------------------------

@@ -33,11 +33,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 /**
  * Transform `code` with strict type checking (so `| null` survives in
  * unions), transpile to CommonJS and run it. `@typesugar/std` and its do
- * marker resolve to the real built package.
+ * marker resolve to the real built package, other modules to `opts.modules`.
  */
 export function transformAndRun(
   code: string,
-  opts: { strict?: boolean; compilerOptions?: ts.CompilerOptions } = {}
+  opts: {
+    strict?: boolean;
+    compilerOptions?: ts.CompilerOptions;
+    modules?: Record<string, unknown>;
+  } = {}
 ): ExecResult {
   const fileName = path.resolve(here, "__match_exec.ts");
   const pipeline = sharedPipeline(new Map([[fileName, code]]), fileName, {
@@ -64,6 +68,7 @@ export function transformAndRun(
   const req = (spec: string) => {
     if (spec === "@typesugar/std") return std;
     if (spec === "@typesugar/std/syntax/do") return stdDo;
+    if (opts.modules && spec in opts.modules) return opts.modules[spec];
     throw new Error(`unexpected require(${spec}) in emitted code`);
   };
   let runError: unknown;

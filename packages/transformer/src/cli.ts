@@ -56,6 +56,13 @@ import {
   rewriteProgramLabelExpressions,
   type ProgramLabelRewrite,
 } from "./label-expression-gate.js";
+import {
+  createProjectHost,
+  errorsInProject,
+  stayInProject,
+  useProjectLibs,
+  withProjectDefaults,
+} from "./project-typescript.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
@@ -78,6 +85,7 @@ import {
 } from "./pipeline.js";
 import {
   checkExpandedProgram,
+  copyCompilerOptions,
   createPositionMapper,
   ensureTypeRewriteProviders,
   type CheckExpandedProgramResult,
@@ -619,14 +627,13 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.P
   let errorCount = 0;
   for (const diagnostic of diagnostics) {
     const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
+    const prefix = diagnostic.category === ts.DiagnosticCategory.Error ? "error" : "warning";
+    const coded = `${prefix} TS${diagnostic.code}: ${message}`;
 
     if (diagnostic.file && diagnostic.start !== undefined) {
       const { line, character } = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start);
       const fileName = diagnostic.file.fileName;
-      const prefix = diagnostic.category === ts.DiagnosticCategory.Error ? "error" : "warning";
-      console.error(
-        `${fileName}(${line + 1},${character + 1}): ${prefix} TS${diagnostic.code}: ${message}`
-      );
+      console.error(`${fileName}(${line + 1},${character + 1}): ${coded}`);
       const help =
         program && !isTypesugar(diagnostic)
           ? tsErrorHelp(
@@ -638,7 +645,8 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.P
           : undefined;
       if (help) console.error(`  = help: ${help}`);
     } else {
-      console.error(message);
+      // `nothingChecked` below has no code.
+      console.error(diagnostic.code === 0 ? message : coded);
     }
 
     if (diagnostic.category === ts.DiagnosticCategory.Error) {
@@ -769,10 +777,13 @@ function build(options: CliOptions): void {
   // would skip the emit for them, the macro transformer with it (so nothing
   // is expanded). A emits into a buffer, written when nothing is reported.
   const holdEmit = !noEmit && projectOptions.noEmitOnError === true;
+  // The build info is tsc's: from here, it would say nothing about the files.
+  const noBuildInfo =
+    !noEmit && projectOptions.incremental ? { incremental: false, tsBuildInfoFile: undefined } : {};
   const compilerOptions: ts.CompilerOptions = {
     ...(emitDeclarations
       ? withoutDeclarations(projectOptions, configDir)
-      : { ...projectOptions, ...(noEmit ? { noEmit: true } : {}) }),
+      : { ...projectOptions, ...noBuildInfo, ...(noEmit ? { noEmit: true } : {}) }),
     ...(holdEmit ? { noEmitOnError: false } : {}),
   };
 
@@ -827,7 +838,7 @@ function build(options: CliOptions): void {
   }
 
   // Create compiler host that serves preprocessed content
-  const host = ts.createCompilerHost(compilerOptions);
+  const host = createProjectHost(compilerOptions);
   const originalReadFile = host.readFile.bind(host);
   host.readFile = (fileName) => {
     const resolved = path.resolve(fileName);
@@ -1380,7 +1391,7 @@ function watch(options: CliOptions): void {
   // own errors include ones that only the expansion resolves, and no macro errors.
   // The program gets the options without it, and its output is held until a
   // cycle reports no error.
-  const withoutHold = new WeakMap<ts.CompilerOptions, ts.CompilerOptions>();
+  const programOptionsOf = new WeakMap<ts.CompilerOptions, ts.CompilerOptions>();
   const heldWrites = new Map<string, Parameters<ts.WriteFileCallback>>();
   let holdsOutput = false;
   let compilerHost: ts.CompilerHost | undefined;
@@ -1436,7 +1447,7 @@ function watch(options: CliOptions): void {
     if (files && files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
-    const host = ts.createCompilerHost(program.getCompilerOptions());
+    const host = createProjectHost(program.getCompilerOptions());
     host.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
     const writtenText = writtenTextFor();
     try {
@@ -1585,7 +1596,8 @@ function watch(options: CliOptions): void {
     (diagnostic) => {
       // --check=expanded: A's diagnostics are not reported; the expanded
       // check at the end of the cycle reports A's syntax errors and B's.
-      if (expandedMode) return;
+      const isConfigError = currentProgram?.getConfigFileParsingDiagnostics().includes(diagnostic);
+      if (expandedMode && !isConfigError) return;
       // Filter through diagnostic suppression rules before reporting. This
       // runs after emit; the transform leaves the program's own nodes intact
       // (audit/FABLE-AUDIT-2026-11.md F20 — it used to strip their positions,
@@ -1647,8 +1659,11 @@ function watch(options: CliOptions): void {
     }
   );
 
+  useProjectLibs(host, configPath);
+  stayInProject(configPath);
+
   const origCreateProgram = host.createProgram;
-  host.createProgram = (rootNames, opts, hostObj, oldProgram) => {
+  host.createProgram = (rootNames, opts, hostObj, oldProgram, configErrors = []) => {
     if (options.verbose) {
       console.log("🧊 Recompiling...");
     }
@@ -1656,13 +1671,16 @@ function watch(options: CliOptions): void {
     let programOptions = opts;
     if (opts) {
       holdsOutput = opts.noEmitOnError === true;
-      if (holdsOutput) {
-        // The same object for the same options, by which the emitter knows them.
-        programOptions = withoutHold.get(opts) ?? { ...opts, noEmitOnError: false };
-        withoutHold.set(opts, programOptions);
-      }
+      // The same object for the same options, by which the emitter knows them.
+      programOptions =
+        programOptionsOf.get(opts) ??
+        withProjectDefaults(
+          holdsOutput ? copyCompilerOptions(opts, { noEmitOnError: false }) : opts
+        );
+      programOptionsOf.set(opts, programOptions);
     }
-    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram);
+    const errors = errorsInProject(configErrors, configPath);
+    return origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
   };
 
   const origAfterProgramCreate = host.afterProgramCreate;
@@ -2281,7 +2299,9 @@ function preprocessCommand(options: CliOptions): void {
 
         // Write source map if available
         if (result.map) {
-          fs.writeFileSync(outputPath + ".map", JSON.stringify(result.map));
+          const source = path.relative(path.dirname(outputPath), file).split(path.sep).join("/");
+          const map = { ...result.map, sources: [source] };
+          fs.writeFileSync(outputPath + ".map", JSON.stringify(map));
         }
 
         if (options.verbose) {

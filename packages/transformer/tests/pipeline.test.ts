@@ -46,6 +46,22 @@ describe("TransformationPipeline", () => {
     });
   });
 
+  it("maps a file with `F<A>` and a macro to the text as written", () => {
+    const original = `/** @typeclass */
+export interface Functor<F> {
+  map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
+}
+export const after = 1;
+`;
+    const { code, sourceMap, mapper } = transformCode(original, { fileName: "/test/functor.ts" });
+    expect(code).toContain("Kind<F, A>");
+    expect(mapper.toOriginal(code.indexOf("after ="))).toBe(original.indexOf("after ="));
+    expect(sourceMap).toMatchObject({
+      sources: ["/test/functor.ts"],
+      sourcesContent: [original],
+    });
+  });
+
   describe("TransformationPipeline (project)", () => {
     let pipeline: TransformationPipeline;
 

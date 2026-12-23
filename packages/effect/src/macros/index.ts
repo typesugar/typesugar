@@ -9,7 +9,7 @@
 
 export { serviceAttribute, service, type ServiceMethodInfo } from "./service.js";
 
-export { layerAttribute, layer, type LayerInfo } from "./layer.js";
+export { layerAttribute, layerExpression, layer, type LayerInfo } from "./layer.js";
 
 export {
   getLayerDeclaration,
