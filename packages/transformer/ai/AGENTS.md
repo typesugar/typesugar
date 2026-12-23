@@ -104,7 +104,8 @@ const area = match(shape)
 ```
 
 A name in a pattern always binds: `.case(MAX)` matches every value (TS9231 when
-`MAX` is a constant). Compare in a guard, `.case(v).if(v === MAX)`.
+`MAX` is a constant). Compare in a guard, `.case(v).if(v === MAX)`, or write the
+literal when the type is a union of literals.
 
 For arms that need statements (`return`, `break`, loops), use the statement
 form: a `match:` label on a `switch`, activated by

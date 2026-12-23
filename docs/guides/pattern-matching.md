@@ -77,6 +77,8 @@ Pattern variables don't need pre-declaration — the macro creates properly scop
 A name always binds, even when a constant has the same name: with `const ADMIN = "admin"`,
 `.case(ADMIN)` matches every value. That is a warning ([TS9231](../errors/TS9231.md)). To compare
 with the constant, use a guard, `.case(v).if(v === ADMIN)`, or `.case({ role: v }).if(v === ADMIN)` inside a pattern.
+Where the type lists its values (`"admin" | "user"`), write the literal, `.case("admin")`: a guarded arm doesn't count
+towards covering them.
 
 **Compiles to:**
 

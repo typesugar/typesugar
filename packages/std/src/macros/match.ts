@@ -478,17 +478,6 @@ function notOnlyNames(node: ts.Expression): ts.Expression[] {
   return [node];
 }
 
-/** The names a pattern binds that are written as a value: not `{ name }`, and not a rest. */
-function namesInValuePosition(node: ts.Expression): ts.Identifier[] {
-  if (ts.isIdentifier(node)) return analyzePattern(node).kind === "variable" ? [node] : [];
-  if (ts.isArrayLiteralExpression(node)) return node.elements.flatMap(namesInValuePosition);
-  if (ts.isCallExpression(node)) return node.arguments.flatMap(namesInValuePosition);
-  if (!ts.isObjectLiteralExpression(node)) return [];
-  return node.properties.flatMap((p) =>
-    ts.isPropertyAssignment(p) ? namesInValuePosition(p.initializer) : []
-  );
-}
-
 /** The unsupported sub-patterns of `p` (`p` itself too unless `top`). */
 function nestedUnsupportedPatterns(
   p: PatternInfo,
@@ -2950,7 +2939,12 @@ function expandFluentMatchInner(
   if (nestedUnsupported) return chainExpr;
 
   for (const arm of arms) {
-    warnConstantNames(ctx, arm, namesInValuePosition(arm.pattern), namesInMatch);
+    warnConstantNames(ctx, arm, {
+      scrutineeType: getScrutineeType(ctx, scrutinee),
+      hasElse: elseResult !== undefined,
+      binds: (id) => analyzePattern(id).kind === "variable",
+      taken: namesInMatch,
+    });
   }
 
   // Wave 5: Exhaustiveness check (type-driven, gracefully degrades)

@@ -62,6 +62,17 @@ export const f = (role: string) => match(role).case(ADMIN).then("is " + ADMIN).e
     ["null", `const N = null;`],
     ["a template", "const N = `a`;"],
     ["a wider type", `const N: number = 10;`],
+    ["a wider string", `const N: string = "a";`],
+    ["a wider boolean", `const N: boolean = true;`],
+    ["a wider false", `const N: boolean = false;`],
+    ["a wider null", `const N: string | null = null;`],
+    ["a wider negative number", `const N: number = -1;`],
+    ["a wider bigint", `const N: bigint = 1n;`],
+    ["a wider negative bigint", `const N: bigint = -1n;`],
+    ["a wider template", "const N: string = `a`;"],
+    ["a wider cast", `const N = ("a" as string);`],
+    ["a wider <cast>", `const N = <string>"a";`],
+    ["a wider satisfies", `const N: string = "a" satisfies string;`],
     ["as const", `const N = "a" as const;`],
     ["a declared type", `declare const N: "a";`],
     ["an enum member", `enum E { A, B }\nconst N = E.A;`],
@@ -78,6 +89,8 @@ export const f = (role: string) => match(role).case(ADMIN).then("is " + ADMIN).e
     ["an object", `const N = { a: 1 };`],
     ["a function", `function N() {}`],
     ["a type", `type N = "a";`],
+    ["a wider computed value", `const N: string = String(1);`],
+    ["any member of an enum", `enum E { A = "abc".length }\ndeclare const N: E;`],
     ["nothing", ``],
   ])("says nothing about a name that is %s", (_, declaration) => {
     expect(warned(arm("N", declaration))).toEqual([]);
@@ -102,6 +115,61 @@ export const f = (role: string) => match(role).case(ADMIN).then("is " + ADMIN).e
     expect(warned(arm("Number(A)", consts))).toEqual(["A"]);
     expect(warned(arm("{ A, B, ...rest }", consts))).toEqual([]);
     expect(warned(arm("[_, ...rest]", consts))).toEqual([]);
+    expect(warned(arm("[_, ...[A, { b: B }]]", consts))).toEqual(["A", "B"]);
+  });
+
+  it("is only about a value that can equal the constant", () => {
+    const at = (type: string, pattern: string) =>
+      warned(`const id = "main";
+const wide: string = "main";
+const n = 1;
+type Shape = { kind: "a"; id: number } | { kind: "b"; id: string; at: [string, number] };
+export const f = <T extends string, U>(x: ${type}) => match(x).case(${pattern}).then(1).else(0);`);
+    for (const [type, pattern] of [
+      ["number", "id"],
+      ["boolean | null", "id"],
+      ['"admin" | "user"', "id"],
+      ["{ a: number }", "{ a: id }"],
+      ["{ a: { b: number }[] }", "{ a: [{ b: id }] }"],
+      ["[string, number]", "[n, id]"],
+      ["Shape", "{ at: [n, id] }"],
+    ]) {
+      expect(at(type, pattern), `${type}: ${pattern}`).toEqual([]);
+    }
+    for (const [type, pattern] of [
+      ["string", "id"],
+      ["number | string", "id"],
+      ["any", "id"],
+      ["T", "id"],
+      ['"main" | "user"', "id"],
+      ["Shape", "{ id: id }"],
+      ["Shape", "{ kind: _, at: [id, _] }"],
+      ["{ a?: string }", '{ "a": id }'],
+      ["string[]", "[_, id]"],
+      ["[number, number, string]", "[...most, id]"],
+      ["{ b: string }[]", "[{ b: id }]"],
+      ["{ a: unknown } | { a: { b: 1 } }", "{ a: { b: id } }"],
+      ["Map<string, number>", "{ missing: id }"],
+    ]) {
+      expect(at(type, pattern), `${type}: ${pattern}`).toEqual(["id"]);
+    }
+    expect(at('"main" | "user"', "wide")).toEqual(["wide"]);
+    expect(at("number", "wide")).toEqual([]);
+  });
+
+  it("is not about a name that the arm's guard reads", () => {
+    const chain = (guard: string) => `const n = 0;
+export const f = (x: number, o: { n: number }) => match(x).case(n).if(${guard}).then("big " + n).else("small");`;
+    expect(warned(chain("n > 5"))).toEqual([]);
+    expect(warned(chain("o.n > x"))).toEqual(["n"]);
+  });
+
+  it("is not about the constant that the match gives its value to", () => {
+    expect(
+      warned(
+        `export const ok = match({ k: 1 } as { k: unknown }).case({ k: ok }).then(true).else(true);`
+      )
+    ).toEqual([]);
   });
 
   it("leaves what is compared alone: an enum member, a field of an object, _", () => {
@@ -138,16 +206,61 @@ describe("the comparison that TS9231 offers", () => {
     ["{ role: ADMIN, id }", ".if(id > 1 || id < 0)", ".if(v === ADMIN && (id > 1 || id < 0))"],
     [
       "{ role: ADMIN, id }",
-      ".if(id ? v : id)",
-      ".case({ role: v2, id }).if(v2 === ADMIN && (id ? v : id))",
+      ".if(id ? 1 : id)",
+      ".case({ role: v, id }).if(v === ADMIN && (id ? 1 : id))",
     ],
     ["{ role: ADMIN }", ".as(whole)", ".case({ role: v }).if(v === ADMIN).as(whole)"],
+    ["{ role: ADMIN, v }", "", ".case({ role: v2, v }).if(v2 === ADMIN)"],
+    ["{ role: ADMIN, v2: ONE }", "", ".case({ role: v, v2: v3 }).if(v === ADMIN && v3 === ONE)"],
   ])("turns .case(%s)%s into %s", (pattern, links, expected) => {
     const out = fixed(`const ADMIN = "admin";
 const ONE = 1;
-export const f = (x: any, v: unknown) => match(x).case(${pattern})${links}.then(1).else(0);`);
+export const f = (x: any) => match(x).case(${pattern})${links}.then(1).else(0);`);
     expect(out).toContain(expected);
     expect(out).toContain(".then(1).else(0)");
+  });
+
+  it("doesn't name the value after something else in scope", () => {
+    const out = fixed(`const ADMIN = "admin";
+export const v = 5;
+export const f = (x: unknown) => match(x).case(ADMIN).then(1).else(0);`);
+    expect(out).toContain(".case(v2).if(v2 === ADMIN)");
+  });
+
+  it.each([
+    ["a string", '"admin" | "user"', `"admin"`, "ADMIN", `"admin"`, ["user", "admin"]],
+    ["a number", "1 | -1", `-1`, "ADMIN", `-1`, [1, -1]],
+    ["a boolean", "boolean", `true`, "ADMIN", `true`, [false, true]],
+    ["null", '"user" | null', `null`, "ADMIN", `null`, ["user", null]],
+  ])(
+    "writes the literal where the type lists the values: %s",
+    (_, type, value, pattern, literal, [first, second]) => {
+      const source = `const ADMIN = ${value};
+export const f = (x: ${type}) => match(x).case(${JSON.stringify(first)}).then("first").case(${pattern}).then("second");`;
+      const [{ message }] = diagnose(HEADER + source);
+      expect(message).toContain(`To compare with ADMIN, write its value: .case(${literal})`);
+      expect(message).not.toContain(".else()");
+      const f = transformAndRun(fixed(source)).exports.f as (x: unknown) => string;
+      expect([f(first), f(second)]).toEqual(["first", "second"]);
+    }
+  );
+
+  it("writes a literal and a guard in one arm", () => {
+    const out = fixed(`const ADMIN = "admin";
+const ONE = 1;
+type U = { role: "admin" | "user"; n: number };
+export const f = (x: U) => match(x).case({ role: ADMIN, n: ONE }).if(x.n > 0).then(1).else(0);`);
+    expect(out).toContain('.case({ role: "admin", n: v }).if(v === ONE && x.n > 0)');
+  });
+
+  it("asks for a fallback when the match has none", () => {
+    const help = (end: string) =>
+      diagnose(`${HEADER}const ADMIN = "admin";
+export const f = (x: string) => match(x).case(ADMIN).then(1)${end};`).map((d) => d.message)[0];
+    expect(help("")).toContain(
+      ".case(v).if(v === ADMIN). If no other arm takes the rest, add .else()"
+    );
+    expect(help(".else(0)")).not.toContain("add .else()");
   });
 
   it("compares when it runs", () => {
@@ -167,10 +280,15 @@ export const f = (u: { role: string; id: number }) => match(u)
     ]).toEqual(["admin 2", "no", "no"]);
   });
 
-  it("shows the arm in the message, or the form alone when the arm is long", () => {
+  it("shows the arm in the message, or the form alone when the arm is long or has several lines", () => {
     const help = (pattern: string) =>
       diagnose(HEADER + arm(pattern, `const ADMIN = "admin";`)).map((d) => d.message)[0];
-    expect(help("{\n    role: ADMIN,\n  }")).toContain(".case({ role: v, }).if(v === ADMIN)");
+    expect(help(`{ role: ADMIN, t: "a  b" }`)).toContain(
+      `.case({ role: v, t: "a  b" }).if(v === ADMIN)`
+    );
+    const lines = help("{\n    role: ADMIN, // the role\n    id,\n  }");
+    expect(lines).toContain(".case(v).if(v === ADMIN)");
+    expect(lines).not.toContain("the role");
     const long = help(`{ role: ADMIN, ${"field: _, ".repeat(12)} }`);
     expect(long).toContain(".case(v).if(v === ADMIN)");
     expect(long).not.toContain("field");
