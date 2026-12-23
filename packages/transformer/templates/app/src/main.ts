@@ -10,12 +10,18 @@ import "typesugar/required";
 import { comptime, derive, Eq, Clone, Debug, Json } from "typesugar";
 import { sql } from "@typesugar/sql";
 
-// Compile-time evaluation
-const BUILD_INFO = comptime({
+// Derived methods are opt-in per file: each import makes one family of them available.
+import "@typesugar/std/syntax/eq"; // .equals()
+import "@typesugar/std/syntax/clone"; // .clone()
+import "@typesugar/std/syntax/debug"; // .debug()
+import "@typesugar/std/syntax/json"; // .toJson()
+
+// Compile-time evaluation. Reading the environment needs permission.
+const BUILD_INFO = comptime({ env: "read" }, () => ({
   version: "1.0.0",
   buildTime: new Date().toISOString(),
   environment: process.env.NODE_ENV ?? "development",
-});
+}));
 
 console.log("Build info:", BUILD_INFO);
 

@@ -71,13 +71,13 @@ function rawTemplateTextFromSource(node: ts.NoSubstitutionTemplateLiteral): stri
 }
 
 // ============================================================================
-// HTML Tagged Template with XSS Protection
+// HTML Tagged Template
 // ============================================================================
 
 export const htmlMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
   name: "html",
   module: "@typesugar/strings",
-  description: "Create HTML with automatic XSS escaping",
+  description: "Create HTML, escaping values for text and quoted attributes",
 
   expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
     const factory = ctx.factory;
@@ -132,7 +132,7 @@ export const htmlMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
 export const fmtMacro: TaggedTemplateMacroDef = defineTaggedTemplateMacro({
   name: "fmt",
   module: "@typesugar/strings",
-  description: "Printf-style formatting with type checking",
+  description: "Printf-style formatting",
 
   expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
     const factory = ctx.factory;

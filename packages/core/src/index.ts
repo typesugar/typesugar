@@ -319,6 +319,7 @@ export {
   getTypeRewriteForDeclaration,
   getTypeRewriteForSymbol,
   getTypeRewriteForType,
+  getMemberRewrites,
   getTypeRewritesWithin,
   getTypeRewriteDeclarations,
   forEachTypeWithin,

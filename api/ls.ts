@@ -16,6 +16,10 @@
  *     sourceMap?: object,   // for diagnostic position filtering
  *     original?: string,    // original source (for diagnostic filtering)
  *   }
+ *
+ * `fileName` is ignored: the code is always checked as `input.ts`. The files here
+ * are shared by every request to a warm instance, so a name chosen by the client
+ * could replace one that other visitors' code is checked against.
  */
 
 import type { VercelRequest, VercelResponse } from "@vercel/node";
@@ -27,25 +31,22 @@ import { createPositionMapperCore, type PositionMapperCore } from "@typesugar/tr
 // Persistent Language Service (survives across warm Vercel invocations)
 // ---------------------------------------------------------------------------
 
-interface VirtualFile {
-  content: string;
-  version: number;
-}
-
-const files = new Map<string, VirtualFile>();
 const INPUT_FILE = path.resolve("input.ts");
 
-function setFile(name: string, content: string): void {
-  const resolved = path.resolve(name);
-  const existing = files.get(resolved);
-  if (existing) {
-    if (existing.content === content) return; // no change
-    existing.content = content;
-    existing.version++;
-  } else {
-    files.set(resolved, { content, version: 1 });
-  }
+/** The code being checked, as `INPUT_FILE`. Every other file is read from disk. */
+let input = "";
+let inputVersion = 0;
+
+function setInput(code: string): void {
+  if (code === input) return;
+  input = code;
+  inputVersion++;
 }
+
+/** Longest `original` accepted: what /api/compile accepts. */
+const MAX_ORIGINAL_LENGTH = 100_000;
+/** Longest `code` accepted: macros can expand `original` to several times its length. */
+const MAX_CODE_LENGTH = 1_000_000;
 
 // pnpm doesn't hoist peer deps — effect lives under packages/effect/node_modules
 const EXTRA_NODE_MODULES = [
@@ -72,30 +73,16 @@ const defaultHost = ts.createCompilerHost(compilerOptions);
 
 const lsHost: ts.LanguageServiceHost = {
   getScriptFileNames: () => [INPUT_FILE],
-  getScriptVersion: (fileName) => {
-    const file = files.get(fileName);
-    return file ? String(file.version) : "0";
-  },
+  getScriptVersion: (fileName) => (fileName === INPUT_FILE ? String(inputVersion) : "0"),
   getScriptSnapshot: (fileName) => {
-    const file = files.get(fileName);
-    if (file) return ts.ScriptSnapshot.fromString(file.content);
-    // Fall through to real filesystem for node_modules types
-    const content = ts.sys.readFile(fileName);
-    if (content !== undefined) return ts.ScriptSnapshot.fromString(content);
-    return undefined;
+    const content = fileName === INPUT_FILE ? input : ts.sys.readFile(fileName);
+    return content === undefined ? undefined : ts.ScriptSnapshot.fromString(content);
   },
   getCurrentDirectory: () => path.resolve("."),
   getCompilationSettings: () => compilerOptions,
   getDefaultLibFileName: (options) => defaultHost.getDefaultLibFileName(options),
-  fileExists: (fileName) => {
-    if (files.has(fileName)) return true;
-    return ts.sys.fileExists(fileName);
-  },
-  readFile: (fileName) => {
-    const file = files.get(fileName);
-    if (file) return file.content;
-    return ts.sys.readFile(fileName);
-  },
+  fileExists: (fileName) => fileName === INPUT_FILE || ts.sys.fileExists(fileName),
+  readFile: (fileName) => (fileName === INPUT_FILE ? input : ts.sys.readFile(fileName)),
   getDirectories: (dirPath) => ts.sys.getDirectories(dirPath),
   directoryExists: (dirPath) => ts.sys.directoryExists(dirPath),
 
@@ -153,20 +140,12 @@ function serializeDiagnostic(d: ts.Diagnostic): SerializedDiagnostic {
   };
 }
 
-// TS error codes that are almost always false positives from macro expansions
-const SUPPRESSED_CODES = new Set([
-  2304, // Cannot find name 'x' — match/do-notation bindings
-  2552, // Cannot find name 'x'. Did you mean 'y'? — same
-  2503, // Cannot find namespace — macro-generated references
-]);
-
 function filterDiagnostics(
   diags: readonly ts.Diagnostic[],
   mapper: PositionMapperCore | null
 ): SerializedDiagnostic[] {
   const result: SerializedDiagnostic[] = [];
   for (const d of diags) {
-    if (SUPPRESSED_CODES.has(d.code)) continue;
     // Suppress diagnostics in macro-generated code
     if (mapper && d.start !== undefined) {
       const origPos = mapper.toOriginal(d.start);
@@ -184,24 +163,21 @@ function filterDiagnostics(
 function handleMethod(
   method: string,
   code: string,
-  fileName: string,
   position: number | undefined,
   mapper: PositionMapperCore | null
 ): unknown {
-  // Update the virtual file
-  setFile(fileName, code);
-  const resolved = path.resolve(fileName);
+  setInput(code);
 
   switch (method) {
     case "getDiagnostics": {
-      const syntactic = ls.getSyntacticDiagnostics(resolved);
-      const semantic = ls.getSemanticDiagnostics(resolved);
+      const syntactic = ls.getSyntacticDiagnostics(INPUT_FILE);
+      const semantic = ls.getSemanticDiagnostics(INPUT_FILE);
       return filterDiagnostics([...syntactic, ...semantic], mapper);
     }
 
     case "getCompletions": {
       if (position === undefined) return null;
-      const result = ls.getCompletionsAtPosition(resolved, position, {
+      const result = ls.getCompletionsAtPosition(INPUT_FILE, position, {
         includeCompletionsForModuleExports: false,
         includeCompletionsWithInsertText: true,
       });
@@ -221,7 +197,7 @@ function handleMethod(
 
     case "getQuickInfo": {
       if (position === undefined) return null;
-      const info = ls.getQuickInfoAtPosition(resolved, position);
+      const info = ls.getQuickInfoAtPosition(INPUT_FILE, position);
       if (!info) return null;
       return {
         kind: info.kind,
@@ -233,16 +209,16 @@ function handleMethod(
 
     case "getDefinition": {
       if (position === undefined) return null;
-      const defs = ls.getDefinitionAtPosition(resolved, position);
+      const defs = ls.getDefinitionAtPosition(INPUT_FILE, position);
       if (!defs) return null;
       return defs
-        .filter((d) => d.fileName === resolved)
+        .filter((d) => d.fileName === INPUT_FILE)
         .map((d) => ({ textSpan: d.textSpan, fileName: d.fileName }));
     }
 
     case "getSignatureHelp": {
       if (position === undefined) return null;
-      const help = ls.getSignatureHelpItems(resolved, position, {});
+      const help = ls.getSignatureHelpItems(INPUT_FILE, position, {});
       if (!help) return null;
       return {
         selectedItemIndex: help.selectedItemIndex,
@@ -275,12 +251,18 @@ interface RateLimitEntry {
 }
 const limits = new Map<string, RateLimitEntry>();
 const RATE_WINDOW = 60_000;
+const RATE_MAX_ENTRIES = 1000;
 const RATE_MAX = 300; // higher than compile — LS gets called more frequently
 
 function isAllowed(ip: string): boolean {
   const now = Date.now();
   const entry = limits.get(ip);
   if (!entry || now - entry.windowStart > RATE_WINDOW) {
+    if (limits.size >= RATE_MAX_ENTRIES) {
+      for (const [key, { windowStart }] of limits) {
+        if (now - windowStart > RATE_WINDOW) limits.delete(key);
+      }
+    }
     limits.set(ip, { count: 1, windowStart: now });
     return true;
   }
@@ -318,36 +300,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     });
   }
 
-  const {
-    method,
-    code,
-    fileName = "input.ts",
-    position,
-    sourceMap,
-    original,
-  } = body as {
+  const { method, code, position, sourceMap, original } = body as {
     method: string;
     code: string;
-    fileName?: string;
     position?: number;
     sourceMap?: unknown;
     original?: string;
   };
 
+  if (code.length > MAX_CODE_LENGTH || String(original ?? "").length > MAX_ORIGINAL_LENGTH) {
+    return res.status(413).json({ error: "Code exceeds the size limit" });
+  }
+
   // Build position mapper for diagnostic filtering (if source map provided)
   let mapper: PositionMapperCore | null = null;
   if (sourceMap && original) {
-    mapper = createPositionMapperCore(
-      sourceMap as Parameters<typeof createPositionMapperCore>[0],
-      original,
-      code
-    );
+    try {
+      mapper = createPositionMapperCore(
+        sourceMap as Parameters<typeof createPositionMapperCore>[0],
+        original,
+        code
+      );
+    } catch {
+      return res.status(400).json({ error: "`sourceMap` is not a source map" });
+    }
   }
 
   const start = performance.now();
 
   try {
-    const result = handleMethod(method, code, fileName, position, mapper);
+    const result = handleMethod(method, code, position, mapper);
     const elapsed = Math.round(performance.now() - start);
 
     res.setHeader("X-LS-Time-Ms", String(elapsed));

@@ -42,7 +42,15 @@ M.comptime(() => ...);
 // Via renamed import
 import { comptime as ct } from "typesugar";
 ct(() => ...);
+
+// Via a file of your own that says: export { comptime } from "typesugar";
+import { comptime } from "./prelude";
+comptime(() => 1 + 2);
 ```
+
+The namespace form is for expression macros called as `M.name(...)`. A tagged template (`` M.regex`a+` ``), a decorator (`@M.derive(Eq)`) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name.
+
+A file of your own that re-exports macros still runs: `import { comptime } from "./prelude"` becomes `import "./prelude"` once every use has expanded.
 
 **Registration:**
 

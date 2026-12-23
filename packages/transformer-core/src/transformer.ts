@@ -66,6 +66,7 @@ import {
 import {
   recordMacroImport,
   cleanupMacroImports,
+  runsReexportingFile,
   removeErasableSyntaxImports,
   removeLabelImports,
   resolveModuleSpecifier,
@@ -1264,7 +1265,14 @@ class MacroTransformer {
     if (collapsed !== newStatements) modified = true;
 
     let cleanedStatements = ts.isSourceFile(node)
-      ? cleanupMacroImports(this.ctx.factory, this.macroImportSpecifiers, collapsed, this.verbose)
+      ? cleanupMacroImports(
+          this.ctx.factory,
+          this.macroImportSpecifiers,
+          collapsed,
+          this.verbose,
+          (decl, macros) =>
+            runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros)
+        )
       : collapsed;
     // `import "typesugar/required";` did its job: this file was transformed.
     if (ts.isSourceFile(node)) {

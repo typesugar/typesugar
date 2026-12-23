@@ -427,6 +427,16 @@ describe("classifyInlineFailure", () => {
     expect(classifyInlineFailure(block)).toBe("loop");
   });
 
+  it("detects do-while loop", () => {
+    const block = parseBlock(`{ do { x--; } while (x > 0); return x; }`);
+    expect(classifyInlineFailure(block)).toBe("loop");
+  });
+
+  it("detects a plain for (;;) loop", () => {
+    const block = parseBlock(`{ for (let i = 0; i < 3; i++) { use(i); } return 0; }`);
+    expect(classifyInlineFailure(block)).toBe("loop");
+  });
+
   it("detects for-of loop", () => {
     const block = parseBlock(`{ for (const x of items) {} return 0; }`);
     expect(classifyInlineFailure(block)).toBe("loop");
@@ -452,6 +462,11 @@ describe("classifyInlineFailure", () => {
     expect(classifyInlineFailure(block)).toBeNull();
   });
 
+  it("detects statements with no return", () => {
+    const block = parseBlock(`{ log("hello"); }`);
+    expect(classifyInlineFailure(block)).toBe("no return statement");
+  });
+
   it("detects nested try/catch in if statement", () => {
     const block = parseBlock(`{ if (x) { try { } catch(e) {} } return 0; }`);
     expect(classifyInlineFailure(block)).toBe("try/catch");
@@ -474,8 +489,7 @@ describe("classifyInlineFailureDetailed", () => {
   it("provides canFlatten info for flattenable early returns", () => {
     const block = parseBlock(`{ if (x) { return 1; } return 2; }`);
     const result = classifyInlineFailureDetailed(block);
-    expect(result.reason).toMatch(/early return/);
-    // canFlatten depends on the flattening analysis
+    expect(result).toEqual({ reason: "early return (flattenable)", canFlatten: true });
   });
 
   it("simple return is inlineable", () => {
@@ -498,22 +512,20 @@ describe("classifyInlineFailureDetailed", () => {
 // ============================================================================
 
 describe("getInlineFailureHelp", () => {
-  const reasons: InlineFailureReason[] = [
-    "early return",
-    "early return (flattenable)",
-    "try/catch",
-    "loop",
-    "mutable variable",
-    "throw statement",
-    "no return statement",
-    "expression statement",
+  const reasons: [InlineFailureReason, string][] = [
+    ["early return", "Extract early-return"],
+    ["early return (flattenable)", "ternary"],
+    ["try/catch", "error handling"],
+    ["loop", "Array methods"],
+    ["mutable variable", "const bindings"],
+    ["throw statement", "Result type"],
+    ["no return statement", "Add a return statement"],
+    ["expression statement", "side effects"],
   ];
 
-  for (const reason of reasons) {
+  for (const [reason, advice] of reasons) {
     it(`provides help text for "${reason}"`, () => {
-      const help = getInlineFailureHelp(reason);
-      expect(typeof help).toBe("string");
-      expect(help.length).toBeGreaterThan(0);
+      expect(getInlineFailureHelp(reason)).toContain(advice);
     });
   }
 

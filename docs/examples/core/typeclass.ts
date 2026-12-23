@@ -6,7 +6,7 @@ import { summon, implicit } from "typesugar";
 import type { Show } from "typesugar";
 
 // @typeclass uses JSDoc syntax — /** @typeclass */ on interface, /** @impl TC<T> */ on instances
-// 👀 Check JS Output to see the zero-cost compilation — generated registry and summon() resolution!
+// 👀 Check JS Output to see the zero-cost compilation: summon() becomes the instance itself
 
 /** @typeclass */
 interface Pretty<A> {
@@ -34,7 +34,7 @@ function pretty<A>(value: A, P: Pretty<A> = implicit()): string {
 
 // Each call resolves to the correct instance automatically:
 console.log("pretty(42):", pretty(42));
-console.log('pretty("hi"):', pretty("hello"));
+console.log('pretty("hello"):', pretty("hello"));
 
 // Your own types: @derive generates an instance from the type's structure, for
 // a typeclass whose module registers a derivation (std's Show does; Pretty

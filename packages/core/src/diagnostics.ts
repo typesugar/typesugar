@@ -1223,10 +1223,17 @@ The uses typesugar doesn't rewrite:
    xs.map((x) => m.plus(x)).
 3. A member with no companion function exported from the declaring module.
    Export one: export function plus(a: Meters, b: Meters): Meters { ... }
-4. A value whose type is a union or intersection of an @opaque type and another
-   type, or a mapped view of one (Readonly<Box<number>>), and a method on a
-   type parameter (<T extends Meters>(x: T) => x.plus(x)). Narrow it, or use
-   the type itself.
+   A reserved word (export { within as in }) can't be imported: use another name.
+4. A member of a type that only includes the @opaque one. For a mapped view
+   (Readonly<Box<number>>), an interface that extends it, or two @opaque types
+   that both have the method, say which type you mean:
+     (b as Box<number>).value
+   The same goes for a method of a union that no single call of the companion
+   function takes:
+     (o as Option<number | string>).toArray()  // o: Option<number> | Option<string>
+   With a type that has the member at run time (Box<number> | { value: number },
+   or the same with &) no single read is right: a cast would give the wrong
+   value for the other type. Make both values the same type first.
 5. A method call after a ?. (o?.total.plus(m)). Test the value first:
      o && o.total.plus(m)
 6. A value whose type is known only once a macro has run. Give it a type, then
@@ -1236,8 +1243,12 @@ The uses typesugar doesn't rewrite:
      const n: Num = yield* s.size(); n.value        // a @service tag in a @layer
    In a contract, convert result instead:
      ensures: { (result as unknown as number) >= 0 }
+   Where another variable in scope has a name that match or let: binds, the
+   code inside is typed by that variable: a member can be erased by the wrong
+   type, and one of a narrowed or branded value is left. Rename one of them:
+     let: { b << records; } yield: b.value  // and const b = Box(1) outside
 7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
-   delete b.value.
+   delete b.value. Or a member of super.
 8. A method of a library's type that no import specifier reaches: the library's
    exports leave out the module that declares it. Export the companions from an
    entry of the library, next to the type.

@@ -2,16 +2,14 @@
 
 > 📖 **Full documentation:** [Architecture](https://typesugar.org/architecture). The microsite is the canonical reference; this README is a quickstart.
 
-Browser-compatible transformation core for typesugar macro expansion.
+The macro transformation itself: one file in, plain TypeScript out. It runs in Node and, with shims for four Node modules, in a browser.
 
 ## Overview
 
-This package provides the core macro transformation logic with **zero Node.js dependencies**. It can run in any JavaScript environment: browsers, Node.js, Deno, Bun, Web Workers, etc.
-
-The main `@typesugar/transformer` package depends on this for the actual transformation logic, while adding Node.js-specific features like file caching, macro package loading, the `typesugar` CLI, the Node loader and the editor plugin.
+`@typesugar/transformer` runs this package over whole projects, and adds file caching, macro package loading, the `typesugar` CLI, the Node loader and the editor plugin. Use this package directly to transform code held in memory, as the playground and macro tests do.
 
 ```
-@typesugar/transformer-core    ← Pure transformation (this package)
+@typesugar/transformer-core    ← Transforms one file (this package)
           ↑
 @typesugar/transformer         ← Node.js pipeline (CLI, loader, caching)
 @typesugar/playground          ← Browser bundle (interactive playground)
@@ -58,29 +56,47 @@ const result = transformCode(code, {
 });
 ```
 
-### Using MacroTransformer Directly
+### With your own program
 
-For advanced use cases, you can use `MacroTransformer` directly:
+Without `program`, `transformCode` sees one file: imports don't resolve and the standard library's types are missing. Rewrites that depend on types (extension methods, typeclass instances, operators) need a program that contains the file:
 
 ```typescript
 import * as ts from "typescript";
-import { MacroTransformer } from "@typesugar/transformer-core";
-import { MacroContextImpl, HygieneContext } from "@typesugar/core";
+import { transformCode } from "@typesugar/transformer-core";
+import "@typesugar/macros";
 
-const transformer = new MacroTransformer(ctx, verbose, expansionTracker);
-const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));
+const fileName = "/project/src/main.ts";
+const options: ts.CompilerOptions = {
+  strict: true,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+};
+// `true` sets parent nodes, which macros need.
+const program = ts.createProgram([fileName], options, ts.createCompilerHost(options, true));
+
+const result = transformCode(program.getSourceFile(fileName)!.text, { program, fileName });
 ```
 
 ## API
 
 ### `transformCode(code, options?)`
 
-Transform TypeScript/JavaScript code with macro expansion.
+Expand the macros in one file.
 
 **Parameters:**
 
 - `code: string` — Source code to transform
-- `options?: TransformCodeOptions` — Optional configuration
+- `options?: TransformCodeOptions`:
+
+| Option            | Default                          | Meaning                                                                                                      |
+| ----------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `fileName`        | `input.ts` (`input.tsx` for JSX) | Name in diagnostics and source maps. A `.js` or `.jsx` name also needs `compilerOptions: { allowJs: true }`. |
+| `program`         | a one-file program               | A program that contains `fileName` with the same text as `code`                                              |
+| `compilerHost`    | an in-memory host                | Host for the one-file program; ignored with `program`                                                        |
+| `compilerOptions` | permissive, ESM, `strict` off    | Options for the one-file program; ignored with `program`                                                     |
+| `trackExpansions` | `false`                          | Return `expansions`                                                                                          |
+| `strictOutput`    | `false`                          | Type-check the output and report errors as warnings                                                          |
+| `verbose`         | `false`                          | Log each expansion to the console                                                                            |
 
 **Returns:** `TransformCodeResult`
 
@@ -96,38 +112,27 @@ interface TransformCodeResult {
 }
 ```
 
-### `MacroTransformer`
+### Position mapping
 
-The core transformation visitor class. Handles all macro types:
+`result.mapper` converts offsets between the original and the transformed text. The functions behind it are exported for callers that hold a source map of their own:
 
-- Expression macros (`staticAssert()`, `comptime()`, `pipe()`)
-- Attribute macros (`@tailrec`, `@derive`)
-- JSDoc macros (`@typeclass`, `@impl`, `@derive`)
-- Derive macros (trait generation)
-- Tagged template macros
+- `createPositionMapper` and `createPositionMapperCore`
+- `composeSourceMaps`, `composeSourceMapChain`
+- `decodeSourceMap`, `findOriginalPosition`, `findGeneratedPosition`
 
-### Source Map Utilities
+### The `typesugar/required` guard
 
-```typescript
-import {
-  composeSourceMaps,
-  decodeSourceMap,
-  findOriginalPosition,
-  findGeneratedPosition,
-  createPositionMapper,
-} from "@typesugar/transformer-core";
-```
+- `isRequiredGuardModule(specifier)`: is this import the guard?
+- `isCoveredByRequiredGuard`: does a file have the guard, or load a source file that has it?
+- `REQUIRED_GUARD_MODULE`: `"typesugar/required"`
 
-## Browser Compatibility
+### Everything else
 
-This package has no Node.js dependencies:
+The remaining exports (`MacroTransformer`, `checkExpandedProgram`, the specialisation and JSDoc macro functions) are shared with `@typesugar/transformer` and change without notice.
 
-- ✅ No `fs` — in-memory file system
-- ✅ No `path` — path operations abstracted
-- ✅ No `process` — environment detection via feature checks
-- ✅ Tree-shakeable — unused code eliminated by bundlers
+## In a browser
 
-The package is used by `@typesugar/playground` to power the interactive playground on the documentation site.
+This package and the ones it depends on import Node's `path`, `fs`, `crypto` and `vm`, so a browser bundle has to alias those to shims. The playground does this: see [its build configuration](https://github.com/typesugar/typesugar/blob/main/packages/playground/tsup.config.ts) and [its shims](https://github.com/typesugar/typesugar/tree/main/packages/playground/src/browser-shims).
 
 ## License
 
