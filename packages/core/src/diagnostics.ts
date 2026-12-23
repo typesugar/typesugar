@@ -1198,6 +1198,58 @@ exhaustiveness-checked; a missing handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
 };
 
+export const TS9228: DiagnosticDescriptor = {
+  code: 9228,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate:
+    "'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time",
+  explanation: `A value of an @opaque type is its underlying value at run time: the members
+its interface declares don't exist on it. typesugar rewrites each use of one
+(b.value becomes b, o.map(f) becomes a call of the companion function). The
+same goes for the methods of an @adt type's variants. This use was left in
+the generated code, where it reads undefined or throws.
+
+Reported when the expanded code is checked (typesugar check --check=expanded,
+and the checks that use it).
+
+The uses typesugar doesn't rewrite:
+1. Inside the module that declares the type. Convert there instead:
+     export const double = (b: Box<number>) => Box((b as unknown as number) * 2);
+2. Destructuring, a key in brackets, or a method that isn't called:
+   const { value } = b, b["value"], xs.map(m.plus). Write b.value, or
+   xs.map((x) => m.plus(x)).
+3. A member with no companion function exported from the declaring module.
+   Export one: export function plus(a: Meters, b: Meters): Meters { ... }
+4. A value whose type is a union or intersection of an @opaque type and another
+   type, or a mapped view of one (Readonly<Box<number>>), and a method on a
+   type parameter (<T extends Meters>(x: T) => x.plus(x)). Narrow it, or use
+   the type itself.
+5. A method call after a ?. (o?.total.plus(m)). Test the value first:
+     o && o.total.plus(m)
+6. A value whose type is known only once a macro has run. Give it a type, then
+   read it:
+     const b: Box<number> = match(job)...; b.value  // also what match, let: bind
+     const c: Num = a + b; c.value                  // an operator with an @op
+     const n: Num = yield* s.size(); n.value        // a @service tag in a @layer
+   In a contract, convert result instead:
+     ensures: { (result as unknown as number) >= 0 }
+7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
+   delete b.value.
+8. A method of a library's type that no import specifier reaches: the library's
+   exports leave out the module that declares it. Export the companions from an
+   entry of the library, next to the type.
+
+Not reported: a value used as a structural type. TypeScript accepts a Box where
+{ value: number } is expected, for T extends { value: number }, and in a spread
+({ ...box }), but at run time it has no such member, so the code that receives
+it reads undefined or throws. Pass an object that has the member:
+  total([{ value: box.value }])
+or write the function for the type itself:
+  (xs: Box<number>[]) => xs.reduce((sum, x) => sum + x.value, 0)`,
+  seeAlso: "https://typesugar.org/errors/TS9228",
+};
+
 // ============================================================================
 // Error Catalog: HKT Issues (9300-9399)
 // ============================================================================
@@ -1693,6 +1745,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9225, TS9225],
   [9226, TS9226],
   [9227, TS9227],
+  [9228, TS9228],
   [9229, TS9229],
 
   // HKT Issues (9300-9399)
