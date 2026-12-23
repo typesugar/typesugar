@@ -68,13 +68,13 @@ function writtenIn(checker: ts.TypeChecker, node: ts.TypeNode, scope: Scope): re
   const arg = scope.args.get(type);
   if (arg) return writtenOf(checker, arg.of, arg.in);
 
-  const name = ts.isTypeReferenceNode(node) ? entityText(node.typeName) : undefined;
+  const reference = referencedName(node);
+  const name = reference && entityText(reference);
   let parts: readonly Written[] | undefined;
   // By the name written: in `type R<T> = AB<T>` the checker calls `AB<T>` an `R<T>`.
   const alias = aliasNamedBy(checker, node);
   if (alias) {
-    const nodes = ts.isTypeReferenceNode(node) ? node.typeArguments : undefined;
-    parts = writtenInAlias(checker, alias, nodes, scope);
+    parts = writtenInAlias(checker, alias, (node as ts.NodeWithTypeArguments).typeArguments, scope);
   } else if (ts.isIntersectionTypeNode(node)) {
     parts = node.types
       .map((n) => writtenIn(checker, n, scope))
@@ -214,13 +214,20 @@ function placeMembers(
   };
 }
 
+/** The name in `All<T>`, `Shapes.All` or `import("./shapes").All`. */
+function referencedName(node: ts.TypeNode): ts.EntityName | undefined {
+  if (ts.isTypeReferenceNode(node)) return node.typeName;
+  return ts.isImportTypeNode(node) && !node.isTypeOf ? node.qualifier : undefined;
+}
+
 /** The type alias that a reference names, through imports. */
 function aliasNamedBy(
   checker: ts.TypeChecker,
   node: ts.TypeNode
 ): ts.TypeAliasDeclaration | undefined {
-  if (!ts.isTypeReferenceNode(node) || isSyntheticNode(node)) return undefined;
-  let symbol = checker.getSymbolAtLocation(node.typeName);
+  const name = referencedName(node);
+  if (!name || isSyntheticNode(node)) return undefined;
+  let symbol = checker.getSymbolAtLocation(name);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   return symbol?.declarations?.find(ts.isTypeAliasDeclaration);
 }

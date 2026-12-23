@@ -506,6 +506,28 @@ const result = [
     ]);
   });
 
+  it("Ord follows the order of a union that is named through `import(…)`", () => {
+    fs.writeFileSync(
+      path.join(dir, "levels.ts"),
+      `export interface Low { level: "low" }
+export interface High { level: "high" }
+export type Level<T> = Low | High | { level: "top"; n: T };
+export type Reversed<T> = { level: "top"; n: T } | High | Low;
+`
+    );
+    expect(
+      outcome(
+        "import-type-order",
+        `import { derived } from "typesugar";
+type Up = import("./levels.js").Level<number>;
+type Down = import("./levels.js").Reversed<number>;
+export const up = derived<Ord<Up>>();
+export const down = derived<Ord<Down>>();
+const result = [up, down].map((o) => o.compare({ level: "low" }, { level: "high" }));`
+      )
+    ).toEqual([-1, 1]);
+  });
+
   it("a type whose values are functions, and a copy without a #private member, are refused", () => {
     const callable = `interface H { (e: string): void; id: number }\n`;
     for (const tc of ["Eq", "Ord", "Hash", "Clone", "TypeGuard", "Default"]) {
