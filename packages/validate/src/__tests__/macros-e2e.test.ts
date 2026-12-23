@@ -105,11 +105,17 @@ const DECLARATIONS = `
   export type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
   export interface Tree { value: number; children: Tree[] }
   export interface Even { odd?: Odd } export interface Odd { n: number; even?: Even }
+  export interface Graph { edges: Map<string, Graph> }
   export interface Address { street: string; city: string; zip: string; country: string }
   export interface Order { from: Address; to: Address; via: Address[] }
   export interface Tagged { (a: number): string; tag: string }
+  export interface Settings extends Record<string, unknown> { x?: string }
+  export class Hidden { #x?: number }
+  export interface AppError extends Error { [k: string]: unknown }
   export interface Command extends Function { tag: string }
   export interface TypeOf<T> extends Function { new (...args: any[]): T }
+  const AnyBase: any = Object;
+  export class Mixed extends AnyBase { own = 1 }
   export class Point { static origin = 0; constructor(public x: number) {} }
   export type UserId = string & { readonly __brand: "UserId" };
   declare global { interface Date { addedByTheProgram(): Date } }
@@ -119,6 +125,9 @@ const tagged = Object.assign((a: number) => String(a), { tag: "t" });
 class Point {
   static origin = 0;
   constructor(public x: number) {}
+}
+class Mixed {
+  own = 1;
 }
 const address = { street: "s", city: "c", zip: "z", country: "AU" };
 
@@ -193,13 +202,74 @@ const TYPES: [type: string, accepts: unknown[], rejects: unknown[]][] = [
   // Only `ab…z` falls under both patterns.
   ["{ [k: `a${string}` & `${string}z`]: number }", [{ abz: 1, ab: "x", bz: "x" }], [{ abz: "x" }]],
 
-  ["Tagged", [tagged], [{ tag: "t" }]],
-  ["(() => void) & { a: number }", [Object.assign(() => {}, { a: 1 })], [{ a: 1 }]],
-  ["typeof Point", [Point], [{}]],
+  ["Tagged", [tagged], [(a: number) => String(a), { tag: "t" }]],
+  ["(() => void) & { a: number }", [Object.assign(() => {}, { a: 1 })], [() => {}, { a: 1 }]],
+  ["typeof Point", [Point], [() => 1, {}]],
   // Reading the `caller` that Function declares would throw.
-  ["Command", [tagged], [{ tag: "t" }]],
-  ["Function & { tag: string }", [tagged], [{ tag: "t" }]],
+  ["Command", [tagged], [() => 1, { tag: "t" }]],
+  ["Function & { tag: string }", [tagged], [() => 1, { tag: "t" }]],
   ["TypeOf<object>", [Point], [{}]],
+  ["SymbolConstructor", [Symbol], [{}]],
+  ["Mixed", [new Mixed()], [{}]],
+
+  // Holes read as undefined.
+  ["string[]", [["a"], []], [[, "a"], new Array(2), { length: 0 }]],
+  ["(string | undefined)[]", [[, "a"]], [[, 1]]],
+  ["[string, ...number[]]", [["a", 1]], [["a", , 2]]],
+
+  // An array, a Map or a Date has no string index signature.
+  [
+    "Record<string, unknown>",
+    [{}, { a: 1 }, Object.create(null), new Point(1)],
+    [[], [1], new Map(), new Date(), null, () => 1],
+  ],
+
+  // These say more than "a record".
+  ["AppError", [new Error("a")], [{}, []]],
+  ["Settings", [{ x: "a" }], [{ x: 1 }, [1], new Map(), new Error("a")]],
+  ["Error & { [k: string]: unknown }", [new Error("a")], [{}]],
+  ["Record<string, unknown> & { id: number }", [{ id: 1 }], [{}, Object.assign([], { id: 1 })]],
+
+  // TypeScript rejects an array for a type whose properties are all optional,
+  // unless they have a property in common.
+  [
+    "{ box: { size?: number } }",
+    [
+      { box: {} },
+      { box: { size: 1 } },
+      { box: { other: 1 } },
+      { box: Object.assign([], { size: 1 }) },
+    ],
+    [{ box: [] }, { box: [1] }, { box: { size: "a" } }],
+  ],
+  ["{ a?: number } & { b?: string }", [{}, { b: "a" }], [[], { b: 1 }]],
+  ["Partial<Address>", [{}, address], [[]]],
+  ["{ 0?: string }", [{}, ["a"]], [[], [1]]],
+  ["Hidden", [{}], [[], [1]]],
+  ["{ length?: number }", [{}, []], [{ length: "a" }]],
+  ["{ length: number }", [[], { length: 1 }], [{}]],
+  ["{}", [{}, []], [null]],
+  ["{ a?: number } | string[]", [{}, ["a"], []], [[1]]],
+
+  // A key that may hold undefined must still be there.
+  ["{ a: number | undefined }", [{ a: 1 }, { a: undefined }], [{}, { a: "x" }]],
+  ["{ a: unknown }", [{ a: 1 }, { a: undefined }], [{}]],
+  ["{ a?: number }", [{}, { a: 1 }, { a: undefined }], [{ a: "x" }]],
+
+  [
+    "Map<string, number>",
+    [new Map(), new Map([["a", 1]])],
+    [new Map([[1, 1]]), new Map([["a", "b"]]), {}],
+  ],
+  ["Set<string>", [new Set(["a"])], [new Set([1]), ["a"]]],
+  [
+    "ReadonlyMap<string, Shape>",
+    [new Map([["a", { kind: "circle", r: 1 }]])],
+    [new Map([["a", {}]])],
+  ],
+  ["ReadonlySet<number>", [new Set([1])], [new Set(["a"])]],
+  ["Graph", [{ edges: new Map([["a", { edges: new Map() }]]) }], [{ edges: new Map([["a", {}]]) }]],
+
   ["{ cb: Function }", [{ cb: () => 1 }, { cb: Point }], [{ cb: {} }, {}]],
 ];
 
@@ -208,16 +278,30 @@ const cases = {
     ([type], i) =>
       `type T${i} = ${type};
        export const t${i} = { is: is<T${i}>(), validate: validate<T${i}>(), assert: assert<T${i}>() };`
-  ).join("\n")}`,
-  typeParameter: `export function f<T>() { return is<T>(); }`,
-  tooManyArguments: `export const r = is<number>(1, 2);`,
-  uncheckedPattern: `
-    export const twoPlaceholders = is<{ [k: \`\${string}-\${string}\`]: number }>();
-    export const mapped = is<Record<Uppercase<string>, number>>();
-    export const value = is<{ [k: \`data-\${string}\`]: { v: \`v\${string}\` } }>();
-    export const besideString = is<{ [k: string]: string; [k: number]: \`x\${string}\` }>();
-    interface Nested { [k: \`n\${string}\`]: Nested | \`x\${string}\` }
-    export const recursive = is<Nested>();
+  ).join("\n")}
+  export const missingKey = validate<{ a: number | undefined }>();`,
+  uncheckable: `
+    import type { Generated } from "./not-generated-yet";
+    export const unresolved = is<Generated>();
+    export const nested = is<{ user: Generated; n: number }>();
+    export const undeclared = is<NotDeclared>();
+    export function typeParameter<T>() { return is<T>(); }
+    export function partial<T>() { return is<Partial<T>>(); }
+    export function inlineMapped<T>() { return is<{ [K in keyof T]: string }>(); }
+    export function record<K extends string>() { return is<Record<K, number>>(); }
+    export function branded<T>() { return is<T & string>(); }
+    export function partialAndMore<T>() { return is<Partial<T> & { a: string }>(); }
+    export function functionAndMore<T>() { return is<(() => void) & Partial<T>>(); }
+    export function keyPattern<K extends string>() { return is<{ [P in \`x-\${K}\`]: number }>(); }
+    export function mappedKey<K extends string>() { return is<Record<Uppercase<K>, number>>(); }
+    interface Extended extends Generated { n: number }
+    interface Further extends Extended { m?: number }
+    export const extendsUnresolved = is<Further>();
+    type Both = Extended & { m: number };
+    interface Behind extends Both { o: number }
+    export const extendsBehind = is<Behind>();
+    export const mappedPattern = is<Record<Uppercase<string>, number>>();
+    export const pattern = is<{ [k: \`\${string}-\${string}\`]: number }>();
   `,
   taggedUnion: `
     type Event = { kind: "paid"; amount: { cents: number } } | { kind: "sent" | "read"; to: string };
@@ -242,6 +326,12 @@ const cases = {
     export const g = is<Grow<string>>();
     export const v = validate<Grow<string>>();
   `,
+  mappedOverKnownKeys: `
+    interface U { a: number; b: string }
+    export function f<T>() { return is<{ [K in keyof U]?: U[K] }>(); }
+    export const any = is<{ a: any }>();
+  `,
+  tooManyArguments: `export const r = is<number>(1, 2);`,
   validated: `
     interface U { name: string; age: number }
     export const v = validate<U>();
@@ -283,16 +373,17 @@ const cases = {
   viaAlias: `interface U { a: number; b?: string[] }\nexport const f = assertType<U>();`,
   // In a function, because the CommonJS prologue of the module itself needs `Object`.
   shadowedGlobals: `
-    interface T { at: Date; tags: string[]; extra: { [k: string]: number } }
+    interface T { at: Date; tags: string[]; extra: { [k: string]: number }; m: Map<string, number> }
     export function make() {
       class Date { own = 1 }
       class Array { own = 1 }
       class Error { own = 1 }
+      class Map { own = 1 }
       interface Record { own: 1 }
       const Object = 1, JSON = 2;
       const own: Record = { own: 1 };
       return {
-        own: [Date, Array, Error, Object, JSON, own],
+        own: [Date, Array, Error, Map, Object, JSON, own],
         isT: is<T>(),
         checkT: validate<T>(),
         assertT: assert<T>(),
@@ -348,10 +439,16 @@ describe("what each type accepts", () => {
     }
   );
 
-  it("without strictNullChecks, a written `null` is still accepted", () => {
+  it("without strictNullChecks, a written `null` or `undefined` still counts", () => {
     const loose = program(
       {
-        nulls: `export const g = is<{ x: string | null }>(); export const t = is<number | null>();`,
+        nulls: `
+          export const g = is<{ x: string | null }>();
+          export const t = is<number | null>();
+          interface U { a: number | undefined; b: void | null }
+          export const u = is<U>();
+          export const v = validate<U>();
+        `,
       },
       { strict: false }
     )("nulls");
@@ -361,12 +458,112 @@ describe("what each type accepts", () => {
     expect(m.g({ x: 1 })).toBe(false);
     expect(m.t(null)).toBe(true);
     expect(m.t("1")).toBe(false);
+    for (const [value, ok] of [
+      [{ a: undefined, b: null }, true],
+      [{ a: 1, b: undefined }, true],
+      [{ b: null }, false],
+      [{ a: 1 }, false],
+      [{ a: "x", b: null }, false],
+    ] as const) {
+      expect([value, m.u(value), isValid(m.v(value))]).toEqual([value, ok, ok]);
+    }
+  });
+});
+
+describe("exactOptionalPropertyTypes", () => {
+  it("an optional key may be absent, but not undefined unless the type says so", () => {
+    const e = program(
+      {
+        exact: `
+          interface T { a?: number; b?: string | undefined; c?: { d: number }; t?: [string, number?]; n?: [string, never?] }
+          interface Source { a?: number; b: string }
+          type Copied = { [K in "a" | "b"]: Source[K] };
+          export const copied = is<Copied>();
+          export const both = is<{ a?: number } & { a: number | undefined }>();
+          export const checkCopied = validate<Copied>();
+          export const g = is<T>();
+          export const v = validate<T>();
+        `,
+      },
+      { exactOptionalPropertyTypes: true }
+    )("exact");
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    for (const ok of [
+      {},
+      { a: 1 },
+      { b: undefined },
+      { c: { d: 1 } },
+      { t: ["a"] },
+      { n: ["a"] },
+    ]) {
+      expect(m.g(ok)).toBe(true);
+      expect(m.v(ok)).toEqual({ value: ok });
+    }
+    for (const bad of [
+      { a: undefined },
+      { a: "x" },
+      { c: undefined },
+      { t: ["a", undefined] },
+      { n: ["a", undefined] },
+    ]) {
+      expect(m.g(bad)).toBe(false);
+      expect(isInvalid(m.v(bad))).toBe(true);
+    }
+    // Copying the property type makes `undefined` a value of a required key.
+    expect(m.copied({ a: undefined, b: "x" })).toBe(true);
+    expect(isValid(m.checkCopied({ a: undefined, b: "x" }))).toBe(true);
+    expect(m.copied({ b: "x" })).toBe(false);
+    expect([m.both({ a: 1 }), m.both({ a: undefined }), m.both({})]).toEqual([true, false, false]);
+    expect(m.v({ c: { d: "x" } }).error.head.path).toBe("$.c.d");
   });
 });
 
 describe("compile-time diagnostics", () => {
-  it("a type that can't be checked is an error, not an always-true check", () => {
-    expect(expand("typeParameter").errors.length).toBeGreaterThan(0);
+  it("a type that can't be checked is an error, and its check rejects every value it can't vouch for", () => {
+    const e = expand("uncheckable");
+    const m = run(e.code);
+    const values = [
+      5,
+      "a",
+      null,
+      {},
+      { a: "x" },
+      { "a-b": 1 },
+      { user: 1, n: 1 },
+      { n: 1 },
+      { n: 1, m: 1, o: 1 },
+    ];
+    const guards = Object.entries(m).map(([name, g]) => [
+      name,
+      /^(unresolved|nested|undeclared|extendsUnresolved|extendsBehind|mappedPattern|pattern)$/.test(
+        name
+      )
+        ? g
+        : g(),
+    ]);
+    for (const [name, guard] of guards) {
+      const accepted = values.filter(guard);
+      // An object without keys has nothing for an unsupported pattern to cover.
+      expect([name, accepted]).toEqual([
+        name,
+        /pattern/i.test(name) && name !== "keyPattern" ? [{}] : [],
+      ]);
+    }
+    expect(e.errors.filter((m) => m.includes("could not be resolved"))).toHaveLength(5);
+    expect(e.errors.filter((m) => m.includes("type parameter"))).toHaveLength(9);
+    expect(e.errors.filter((m) => m.includes("cannot check the keys matching"))).toEqual([
+      expect.stringContaining("Uppercase<string>"),
+      expect.stringContaining("`${string}-${string}`"),
+    ]);
+    expect(e.errors).toHaveLength(16);
+  });
+
+  it("a mapped type over known keys, and a written `any`, are fine", () => {
+    const m = build("mappedOverKnownKeys");
+    expect(m.f()({ a: 1 })).toBe(true);
+    expect(m.f()({ a: "x" })).toBe(false);
+    expect(m.any({ a: Symbol() })).toBe(true);
   });
 
   it("a type that expands without end is one error per macro", () => {
@@ -382,19 +579,6 @@ describe("compile-time diagnostics", () => {
     expect(expand("tooManyArguments").errors.join("\n")).toMatch(
       /is<T>\(\) takes no arguments or one value/
     );
-  });
-
-  it("an index signature that can't be checked is reported once, as a warning", () => {
-    const e = expand("uncheckedPattern");
-    expect(e.errors).toEqual([]);
-    expect(run(e.code).besideString({ a: 1 })).toBe(false);
-    expect(e.warnings).toEqual([
-      expect.stringContaining("keys matching `${string}-${string}`"),
-      expect.stringContaining("keys matching Uppercase<string>"),
-      expect.stringContaining("keys matching `data-${string}`"),
-      expect.stringContaining("keys matching number"),
-      expect.stringContaining("keys matching `n${string}`"),
-    ]);
   });
 });
 
@@ -445,6 +629,38 @@ describe("validate<T>() errors", () => {
           tail: null,
         },
       },
+    });
+  });
+});
+
+describe("assert<T>() errors", () => {
+  it("throws a ValidationFailedError carrying every problem", () => {
+    const m = build("paths");
+    let error: unknown;
+    try {
+      m.assertUser({ tags: [], pair: ["p"], rest: [1], extra: {}, addr: { city: 5 } });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(runtime.ValidationFailedError);
+    expect(error).toMatchObject({
+      name: "ValidationFailedError",
+      message:
+        "Validation failed: $.name: expected string; $.age: expected number; " +
+        "$.addr.city: expected string",
+      errors: [
+        { path: "$.name", message: "expected string" },
+        { path: "$.age", message: "expected number" },
+        { path: "$.addr.city", message: "expected string" },
+      ],
+    });
+  });
+
+  it("a missing key that may hold undefined is named as missing", () => {
+    const v = build("types").missingKey;
+    expect(v({}).error).toEqual({
+      head: { path: "$.a", message: "missing required key" },
+      tail: null,
     });
   });
 });
@@ -544,7 +760,7 @@ describe("generated code", () => {
 
   it("uses the real globals in a file that has its own Date, Array, Error, ...", () => {
     const m = build("shadowedGlobals").make();
-    const good = { at: new Date(), tags: ["a"], extra: { a: 1 } };
+    const good = { at: new Date(), tags: ["a"], extra: { a: 1 }, m: new Map([["a", 1]]) };
     expect(m.isT(good)).toBe(true);
     expect(m.isT({ ...good, at: { own: 1 } })).toBe(false);
     expect(m.checkT({ ...good, extra: { a: "x" } }).error.head.path).toBe(`$.extra["a"]`);
