@@ -53,16 +53,19 @@ import {
 import {
   ServiceIds,
   getLayerDeclaration,
+  layerServicesOfCall,
   layerTypeServices,
   serviceReferencesOf,
+  type LayerServices,
 } from "./service-layer-index.js";
 
 /**
  * What a `layerMake` argument provides and requires, as LayerInfo entries
  * (one per provided service).
  *
- * 1. An identifier that resolves (through import aliases) to an `@layer`
- *    const: from that declaration's decorator (service-layer-index.ts). The
+ * 1. A `layer<…>(…)` call, or an identifier that resolves (through import
+ *    aliases) to a const that is one or has an `@layer` decorator: from the
+ *    names written there (service-layer-index.ts). For a decorated const the
  *    checker cannot type it as a Layer — `@layer(Database) const live =
  *    {...}` is rewritten to `Layer.succeed(...)` during THIS pass, so the
  *    Program still sees the undecorated initializer — so the decorator is
@@ -83,7 +86,8 @@ function layerInfosOf(
   const checker = ctx.typeChecker;
   // CLAUDE.md: never ask the checker about a macro-generated node.
   if (isSyntheticNode(expr)) return undefined;
-  const sourceFile = ctx.sourceFile.fileName;
+  let sourceFile = ctx.sourceFile.fileName;
+  let layer: LayerServices | undefined;
   try {
     if (ts.isIdentifier(expr)) {
       let symbol = checker.getSymbolAtLocation(expr);
@@ -91,19 +95,21 @@ function layerInfosOf(
         symbol = checker.getAliasedSymbol(symbol);
       }
       const declaration = symbol?.declarations?.find(ts.isVariableDeclaration);
-      const layer = declaration ? getLayerDeclaration(ctx.program, declaration) : undefined;
-      if (layer) {
-        if (!layer.provides) return undefined;
-        return [
-          {
-            name: exprName,
-            provides: ids.id(layer.provides, layer.providesText),
-            requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
-            sourceFile: layer.declaration.getSourceFile().fileName,
-            layerType: layer.layerType,
-          },
-        ];
-      }
+      layer = declaration && getLayerDeclaration(ctx.program, declaration);
+      if (layer && declaration) sourceFile = declaration.getSourceFile().fileName;
+    }
+    layer ??= layerServicesOfCall(checker, expr);
+    if (layer) {
+      if (!layer.provides) return undefined;
+      return [
+        {
+          name: exprName,
+          provides: ids.id(layer.provides, layer.providesText),
+          requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
+          sourceFile,
+          layerType: layer.layerType,
+        },
+      ];
     }
     const services = layerTypeServices(checker, checker.getTypeAtLocation(expr));
     if (!services || services.provides.length === 0) return undefined;
@@ -231,7 +237,7 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
         ctx.reportWarning(
           layerArg,
           `Could not determine what service '${name}' provides. ` +
-            `Ensure it has type Layer<Service, E, Requirements> or is an @layer(Service) const.`
+            `Ensure it has type Layer<Service, E, Requirements> or is a layer<Service>(…).`
         );
       }
     }
@@ -319,8 +325,7 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
  *
  * Before expansion its type is a layer that provides `R` and cannot fail. Only
  * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide, the errors they can fail with, and the tag class that an `@service`
- * interface in `R` stands for.
+ * provide and the errors they can fail with.
  */
 export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<R> {
   void args;

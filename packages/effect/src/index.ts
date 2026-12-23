@@ -4,7 +4,7 @@
  * Deep Effect-TS integration with typesugar's typeclass system.
  *
  * This `.` entry is **runtime-only** and does NOT import `typescript`. It exposes:
- * - the runtime placeholders that the `@service`, `@layer`, `resolveLayer<R>()`,
+ * - the runtime placeholders that the `@service`, `@layer`, `layer<S>()`, `resolveLayer<R>()`,
  *   `@compiled`/`compileGen()`, `@fused`/`fusePipeline()` and
  *   `specializeSchema()` macros replace at compile time (they throw / no-op if the
  *   transformer didn't run),
@@ -22,6 +22,7 @@
  */
 
 import { Effect } from "effect";
+import type { Context, Layer, Scope } from "effect";
 // std's do-notation typeclasses: the instances below are THEIR instances, by
 // declaration (PEP-060 item 13). Without this import the `@impl FlatMap<Effect>`
 // tag in the bundled `.d.ts` resolves to this package's own HKT `FlatMap`
@@ -40,12 +41,44 @@ export function service<T>(_target: T): T {
   return _target;
 }
 
+/** What an implementation of `S` looks like: an interface is its own shape, a tag (`typeof Clock`) names one. */
+export type ServiceShape<S> = S extends Context.Tag<any, infer Shape> ? Shape : S;
+
+/** What Effect calls the service `S` in a requirement: the interface itself, or a tag's identifier. */
+export type ServiceId<S> = S extends Context.Tag<infer Id, any> ? Id : S;
+
 /**
- * Runtime placeholder for the `@layer` decorator factory.
- * Returns a no-op decorator; transformed away at compile time.
+ * `layer<Service, [Requires], Error>(impl)`: a layer that provides `Service`,
+ * built from an object with its members, a function, or an Effect that makes
+ * one.
+ *
+ * - `Service`: an `@service` interface, or `typeof` a `Context.Tag`.
+ * - `Requires`: the services the Effect uses. Leave it out when there are none.
+ * - `Error`: what the Effect can fail with. Leave it out when it can't fail.
+ *
+ * Replaced at compile time with `Layer.succeed`, `Layer.effect` or
+ * `Layer.scoped`; a `Scope` the Effect needs comes from the layer.
  */
-export function layer<S>(_service: S, _options?: { requires?: unknown[] }): <T>(target: T) => T {
-  return (target) => target;
+// First, because TypeScript types a call with a wrong argument by the first
+// overload. `S` is `unknown` when it is left out, which is never this form, and
+// `any` when its name is misspelt, which has its error already.
+export function layer<S, R extends readonly unknown[] = [], E = never>(
+  impl: 0 extends 1 & S
+    ? unknown
+    : unknown extends S
+      ? never
+      : ServiceShape<S> | Effect.Effect<ServiceShape<S>, E, ServiceId<R[number]> | Scope.Scope>
+): Layer.Layer<ServiceId<S>, E, ServiceId<R[number]>>;
+/**
+ * Decorator form, `@layer(Service, { requires: [...] })`: a no-op decorator
+ * factory, transformed away at compile time.
+ */
+export function layer(service: unknown, options?: { requires?: unknown[] }): <T>(target: T) => T;
+export function layer(): never {
+  throw new Error(
+    "layer() was not transformed at compile time. " +
+      "Make sure @typesugar/effect is registered with the transformer."
+  );
 }
 
 /**
@@ -53,8 +86,7 @@ export function layer<S>(_service: S, _options?: { requires?: unknown[] }): <T>(
  *
  * Before expansion its type is a layer that provides `R` and cannot fail. Only
  * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide, the errors they can fail with, and the tag class that an `@service`
- * interface in `R` stands for.
+ * provide and the errors they can fail with.
  */
 export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect").Layer.Layer<R> {
   void _options;
@@ -69,8 +101,7 @@ export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect"
  *
  * Before expansion its type is a layer that provides `R` and cannot fail. Only
  * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide, the errors they can fail with, and the tag class that an `@service`
- * interface in `R` stands for.
+ * provide and the errors they can fail with.
  */
 export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<R> {
   void args;

@@ -2,14 +2,15 @@
  * resolveLayer<R>() Expression Macro — Implicit Layer Resolution
  *
  * Automatically resolves and composes layers to satisfy Effect requirements
- * from the `@layer` consts this file can reach: declared in it, or imported
+ * from the layer consts this file can reach: declared in it, or imported
  * into it (under any name).
  *
  * Input:
  * ```typescript
- * // Given these @layer consts (in this file or imported into it):
- * @layer(Database) const databaseLive = { ... }
- * @layer(UserRepo, { requires: [Database] }) const userRepoLive = ...
+ * // Given these layer consts (in this file or imported into it; the call and
+ * // the decorator are the same here):
+ * const databaseLive = layer<Database>({ ... })
+ * const userRepoLive = layer<UserRepo, [Database]>(...)
  * @layer(HttpClient) const httpClientLive = { ... }
  * @layer(EmailService, { requires: [HttpClient] }) const emailServiceLive = ...
  *
@@ -81,7 +82,7 @@ function hasDebugOption(args: readonly ts.Expression[]): boolean {
 /**
  * The resolveLayer<R>() expression macro.
  *
- * Candidates are the program's `@layer` consts (derived from their
+ * Candidates are the program's layer consts, `layer<…>(…)` or `@layer(…)` (derived from their
  * declarations, service-layer-index.ts), matched to the required services by
  * declaration identity. A layer is usable only through a binding in this
  * file — its own declaration here, or an import (possibly renamed) — and the
@@ -265,8 +266,7 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
  *
  * Before expansion its type is a layer that provides `R` and cannot fail. Only
  * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide, the errors they can fail with, and the tag class that an `@service`
- * interface in `R` stands for.
+ * provide and the errors they can fail with.
  */
 export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect").Layer.Layer<R> {
   void _options;

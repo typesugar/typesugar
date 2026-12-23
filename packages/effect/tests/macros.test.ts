@@ -83,6 +83,24 @@ export const testDb = { query: (sql: string) => "test" };
     expect(serviceKey(testDb.provides!)).toBe(serviceKey(live.provides!));
   });
 
+  it("derives a layer<…>(…) const from its type arguments, layer renamed", () => {
+    const program = programOf({
+      "/s.ts": SERVICES,
+      "/other.ts": `import { layer as make } from "@typesugar/effect";
+import { Database as Db, UserRepo } from "./s.js";
+const notALayer = other<Db>({}), noService = make({});
+export const repo = make<UserRepo, [Db]>(Effect.gen(function* () {})) as unknown;
+`,
+    });
+    const layers = getProgramLayers(program).filter((l) => l.name === "repo");
+    expect(getProgramLayers(program)).toHaveLength(3);
+    expect(layers.map((l) => [l.provides?.name, l.requires.map((r) => r.symbol?.name)])).toEqual([
+      ["UserRepo", ["Database"]],
+    ]);
+    const live = getLayerDeclaration(program, constNamed(program, "/s.ts", "databaseLive"))!;
+    expect(serviceKey(layers[0].requires[0].symbol!)).toBe(serviceKey(live.provides!));
+  });
+
   it("keeps two same-named services in different modules apart", () => {
     const program = programOf({
       "/a.ts": SERVICES,

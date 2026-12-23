@@ -20,7 +20,7 @@
  * }
  *
  * export class HttpClientTag extends Context.Tag("my-app/src/http/HttpClient")<
- *   HttpClientTag,
+ *   HttpClient,
  *   {
  *     readonly get: (url: string) => Effect.Effect<Response, HttpError>
  *     readonly post: (url: string, body: unknown) => Effect.Effect<Response, HttpError>
@@ -223,8 +223,13 @@ function commonDirectory(files: readonly string[]): string {
 
 /**
  * Generate the Context.Tag class declaration:
- * `export class XTag extends Context.Tag("<key>")<XTag, Shape>() {}`, with the
- * key from {@link serviceTagKey}.
+ * `export class XTag extends Context.Tag("<key>")<X, Shape>() {}`, with the
+ * key from {@link serviceTagKey}. It identifies as the interface, not as
+ * itself, so an Effect that uses the service requires `X`, the name the source
+ * can write: `layer<X>(impl)` and `resolveLayer<X>()` are typed to provide it.
+ *
+ * A generic interface has one tag, whatever its type arguments: the tag class
+ * has no type parameters, so they are `any` in both places.
  * `Context` is referenced through `ctx.ensureImport`, so the file needn't
  * import it.
  */
@@ -242,11 +247,17 @@ function generateTagClass(
     [factory.createStringLiteral(serviceTagKey(ctx.sourceFile.fileName, serviceName, ctx.program))]
   );
 
-  // Context.Tag("<key>")<XTag, Shape>()
+  const identifier = (): ts.TypeNode =>
+    factory.createTypeReferenceNode(
+      serviceName,
+      iface.typeParameters?.map(() => factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword))
+    );
+
+  // Context.Tag("<key>")<X, Shape>()
   const extendsExpression = factory.createCallExpression(
     factory.createExpressionWithTypeArguments(tagCall, [
-      factory.createTypeReferenceNode(tagClassName),
-      buildShapeType(ctx, iface),
+      identifier(),
+      iface.typeParameters ? identifier() : buildShapeType(ctx, iface),
     ]),
     undefined,
     []

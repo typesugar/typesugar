@@ -11,10 +11,14 @@
  *   exactly when they resolve to the same declaration, whatever each file
  *   calls it (a renamed import is the same service; two unrelated
  *   `Database` interfaces in different modules are two services).
- * - A **layer** is a `const` whose `@layer(Service, { requires })`
- *   decorator resolves (through the file's imports) to this package's
- *   `layer`. Its entry is derived from that declaration on demand and cached
- *   per `ts.Program` ({@link getProgramLayers}, {@link getLayerDeclaration}).
+ * - A **layer** is a `const` initialized with `layer<Service, [Requires]>(impl)`,
+ *   or one with a `@layer(Service, { requires })` decorator, where `layer`
+ *   resolves (through the file's imports) to this package's `layer`. Its entry
+ *   is derived from that declaration on demand and cached per `ts.Program`
+ *   ({@link getProgramLayers}, {@link getLayerDeclaration}). What it provides
+ *   and requires is read from the names the user wrote, never from an inferred
+ *   type: the implementation uses the tags `@service` generates, which this
+ *   Program does not have.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): derive from
  * the declaration and cache by identity. Nothing is written while a defining
@@ -22,8 +26,8 @@
  * visits first, and a re-transformed file (watch mode, language service)
  * never sees entries from its earlier source: each edit is a new Program.
  * It is safe because nothing read here is synthesized by a pass: the
- * decorators, the declarations they sit on and the files' imports are all in
- * the source before any pass starts.
+ * decorators and calls, the declarations they sit on and the files' imports are
+ * all in the source before any pass starts.
  *
  * @module
  */
@@ -32,7 +36,7 @@ import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
-// Which decorator is this package's macro: decided through the checker
+// Which reference is this package's macro: decided through the checker
 // ---------------------------------------------------------------------------
 
 /** Module specifiers that export this package's `service` / `layer`. */
@@ -111,12 +115,24 @@ function importBinding(
   return undefined;
 }
 
+/** Is `decorator` this package's `macroName` attribute (`@service`, `@layer(...)`)? */
+export function isEffectAttribute(
+  decorator: ts.Decorator,
+  macroName: "service" | "layer",
+  checker: ts.TypeChecker | undefined
+): boolean {
+  const expr = ts.isCallExpression(decorator.expression)
+    ? decorator.expression.expression
+    : decorator.expression;
+  return isEffectMacroReference(expr, macroName, checker);
+}
+
 /**
- * Is `decorator` this package's `macroName` attribute (`@service`,
- * `@layer(...)`)?
+ * Does `expr` (what a decorator names, or a call's callee) name this package's
+ * `macroName`?
  *
- * Decided as the transformer decides which macro a decorator names: the
- * decorator's identifier (or `ns.layer`'s member) is resolved through the
+ * Decided as the transformer decides which macro a name means: the
+ * identifier (or `ns.layer`'s member) is resolved through the
  * checker, aliases and re-exports followed, to the declaration it names, and
  * that must be this package's `service` / `layer` export. So a renamed import
  * (`layer as provide`), a local re-export (`export { layer } from
@@ -129,15 +145,12 @@ function importBinding(
  * transformer's own fallback does: an import from `@typesugar/effect` under
  * the export name, or a bare name while the file imports the package.
  */
-export function isEffectAttribute(
-  decorator: ts.Decorator,
+function isEffectMacroReference(
+  expr: ts.Expression,
   macroName: "service" | "layer",
   checker: ts.TypeChecker | undefined
 ): boolean {
-  const sourceFile = decorator.getSourceFile();
-  const expr = ts.isCallExpression(decorator.expression)
-    ? decorator.expression.expression
-    : decorator.expression;
+  const sourceFile = expr.getSourceFile();
   const nameNode = ts.isPropertyAccessExpression(expr)
     ? expr.name
     : ts.isIdentifier(expr)
@@ -152,7 +165,7 @@ export function isEffectAttribute(
     } catch (e) {
       // Degrade to the import syntax below, but leave a visible trace.
       console.warn(
-        `[typesugar] @${macroName}: resolving '${nameNode.text}' in ${sourceFile.fileName} ` +
+        `[typesugar] ${macroName}: resolving '${nameNode.text}' in ${sourceFile.fileName} ` +
           `failed (${e instanceof Error ? e.message : String(e)}); deciding by the file's imports`
       );
     }
@@ -245,6 +258,43 @@ export function resolveServiceTypeReference(
   return symbol ? aliasTarget(checker, symbol) : undefined;
 }
 
+/**
+ * The service a tag stands for. Effect knows a service by its tag's
+ * identifier: a `Context.Tag` class normally identifies as itself, but
+ * `Context.GenericTag<Clock>("Clock")` identifies as `Clock`, and the class
+ * `@service` generates (seen in a published package) as its interface. So a
+ * layer built on the tag provides the declaration that `R` names. Anything
+ * that is not a tag, or whose identifier has no declaration, is itself.
+ */
+function serviceOfTag(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
+  const identifier = tagIdentifier(checker, symbol);
+  const named = identifier?.aliasSymbol ?? identifier?.getSymbol();
+  // An anonymous object type has a symbol (`__type`) but names nothing.
+  if (!named || named.flags & (ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral)) {
+    return symbol;
+  }
+  return named;
+}
+
+/** The identifier type of the effect tag that is `symbol`'s value; undefined if it is not a tag. */
+export function tagIdentifier(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Type | undefined {
+  const declaration = symbol.valueDeclaration;
+  if (!declaration || !(symbol.flags & (ts.SymbolFlags.Class | ts.SymbolFlags.Variable))) {
+    return undefined;
+  }
+  const property = checker.getTypeOfSymbolAtLocation(symbol, declaration).getProperty("Identifier");
+  return property && isDeclaredByEffect(property)
+    ? checker.getTypeOfSymbolAtLocation(property, declaration)
+    : undefined;
+}
+
+/** Is `symbol` declared in the `effect` package? */
+function isDeclaredByEffect(symbol: ts.Symbol): boolean {
+  return (symbol.declarations ?? []).some((d) =>
+    /[\\/]node_modules[\\/]effect[\\/]/.test(d.getSourceFile().fileName)
+  );
+}
+
 /** A service named in `R` of `resolveLayer<R>()` / `layerMake<R>()`. */
 export interface ServiceReference {
   /** The service's declaration symbol; undefined when the name does not resolve. */
@@ -267,8 +317,9 @@ export function serviceReferencesOf(
       visit(node.type);
     } else if (ts.isTypeReferenceNode(node)) {
       const nameNode = ts.isQualifiedName(node.typeName) ? node.typeName.right : node.typeName;
+      const symbol = resolveServiceTypeReference(checker, node);
       out.push({
-        symbol: resolveServiceTypeReference(checker, node),
+        symbol: symbol && serviceOfTag(checker, symbol),
         text: nameNode.text,
         node,
       });
@@ -355,30 +406,57 @@ export class ServiceIds {
 // Layers
 // ---------------------------------------------------------------------------
 
-/** An `@layer` const, derived from its declaration. */
-export interface LayerDeclaration {
-  readonly declaration: ts.VariableDeclaration;
-  /** The const's own name (in its declaring file). */
-  readonly name: string;
-  /** The service the first decorator argument resolves to. */
+/** What a layer says it provides and requires. */
+export interface LayerServices {
+  /** The service the first type argument (or decorator argument) resolves to. */
   readonly provides: ts.Symbol | undefined;
-  /** The first decorator argument as written, for messages. */
+  /** That service as written, for messages. */
   readonly providesText: string;
-  /** `requires: [...]`, resolved; `symbol` is undefined for a name that does not resolve. */
+  /** The required services, resolved; `symbol` is undefined for a name that does not resolve. */
   readonly requires: readonly { symbol: ts.Symbol | undefined; text: string }[];
   readonly layerType: "succeed" | "effect" | "scoped";
 }
 
+/** A layer const (`layer<…>(…)` or `@layer(…)`), derived from its declaration. */
+export interface LayerDeclaration extends LayerServices {
+  readonly declaration: ts.VariableDeclaration;
+  /** The const's own name (in its declaring file). */
+  readonly name: string;
+}
+
+/** `expr` without parentheses, casts, `satisfies` and `!`. */
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(expr) ||
+    ts.isAssertionExpression(expr) ||
+    ts.isSatisfiesExpression(expr) ||
+    ts.isNonNullExpression(expr)
+  ) {
+    expr = expr.expression;
+  }
+  return expr;
+}
+
 /**
- * Detect the layer type from the initializer expression (syntax only).
- * - Object literal → Layer.succeed (sync)
- * - Effect.acquireRelease / scoped / bracket → Layer.scoped (resource)
- * - anything else (Effect.gen, Effect.map, …) → Layer.effect
+ * Which `Layer` constructor fits an implementation:
+ * - an object literal, or a value that is not an Effect → `Layer.succeed`
+ * - `Effect.acquireRelease(…)` / `scoped` / `bracket`, or an Effect that needs
+ *   a `Scope` → `Layer.scoped`
+ * - any other Effect (`Effect.gen`, `Effect.map`, …) → `Layer.effect`
+ *
+ * The syntax decides where it can. The rest asks the checker about the
+ * initializer as the user wrote it. Where the type is not known (it depends on
+ * a tag that `@service` generates in this pass) the implementation is an
+ * Effect, as an object literal has already been recognised.
  */
-export function detectLayerType(initializer: ts.Expression): "succeed" | "effect" | "scoped" {
-  if (ts.isObjectLiteralExpression(initializer)) return "succeed";
-  if (ts.isCallExpression(initializer) && ts.isPropertyAccessExpression(initializer.expression)) {
-    const callee = initializer.expression;
+export function detectLayerType(
+  initializer: ts.Expression,
+  checker: ts.TypeChecker | undefined
+): "succeed" | "effect" | "scoped" {
+  const expr = unwrapExpression(initializer);
+  if (ts.isObjectLiteralExpression(expr)) return "succeed";
+  if (ts.isCallExpression(expr) && ts.isPropertyAccessExpression(expr.expression)) {
+    const callee = expr.expression;
     const methodName = callee.name.text;
     const objName = ts.isIdentifier(callee.expression) ? callee.expression.text : "";
     if (
@@ -388,7 +466,73 @@ export function detectLayerType(initializer: ts.Expression): "succeed" | "effect
       return "scoped";
     }
   }
-  return "effect";
+  if (!checker || isSyntheticNode(expr)) return "effect";
+  const type = checker.getTypeAtLocation(expr);
+  if (!isUnknownType(type) && !unionMembers(type).some((t) => effectVariance(checker, t, expr))) {
+    return "succeed";
+  }
+  return needsScope(checker, expr) ? "scoped" : "effect";
+}
+
+/** Can `initializer` be either an Effect or a plain value (`cond ? { … } : Effect.gen(…)`)? */
+export function isEffectOrValue(checker: ts.TypeChecker, initializer: ts.Expression): boolean {
+  const expr = unwrapExpression(initializer);
+  if (isSyntheticNode(expr)) return false;
+  const members = unionMembers(checker.getTypeAtLocation(expr));
+  const effects = members.filter((t) => effectVariance(checker, t, expr)).length;
+  return effects > 0 && effects < members.length;
+}
+
+function isUnknownType(type: ts.Type): boolean {
+  return (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) !== 0;
+}
+
+function unionMembers(type: ts.Type): readonly ts.Type[] {
+  return type.isUnion() ? type.types : [type];
+}
+
+/** The type of effect's `[EffectTypeId]` member, which every Effect has; undefined for other values. */
+function effectVariance(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  location: ts.Node
+): ts.Type | undefined {
+  // TypeScript escapes a unique-symbol key as `__@<name>@<id>`.
+  const property = type
+    .getProperties()
+    .find((p) => String(p.escapedName).startsWith("__@EffectTypeId@") && isDeclaredByEffect(p));
+  return property && checker.getTypeOfSymbolAtLocation(property, location);
+}
+
+/**
+ * Does running `node` need a `Scope`? Where the requirements of an Effect are
+ * not known (one of its services is a tag `@service` generates in this pass),
+ * the Effects inside it are asked. That can only err towards `Layer.scoped`,
+ * which runs an Effect without resources as `Layer.effect` does.
+ */
+function needsScope(checker: ts.TypeChecker, node: ts.Node): boolean {
+  if (ts.isTypeNode(node)) return false;
+  if (ts.isExpression(node)) {
+    const variances = unionMembers(checker.getTypeAtLocation(node)).flatMap(
+      (t) => effectVariance(checker, t, node) ?? []
+    );
+    const required = variances.flatMap((variance) => {
+      const r = variance.getProperty("_R");
+      const signature = r && checker.getTypeOfSymbolAtLocation(r, node).getCallSignatures()[0];
+      return signature ? unionMembers(signature.getReturnType()) : [];
+    });
+    if (
+      required.some((t) => {
+        const symbol = t.getSymbol();
+        return symbol?.name === "Scope" && isDeclaredByEffect(symbol);
+      })
+    ) {
+      return true;
+    }
+    const known = required.every((t) => !(t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)));
+    if (required.length > 0 && known) return false;
+  }
+  return ts.forEachChild(node, (child) => needsScope(checker, child) || undefined) ?? false;
 }
 
 /** The `@layer` decorator on a const's statement, if it has one. */
@@ -441,10 +585,162 @@ export function parseLayerDecoratorArgs(
   return { service, requires };
 }
 
-function referenceText(expr: ts.Expression): string {
+/** The `layer<…>(…)` call that `initializer` is, under any cast; undefined for anything else. */
+export function layerCallOf(
+  initializer: ts.Expression,
+  checker: ts.TypeChecker | undefined
+): ts.CallExpression | undefined {
+  const call = unwrapExpression(initializer);
+  // The type arguments tell it from the decorator's call, and spare the
+  // checker every other call in the program.
+  if (!ts.isCallExpression(call) || !call.typeArguments?.length) return undefined;
+  return isEffectMacroReference(call.expression, "layer", checker) ? call : undefined;
+}
+
+/** A service named by a type argument of `layer<…>(…)`. */
+export interface NamedService {
+  /** The service's declaration symbol; undefined when the name does not resolve. */
+  readonly symbol: ts.Symbol | undefined;
+  /** As written, for messages. */
+  readonly text: string;
+}
+
+/** What the type arguments of `layer<Service, [Requires], Error>(…)` say. */
+export interface LayerCallServices {
+  /** The name in the first type argument (`UserRepo`, `typeof Clock`); undefined for another kind of type. */
+  readonly service: ts.TypeReferenceNode | ts.TypeQueryNode | undefined;
+  readonly requires: readonly NamedService[];
+  /** The parts of the second type argument that name no service. */
+  readonly unreadable: readonly ts.TypeNode[];
+}
+
+/** Read `layer<Service, [Requires], Error>(…)`: names only, nothing inferred. */
+export function parseLayerCall(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression
+): LayerCallServices {
+  const [serviceNode, requiresNode] = call.typeArguments ?? [];
+  const service = serviceNode && skipTypeParentheses(serviceNode);
+  const requires: NamedService[] = [];
+  const unreadable: ts.TypeNode[] = [];
+  if (requiresNode) readRequires(checker, requiresNode, requires, unreadable);
+  return {
+    service:
+      service && (ts.isTypeReferenceNode(service) || ts.isTypeQueryNode(service))
+        ? service
+        : undefined,
+    requires,
+    unreadable,
+  };
+}
+
+function skipTypeParentheses(node: ts.TypeNode): ts.TypeNode {
+  return ts.isParenthesizedTypeNode(node) ? skipTypeParentheses(node.type) : node;
+}
+
+/** `[A, typeof B]`, also behind an alias (`type Deps = [A, typeof B]`) or spread (`[...Deps, C]`). */
+function readRequires(
+  checker: ts.TypeChecker,
+  node: ts.TypeNode,
+  out: NamedService[],
+  unreadable: ts.TypeNode[],
+  seen: ReadonlySet<ts.Node> = new Set()
+): void {
+  const list = skipTypeParentheses(node);
+  if (ts.isTypeOperatorNode(list) && list.operator === ts.SyntaxKind.ReadonlyKeyword) {
+    return readRequires(checker, list.type, out, unreadable, seen);
+  }
+  if (ts.isTupleTypeNode(list)) {
+    for (const element of list.elements) {
+      const type = ts.isNamedTupleMember(element) ? element.type : element;
+      if (ts.isRestTypeNode(type)) readRequires(checker, type.type, out, unreadable, seen);
+      else readServices(checker, type, out, unreadable, seen);
+    }
+    return;
+  }
+  const alias = typeAliasOf(checker, list);
+  if (alias && !seen.has(alias)) {
+    return readRequires(checker, alias.type, out, unreadable, new Set([...seen, alias]));
+  }
+  unreadable.push(node);
+}
+
+/** One element of the list: a service, or a union of them, possibly behind an alias. */
+function readServices(
+  checker: ts.TypeChecker,
+  node: ts.TypeNode,
+  out: NamedService[],
+  unreadable: ts.TypeNode[],
+  seen: ReadonlySet<ts.Node>
+): void {
+  const type = skipTypeParentheses(node);
+  if (ts.isUnionTypeNode(type)) {
+    for (const member of type.types) readServices(checker, member, out, unreadable, seen);
+    return;
+  }
+  const alias = typeAliasOf(checker, type);
+  if (alias && !seen.has(alias)) {
+    return readServices(checker, alias.type, out, unreadable, new Set([...seen, alias]));
+  }
+  if (!ts.isTypeReferenceNode(type) && !ts.isTypeQueryNode(type)) {
+    unreadable.push(node);
+    return;
+  }
+  const symbol = resolveServiceName(checker, type);
+  out.push({ symbol: symbol && serviceOfTag(checker, symbol), text: serviceNameText(type) });
+}
+
+/** The alias `node` refers to, when it names only a type (not `type X = …; const X = GenericTag<X>()`). */
+function typeAliasOf(
+  checker: ts.TypeChecker,
+  node: ts.TypeNode
+): ts.TypeAliasDeclaration | undefined {
+  if (!ts.isTypeReferenceNode(node) || node.typeArguments) return undefined;
+  const symbol = resolveServiceTypeReference(checker, node);
+  if (!symbol || symbol.flags & ts.SymbolFlags.Value) return undefined;
+  return symbol.declarations?.find(ts.isTypeAliasDeclaration);
+}
+
+/** The declaration that `UserRepo` or `typeof Clock` names, before {@link serviceOfTag}. */
+export function resolveServiceName(
+  checker: ts.TypeChecker,
+  node: ts.TypeReferenceNode | ts.TypeQueryNode
+): ts.Symbol | undefined {
+  if (ts.isTypeReferenceNode(node)) return resolveServiceTypeReference(checker, node);
+  if (isSyntheticNode(node)) return undefined;
+  const name = ts.isQualifiedName(node.exprName) ? node.exprName.right : node.exprName;
+  const symbol = checker.getSymbolAtLocation(name);
+  return symbol ? aliasTarget(checker, symbol) : undefined;
+}
+
+export function serviceNameText(node: ts.TypeReferenceNode | ts.TypeQueryNode): string {
+  const name = ts.isTypeReferenceNode(node) ? node.typeName : node.exprName;
+  return ts.isQualifiedName(name) ? name.right.text : name.text;
+}
+
+/** The service's name in a decorator argument. */
+export function referenceText(expr: ts.Expression): string {
   if (ts.isIdentifier(expr) || ts.isStringLiteral(expr)) return expr.text;
   if (ts.isPropertyAccessExpression(expr)) return expr.name.text;
   return "?";
+}
+
+/** What the `layer<…>(…)` call that `expr` is (under any cast) provides and requires. */
+export function layerServicesOfCall(
+  checker: ts.TypeChecker,
+  expr: ts.Expression
+): LayerServices | undefined {
+  const call = layerCallOf(expr, checker);
+  if (!call) return undefined;
+  const { service, requires } = parseLayerCall(checker, call);
+  if (!service) return undefined;
+  const symbol = resolveServiceName(checker, service);
+  return {
+    provides: symbol && serviceOfTag(checker, symbol),
+    providesText: serviceNameText(service),
+    requires,
+    layerType: call.arguments[0] ? detectLayerType(call.arguments[0], checker) : "effect",
+  };
 }
 
 function deriveLayer(
@@ -452,20 +748,26 @@ function deriveLayer(
   checker: ts.TypeChecker
 ): LayerDeclaration | undefined {
   if (!ts.isIdentifier(declaration.name) || !declaration.initializer) return undefined;
+  const name = declaration.name.text;
   const decorator = layerDecoratorOf(declaration, checker);
-  if (!decorator || !ts.isCallExpression(decorator.expression)) return undefined;
+  if (!decorator) {
+    const services = layerServicesOfCall(checker, declaration.initializer);
+    return services && { declaration, name, ...services };
+  }
+  if (!ts.isCallExpression(decorator.expression)) return undefined;
   const parsed = parseLayerDecoratorArgs(decorator.expression.arguments);
   if (!parsed) return undefined;
+  const serviceOf = (expr: ts.Expression): ts.Symbol | undefined => {
+    const symbol = resolveServiceExpression(checker, expr);
+    return symbol && serviceOfTag(checker, symbol);
+  };
   return {
     declaration,
-    name: declaration.name.text,
-    provides: resolveServiceExpression(checker, parsed.service),
+    name,
+    provides: serviceOf(parsed.service),
     providesText: referenceText(parsed.service),
-    requires: parsed.requires.map((r) => ({
-      symbol: resolveServiceExpression(checker, r),
-      text: referenceText(r),
-    })),
-    layerType: detectLayerType(declaration.initializer),
+    requires: parsed.requires.map((r) => ({ symbol: serviceOf(r), text: referenceText(r) })),
+    layerType: detectLayerType(declaration.initializer, checker),
   };
 }
 
@@ -485,7 +787,7 @@ function cacheFor(program: ts.Program): ProgramLayers {
   return cache;
 }
 
-/** The layer `declaration` declares, if it is an `@layer` const. Cached per program. */
+/** The layer `declaration` declares, if it is a layer const. Cached per program. */
 export function getLayerDeclaration(
   program: ts.Program,
   declaration: ts.VariableDeclaration
@@ -500,7 +802,7 @@ export function getLayerDeclaration(
 }
 
 /**
- * Every `@layer` const in `program`'s own source files (top level), in
+ * Every layer const in `program`'s own source files (top level), in
  * program file order. Built once per program, on first use.
  */
 export function getProgramLayers(program: ts.Program): readonly LayerDeclaration[] {
@@ -511,11 +813,12 @@ export function getProgramLayers(program: ts.Program): readonly LayerDeclaration
     if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) {
       continue;
     }
-    // No import-syntax prefilter: the decorator may come through a re-export
-    // or a barrel (isEffectAttribute resolves it through the checker), and
-    // decorated variable statements are rare enough to check them all.
+    // No import-syntax prefilter: `layer` may come through a re-export or a
+    // barrel (isEffectMacroReference resolves it through the checker), and
+    // decorated consts and calls with type arguments are rare enough to check
+    // them all.
     for (const stmt of sourceFile.statements) {
-      if (!ts.isVariableStatement(stmt) || decoratorsOf(stmt).length === 0) continue;
+      if (!ts.isVariableStatement(stmt)) continue;
       for (const declaration of stmt.declarationList.declarations) {
         const entry = getLayerDeclaration(program, declaration);
         if (entry) all.push(entry);
@@ -548,7 +851,7 @@ export function valueBindingsInScope(
       if (!out.has(d)) out.set(d, [local.name]);
     }
     // `import * as A from "./db.js"`: the module's own exports are reachable
-    // as `A.<export>`. Only project source modules (where `@layer` consts
+    // as `A.<export>`. Only project source modules (where layer consts
     // live), not declaration files.
     const moduleFile = target.valueDeclaration;
     if (
@@ -576,10 +879,7 @@ export function valueBindingsInScope(
 
 /** Is `symbol` effect's `Layer` interface (by its declaring module, not its printed name)? */
 function isEffectLayerSymbol(symbol: ts.Symbol): boolean {
-  if (symbol.name !== "Layer") return false;
-  return (symbol.declarations ?? []).some((d) =>
-    /[\\/]node_modules[\\/]effect[\\/]/.test(d.getSourceFile().fileName)
-  );
+  return symbol.name === "Layer" && isDeclaredByEffect(symbol);
 }
 
 function servicesOfType(type: ts.Type): ts.Symbol[] | undefined {
