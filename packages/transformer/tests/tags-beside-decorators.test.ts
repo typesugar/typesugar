@@ -77,6 +77,13 @@ describe("a tag does what its decorator does", () => {
     expect(removed.code).not.toMatch(/dump|\bP\b/);
   });
 
+  it("derive, before a cfgAttr that removes the class", () => {
+    setCfgConfig({ debug: false });
+    const removed = both(IMPORTS, "@derive(Eq)", `@cfgAttr("debug")\n${P}`);
+    expect(removed.messages).toEqual([]);
+    expect(removed.code).not.toMatch(/\bP\b/);
+  });
+
   describe("tailrec, on a function with", () => {
     const sum = (block: string) =>
       `export function sum(n: number, acc: number): number {\n${block}\nif (n === 0) return acc;\nreturn sum(n - 1, acc + n); }`;
@@ -162,6 +169,23 @@ describe("a tag beside a decorator of its macro", () => {
   });
 });
 
+// `@testCases` replaces the function by its tests, each a copy of the body.
+describe("a contract block and @testCases: each test has the check of", () => {
+  it.each([
+    ["the function", "", `${CONTRACT}\nlog(n);`],
+    ["the function, which has a tag", "/** @pure */", `${CONTRACT}\nn + 1;`],
+    ["a function in it", "", `function g(n: number) { ${CONTRACT} return n; }\nlog(g(n));`],
+  ])("%s", (_, tag, body) => {
+    const { code, messages } = transform(`import "@typesugar/contracts/syntax";
+import { testCases } from "@typesugar/testing";
+import { pure } from "@typesugar/type-system";\ndeclare const log: any;
+${tag}\n@testCases([{ n: 1 }, { n: 2 }])\nexport function adds(n: number) {\n${body}\n}\n`);
+    expect(messages).toEqual([]);
+    expect(code.match(/it\("adds .*?Precondition failed: n >= 0/g)).toHaveLength(2);
+    expect(code).not.toContain("requires:");
+  });
+});
+
 describe("the labels of a contract", () => {
   const misplaced = `export function f(n: number): number {\n  if (n) { requires: { n >= 0; } }\n  return n;\n}`;
 
@@ -176,6 +200,17 @@ describe("the labels of a contract", () => {
     }
   );
 
+  it.each(["@pure", "/** @pure */", ""])(
+    "in the wrong place are reported once, on a method of a class that a macro rebuilds, with %s",
+    (macro) => {
+      const method = misplaced.replace("export function f", `${macro}\nm`);
+      const { messages } = transform(
+        `${IMPORTS}@invariant((self) => self.x >= 0)\nexport class Q {\nx = 1;\n${method}\n}\n`
+      );
+      expect(messages).toEqual([expect.stringMatching(/`requires:` belongs at the top/)]);
+    }
+  );
+
   it("that aren't imported are reported where they are, once", () => {
     const rest = `export function f(n: number): number {\n  requires: { n >= 0; }\n  return n ? f(n - 1) : n;\n}`;
     for (const macro of ["/** @tailrec */", "@tailrec", ""]) {
@@ -185,5 +220,15 @@ describe("the labels of a contract", () => {
       expect(messages).toEqual([expect.stringContaining("'requires:' matches the contract macro")]);
       expect(at).toEqual([expect.stringMatching(/^requires: \{/)]);
     }
+  });
+
+  it("that aren't imported need no import with @contract", () => {
+    const { code, messages } = both(
+      `import { contract } from "@typesugar/contracts";\n`,
+      "@contract",
+      `export function f(n: number): number {\n  requires: { n >= 0; }\n  return n;\n}`
+    );
+    expect(messages).toEqual([]);
+    expect(code).not.toContain("requires:");
   });
 });

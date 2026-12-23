@@ -454,6 +454,8 @@ export const testCasesAttribute = defineAttributeMacro({
   module: "@typesugar/testing",
   description: "Expand a single test function into multiple parameterized test cases",
   validTargets: ["function"] as AttributeTarget[],
+  // Each case is a copy of the body, with the checks of its `requires:` block.
+  expandAfter: ["contract"],
 
   expand(
     ctx: MacroContext,
