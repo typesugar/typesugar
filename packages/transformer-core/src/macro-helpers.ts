@@ -23,6 +23,7 @@ import {
   expandAttributeSources,
   sortSourcesByDependency,
   type AttributeDispatchHooks,
+  type AttributeExpansion,
   type AttributeSource,
 } from "./attribute-dispatch.js";
 import {
@@ -210,19 +211,19 @@ export interface JSDocExpansionOut {
   appliedTagNames?: readonly string[];
 }
 
-export function tryExpandJSDocMacros(
-  ctx: MacroContextImpl,
-  verbose: boolean,
-  node: ts.Node,
-  /** The transformer's expansion tracker, when it keeps one. */
-  recordExpansion?: AttributeDispatchHooks["recordExpansion"],
-  /**
-   * Receives the extra statements macros returned (not derive output), which
-   * the caller visits so macros inside them expand, as for a decorator, and
-   * the names the applied tags spelled (`jsDocTagSpelledNames`).
-   */
-  out?: JSDocExpansionOut
-): ts.Node | ts.Node[] | undefined {
+/** The macros a declaration's JSDoc tags run, as sources for the shared dispatcher. */
+export interface JSDocSources extends Required<
+  Pick<AttributeDispatchHooks, "resolve" | "accepts">
+> {
+  sources: AttributeSource[];
+  /** What the tags are applied to: of a `const`, its (first) declaration. */
+  target: ts.Declaration;
+  /** File-local names the tags that ran spelled, for cleanupMacroImports. */
+  appliedTagNames(expansion: AttributeExpansion): readonly string[];
+}
+
+/** Reports the tags that run nothing, so call it once for each node. */
+export function jsDocSources(ctx: MacroContextImpl, node: ts.Node): JSDocSources | undefined {
   if (isInOptedOutScope(ctx.sourceFile, node, globalResolutionScope, "macros")) {
     return undefined;
   }
@@ -245,7 +246,6 @@ export function tryExpandJSDocMacros(
     ts.isClassDeclaration(targetDecl) ||
     ts.isTypeAliasDeclaration(targetDecl);
 
-  // The tags, as sources for the shared dispatcher (attribute-dispatch.ts).
   const sources: AttributeSource[] = [];
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
   // A derive that did not apply used no import.
@@ -305,7 +305,9 @@ export function tryExpandJSDocMacros(
   }
   if (sources.length === 0) return undefined;
 
-  const expansion = expandAttributeSources(ctx, verbose, targetDecl, targetDecl, sources, {
+  return {
+    sources,
+    target: targetDecl,
     resolve: (source) => {
       const macro = lookupMacroByName(ctx.sourceFile, source.macroName, "attribute") as
         | AttributeMacro
@@ -334,6 +336,33 @@ export function tryExpandJSDocMacros(
       }
       return true;
     },
+    appliedTagNames: ({ unhandled }) =>
+      sources
+        .filter((source) => !unhandled.includes(source))
+        .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
+        .filter((name) => !inactiveDerives.has(name)),
+  };
+}
+
+export function tryExpandJSDocMacros(
+  ctx: MacroContextImpl,
+  verbose: boolean,
+  node: ts.Node,
+  /** The transformer's expansion tracker, when it keeps one. */
+  recordExpansion?: AttributeDispatchHooks["recordExpansion"],
+  /**
+   * Receives the extra statements macros returned (not derive output), which
+   * the caller visits so macros inside them expand, as for a decorator, and
+   * the names the applied tags spelled (`jsDocTagSpelledNames`).
+   */
+  out?: JSDocExpansionOut
+): ts.Node | ts.Node[] | undefined {
+  const tags = jsDocSources(ctx, node);
+  if (!tags) return undefined;
+  const { sources, target, resolve, accepts } = tags;
+  const expansion = expandAttributeSources(ctx, verbose, target, target, sources, {
+    resolve,
+    accepts,
     recordExpansion,
   });
 
@@ -341,12 +370,9 @@ export function tryExpandJSDocMacros(
   const results = expansion.extras;
   if (out) {
     out.visitExtras = expansion.visitExtras;
-    out.appliedTagNames = sources
-      .filter((source) => !expansion.unhandled.includes(source))
-      .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
-      .filter((name) => !inactiveDerives.has(name));
+    out.appliedTagNames = tags.appliedTagNames(expansion);
   }
-  const wasExpanded = currentNode !== targetDecl || results.length > 0;
+  const wasExpanded = currentNode !== target || results.length > 0;
   if (!wasExpanded) {
     return undefined;
   }
