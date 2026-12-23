@@ -117,7 +117,7 @@ if (result.success) {
 ```typescript
 import { reflect } from "@typesugar/reflect";
 
-@reflect
+/** @reflect */
 interface User {
   id: number;
   name: string;

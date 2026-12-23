@@ -30,10 +30,10 @@
     "typescript"
   ],
   "dependencies": {
-    "typesugar": "^0.2.0"
+    "typesugar": "workspace:^"
   },
   "devDependencies": {
-    "@typesugar/transformer": "^0.2.0",
+    "@typesugar/transformer": "workspace:^",
     "ts-patch": "^3.3.0",
     "tsup": "^8.5.0",
     "typescript": "^5.9.3",

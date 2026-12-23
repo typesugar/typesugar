@@ -215,6 +215,17 @@ describe("configWhenMacro (expression)", () => {
     expect(printed).toBe("42");
   });
 
+  it("accepts a condition in backticks", () => {
+    config.set({ debug: true });
+    const source = `const r = configWhen(\`debug\`, 42, 7);`;
+    const { expanded, diagnostics, printed } = runExpressionMacro(source);
+
+    expect(diagnostics).toEqual([]);
+    expect(ts.isNumericLiteral(expanded)).toBe(true);
+    expect((expanded as ts.NumericLiteral).text).toBe("42");
+    expect(printed).toBe("42");
+  });
+
   it("returns the else expression when the condition is false", () => {
     config.set({ debug: false });
     const source = `const r = configWhen("debug", 42, 7);`;

@@ -24,9 +24,7 @@ beforeAll(() => {
   // `syntax-marker-fallback.ts`), so activation in these tests goes through
   // the real `scanImportsForScope` mechanism via a plain side-effect import
   // rather than a manual bypass — `scanImportsForScope` unconditionally
-  // clears and rebuilds each file's scope on every transform, so directly
-  // calling `globalResolutionScope.activateLabelSyntax()` before
-  // `transformCode()` would just get wiped before dispatch ever runs.
+  // clears and rebuilds each file's label table on every transform.
   globalRegistry.register(
     defineAttributeMacro({
       name: "__testTriggerLabelMacro",
@@ -80,7 +78,7 @@ describe("implicit trigger-label attribute macro dispatch", () => {
 
   it("does not apply the macro and emits TS9224 when label syntax is not activated", () => {
     const fileName = "implicit-label-2.ts";
-    // Deliberately not calling activateLabelSyntax for this fileName.
+    // Deliberately not importing the syntax module in this file.
 
     const result = transformCode(
       `
@@ -98,6 +96,35 @@ describe("implicit trigger-label attribute macro dispatch", () => {
     expect(result.code).toContain("ensures:");
     const hint = result.diagnostics.find((d) => d.code === 9224);
     expect(hint).toBeDefined();
+  });
+
+  it("applies the macro to a lone expression, and to a label at any depth", () => {
+    for (const [i, body] of [
+      "ensures: amount > 0;",
+      "if (amount > 0) { ensures: { amount > 1; } }",
+      "for (;;) switch (amount) { case 1: try {} finally { ensures: { amount > 1; } } }",
+    ].entries()) {
+      const result = transformCode(
+        `import "${SYNTAX_MODULE}";\nfunction f(amount: number) { ${body} }`,
+        { fileName: `implicit-label-deep-${i}.ts` }
+      );
+      expect(result.code, body).toContain(MARKER);
+    }
+  });
+
+  it("leaves a function alone for the label of a function or class inside it", () => {
+    const result = transformCode(
+      `
+      import "${SYNTAX_MODULE}";
+      export function outer(amount: number): number {
+        class Inner { m(k: number) { ensures: { k > 0; } } }
+        const kept = "outer stays";
+        return amount;
+      }
+      `,
+      { fileName: "implicit-label-inner.ts" }
+    );
+    expect(result.code).toContain("outer stays");
   });
 
   it("does not hijack an ordinary (non-block-shaped) label with the same name", () => {

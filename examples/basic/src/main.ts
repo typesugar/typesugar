@@ -158,7 +158,7 @@ function distanceSquared(a: Vector2D, b: Vector2D): number {
 
 // @tailrec optimizes tail-recursive calls into while loops (like Scala)
 function closestPoint(q: Vector2D, points: Vector2D[]): Vector2D | null {
-  @tailrec
+  /** @tailrec */
   function go(pts: Vector2D[], best: Vector2D | null): Vector2D | null {
     if (pts.length === 0) return best;
     const [p, ...rest] = pts;

@@ -52,7 +52,7 @@ export interface ContractConfig {
   /**
    * Contract checking mode:
    * - "full": All checks enabled (default)
-   * - "assertions": Only class invariants
+   * - "assertions": Only class invariants (`assert:` blocks are stripped)
    * - "none": All checks stripped
    */
   mode: "full" | "assertions" | "none";
@@ -66,7 +66,8 @@ export interface ContractConfig {
 
   /**
    * Fine-grained control per contract type.
-   * When a key is true, that contract type is stripped.
+   * When a key is true, that contract type is stripped; `preconditions`
+   * covers `assert:` blocks too.
    */
   strip: {
     preconditions?: boolean;
