@@ -135,6 +135,11 @@ typesugar check [options]
   `--strict=incremental` are aliases.
 - `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`, as
   type-checked (see `build`).
+- `--contracts-report` — List the contract checks the prover removed, with what each removal
+  trusts, and the places that make refined values without a check (see
+  [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts)). `--verbose` also
+  lists the removals that trust nothing. `--contracts-report=json` prints one JSON document on
+  stdout, with every condition in it; diagnostics stay on stderr. The exit code is `check`'s.
 - `--show-suppressed-diagnostics` — Show suppressed diagnostics (audit mode)
 - `--json` — Print one JSON document on standard output (see [JSON output](#json-output)).
 
@@ -169,6 +174,9 @@ typesugar check --check=expanded
 
 # For a tool or an AI assistant
 typesugar check --json
+
+# Which contract checks were proven away, and why
+typesugar check --contracts-report
 ```
 
 #### The expanded check
@@ -196,6 +204,10 @@ the expanded check needs no rules, so what it reports is what the emitted code g
   (`const o: Option<number> = maybeNull`): write `fromNullable(maybeNull)` or an
   assertion. The default check still accepts most implicit conversions; inside `match`,
   `let:` and contracts it reads the expanded code and can report one.
+- **What an erased value lacks at run time** is reported too, since the declared types accept it:
+  a member that wasn't erased (`const { value } = m`, [TS9228](../errors/TS9228.md)), and an
+  `@opaque` value given to a type that requires a member of it (`total([m])` for
+  `{ value: number }[]`, [TS9230](../errors/TS9230.md)).
 
 `--verbose` lists every error of the expanded program that was not reported, with the
 reason.

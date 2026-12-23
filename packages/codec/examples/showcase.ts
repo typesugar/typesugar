@@ -14,6 +14,7 @@
  * Build: npx tspc && node dist/examples/showcase.js
  */
 
+import "@typesugar/core/required";
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";
 import {
   defineSchema,

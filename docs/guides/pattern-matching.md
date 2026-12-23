@@ -557,7 +557,9 @@ switch (geom.type) {
 - Object and array shapes with nothing like that inside **destructure**: `coordinates: [x, y]`
   reads the first two elements whatever the length, as `const [x, y] = …` does. To test the
   length, end the array with an empty rest, `coordinates: [x, y, ...[]]` ("and nothing
-  after"). The fluent `match()` tests every array's length.
+  after"). In a `match: switch`, elements after a rest are read from the end, so
+  `[first, ...middle, last]` tests that there are at least two. The rest itself is a name or `_`.
+  The fluent `match()` tests every array's length.
 - A case that tests anything below its discriminant compiles to `switch (true)`, binding one
   `const` per name; a switch whose cases test only their discriminant keeps the
   discriminant switch.
@@ -565,7 +567,8 @@ switch (geom.type) {
   `case { k: "b", extra }:` covers the `b` variant. The fluent form tests that it is present.
 - Several names, rest and nesting go in one declaration: `case { kind: "rect", w, h, style: { fill } }:`
   becomes `const { w, h, style: { fill } } = s;`, and `{ kind: "circle", ...rest }` binds the
-  properties other than `kind`.
+  properties the pattern doesn't name (`{ kind: "circle", id: _, ...rest }` leaves out `id` too). A
+  key can be quoted: `{ "content-type": "json", body }`.
 - Bindings are scoped to their case. A case that binds names must have its own statements
   (one that falls through with no body would never see them).
 - A scrutinee that isn't an identifier or `this` is read once into a `const` first

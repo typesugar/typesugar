@@ -10,7 +10,8 @@ You edit in the browser; the transform runs on the typesugar server (each edit
 is sent to `/api/compile`), with the full transformer and the `@typesugar/*`
 macro packages loaded. You can:
 
-- **Write and transform** — see your code compiled as you type, with macro diagnostics in the editor
+- **Write and transform** — see your code compiled as you type, with macro and type errors in the editor
+- **Strict** — also type-check the compiled output, which is slower
 - **Share** — copy a URL that encodes your code
 
 Two things are switched off on the public playground, because it compiles
@@ -39,24 +40,7 @@ Both are loaded, and the one you import is the one that expands (see
 
 ## Examples
 
-The playground ships with 30+ examples organized by module. Pick one from the **Examples** dropdown to see a feature in action.
-
-| Category                   | Examples                                                                                                               |
-| -------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| **Getting Started**        | Welcome, Full Stack                                                                                                    |
-| **Core Macros**            | @typeclass, @derive, extension, comptime, pipe & compose, static-assert, reflect, @tailrec, cfg, operators, specialize |
-| **@typesugar/fp**          | Option & Either, Either, Validated, Linked List                                                                        |
-| **@typesugar/std**         | Pattern Matching, Ranges, Do-Notation                                                                                  |
-| **@typesugar/effect**      | Do-Comprehensions, Service Layer                                                                                       |
-| **@typesugar/collections** | HashSet & HashMap                                                                                                      |
-| **@typesugar/graph**       | Directed Graph, State Machine                                                                                          |
-| **@typesugar/contracts**   | Design by Contract                                                                                                     |
-| **@typesugar/units**       | Dimensional Analysis                                                                                                   |
-| **@typesugar/math**        | Numeric Typeclass                                                                                                      |
-| **@typesugar/codec**       | Schema Codec                                                                                                           |
-| **@typesugar/parser**      | Arithmetic Parser                                                                                                      |
-| **@typesugar/validate**    | Schema Validation                                                                                                      |
-| **@typesugar/testing**     | Power Assert                                                                                                           |
+The sidebar lists the examples by module. Pick one to load it into the editor.
 
 The `comptime` example shows the unexpanded call on the public playground (see above).
 
@@ -70,7 +54,7 @@ Examples live in `docs/examples/` and are auto-discovered at build time. To add 
 docs/examples/<module>/<example-name>.ts
 ```
 
-The directory name becomes the group in the dropdown. Use an existing directory, or create a new one.
+The directory name becomes the group in the sidebar. Use an existing directory, or create a new one.
 
 ### 2. Add metadata
 
@@ -80,13 +64,13 @@ Every example starts with `//!` metadata lines:
 //! Example Title
 //! Short description of what this demonstrates
 
-import { Some, None } from "@typesugar/fp";
+import "typesugar/required";
+import { Some } from "@typesugar/fp";
 
-// Your code here...
-console.log(Some(42));
+console.log(Some(42).map((n) => n + 1));
 ```
 
-The first `//!` line is the **name** shown in the dropdown. The second is the **description** shown on hover. Everything after the metadata block is the code loaded into the editor.
+The first `//!` line is the **name** shown in the sidebar. The second is a **description** for readers of the file; the playground doesn't show it. Everything after the metadata block is the code loaded into the editor.
 
 ### 3. Register the group (optional)
 
@@ -130,7 +114,7 @@ console.log(x);"
 | `hideOutput` | `boolean` | `false`   | Hide the output panel    |
 | `title`      | `string`  | `""`      | Optional title in header |
 
-Every embedded playground has an **Open in Playground** button that opens the code in the full playground with all settings preserved.
+Every embedded playground has an **Open in Playground** button that opens the code in the full playground.
 
 ::: tip
 For code containing angle brackets (like generics), use the [full playground](/playground) or the "Open in Playground" button to expand embedded examples.

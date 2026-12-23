@@ -154,7 +154,7 @@ Import-scoped resolution tracks the `module` and `exportName` fields on `MacroDe
 ### Labeled-Block Macro Dispatch
 
 Labeled-block macros (`let:`/`seq:`, `par:`/`all:`) and attribute-macro trigger
-labels (`requires:`/`ensures:` implicitly applying `@contract`) are gated on
+labels (`requires:`/`ensures:`/`assert:` implicitly applying `@contract`) are gated on
 the file's imports (PEP-066 §6), the same rule as every other macro. When
 `visitStatementContainer()` encounters `label: { ... }` (or `label: switch (...) { ... }`
 for a macro registered with `statement: "switch"`, such as std's `match:`):
@@ -181,7 +181,7 @@ Ordinary loop labels that collide with a macro label name (e.g.
 `all: for (...) { ... }`) are never hijacked — only labels on the statement kind the
 macro declares (a block by default) are candidates — and produce no warning. The explicit `@contract` decorator form
 needs no marker: importing the `contract` symbol is the opt-in; only the bare
-`requires:`/`ensures:` block form is gated.
+`requires:`/`ensures:`/`assert:` block form is gated.
 
 The do-notation comprehensions' `FlatMap`/`ParCombine` instance lookup is
 scope-based too (PEP-052 Wave 3 — no process-global registry). The macro

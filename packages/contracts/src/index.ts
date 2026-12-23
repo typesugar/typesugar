@@ -6,7 +6,7 @@
  * - `requires(condition, message?)` — Precondition (inline)
  * - `ensures(condition, message?)` — Postcondition (inline)
  * - `old(expr)` — Capture pre-call value (inside ensures)
- * - `@contract` — Decorator enabling requires:/ensures: labeled blocks
+ * - `@contract` — Decorator enabling requires:/ensures:/assert: labeled blocks
  * - `@invariant(predicate, message?)` — Class invariant
  * - `comptime(() => expr)` — Compile-time constant evaluation
  *
@@ -111,7 +111,7 @@
 // Users should import it directly from one of those packages
 
 // --- Runtime API ---
-export { requires, ensures, old, decidable, laws } from "./runtime/api.js";
+export { requires, ensures, old, captureOld, decidable, laws } from "./runtime/api.js";
 // Runtime stubs for the @invariant / @contract attribute macros (the import
 // survives macro expansion, so the names must exist at runtime).
 export { invariant, contract } from "./runtime/decorators.js";
@@ -180,6 +180,7 @@ export {
   ContractError,
   PreconditionError,
   PostconditionError,
+  AssertionError,
   InvariantError,
 } from "./runtime/errors.js";
 
