@@ -580,11 +580,278 @@ const changedInstance: Record<string, Case> = {
   },
 };
 
+/** The body needs a function around it: it has a statement before its `return`. */
+const TWO_STATEMENTS = "(x) => { const y = x; return [y]; }";
+const awaiting = (type: string, arg: string, body = TWO_STATEMENTS): string =>
+  `const id = async <A>(a: A): Promise<A> => a;
+  ${instance(`(x: ${type}): unknown[]`, body)}
+  export const result = (async () => has.f(${arg}))();`;
+/** `result` is what the generator `body` returns when each `yield` is given ten times its operand. */
+const generated = (body: string, type = "(x: number): unknown[]", f = TWO_STATEMENTS): string =>
+  `${instance(type, f)}
+  const drive = (g: Generator<number, unknown, number>): unknown => {
+    let step = g.next();
+    while (!step.done) step = g.next(step.value * 10);
+    return step.value;
+  };
+  export const result = drive((function* (): Generator<number, unknown, number> { ${body} })());`;
+const PAIR = `import type { Numeric } from "@typesugar/std";
+  import "@typesugar/std/syntax/numeric/ops";
+  interface Box { v: number }
+  const box = async (v: number): Promise<Box> => ({ v });
+`;
+
+const suspendingArgument: Record<string, Case> = {
+  "`await`": {
+    source: awaiting("number", "await id(5)"),
+    result: [5],
+    typed: true,
+    hasNot: ["has.f("],
+  },
+  "`await` where the body needs no function": {
+    source: awaiting("number", "await id(5)", "(x) => [x]"),
+    result: [5],
+    has: ["async () => [(await id(5))]"],
+  },
+  "`await` where the body returns early": {
+    source: awaiting(
+      "number",
+      "await id(5)",
+      "(x) => { const y = x; if (y === 0) return []; return [y]; }"
+    ),
+    result: [5],
+    hasNot: ["has.f("],
+  },
+  "`await` in the condition of an early return": {
+    source: awaiting(
+      "number",
+      "await id(5)",
+      "(x) => { if (x === 0) return []; const y = 1; return [y]; }"
+    ),
+    result: [1],
+    has: ["(await id(5)) === 0 ?"],
+  },
+  "`await` in a value with type arguments": {
+    source: awaiting(
+      "(n: number) => number",
+      "(await id(<T,>(n: T): T => n))<number>",
+      "(x) => { const y = x; return [y(5)]; }"
+    ),
+    result: [5],
+    typed: true,
+    hasNot: ["has.f("],
+  },
+  "a parameter the body gives type arguments": {
+    source: `const same = <T,>(n: T): T => n;
+      ${instance("(g: <T>(n: T) => T): unknown[]", "(g) => { const y = g<number>; return [y(5)]; }")}
+      export const result = has.f(same);`,
+    result: [5],
+  },
+  "`await` in an object literal": {
+    source: awaiting("{ a: number }", "{ a: await id(5) }"),
+    result: [{ a: 5 }],
+  },
+  "`await` in an object literal the body reads by property": {
+    source: awaiting(
+      "{ a: number; b: number }",
+      "{ a: await id(5), b: 1 }",
+      "(x) => { const y = x.b; return [x.a, y]; }"
+    ),
+    result: [5, 1],
+  },
+  "`await` in a computed key": {
+    source: awaiting("Record<string, unknown>", '{ [await id("k")]: 1 }'),
+    result: [{ k: 1 }],
+  },
+  "`await` in an array": {
+    source: awaiting("number[]", "[await id(5)]"),
+    result: [[5]],
+  },
+  "a property of an awaited value": {
+    source: awaiting("number", "(await id({ a: 5 })).a"),
+    result: [5],
+  },
+  "`await` in a template": {
+    source: awaiting("string", "`n${await id(5)}`"),
+    result: ["n5"],
+  },
+  "`await` in a branch": {
+    source: awaiting("number", "id.length > 0 ? await id(5) : 0"),
+    result: [5],
+  },
+  "`await` in the `extends` of a class": {
+    source: awaiting(
+      "new () => { v: number }",
+      "class extends (await id(class { v = 5 })) {}",
+      "(x) => { const y = new x(); return [y.v]; }"
+    ),
+    result: [5],
+  },
+  "a body that can't be flattened stays a call, whose arguments keep their types": {
+    source: `const use = (k: "a" | "b"): number => k.length;
+      ${instance('(x: number, g: (n: number) => number, k: "a" | "b"): number', "(x, g, k) => { if (x > 0) { const y = g(x); if (y > 9) return y; } return use(k); }")}
+      export const result = has.f(10, (n) => n + 1, "a");`,
+    result: 11,
+    typed: true,
+    has: ["has.f("],
+  },
+  "an interface in the body that extends a type with a parameter's name": {
+    source: `interface x { a: number }
+      ${instance("(x: number): number", "(x) => { interface Q extends x { b: number } const y: Q = { a: x, b: 1 }; return y.a + y.b; }")}
+      export const result = has.f(5);`,
+    result: 6,
+    typed: true,
+  },
+  "`await` in the name of a class member": {
+    source: awaiting(
+      "new () => Record<string, number>",
+      'class { [k: string]: number; [await id("k")] = 5; }',
+      "(x) => { const y = new x(); return [y.k]; }"
+    ),
+    result: [5],
+  },
+  "a class without one, beside a function whose parameter keeps its type": {
+    source: `interface Parts { c: new () => { v: number }; g: (n: number) => number; k: "a" }
+      const use = (p: Parts): number => p.g(new p.c().v);
+      ${instance("(x: Parts): number", "(x) => { const y = use(x); return y; }")}
+      export const result = has.f({ c: class { v = 5; }, g: (n) => n + 1, k: "a" });`,
+    result: 6,
+    typed: true,
+    hasNot: ["has.f("],
+  },
+  "`await` in the argument of an inlined call that is an argument": {
+    source: awaiting("unknown", "has.f(await id(5))"),
+    result: [[5]],
+    hasNot: ["has.f("],
+  },
+  "`await` beside a function, whose parameter keeps its type": {
+    source: `const id = async <A>(a: A): Promise<A> => a;
+      ${instance("(x: number, g: (n: number) => number): number", "(x, g) => { const y = x; return g(y); }")}
+      export const result = (async () => has.f(await id(5), (n) => n + 1))();`,
+    result: 6,
+    typed: true,
+    hasNot: ["has.f("],
+  },
+  "`await` beside a function with a class in it": {
+    source: `const id = async <A>(a: A): Promise<A> => a;
+      ${instance("(x: number, g: () => { v: number }): number", "(x, g) => { const y = x; return y + g().v; }")}
+      export const result = (async () => has.f(await id(5), () => new (class { v = 1; })()))();`,
+    result: 6,
+    hasNot: ["has.f("],
+  },
+  "two of them, in order": {
+    source: `const log: number[] = [];
+      const id = async (n: number): Promise<number> => (log.push(n), n);
+      ${instance("(x: number, y: number): unknown[]", "(x, y) => { const z = [y, x]; return [...z, ...log]; }")}
+      export const result = (async () => has.f(await id(1), await id(2)))();`,
+    result: [2, 1, 1, 2],
+    hasNot: ["has.f("],
+  },
+  "`await` after a property that changes while it waits": {
+    source: `${BOX}const later = async (): Promise<number> => bump(b);
+      ${instance("(x: number, y: number): unknown[]", "(x, y) => { const z = y; return [x, z]; }")}
+      export const result = (async () => [...has.f(b.v, await later()), b.v])();`,
+    result: [1, 2, 2],
+  },
+  "`await` that the body reads after it writes": {
+    source: `${BOX}const id = async <A>(a: A): Promise<A> => a;
+      ${instance("(x: number, y: number, o: Box): number[]", "(x, y, o) => [bump(o), x, y]")}
+      export const result = (async () => [0, has.f(b.v, await id(5), b)])();`,
+    result: [0, [2, 1, 5]],
+    hasNot: ["has.f("],
+  },
+  "`await` of a nested function stays with it": {
+    source: `const id = async (n: number): Promise<number> => n;
+      interface Has { f(x: () => Promise<number>): () => Promise<number> }
+      /** @impl Has<number> */
+      const has: Has = { f: (x) => { const y = x; return y; } };
+      export const result = has.f(async () => await id(5))();`,
+    result: 5,
+    has: ["const y = (async () => await id(5));"],
+  },
+  "`yield`": {
+    source: generated("return has.f(yield 1);"),
+    result: [10],
+    hasNot: ["has.f("],
+  },
+  "`yield` deeper in the argument": {
+    source: generated("return has.f(1 + (yield 1));"),
+    result: [11],
+    hasNot: ["has.f("],
+  },
+  "`yield*`": {
+    source: `function* two(): Generator<number, number, number> { return (yield 1) + (yield 2); }
+      ${generated("return has.f(yield* two());")}`,
+    result: [30],
+    hasNot: ["has.f("],
+  },
+  "`yield` of a nested generator stays with it": {
+    source: generated(
+      "return has.f(function* () { yield 1; });",
+      "(x: () => Iterable<number>): unknown[]",
+      "(x) => { const y = x; return [...y()]; }"
+    ),
+    result: [1],
+    has: ["const y = (function* () {"],
+  },
+  "`await` and `yield` in an async generator": {
+    source: `const id = async <A>(a: A): Promise<A> => a;
+      ${instance("(x: number, y: number): unknown[]", "(x, y) => { const z = x + y; return [z]; }")}
+      export const result = (async () => {
+        const g = (async function* (): AsyncGenerator<number, unknown, number> {
+          return has.f(await id(5), yield 1);
+        })();
+        await g.next();
+        return (await g.next(7)).value;
+      })();`,
+    result: [12],
+    hasNot: ["has.f("],
+  },
+  "in a function specialized for an instance": {
+    source: `const id = async <A>(a: A): Promise<A> => a;
+      ${instance("(x: number): unknown[]", TWO_STATEMENTS)}
+      async function twice(n: number, h: Has): Promise<unknown[]> {
+        return [...h.f(await id(n)), ...h.f(await id(n + 1))];
+      }
+      export const result = twice(5, has);`,
+    result: [5, 6],
+  },
+  "in the loop of a `for await`": {
+    source: `async function* two(): AsyncGenerator<number> { yield 1; yield 2; }
+      const id = async <A>(a: A): Promise<A> => a;
+      ${instance("(x: number): unknown[]", TWO_STATEMENTS)}
+      export const result = (async () => {
+        const all: unknown[] = [];
+        for await (const n of two()) all.push(has.f(await id(n)));
+        return all;
+      })();`,
+    result: [[1], [2]],
+    hasNot: ["has.f("],
+  },
+  "the operands of an operator": {
+    source: `${PAIR}/** @impl Numeric<Box> */
+      const numericBox = { add: (x, y) => { const v = x.v + y.v; return { v }; } } as Numeric<Box>;
+      export const result = (async () => (await box(1)) + (await box(2)))();`,
+    result: { v: 3 },
+    onlyTransformed: true,
+    hasNot: ["numericBox.add("],
+  },
+  "the operands of an operator that reads each twice": {
+    source: `${PAIR}/** @impl Numeric<Box> */
+      const numericBox = { add: (x, y) => ({ v: x.v * x.v + y.v * y.v }) } as Numeric<Box>;
+      export const result = (async () => [(await box(1)) + (await box(2))])();`,
+    result: [{ v: 5 }],
+    onlyTransformed: true,
+    hasNot: ["numericBox.add("],
+  },
+};
+
 const groups: Record<string, Record<string, Case>> = {
   "an argument the body reads after it is written": readLate,
   "an ordinary call is substituted as it was": keptDirect,
   "a function given as an argument": functionArgument,
   "an instance that changes": changedInstance,
+  "an argument with `await` or `yield` of the caller's": suspendingArgument,
 };
 const cases = Object.values(groups).flatMap((group) => Object.values(group));
 
@@ -640,7 +907,7 @@ function typeErrors(code: string, fileName: string): string[] {
 }
 
 describe.each(Object.keys(groups))("%s", (group) => {
-  it.each(Object.keys(groups[group]))("%s", (name) => {
+  it.each(Object.keys(groups[group]))("%s", async (name) => {
     const c = groups[group][name];
     const other =
       c.other && transformCode(c.other, { program, fileName: fileOf(c, "other.ts") }).code;
@@ -649,8 +916,8 @@ describe.each(Object.keys(groups))("%s", (group) => {
       fileName: fileOf(c, "main.ts"),
     });
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    if (!c.onlyTransformed) expect(run(c.source, c.other)).toEqual(c.result);
-    expect(run(code, other), code).toEqual(c.result);
+    if (!c.onlyTransformed) expect(await run(c.source, c.other)).toEqual(c.result);
+    expect(await run(code, other), code).toEqual(c.result);
     const use = code.slice(code.indexOf("const result"));
     for (const text of c.has ?? []) expect(use).toContain(text);
     for (const text of c.hasNot ?? []) expect(use).not.toContain(text);

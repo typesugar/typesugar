@@ -928,8 +928,8 @@ interface WalkHooks {
   suspend?(): void;
   /** Any binding name declared within the walked node. */
   binding?(name: string): void;
-  /** A construct the analysis doesn't model (classes). */
-  unsupported?(): void;
+  /** A construct the analysis doesn't model. */
+  unsupported?(node: ts.ClassLikeDeclaration, st: WalkState): void;
 }
 
 const LOGICAL_OPERATORS = new Set<ts.SyntaxKind>([
@@ -978,6 +978,16 @@ function walkFunction(
   if (fn.body) walkNode(fn.body, inner, h);
 }
 
+/** Erased as a whole. `ts.isTypeNode` also accepts `f<T>`, a value with type arguments. */
+function isTypeSyntax(node: ts.Node): boolean {
+  return (
+    (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) ||
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node) ||
+    ts.isTypeParameterDeclaration(node)
+  );
+}
+
 /**
  * Walk a method body in evaluation order, distinguishing identifier
  * references from non-reference identifier positions (property names, keys,
@@ -1001,14 +1011,7 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     else for (const branch of [first, second]) branch.walk();
   };
 
-  if (ts.isTypeNode(node)) return; // erased
-  if (
-    ts.isInterfaceDeclaration(node) ||
-    ts.isTypeAliasDeclaration(node) ||
-    ts.isTypeParameterDeclaration(node)
-  ) {
-    return;
-  }
+  if (isTypeSyntax(node)) return;
 
   if (ts.isIdentifier(node)) {
     if (node.text === "arguments" && !st.nonArrow) h.receiver?.();
@@ -1050,7 +1053,7 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     return;
   }
   if (ts.isClassDeclaration(node) || ts.isClassExpression(node)) {
-    h.unsupported?.();
+    h.unsupported?.(node, st);
     return;
   }
   if (ts.isBindingElement(node)) {
@@ -2160,7 +2163,7 @@ function substituteParamRefs(
   // `this` to `o`, and `delete o.m` would delete it.
   const keepCall = new Set<ts.Node>();
   const visit = (n: ts.Node): ts.Node => {
-    if (ts.isTypeNode(n) || ts.isQualifiedName(n)) return n;
+    if (isTypeSyntax(n) || ts.isQualifiedName(n)) return n;
     if (ts.isIdentifier(n)) {
       const i = index.get(n.text);
       return i === undefined ? n : replacement(i);
@@ -2699,17 +2702,12 @@ function inlineFromNode(
   if (!names) {
     if (!isInlineableShape(body)) return undefined;
     // Where the only reason is an argument read too late, just that one is
-    // bound. The others stay where the body uses them, so that a function's
-    // parameters and a literal get their types from there.
+    // bound.
     const inTime = callArgs.map((a) =>
       boundBecauseLate.has(a) ? constantName(ctx.factory.createIdentifier("")) : a
     );
-    const bound =
-      checkInlineSafety(ctx, fn, body, inTime, () => false) &&
-      isExpressible(ctx, body) &&
-      hoistArguments(ctx, fn, body, callArgs, true, writesAt);
-    return bound && bound.consts.length < callArgs.length
-      ? applyToBound(ctx, body, bound)
+    return checkInlineSafety(ctx, fn, body, inTime, () => false)
+      ? applyBinding(ctx, fn, body, callArgs, writesAt)
       : applyAsIIFE(ctx, fn, callArgs);
   }
 
@@ -2745,7 +2743,10 @@ function inlineFromNode(
         if (ts.isReturnStatement(stmt) && stmt.expression) {
           // If there are bindings, wrap in IIFE
           if (i > 0) {
-            return createIIFE(ctx, [...statements.slice(0, i), stmt]);
+            return (
+              createIIFE(ctx, [...statements.slice(0, i), stmt]) ??
+              applyBinding(ctx, fn, body, callArgs, writesAt)
+            );
           }
           return stmt.expression;
         }
@@ -2755,9 +2756,9 @@ function inlineFromNode(
     // Check if we can flatten early returns to a ternary expression
     if (classification.canFlatten) {
       const flattened = flattenReturnsToExpression(ctx, substitutedBlock);
-      if (flattened) {
-        return flattened;
-      }
+      if (flattened) return flattened;
+      // The body can be flattened, but not around these arguments.
+      if (isExpressible(ctx, body)) return applyBinding(ctx, fn, body, callArgs, writesAt);
     }
 
     // Can't inline block body (loops, try, …) — keep the ordinary call.
@@ -2814,20 +2815,72 @@ function hoistArguments(
   return names ? { args, consts, names } : undefined;
 }
 
-/** `((arg0) => <body>)(a0)`: the body applied to the arguments that {@link hoistArguments} bound. */
-function applyToBound(
+/**
+ * The body applied to the arguments that must be evaluated before it:
+ * `((arg0) => <body>)(a0)`. The others stay where the body uses them, so that
+ * a function's parameters and a literal get their types from there.
+ */
+function applyBinding(
   ctx: MacroContext,
+  fn: InlineableFunction,
   body: ts.Node,
-  { args, consts, names }: NonNullable<ReturnType<typeof hoistArguments>>
-): ts.Expression {
+  callArgs: readonly ts.Expression[],
+  writesAt: WritesAt
+): ts.Expression | undefined {
+  const bound = isExpressible(ctx, body)
+    ? hoistArguments(ctx, fn, body, callArgs, true, writesAt)
+    : undefined;
   const f = ctx.factory;
-  return applyArrow(
-    ctx,
-    undefined,
-    consts.map((c) => f.createParameterDeclaration(undefined, undefined, c.name)),
-    substituteParamRefs(ctx, stripCommentsDeep(cloneNodeDeep(body)), names, args) as ts.ConciseBody,
-    consts.map((c) => c.init)
+  const applied =
+    bound &&
+    bound.consts.length < callArgs.length &&
+    applySubstituted(
+      ctx,
+      bound.consts.map((c) => f.createParameterDeclaration(undefined, undefined, c.name)),
+      substituteParamRefs(
+        ctx,
+        stripCommentsDeep(cloneNodeDeep(body)),
+        bound.names,
+        bound.args
+      ) as ts.ConciseBody,
+      bound.consts.map((c) => c.init)
+    );
+  return applied || applyAsIIFE(ctx, fn, callArgs);
+}
+
+/**
+ * `((params) => body)(args)` for a body that arguments were substituted into.
+ * Undefined when one of those has an `await` or `yield` of the function the
+ * call is in: it can't be inside another function, only in `args`.
+ */
+function applySubstituted(
+  ctx: MacroContext,
+  params: ts.ParameterDeclaration[],
+  body: ts.ConciseBody,
+  args: readonly ts.Expression[]
+): ts.Expression | undefined {
+  let suspends = false;
+  const hooks: WalkHooks = {
+    suspend: () => (suspends = true),
+    unsupported: (cls, st) => {
+      for (const e of evaluatedAround(cls)) walkNode(e, st, hooks);
+    },
+  };
+  walkNode(body, TOP_LEVEL_STATE, hooks);
+  return suspends ? undefined : applyArrow(ctx, undefined, params, body, args);
+}
+
+/** The expressions of a class that belong to the function around it. */
+function evaluatedAround(cls: ts.ClassLikeDeclaration): ts.Expression[] {
+  const found: ts.Expression[] = (cls.heritageClauses ?? []).flatMap((c) =>
+    c.types.map((t) => t.expression)
   );
+  for (const n of [cls, ...cls.members]) {
+    if (ts.canHaveDecorators(n))
+      for (const d of ts.getDecorators(n) ?? []) found.push(d.expression);
+    if (n.name && ts.isComputedPropertyName(n.name)) found.push(n.name.expression);
+  }
+  return found;
 }
 
 function applyArrow(
@@ -2900,21 +2953,9 @@ function applyAsIIFE(
   );
 }
 
-/** `(() => { ...statements })()` */
-function createIIFE(ctx: MacroContext, statements: ts.Statement[]): ts.Expression {
-  const arrowFn = ctx.factory.createArrowFunction(
-    undefined,
-    undefined,
-    [],
-    undefined,
-    ctx.factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-    ctx.factory.createBlock(statements, true)
-  );
-  return ctx.factory.createCallExpression(
-    ctx.factory.createParenthesizedExpression(arrowFn),
-    undefined,
-    []
-  );
+/** `(() => { ...statements })()`; undefined as for {@link applySubstituted}. */
+function createIIFE(ctx: MacroContext, statements: ts.Statement[]): ts.Expression | undefined {
+  return applySubstituted(ctx, [], ctx.factory.createBlock(statements, true), []);
 }
 
 // ============================================================================
@@ -3327,12 +3368,6 @@ export function flattenReturnsToExpression(
   if (!analysis.canFlatten) {
     return undefined;
   }
-  // Prologue statements are wrapped in an arrow IIFE, which can't hold the
-  // enclosing function's own `await`/`yield`.
-  let suspends = false;
-  walkNode(body, TOP_LEVEL_STATE, { suspend: () => (suspends = true) });
-  if (suspends) return undefined;
-
   return flattenStatementList(ctx, body.statements);
 }
 
@@ -3355,10 +3390,12 @@ function flattenStatementList(
 ): ts.Expression | undefined {
   let result: ts.Expression | undefined;
   let prologue: ts.Statement[] = []; // collected in reverse
-  const flushPrologue = (): void => {
-    if (prologue.length === 0 || result === undefined) return;
+  /** False when the prologue can't go into a function. */
+  const flushPrologue = (): boolean => {
+    if (prologue.length === 0 || result === undefined) return true;
     result = createIIFE(ctx, [...prologue.reverse(), ctx.factory.createReturnStatement(result)]);
     prologue = [];
+    return result !== undefined;
   };
 
   for (let i = statements.length - 1; i >= 0; i--) {
@@ -3375,7 +3412,7 @@ function flattenStatementList(
       if (result === undefined) return undefined;
       prologue.push(stmt);
     } else if (ts.isIfStatement(stmt)) {
-      flushPrologue();
+      if (!flushPrologue()) return undefined;
       const flattened = flattenIfStatement(ctx, stmt, result);
       if (!flattened) return undefined;
       result = flattened;
