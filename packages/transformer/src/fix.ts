@@ -7,8 +7,9 @@
  * which reach it through {@link OVERLAY_ENV}. Files are written once, at the
  * end, so a run that fails part-way changes nothing.
  *
- * A round that adds an error is taken back: the fixes that touched the file
- * with the new error (or all of them, when none did) are not tried again.
+ * A round that adds an error is taken back. The fixes whose own text has the new
+ * error are not tried again; when there is none, those that touched its file (or
+ * all, when none did) are tried in halves, until the one to blame is alone.
  */
 
 import { spawnSync } from "child_process";
@@ -113,13 +114,15 @@ function separatesJSDoc(a: TextEdit, b: TextEdit): boolean {
   return a.start === b.start && [a, b].some((e) => e.newText.startsWith("/**"));
 }
 
-/** Apply edits that don't conflict; insertions in one place keep their order. */
+/** Insertions in one place keep their order. */
+const inOrder = (edits: readonly TextEdit[]): TextEdit[] =>
+  [...edits].sort((a, b) => a.start - b.start);
+
+/** Apply edits that don't conflict. */
 export function applyEdits(text: string, edits: readonly TextEdit[]): string {
-  const ordered = edits.map((edit, i) => ({ edit, i }));
-  ordered.sort((a, b) => a.edit.start - b.edit.start || a.i - b.i);
   let out = "";
   let at = 0;
-  for (const { edit } of ordered) {
+  for (const edit of inOrder(edits)) {
     out += text.slice(at, edit.start) + edit.newText;
     at = edit.end;
   }
@@ -186,7 +189,8 @@ interface RolledBackFix extends AppliedFix {
 interface Applied {
   key: string;
   fix: AppliedFix;
-  files: string[];
+  /** By file, an absolute path. */
+  edits: ReadonlyMap<string, readonly TextEdit[]>;
 }
 
 interface EditedFile {
@@ -314,6 +318,12 @@ const IN_PLACE_FIXES: ReadonlySet<string> = new Set([
   "summon-to-derived",
 ]);
 
+const textEdit = (e: JsonFix["edits"][number]): TextEdit => ({
+  start: e.start.offset,
+  end: e.end.offset,
+  newText: e.newText,
+});
+
 /** Identifies one fix of one place, so that it is never applied twice. */
 function fixKey(d: JsonDiagnostic, fix: JsonFix, text: string | undefined): string {
   const line = d.start && text !== undefined ? text.split("\n")[d.start.line - 1] : "";
@@ -347,11 +357,29 @@ export function mapPosition(edits: readonly TextEdit[], at: number): number {
   return at + shift;
 }
 
-class Fixer {
+/** Is `at`, a position of the text after `edits`, in what one of `own` wrote? */
+export function isWrittenBy(
+  own: readonly TextEdit[],
+  edits: readonly TextEdit[],
+  at: number
+): boolean {
+  let shift = 0;
+  for (const e of inOrder(edits)) {
+    const start = e.start + shift;
+    if (at >= start && at < start + e.newText.length && own.some((o) => isSame(o, e))) return true;
+    shift += e.newText.length - (e.end - e.start);
+  }
+  return false;
+}
+
+/** The rounds of a run: what is applied, taken back and still to try. Exported for its tests. */
+export class Fixer {
   readonly files = new Map<string, EditedFile>();
   readonly applied: Applied[] = [];
   readonly rolledBack: RolledBackFix[] = [];
   private readonly done = new Set<string>();
+  /** Groups of fixes of which one added an error: each waits for its own round. */
+  private readonly suspects: ReadonlySet<string>[] = [];
   /** The texts and the number of fixes before the last round, and its edits. */
   private last = {
     texts: new Map<string, string>(),
@@ -386,6 +414,15 @@ class Fixer {
 
   /** Apply the round's fixes that fit together; returns how many. */
   round(diagnostics: readonly JsonDiagnostic[]): number {
+    let count = this.take(diagnostics, (key) => !this.suspects.some((group) => group.has(key)));
+    while (count === 0 && this.suspects.length > 0) {
+      const group = this.suspects.shift()!;
+      count = this.take(diagnostics, (key) => group.has(key));
+    }
+    return count;
+  }
+
+  private take(diagnostics: readonly JsonDiagnostic[], mayTry: (key: string) => boolean): number {
     const accepted = new Map<string, TextEdit[]>();
     const results = new Map<string, string>();
     const taken: Applied[] = [];
@@ -400,7 +437,7 @@ class Fixer {
       if (IN_PLACE_FIXES.has(fix.id) && taken.some((t) => t.fix.id === "add-derive")) continue;
       const own = d.file === null ? undefined : this.open(path.resolve(this.root, d.file));
       const key = fixKey(d, fix, own?.text);
-      if (this.done.has(key)) continue;
+      if (this.done.has(key) || !mayTry(key)) continue;
       const proposal = this.propose(fix, accepted);
       if (!proposal) continue;
       for (const [file, { edits, text }] of proposal) {
@@ -416,7 +453,12 @@ class Fixer {
           id: fix.id,
           description: fix.description,
         },
-        files: [...proposal.keys()],
+        edits: new Map(
+          [...proposal.keys()].map((file) => [
+            file,
+            fix.edits.filter((e) => path.resolve(this.root, e.file) === file).map(textEdit),
+          ])
+        ),
       });
     }
     this.last = { texts: this.texts(), applied: this.applied.length, edits: accepted };
@@ -454,26 +496,47 @@ class Fixer {
     });
   }
 
-  /** Take the last round back, and don't try again the fixes `added` blames. */
+  /** Take the last round back, and don't try again the fixes `added` is certainly from. */
   rollBack(added: readonly JsonDiagnostic[]): void {
     for (const [file, edited] of this.files) {
       edited.text = this.last.texts.get(file) ?? edited.before;
     }
     const round = this.applied.splice(this.last.applied);
-    const culprit = (applied: Applied) =>
-      added.find((d) => d.file && applied.files.includes(path.resolve(this.root, d.file)));
-    const anyBlamed = round.some(culprit);
-    for (const applied of round) {
-      const error = anyBlamed ? culprit(applied) : added[0];
-      if (!error) {
-        this.done.delete(applied.key);
-        continue;
-      }
-      const at = error.start ? `(${error.start.line},${error.start.column})` : "";
-      const where = error.file ? `${error.file}${at}: ` : "";
-      const reason = `${where}${error.code ? `${error.code}: ` : ""}${error.message}`;
-      this.rolledBack.push({ ...applied.fix, reason });
+    for (const { key } of round) this.done.delete(key);
+
+    const fileOf = (d: JsonDiagnostic) => (d.file ? path.resolve(this.root, d.file) : "");
+    const wrote = (a: Applied, d: JsonDiagnostic) =>
+      !!d.start &&
+      isWrittenBy(
+        a.edits.get(fileOf(d)) ?? [],
+        this.last.edits.get(fileOf(d)) ?? [],
+        d.start.offset
+      );
+    const inText = round.filter((a) => added.some((d) => wrote(a, d)));
+    if (inText.length > 0) {
+      for (const a of inText) this.drop(a, added.find((d) => wrote(a, d))!);
+      return;
     }
+    const touched = (a: Applied, d: JsonDiagnostic) => a.edits.has(fileOf(d));
+    const inFile = round.filter((a) => added.some((d) => touched(a, d)));
+    const suspects = inFile.length > 0 ? inFile : round;
+    if (suspects.length === 1) {
+      this.drop(suspects[0], added.find((d) => touched(suspects[0], d)) ?? added[0]);
+      return;
+    }
+    const half = Math.ceil(suspects.length / 2);
+    for (const group of [suspects.slice(0, half), suspects.slice(half)]) {
+      this.suspects.push(new Set(group.map((a) => a.key)));
+    }
+  }
+
+  /** Never try `applied` again: it added `error`. */
+  private drop(applied: Applied, error: JsonDiagnostic): void {
+    const at = error.start ? `(${error.start.line},${error.start.column})` : "";
+    const where = error.file ? `${error.file}${at}: ` : "";
+    const reason = `${where}${error.code ? `${error.code}: ` : ""}${error.message}`;
+    this.done.add(applied.key);
+    this.rolledBack.push({ ...applied.fix, reason });
   }
 
   /** The files with all of `fix`'s edits added to the accepted ones, or undefined. */
@@ -483,7 +546,7 @@ class Fixer {
       const file = path.resolve(this.root, e.file);
       const target = this.open(file);
       if (!target) return undefined;
-      const edit = { start: e.start.offset, end: e.end.offset, newText: e.newText };
+      const edit = textEdit(e);
       if (edit.start < 0 || edit.end < edit.start || edit.end > target.text.length)
         return undefined;
       const edits = next.get(file)?.edits ?? [...(accepted.get(file) ?? [])];
