@@ -211,7 +211,8 @@ export const a = (4).double() + (4).half();
       [ONE],
       `/** @extension */
 function double(n: number): number { return n * 2; }
-/** Half of it.
+/**
+ * Half of it.
  * @extension
  */
 const half = (n: number): number => n / 2;
