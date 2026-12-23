@@ -389,8 +389,8 @@ describe("classifyInlineFailure", () => {
   /**
    * Helper to create a Block AST node from TypeScript source.
    */
-  function parseBlock(body: string): ts.Block {
-    const source = `function f() ${body}`;
+  function parseBlock(body: string, modifier = ""): ts.Block {
+    const source = `${modifier}function f() ${body}`;
     const sf = ts.createSourceFile("test.ts", source, ts.ScriptTarget.Latest, true);
     const fn = sf.statements[0] as ts.FunctionDeclaration;
     return fn.body!;
@@ -446,6 +446,14 @@ describe("classifyInlineFailure", () => {
     const block = parseBlock(`{ let x = 0; return x; }`);
     expect(classifyInlineFailure(block)).toBe("mutable variable");
   });
+
+  it.each(["using r = open();", "if (x) { using r = open(); }", "await using r = open();"])(
+    "allows %s",
+    (statement) => {
+      const block = parseBlock(`{ ${statement} return x; }`, "async ");
+      expect(classifyInlineFailure(block)).toBeNull();
+    }
+  );
 
   it("detects throw statement", () => {
     const block = parseBlock(`{ throw new Error("oops"); }`);

@@ -43,10 +43,13 @@ function print(node: ts.Node): string {
 }
 
 function evaluate(prelude: string, expr: string): unknown {
+  const code = `"use strict"; const log = []; ${prelude}; const __r = (${expr}); return { value: __r, log: log.join(",") };`;
   try {
-    const value = new Function(
-      `"use strict"; const log = []; ${prelude}; const __r = (${expr}); return { value: __r, log: log.join(",") };`
-    )();
+    // Node 22 has no `using`.
+    const lowered = /\busing\b/.test(code)
+      ? ts.transpile(code, { target: ts.ScriptTarget.ES2022 })
+      : code;
+    const value = new Function(lowered)();
     return JSON.parse(
       JSON.stringify(value, (_k, v) =>
         v === undefined ? "<undef>" : Number.isNaN(v) ? "<NaN>" : v
@@ -290,5 +293,29 @@ describe("early-return flattening [tc#4]", () => {
       expect(evaluate("const a = null", text)).toEqual(evaluate("", "'none'"));
       expect(evaluate("const a = 'abc'", text)).toEqual(evaluate("", "3"));
     }
+  });
+});
+
+describe("inlineMethod: `using` closes when the method returns", () => {
+  const open =
+    "const open = (n) => { log.push('open ' + n); return { n, [Symbol.dispose]() { log.push('close ' + n); } }; }";
+  const inlined = (body: string, args: string) => {
+    expect(check(`{ f(a) { ${body} } }`, "f", args, open)).toContain("using r = ");
+  };
+
+  it("before a single return", () => {
+    inlined("using r = open(a); log.push('use'); return r.n + a;", "'x'");
+  });
+
+  it("before a chain of guards", () => {
+    const body =
+      "using r = open('r'); if (a > 2) return log.push('big'); return log.push('small');";
+    for (const a of ["1", "3"]) inlined(body, a);
+  });
+
+  it("in one branch only", () => {
+    const body =
+      "if (a > 2) { using r = open('r'); return log.push('big'); } return log.push('small');";
+    for (const a of ["1", "3"]) inlined(body, a);
   });
 });

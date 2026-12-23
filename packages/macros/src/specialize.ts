@@ -2696,10 +2696,9 @@ export function classifyInlineFailureDetailed(body: ts.Block): InlineClassificat
       return { reason: "throw statement", canFlatten: false };
     }
 
-    // Check for mutable variable declarations (let)
+    // Check for mutable variable declarations (let, var)
     if (ts.isVariableStatement(stmt)) {
-      const declList = stmt.declarationList;
-      if (!(declList.flags & ts.NodeFlags.Const)) {
+      if (mayBeReassigned(stmt.declarationList)) {
         return { reason: "mutable variable", canFlatten: false };
       }
     }
@@ -2753,7 +2752,7 @@ export function classifyInlineFailureDetailed(body: ts.Block): InlineClassificat
  * - Multiple return statements or early returns (return not as last statement)
  * - try/catch/finally blocks
  * - Loop statements (for, while, do..while, for..of, for..in)
- * - Mutable variable declarations (let without const)
+ * - Mutable variable declarations (let, var)
  * - Throw statements
  */
 export function classifyInlineFailure(body: ts.Block): InlineFailureReason {
@@ -2780,8 +2779,7 @@ function checkNestedStatements(node: ts.IfStatement): InlineFailureReason {
         }
         if (ts.isThrowStatement(stmt)) return "throw statement";
         if (ts.isVariableStatement(stmt)) {
-          const declList = stmt.declarationList;
-          if (!(declList.flags & ts.NodeFlags.Const)) {
+          if (mayBeReassigned(stmt.declarationList)) {
             return "mutable variable";
           }
         }
@@ -2818,6 +2816,14 @@ function checkNestedStatements(node: ts.IfStatement): InlineFailureReason {
   }
 
   return null;
+}
+
+/**
+ * Is it a `let` or `var`? A `using` is as fixed as a `const`. It still closes when it should: a
+ * copied function keeps its blocks, and an inlined one's statements go into a function of their own.
+ */
+function mayBeReassigned(list: ts.VariableDeclarationList): boolean {
+  return (list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using)) === 0;
 }
 
 /**
@@ -2866,7 +2872,7 @@ export interface FlattenAnalysis {
 
 /**
  * Analyze whether a block body consists of flattenable patterns:
- * - const bindings
+ * - const and using bindings
  * - if (cond) return expr; guards
  * - if (cond) return expr; else return expr2; branches
  * - terminal return expr;
@@ -2898,8 +2904,7 @@ export function analyzeForFlattening(body: ts.Block): FlattenAnalysis {
       return { canFlatten: false, reason: "throw statement", bindings: [] };
     }
     if (ts.isVariableStatement(stmt)) {
-      const declList = stmt.declarationList;
-      if (!(declList.flags & ts.NodeFlags.Const)) {
+      if (mayBeReassigned(stmt.declarationList)) {
         return { canFlatten: false, reason: "mutable variable", bindings: [] };
       }
     }
@@ -2947,7 +2952,7 @@ function checkNestedForFlattening(node: ts.IfStatement): InlineFailureReason {
         }
         if (ts.isThrowStatement(stmt)) return "throw statement";
         if (ts.isVariableStatement(stmt)) {
-          if (!(stmt.declarationList.flags & ts.NodeFlags.Const)) {
+          if (mayBeReassigned(stmt.declarationList)) {
             return "mutable variable";
           }
         }
@@ -3040,7 +3045,7 @@ export function flattenReturnsToExpression(
  *
  * - `return expr;` → terminal expression
  * - `if (cond) return a;` (guard) / `if … else …` → nested ternary
- * - `const` bindings and expression statements → an IIFE prologue placed at
+ * - `const` and `using` bindings and expression statements → an IIFE prologue placed at
  *   the position they appear, i.e. only on the path that reaches them:
  *   `if (a == null) return 0; const n = a.length; return n;` becomes
  *   `a == null ? 0 : (() => { const n = a.length; return n; })()` — the
@@ -3066,7 +3071,7 @@ function flattenStatementList(
       if (result !== undefined || prologue.length > 0) return undefined;
       result = stmt.expression ?? ctx.factory.createIdentifier("undefined");
     } else if (
-      (ts.isVariableStatement(stmt) && (stmt.declarationList.flags & ts.NodeFlags.Const) !== 0) ||
+      (ts.isVariableStatement(stmt) && !mayBeReassigned(stmt.declarationList)) ||
       ts.isExpressionStatement(stmt)
     ) {
       // Must be followed by the code that produces the value.
