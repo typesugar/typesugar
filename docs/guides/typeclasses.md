@@ -148,7 +148,7 @@ the parameter is not passed: the instance is resolved from scope instead, with a
 
 A value of type `A` that you narrowed or awaited still gets the parameter for `A`:
 `value ? print(value) : …`. So does a value that has no `A` in it (`[]`, `null`), and a name
-that a `let:` block binds to an `A` (`b << xs` for a list, a promise or another type with one type argument).
+that a `seq:` block binds to an `A` (`b << xs` for a list, a promise or another type with one type argument).
 
 A value of type `any` passed by itself (`print(JSON.parse(text))`) needs an instance for `any`.
 Inside another value (`printItem({ v: x })`) it gets the enclosing parameter, with a warning, because

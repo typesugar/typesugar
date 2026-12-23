@@ -234,7 +234,7 @@ yield: x;
 
 #### `await` in a Block
 
-Most of a block runs in callbacks, where the surrounding function's `await` can't be used: every part of `let:` after its first bind or step, every fallback, and the steps and the result of `par:`. An `await` there is an error that says what to write instead:
+Most of a block runs in callbacks, where the surrounding function's `await` can't be used: every part of `seq:` after its first bind or step, every fallback, and the steps and the result of `par:`. An `await` there is an error that says what to write instead:
 
 - Over promises, bind the promise itself: `posts << fetchPosts(user.id)`.
 - Over anything else, await before the block. If the `await` needs a name from the block, write that part without the block.
