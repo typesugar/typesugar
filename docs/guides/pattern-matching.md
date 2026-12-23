@@ -998,7 +998,8 @@ warning: Unreachable pattern — value "ok" is already matched by an earlier arm
 
 ## Migration: Old API → New Fluent API
 
-The old `match()` with object handlers continues to work. The new fluent API adds structural patterns on top.
+The old `match()` with object handlers still works, but is retired: `typesugar fix --code TS9232` rewrites it
+([TS9232](../errors/TS9232.md)). The fluent API adds structural patterns.
 
 ### Before (object handler form)
 
@@ -1062,22 +1063,20 @@ const result = match(list).case([]).then("empty").case([x]).then(`one: ${x}`).el
 
 ### What Changed
 
-| Old API               | New Fluent API                 | Notes                                                    |
-| --------------------- | ------------------------------ | -------------------------------------------------------- |
-| `match(v, { ... })`   | `match(v).case(...).then(...)` | Object form still supported (see [match.md](./match.md)) |
-| `when(pred, handler)` | `.case(n).if(pred).then(...)`  | `when()` removed                                         |
-| `otherwise(handler)`  | `.else(value)`                 | `otherwise()` removed                                    |
-| `P.empty`             | `.case([])`                    | `P.*` removed                                            |
-| `P.length(n)`         | `.case([a, b, ...])`           | Array patterns are first-class                           |
-| `isType("string")`    | `.case(String(s))`             | Constructor syntax replaces `isType()`                   |
+| Old API               | New Fluent API                 | Notes                                               |
+| --------------------- | ------------------------------ | --------------------------------------------------- |
+| `match(v, { ... })`   | `match(v).case(...).then(...)` | Object form retired ([TS9232](../errors/TS9232.md)) |
+| `when(pred, handler)` | `.case(n).if(pred).then(...)`  | `when()` removed                                    |
+| `otherwise(handler)`  | `.else(value)`                 | `otherwise()` removed                               |
+| `P.empty`             | `.case([])`                    | `P.*` removed                                       |
+| `P.length(n)`         | `.case([a, b, ...])`           | Array patterns are first-class                      |
+| `isType("string")`    | `.case(String(s))`             | Constructor syntax replaces `isType()`              |
 
 ### Migration
 
 Only `when()`, `otherwise()`, `P.*`, and `isType()` were removed. The object-handler
-form `match(value, { variant: handler })` is **preserved** (see the dedicated
-[runtime-form guide](./match.md)); the fluent API shown above adds structural patterns
-on top of it. Use whichever form fits — the fluent API for structural/guard patterns,
-the object-handler form for simple discriminated-union dispatch.
+form `match(value, { variant: handler })` ([guide](./match.md)) still works, with a
+warning. [TS9232](../errors/TS9232.md) has the arm to write for each kind of handler.
 
 ---
 

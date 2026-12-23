@@ -43,6 +43,7 @@ import {
   TS9226,
 } from "@typesugar/core";
 import { warnConstantNames } from "./match-constant-names.js";
+import { reportHandlerForm, type HandlerArm } from "./match-handlers-fix.js";
 import { missingChainArmsFix } from "./match-missing-fix.js";
 import {
   extractorErrorReported,
@@ -5252,6 +5253,8 @@ interface HandlerPlan {
   /** The property every value is matched on. None when the value itself is matched. */
   discriminant?: string;
   tagTypes: readonly ts.Type[];
+  /** The object types of the value. */
+  variants: readonly ts.Type[];
   /** The handlers name every value of the type, so the last one needs no test. */
   covered: boolean;
 }
@@ -5518,7 +5521,7 @@ function planHandlers(
     // `=== NaN` is never true; `String(NaN)` is a key.
     !keys.has("NaN");
   return sameAsRuntime
-    ? { discriminant, tagTypes: tag.tagTypes, covered: complete && single }
+    ? { discriminant, tagTypes: tag.tagTypes, variants: members, covered: complete && single }
     : undefined;
 }
 
@@ -5551,11 +5554,45 @@ function handlerArity(ctx: MacroContext, h: ts.Expression): 0 | 1 | undefined {
 }
 
 /**
+ * Does each of `variants` that a handler for `keys` takes have `field`, so that
+ * a pattern which binds it takes the same values?
+ */
+function isSureField(
+  ctx: MacroContext,
+  variants: readonly ts.Type[],
+  discriminant: string | undefined,
+  keys: readonly string[],
+  field: string
+): boolean {
+  if (discriminant === undefined) return false;
+  const checker = ctx.typeChecker;
+  const taken = variants.filter((v) =>
+    tagTypesOf(checker, [v], discriminant).some((t) => keys.some((k) => mayHaveKey(t, k)))
+  );
+  const options = ctx.program.getCompilerOptions();
+  return taken.every((v) => {
+    const property = checker.getPropertyOfType(v, field);
+    if (!property || property.flags & ts.SymbolFlags.Optional) return false;
+    // The chain tests for a field that its tags don't guarantee.
+    const isGuaranteed = tagTypesOf(checker, [v], discriminant)
+      .map(getLiteralValueFromType)
+      .every(
+        (key) =>
+          key !== undefined &&
+          fieldsTheTagGuarantees(checker, variants, discriminant, key)?.has(field)
+      );
+    const type = checker.getTypeOfSymbol(property);
+    return isGuaranteed || !fieldMayBeMissing(checker, property, type, options);
+  });
+}
+
+/**
  * Expand the object-handler form: match(value, { kind1: handler, kind2: handler, _: fallback })
  * Generates a ternary chain inside an IIFE taking the value as a parameter.
  *
  * Semantics follow the runtime `match(value, handlers)`; whenever the macro
  * can't prove agreement it defers to that runtime (see deferToRuntimeMatch).
+ * Reports the form as retired (TS9232), with the fix where there is a plan.
  */
 function expandObjectHandlerMatch(
   ctx: MacroContext,
@@ -5565,6 +5602,10 @@ function expandObjectHandlerMatch(
   explicitDiscriminant?: string
 ): ts.Expression {
   const f = ctx.factory;
+  const defer = (why = "Its types don't say for each value which handler it gets") => {
+    reportHandlerForm(ctx, callExpr, why);
+    return deferToRuntimeMatch(ctx, callExpr);
+  };
 
   // Collect handler entries. Every entry shape is either understood or
   // rejected — a silently dropped handler changes behaviour (#6).
@@ -5615,7 +5656,7 @@ function expandObjectHandlerMatch(
 
   // Decide how to dispatch from the value's type (CLAUDE.md rule 3: never ask
   // the checker about a synthetic node; warn when degrading after a failure).
-  if (isSyntheticNode(value)) return deferToRuntimeMatch(ctx, callExpr);
+  if (isSyntheticNode(value)) return defer();
   let valueType: ts.Type;
   try {
     valueType = ctx.getTypeOf(value);
@@ -5625,10 +5666,10 @@ function expandObjectHandlerMatch(
       `match(value, handlers): could not determine the value's type (${e instanceof Error ? e.message : String(e)}); ` +
         `falling back to runtime dispatch.`
     );
-    return deferToRuntimeMatch(ctx, callExpr);
+    return defer();
   }
   if (valueType.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) {
-    return deferToRuntimeMatch(ctx, callExpr);
+    return defer();
   }
 
   let plan: HandlerPlan | undefined;
@@ -5649,10 +5690,26 @@ function expandObjectHandlerMatch(
     );
   }
   const written = [...entries.map((e) => e.handler), ...(wildcardHandler ? [wildcardHandler] : [])];
-  if (plan === undefined || written.some((h) => handlerArity(ctx, h) === undefined)) {
-    return deferToRuntimeMatch(ctx, callExpr);
+  if (plan === undefined) return defer();
+  if (written.some((h) => handlerArity(ctx, h) === undefined)) {
+    return defer("A handler is neither written in place nor the name of a function that takes one");
   }
-  const { discriminant, tagTypes, covered } = plan;
+  const { discriminant, tagTypes, variants, covered } = plan;
+  const literalsOf = (e: HandlerEntry) =>
+    e.keys.flatMap((k) => literalsForHandlerKey(f, k, tagTypes));
+  reportHandlerForm(ctx, callExpr, {
+    arms: handlers.properties.map((node): HandlerArm => {
+      const entry = entries.find((e) => e.node === node);
+      return { node, tags: entry && literalsOf(entry) };
+    }),
+    discriminant,
+    isSure: ({ node }, field) => {
+      const keys = entries.find((e) => e.node === node)?.keys ?? [];
+      return isSureField(ctx, variants, discriminant, keys, field);
+    },
+    covers: (patterns) =>
+      covered && findMissingCases(ctx, value, patterns.map(analyzePattern)).kind === "complete",
+  });
 
   const paramName = f.createUniqueName("_m");
   let tagExpr: ts.Expression = paramName;
@@ -5695,8 +5752,7 @@ function expandObjectHandlerMatch(
   const covering =
     wildcardHandler === undefined && covered
       ? entries.reduce<(typeof entries)[number] | undefined>(
-          (last, e) =>
-            e.keys.some((k) => literalsForHandlerKey(f, k, tagTypes).length > 0) ? e : last,
+          (last, e) => (literalsOf(e).length > 0 ? e : last),
           undefined
         )
       : undefined;
@@ -5716,12 +5772,9 @@ function expandObjectHandlerMatch(
 
   // Build ternary chain from last to first
   for (let i = entries.length - 1; i >= 0; i--) {
-    const { keys, handler } = entries[i];
     if (entries[i] === covering) continue;
-    const conditions = keys.flatMap((k) =>
-      literalsForHandlerKey(f, k, tagTypes).map((lit) =>
-        f.createBinaryExpression(tagExpr, ts.SyntaxKind.EqualsEqualsEqualsToken, lit)
-      )
+    const conditions = literalsOf(entries[i]).map((lit) =>
+      f.createBinaryExpression(tagExpr, ts.SyntaxKind.EqualsEqualsEqualsToken, lit)
     );
     if (conditions.length === 0) continue; // planHandlers warned
     const condition = conditions.reduce((a, b) =>
@@ -5730,7 +5783,7 @@ function expandObjectHandlerMatch(
     result = f.createConditionalExpression(
       condition,
       f.createToken(ts.SyntaxKind.QuestionToken),
-      callHandler(handler),
+      callHandler(entries[i].handler),
       f.createToken(ts.SyntaxKind.ColonToken),
       result
     );
@@ -5795,7 +5848,10 @@ function expandMatch(
     if (args.length >= 3) {
       explicitDiscriminant = stringLiteralValue(ctx, args[2]);
       // A name only known at run time: the runtime reads it.
-      if (explicitDiscriminant === undefined) return deferToRuntimeMatch(ctx, callExpr);
+      if (explicitDiscriminant === undefined) {
+        reportHandlerForm(ctx, callExpr, "The property's name is only known at run time");
+        return deferToRuntimeMatch(ctx, callExpr);
+      }
     }
     return expandObjectHandlerMatch(ctx, callExpr, value, handlersOrArms, explicitDiscriminant);
   }
