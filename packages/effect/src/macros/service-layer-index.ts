@@ -203,7 +203,8 @@ function decoratorsOf(node: ts.Node): readonly ts.Decorator[] {
 // Services
 // ---------------------------------------------------------------------------
 
-function aliasTarget(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
+/** What `symbol` stands for, through imports and `export { … }`. */
+export function aliasTarget(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
   if (!(symbol.flags & ts.SymbolFlags.Alias)) return symbol;
   try {
     return checker.getAliasedSymbol(symbol) ?? symbol;

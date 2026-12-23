@@ -1034,6 +1034,22 @@ export const live = layer<${name}>({ query: (s) => Effect.succeed("t:" + s) });
     expect(DatabaseTag.key).toMatch(/Database$/);
     expect(direct.code["t.ts"]).toContain("Layer.succeed(DatabaseTag, ");
 
+    const listed = expand({
+      "tags.ts": `import { Context } from "effect";
+const Clock = Context.GenericTag<{ now(): number }>("Clock");
+export { Clock };
+`,
+      "t.ts": `import { layer } from "@typesugar/effect";
+import type { Clock } from "./tags.js";
+export const live = layer<typeof Clock>({ now: () => 1 });
+`,
+    });
+    expect(listed.errors).toEqual([]);
+    expect(listed.code["t.ts"]).toMatch(
+      /import \{ Clock as (\w+) \} from "\.\/tags\.js";[^]*Layer\.succeed\(\1, /
+    );
+    expect(run(listed.code, "t.ts").live).toBeDefined();
+
     const namespace = expand({
       "a/db.ts": FILES["a/db.ts"],
       "t.ts": live(`import type * as A from "./a/db.js";`, "A.Database"),

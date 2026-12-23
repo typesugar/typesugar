@@ -70,6 +70,7 @@ import {
   leftmostIdentifier,
 } from "@typesugar/core";
 import {
+  aliasTarget,
   detectLayerType,
   isEffectOrValue,
   layerCallOf,
@@ -173,7 +174,10 @@ function reachableTagValue(
   // Only a module's own export is found by its name: `Clock` in an exported
   // namespace is not the module's `Clock`.
   const exported = checker.getSymbolAtLocation(declaringFile)?.exports?.get(service.escapedName);
-  if (!exported || serviceKey(exported) !== serviceKey(service)) return undefined;
+  // An alias for `export { Clock }`, as every bundled `.d.ts` has it.
+  if (!exported || serviceKey(aliasTarget(checker, exported)) !== serviceKey(service)) {
+    return undefined;
+  }
   const tagExport = form === "namespace-tag" ? `${service.name}Tag` : service.name;
 
   let directSpecifier: string | undefined;
