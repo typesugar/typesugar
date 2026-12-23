@@ -273,6 +273,9 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   }
 
   const jsOptions = withoutDeclarations({ ...parsed.options, noEmit: true }, configDir);
+  // This program has no say in the layout, which is decided below: without a
+  // `rootDir`, TypeScript 6 would reject a source outside the tsconfig's folder.
+  jsOptions.rootDir ??= path.parse(configDir).root;
   const host = createPreprocessingHost(jsOptions);
   const program = ts.createProgram(parsed.fileNames, jsOptions, host);
 
