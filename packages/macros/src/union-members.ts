@@ -288,8 +288,24 @@ export function sameTag(
   return (
     `\`${field}\` is ${JSON.stringify(tag)} in both ` +
     `${memberName(checker, first)} and ${memberName(checker, second)}` +
-    (differ ? ", which differ in their fields or their instances" : "")
+    (differ ? `, ${difference(checker, first, second)}` : "")
   );
+}
+
+/** How two members that need different code differ. */
+function difference(checker: ts.TypeChecker, first: ts.Type, second: ts.Type): string {
+  for (const [has, lacks] of [
+    [second, first],
+    [first, second],
+  ]) {
+    const field = has
+      .getProperties()
+      .find((p) => !(p.flags & ts.SymbolFlags.Method) && !lacks.getProperty(p.name));
+    if (field) {
+      return `and only ${memberName(checker, has)} has \`${checker.symbolToString(field)}\``;
+    }
+  }
+  return "which differ in their fields or their instances";
 }
 
 /**

@@ -11,7 +11,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
-import { transformCode } from "../src/pipeline.js";
+import { TransformationPipeline, transformCode } from "../src/pipeline.js";
 
 // Under the package, so the module's `typesugar` imports resolve.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".typesugar");
@@ -345,12 +345,20 @@ const result = [hashU.hash({ kind: "a", n: 1 }) === hashU.hash({ kind: "a", n: 1
       errorsOf(`/** @derive(Eq) */ interface A { kind: "a"; n: number }
 interface B { kind: "a"; n: number; note?: string }
 /** @derive(Eq) */ type U = A | B | { kind: "b" };`)[0]
-    ).toContain('`kind` is "a" in both A and B, which differ');
+    ).toContain('`kind` is "a" in both A and B, and only B has `note`');
     expect(
       errorsOf(`/** @derive(Eq) */ type A = { kind: "a"; n: number };
 type B = { kind: "a"; n: number; [k: string]: string | number };
 /** @derive(Eq) */ type U = B | { kind: "b" };`)[0]
     ).toContain("index signature");
+    // The same for a field inside a field.
+    expect(
+      errorsOf(`type A = { kind: "a"; at: { n: number }[] };
+/** @impl Eq<A> */
+export const eqA: Eq<A> = { equals: (a, b) => a.at[0].n === b.at[0].n, notEquals: (a, b) => a.at[0].n !== b.at[0].n };
+type B = { kind: "a"; at: { n: number; note?: string }[] };
+/** @derive(Eq) */ type U = B | { kind: "b" };`)
+    ).not.toEqual([]);
     expect(
       outcome(
         "another-instantiations-instance",
@@ -442,6 +450,68 @@ const u = (from: "paid" | "packed", ...xs: "a"[]): U => ({ kind: "held", from, x
 const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("packed", "a"), u("packed"))];`
       )
     ).toEqual([true, false]);
+  });
+
+  /** The derive errors of `files`, written to a directory of their own and expanded in the order given. */
+  const errorsIn = (name: string, files: Record<string, string>, order = Object.keys(files)) => {
+    const at = (f: string) => path.join(dir, name, f);
+    fs.mkdirSync(path.join(dir, name), { recursive: true });
+    for (const [f, text] of Object.entries(files)) {
+      fs.writeFileSync(at(f), `import type { Clone, Eq } from "typesugar";\n${text}\n`);
+    }
+    const names = Object.keys(files).map(at);
+    const pipeline = new TransformationPipeline(compilerOptions, names, { cacheDir: false });
+    return order.flatMap((f) =>
+      pipeline
+        .transform(at(f))
+        .diagnostics.filter((d) => d.code !== undefined && d.code >= 9100 && d.code <= 9199)
+        .map((d) => `${f} ${d.message}`)
+    );
+  };
+
+  it("members that share a tag are accepted in any order of the files", () => {
+    const files = {
+      "a.ts": `/** @derive(Eq) */ export interface M { n: number }
+/** @derive(Eq) */ export interface P { kind: "held"; from: "p"; m: M; next: P[] }`,
+      "main.ts": `import { M, P } from "./a.js";
+/** @derive(Eq) */ interface Q { kind: "held"; from: "q"; m: M; next: Q[] }
+/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
+    };
+    expect(errorsIn("first", files, ["a.ts", "main.ts"])).toEqual([]);
+    expect(errorsIn("second", files, ["main.ts", "a.ts"])).toEqual([]);
+  });
+
+  it("members from declaration files, which hide the instances they use, are taken by their types", () => {
+    const declared = (T: string, field: string) => `import type { Json } from "./json.js";
+/** @derive(Eq) */ export interface ${T} { kind: "held"; from: "${T}"; v: ${field} }
+export declare namespace ${T} { /** @impl Eq<${T}> */ const Eq: import("typesugar").Eq<${T}>; }`;
+    const files = (p: string, q: string) => ({
+      "json.d.ts": `export type Json = string | Json[];`,
+      "p.d.ts": declared("P", p),
+      "q.d.ts": declared("Q", q),
+      "main.ts": `import { P } from "./p.js";
+import { Q } from "./q.js";
+/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
+    });
+    expect(errorsIn("dts-date", files("Date", "Date"), ["main.ts"])).toEqual([]);
+    expect(errorsIn("dts-json", files("Json", "Json"), ["main.ts"])).toEqual([]);
+    expect(errorsIn("dts-differ", files("Date", "Json"), ["main.ts"])[0]).toContain(
+      '`kind` is "held" in both P and Q, which differ in their fields or their instances'
+    );
+  });
+
+  it("an instance derived for a union serves a larger one", () => {
+    const files = {
+      "held.ts": `export interface Money { n: number }
+/** @impl Eq<Money> */
+const eqMoney: Eq<Money> = { equals: (a, b) => a.n === b.n, notEquals: (a, b) => a.n !== b.n };
+export interface P { kind: "held"; m: Money }
+export interface Q { kind: "held"; m: Money }
+/** @derive(Eq) */ export type Held = P | Q;`,
+      "main.ts": `import { Held } from "./held.js";
+/** @derive(Eq) */ export type U = Held | { kind: "open" };`,
+    };
+    expect(errorsIn("inner-union", files)).toEqual([]);
   });
 
   it("looking for a member's instances in its own file reports nothing there", () => {
