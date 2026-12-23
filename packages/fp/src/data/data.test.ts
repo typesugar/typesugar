@@ -130,18 +130,14 @@ describe("Either", () => {
   describe("field-based narrowing", () => {
     it("should narrow via e.right !== undefined", () => {
       const e: Either<string, number> = Right(42);
-      if (e.right !== undefined) {
-        // TypeScript narrows to Right
-        expect(e.right).toBe(42);
-      }
+      const doubled: number = e.right !== undefined ? e.right * 2 : NaN;
+      expect(doubled).toBe(84);
     });
 
     it("should narrow via e.left !== undefined", () => {
       const e: Either<string, number> = Left("oops");
-      if (e.left !== undefined) {
-        // TypeScript narrows to Left
-        expect(e.left).toBe("oops");
-      }
+      const shouted: string = e.left !== undefined ? e.left.toUpperCase() : "";
+      expect(shouted).toBe("OOPS");
     });
 
     it("should allow safe access on union (returns undefined)", () => {

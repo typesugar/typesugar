@@ -103,6 +103,7 @@ describe("a comprehension that fails to expand keeps its yield: continuation", (
               skipLibCheck: true,
               types: [],
               outDir: "out",
+              rootDir: "src",
             },
             include: ["src"],
           })

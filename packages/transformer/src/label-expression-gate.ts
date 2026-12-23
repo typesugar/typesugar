@@ -19,10 +19,13 @@ import {
   labelsOfMacro,
   scanImportsForScope,
   startsWithLabelValueTag,
+  attachDiagnosticData,
+  diagnosticDataFromDescriptor,
   TS9224,
   type LabeledBlockMacro,
   type LabelMacro,
 } from "@typesugar/core";
+import { labelImportFixes } from "@typesugar/transformer-core";
 import { loadMacroPackagesFromFile } from "./macro-loader.js";
 import {
   preprocessLabelExpressions,
@@ -130,14 +133,18 @@ export function unimportedLabelExpressionHints(
         ? `Add \`import "${modules[0]}";\` to bring ${site.label}: into this file.`
         : `Import ${site.label} from the syntax module of the ${offers[0].name} macro.`;
     const macroNames = [...new Set(offers.map((m) => m.name))].join(" / ");
+    const message = `'${site.label}:' matches the ${macroNames} macro, but this file does not import it`;
     return {
       code: TS9224.code,
       start: site.start,
       length: site.length,
-      message:
-        `[typesugar] [TS9224] '${site.label}:' matches the ${macroNames} macro, but this file ` +
-        `does not import it\n  = help: ${help}`,
+      message: `[typesugar] [TS9224] ${message}\n  = help: ${help}`,
       severity: "warning",
+      data: diagnosticDataFromDescriptor(TS9224, {
+        message,
+        help,
+        fixes: labelImportFixes(scanFile, offers, true),
+      }),
     };
   });
 }
@@ -240,7 +247,7 @@ export function preprocessorDiagnostics(
   for (const [resolved, rw] of rewrites) {
     const fileName = fileNameOf(resolved);
     for (const d of rw.diagnostics) {
-      out.push({
+      const diagnostic: ts.Diagnostic = {
         file: originalFile(fileName, rw.original),
         start: d.start,
         length: d.length,
@@ -248,7 +255,9 @@ export function preprocessorDiagnostics(
         category:
           d.severity === "error" ? ts.DiagnosticCategory.Error : ts.DiagnosticCategory.Warning,
         code: d.code,
-      });
+      };
+      if (d.data) attachDiagnosticData(diagnostic, d.data);
+      out.push(diagnostic);
     }
   }
   return out;

@@ -28,7 +28,7 @@ compiler.
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
 | [TS9052](./TS9052.md) *(reserved)* | Error | `` Ambiguous instance resolution for `{typeclass}<{type}>` `` |
-| [TS9060](./TS9060.md) *(reserved)* | Error | ``Typeclass `{name}` is not in scope`` |
+| [TS9060](./TS9060.md) | Warning | ``Typeclass `{name}` is not in scope`` |
 | [TS9062](./TS9062.md) *(reserved)* | Error | `` Method `{method}` does not exist on type `{type}` `` |
 | [TS9063](./TS9063.md) *(reserved)* | Info | ``Did you mean to import `{symbol}` from `{module}`?`` |
 
