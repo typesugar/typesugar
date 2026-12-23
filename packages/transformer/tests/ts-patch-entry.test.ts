@@ -77,6 +77,15 @@ describe("ts-patch entry point (default export)", () => {
     expect(added.some((d) => d.category === ts.DiagnosticCategory.Error)).toBe(true);
   });
 
+  it("rejects a program from a TypeScript that numbers types differently", () => {
+    const program = ts.createProgram([mainPath], options);
+    const old = { ...ts, version: "5.9.3", versionMajorMinor: "5.9" } as unknown as typeof ts;
+    expect(() => tsPatchEntry(program, {}, { ts: old, addDiagnostic: () => {} })).toThrow(
+      "ts-patch runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there: " +
+        "npm install --save-dev typescript@6"
+    );
+  });
+
   it("onDiagnostic side channel receives macro errors that program.emit() drops", () => {
     const program = ts.createProgram([mainPath], options);
     const seen: ts.Diagnostic[] = [];
