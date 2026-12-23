@@ -45,7 +45,8 @@ check that follows from the parameter types, from the branches and checks before
 what a called function's `ensures:` promises, leaves no code.
 
 `forall(xs, (x) => x >= 0)` and `exists` check the elements of an array, in O(n), and tell the prover about each element
-that a `for…of` or an index in bounds then reads.
+that a `for…of` or an index in bounds then reads. The type `Frozen<Positive[]>` proves `forall(xs, (x) => x > 0)`, and the
+loop is then skipped for every array that is frozen.
 
 A call that is known to break a `requires:` is then a compile error too: `clamp(level, 100, 0)`, where `clamp` requires
 `lo <= hi`. A test that breaks one on purpose has `// @ts-expect-error` on the line above the call.

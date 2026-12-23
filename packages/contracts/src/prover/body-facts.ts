@@ -24,6 +24,7 @@
 import * as ts from "typescript";
 import {
   globalResolutionScope,
+  isFrozenType,
   isSyntheticNode,
   recordCrossFileRead,
   type MacroContext,
@@ -48,7 +49,7 @@ import {
   type CalleeSummary,
   type SummarisedFunction,
 } from "./callee-summary.js";
-import { trustOf, type TypeFact } from "./type-facts.js";
+import { trustOf, type FactSource, type TypeFact } from "./type-facts.js";
 import { Terms, type ForEach, type Place, type Term } from "./terms.js";
 import { kindOf, unwrap } from "./values.js";
 import { FunctionVariables, type Variables } from "./variables.js";
@@ -84,8 +85,19 @@ interface Exit {
 /** A condition that held when it was checked, and what that relies on. */
 export interface HeldCondition {
   readonly condition: ts.Expression;
-  /** What a proof trusted, when the check was removed. Empty when it ran. */
+  /** What a proof trusted, when the check was removed or guarded. Empty when it ran. */
   readonly trusts: readonly TrustedFact[];
+}
+
+/** A proof about the code of a function. */
+export interface BodyProof extends ProofResult {
+  /**
+   * The parameters with a frozen type that a `forall` was proven from. Code that
+   * isn't type-checked can pass one that isn't frozen, so the loop is skipped only
+   * when each of them is: the check is guarded, not removed. The same `forall`
+   * again, with nothing run in between, is proven by the first and needs no guard.
+   */
+  readonly guards?: readonly ts.ParameterDeclaration[];
 }
 
 export interface BodyHooks {
@@ -96,7 +108,7 @@ export interface BodyHooks {
    */
   assertion(
     block: ts.LabeledStatement,
-    prove: (condition: ts.Expression, held: readonly HeldCondition[]) => ProofResult | undefined
+    prove: (condition: ts.Expression, held: readonly HeldCondition[]) => BodyProof | undefined
   ): readonly HeldCondition[];
   /** Does this build check, or prove, every `ensures:` condition? */
   areEnsuresChecked(): boolean;
@@ -162,7 +174,7 @@ export class BodyFacts {
   // -------------------------------------------------------------------------
 
   /** Prove a precondition from the types of the parameters. */
-  provePrecondition(condition: ts.Expression): ProofResult | undefined {
+  provePrecondition(condition: ts.Expression): BodyProof | undefined {
     const place: Place = { outside: this.root, holds: (predicate) => this.entry.has(predicate) };
     return this.prove(this.terms.condition(condition, true, place), this.entry);
   }
@@ -171,9 +183,9 @@ export class BodyFacts {
   provePostcondition(
     condition: ContractCondition,
     resultName: string | undefined
-  ): ProofResult | undefined {
+  ): BodyProof | undefined {
     if (!this.exits?.length) return undefined;
-    const proofs: ProofResult[] = [];
+    const proofs: BodyProof[] = [];
     for (const { value, state, isLast } of this.exits) {
       const place: Place = {
         outside: this.root,
@@ -200,7 +212,7 @@ export class BodyFacts {
   protected prove(
     goal: ReadonlyArray<Term | undefined>,
     state: ReadonlyMap<string, Fact>
-  ): ProofResult | undefined {
+  ): BodyProof | undefined {
     const terms = goal.flatMap((term) => (term ? [term] : []));
     if (terms.length === 0 || terms.length < goal.length) return undefined;
     const plain = terms.filter((term) => !term.forEach);
@@ -233,7 +245,7 @@ export class BodyFacts {
   private proveForEach(
     { array, takesIndex, of }: ForEach,
     state: ReadonlyMap<string, Fact>
-  ): ProofResult | undefined {
+  ): BodyProof | undefined {
     // `forall(rows[0], ...)` throws when there is no `rows[0]`, unless another did not.
     const mayThrow = this.terms.mayBeAbsent(array.expr) || this.terms.mayThrow(array.expr);
     if (mayThrow && !this.isAboutElementsOf(state, array)) return undefined;
@@ -246,9 +258,21 @@ export class BodyFacts {
         this.add(known, this.byDefinition(term));
     }
     for (const fact of this.elementFacts(state, array, element, index)) this.add(known, fact);
-    return this.prove(
+    const proof = this.prove(
       of(element, index, (predicate) => known.has(predicate)),
       known
+    );
+    return proof && { ...proof, guards: this.frozenParameters(proof.trusts) };
+  }
+
+  /** The parameters of the function whose frozen type gave a fact in `trusts`. */
+  private frozenParameters(trusts: readonly TrustedFact[] = []): ts.ParameterDeclaration[] {
+    const named = new Set(trusts.flatMap((t) => (FROM_A_TYPE.has(t.source) ? [t.variable] : [])));
+    return [...(this.fn?.parameters ?? [])].filter(
+      ({ name }) =>
+        ts.isIdentifier(name) &&
+        named.has(name.text) &&
+        isFrozenType(this.checker.getTypeAtLocation(name))
     );
   }
 
@@ -852,9 +876,19 @@ function relyingOnBoth(a: TypeFact, b: TypeFact): TypeFact {
   return { ...a, trusts: withoutRepeats([...trustOf(a), ...trustOf(b)]) };
 }
 
+/** The sources of the facts that a parameter's type gives. */
+const FROM_A_TYPE: ReadonlySet<string> = new Set<FactSource>([
+  "refined-parameter",
+  "refined-element",
+]);
+
 /** One proof of all that `proofs` prove. */
-function together(proofs: readonly ProofResult[]): ProofResult {
-  return { ...proofs[0], trusts: withoutRepeats(proofs.flatMap((proof) => proof.trusts ?? [])) };
+function together(proofs: readonly BodyProof[]): BodyProof {
+  return {
+    ...proofs[0],
+    trusts: withoutRepeats(proofs.flatMap((proof) => proof.trusts ?? [])),
+    guards: [...new Set(proofs.flatMap((proof) => proof.guards ?? []))],
+  };
 }
 
 const withoutRepeats = (trusts: readonly TrustedFact[]): TrustedFact[] => [

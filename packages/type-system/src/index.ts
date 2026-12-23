@@ -105,11 +105,18 @@ export {
 // Refinement Types
 export {
   type Refined,
+  type Frozen,
+  type Freezable,
   type BaseOf,
   type Refinement,
+  type FrozenRefinement,
+  type UseUnsafeFrozenRefine,
   refinement,
+  freeze,
+  frozen,
   composeRefinements,
   unsafeRefine,
+  unsafeFrozenRefine,
   Positive,
   NonZero,
   ValidDivisor,

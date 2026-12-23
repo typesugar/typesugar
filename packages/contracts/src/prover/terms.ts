@@ -12,6 +12,7 @@ import * as ts from "typescript";
 import {
   declaredExportOf,
   globalRegistry,
+  isFrozenType,
   type ExpressionMacro,
   type MacroContext,
 } from "@typesugar/core";
@@ -26,7 +27,6 @@ import {
   takesElement,
   type QuantifierCall,
 } from "./quantifiers.js";
-import { resolveRefinement } from "./refinement-index.js";
 import { fixedPropertyType, isField } from "./stability.js";
 import type { ValueType } from "./type-facts.js";
 import { kindOf, unwrap, type Kind } from "./values.js";
@@ -477,10 +477,9 @@ export class Terms {
     const property = this.checker.getPropertyOfType(type, name);
     if (!property || !isField(type, name)) return undefined;
     const of = this.narrowed(expr, this.checker.getTypeOfSymbol(property), place);
-    // A `@frozen` value (a `Vec`) is frozen, which fixes some of its properties.
+    // Freezing a value (a `Vec`) fixes some of its properties.
     const isFixed =
-      resolveRefinement(this.ctx.program, type)?.refinement.frozen === true &&
-      fixedPropertyType(this.ctx.program, type, name, node) !== undefined;
+      isFrozenType(type) && fixedPropertyType(this.ctx.program, type, name, node) !== undefined;
     return this.withValueType({
       ...this.term(expr, of, [object]),
       readsObject: true,

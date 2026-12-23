@@ -354,22 +354,16 @@ export function url(u: Url): string { requires: { u.length > 0; } return u; }
 `,
   // A frozen object's getter can return something new each time.
   "frozen-getter.ts": `import "@typesugar/contracts/syntax";
-import type { Refined } from "@typesugar/type-system";
+import type { Frozen, Refined } from "@typesugar/type-system";
 export class Clock {
   /** @pure */
   get now(): number { return -1; }
   readonly start: number = 1;
 }
-/**
- * @refinement $.now > 0
- * @frozen
- */
-export type Ticking = Refined<Clock, "Ticking">;
-/**
- * @refinement $.start > 0
- * @frozen
- */
-export type Started = Refined<Clock, "Started">;
+/** @refinement $.now > 0 */
+export type Ticking = Frozen<Refined<Clock, "Ticking">>;
+/** @refinement $.start > 0 */
+export type Started = Frozen<Refined<Clock, "Started">>;
 export function ticking(c: Ticking): number { requires: { c.now > 0; } return c.now; }
 export function started(c: Started): number { requires: { c.start > 0; } return c.start; }
 `,
@@ -543,10 +537,10 @@ describe("a getter", () => {
     expect(warnings.filter((w) => /reads size, a getter/.test(w))).toHaveLength(1);
   });
 
-  it("gives no facts about a @frozen value", () => {
+  it("gives no facts about a frozen value", () => {
     const m = project.load("frozen-getter.ts");
     expect(() => m.ticking(new m.Clock())).toThrow(PreconditionError);
-    expect(m.started({ start: 0 })).toBe(0); // proven from the tag's promise
+    expect(m.started({ start: 0 })).toBe(0); // proven from the type
   });
 });
 

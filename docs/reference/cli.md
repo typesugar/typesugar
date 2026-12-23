@@ -142,8 +142,8 @@ typesugar check [options]
   `--strict=incremental` are aliases.
 - `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`, as
   type-checked (see `build`).
-- `--contracts-report` — List the contract checks the prover removed, with what each removal
-  trusts, and the places that make refined values without a check (see
+- `--contracts-report` — List the contract checks the prover removed or
+  [guarded](/guides/contracts#what-a-forall-says-of-an-element), with what each one trusts, and the places that make refined values without a check (see
   [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts)). `--verbose` also
   lists the removals that trust nothing. For each `requires:` it counts the calls that are proven to meet it, those that
   [break it](/guides/contracts#calls-that-break-a-precondition), and the others. `--contracts-report=json` prints one JSON document on

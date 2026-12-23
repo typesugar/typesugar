@@ -13,7 +13,7 @@ import { ContractProject } from "./helpers/contract-project.js";
 const HEADER = `import "@typesugar/contracts/syntax";
 import { exists, forall, invariant, old, range } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
-import type { Finite, Int, Negative, NonNegative, Positive, Refined, Vec, Vec as Row } from "@typesugar/type-system";
+import type { Finite, Frozen, Int, Negative, NonNegative, Positive, Refined, Vec, Vec as Row } from "@typesugar/type-system";
 interface Box { n: number }
 interface Item { n: number; name: string; tags: number[] }
 interface Bag { list: number[] }
@@ -27,21 +27,24 @@ class Loud { get n(): number { return shared; } }
 class List extends Array<number> {}
 interface Convertible { valueOf(): number }
 class Counts { all(xs: Vec<number, 2>): number { return xs.length; } }
-/**
- * @refinement $.length > 0
- * @frozen
- */
-type Scores = Refined<readonly Positive[], "Scores">;
+/** @refinement $.length > 0 */
+type Scores = Frozen<Refined<Positive[], "Scores">>;
 /** @refinement $.length > 0 */
 type Loose = Refined<readonly Positive[], "Loose">;
 /**
  * @refinement $.length >= 0
  * @frozen
  */
-type Plain = readonly Positive[];
+type Tagged = Refined<readonly Positive[], "Tagged">;
+declare const __frozen__: unique symbol;
+declare class Marked { private readonly [__frozen__]: true }
+type Forged = Refined<readonly Positive[], "Forged"> & Marked;
 `;
 
-/** Every check but the \`requires:\` is proven. */
+/**
+ * Every check but the `requires:` is proven. A `forall` proven from the type of a
+ * frozen array is guarded (`guarded-forall.e2e.test.ts`), and the rest removed.
+ */
 const REMOVED: Record<string, string> = {
   // --- the elements of a for…of ------------------------------------------------
   "firstAbove, the example in the guide": `(levels: readonly number[], threshold: number): number { requires: { (forall(levels, (l) => l >= 0 && l <= 100), "level out of range"); } ensures: { (result >= -1 && result <= 100, "result out of range"); } for (const l of levels) { if (l >= threshold) return l; } return -1; }`,
@@ -98,6 +101,9 @@ const REMOVED: Record<string, string> = {
   "a Vec under another name": `(v: Row<Positive, 2>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
   "a Vec in an inline import": `(v: import("@typesugar/type-system").Vec<Positive, 2>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
   "an array type that says more of its elements": `(xs: number[] & { readonly [i: number]: Positive }): number { requires: { forall(xs, (x) => x > 1); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+  "a frozen array": `(xs: Frozen<Positive[]>): number { assert: { forall(xs, (x) => x > 0); } for (const x of xs) assert: { x > 0; } return 1; }`,
+  "an array frozen twice": `(xs: Frozen<Frozen<Positive[]>>): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+  "a frozen tuple": `(xs: Frozen<[Positive, Positive]>): number { assert: { forall(xs, (x) => x > 0); } for (const x of xs) assert: { x > 0; } return 1; }`,
   "a frozen array type of the user's": `(xs: Scores): number { assert: { forall(xs, (x) => x > 0); xs[0] > 0; } return 1; }`,
   "elements of a frozen array, once something has run": `(v: Vec<Positive, 3>, b: Box, n: number = drop(b)): number { drop(b); assert: { forall(v, (x) => x > 0); v[1] > 0; } for (const x of v) { drop(b); assert: { x > 0; } } return 1; }`,
   "a forall over a Vec that ran": `(v: Vec<number, 3>): number { requires: { forall(v, (x) => x > 0); } assert: { v[2] > 0; } for (const x of v) { assert: { x > 0; } } return 1; }`,
@@ -445,12 +451,20 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
     `(xs: Loose): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
     () => [[-1]],
   ],
-  "a frozen type that no refinement makes": [
-    `(xs: Plain): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+  "a type with a @frozen tag, which does nothing": [
+    `(xs: Tagged): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "a type that says it is frozen as type-system's do": [
+    `(xs: Forged): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
     () => [[-1]],
   ],
   "elements of a Vec that say less": [
     `(v: Vec<number, 1>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "an array of another type in a frozen one": [
+    `(xs: Frozen<number[]>): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
     () => [[-1]],
   ],
   "a frozen array or another": [
@@ -733,11 +747,28 @@ const conditionsOf = (file: string): ContractConditionRecord[] => {
   );
 };
 
+/** Those of `REMOVED` with a `forall` that the type of a frozen array proves. */
+const GUARDED = [
+  "the elements' refined type, in a Vec",
+  "what the elements' refined type widens to",
+  "a Vec under another name",
+  "a Vec in an inline import",
+  "a frozen array",
+  "an array frozen twice",
+  "a frozen tuple",
+  "a frozen array type of the user's",
+  "elements of a frozen array, once something has run",
+];
+
 describe("a check that a forall proves is removed", () => {
   it.each(Object.keys(REMOVED))("%s", (name) => {
     const conditions = conditionsOf(fileOf.get(name)!).filter((c) => c.kind !== "requires");
     expect(conditions.length).toBeGreaterThan(0);
-    expect(conditions.filter((c) => c.outcome !== "removed").map((c) => c.condition)).toEqual([]);
+    const isGuarded = (condition: string): boolean =>
+      GUARDED.includes(name) && condition.startsWith("forall(");
+    expect(conditions.map((c) => [c.condition, c.outcome])).toEqual(
+      conditions.map((c) => [c.condition, isGuarded(c.condition) ? "guarded" : "removed"])
+    );
   });
 });
 
@@ -799,7 +830,7 @@ describe("an array written through a wider type", () => {
     const conditions = conditionsOf("aliases.ts");
     expect(conditions.map((c) => [c.owner, c.outcome])).toEqual([
       ["total", "kept"],
-      ["totalOf", "removed"],
+      ["totalOf", "guarded"],
     ]);
     const { right, written, copied, guarded, frozen } = project.load("aliases.ts");
     expect(right()).toEqual([3, 3]);
