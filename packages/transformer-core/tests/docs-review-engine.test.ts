@@ -257,6 +257,7 @@ describe("@opaque companion import subpath (docs C#1)", () => {
       "  map<B>(f: (a: A) => B): Option<B>;",
       "  getOrElse(d: () => A): A;",
       "}",
+      "/** @opaque-identity */",
       "export declare function Some<A>(a: A): Option<A>;",
       "export declare function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B>;",
       "export declare function getOrElse<A>(o: Option<A>, d: () => A): A;",

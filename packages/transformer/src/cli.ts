@@ -30,6 +30,8 @@ import {
 } from "./declarations.js";
 import { VirtualCompilerHost } from "./virtual-host.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
+import { bareWriteTargets } from "./write-targets.js";
+import { filesToEmitAgain } from "./module-graph.js";
 import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
@@ -74,17 +76,14 @@ import {
   ensureTypeRewriteProviders,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
-  type OriginSpan,
   type WrittenText,
 } from "@typesugar/transformer-core";
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
-  opaqueTypesAsUnderlyingServed,
   setDiagnosticSuppressionAuditMode,
   profiler,
   PROFILING_ENABLED,
-  type RawSourceMap,
   config as typesugarConfig,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
@@ -384,8 +383,9 @@ OPTIONS:
                          code is reported at the macro call [build/check/watch].
                          Opt-in until it becomes the default.
   --strict               Alias of --check=expanded (also --strict=incremental)
-  --emit-expanded <dir>  Also write every source file's expanded text under <dir>
-                         [build/check]
+  --emit-expanded <dir>  Also write every source file's expanded text under <dir>, as
+                         type-checked: Some(x) and m.value on an @opaque type stay.
+                         For the code that runs, see expand [build/check]
   --contracts-report     List the contract checks the prover removed and what each
                          removal trusts; =json for CI [check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
@@ -541,7 +541,7 @@ function writeExpandedSources(
   dir: string,
   configDir: string,
   program: ts.Program,
-  expanded: ReadonlyMap<string, string>,
+  expanded: ReadonlyMap<string, { readonly text: string }>,
   verbose: boolean
 ): void {
   const root = path.resolve(dir);
@@ -553,7 +553,7 @@ function writeExpandedSources(
     if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
     const out = path.join(root, rel);
     fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, expanded.get(resolved) ?? sf.text);
+    fs.writeFileSync(out, expanded.get(resolved)?.text ?? sf.text);
     count++;
   }
   if (verbose) console.log(`🧊 Wrote the expanded text of ${count} file(s) to ${dir}`);
@@ -906,13 +906,10 @@ function build(options: CliOptions): void {
   let emitDiagnostics: readonly ts.Diagnostic[] = [];
   // A's diagnostics before the rules (the emit's included): W0's `aRaw`.
   let aRawDiagnostics: readonly ts.Diagnostic[] = preEmitDiagnostics;
-  // Expanded text of the files the macros changed, and its source map back
-  // to the program's text: for the declaration emit and the expanded type
-  // check (the expansion the build really made).
-  const expandedSources = new Map<string, string>();
-  const expandedMaps = new Map<string, () => RawSourceMap | null>();
-  // Each expanded file's macro output spans (origin-tags.ts).
-  const expandedOrigins = new Map<string, () => readonly OriginSpan[]>();
+  // Expanded text of the files the macros changed, and the way back from it to
+  // the program's text: for the declaration emit and the expanded type check
+  // (the expansion the build really made).
+  const expandedSources = new Map<string, ExpandedCheckFile>();
   // Import bindings only the expansion references, whose unused-import
   // diagnostics are dropped (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReadonlySet<string>>();
@@ -932,15 +929,9 @@ function build(options: CliOptions): void {
       options.emitExpanded !== undefined ||
       diagnosticSetsFile !== undefined ||
       expandedCheckRegions(suppressed, program).size > 0;
-    for (const [f, text] of expandProgramSources(
-      program,
-      transformerFactory,
-      expandedMaps,
-      print,
-      [captureMacroReferencedImports(program, macroReferenced)],
-      expandedOrigins
-    )) {
-      expandedSources.set(f, text);
+    const after = [captureMacroReferencedImports(program, macroReferenced)];
+    for (const [f, file] of expandProgramSources(program, transformerFactory, { print, after })) {
+      expandedSources.set(f, file);
     }
     profiler.end("cli.build.checkExpand");
     tsDiagnostics = withoutMacroReferencedImports(tsDiagnostics, macroReferenced);
@@ -954,8 +945,9 @@ function build(options: CliOptions): void {
       {
         before: [
           transformerFactory,
-          captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
+          captureExpandedSource(program, expandedSources),
           captureMacroReferencedImports(program, macroReferenced),
+          bareWriteTargets(),
           keepMacroReferencedImports(program),
         ],
       }
@@ -969,15 +961,6 @@ function build(options: CliOptions): void {
     );
   }
 
-  // Expanded files for the expanded check: text, map and origin spans.
-  const expandedCheckInput = new Map<string, ExpandedCheckFile>();
-  for (const [f, text] of expandedSources) {
-    expandedCheckInput.set(f, {
-      text,
-      map: () => expandedMaps.get(f)?.() ?? null,
-      origins: () => expandedOrigins.get(f)?.() ?? [],
-    });
-  }
   // The rules, for A's diagnostics in code a macro discarded (policy 8) and,
   // in the source mode, for the expanded program's own.
   const rulesFilter = (ds: readonly ts.Diagnostic[], p: ts.Program): readonly ts.Diagnostic[] => {
@@ -1039,11 +1022,10 @@ function build(options: CliOptions): void {
       host,
       rootNames: config.fileNames,
       options: compilerOptions,
-      expanded: expandedCheckInput,
+      expanded: expandedSources,
       key: (f) => path.resolve(f),
       written: (k) => writtenText(k, true),
       macroDiagnostics,
-      serve: opaqueTypesAsUnderlyingServed,
       filterDiscarded: (ds) => rulesFilter(ds, program),
     });
     profiler.end("cli.build.expandedCheck");
@@ -1084,10 +1066,9 @@ function build(options: CliOptions): void {
         host,
         rootNames: config.fileNames,
         options: compilerOptions,
-        expanded: expandedCheckInput,
+        expanded: expandedSources,
         key: (f) => path.resolve(f),
         written: (k) => writtenText(k, false),
-        serve: opaqueTypesAsUnderlyingServed,
         files: expandedCheckFiles,
         checkDiscarded: false,
         filterRaw: rulesFilter,
@@ -1139,7 +1120,6 @@ function build(options: CliOptions): void {
       host,
       program,
       expanded: expandedSources,
-      maps: expandedMaps,
       aRaw: aRawDiagnostics,
       aAfterRules: tsDiagnostics,
       aSuppressed: suppressed,
@@ -1282,19 +1262,17 @@ function watch(options: CliOptions): void {
   // Import bindings only the expansion references (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReadonlySet<string>>();
   let printedTs: ts.Diagnostic[] = [];
-  const expandedSources = new Map<string, string>();
-  const expandedMaps = new Map<string, () => RawSourceMap | null>();
-  const expandedOrigins = new Map<string, () => readonly OriginSpan[]>();
+  const expandedSources = new Map<string, ExpandedCheckFile>();
   const crossFileEmitter = new CrossFileEmitter();
   const expandedMode = options.check === "expanded";
   // The macro transformer of the current program (the expanded check runs it).
   let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
+  // Files whose JavaScript a change made out of date, until they are emitted.
+  const toEmitAgain = new Set<string>();
   /** A `before` transformer, ahead of the macros: a re-emitted file's last expansion is gone. */
   const forgetExpansion: ts.TransformerFactory<ts.SourceFile> = () => (sourceFile) => {
-    const resolved = path.resolve(sourceFile.fileName);
-    expandedSources.delete(resolved);
-    expandedMaps.delete(resolved);
-    expandedOrigins.delete(resolved);
+    toEmitAgain.delete(sourceFile.fileName);
+    expandedSources.delete(path.resolve(sourceFile.fileName));
     return sourceFile;
   };
   // The layers back to the text as written (policy 1): the comprehension
@@ -1318,27 +1296,15 @@ function watch(options: CliOptions): void {
     // emit), and a file it didn't re-emit keeps a stale expansion (a
     // specialised copy of a function another file changed).
     let sources = expandedSources;
-    let maps = expandedMaps;
-    let origins = expandedOrigins;
     let macroDiagnostics: ts.Diagnostic[] = [];
     if (expandedMode && currentTransformerFactory) {
-      maps = new Map();
-      origins = new Map();
       transformerState.takeDiagnostics();
-      sources = expandProgramSources(program, currentTransformerFactory, maps, true, [], origins);
+      sources = expandProgramSources(program, currentTransformerFactory);
       macroDiagnostics = transformerState.takeDiagnostics();
       report(macroDiagnostics.filter((d) => !d.file));
     }
     // Files no longer in the program have no expansion that counts.
-    const input = new Map<string, ExpandedCheckFile>();
-    for (const [f, text] of sources) {
-      if (!program.getSourceFile(f)) continue;
-      input.set(f, {
-        text,
-        map: () => maps.get(f)?.() ?? null,
-        origins: () => origins.get(f)?.() ?? [],
-      });
-    }
+    const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
     const files = blindSpots
       ? new Set([...input.keys()].filter((f) => blindSpots.has(f)))
       : undefined;
@@ -1356,7 +1322,6 @@ function watch(options: CliOptions): void {
         expanded: input,
         key: (f) => path.resolve(f),
         written: (k) => writtenText(k, expandedMode),
-        serve: opaqueTypesAsUnderlyingServed,
         ...(blindSpots
           ? {
               files,
@@ -1495,6 +1460,7 @@ function watch(options: CliOptions): void {
   const origAfterProgramCreate = host.afterProgramCreate;
   host.afterProgramCreate = (builderProgram) => {
     const program = builderProgram.getProgram();
+    for (const { fileName } of filesToEmitAgain(currentProgram, program)) toEmitAgain.add(fileName);
     currentProgram = program;
     // Reuse transformer state across rebuilds for efficiency
     const transformerFactory = macroTransformerFactory(
@@ -1521,8 +1487,9 @@ function watch(options: CliOptions): void {
           crossFileEmitter.note,
           forgetExpansion,
           transformerFactory,
-          captureExpandedSource(program, expandedSources, expandedMaps, expandedOrigins),
+          captureExpandedSource(program, expandedSources),
           captureMacroReferencedImports(program, macroReferenced),
+          bareWriteTargets(),
           keepMacroReferencedImports(program),
           ...(customTransformers?.before ?? []),
         ],
@@ -1535,7 +1502,8 @@ function watch(options: CliOptions): void {
         : crossFileEmitter.emit(
             builderProgram,
             emit,
-            !!(incremental || composite) && !!typesugarConfig.get("contracts.proveAtCompileTime")
+            !!(incremental || composite) && !!typesugarConfig.get("contracts.proveAtCompileTime"),
+            toEmitAgain
           );
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side

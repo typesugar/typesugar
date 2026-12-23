@@ -35,8 +35,14 @@ export class CrossFileEmitter {
    * @param emit - emits one file, or without a target all that the builder would
    * @param mayBeRestored - the first emit continues an earlier process's
    *   (`.tsbuildinfo`), which left no record of the facts it used: emit all files
+   * @param alsoStale - files that are out of date for another reason (module-graph.ts)
    */
-  emit(builder: ts.BuilderProgram, emit: EmitFile, mayBeRestored: boolean): ts.EmitResult {
+  emit(
+    builder: ts.BuilderProgram,
+    emit: EmitFile,
+    mayBeRestored: boolean,
+    alsoStale: ReadonlySet<string> = new Set()
+  ): ts.EmitResult {
     this.emitted.clear();
     const first = emit();
     // `noEmit`, or an error under `noEmitOnError`: the old output stands, and is
@@ -48,7 +54,8 @@ export class CrossFileEmitter {
       if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) continue;
       if (!this.emitted.has(file.fileName)) {
         const isUnknown = mayBeRestored && !this.hasEmitted;
-        if (!isUnknown && !this.isStale(builder, file)) continue;
+        const isStale = alsoStale.has(file.fileName) || this.isStale(builder, file);
+        if (!isUnknown && !isStale) continue;
         results.push(emit(file));
       }
       if (!this.emitted.has(file.fileName)) continue; // a JSON file has no expansion
