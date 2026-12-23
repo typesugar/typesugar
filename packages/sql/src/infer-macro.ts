@@ -3,7 +3,7 @@
  *
  * This macro parses SQL at compile time and infers:
  * - Parameter types from interpolated values
- * - Result types from SELECT clauses (when schema is available)
+ * - Whether the statement returns rows
  *
  * ## Usage
  *
@@ -22,12 +22,10 @@
  * // TypedFragment<[number], User>
  * ```
  *
- * ### Schema-Based Inference — NOT IMPLEMENTED
+ * ### No Schema
  *
- * `@schema("users")` on an interface was meant to make `SELECT * FROM users`
- * infer that interface. It is not implemented: `@schema` only reports a
- * warning, and without an explicit type argument a SELECT infers
- * `Record<string, unknown>`.
+ * Column types are not looked up: without an explicit type argument a SELECT
+ * infers `Record<string, unknown>`.
  *
  * ## SQL Parsing
  *
@@ -49,13 +47,10 @@
  */
 
 import * as ts from "typescript";
-import {
-  defineAttributeMacro,
-  defineExpressionMacro,
-  type MacroContext,
-  isSyntheticNode,
-} from "@typesugar/core";
+import { defineExpressionMacro, type MacroContext, isSyntheticNode } from "@typesugar/core";
 import { runtimeRef } from "./derive-common.js";
+import { warnAboutSql } from "./macro.js";
+import { returnsRows } from "./sql-text.js";
 
 // ============================================================================
 // SQL Statement Types
@@ -68,7 +63,8 @@ interface ParsedSql {
   tables: string[];
   columns: string[] | "*";
   paramCount: number;
-  isReturning: boolean;
+  /** Whether running it gives rows (a SELECT, a WITH ending in one, or a RETURNING). */
+  returnsRows: boolean;
 }
 
 // ============================================================================
@@ -118,10 +114,7 @@ function parseSql(sql: string): ParsedSql {
   // Count parameters (? placeholders after transformation)
   const paramCount = (sql.match(/\?/g) || []).length;
 
-  // Check for RETURNING clause
-  const isReturning = /\bRETURNING\b/i.test(sql);
-
-  return { type, tables, columns, paramCount, isReturning };
+  return { type, tables, columns, paramCount, returnsRows: returnsRows(sql) };
 }
 
 /**
@@ -239,6 +232,7 @@ function expandTaggedTemplate(
     // No interpolations: sql$`SELECT 1`
     const sqlText = template.text;
     const parsed = parseSql(sqlText);
+    warnAboutSql(ctx, template, sqlText);
 
     return createTypedFragmentCall(ctx, [sqlText], [], parsed, explicitResultType);
   }
@@ -265,6 +259,7 @@ function expandTemplate(
   if (ts.isNoSubstitutionTemplateLiteral(template)) {
     const sqlText = template.text;
     const parsed = parseSql(sqlText);
+    warnAboutSql(ctx, template, sqlText);
     return createTypedFragmentCall(ctx, [sqlText], [], parsed, explicitResultType);
   }
 
@@ -305,6 +300,7 @@ function expandTemplate(
   }, "");
 
   const parsed = parseSql(fullSql);
+  warnAboutSql(ctx, template, fullSql);
 
   return createTypedFragmentCall(
     ctx,
@@ -319,11 +315,12 @@ function expandTemplate(
 /**
  * One interpolation's contribution to the parameter tuple: a single bound
  * value, or a spliced-in fragment whose own params are spread (`...P2` for a
- * `TypedFragment<P2, _>`, `...unknown[]` for an untyped `Fragment`).
+ * `TypedFragment<P2, _>`, `...unknown[]` for an untyped `Fragment`). A union of
+ * typed fragments, as `whenTyped` gives, spreads the union of their params.
  */
 type ParamSlot =
   | { kind: "value"; type: ts.Type | undefined }
-  | { kind: "spread"; params: ts.Type | undefined };
+  | { kind: "spread"; params: readonly ts.Type[] | undefined };
 
 /**
  * The `Fragment` and `TypedFragment` classes, as symbols: the exports of the
@@ -351,13 +348,16 @@ function classifyInterpolation(
   type: ts.Type,
   tag: ts.Expression
 ): ParamSlot {
-  const symbol = type.getSymbol();
-  const classes = symbol ? fragmentClasses(checker, tag) : {};
-  if (symbol && symbol === classes.typedFragment) {
-    const args = checker.getTypeArguments(type as ts.TypeReference);
-    return { kind: "spread", params: args[0] };
+  const members = type.isUnion?.() ? type.types : [type];
+  const classes = members.some((t) => t.getSymbol()) ? fragmentClasses(checker, tag) : {};
+  const isTyped = (t: ts.Type) => !!classes.typedFragment && t.symbol === classes.typedFragment;
+  const isUntyped = (t: ts.Type) => !!classes.fragment && t.symbol === classes.fragment;
+  if (members.every(isTyped)) {
+    const params = members.map((t) => checker.getTypeArguments(t as ts.TypeReference)[0]);
+    return { kind: "spread", params };
   }
-  if (symbol && symbol === classes.fragment) return { kind: "spread", params: undefined };
+  // A fragment in some cases and a value in others contributes any number of params.
+  if (members.some((t) => isTyped(t) || isUntyped(t))) return { kind: "spread", params: undefined };
   // Widen literal types: `${0}` binds a number, not the literal `0` — a
   // literal param type would make andTyped/orTyped over fragments built from
   // different literals (`${0}` and `${1}`) fail to type-check.
@@ -383,16 +383,21 @@ function createTypedFragmentCall(
   // to `unknown` rather than leaving a hole that crashes the printer (SQL-18).
   let paramTypeTuple: ts.TypeNode;
   if (paramTypes && paramTypes.length > 0) {
+    // Without AllowEmptyTuple there is no node for `[]`, the parameters of an empty fragment.
+    const flags = ts.NodeBuilderFlags.NoTruncation | ts.NodeBuilderFlags.AllowEmptyTuple;
     const toNode = (t: ts.Type | undefined): ts.TypeNode | undefined =>
-      t ? typeChecker.typeToTypeNode(t, undefined, ts.NodeBuilderFlags.NoTruncation) : undefined;
+      t && typeChecker.typeToTypeNode(t, undefined, flags);
+    const unknownArray = () => factory.createArrayTypeNode(unknownType());
     paramTypeTuple = factory.createTupleTypeNode(
-      paramTypes.map((slot) =>
-        slot.kind === "value"
-          ? (toNode(slot.type) ?? unknownType())
-          : factory.createRestTypeNode(
-              toNode(slot.params) ?? factory.createArrayTypeNode(unknownType())
-            )
-      )
+      paramTypes.map((slot) => {
+        if (slot.kind === "value") return toNode(slot.type) ?? unknownType();
+        if (!slot.params) return factory.createRestTypeNode(unknownArray());
+        // Only an array type can be spread, so that is the fallback here.
+        const nodes = slot.params.map((t) => toNode(t) ?? unknownArray());
+        return factory.createRestTypeNode(
+          nodes.length === 1 ? nodes[0] : factory.createUnionTypeNode(nodes)
+        );
+      })
     );
   } else {
     paramTypeTuple = factory.createTupleTypeNode([]);
@@ -402,8 +407,8 @@ function createTypedFragmentCall(
   let resultType: ts.TypeNode;
   if (explicitResultType) {
     resultType = explicitResultType;
-  } else if (parsed.type === "SELECT" || parsed.isReturning) {
-    // No schema inference (see @schema below): Record<string, unknown>
+  } else if (parsed.returnsRows) {
+    // Column types are not inferred: Record<string, unknown>
     // (= SqlRow), built inline so no type-only import is needed.
     resultType = factory.createTypeReferenceNode("Record", [
       factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword),
@@ -426,48 +431,6 @@ function createTypedFragmentCall(
     [segmentsArray, paramsArray]
   );
 }
-
-// ============================================================================
-// @schema Attribute Macro
-// ============================================================================
-
-/**
- * @schema — NOT IMPLEMENTED: schema-based result-type inference.
- *
- * ```typescript
- * @schema("users")
- * interface UsersTable {
- *   id: number;
- *   name: string;
- * }
- * ```
- *
- * The intent is that this registers `UsersTable` for table `users` so
- * `sql$\`SELECT * FROM users\`` infers `UsersTable`. That inference is not
- * implemented (PEP-059 P1 #14): the decorator registers nothing and `sql$`
- * keeps inferring `Record<string, unknown>`. Rather than strip the decorator
- * silently, the macro reports a warning saying so and leaves the declaration
- * unchanged. Use `sql$<UsersTable>\`...\`` for an explicit result type.
- */
-export const schemaMacro = defineAttributeMacro({
-  name: "schema",
-  module: "@typesugar/sql",
-  validTargets: ["interface", "type", "class"],
-  expand(
-    ctx: MacroContext,
-    decorator: ts.Decorator,
-    target: ts.Node,
-    _args: readonly ts.Expression[]
-  ): ts.Node {
-    ctx.reportWarning(
-      decorator,
-      "@schema: schema-based result-type inference is not implemented; this decorator " +
-        "has no effect and sql$ will not infer row types from it. Give the row type " +
-        "explicitly instead: sql$<RowType>`...`"
-    );
-    return target;
-  },
-});
 
 // ============================================================================
 // Query Builder DSL

@@ -29,11 +29,17 @@
 
 import {
   type DialectLike,
+  DialectText,
+  type FragmentLike,
   FRAGMENT_BRAND,
+  assertFragment,
   assertSafeIdentifier,
+  isFragmentLike,
   quoteIdent,
   renderFragment,
+  SegmentBuilder,
 } from "./dialect.js";
+import { hasReturning } from "./sql-text.js";
 
 // ============================================================================
 // Param Types
@@ -61,7 +67,9 @@ export class Fragment {
   /**
    * @param segments - Raw SQL text segments (one more than params)
    * @param params  - Bound parameter values, interleaved between segments. A
-   *                  Fragment/TypedFragment param is inlined when rendered.
+   *                  Fragment/TypedFragment param is inlined when rendered. Read
+   *                  the bound values from `values`: a fragment made with
+   *                  `Fragment.ident` keeps its name here.
    */
   constructor(
     readonly segments: readonly string[],
@@ -116,37 +124,51 @@ export class Fragment {
 
   /** Concatenate without adding a space */
   appendNoSpace(other: Fragment): Fragment {
-    // Merge the last segment of `this` with the first segment of `other`
-    const newSegments = [
-      ...this.segments.slice(0, -1),
-      this.segments[this.segments.length - 1] + other.segments[0],
-      ...other.segments.slice(1),
-    ];
-    return new Fragment(newSegments, [...this.params, ...other.params]);
+    assertFragment(other, "The fragment to append");
+    return built(new SegmentBuilder().fragment(this).fragment(other));
   }
 
   // --------------------------------------------------------------------------
   // SQL Combinators
   // --------------------------------------------------------------------------
 
-  /** Join fragments with AND */
-  static and(fragments: Fragment[]): Fragment {
-    return Fragment.intercalate(Fragment.raw(" AND "), fragments);
+  /**
+   * Join conditions with AND, each in parentheses, so an `a OR b` keeps its
+   * meaning. A single condition gets them too: more SQL may be appended to it.
+   * Empty fragments are skipped.
+   */
+  static and(fragments: readonly FragmentLike[]): Fragment {
+    const conditions = nonEmptyFragments(fragments);
+    return Fragment.intercalate(
+      Fragment.raw(" AND "),
+      conditions.map((c) => c.parens())
+    );
   }
 
-  /** Join fragments with OR (wrapped in parens for safety) */
-  static or(fragments: Fragment[]): Fragment {
-    return Fragment.intercalate(Fragment.raw(" OR "), fragments).parens();
+  /**
+   * Join conditions with OR, in parentheses. Empty fragments are skipped. Throws
+   * if nothing is left: "any of no conditions" matches no row, but as an empty
+   * fragment it would match every row.
+   */
+  static or(fragments: readonly FragmentLike[]): Fragment {
+    const conditions = nonEmptyFragments(fragments);
+    if (conditions.length === 0) {
+      throw new Error("Fragment.or needs at least one non-empty condition");
+    }
+    return Fragment.intercalate(Fragment.raw(" OR "), conditions).parens();
   }
 
   /** Join fragments with a separator */
   static intercalate(sep: Fragment, fragments: Fragment[]): Fragment {
+    assertFragment(sep, "The separator");
+    for (const f of fragments) assertFragment(f, "Each fragment to join");
     if (fragments.length === 0) return Fragment.empty;
-    let result = fragments[0];
-    for (let i = 1; i < fragments.length; i++) {
-      result = result.appendNoSpace(sep).appendNoSpace(fragments[i]);
-    }
-    return result;
+    const out = new SegmentBuilder();
+    fragments.forEach((f, i) => {
+      if (i > 0) out.fragment(sep);
+      out.fragment(f);
+    });
+    return built(out);
   }
 
   /** Comma-separated list */
@@ -156,13 +178,9 @@ export class Fragment {
 
   /** Concatenate two fragments with a space */
   static concat(a: Fragment, b: Fragment): Fragment {
-    // Join with a space between the last segment of a and first segment of b
-    const newSegments = [
-      ...a.segments.slice(0, -1),
-      a.segments[a.segments.length - 1] + " " + b.segments[0],
-      ...b.segments.slice(1),
-    ];
-    return new Fragment(newSegments, [...a.params, ...b.params]);
+    assertFragment(a, "The fragment to append to");
+    assertFragment(b, "The fragment to append");
+    return built(new SegmentBuilder().fragment(a).space().fragment(b));
   }
 
   // --------------------------------------------------------------------------
@@ -178,11 +196,13 @@ export class Fragment {
   }
 
   /**
-   * A quoted identifier (column/table name) for the given dialect — see
-   * dialect.ts for the quoting decision. `Fragment.ident("user")` → `"user"`.
+   * A quoted identifier (column/table name), quoted for the dialect that renders
+   * it: `Fragment.ident("user")` is `"user"`, or `` `user` `` for MySQL.
    */
-  static ident(name: string, dialect?: DialectLike): Fragment {
-    return new Fragment([quoteIdent(name, dialect)], []);
+  static ident(name: string): Fragment {
+    quoteIdent(name); // reject an empty name here, not when it is rendered
+    const quoted = new DialectText((dialect) => quoteIdent(name, dialect));
+    return new Fragment(["", ""], [quoted as never]);
   }
 
   /** A single parameter placeholder */
@@ -195,25 +215,22 @@ export class Fragment {
    *
    * Expands an array into a comma-separated parameter list.
    */
-  static inList(column: string, values: SqlParam[]): Fragment {
+  static inList(column: Identifier, values: SqlParam[]): Fragment {
+    const name = identifierFragment(column, "column name");
     if (values.length === 0) {
       return Fragment.raw("FALSE"); // empty IN is always false
     }
-    const segments = [assertSafeIdentifier(column, "column name") + " IN ("];
-    const params: SqlParam[] = [];
-    for (let i = 0; i < values.length; i++) {
-      segments.push(i < values.length - 1 ? ", " : ")");
-      params.push(values[i]);
-    }
-    return new Fragment(segments, params);
+    const list = Fragment.commas(values.map((v) => Fragment.param(v)));
+    return name.append(Fragment.raw("IN")).append(list.parens());
   }
 
   /**
    * VALUES clause for bulk inserts.
    *
-   * @param rows - Array of row tuples
+   * @param rows - Array of row tuples; at least one
    */
   static values(rows: SqlParam[][]): Fragment {
+    if (rows.length === 0) throw new Error("Fragment.values needs at least one row");
     const rowFragments = rows.map((row) => {
       const inner = Fragment.commas(row.map((v) => Fragment.param(v)));
       return inner.parens();
@@ -224,12 +241,28 @@ export class Fragment {
   }
 
   /**
-   * SET clause for updates: `SET col1 = $1, col2 = $2`
+   * SET clause for updates: `SET col1 = $1, col2 = $2`. An `undefined` value is
+   * skipped, as in `setTyped`; use `null` to write NULL. Throws if none is left.
+   * Pass `[name, value]` pairs for a name that needs quoting:
+   * `Fragment.set([[Fragment.ident("order"), 1]])`.
    */
-  static set(assignments: Record<string, SqlParam>): Fragment {
-    const frags = Object.entries(assignments).map(
-      ([col, val]) => new Fragment([`${assertSafeIdentifier(col, "column name")} = `, ""], [val])
-    );
+  static set(
+    assignments:
+      | Record<string, SqlParam | undefined>
+      | readonly (readonly [Identifier, SqlParam | undefined])[]
+  ): Fragment {
+    const pairs: readonly (readonly [Identifier, SqlParam | undefined])[] = Array.isArray(
+      assignments
+    )
+      ? assignments
+      : Object.entries(assignments);
+    const frags = pairs.flatMap(([col, val]) => {
+      const name = identifierFragment(col, "column name");
+      return val === undefined
+        ? []
+        : [name.append(Fragment.raw("= ")).appendNoSpace(Fragment.param(val))];
+    });
+    if (frags.length === 0) throw new Error("Fragment.set needs at least one defined value");
     return Fragment.raw("SET ").appendNoSpace(Fragment.commas(frags));
   }
 
@@ -245,12 +278,9 @@ export class Fragment {
    * Build a WHERE clause from optional conditions.
    * Only non-empty fragments are included, joined with AND.
    */
-  static whereAnd(fragments: Fragment[]): Fragment {
-    const nonEmpty = fragments.filter(
-      (f) => f.params.length > 0 || f.segments.join("").trim() !== ""
-    );
-    if (nonEmpty.length === 0) return Fragment.empty;
-    return Fragment.raw("WHERE ").appendNoSpace(Fragment.and(nonEmpty));
+  static whereAnd(fragments: readonly FragmentLike[]): Fragment {
+    const condition = Fragment.and(fragments);
+    return isEmptyFragment(condition) ? condition : Fragment.raw("WHERE").append(condition);
   }
 
   // --------------------------------------------------------------------------
@@ -274,8 +304,63 @@ export class Fragment {
   /** String representation for debugging */
   toString(): string {
     const { text, params } = this.query;
-    return `Fragment(${text}, [${params.map((p) => JSON.stringify(p)).join(", ")}])`;
+    return `Fragment(${text}, [${params.map(showParam).join(", ")}])`;
   }
+}
+
+function showParam(p: unknown): string | undefined {
+  return JSON.stringify(p, (_key, v: unknown) => (typeof v === "bigint" ? `${v}n` : v));
+}
+
+// ============================================================================
+// Names
+// ============================================================================
+
+/**
+ * A column or table name. A string must be a plain identifier and is used
+ * unquoted; pass `Fragment.ident("Order Items")` for a name that needs quoting.
+ */
+export type Identifier = string | FragmentLike;
+
+/** A copy of any fragment as a plain `Fragment`; throws if `f` is not a fragment. */
+export function toFragment(f: FragmentLike, what: string): Fragment {
+  assertFragment(f, what);
+  return new Fragment([...f.segments], [...(f.params as SqlParam[])]);
+}
+
+function built(b: SegmentBuilder): Fragment {
+  return new Fragment(b.segments, b.params as SqlParam[]);
+}
+
+/** True for a fragment that renders to nothing but whitespace. */
+function isEmptyFragment(f: FragmentLike): boolean {
+  return (
+    f.segments.every((s) => s.trim() === "") &&
+    f.params.every((p) => isFragmentLike(p) && isEmptyFragment(p))
+  );
+}
+
+function nonEmptyFragments(fragments: readonly FragmentLike[]): Fragment[] {
+  return fragments.map((f) => toFragment(f, "Each condition")).filter((f) => !isEmptyFragment(f));
+}
+
+/** The SQL for a name, or a TypeError/Error if it is neither a plain identifier nor a fragment. */
+export function identifierFragment(name: Identifier, what: string): Fragment {
+  if (typeof name === "string") return Fragment.raw(assertSafeIdentifier(name, what));
+  return toFragment(name, `The ${what}`);
+}
+
+/** `statement` with `RETURNING <columns>` appended, unless it already has a RETURNING clause. */
+export function withReturning(
+  statement: FragmentLike,
+  columns: readonly Identifier[]
+): FragmentLike {
+  const names = columns.map((c) => identifierFragment(c, "RETURNING column"));
+  // On the rendered SQL, so that a RETURNING inside a nested fragment counts.
+  if (hasReturning(renderFragment(statement).text)) return statement;
+  return toFragment(statement, "The statement").append(
+    Fragment.raw("RETURNING").append(Fragment.commas(names))
+  );
 }
 
 // ============================================================================

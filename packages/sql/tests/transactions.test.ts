@@ -65,3 +65,18 @@ describe("Transactor.transact after a failed BEGIN", () => {
     expect(log).toEqual(["BEGIN"]);
   });
 });
+
+describe("a nested transact() whose savepoint can't be rolled back", () => {
+  it("keeps the outer transaction from committing, though the failure was handled", async () => {
+    const { conn, log, xa } = loggingConn();
+    conn.savepoint = async () => ({
+      release: async () => {},
+      rollback: async () => {
+        throw new Error("savepoint gone");
+      },
+    });
+    const program = boom.transact().handleError(() => ConnectionIO.pure(0));
+    await expect(xa.transact(program)).rejects.toThrow(/whole transaction was rolled back/);
+    expect(log).toEqual(["BEGIN", "ROLLBACK"]);
+  });
+});
