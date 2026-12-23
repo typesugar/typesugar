@@ -351,3 +351,15 @@ export interface LawsDecoratorOptions {
   /** Number of property test iterations */
   iterations?: number;
 }
+
+/**
+ * Options for `laws(instance, lawGenerator, options)`. `Aux` is what the law
+ * generator takes after the instance: `eq` is required when it takes one.
+ */
+export type LawsOptions<Aux extends unknown[] = []> = Pick<
+  LawsDecoratorOptions,
+  "mode" | "onUndecidable" | "iterations"
+> & {
+  /** Makes the values every law is tested with */
+  arbitrary: Pick<Arbitrary<unknown>, "arbitrary">;
+} & ([] extends Aux ? { eq?: Aux[0] } : { eq: Aux[0] });

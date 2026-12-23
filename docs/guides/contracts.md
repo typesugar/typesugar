@@ -1125,6 +1125,50 @@ registerAlgebraicRule({
 });
 ```
 
+## Testing Laws of an Instance
+
+`laws(instance, lawGenerator, options)` tests that a value obeys a set of laws. In a test file, it becomes a `describe`
+block with one test per law:
+
+```typescript
+import { laws, defineLaw } from "@typesugar/contracts";
+
+interface Semigroup<A> {
+  combine(a: A, b: A): A;
+}
+
+const semigroupLaws = <A>(S: Semigroup<A>, equals: (a: A, b: A) => boolean) => [
+  defineLaw({
+    name: "associativity",
+    arity: 3,
+    check: (x: A, y: A, z: A) =>
+      equals(S.combine(S.combine(x, y), z), S.combine(x, S.combine(y, z))),
+  }),
+];
+
+const sum: Semigroup<number> = { combine: (x, y) => x + y };
+
+laws(sum, semigroupLaws, {
+  mode: "property-test",
+  eq: (a, b) => a === b,
+  arbitrary: { arbitrary: () => Math.floor(Math.random() * 100) },
+});
+// describe("sum laws") > it("satisfies associativity")
+```
+
+| Option       | Meaning                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------- |
+| `mode`       | `"property-test"` generates the tests. Without a mode, or with `false`, the call leaves no code |
+| `arbitrary`  | Its `arbitrary()` method makes the values that a law is tested with                             |
+| `eq`         | Passed to the law generator as its second argument; required when the generator takes one       |
+| `iterations` | How many times each law is tested                                                               |
+
+Write the options in the call: they are read when the code compiles. The tests use a global `describe` and `it` (vitest
+with `globals: true`, or jest) or ones the file imports.
+
+`@laws(semigroupLaws, { … })` on the declaration of the instance does the same, but TypeScript doesn't allow a decorator on
+a `const`, so plain `tsc` reports TS1206 for it.
+
 ## Refinement Types
 
 Combine with refinement types for stronger guarantees:
@@ -1288,13 +1332,14 @@ Zero runtime overhead.
 
 ### Construct Reference
 
-| Construct                      | Description                                                                                                      |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `requires:` / `ensures:` block | Pre/postcondition blocks — auto-detected, no decorator needed (requires `import "@typesugar/contracts/syntax";`) |
-| `requires(condition, msg?)`    | Inline precondition shorthand — checked at function entry                                                        |
-| `old(expr)`                    | Capture pre-call value (inside an `ensures:` block)                                                              |
-| `@contract`                    | Optional explicit marker for `requires:`/`ensures:` blocks (no activation import needed)                         |
-| `@invariant(predicate)`        | Class invariant — checked after public methods                                                                   |
+| Construct                       | Description                                                                                                      |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `requires:` / `ensures:` block  | Pre/postcondition blocks — auto-detected, no decorator needed (requires `import "@typesugar/contracts/syntax";`) |
+| `requires(condition, msg?)`     | Inline precondition shorthand — checked at function entry                                                        |
+| `old(expr)`                     | Capture pre-call value (inside an `ensures:` block)                                                              |
+| `@contract`                     | Optional explicit marker for `requires:`/`ensures:` blocks (no activation import needed)                         |
+| `laws(instance, laws, options)` | [Law tests](#testing-laws-of-an-instance) for a value                                                            |
+| `@invariant(predicate)`         | Class invariant — checked after public methods                                                                   |
 
 ### Prover API
 

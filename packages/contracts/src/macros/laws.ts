@@ -23,9 +23,12 @@
  * }
  *
  * // Verify laws on an instance
- * @laws(cacheLaws, { arbitrary: arbCache })
  * const myCache: Cache<string, number> = new LRUCache();
+ * laws(myCache, cacheLaws, { eq: eqNumber, arbitrary: arbKeyOrValue });
  * ```
+ *
+ * `@laws(cacheLaws, { … })` on the declaration does the same. A decorator on a
+ * `const` is not valid TypeScript, so the call is the form for one (PEP-070 D2).
  *
  * ## Configuration
  *
@@ -38,7 +41,12 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import {
+  createRemoveExpression,
+  defineAttributeMacro,
+  defineExpressionMacro,
+  globalRegistry,
+} from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import type { VerificationMode, UndecidableAction, LawsDecoratorOptions } from "../laws/types.js";
 import { getLawsConfig } from "../laws/verify.js";
@@ -120,6 +128,68 @@ export const lawsAttribute = defineAttributeMacro({
 });
 
 // ============================================================================
+// laws(instance, lawGenerator, options) Expression Macro
+// ============================================================================
+
+export const lawsMacro = defineExpressionMacro({
+  name: "laws",
+  module: "@typesugar/contracts",
+  cacheable: false, // the expansion depends on the laws config
+  description: "Verify algebraic laws for a value",
+
+  expand(
+    ctx: MacroContext,
+    callExpr: ts.CallExpression,
+    args: readonly ts.Expression[]
+  ): ts.Expression {
+    const [instance, lawGenExpr, optionsExpr] = args;
+    // `laws(lawGenerator, options?)` is the decorator: its second argument is no function.
+    if (!lawGenExpr) return callExpr;
+    if (
+      !optionsExpr &&
+      ctx.typeChecker.getTypeAtLocation(lawGenExpr).getCallSignatures().length === 0
+    ) {
+      return callExpr;
+    }
+    if (optionsExpr && !ts.isObjectLiteralExpression(optionsExpr)) {
+      ctx.reportError(
+        optionsExpr,
+        "laws() reads its options when it compiles, so write them in the call: " +
+          "laws(myInstance, myLaws, { arbitrary: arbMyType })"
+      );
+      return callExpr;
+    }
+
+    const config = getLawsConfig();
+    const generatorArgs = args.slice(1);
+    const options = parseOptions(ctx, generatorArgs);
+    const mode = options.mode ?? config.mode;
+    const targetName = safeText(instance).replace(/\s+/g, " ");
+    if (mode === "compile-time") {
+      reportCompileTimeMode(ctx, callExpr, "laws()", targetName);
+    } else if (mode === "property-test") {
+      const arbitrary = findOptionExpr(generatorArgs, "arbitrary");
+      if (arbitrary) {
+        const optionExprs = { arbitrary, eq: findOptionExpr(generatorArgs, "eq") };
+        return describeLaws(ctx, instance, {
+          targetName,
+          lawGenExpr,
+          options,
+          config,
+          optionExprs,
+        });
+      }
+      ctx.reportError(
+        callExpr,
+        "laws() in property-test mode requires an 'arbitrary' option. " +
+          "Example: laws(myInstance, myLaws, { arbitrary: arbMyType })"
+      );
+    }
+    return createRemoveExpression(ctx.factory);
+  },
+});
+
+// ============================================================================
 // Mode Expansions
 // ============================================================================
 
@@ -146,20 +216,24 @@ function findOptionExpr(args: readonly ts.Expression[], key: string): ts.Express
   return undefined;
 }
 
+function reportCompileTimeMode(ctx: MacroContext, at: ts.Node, form: string, name: string): void {
+  // Compile-time law verification is not implemented. The old expansion
+  // emitted a runtime IIFE that called the law generator at module load and
+  // verified nothing; say so instead of pretending (deep review 2026-10).
+  ctx.reportWarning(
+    at,
+    `${form} compile-time mode is not implemented: no laws were verified for ` +
+      `${name}. Use mode "property-test", or verifyLaws() from a test.`
+  );
+}
+
 function expandCompileTime(
   ctx: MacroContext,
   target: ts.Declaration,
   decorator: ts.Decorator,
   expCtx: ExpansionContext
 ): ts.Node[] {
-  // Compile-time law verification is not implemented. The old expansion
-  // emitted a runtime IIFE that called the law generator at module load and
-  // verified nothing; say so instead of pretending (deep review 2026-10).
-  ctx.reportWarning(
-    decorator,
-    `@laws compile-time mode is not implemented: no laws were verified for ` +
-      `${expCtx.targetName}. Use mode "property-test", or verifyLaws() from a test.`
-  );
+  reportCompileTimeMode(ctx, decorator, "@laws", expCtx.targetName);
   return [stripDecorator(ctx, target, decorator)];
 }
 
@@ -169,10 +243,7 @@ function expandPropertyTest(
   decorator: ts.Decorator,
   expCtx: ExpansionContext
 ): ts.Node[] {
-  const { targetName, lawGenExpr, options, config, optionExprs } = expCtx;
-  const iterations = options.iterations ?? config.iterations;
-
-  if (!optionExprs.arbitrary) {
+  if (!expCtx.optionExprs.arbitrary) {
     ctx.reportError(
       decorator,
       "@laws in property-test mode requires an 'arbitrary' option. " +
@@ -180,6 +251,22 @@ function expandPropertyTest(
     );
     return [stripDecorator(ctx, target, decorator)];
   }
+
+  return [
+    stripDecorator(ctx, target, decorator),
+    ctx.factory.createExpressionStatement(
+      describeLaws(ctx, ctx.factory.createIdentifier(expCtx.targetName), expCtx)
+    ),
+  ];
+}
+
+/** The `describe` call that tests the laws of `instance`; `optionExprs.arbitrary` is set. */
+function describeLaws(
+  ctx: MacroContext,
+  instance: ts.Expression,
+  { targetName, lawGenExpr, options, config, optionExprs }: ExpansionContext
+): ts.CallExpression {
+  const iterations = options.iterations ?? config.iterations;
 
   // Built with ts.factory (CLAUDE.md: no string codegen):
   //
@@ -233,7 +320,7 @@ function expandPropertyTest(
   const pushArb = f.createExpressionStatement(
     f.createCallExpression(f.createPropertyAccessExpression(argsId, "push"), undefined, [
       f.createCallExpression(
-        f.createPropertyAccessExpression(optionExprs.arbitrary, "arbitrary"),
+        f.createPropertyAccessExpression(optionExprs.arbitrary!, "arbitrary"),
         undefined,
         []
       ),
@@ -286,31 +373,27 @@ function expandPropertyTest(
       arrow([countedLoop(iId, f.createNumericLiteral(iterations), iteration)]),
     ])
   );
-  const describeCall = f.createExpressionStatement(
-    f.createCallExpression(id("describe"), undefined, [
-      f.createStringLiteral(`${targetName} laws`),
-      arrow([
-        f.createVariableStatement(
-          undefined,
-          constDecl(
-            lawsId,
-            f.createCallExpression(lawGenExpr, undefined, [
-              id(targetName),
-              ...(optionExprs.eq ? [optionExprs.eq] : []),
-            ])
-          )
-        ),
-        f.createForOfStatement(
-          undefined,
-          f.createVariableDeclarationList([f.createVariableDeclaration(lawId)], ts.NodeFlags.Const),
+  return f.createCallExpression(id("describe"), undefined, [
+    f.createStringLiteral(`${targetName} laws`),
+    arrow([
+      f.createVariableStatement(
+        undefined,
+        constDecl(
           lawsId,
-          f.createBlock([itCall], true)
-        ),
-      ]),
-    ])
-  );
-
-  return [stripDecorator(ctx, target, decorator), describeCall];
+          f.createCallExpression(lawGenExpr, undefined, [
+            instance,
+            ...(optionExprs.eq ? [optionExprs.eq] : []),
+          ])
+        )
+      ),
+      f.createForOfStatement(
+        undefined,
+        f.createVariableDeclarationList([f.createVariableDeclaration(lawId)], ts.NodeFlags.Const),
+        lawsId,
+        f.createBlock([itCall], true)
+      ),
+    ]),
+  ]);
 }
 
 // ============================================================================
@@ -440,3 +523,4 @@ function stripDecorator(
 // ============================================================================
 
 globalRegistry.register(lawsAttribute);
+globalRegistry.register(lawsMacro);

@@ -12,7 +12,7 @@
 
 import { PreconditionError, PostconditionError } from "./errors.js";
 import type { Decidability, ProofStrategy } from "../prover/type-facts.js";
-import type { LawSet, LawsDecoratorOptions } from "../laws/types.js";
+import type { Law, LawSet, LawsDecoratorOptions, LawsOptions } from "../laws/types.js";
 
 /**
  * Runtime requires function — used without the transformer.
@@ -81,6 +81,24 @@ export function decidable(
 export function laws<T extends object>(
   lawGenerator: (instance: T) => LawSet,
   options?: LawsDecoratorOptions
-): (target: T) => T {
-  return (target) => target;
+): (target: T) => T;
+/**
+ * Verify the laws `lawGenerator` gives for `instance`.
+ *
+ * With `mode: "property-test"` the call becomes a `describe` block with one
+ * test per law, so it belongs in a test file. Without a mode it is erased.
+ * It does nothing at runtime without the transformer.
+ *
+ * @example
+ * ```typescript
+ * laws(sum, semigroupLaws, { mode: "property-test", eq: eqNumber, arbitrary: arbNumber });
+ * ```
+ */
+export function laws<T, Aux extends unknown[]>(
+  instance: T,
+  lawGenerator: (instance: T, ...aux: Aux) => ReadonlyArray<Law<any>>,
+  options: LawsOptions<Aux>
+): void;
+export function laws(): unknown {
+  return (target: unknown) => target;
 }

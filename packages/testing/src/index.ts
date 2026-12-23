@@ -42,17 +42,17 @@
  * });
  * ```
  *
- * For parameterized tests, use the @testCases decorator:
+ * For parameterized tests, use testCases():
  * ```typescript
  * import { testCases } from "@typesugar/testing";
  *
- * @testCases([
- *   { input: "", expected: true },
- *   { input: "hello", expected: false },
- * ])
  * function testIsBlank(input: string, expected: boolean) {
  *   expect(isBlank(input)).toBe(expected);
  * }
+ * testCases(testIsBlank, [
+ *   ["", true],
+ *   ["hello", false],
+ * ]);
  * ```
  *
  * For property-based testing, use @derive(Arbitrary):
@@ -73,6 +73,8 @@
 
 // Declare global `expect` for runtime fallback (provided by vitest/jest)
 declare const expect: any;
+// ... and `it`, for testCases().
+declare const it: (name: string, test: () => unknown) => void;
 
 // Re-export type utilities from canonical location
 export {
@@ -253,9 +255,43 @@ export function staticAssert(_condition: boolean, _message?: string): void {
  */
 export function testCases(
   _cases: Array<Record<string, unknown>>
-): MethodDecorator & ClassDecorator & PropertyDecorator {
+): MethodDecorator & ClassDecorator & PropertyDecorator;
+/**
+ * Run `test` once per case, each as its own `it()` test.
+ *
+ * A case lists the function's arguments, so TypeScript checks every value
+ * against its parameter. The title of each test shows the values.
+ *
+ * @param test - The test function
+ * @param cases - One list of arguments per test, written in the call
+ *
+ * @example
+ * ```typescript
+ * function testIsBlank(input: string, expected: boolean) {
+ *   expect(isBlank(input)).toBe(expected);
+ * }
+ * testCases(testIsBlank, [
+ *   ["", true],
+ *   ["hello", false],
+ * ]);
+ * // it('testIsBlank (case #1: input="", expected=true)', () => testIsBlank("", true));
+ * // it('testIsBlank (case #2: input="hello", expected=false)', () => testIsBlank("hello", false));
+ * ```
+ */
+export function testCases<Args extends unknown[]>(
+  test: (...args: Args) => unknown,
+  cases: ReadonlyArray<Readonly<NoInfer<Args>>>
+): void;
+export function testCases(
+  test: ((...args: any[]) => unknown) | readonly unknown[],
+  cases?: ReadonlyArray<any>
+): unknown {
   // Placeholder decorator — processed by transformer
-  return (() => {}) as any;
+  if (typeof test !== "function") return () => {};
+  // Without the transformer the tests still run, under plainer titles.
+  cases?.forEach((args, i) =>
+    it(`${test.name || "anonymous"} (case #${i + 1})`, () => test(...args))
+  );
 }
 
 // ============================================================================

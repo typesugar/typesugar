@@ -102,26 +102,44 @@ typeAssert<Extends<"hello", string>>();
 typeAssert<Equal<ReturnType<typeof parse>, AST>>();
 ```
 
-### @testCases() — Parameterized Tests
+### testCases() — Parameterized Tests
 
-Expand one test function into multiple cases.
+Run one test function with several lists of arguments. Each list becomes its own `it()` test, with the values in its title.
 
 ```typescript
 import { testCases } from "@typesugar/testing";
 
-@testCases([
-  { input: "", expected: true },
-  { input: "hello", expected: false },
-  { input: "  ", expected: true },
-])
 function testIsBlank(input: string, expected: boolean) {
   expect(isBlank(input)).toBe(expected);
 }
 
+testCases(testIsBlank, [
+  ["", true],
+  ["hello", false],
+  ["  ", true],
+]);
+
 // Expands to:
-// it('testIsBlank (case #1: input="", expected=true)', ...)
-// it('testIsBlank (case #2: input="hello", expected=false)', ...)
-// it('testIsBlank (case #3: input=" ", expected=true)', ...)  (whitespace in the label is collapsed)
+// it('testIsBlank (case #1: input="", expected=true)', () => testIsBlank("", true))
+// it('testIsBlank (case #2: input="hello", expected=false)', () => testIsBlank("hello", false))
+// it('testIsBlank (case #3: input=" ", expected=true)', ...)  (whitespace in the title is collapsed)
+```
+
+TypeScript checks every value against its parameter. The test function can be `async`, and can be written in the call.
+Write the cases in the call too: a list from a variable is a compile error, because the titles are made when the code
+compiles. The tests call a global `it` (vitest with `globals: true`, or jest) or one the file imports.
+
+The decorator form takes each case as an object, matched to the parameters by name. TypeScript doesn't allow a decorator
+on a function, so plain `tsc` reports TS1206 for it.
+
+```typescript
+@testCases([
+  { input: "", expected: true },
+  { input: "hello", expected: false },
+])
+function testIsBlank(input: string, expected: boolean) {
+  expect(isBlank(input)).toBe(expected);
+}
 ```
 
 ### assertSnapshot() — Source-Capturing Snapshots
@@ -241,7 +259,8 @@ See the [`examples/`](https://github.com/typesugar/typesugar/tree/main/packages/
 
 ### Parameterized Testing
 
-- `@testCases(cases)` — Expand to multiple test cases
+- `testCases(test, cases)` — One `it()` test per list of arguments
+- `@testCases(cases)` — The same, as a decorator, with each case an object
 
 ### Property-Based Testing
 
