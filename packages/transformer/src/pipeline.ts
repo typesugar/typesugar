@@ -1380,6 +1380,8 @@ export class TransformationPipeline {
               !!this.transformerConfig.warnMissingGuard && setting("requiredGuard") !== "off",
             // Which checks are emitted, removed or stripped.
             contracts: setting("contracts"),
+            // Whose macros an entry can be from. Only an expansion reports an unapproved package.
+            macroPackages: setting("security.allowedMacroPackages"),
           },
         }),
       });

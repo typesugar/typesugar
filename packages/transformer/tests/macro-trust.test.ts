@@ -805,4 +805,22 @@ describe("each project's pipeline keeps its own config", () => {
     expect(messages(b, "b")).toContain("acme-dep");
     expect(ran()).toEqual(["a/node_modules/acme-dep/RAN"]);
   });
+
+  it("what the disk cache has from an approved package isn't used once it is no longer approved", () => {
+    write("tsconfig.json", TSCONFIG);
+    const file = write("src/use.ts", `import { x } from "acme-dep";\nexport const y = x;\n`);
+    macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+    const messagesWhen = (allowedMacroPackages: string[]) => {
+      write(".typesugarrc.json", { security: { allowedMacroPackages } });
+      resetLoadedPackages();
+      const diskCache = path.join(root, "cache");
+      const pipeline = createPipeline(path.join(root, "tsconfig.json"), { diskCache });
+      const { diagnostics } = pipeline.transform(file);
+      pipeline.cleanup();
+      return diagnostics.map((d) => d.message).join("\n");
+    };
+    expect(messagesWhen(["acme-dep"])).toBe("");
+    expect(messagesWhen([])).toContain("acme-dep");
+    expect(messagesWhen(["acme-dep"])).toBe("");
+  });
 });
