@@ -60,6 +60,8 @@ export const columns = fieldNames<User>(); // ["id", "name"]
 
 ## Installation
 
+The extension needs VS Code 1.96 or later, or an editor built on it.
+
 ### From VSIX
 
 ```bash

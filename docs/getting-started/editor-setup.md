@@ -53,7 +53,7 @@ TypeScript 7 the plugin refuses to load with a
 
 ## VS Code / Cursor
 
-Install the typesugar extension:
+Install the typesugar extension. It needs VS Code 1.96 or later, or an editor built on it:
 
 1. Open Extensions (Cmd/Ctrl+Shift+X)
 2. Search for "typesugar"
