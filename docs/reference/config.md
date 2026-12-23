@@ -204,7 +204,7 @@ devDependency so the server can find it. Its only option is `"verbose": true` (o
 ## Bundler Plugins (unplugin-typesugar)
 
 The same options apply to every bundler entry point (`unplugin-typesugar/vite`,
-`/esbuild`, `/webpack`, `/rollup`):
+`/esbuild`, `/webpack`, `/rollup`, `/rolldown`, `/tsup`):
 
 ```typescript
 // vite.config.ts
@@ -363,22 +363,24 @@ Flat config only (ESLint 9 or later):
 
 ```javascript
 // eslint.config.js
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
-  // Recommended: lightweight processor
+  // The TypeScript parser, which typesugar's configs don't set
+  ...tseslint.configs.recommended,
+
+  // Recommended: lints the source as written
   typesugar.configs.recommended,
 
-  // Or: full transformer (slower, more accurate)
+  // Or: lints the expanded code (slower, and reports generated code)
   // typesugar.configs.full,
-
-  // Or: strict mode
-  // typesugar.configs.strict,
 ];
 ```
 
-Each `configs.*` entry is a single config object, so it goes in the array as is (not
-spread with `...`).
+Each typesugar `configs.*` entry is a single config object, so it goes in the array as is
+(not spread with `...`). `recommended` applies to `.ts`, `.tsx`, `.mts` and `.cts` files, `full` to
+`.ts` and `.tsx`.
 
 ## VSCode Extension
 

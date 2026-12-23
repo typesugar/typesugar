@@ -44,13 +44,13 @@ interface User {
   name: string;
 }
 
-// @service — one decorator, you get the Tag and accessors
-@service
+// @service — one tag, you get the Tag and accessors
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<User[]>;
 }
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<User | undefined>;
 }
@@ -112,7 +112,7 @@ The main value: define services and layers with minimal boilerplate, let the com
 ```typescript
 import { service } from "@typesugar/effect";
 
-@service
+/** @service */
 interface HttpClient {
   get(url: string): Effect.Effect<Response, HttpError>;
   post(url: string, body: unknown): Effect.Effect<Response, HttpError>;
@@ -460,7 +460,7 @@ Auto-generate Effect implementations:
 ```typescript
 import { EffectSchema, EffectEqual, EffectHash } from "@typesugar/effect";
 
-@derive(EffectSchema)
+/** @derive(EffectSchema) */
 interface User {
   id: string;
   name: string;
@@ -468,7 +468,7 @@ interface User {
 }
 // Generates: export const UserSchema = Schema.Struct({ ... })
 
-@derive(EffectEqual, EffectHash)
+/** @derive(EffectEqual, EffectHash) */
 interface Point {
   x: number;
   y: number;

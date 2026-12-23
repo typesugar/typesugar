@@ -104,9 +104,7 @@ describe("derive", () => {
 
   it("generates clone method", () => {
     const p1 = new Point(1, 2);
-    // Annotate the result: the type checker sees the unexpanded `p1.clone()`, so
-    // without `: Point` the later `p2.equals(...)` isn't rewritten
-    const p2: Point = p1.clone();
+    const p2 = p1.clone();
 
     expect(p2).not.toBe(p1);
     expect(p2.equals(p1)).toBe(true);
@@ -170,16 +168,19 @@ npx vitest --coverage
 
 ## Workspace Configuration
 
-For monorepos, configure in the workspace root (Vitest 2.x uses a
-`vitest.workspace.ts` file; Vitest 3.2+ also accepts `test.projects` in the root
-config):
+For monorepos, list the packages in the root config:
 
 ```typescript
-// vitest.workspace.ts
-import { defineWorkspace } from "vitest/config";
+// vitest.config.ts
+import { defineConfig } from "vitest/config";
 
-export default defineWorkspace(["packages/*/vitest.config.ts"]);
+export default defineConfig({
+  test: { projects: ["packages/*/vitest.config.ts"] },
+});
 ```
+
+Vitest before 3.2 has no `test.projects`; it reads the same list from a
+`vitest.workspace.ts` file, through `defineWorkspace`.
 
 Each package can have its own config with the typesugar plugin.
 
@@ -188,7 +189,7 @@ Each package can have its own config with the typesugar plugin.
 ```bash
 npx vitest        # Watch mode (default)
 npx vitest run    # Single run
-npx vitest ui     # UI mode
+npx vitest --ui   # UI mode (needs @vitest/ui)
 ```
 
 ## Troubleshooting

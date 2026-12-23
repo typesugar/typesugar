@@ -1,0 +1,10 @@
+import { type Option } from "@typesugar/fp";
+import { Meters } from "./meters.js";
+export declare const zero: Meters;
+export declare const marathon: Meters;
+export declare const halfMarathon: Meters;
+export declare function parse(text: string): Option<Meters>;
+export declare function total(xs: readonly Meters[]): Meters;
+export declare const inKm: (m: Meters) => number;
+export declare const firstLeg: Option<Meters>;
+export declare const legs: Option<Meters>[];

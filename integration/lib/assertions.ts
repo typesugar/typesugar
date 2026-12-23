@@ -45,8 +45,8 @@ export async function initSession(fixture: PreparedFixture): Promise<TsSession> 
     cwd: fixture.dir,
     // Where tsserver looks for tsconfig.json plugins. An editor running the
     // project's own node_modules/typescript gets this directory by default;
-    // here tsserver runs from the monorepo, so name it explicitly.
-    pluginProbeLocations: [fixture.dir],
+    // when tsserver runs from the monorepo, name it explicitly.
+    pluginProbeLocations: fixture.ownTypeScript ? undefined : [fixture.dir],
     // Set TYPESUGAR_TSSERVER_LOG=/some/file to keep a verbose tsserver log
     // (it includes the plugin's "[typesugar]" lines).
     logFile: process.env.TYPESUGAR_TSSERVER_LOG,

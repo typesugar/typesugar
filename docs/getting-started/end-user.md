@@ -8,6 +8,13 @@ You're using a library that relies on typesugar macros internally. This guide sh
 
 ## Quick Setup
 
+You need Node.js 22.12 or later and TypeScript 5.9 or 6.x. `typescript@latest` is 7.x, which
+[doesn't work](./troubleshooting.md#typescript-7):
+
+```bash
+npm install --save-dev typescript@6
+```
+
 Run the setup wizard:
 
 ```bash
@@ -36,16 +43,16 @@ If you prefer to set things up manually:
 
 ```bash
 # npm
-npm install --save-dev @typesugar/transformer
+npm install --save-dev @typesugar/transformer typescript@6
 
 # pnpm
-pnpm add -D @typesugar/transformer
+pnpm add -D @typesugar/transformer typescript@6
 
 # yarn
-yarn add --dev @typesugar/transformer
+yarn add --dev @typesugar/transformer typescript@6
 
 # bun
-bun add -d @typesugar/transformer
+bun add -d @typesugar/transformer typescript@6
 ```
 
 If you use a bundler (Vite, Webpack, esbuild, Rollup, tsup), also install the plugin:

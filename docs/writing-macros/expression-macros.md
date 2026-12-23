@@ -70,24 +70,27 @@ globalRegistry.register(
       const conditionText = condition.getText(ctx.sourceFile);
       const errorMessage = message ?? ctx.createStringLiteral(`Check failed: ${conditionText}`);
 
-      // (condition) || (() => { throw new Error(message); })()
+      // (condition) || ((message) => { throw new Error(message); })(message)
+      // The message is an argument, so it can contain `await`.
       const throwIife = f.createCallExpression(
         f.createParenthesizedExpression(
           f.createArrowFunction(
             undefined,
             undefined,
-            [],
+            [f.createParameterDeclaration(undefined, undefined, "message")],
             undefined,
             f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
             f.createBlock([
               f.createThrowStatement(
-                f.createNewExpression(f.createIdentifier("Error"), undefined, [errorMessage])
+                f.createNewExpression(f.createIdentifier("Error"), undefined, [
+                  f.createIdentifier("message"),
+                ])
               ),
             ])
           )
         ),
         undefined,
-        []
+        [errorMessage]
       );
       return f.createBinaryExpression(
         f.createParenthesizedExpression(condition),
@@ -121,13 +124,13 @@ check(x < 10, "x must be less than 10");
 ```typescript
 const x = 5;
 x > 0 ||
-  (() => {
-    throw new Error("Check failed: x > 0");
-  })();
+  ((message) => {
+    throw new Error(message);
+  })("Check failed: x > 0");
 x < 10 ||
-  (() => {
-    throw new Error("x must be less than 10");
-  })();
+  ((message) => {
+    throw new Error(message);
+  })("x must be less than 10");
 ```
 
 The import of the placeholder is removed once every use of it has been expanded.
@@ -152,8 +155,8 @@ globalRegistry.register(
         return callExpr;
       }
       const conditionText = condition.getText(ctx.sourceFile);
-      const errorMessage = message ?? ctx.createStringLiteral(`Check failed: ${conditionText}`);
-      return quote(ctx)`${condition} || (() => { throw new Error(${errorMessage}); })()`;
+      const text = message ?? ctx.createStringLiteral(`Check failed: ${conditionText}`);
+      return quote(ctx)`${condition} || ((message) => { throw new Error(message); })(${text})`;
     },
   })
 );

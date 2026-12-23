@@ -1,44 +1,39 @@
 //! Schema & Codecs
-//! @codec extracts type info at compile time for versioned serialization
+//! Read data that older versions of an app saved
 
 import "typesugar/required";
-import "@typesugar/codec";
-import { SchemaBuilder } from "@typesugar/codec";
-import { comptime } from "typesugar";
+import { schema } from "@typesugar/codec";
 
-// @codec reads the interface at compile time and generates defineSchema()
-// 👀 Check JS Output: the interface stays, plus a generated schema constant
-/** @codec */
-interface UserV1 {
-  name: string;
-  email: string;
+interface Settings {
+  theme: string;
+  fontSize: number;
+  lastOpened?: Date;
 }
 
-const SCHEMA_VERSION = comptime(() => 2);
-
-// Evolve the schema — add fields with migration defaults
-const userV2 = new SchemaBuilder("User", SCHEMA_VERSION)
-  .field("name", "string")
-  .field("email", "string")
-  .field("age", "number", { defaultValue: 0, since: 2 })
-  .field("role", "string", { defaultValue: "user", since: 2 })
-  .build();
-
-console.log("Schema:", userV2.name, "v" + userV2.version);
-console.log("Fields:", userV2.fields.map((f: any) => f.name).join(", "));
-
-// JSON codec: encode → decode roundtrip
-const codec = new SchemaBuilder("Config", 1, "json")
-  .field("host", "string")
-  .field("port", "number")
-  .field("debug", "boolean", { default: false })
+// One line per field says what changed and when
+const settings = schema<Settings>("Settings", 3)
+  .field("theme", "string", { renamed: { version: 2, oldName: "colour" } })
+  .field("fontSize", "number", { since: 2, defaultValue: 14 })
+  .field("lastOpened", "date", { since: 3, optional: true })
   .buildCodec();
 
-const config = { host: "localhost", port: 8080, debug: true };
-const encoded = codec.encode(config);
-console.log("\nEncoded:", encoded);
+// Saved by version 1: "colour" becomes "theme", and fontSize gets its default
+console.log(settings.decodeAny('{"colour":"dark"}'));
 
-const decoded = codec.decode(encoded);
-console.log("Decoded:", JSON.stringify(decoded));
+// Saved by version 2
+console.log(settings.decodeAny('{"__v":2,"theme":"light","fontSize":18}'));
 
-// Try: add a new field to UserV1 and watch @codec regenerate the schema
+// Version 3 writes a Date as an ISO string and reads it back as a Date
+const saved = settings.encode({ theme: "dark", fontSize: 16, lastOpened: new Date(0) });
+console.log(saved);
+console.log(settings.decode(saved).lastOpened?.getUTCFullYear());
+
+// @codec writes the schema from the type
+// 👀 Check JS Output: a PointSchema constant lists each field with its type
+/** @codec */
+interface Point {
+  x: number;
+  y: number;
+}
+
+// Try: rename fontSize to textSize in version 4
