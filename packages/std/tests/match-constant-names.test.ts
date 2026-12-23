@@ -245,6 +245,13 @@ export const f = (x: ${type}) => match(x).case(${JSON.stringify(first)}).then("f
     }
   );
 
+  it("compares in a guard where the type lists values that have no literal", () => {
+    const out = fixed(`enum E { A, B }
+const N = E.A;
+export const f = (x: E) => match(x).case(N).then(1).else(0);`);
+    expect(out).toContain(".case(v).if(v === N)");
+  });
+
   it("writes a literal and a guard in one arm", () => {
     const out = fixed(`const ADMIN = "admin";
 const ONE = 1;
