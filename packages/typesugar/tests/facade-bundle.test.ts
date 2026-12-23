@@ -32,7 +32,9 @@ describe("a one-line browser app does not bundle the TypeScript compiler", () =>
     });
     const inputs = Object.keys(result.metafile!.inputs);
     expect(inputs.some((f) => f.endsWith(`${name}/dist/index.js`))).toBe(true);
-    expect(inputs.filter((f) => /node_modules[\\/]typescript[\\/]/.test(f))).toEqual([]);
+    expect(
+      inputs.filter((f) => /node_modules[\\/](?:@typescript|typescript)[\\/]/.test(f))
+    ).toEqual([]);
     expect(result.outputFiles[0].contents.length).toBeLessThan(200_000);
   });
 });

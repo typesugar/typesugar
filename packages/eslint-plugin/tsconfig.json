@@ -1,5 +1,7 @@
 {
   "compilerOptions": {
+    // tsup's declaration build sets the deprecated `baseUrl`.
+    "ignoreDeprecations": "6.0",
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",

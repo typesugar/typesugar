@@ -12,8 +12,8 @@ description: Reference for writing and modifying typesugar macros. Covers macro 
 | Kind                | Trigger                         | Signature                                                         | Registration                  |
 | ------------------- | ------------------------------- | ----------------------------------------------------------------- | ----------------------------- |
 | **Expression**      | Function call `macroName(...)`  | `expand(ctx, callExpr, args) → Expression`                        | `defineExpressionMacro()`     |
-| **Attribute**       | Decorator `@macroName(...)`     | `expand(ctx, decorator, target, args) → Node \| Node[]`           | `defineAttributeMacro()`      |
-| **Derive**          | `@derive(MacroName)`            | `expand(ctx, target, typeInfo) → Statement[]`                     | `defineDeriveMacro()`         |
+| **Attribute**       | JSDoc tag `/** @macroName */`   | `expand(ctx, decorator, target, args) → Node \| Node[]`           | `defineAttributeMacro()`      |
+| **Derive**          | `/** @derive(MacroName) */`     | `expand(ctx, target, typeInfo) → Statement[]`                     | `defineDeriveMacro()`         |
 | **Tagged Template** | `` tag`...` ``                  | `expand(ctx, node) → Expression`                                  | `defineTaggedTemplateMacro()` |
 | **Type**            | Type reference `MacroType<...>` | `expand(ctx, typeRef, args) → TypeNode`                           | `defineTypeMacro()`           |
 | **Labeled Block**   | `label: { ... }`                | `expand(ctx, mainBlock, continuation) → Statement \| Statement[]` | `defineLabeledBlockMacro()`   |
@@ -134,12 +134,12 @@ Source: `packages/transformer/src/index.ts`.
 
 Key behaviors:
 1. Single-pass, top-to-bottom — recursively re-visits macro expansion results
-2. Decorator ordering — respects `expandAfter` dependencies
+2. Attribute macro ordering — respects `expandAfter` dependencies
 3. Import cleanup — removes imports of macro-only symbols after expansion
 4. Extension method rewriting — scans imports for matching functions (Scala 3-style)
 5. Implicit resolution — `= implicit()` parameters resolved at compile time
 6. Auto-specialization — inlines typeclass instance method bodies at call sites
-7. Transitive derivation — `@deriving` builds a plan of dependent types
+7. Transitive derivation — `@derive` builds a plan of dependent types
 
 ### Opt-Out System
 
@@ -170,13 +170,13 @@ getSuggestionsForMacro("comptime");   // → suggests "typesugar"
 
 Source: `packages/macros/src/typeclass.ts`, `packages/macros/src/specialize.ts`, `packages/macros/src/implicits.ts`.
 
-**Preferred JSDoc syntax:**
+**JSDoc syntax:**
 
 | JSDoc Tag               | Purpose                                             |
 | ----------------------- | --------------------------------------------------- |
 | `/** @typeclass */`     | Declares a typeclass interface                      |
 | `/** @impl TC<T> */`   | Provides custom typeclass instance                  |
-| `/** @deriving ... */`  | Documents auto-derivation (not required to activate)|
+| `/** @derive(...) */`   | Derives typeclass instances                         |
 | `/** @op + */`          | Maps method to operator                             |
 
 **Resolution flow:**
@@ -188,7 +188,7 @@ Source: `packages/macros/src/typeclass.ts`, `packages/macros/src/specialize.ts`,
 
 **Key functions:**
 - `inlineMethod(ctx, method, callArgs)` — inlines a method body
-- `registerInstanceMethodsFromAST(dictName, brand, methods)` — AST-based registration used by `@impl`/`@instance` (the string-source `registerInstanceMethods` was removed in PEP-053)
+- `registerInstanceMethodsFromAST(program, declaration, brand, methods)` — caches the methods read from an instance's declaration (`@impl` and `tryExtractInstanceFromSource` call it); not for an instance that is reassigned or has a method replaced
 - `findInstance(typeclassName, typeName)` — looks up a registered instance
 - `getTypeclass(name)` — retrieves typeclass metadata
 - `extractMetaFromTypeChecker(ctx, typeName)` — Mirror-style metadata for auto-derivation
@@ -259,7 +259,7 @@ Permissions: `fs: 'read' | 'write' | true`, `env: 'read' | true`.
 Source: `packages/std/src/macros/let-yield.ts`, `packages/std/src/macros/par-yield.ts`.
 
 ```typescript
-let: {
+seq: {
   x << Some(1);
   y << Some(x * 2);
   if (y > 0) {}        // guard
@@ -274,9 +274,9 @@ par: {
 yield: ({ user, config })
 ```
 
-`let:` syntax: `x << expr` (bind), `x << expr || fallback`, `_ << expr` (discard), `x = expr` (pure map), `if (cond) {}` (guard).
+`seq:` syntax: `x << expr` (bind), `x << expr || fallback`, `_ << expr` (discard), `x = expr` (pure map), `if (cond) {}` (guard).
 
-A comprehension is a value: it can be assigned, returned, or used inside an expression (`f(let: { … } yield: { … })`). A labeled block macro gets the same by defining `expandExpression` (`docs/writing-macros/labeled-block-macros.md`).
+A comprehension is a value: it can be assigned, returned, or used inside an expression (`f(seq: { … } yield: { … })`). A labeled block macro gets the same by defining `expandExpression` (`docs/writing-macros/labeled-block-macros.md`).
 
 `par:` restrictions: no guards, no fallbacks, bindings must be independent.
 

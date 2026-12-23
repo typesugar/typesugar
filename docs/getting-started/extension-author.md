@@ -24,6 +24,8 @@ npm install --save-dev @typesugar/transformer @typesugar/testing
 
 ### Step 2: Configure tsconfig.json
 
+On TypeScript 7, leave `plugins` out: [it can't run them](./troubleshooting.md#typescript-7).
+
 ```json
 {
   "compilerOptions": {
@@ -57,14 +59,14 @@ tsup config in `withTypesugar()` from `typesugar/tsup`. A ts-patched `tsc` is an
 
 typesugar supports six kinds of macros:
 
-| Kind            | Trigger           | Example                 |
-| --------------- | ----------------- | ----------------------- |
-| Expression      | Function call     | `myMacro(arg)`          |
-| Attribute       | Decorator         | `@myMacro class Foo {}` |
-| Derive          | `@derive()`       | `@derive(MyDerive)`     |
-| Tagged Template | Template literal  | `` myTag`template` ``   |
-| Type            | Type reference    | `MyType<T>`             |
-| Labeled Block   | Labeled statement | `myLabel: { ... }`      |
+| Kind            | Trigger           | Example                    |
+| --------------- | ----------------- | -------------------------- |
+| Expression      | Function call     | `myMacro(arg)`             |
+| Attribute       | JSDoc tag         | `/** @myMacro */`          |
+| Derive          | `@derive` tag     | `/** @derive(MyDerive) */` |
+| Tagged Template | Template literal  | `` myTag`template` ``      |
+| Type            | Type reference    | `MyType<T>`                |
+| Labeled Block   | Labeled statement | `myLabel: { ... }`         |
 
 ## Your First Expression Macro
 
@@ -179,10 +181,9 @@ export const FieldNames = "FieldNames";
 Usage:
 
 ```typescript
-import { derive } from "typesugar";
 import { FieldNames } from "my-macros";
 
-@derive(FieldNames)
+/** @derive(FieldNames) */
 class Point {
   constructor(
     public x: number,
@@ -342,10 +343,16 @@ my-macros/
   },
   "peerDependencies": {
     "@typesugar/core": ">=0.4.0",
-    "typescript": ">=5.9.0 <7.0.0"
+    "typescript": "*"
+  },
+  "peerDependenciesMeta": {
+    "typescript": { "optional": true }
   }
 }
 ```
+
+The project's `typescript` can be 7: typesugar gives your macros
+[its own TypeScript 6](../writing-macros/publishing-macros.md#your-macros-typescript).
 
 ### Key Points
 

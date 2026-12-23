@@ -30,6 +30,7 @@ import {
   getMemberRewrites,
   getTypeRewriteForType,
   isErased,
+  isShortCircuitUndefined,
   parenthesizedErasure,
   preserveSourceMap,
   skipErasures,
@@ -113,7 +114,9 @@ function decide(
     if (node.questionDotToken && continues(node) && !ts.isNonNullExpression(node.parent)) {
       const value = checker.getTypeAtLocation(node);
       const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
-      if (constituents(value).some((t) => t.flags & nullish && !isShortCircuit(checker, t))) {
+      if (
+        constituents(value).some((t) => t.flags & nullish && !isShortCircuitUndefined(checker, t))
+      ) {
         return undefined;
       }
     }
@@ -244,18 +247,6 @@ function continuesInPlace(ctx: MacroContextImpl, n: ts.Node): boolean {
   return next !== undefined && visitedInPlace.get(ctx.program)?.has(next) === true;
 }
 
-/**
- * Does `t` stand for a chain's short circuit? The checker uses its own
- * `undefined` type for it until the chain ends, distinct from the one a
- * declared `undefined` has. `debugIntrinsicName` is internal; without it, any
- * other `undefined` than the checker's counts.
- */
-function isShortCircuit(checker: ts.TypeChecker, t: ts.Type): boolean {
-  if (!(t.flags & ts.TypeFlags.Undefined)) return false;
-  const name = (t as unknown as { debugIntrinsicName?: string }).debugIntrinsicName;
-  return name !== undefined ? name === "optional" : t !== checker.getUndefinedType();
-}
-
 function constituents(type: ts.Type): readonly ts.Type[] {
   return type.isUnion() ? type.types : [type];
 }
@@ -263,11 +254,11 @@ function constituents(type: ts.Type): readonly ts.Type[] {
 /** `type` without a short circuit's `undefined`; a real `null`/`undefined` stays. */
 function withoutShortCircuit(checker: ts.TypeChecker, type: ts.Type): ts.Type {
   const parts = constituents(type);
-  if (!parts.some((t) => isShortCircuit(checker, t))) return type;
+  if (!parts.some((t) => isShortCircuitUndefined(checker, t))) return type;
   const real = parts.some(
     (t) =>
       t.flags & ts.TypeFlags.Null ||
-      (t.flags & ts.TypeFlags.Undefined && !isShortCircuit(checker, t))
+      (t.flags & ts.TypeFlags.Undefined && !isShortCircuitUndefined(checker, t))
   );
   return real ? type : checker.getNonNullableType(type);
 }

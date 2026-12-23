@@ -57,13 +57,28 @@ export const fails = (): number => {
 export const holds = (): number => percent(1);
 `,
 };
+/** As written, TypeScript reads what follows the label as a part of the template. */
+const TEMPLATE = `import "@typesugar/std/syntax/do";
+${IMPORT}
+export const label = \`total \${let: { a << [1, 2] } yield: { a + 1 }} items\`;
+export const fails = (): number => {
+  // @ts-expect-error
+  return percent(-1);
+};
+// @ts-expect-error
+export const holds = (): number => percent(1);
+`;
 const LIB = `import "@typesugar/contracts/syntax";
 export function percent(n: number): number { requires: { n >= 0 && n <= 100; } return n / 100; }
 export function half(n: number): number { requires: { n % 2 === 0; } return n / 2; }
 `;
 
-const project = new ContractProject({ "lib.ts": LIB, ...FILES }, { lib: ["lib.es2022.d.ts"] });
-const fileNames = ["lib.ts", ...Object.keys(FILES)].map((name) => path.join(project.dir, name));
+const project = new ContractProject(
+  { "lib.ts": LIB, "template.ts": TEMPLATE, ...FILES },
+  { lib: ["lib.es2022.d.ts"] }
+);
+const inProject = (names: string[]) => names.map((name) => path.join(project.dir, name));
+const fileNames = inProject(["lib.ts", ...Object.keys(FILES)]);
 
 beforeAll(() => {
   contracts.setContractConfig({ mode: "full", proveAtCompileTime: true });
@@ -84,9 +99,9 @@ afterAll(() => {
   project.dispose();
 });
 
-/** Is it about a broken call or an unused directive, in one of the three files? */
+/** Is it about a broken call or an unused directive, in a file other than `lib.ts`? */
 const inFiles = ({ file, code }: ts.Diagnostic): boolean =>
-  path.basename(file?.fileName ?? "") in FILES && (code === 2578 || code === 9901);
+  path.basename(file?.fileName ?? "lib.ts") !== "lib.ts" && (code === 2578 || code === 9901);
 
 /** `file:line code` of each of those. */
 const shown = (diagnostics: readonly ts.Diagnostic[]): string[] =>
@@ -133,10 +148,11 @@ describe("a directive that accepts a broken requires is not an unused one", () =
     expect(fs.readdirSync(diskCache).length).toBeGreaterThan(1);
   });
 
-  it.each(Object.keys(FILES) as Array<keyof typeof FILES>)("in the editor: %s", (name) => {
+  /** What the editor shows in `name`, whose text is `written`, in a project of `rootNames`. */
+  const inEditor = (name: string, written: string, rootNames: readonly string[]): string[] => {
     const host: ts.LanguageServiceHost = {
       getCompilationSettings: () => project.options,
-      getScriptFileNames: () => fileNames,
+      getScriptFileNames: () => [...rootNames],
       getScriptVersion: () => "1",
       getScriptSnapshot: (file) => {
         const text = ts.sys.readFile(file);
@@ -156,19 +172,31 @@ describe("a directive that accepts a broken requires is not an unused one", () =
       project: {
         getProjectName: () => path.join(project.dir, "tsconfig.json"),
         getCompilerOptions: () => project.options,
-        getFileNames: () => fileNames,
+        getFileNames: () => rootNames,
         projectService: { logger: { info: log, msg: log } },
       } as unknown as ts.server.Project,
       serverHost: {} as ts.server.ServerHost,
       config: {},
     });
     const file = path.join(project.dir, name);
-    const text = ts.createSourceFile(file, FILES[name], ts.ScriptTarget.Latest);
-    // The positions are those of the source as written. A comment that the
-    // printer moved has none of its own: it is shown on the line it covers.
+    // The positions are those of the source as written.
+    const text = ts.createSourceFile(file, written, ts.ScriptTarget.Latest);
+    return shown(service.getSemanticDiagnostics(file).map((d) => ({ ...d, file: text })));
+  };
+
+  it.each(Object.keys(FILES) as Array<keyof typeof FILES>)("in the editor: %s", (name) => {
+    // A comment that the printer moved has no position of its own: it is shown on the line it covers.
     const at = name === "expanded.ts" ? lineOf(name, "export const holds") : undefined;
-    const diagnostics = service.getSemanticDiagnostics(file).map((d) => ({ ...d, file: text }));
-    expect(shown(diagnostics)).toEqual([at ? `${name}:${at} 2578` : UNUSED[name]]);
+    expect(inEditor(name, FILES[name], fileNames)).toEqual([
+      at ? `${name}:${at} 2578` : UNUSED[name],
+    ]);
+  });
+
+  it("below a labeled block in a template", () => {
+    const names = inProject(["lib.ts", "template.ts"]);
+    const pipeline = new TransformationPipeline(project.options, names, { strict: true });
+    expect(shown(pipeline.strictTypecheck())).toEqual(["template.ts:9 2578"]);
+    expect(inEditor("template.ts", TEMPLATE, names)).toEqual(["template.ts:10 2578"]);
   });
 
   it("in a build of the declarations", () => {

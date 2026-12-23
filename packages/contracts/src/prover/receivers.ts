@@ -27,9 +27,7 @@ type HasHeritage = ts.ClassLikeDeclaration | ts.InterfaceDeclaration;
  * `strictFunctionTypes`, `(x: Positive) => void` passes as `(x: number) => void`.
  */
 export function checksFunctionParameters(options: ts.CompilerOptions): boolean {
-  // `strict` is on by default from TypeScript 6.
-  const strictByDefault = Number(ts.version.split(".")[0]) >= 6;
-  return options.strictFunctionTypes ?? options.strict ?? strictByDefault;
+  return options.strictFunctionTypes ?? options.strict ?? true;
 }
 
 /** May `parameter` be passed a value that its declared type excludes, with no cast? */

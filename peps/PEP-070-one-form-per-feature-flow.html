@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-070 one form per feature: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-070: from the docs to the build, with one form per feature</h1>
+      <p>
+        How a spelling gets from the docs into source, and what happens to a retired one. Click a
+        box to compare today with the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Today, unchanged</span
+        ><span style="background: var(--w1)">Wave 0 fix</span
+        ><span style="background: var(--w2)">Wave 2 docs</span
+        ><span style="background: var(--w3)">Waves 3 and 4 deprecate, remove</span
+        ><span style="background: var(--w4)">Measurement</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 860 590"
+        role="img"
+        aria-label="Flow from docs to a source file to the transformer, which handles kept forms as today and warns on retired forms, with typesugar fix rewriting them"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "docs",
+          x: 300,
+          y: 20,
+          w: 260,
+          h: 54,
+          fill: "--w2",
+          title: "Docs and agent files",
+          tag: "Wave 2: one form shown",
+          wave: "Wave 2 (M)",
+          today:
+            "Guides, READMEs, examples and the shipped <code>AGENTS.md</code> show several spellings of the same thing: <code>match(x, { … })</code> 12 times in code, decorators on interfaces, types, functions and consts 83 times.",
+          prop: "Every page shows the kept form. The two match guides become one page.",
+          inputs: "The decisions D1-D8, accepted on 23 December 2026.",
+          outputs: "What people and agents copy.",
+          decisions: "D1-D8 say which form each page shows.",
+          checks: "A CI script fails on a retired form outside a page that documents its removal.",
+        },
+        {
+          id: "file",
+          x: 300,
+          y: 110,
+          w: 260,
+          h: 54,
+          fill: "--today",
+          title: "Source file",
+          tag: "written by a person or an agent",
+          wave: "Input",
+          today:
+            'The author picks a spelling. Some are unchecked (<code>match(x, { … })</code>), some aren\'t valid TypeScript (<code>@derive</code> on an interface, the label <code>let:</code> in a module), some do nothing (<code>"use extension"</code>).',
+          prop: "One spelling per job, so there is nothing to pick.",
+          inputs: "The docs, and what the author already knows.",
+          outputs: "A <code>.ts</code> file.",
+          decisions: "None.",
+          checks: "Plain <code>tsc</code> accepts every kept attribute form (no TS1206).",
+        },
+        {
+          id: "lookup",
+          x: 300,
+          y: 200,
+          w: 260,
+          h: 54,
+          fill: "--today",
+          title: "Which form is this?",
+          tag: "imports and syntax decide",
+          wave: "Today, unchanged",
+          today:
+            "The transformer finds the macro through the file's imports, then handles each spelling on its own path.",
+          prop: "The same lookup. Retired spellings lead to one place that warns (Wave 3), then errors (Wave 4).",
+          inputs: "The parsed file; its imports.",
+          outputs: "A macro and its form.",
+          decisions: "None.",
+          checks: "Lookup stays by import, never by bare name.",
+        },
+        {
+          id: "kept",
+          x: 60,
+          y: 300,
+          w: 240,
+          h: 60,
+          fill: "--w1",
+          title: "Kept form",
+          tag: "Wave 0: every match is checked",
+          wave: "Wave 0 (M), Wave 1 (M)",
+          today:
+            "The chain and <code>match: switch</code> report a missing variant (TS9226). The handler form doesn't, and throws at run time. The chain accepts some patterns without testing them, such as a regex inside an object, so the wrong arm runs.",
+          prop: "Wave 0: the handler form reports TS9226 too, for as long as it exists. <code>_</code> still handles the rest. The chain tests every pattern it accepts, or reports it. Wave 1 builds the kept forms that don't exist yet: <code>layer&lt;UserRepo, [Database]&gt;(…)</code>, literal arguments in JSDoc tags, and <code>/** @extension */</code> on an object.",
+          inputs: "The macro call and the matched type.",
+          outputs: "Expanded code, or TS9226.",
+          decisions: "Independent of D1: this is a fix.",
+          checks:
+            "The three-variant example fails in all three forms; complete handler sets stay clean. Each chain pattern has a test with a value that must not match, and one that must, with its names checked.",
+        },
+        {
+          id: "retired",
+          x: 560,
+          y: 300,
+          w: 240,
+          h: 60,
+          fill: "--w3",
+          title: "Retired form",
+          tag: "Wave 3: warning with a fix",
+          wave: "Wave 3 (M), then Wave 4 (M)",
+          today:
+            "Works silently, except <code>@deriving</code> and <code>registerExtension(s)</code>, which are already deprecated.",
+          prop: "Wave 3: a warning names the replacement and carries a structured fix; the form still works. Wave 4: an error that names the replacement, and the old code path is deleted.",
+          inputs:
+            'One of: <code>match(x, { … })</code>, <code>let:</code>, <code>all:</code>, <code>@instance</code>, <code>@contract</code>, <code>@deriving</code>, <code>"use extension"</code>, <code>registerExtension(s)</code>, <code>includeText</code>, <code>@mock</code>, or a decorator that D2 retires.',
+          outputs: "A warning or error, and a fix.",
+          decisions: "D1-D8. At least one minor release between Waves 3 and 4.",
+          checks: "A fixture that uses every retired form builds after <code>typesugar fix</code>.",
+        },
+        {
+          id: "fix",
+          x: 560,
+          y: 420,
+          w: 240,
+          h: 54,
+          fill: "--w3",
+          title: "typesugar fix",
+          tag: "Wave 3: rewrites the file",
+          wave: "Wave 3 (M)",
+          today: "No such command. No diagnostic carries a structured fix.",
+          prop: "Applies the fixes. Handlers that are function references, or take the whole variant, are left for a person, with the reason.",
+          inputs: "Fixes from <code>typesugar check --json</code>.",
+          outputs: "The source file in the kept form.",
+          decisions: "None.",
+          checks:
+            "A fixture using every retired form type-checks after the fix, and its tests give the same results.",
+        },
+        {
+          id: "out",
+          x: 60,
+          y: 420,
+          w: 240,
+          h: 54,
+          fill: "--today",
+          title: "Plain JavaScript and .d.ts",
+          tag: "output",
+          wave: "Output, unchanged",
+          today: "Ordinary code, with no typesugar at run time.",
+          prop: "The same code. Kept and retired spellings do the same job; for an unmatched value the chain throws MatchError, the handler form Error.",
+          inputs: "Expanded code.",
+          outputs: "What bundlers and users get.",
+          decisions: "None.",
+          checks: "Expansion snapshots for the kept forms don't change.",
+        },
+        {
+          id: "bench",
+          x: 300,
+          y: 510,
+          w: 260,
+          h: 54,
+          fill: "--w4",
+          title: "Agent benchmark",
+          tag: "does one form help?",
+          wave: "Wave 3",
+          today: "Not measured.",
+          prop: "Compares 0.4.0 with a build and docs that show one form, on the same tasks.",
+          inputs: "The benchmark's tasks and hidden tests.",
+          outputs: "Solve rate, cost, and which forms agents used.",
+          decisions:
+            "If agents do worse with the chain than with handlers, revisit D1 before Wave 4.",
+          checks: "Each result carries its interval.",
+        },
+      ];
+      const E = [
+        ["docs", "file", "copied from"],
+        ["file", "lookup"],
+        ["lookup", "kept"],
+        ["lookup", "retired"],
+        ["kept", "out"],
+        ["retired", "fix"],
+        ["out", "bench"],
+        ["fix", "bench"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      el("path", { d: "M800,447 C850,447 850,137 564,137", class: "edge dashed" }, edges);
+      el("text", { class: "elabel", x: 700, y: 150 }, edges).textContent = "rewrites";
+      const panel = document.getElementById("panel");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${n.title}</h2><div class="wave">${n.wave}</div>
+    <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+    <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+    <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("retired");
+    </script>
+  </body>
+</html>

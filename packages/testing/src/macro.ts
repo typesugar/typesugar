@@ -19,6 +19,7 @@
 
 import * as ts from "typescript";
 import {
+  booleanLiteralValue,
   defineExpressionMacro,
   defineAttributeMacro,
   globalRegistry,
@@ -853,8 +854,7 @@ function primitiveShape(
     if (fl & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return "any";
     if (t.isStringLiteral()) literals.push(t.value);
     else if (t.isNumberLiteral()) literals.push(t.value);
-    else if (fl & ts.TypeFlags.BooleanLiteral)
-      literals.push((t as { intrinsicName?: string }).intrinsicName === "true");
+    else if (fl & ts.TypeFlags.BooleanLiteral) literals.push(booleanLiteralValue(t)!);
     else if (fl & ts.TypeFlags.StringLike) checks.add("string");
     else if (fl & ts.TypeFlags.NumberLike) checks.add("number");
     else if (fl & ts.TypeFlags.BooleanLike) checks.add("boolean");

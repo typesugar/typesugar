@@ -35,6 +35,7 @@ const ALLOWLIST = new Set([
   "eslint-plugin",
   "prettier-plugin",
   "ts-plugin",
+  "typescript", // the TypeScript that the packages in this list share
   "vscode",
   "testing", // test harness (MacroContext mocks)
   "playground",
@@ -83,20 +84,16 @@ if (unbuilt.length > 0) {
 }
 
 /**
- * PEP-060 item 1: a package that marks its `typescript` peer optional
- * (`peerDependenciesMeta.typescript.optional`) promises its `.` runtime entry
- * never loads TypeScript — not directly (checked above) and not transitively
- * through a dependency such as `@typesugar/core`. Load the built CJS entry in a
- * fresh node and fail if `typescript` ends up in `require.cache`.
+ * A dependency can load TypeScript too, such as `@typesugar/core`. So load each
+ * built CJS entry in a fresh node, and see whether `typescript` ends up in
+ * `require.cache`.
  */
-const optionalPeerLeaks = [];
+const loaded = [];
+/** Its entry exports its diagnostics, which read an enum of `@typesugar/core`. To be fixed. */
+const KNOWN_LOADER = "effect";
 for (const name of readdirSync(PKGS_DIR)) {
-  const pkgDir = join(PKGS_DIR, name);
-  const pkgJson = join(pkgDir, "package.json");
-  if (!existsSync(pkgJson)) continue;
-  const pkg = JSON.parse(readFileSync(pkgJson, "utf8"));
-  if (!pkg.peerDependenciesMeta?.typescript?.optional) continue;
-  const entry = join(pkgDir, "dist/index.cjs");
+  if (ALLOWLIST.has(name) || name === KNOWN_LOADER) continue;
+  const entry = join(PKGS_DIR, name, "dist/index.cjs");
   if (!existsSync(entry)) continue;
   const probe =
     `require(${JSON.stringify(entry)});` +
@@ -104,7 +101,7 @@ for (const name of readdirSync(PKGS_DIR)) {
     `if (hit) { console.log(hit); process.exit(3); }`;
   const r = spawnSync(process.execPath, ["-e", probe], { encoding: "utf8" });
   if (r.status !== 0) {
-    optionalPeerLeaks.push({
+    loaded.push({
       name,
       detail:
         r.status === 3
@@ -113,15 +110,10 @@ for (const name of readdirSync(PKGS_DIR)) {
     });
   }
 }
-if (optionalPeerLeaks.length > 0) {
-  console.error(
-    "✗ Runtime-purity check failed — these packages mark `typescript` an optional peer, but their `.` entry loads it:"
-  );
-  for (const l of optionalPeerLeaks) console.error(`  - ${l.name}: ${l.detail}`);
-  console.error(
-    "\nEither keep the runtime entry TypeScript-free or drop the `optional` flag from\n" +
-      "its `peerDependenciesMeta.typescript` (PEP-060 item 1)."
-  );
+if (loaded.length > 0) {
+  console.error("✗ Runtime-purity check failed: the `.` entry of these packages loads TypeScript:");
+  for (const l of loaded) console.error(`  - ${l.name}: ${l.detail}`);
+  console.error("\nImport what needs it from the `./macros` entry instead.");
   process.exit(1);
 }
 
@@ -141,6 +133,5 @@ if (leaks.length > 0) {
 }
 
 console.log(
-  "✓ Runtime-purity check passed — no runtime library leaks `typescript` into its `.` entry," +
-    " and every optional-typescript-peer package's entry stays TypeScript-free."
+  `✓ Runtime-purity check passed: no runtime library's \`.\` entry loads TypeScript, except ${KNOWN_LOADER}'s.`
 );

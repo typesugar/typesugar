@@ -14,7 +14,7 @@ still passes when the output doesn't compile or does the wrong thing.
 ## Installation
 
 ```bash
-npm install --save-dev @typesugar/transformer @typesugar/testing typescript vitest
+npm install --save-dev @typesugar/transformer @typesugar/testing typescript@6 vitest
 ```
 
 ## Registering the Macros Under Test
@@ -168,9 +168,9 @@ want the exact text.
 ```typescript
 it("matches snapshot", () => {
   const { code } = expand(`
-    import { derive } from "typesugar";
+    import type { Printable } from "my-macros";
 
-    @derive(Printable)
+    /** @derive(Printable) */
     interface Point { x: number; y: number }
   `);
   expect(code).toMatchSnapshot();
@@ -260,9 +260,9 @@ Derives generate a companion. For the built-in `Eq` on a class, that is a
 ```typescript
 it("generates a working Point.Eq instance", () => {
   const { code, errors } = expand(`
-    import { derive, Eq } from "typesugar";
+    import { Eq } from "typesugar";
 
-    @derive(Eq)
+    /** @derive(Eq) */
     class Point {
       constructor(public x: number, public y: number) {}
     }

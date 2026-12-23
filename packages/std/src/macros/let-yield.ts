@@ -113,6 +113,7 @@ import {
 } from "./comprehension-utils.js";
 import { extractParSteps, validateIndependence } from "./par-yield.js";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
+import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
 /**
  * Brands whose comprehensions can FILTER (`if (cond) {}` guards): the ones
@@ -307,6 +308,16 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       orElse: doMeta.orElse ?? "orElse",
     };
 
+    const checked = (built: ts.Expression, result?: ts.Expression): ts.Expression | undefined =>
+      reportSuspensionsInCallbacks(ctx, built, {
+        label,
+        steps,
+        result,
+        doMeta,
+      })
+        ? undefined
+        : built;
+
     // Handle yield expression or implicit return
     let returnExpr: ts.Expression;
     if (continuation) {
@@ -340,7 +351,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const stepsWithoutLast = steps.slice(0, lastIdx);
       if (stepsWithoutLast.length === 0) {
         // Only one bind step — just return the expression directly
-        return tail;
+        return checked(tail);
       }
       // The tail is already an effect: every bind before it must flatten.
       const chain = buildChain(
@@ -352,13 +363,13 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         doMeta,
         true
       );
-      return chain;
+      return checked(chain);
     }
 
     // Build the chain
     const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, doMeta);
 
-    return result;
+    return checked(result, returnExpr);
   },
 });
 
