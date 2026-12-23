@@ -119,6 +119,37 @@ describe("the marker @contract", () => {
     ]);
   });
 
+  it.each([
+    [
+      "a renamed block's neighbour",
+      `import { requires as pre } from "@typesugar/contracts/syntax";\n`,
+      `export function g(x: number): number {\n  pre: { x > 0; }\n  ensures: { x > 5; }\n  return x;\n}\n`,
+    ],
+    [
+      "one in an arrow function",
+      "",
+      `export const g = (x: number): number => {\n  requires: { x > 0; }\n  return x;\n};\n`,
+    ],
+    [
+      "one that a marked function has beside its own",
+      `import { requires as pre } from "@typesugar/contracts/syntax";\n`,
+      `/** @contract */\nexport function g(x: number): number {\n  pre: { x > 0; }\n  ensures: { x > 5; }\n  return x;\n}\n`,
+    ],
+  ])("is only offered to go where the import would make a contract of %s", (_, imports, g) => {
+    const [warning] = transform(`${imports}/** @contract */\n${half()}${g}`).retired;
+    expect(warning.fixes.map((f) => f.safe)).toEqual([false]);
+  });
+
+  it("goes from a method as a tag, and from each import", () => {
+    const method = half("er").replace("export function ", "");
+    same(
+      check(
+        `${MARKER}import { contract as c } from "@typesugar/contracts";\nexport class A {\n  /** @contract */\n  ${method}}\n@contract\n${half()}@c\n${half("2")}`,
+        `${SYNTAX}export class A {\n  ${method}}\n${half()}${half("2")}`
+      )
+    );
+  });
+
   it("is not what the blocks alone are, or another package's decorator", () => {
     expect(transform(`${SYNTAX}${half()}`).retired).toEqual([]);
     const own = `const contract = (f: unknown, _c?: unknown): void => void f;\nexport class A {\n  @contract\n  m() {}\n}\n`;

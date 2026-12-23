@@ -55,6 +55,13 @@ const squeeze = (code: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
+/** `code` reports `message` without a fix; returns the help. */
+function unfixed(code: string, message: string) {
+  const { retired } = transform(code);
+  expect(retired.map((d) => [d.data!.message, d.data!.fixes])).toEqual([[message, []]]);
+  return retired[0].data!.help;
+}
+
 const DO = `import "@typesugar/std/syntax/do";\n`;
 
 describe("a label's older spelling", () => {
@@ -129,6 +136,14 @@ describe("a label's older spelling", () => {
       `${DO}${loop}export const b = par: { x << [1]; } yield: { x }\n`
     );
   });
+});
+
+it("a label's older spelling stays inside a loop that has the new one", () => {
+  const block = `all: { x << [1]; y << [2]; } yield: { [x, y] }`;
+  unfixed(
+    `${DO}export const a = [] as number[][];\npar: for (const _ of [1]) { a.push(...(${block})); break par; }\n`,
+    "`all:` is a retired form: write `par:`"
+  );
 });
 
 describe("a macro's older name", () => {
@@ -206,6 +221,12 @@ describe("a tag's older name", () => {
       `import { deriving } from "typesugar";\nimport { Eq } from "@typesugar/std";\n${types("deriving")}`,
       ["`@deriving` is a retired form: write `@derive`"],
       `import { derive } from "typesugar";\nimport { Eq } from "@typesugar/std";\n${types("derive")}`
+    );
+    const own = `import { Eq } from "@typesugar/std";\nexport const derive = 1;\n${types("deriving").replace("/** @deriving(Eq) */\n", "")}`;
+    check(
+      `import { deriving } from "typesugar";\n${own}`,
+      ["`@deriving` is a retired form: write `@derive`"],
+      `import { derive as deriving } from "typesugar";\n${own}`
     );
   });
 });
@@ -300,16 +321,102 @@ ${call}`;
     });
   });
 
-  it("one the tag can't go on is left, with what to do", () => {
-    const { retired } = transform(
-      `import { registerExtension } from "typesugar";\nconst { double } = { double: (n: number) => n * 2 };\nregisterExtension("number", double);\n`
+  const IMPORTS = `import { registerExtension, registerExtensions } from "typesugar";\n`;
+
+  it.each([
+    [
+      "taken from an object",
+      `const { double } = { double: (n: number) => n * 2 };\nregisterExtension("number", double);`,
+    ],
+    [
+      "that comes after something on its line",
+      `const two = 2; function double(n: number) { return n * two; }\nregisterExtension("number", double);`,
+    ],
+    [
+      "merged with a namespace",
+      `function double(n: number) { return n * 2; }\nnamespace double { export const by = 2; }\nregisterExtension("number", double);`,
+    ],
+  ])("a function %s is left, with what to do", (_, code) => {
+    expect(unfixed(IMPORTS + code, ONE)).toMatch(
+      /^Put `\/\*\* @extension \*\/` before the declaration .* delete the call/
     );
-    expect(retired.map((d) => [d.data!.fixes, d.data!.help])).toEqual([
-      [
-        [],
-        "Put `/** @extension */` before the declaration of what this call registers, and delete the call.",
-      ],
-    ]);
+  });
+
+  it.each([
+    ["in a `let`", `let Ops = { double: (n: number) => n * 2 };`],
+    [
+      "that is a namespace of more than functions",
+      `namespace Ops { export const double = (n: number) => n * 2; }`,
+    ],
+    [
+      "in two namespaces",
+      `namespace Ops { export function double(n: number) { return n * 2; } }\nnamespace Ops { export function half(n: number) { return n / 2; } }`,
+    ],
+  ])("an object %s is left", (_, declaration) => {
+    unfixed(`${IMPORTS}${declaration}\nregisterExtensions("number", Ops);`, MANY);
+  });
+
+  it("the calls stay when another declaration would win", () => {
+    const Plain = `const Plain = { show: (n: number): string => String(n) };\n`;
+    const Money = `const Money = { show: (n: number): string => "$" + n.toFixed(2) };\n`;
+    const calls = `registerExtensions("number", Money);\nregisterExtensions("number", Plain);\n`;
+    const use = `export const a = (4).show();\n`;
+    const source = (declarations: string) =>
+      `import { registerExtensions } from "typesugar";\n${declarations}${calls}${use}`;
+    unfixed(source(Plain + Money), MANY);
+    check(
+      source(Money + Plain),
+      [MANY],
+      `/** @extension */\n${Money}/** @extension */\n${Plain}${use}`
+    );
+    // The tagged one is after the call that registers the other.
+    unfixed(source(`${Plain}`).replace(use, `/** @extension */\n${Money}${use}`), MANY);
+  });
+
+  it("the next line doesn't join the one before", () => {
+    const rows = `const table = [[1, 2], [3, 4]]
+function first(n: number[]): number { return n[0] }
+export const rows = table
+`;
+    check(
+      `import { registerExtension } from "typesugar"
+${rows}registerExtension("Array", first)
+
+;[1].forEach((x) => rows.push([x]))
+`,
+      [ONE],
+      `${rows.replace("function", "/** @extension */\nfunction")};[1].forEach((x) => rows.push([x]))\n`
+    );
+  });
+
+  it("a call or an import with a comment of its own stays", () => {
+    const half = `function half(n: number): number { return n / 2; }\n`;
+    const start = `${IMPORTS}${half}`;
+    unfixed(`${start}registerExtension("number", /* why */ half);`, ONE);
+    unfixed(`${start}// @ts-ignore\nregisterExtension("number", half);`, ONE);
+    const named = `import { /* for tests */ registerExtension } from "typesugar";\n`;
+    expect(fixed(`${named}${half}registerExtension("number", half);\n`).text).toBe(
+      `${named}/** @extension */\n${half}`
+    );
+  });
+
+  it("a file stays a module", () => {
+    const double = `function double(n: number): number { return n * 2; }\nconsole.log((4).double());\n`;
+    check(
+      `import { registerExtension } from "typesugar";\n${double}registerExtension("number", double);\n`,
+      [ONE],
+      `export {};\n/** @extension */\n${double}`
+    );
+  });
+
+  it("one for an import does nothing, and says how an import gives methods", () => {
+    const text = `import * as p from "node:path";\nimport { registerExtensions } from "typesugar";\nexport const a = p.sep;\n`;
+    const { retired } = transform(`${text}registerExtensions("string", p);\n`);
+    expect(retired[0].data).toMatchObject({
+      message:
+        "`registerExtensions` is a retired form: delete the call, it does nothing for an import",
+      fixes: [{ description: "Delete registerExtensions(), which does nothing here" }],
+    });
   });
 });
 

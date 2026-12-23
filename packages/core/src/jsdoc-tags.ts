@@ -93,11 +93,11 @@ export function withJsDocTags<T extends ts.Node>(
   return node;
 }
 
-/** The tags `@name` on a file's statements, at any depth, that a macro would read. */
+/** The tags `@name` on a file's statements and class members, at any depth, that a macro would read. */
 export function tagsNamed(sourceFile: ts.SourceFile, name: string): ts.JSDocTag[] {
   const tags = new Set<ts.JSDocTag>();
   forEachDescendant(sourceFile, (node) => {
-    if (!ts.isStatement(node)) return;
+    if (!ts.isStatement(node) && !ts.isClassElement(node)) return;
     for (const tag of ts.getJSDocTags(node)) {
       if (tag.tagName.text === name && isJSDocTagAtLineStart(tag)) tags.add(tag);
     }

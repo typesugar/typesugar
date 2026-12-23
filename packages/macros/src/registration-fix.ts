@@ -7,6 +7,7 @@ import * as ts from "typescript";
 import {
   importSpecifierOf,
   isProgramFile,
+  isSyntheticNode,
   joinTouchingEdits,
   jsDocTagEdit,
   removeImportEdit,
@@ -21,6 +22,7 @@ import {
   hasExtensionMarker,
   isTypesugarRegistrationCallee,
   localExtensionDeclarations,
+  type LocalExtensionDeclaration,
 } from "./extension-imports.js";
 
 type Registration = "registerExtension" | "registerExtensions";
@@ -30,44 +32,88 @@ export function reportRetiredRegistration(
   call: ts.CallExpression,
   name: Registration
 ): void {
-  reportRetiredName(ctx, call.expression, name, () => ({
-    form: `\`${name}\``,
-    instead: "write `/** @extension */` on the declaration",
-    help:
-      "Put `/** @extension */` before the declaration of what this call registers, " +
-      "and delete the call.",
-    fix: registrationFix(ctx, name),
-  }));
+  reportRetiredName(ctx, call.expression, name, () => {
+    const arg = call.arguments[1];
+    const isImported = arg && !isSyntheticNode(arg) && isImport(declarationOf(ctx, arg));
+    return {
+      form: `\`${name}\``,
+      instead: isImported
+        ? "delete the call, it does nothing for an import"
+        : "write `/** @extension */` on the declaration",
+      help: isImported
+        ? "Delete the call. A function that a file imports is an extension method in it " +
+          "already, and so are those of an object with `/** @extension */` on its import."
+        : "Put `/** @extension */` before the declaration of what this call registers, " +
+          "and delete the call. The first declaration in the file wins where two have " +
+          "the same method.",
+      fix: registrationFix(ctx, name),
+    };
+  });
+}
+
+function declarationOf(
+  { typeChecker }: Pick<MacroContext, "typeChecker">,
+  name: ts.Node
+): ts.Declaration | undefined {
+  return typeChecker.getSymbolAtLocation(name)?.declarations?.[0];
+}
+
+function isImport(declaration: ts.Declaration | undefined): boolean {
+  return (
+    declaration !== undefined &&
+    (ts.isImportSpecifier(declaration) ||
+      ts.isImportClause(declaration) ||
+      ts.isNamespaceImport(declaration))
+  );
 }
 
 /** Tags what each call of `name` in the file registers, and deletes the calls. */
 function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix | undefined {
   if (!isProgramFile(ctx)) return undefined;
   const { sourceFile, typeChecker } = ctx;
-  const edits: FixEdit[] = [];
+  const tags = new Map<ts.Node, FixEdit>();
   const removed = new Set<ts.Node>();
   const calls: ts.Statement[] = [];
-  const tagged = new Set<ts.Node>();
-  for (const { registeredBy, registeredAs, name: arg } of localExtensionDeclarations(sourceFile)) {
-    if (!registeredBy || registeredAs !== name) continue;
-    if (!isTypesugarRegistrationCallee(typeChecker, registeredBy, name)) continue;
-    const declaration = typeChecker.getSymbolAtLocation(arg)?.declarations?.[0];
-    // An imported one: the call does nothing, since a file gets another
-    // file's extensions from its imports.
-    const isImported =
-      !declaration || ts.isImportSpecifier(declaration) || ts.isImportClause(declaration);
-    const target = isImported ? undefined : taggable(declaration);
-    if (!declaration || (!isImported && !target)) continue;
-    if (target && !tagged.has(target) && !hasExtensionMarker(target)) {
-      const edit = jsDocTagEdit(sourceFile, target, ["@extension"]);
-      if (!edit) continue;
-      tagged.add(target);
-      edits.push(edit);
+  // The providers a call can use, each with the name that says where it is found then.
+  const providers: Array<{ provider: LocalExtensionDeclaration; now: ts.Node; then: ts.Node }> = [];
+  for (const provider of localExtensionDeclarations(sourceFile)) {
+    const { registeredBy, registeredAs, name: arg } = provider;
+    if (registeredBy && !isTypesugarRegistrationCallee(typeChecker, registeredBy, registeredAs!)) {
+      continue;
+    }
+    const declaration = declarationOf(ctx, arg);
+    // The call does nothing: a file gets another file's extensions from its imports.
+    const isImported = isImport(declaration);
+    const entry = { provider, now: arg, then: arg };
+    if (!isImported) providers.push(entry);
+    if (!registeredBy || registeredAs !== name || !declaration) continue;
+    if (!isImported) {
+      const target = taggable(typeChecker, declaration, arg, name);
+      if (!target) continue;
+      if (!tags.has(target) && !hasExtensionMarker(target)) {
+        const edit = jsDocTagEdit(sourceFile, target, ["@extension"]);
+        if (!edit) continue;
+        tags.set(target, edit);
+      }
+      entry.then = ts.getNameOfDeclaration(declaration)!;
     }
     removed.add(registeredBy);
     calls.push(registeredBy.parent.parent as ts.Statement);
   }
-  edits.push(...removeStatementEdits(sourceFile, calls));
+  // The first provider of a method wins.
+  const supplied = providers.map(({ provider }) => methodsOf(typeChecker, provider));
+  const isReordered = providers.some((a, i) =>
+    providers.some(
+      (b, j) =>
+        a.now.pos < b.now.pos &&
+        a.then.pos > b.then.pos &&
+        supplied[i].some((method) => supplied[j].includes(method))
+    )
+  );
+  const removals = removeStatementEdits(sourceFile, calls);
+  if (calls.length === 0 || isReordered || !removals) return undefined;
+
+  const edits = [...tags.values(), ...removals];
   const specifiers = new Set(
     [...removed].flatMap((callee) => importSpecifierOf(ctx, callee as ts.Identifier) ?? [])
   );
@@ -76,27 +122,60 @@ function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix |
     const edit = removeImportEdit(sourceFile, specifier);
     if (edit) edits.push(edit);
   }
-  if (edits.length === 0) return undefined;
-  const description = `Replace ${name}() with /** @extension */ tags`;
   return {
     id: "registration-to-tag",
-    description,
+    description:
+      tags.size > 0
+        ? `Replace ${name}() with /** @extension */ tags`
+        : `Delete ${name}(), which does nothing here`,
     preferred: true,
     safe: true,
     edits: joinTouchingEdits(edits),
   };
 }
 
-/** The node an `@extension` tag for `declaration` goes on. */
-function taggable(declaration: ts.Declaration): ts.Statement | undefined {
-  if (ts.isFunctionDeclaration(declaration) || ts.isModuleDeclaration(declaration)) {
-    return declaration;
+function methodsOf(checker: ts.TypeChecker, provider: LocalExtensionDeclaration): string[] {
+  const { isObject, members, name } = provider;
+  if (isObject === false) return [name.text];
+  if (members) return [...members];
+  return [
+    name.text,
+    ...checker
+      .getTypeAtLocation(name)
+      .getProperties()
+      .map((p) => p.name),
+  ];
+}
+
+/** The statement on which an `@extension` tag does what registering `arg` does. */
+function taggable(
+  checker: ts.TypeChecker,
+  declaration: ts.Declaration,
+  arg: ts.Identifier,
+  registeredBy: Registration
+): ts.Statement | undefined {
+  const type = checker.getTypeAtLocation(arg);
+  const isFunction = type.getCallSignatures().length > 0;
+  if (isFunction !== (registeredBy === "registerExtension")) return undefined;
+  if (ts.isFunctionDeclaration(declaration)) {
+    // Merged with a namespace, the tag would be the namespace's as well.
+    const all = checker.getSymbolAtLocation(arg)!.declarations!;
+    return all.every(ts.isFunctionDeclaration) ? declaration : undefined;
+  }
+  if (ts.isModuleDeclaration(declaration)) {
+    // The tag covers the functions that this one declaration exports.
+    const isCovered = ({ valueDeclaration: member }: ts.Symbol): boolean =>
+      member !== undefined &&
+      ts.isFunctionDeclaration(member) &&
+      member.parent === declaration.body;
+    return type.getProperties().every(isCovered) ? declaration : undefined;
   }
   if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)) {
     return undefined;
   }
   const list = declaration.parent;
   return ts.isVariableDeclarationList(list) &&
+    (list.flags & ts.NodeFlags.Const) !== 0 &&
     list.declarations.length === 1 &&
     ts.isVariableStatement(list.parent)
     ? list.parent

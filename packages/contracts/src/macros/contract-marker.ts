@@ -6,17 +6,16 @@
 
 import * as ts from "typescript";
 import {
+  forEachDescendant,
   importEdit,
   isJSDocTagAtLineStart,
   isProgramFile,
   isSyntheticNode,
   joinTouchingEdits,
-  labeledStatementsIn,
-  moduleSpecifierLiteral,
   packageNameOfSourceFile,
-  printFixNode,
   removeImportEdit,
   removeJsDocTagEdit,
+  replaceNodeEdit,
   reportRetiredName,
   tagsNamed,
   usesOfImport,
@@ -55,8 +54,6 @@ export function reportRetiredContractMarker(
   });
 }
 
-type ContractFunction = ts.FunctionDeclaration | ts.MethodDeclaration;
-
 function removeMarkersFix(ctx: MacroContext): DiagnosticFix | undefined {
   if (!isProgramFile(ctx)) return undefined;
   const { sourceFile } = ctx;
@@ -82,42 +79,33 @@ function removeMarkersFix(ctx: MacroContext): DiagnosticFix | undefined {
   if (edits.length === 0) return undefined;
 
   // A marked function reads the labels under their own names without an
-  // import. Unmarked, it needs one, which goes for the whole file.
-  const functions = contractFunctionsIn(sourceFile);
-  const needsImport = functions.some((fn) => marked.has(fn) && hasUnimportedBlocks(ctx, fn));
-  const activates = functions.some((fn) => !marked.has(fn) && hasUnimportedBlocks(ctx, fn));
-  const unused = specifiers.filter((s) =>
-    usesOfImport(ctx, s).every((use) => decoratorOf(use) !== undefined)
-  );
-  let added = needsImport ? importEdit(sourceFile, SYNTAX_MODULE, []) : undefined;
-  for (const specifier of unused) {
-    const declaration = specifier.parent.parent.parent;
+  // import. Unmarked, it needs one, which goes for every such label of the
+  // file: those that are no contracts today, too.
+  const [contracts, others] = labelsByOwnName(ctx, marked);
+  const added = contracts > 0 ? importEdit(sourceFile, SYNTAX_MODULE, []) : undefined;
+  let isPlaced = false;
+  for (const specifier of specifiers) {
+    if (!usesOfImport(ctx, specifier).every((use) => decoratorOf(use) !== undefined)) continue;
+    const removal = removeImportEdit(sourceFile, specifier);
+    if (!removal) continue;
+    const clause = specifier.parent.parent;
     // In the place of the import that goes: after it would be in the removed text.
-    if (added && specifier.parent.elements.length === 1 && !declaration.importClause?.name) {
-      const replaced = ts.factory.createImportDeclaration(
-        undefined,
-        undefined,
-        moduleSpecifierLiteral(sourceFile, SYNTAX_MODULE)
-      );
-      added = {
-        file: sourceFile.fileName,
-        start: declaration.getStart(sourceFile),
-        end: declaration.end,
-        newText: printFixNode(replaced, sourceFile),
-      };
-      continue;
+    if (added && !isPlaced && isAlone(specifier)) {
+      isPlaced = true;
+      const { start, end } = replaceNodeEdit(clause.parent, "", sourceFile)!;
+      edits.push({ ...added, start, end, newText: added.newText.trim() });
+    } else {
+      edits.push(removal);
     }
-    const edit = removeImportEdit(sourceFile, specifier);
-    if (edit) edits.push(edit);
   }
-  if (added) edits.push(added);
+  if (added && !isPlaced) edits.push(added);
   return {
     id: "remove-contract-marker",
     description: added
       ? `Import "${SYNTAX_MODULE}" and remove @contract`
       : "Remove @contract from this file",
     preferred: true,
-    safe: !(needsImport && activates),
+    safe: !(added && others > 0),
     edits: joinTouchingEdits(edits),
   };
 }
@@ -153,28 +141,25 @@ function decoratorOf(use: ts.Identifier): ts.Decorator | undefined {
   return ts.isDecorator(outer) ? outer : undefined;
 }
 
-function contractFunctionsIn(sourceFile: ts.SourceFile): ContractFunction[] {
-  const functions: ContractFunction[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) functions.push(node);
-    ts.forEachChild(node, visit);
-  };
-  visit(sourceFile);
-  return functions;
+/** Is it all that its import declaration imports? */
+function isAlone(specifier: ts.ImportSpecifier): boolean {
+  return specifier.parent.elements.length === 1 && !specifier.parent.parent.name;
 }
 
-/** Has `fn` contract blocks whose label the file doesn't import? */
-function hasUnimportedBlocks(ctx: MacroContext, fn: ContractFunction): boolean {
-  if (!fn.body) return false;
-  const kindOf = contractLabelKindIn(ctx, fn.body);
-  for (const { label } of labeledStatementsIn(fn.body)) {
-    if (
-      contractLabelsByOwnName(label.text) &&
-      kindOf(label.text) &&
-      !ctx.labelBinding(label.text)
-    ) {
-      return true;
-    }
-  }
-  return false;
+/**
+ * How many labels of the file have a contract block's own name without an
+ * import: those that the marker of a function in `marked` makes contracts of,
+ * and the others.
+ */
+function labelsByOwnName(ctx: MacroContext, marked: ReadonlySet<ts.Node>): [number, number] {
+  const counts: [number, number] = [0, 0];
+  forEachDescendant(ctx.sourceFile, (node) => {
+    if (!ts.isLabeledStatement(node)) return;
+    const label = node.label.text;
+    if (!contractLabelsByOwnName(label) || ctx.labelBinding(label)) return;
+    const fn = ts.findAncestor(node, ts.isFunctionLike) as ts.FunctionDeclaration | undefined;
+    const isContract = fn && marked.has(fn) && contractLabelKindIn(ctx, fn.body)(label);
+    counts[isContract ? 0 : 1]++;
+  });
+  return counts;
 }

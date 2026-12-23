@@ -118,15 +118,16 @@ export function reportRetiredDirective(ctx: Pick<MacroContext, "sourceFile" | "d
   );
   if (directives.length === 0) return;
   if (isInOptedOutScope(sourceFile, directives[0], globalResolutionScope, "macros")) return;
+  const edits = removeStatementEdits(sourceFile, directives);
   reportRetiredForm(ctx, directives[0], {
     form: '`"use extension"`',
     instead: "delete it, it has no effect",
-    fix: {
+    fix: edits && {
       id: "remove-directive",
       description: 'Delete "use extension"',
       preferred: true,
       safe: true,
-      edits: removeStatementEdits(sourceFile, directives),
+      edits,
     },
   });
 }

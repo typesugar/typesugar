@@ -390,7 +390,8 @@ export function startWithAttachedComments(sourceFile: ts.SourceFile, stmt: ts.St
  * The edit that puts the tag lines `tags` (such as `@derive(Eq)`) in the JSDoc
  * of `node`: lines of its last JSDoc comment, or a new comment at `at` (by
  * default, the start of the node). Undefined when a tag can't be written in a
- * comment.
+ * comment, or a new comment would follow something on its line: TypeScript
+ * doesn't take that for the JSDoc of `node`.
  */
 export function jsDocTagEdit(
   sourceFile: ts.SourceFile,
@@ -406,6 +407,8 @@ export function jsDocTagEdit(
   const docs = ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc);
   const doc = docs[docs.length - 1];
   if (!doc || doc.parent !== node) {
+    const line = sourceFile.text.lastIndexOf("\n", at - 1) + 1;
+    if (sourceFile.text.slice(line, at).trim()) return undefined;
     const comment = tags.length === 1 ? `/** ${tags[0]} */` : `/**${lines}${nl}${indent} */`;
     return { file, start: at, end: at, newText: `${comment}${nl}${indent}` };
   }
@@ -458,7 +461,10 @@ export function addDeriveEdit(
   return jsDocTagEdit(sourceFile, node, [`@derive(${name})`]);
 }
 
-/** Remove one name of an import; undefined when a comment would go with it. */
+/**
+ * Remove one name of an import, and the import with its last one; undefined when
+ * a comment would go with it, or apply to the next line.
+ */
 export function removeImportEdit(
   sf: ts.SourceFile,
   specifier: ts.ImportSpecifier
@@ -467,24 +473,53 @@ export function removeImportEdit(
   const clause = specifier.parent.parent;
   const i = elements.indexOf(specifier);
   const file = sf.fileName;
-  const hasComment = (from: number, to: number): boolean =>
-    sf.text.slice(from, to).replace(",", "").trim() !== "";
   if (elements.length === 1) {
     if (clause.name) return undefined;
-    const start = clause.parent.getStart(sf);
-    let end = clause.parent.end;
-    if (sf.text[end] === "\r") end++;
-    if (sf.text[end] === "\n") end++;
-    return { file, start, end, newText: "" };
+    const removal = removeStatementEdits(sf, [clause.parent])?.[0];
+    if (!removal || sf.statements.some((s) => s !== clause.parent && makesModule(s))) {
+      return removal;
+    }
+    // Without an import or export, the file's names would be global ones.
+    return replaceNodeEdit(clause.parent, "export {};", sf);
   }
+  if (hasCommentInside(sf, specifier)) return undefined;
   if (i < elements.length - 1) {
     const end = elements[i + 1].getStart(sf);
-    if (hasComment(specifier.end, end)) return undefined;
+    if (hasText(sf, specifier.end, end)) return undefined;
     return { file, start: specifier.getStart(sf), end, newText: "" };
   }
   const start = elements[i - 1].end;
-  if (hasComment(start, specifier.getStart(sf))) return undefined;
+  if (hasText(sf, start, specifier.getStart(sf))) return undefined;
   return { file, start, end: specifier.end, newText: "" };
+}
+
+/** Is there more than white space and one comma from `start` to `end`? */
+function hasText(sf: ts.SourceFile, start: number, end: number): boolean {
+  return sf.text.slice(start, end).replace(",", "").trim() !== "";
+}
+
+/** Does `stmt` make its file a module? */
+function makesModule(stmt: ts.Statement): boolean {
+  return (
+    ts.isImportDeclaration(stmt) ||
+    ts.isExportDeclaration(stmt) ||
+    ts.isExportAssignment(stmt) ||
+    (ts.isImportEqualsDeclaration(stmt) && ts.isExternalModuleReference(stmt.moduleReference)) ||
+    (ts.canHaveModifiers(stmt) &&
+      ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true)
+  );
+}
+
+/** Is there a comment in `node`, after its first token? */
+function hasCommentInside(sf: ts.SourceFile, node: ts.Node): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    found = n.pos > node.pos && sf.text.slice(n.pos, n.getStart(sf)).trim() !== "";
+    n.getChildren(sf).forEach(visit);
+  };
+  visit(node);
+  return found;
 }
 
 /**
@@ -503,22 +538,39 @@ export function joinTouchingEdits(edits: readonly FixEdit[]): FixEdit[] {
 }
 
 /**
- * Remove `statements`, in source order, with their line breaks. Comments stay,
- * before one and after one on its line. When there are blank lines on both sides,
- * one goes.
+ * Remove `statements` of one list, in source order, with their line breaks.
+ * Comments stay, before one and after one on its line. When there are blank
+ * lines on both sides, one goes. Undefined when a comment would go with a
+ * statement, or would apply to the next one instead (`// @ts-ignore`).
  */
 export function removeStatementEdits(
   sf: ts.SourceFile,
   statements: readonly ts.Statement[]
-): FixEdit[] {
-  const runs: Array<{ start: number; end: number }> = [];
+): FixEdit[] | undefined {
+  const runs: Array<{ start: number; end: number; first: ts.Statement; last: ts.Statement }> = [];
   for (const stmt of statements) {
     const start = stmt.getStart(sf);
+    const above = sf.text.slice(stmt.getFullStart(), start);
+    if (/@ts-(ignore|expect-error)\b/.test(above) || hasCommentInside(sf, stmt)) return undefined;
     const run = runs.at(-1);
-    if (run && !sf.text.slice(run.end, start).trim()) run.end = stmt.end;
-    else runs.push({ start, end: stmt.end });
+    if (run && !sf.text.slice(run.end, start).trim())
+      Object.assign(run, { end: stmt.end, last: stmt });
+    else runs.push({ start, end: stmt.end, first: stmt, last: stmt });
   }
-  return runs.map((run) => removeRunEdit(sf, run.start, run.end));
+  const removed = new Set<ts.Node>(statements);
+  return runs.map(({ start, end, first, last }) => {
+    const edit = removeRunEdit(sf, start, end);
+    const list = (first.parent as Partial<ts.BlockLike>).statements ?? ts.factory.createNodeArray();
+    const before = list.slice(0, list.indexOf(first)).findLast((s) => !removed.has(s));
+    const after = list.slice(list.indexOf(last) + 1).find((s) => !removed.has(s));
+    // Without a semicolon of its own, the statement before would go on in the next.
+    const joins =
+      before &&
+      after &&
+      sf.text[before.end - 1] !== ";" &&
+      /[([`+\-/<]/.test(sf.text[after.getStart(sf)]);
+    return joins ? { ...edit, newText: ";" } : edit;
+  });
 }
 
 /** Remove the statements from `start` to `stop`. */
