@@ -15,7 +15,7 @@ const area = match(shape)
 // Compile error if you miss a variant. No runtime library does the matching.
 ```
 
-## The Fluent API
+## The chain
 
 Pattern matches use a `.case().if().then()` chain that works in any TypeScript file:
 
@@ -565,12 +565,12 @@ switch (geom.type) {
   length, end the array with an empty rest, `coordinates: [x, y, ...[]]` ("and nothing
   after"). In a `match: switch`, elements after a rest are read from the end, so
   `[first, ...middle, last]` tests that there are at least two. The rest itself is a name or `_`.
-  The fluent `match()` tests every array's length.
+  The chain tests every array's length.
 - A case that tests anything below its discriminant compiles to `switch (true)`, binding one
   `const` per name; a switch whose cases test only their discriminant keeps the
   discriminant switch.
 - A field the variant declares optional is read like any other (`undefined` when missing), so
-  `case { k: "b", extra }:` covers the `b` variant. The fluent form tests that it is present.
+  `case { k: "b", extra }:` covers the `b` variant. The chain tests that it is present.
 - Several names, rest and nesting go in one declaration: `case { kind: "rect", w, h, style: { fill } }:`
   becomes `const { w, h, style: { fill } } = s;`, and `{ kind: "circle", ...rest }` binds the
   properties the pattern doesn't name (`{ kind: "circle", id: _, ...rest }` leaves out `id` too). A
@@ -603,7 +603,7 @@ match: switch (s) {
   from: `case { kind: "rect", w, h } && w === h:` becomes `case s.kind === "rect" && s.w === s.h:`.
   A name the guard rebinds (an arrow's parameter) is left alone. A rest binding (`...rest`)
   can't be read in a guard.
-- A guarded case covers nothing for exhaustiveness, as `.if()` doesn't in the fluent form.
+- A guarded case covers nothing for exhaustiveness, as `.if()` doesn't in the chain.
 - The condition is tested for truthiness, as `.if()` does: one that isn't typed `boolean`
   (`case { name } && name:`) is compiled as `!!(…)`, since `switch (true)` compares with `===`.
 - A switch with a guard compiles to `switch (true)`; one without keeps the discriminant switch.
@@ -613,7 +613,7 @@ match: switch (s) {
   guarded label's pattern (an object literal on the left of `&&`, which the macro reads as a
   pattern).
 
-**Extractors** work as in the fluent form: `case Some(v):` / `case None:`, `Left`/`Right`,
+**Extractors** work as in the chain: `case Some(v):` / `case None:`, `Left`/`Right`,
 `Cons`/`Nil`, `Valid`/`Invalid`, and your own instances. One whose descriptor tests a
 discriminant (`_tag = "Some"`, `ok = true`) uses the
 discriminant switch. fp's untagged ones (Option is `A | null`) have no discriminant, and
@@ -649,15 +649,15 @@ once per test.
 
 **Type tests and regexes** work at the top level too: `case String(s):` (`typeof`),
 `case Date(d):` or `case Circle(c):` for a class with no `Destructure` instance
-(`instanceof`), binding the narrowed value; `case /^a/:` tests a string. As in the fluent
-form, they don't count toward exhaustiveness, so such a switch needs a `default:`. Array
-patterns at the top level (a length test) are fluent-only: `switch (xs.length)` is the
+(`instanceof`), binding the narrowed value; `case /^a/:` tests a string. As in the
+chain, they don't count toward exhaustiveness, so such a switch needs a `default:`. Array
+patterns at the top level (a length test) are chain-only: `switch (xs.length)` is the
 switch idiom.
 
 The label without the import is an ordinary JavaScript label on a plain switch, and the
 transformer warns (TS9224). Plain `tsc` accepts the literal form as written (a labelled
 switch is valid JavaScript; under `allowUnusedLabels: false` it reports TS7028). Names bound
-by destructuring cases are undeclared to plain `tsc` (TS2304), as in the fluent form; the
+by destructuring cases are undeclared to plain `tsc` (TS2304), as in the chain; the
 editor plugin and `typesugar check` don't report them.
 
 ---
@@ -722,7 +722,7 @@ match(o)
 // (() => { const _o = o; if (_o != null) { const v = _o as unknown as number; return v * 2; } return 0; })()
 ```
 
-Object patterns on a discriminated union (`{ kind: "circle", r }`, compiled to the discriminant switch) have no throw either when every variant has an arm with no guard and nothing left to test (see [Discriminated Union Patterns](#discriminated-union-patterns)). The same goes for an arm that takes every value (`_`, a binding) at the end of a match compiled to an `if` chain, and for the object-handler form `match(value, { ... })` with a handler for every member of a literal union or every variant: its last handler is called with no test.
+Object patterns on a discriminated union (`{ kind: "circle", r }`, compiled to the discriminant switch) have no throw either when every variant has an arm with no guard and nothing left to test (see [Discriminated Union Patterns](#discriminated-union-patterns)). The same goes for an arm that takes every value (`_`, a binding) at the end of a match compiled to an `if` chain, and for the handler form `match(value, { ... })` with a handler for every member of a literal union or every variant: its last handler is called with no test.
 
 Extractor arms may match their payload with further extractors or literals. With `has` or `field = value` extractors, `Ok(Ok(v))`, `Ok(Err(e))` and `Err(e)` cover a `Result<Result<number, string>, string>`, so the match needs no `.else()`, and dropping `Ok(Err(e))` is reported as non-exhaustive. It compiles to a decision tree with no throw (see [Nested extractors](#nested-extractors)). Payloads under `Some(...)` (a `not-null` extractor) aren't looked through, so `Some(Some(v))` still needs a fallback.
 
@@ -928,7 +928,7 @@ match(input).case(Email({ user, domain })).then(`${user} at ${domain}`).else("in
 // const _ext = destructureEmail.extract(_input); if (_ext !== undefined) { const user = _ext.user; ... }
 ```
 
-In the fluent form such an extractor also works inside another pattern (`{ email: Email(_) }`) and in
+In the chain such an extractor also works inside another pattern (`{ email: Email(_) }`) and in
 `.or()`. Every argument is tested before any name is bound.
 
 The instance is imported where it is needed. A class with no instance in scope is a type
@@ -996,88 +996,74 @@ warning: Unreachable pattern — value "ok" is already matched by an earlier arm
 
 ---
 
-## Migration: Old API → New Fluent API
+## Moving from the handler form
 
-The old `match()` with object handlers continues to work. The new fluent API adds structural patterns on top.
+`match(value, { variant: handler })` is an earlier spelling of the same match, and it still works.
+Write the chain instead: it also has guards, nested patterns and arrays.
 
-### Before (object handler form)
+<!-- retired-form: the one place that shows how the handler form maps to the chain -->
 
 ```typescript
-import { match, when, otherwise, P } from "@typesugar/std";
+import { match } from "@typesugar/std";
 
-// Discriminated union
-const area = match(shape, {
+// Handler form
+const before = match(shape, {
   circle: ({ radius }) => Math.PI * radius ** 2,
   square: ({ side }) => side ** 2,
   _: () => 0,
 });
 
-// Guard-based matching
-const category = match(age, [
-  when(
-    (n) => n < 13,
-    () => "child"
-  ),
-  when(
-    (n) => n < 18,
-    () => "teen"
-  ),
-  otherwise(() => "adult"),
-]);
-
-// Array pattern helpers
-const result = match(list, [
-  when(P.empty, () => "empty"),
-  when(P.length(1), ([x]) => `one: ${x}`),
-  otherwise(() => "default"),
-]);
-```
-
-### After (fluent form)
-
-```typescript
-import { match } from "@typesugar/std";
-
-// Discriminated union — same expressiveness, exhaustive by default
-const area = match(shape)
-  .case({ kind: "circle", radius: r })
-  .then(Math.PI * r ** 2)
-  .case({ kind: "square", side: s })
-  .then(s ** 2)
+// Chain
+const after = match(shape)
+  .case({ kind: "circle", radius })
+  .then(Math.PI * radius ** 2)
+  .case({ kind: "square", side })
+  .then(side ** 2)
   .else(0);
-
-// Guard-based — no separate when()/otherwise() needed
-const category = match(age)
-  .case(n)
-  .if(n < 13)
-  .then("child")
-  .case(n)
-  .if(n < 18)
-  .then("teen")
-  .else("adult");
-
-// Array patterns — first-class, no P.* helpers needed
-const result = match(list).case([]).then("empty").case([x]).then(`one: ${x}`).else("default");
 ```
 
-### What Changed
+| Handler form                                      | Chain                                                    |
+| ------------------------------------------------- | -------------------------------------------------------- |
+| `circle: ({ radius }) => …`                       | `.case({ kind: "circle", radius }).then(…)`              |
+| `circle: (c) => area(c)`, the whole variant       | `.case({ kind: "circle" }).as(c).then(area(c))`          |
+| `ok: () => 200`, on a union of literals           | `.case("ok").then(200)`                                  |
+| `null: f`, `undefined: g`                         | `.case(null).then(f())`, `.case(undefined).then(g())`    |
+| `_: (v) => …`                                     | `.else(…)`, or `.case(v).then(…)` when it uses the value |
+| a third argument, `"op"`, naming the discriminant | the property in the pattern: `.case({ op: "add", by })`  |
 
-| Old API               | New Fluent API                 | Notes                                                    |
-| --------------------- | ------------------------------ | -------------------------------------------------------- |
-| `match(v, { ... })`   | `match(v).case(...).then(...)` | Object form still supported (see [match.md](./match.md)) |
-| `when(pred, handler)` | `.case(n).if(pred).then(...)`  | `when()` removed                                         |
-| `otherwise(handler)`  | `.else(value)`                 | `otherwise()` removed                                    |
-| `P.empty`             | `.case([])`                    | `P.*` removed                                            |
-| `P.length(n)`         | `.case([a, b, ...])`           | Array patterns are first-class                           |
-| `isType("string")`    | `.case(String(s))`             | Constructor syntax replaces `isType()`                   |
+What differs, and what to know while a handler form is still in the code:
 
-### Migration
+- **The discriminant.** The handler form looks for it: for each value it takes the first of `kind`, `_tag`,
+  `type`, `ok`, `status`, `tag`, `variant`, `action`, `event`, `case`, `state`, `name` and `nodeType` whose value
+  has a handler, and a `_` handler counts for any value. With only the handlers `true` and `false`, and none of
+  those matching, it takes the value's first boolean property; plain `tsc` needs its name when the type has one of
+  the listed properties as well. A pattern names the property.
+- **When the third argument is needed:**
+  - The discriminant has another name. Without it only a `_` handler can run (a warning), and with no `_`
+    handler the call is a compile error, or a warning if one of the names above is there too, as a plain `string`.
+  - The tag can be missing or null, and `undefined` or `null` has a handler:
+    `match(value, { a: f, undefined: g }, "kind")`.
+  - There is a `_` handler, and an earlier property in the list isn't the discriminant (a warning says so).
+- **Exhaustiveness.** A variant with no handler is TS9226 in both, but the handler form has no check, and throws
+  at run time, where the chain asks for `.else()`:
+  - a type with no list of values: a `string`, a `number`, `any` or `{}`;
+  - a mix of objects and primitives, or an object type with an index signature by string;
+  - a value whose type is a type parameter, in the places where TypeScript keeps it as one;
+  - a discriminant that isn't known at compile time (a third argument that is a union or a `string`);
+  - `null` and `undefined` in a project without `strictNullChecks`, where types don't mention them.
 
-Only `when()`, `otherwise()`, `P.*`, and `isType()` were removed. The object-handler
-form `match(value, { variant: handler })` is **preserved** (see the dedicated
-[runtime-form guide](./match.md)); the fluent API shown above adds structural patterns
-on top of it. Use whichever form fits — the fluent API for structural/guard patterns,
-the object-handler form for simple discriminated-union dispatch.
+  Add a `_` handler there.
+
+- **An unmatched value** throws `MatchError` from the chain, and an `Error` from the handler form.
+- **Without the transformer** the handler form runs as an ordinary function; the chain throws. The handler form also
+  stays a call when the types don't show that every value is matched on the same property, or when a handler isn't a
+  function written in place or the name of a function whose type takes a parameter (`{ a: make("a") }`).
+  Otherwise it compiles to a conditional chain that reads the discriminant once, and calls a handler with no
+  parameters without an argument.
+
+The older helpers were removed: `when(pred, handler)` is `.case(n).if(pred).then(…)`, `otherwise(handler)` is
+`.else(value)`, `P.empty` is `.case([])`, `P.length(n)` is an array pattern such as `.case([a, b])`, and
+`isType("string")` is `.case(String(s))`.
 
 ---
 
@@ -1140,7 +1126,7 @@ errors that come from the outer declaration's type, and the expansion check repo
 wrong use of the binding (`len.toUpperCase()` on the number) as above.
 
 Plain `tsc`, typescript-eslint, typedoc and similar tools type-check the source **as
-written**. For them `@typesugar/std` types the fluent chain, so that:
+written**. For them `@typesugar/std` types the chain, so that:
 
 - a match with literal arms and `.else()` type-checks, and its value is the union of the
   arm results (literal for a `const`, widened for a `let`, as for the conditional the

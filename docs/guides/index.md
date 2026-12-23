@@ -18,8 +18,7 @@ Everyday features from `@typesugar/std`:
 | -------------------------------------------- | ----------------------------------------------------------- |
 | [Extension Methods](./extension-methods.md)  | UFCS, @opaque dot syntax, global augmentation               |
 | [Pattern Matching](./pattern-matching.md)    | Scala-style structural patterns, exhaustiveness, extractors |
-| [Pattern Matching (object form)](./match.md) | `match(value, { variant: handler })` dispatch               |
-| [Do-Notation](./do-notation.md)              | Monadic `let:`/`yield:` and applicative `par:`/`yield:`     |
+| [Do-Notation](./do-notation.md)              | Monadic `seq:`/`yield:` and applicative `par:`/`yield:`     |
 | [Standard Typeclasses](./std-typeclasses.md) | Eq, Ord, Hash, Show, Monoid, FlatMap                        |
 
 ## Typeclasses & Derivation
@@ -29,7 +28,7 @@ The framework for ad-hoc polymorphism:
 | Guide                             | Description                                          |
 | --------------------------------- | ---------------------------------------------------- |
 | [Typeclasses](./typeclasses.md)   | Scala 3-style implicit resolution                    |
-| [Derive Macros](./derive.md)      | Auto-generate implementations with `@derive()`       |
+| [Derive Macros](./derive.md)      | Auto-generate implementations with `@derive`         |
 | [Specialization](./specialize.md) | Zero-cost typeclass inlining                         |
 | [Reflection](./reflect.md)        | `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()` |
 
@@ -79,7 +78,7 @@ Supercharge your existing tools:
 
 | Guide                    | Description                                     |
 | ------------------------ | ----------------------------------------------- |
-| [Effect-TS](./effect.md) | `@service`, `@layer`, `resolveLayer<R>()`       |
+| [Effect-TS](./effect.md) | `@service`, `layer<R>()`, `resolveLayer<R>()`   |
 | [SQL](./sql.md)          | Doobie-like type-safe SQL                       |
 | [GraphQL](./graphql.md)  | Queries typed from a schema file (experimental) |
 
@@ -87,18 +86,18 @@ Supercharge your existing tools:
 
 When something goes wrong, you should know exactly what happened and how to get the level of type safety you want:
 
-| Guide                                           | Description                                                               |
-| ----------------------------------------------- | ------------------------------------------------------------------------- |
-| [Type Safety](./type-safety.md)                 | The three-layer model: build, IDE, CI                                     |
-| [JSDoc vs Decorators](./jsdoc-vs-decorators.md) | When to use `/** @macro */` vs `@macro` — portability, TS1206, tsc-safety |
-| [Overview](./developer-experience.md)           | How error messages, suggestions, and tooling work                         |
-| [AI Assistants](./ai-assistants.md)             | Using typesugar with AI coding assistants                                 |
-| [Error Messages](./error-messages.md)           | Error codes, notes, help and resolution traces                            |
-| [Opt-Out Directives](./opt-out.md)              | Disable transformations for debugging                                     |
-| [Testing](./testing.md)                         | Power assertions, property testing                                        |
-| [Authoring Libraries](./authoring-libraries.md) | Ship a standalone+transformer library: macros vs runtime, packaging       |
-| [Library Manifest](./library-manifest.md)       | Planned — not in 1.0                                                      |
-| [Interactive Playground](./playground.md)       | Try code in-browser with runtime libraries, 30+ examples                  |
+| Guide                                                 | Description                                                         |
+| ----------------------------------------------------- | ------------------------------------------------------------------- |
+| [Type Safety](./type-safety.md)                       | The three-layer model: build, IDE, CI                               |
+| [JSDoc Tags and Decorators](./jsdoc-vs-decorators.md) | How to attach a macro: a tag, and a decorator for an expression     |
+| [Overview](./developer-experience.md)                 | How error messages, suggestions, and tooling work                   |
+| [AI Assistants](./ai-assistants.md)                   | Using typesugar with AI coding assistants                           |
+| [Error Messages](./error-messages.md)                 | Error codes, notes, help and resolution traces                      |
+| [Opt-Out Directives](./opt-out.md)                    | Disable transformations for debugging                               |
+| [Testing](./testing.md)                               | Power assertions, property testing                                  |
+| [Authoring Libraries](./authoring-libraries.md)       | Ship a standalone+transformer library: macros vs runtime, packaging |
+| [Library Manifest](./library-manifest.md)             | Planned — not in 1.0                                                |
+| [Interactive Playground](./playground.md)             | Try code in-browser with runtime libraries, 30+ examples            |
 
 ---
 
@@ -111,7 +110,7 @@ When something goes wrong, you should know exactly what happened and how to get 
 import { clamp, abs, match } from "@typesugar/std";
 
 // Derive macros (also exported by "@typesugar/derive")
-import { derive, Eq, Ord, Clone, Debug, Json } from "typesugar";
+import { Eq, Ord, Clone, Debug, Json } from "typesugar";
 
 // Typeclasses: /** @typeclass */ and /** @impl TC<T> */ are JSDoc tags, no import
 // (also exported by "@typesugar/typeclass")
@@ -148,7 +147,7 @@ import { assert, staticAssert, typeAssert, forAll } from "@typesugar/testing";
 | `sql`           | `@typesugar/sql`       | Tagged Template |
 | `gql`           | `@typesugar/graphql`   | Tagged Template |
 | `requires:`     | `@typesugar/contracts` | Labeled Block   |
-| `let:`/`yield:` | `@typesugar/std`       | Labeled Block   |
+| `seq:`/`yield:` | `@typesugar/std`       | Labeled Block   |
 | `par:`/`yield:` | `@typesugar/std`       | Labeled Block   |
 | `cfg()`         | `@typesugar/macros`    | Expression      |
 | `assert()`      | `@typesugar/testing`   | Expression      |
