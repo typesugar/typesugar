@@ -27,10 +27,8 @@
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as ts from "typescript";
-import * as path from "path";
-import * as fs from "fs";
-import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
+import { createTestProgram } from "@typesugar/test-host";
 import {
   registerGenericDerivation,
   getGenericDerivation,
@@ -103,38 +101,6 @@ beforeEach(() => {
   clearDerivationCaches();
 });
 
-// ---------------------------------------------------------------------------
-// Program harness — used for tests that need a real TypeChecker
-// ---------------------------------------------------------------------------
-
-function makeProgramFromSource(source: string): {
-  program: ts.Program;
-  sourceFile: ts.SourceFile;
-  cleanup: () => void;
-} {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "auto-derive-test-"));
-  const filePath = path.join(tmpDir, "test.ts");
-  fs.writeFileSync(filePath, source);
-
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2020,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-  };
-
-  const host = ts.createCompilerHost(options);
-  const program = ts.createProgram([filePath], options, host);
-  const sourceFile = program.getSourceFile(filePath)!;
-
-  return {
-    program,
-    sourceFile,
-    cleanup: () => fs.rmSync(tmpDir, { recursive: true, force: true }),
-  };
-}
-
 /**
  * Run a closure with a fully-wired MacroContext rooted at the given source.
  * The transformer is a no-op — we only need the context.
@@ -147,18 +113,16 @@ function withMacroContext<T>(
     program: ts.Program
   ) => T
 ): T {
-  const { program, sourceFile, cleanup } = makeProgramFromSource(source);
+  const { program, sourceFile } = createTestProgram(source, {
+    target: ts.ScriptTarget.ES2020,
+  });
   let result!: T;
-  try {
-    const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
-      const ctx = createMacroContext(program, sourceFile, transformContext);
-      result = fn(ctx, sourceFile, program);
-      return (sf) => sf;
-    };
-    ts.transform(sourceFile, [transformerFactory]);
-  } finally {
-    cleanup();
-  }
+  const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
+    const ctx = createMacroContext(program, sourceFile, transformContext);
+    result = fn(ctx, sourceFile, program);
+    return (sf) => sf;
+  };
+  ts.transform(sourceFile, [transformerFactory]);
   return result;
 }
 

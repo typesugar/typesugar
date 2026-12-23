@@ -6,7 +6,7 @@ const { version } = JSON.parse(readFileSync(new URL("./package.json", import.met
 export default defineConfig({
   entry: ["src/index.ts"],
   format: ["esm"],
-  dts: !process.env.TYPESUGAR_SKIP_DTS,
+  dts: true,
   clean: true,
   external: ["typescript", "eslint"],
   define: { __TYPESUGAR_ESLINT_PLUGIN_VERSION__: JSON.stringify(version) },
