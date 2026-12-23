@@ -87,6 +87,40 @@ describe("a decorator that has a tag", () => {
     );
   });
 
+  it("is left where its macro has a tag, which is ignored until the decorator goes", () => {
+    const at = (tag: string) =>
+      `import { reflect } from "typesugar";\n/** ${tag} */\n@reflect\n${P}`;
+    const message = "`@reflect` as a decorator is a retired form: write a JSDoc tag";
+    for (const tag of ["@reflect so that the form can list its fields", "@reflect"]) {
+      expect(unfixed(at(tag), message)).toMatch(/^The comment has a `@reflect` tag, which counts/);
+    }
+    // A name that both derive is derived once.
+    check(
+      `${EQ}/** @derive(Eq) */\n@derive(Eq, Ord)\n${P}`,
+      [retired("derive", "@derive(Eq, Ord)")],
+      `${EQ}/**\n * @derive(Eq)\n * @derive(Eq, Ord)\n */\n${P}`
+    );
+  });
+
+  it("is left beside another of its macro that can't be a tag", () => {
+    const { retired: all } = transform(
+      `import { cfgAttr } from "typesugar";\ndeclare const mode: string;\n@cfgAttr("!debug")\n@cfgAttr(mode)\n${P}`
+    );
+    expect(all.map((d) => [d.data!.help, d.data!.fixes])).toEqual([
+      [expect.stringMatching(/^Another `@cfgAttr` here can't be a tag/), []],
+      ["A tag can hold only names and literals.", []],
+    ]);
+  });
+
+  it("goes with the others on a declaration that cfgAttr removes", () => {
+    const CFG = `import { cfgAttr } from "typesugar";\n${EQ}`;
+    check(
+      `${CFG}@cfgAttr("debug")\n@derive(Eq)\n${P}export {};\n`,
+      [retired("cfgAttr", '@cfgAttr("debug")')],
+      `${CFG}/**\n * @cfgAttr("debug")\n * @derive(Eq)\n */\n${P}export {};\n`
+    );
+  });
+
   it("is left where a class member's tag does nothing, and rewritten where it works", () => {
     const pure = (written: string) =>
       `import { pure } from "@typesugar/type-system";\nexport class A {\n  ${written}\n  add(a: number, b: number): number { return a + b; }\n}\n`;
