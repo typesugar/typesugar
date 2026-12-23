@@ -25,7 +25,7 @@ import { derive, Eq, Ord, Clone, Debug, Hash, Default, Json, TypeGuard } from "t
 // @derive(Eq) generates a field-by-field equality function.
 // Primitives use ===, objects use JSON comparison.
 
-@derive(Eq)
+/** @derive(Eq) */
 interface Point {
   x: number;
   y: number;
@@ -46,7 +46,7 @@ assert(Point.Eq.equals(p1, p3) === false);
 // @derive(Ord) generates a comparison function that walks fields in
 // declaration order, returning -1 | 0 | 1.
 
-@derive(Ord)
+/** @derive(Ord) */
 interface Version {
   major: number;
   minor: number;
@@ -77,7 +77,7 @@ assert(sorted[2] === v110);
 // each field through its own Clone (arrays element by element, nested
 // objects recursively), like Rust's #[derive(Clone)].
 
-@derive(Clone)
+/** @derive(Clone) */
 interface Color {
   r: number;
   g: number;
@@ -97,7 +97,7 @@ assert(redCopy !== red); // different object reference
 // @derive(Debug) generates a formatted string showing type name and fields.
 // Output: "TypeName { field1: value1, field2: value2 }"
 
-@derive(Debug)
+/** @derive(Debug) */
 interface User {
   id: number;
   name: string;
@@ -120,7 +120,7 @@ assert(debugStr.includes("active"));
 // @derive(Hash) generates a djb2-style hash function.
 // Equal values produce equal hashes (consistency with Eq).
 
-@derive(Hash, Eq)
+/** @derive(Hash, Eq) */
 interface CacheKey {
   namespace: string;
   id: number;
@@ -146,7 +146,7 @@ assert(h1 >= 0); // unsigned
 // @derive(Default) generates a factory function that returns an object
 // with zero/empty defaults for each field based on type.
 
-@derive(Default)
+/** @derive(Default) */
 interface Settings {
   theme: string;
   fontSize: number;
@@ -167,7 +167,7 @@ assert(defaults.notifications === false);
 // object (JSON.stringify it for the wire) and fromJson(parsed) validates the
 // required fields and their types.
 
-@derive(Json)
+/** @derive(Json) */
 interface ApiConfig {
   endpoint: string;
   timeout: number;
@@ -203,7 +203,7 @@ assert(threw);
 // is(value) performs runtime structural validation, suitable for validating
 // API responses.
 
-@derive(TypeGuard)
+/** @derive(TypeGuard) */
 interface ApiResponse {
   status: number;
   message: string;
@@ -233,7 +233,7 @@ if (isApiResponse(unknown)) {
 
 // Derives compose naturally — add as many as needed.
 
-@derive(Eq, Ord, Clone, Debug, Hash, Json, TypeGuard)
+/** @derive(Eq, Ord, Clone, Debug, Hash, Json, TypeGuard) */
 interface Product {
   sku: string;
   name: string;
@@ -294,7 +294,7 @@ assert(Product.TypeGuard.is({ sku: 123, name: "bad", price: "free" }) === false)
 // 11. REAL-WORLD EXAMPLE — Domain model with full derive suite
 // ============================================================================
 
-@derive(Eq, Clone, Debug, Json, TypeGuard)
+/** @derive(Eq, Clone, Debug, Json, TypeGuard) */
 interface UserProfile {
   username: string;
   email: string;

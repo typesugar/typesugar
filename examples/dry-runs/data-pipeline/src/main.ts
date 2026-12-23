@@ -46,7 +46,7 @@ console.log(`Built: ${BUILD_TIMESTAMP}\n`);
 // Data model with @derive
 // ============================================================================
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class SalesRecord {
   constructor(
     public id: number,
@@ -307,11 +307,13 @@ const status: ReportStatus = errors.length === 0
     ? { kind: "partial", recordCount: validRecords.length, errorCount: errors.length, totalRevenue }
     : { kind: "failure", errorCount: errors.length };
 
-const reportLine = match(status, {
-  success: (s) => `SUCCESS: ${s.recordCount} records processed, total revenue $${s.totalRevenue.toFixed(2)}`,
-  partial: (s) => `PARTIAL: ${s.recordCount} records OK, ${s.errorCount} errors, total revenue $${s.totalRevenue.toFixed(2)}`,
-  failure: (s) => `FAILURE: All ${s.errorCount} records failed validation`,
-});
+const reportLine = match(status)
+  .case({ kind: "success", recordCount: n, totalRevenue: total })
+  .then(`SUCCESS: ${n} records processed, total revenue $${total.toFixed(2)}`)
+  .case({ kind: "partial", recordCount: n, errorCount: e, totalRevenue: total })
+  .then(`PARTIAL: ${n} records OK, ${e} errors, total revenue $${total.toFixed(2)}`)
+  .case({ kind: "failure", errorCount: e })
+  .then(`FAILURE: All ${e} records failed validation`);
 
 console.log(`  ${reportLine}`);
 console.log();

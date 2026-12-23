@@ -5,7 +5,7 @@
  *
  * Notice the improvements:
  * - @service generates Context.Tag and accessors from a clean interface
- * - @layer declaratively specifies dependencies, auto-wraps in Layer.effect
+ * - layer<Service, [Requires]>() declares dependencies, wraps in Layer.succeed/effect/scoped
  * - resolveLayer<R>() automatically composes all required layers
  * - @compiled eliminates generator overhead in hot paths
  * - Rich diagnostics if you forget a layer
@@ -116,20 +116,18 @@ interface HttpClient {
 // Layers — Declarative Dependencies
 // ============================================================================
 
-// @layer(Service) wraps in Layer.succeed automatically
-@layer(Logger)
-const loggerLive = {
+// layer<Service>(object) wraps in Layer.succeed automatically
+const loggerLive = layer<Logger>({
   info: (message: string) =>
     Effect.sync(() => console.log(`[INFO] ${new Date().toISOString()} ${message}`)),
   error: (message: string, error?: unknown) =>
     Effect.sync(() => console.error(`[ERROR] ${new Date().toISOString()} ${message}`, error)),
   debug: (message: string, data?: unknown) =>
     Effect.sync(() => console.debug(`[DEBUG] ${new Date().toISOString()} ${message}`, data)),
-};
+});
 // Compiles to: const loggerLive = Layer.succeed(Logger.Tag, { ... })
 
-@layer(Database)
-const databaseLive = {
+const databaseLive = layer<Database>({
   query: <T>(sql: string, params?: unknown[]) =>
     Effect.tryPromise({
       try: async () => {
@@ -150,13 +148,12 @@ const databaseLive = {
         )
       )
     ) as Effect.Effect<T, E | DbError, R>,
-};
+});
 
-// @layer with requires: declares dependencies
-// Uses do-notation (let:/yield:) for clean service access
-@layer(UserRepo, { requires: [Database, Logger] })
-const userRepoLive =
-let: {
+// The second type argument declares dependencies
+// Uses do-notation (seq:/yield:) for clean service access
+const userRepoLive = layer<UserRepo, [Database, Logger]>(
+seq: {
   db << Database;
   logger << Logger;
 }
@@ -200,7 +197,8 @@ yield: ({
           : Effect.fail(new NotFoundError("User", id))
       )
     ),
-});
+})
+);
 // Compiles to:
 //   const userRepoLive = Layer.scoped(
 //     UserRepo.Tag,
@@ -208,11 +206,10 @@ yield: ({
 //       Effect.map(Logger, (logger) => ({ ... }))
 //     )
 //   )
-// resolveLayer<R>() reads provides/requires from this decorator; nothing is registered.
+// resolveLayer<R>() reads provides/requires from the type arguments; nothing is registered.
 
-@layer(PostRepo, { requires: [Database, Logger] })
-const postRepoLive =
-let: {
+const postRepoLive = layer<PostRepo, [Database, Logger]>(
+seq: {
   db << Database;
   logger << Logger;
 }
@@ -259,10 +256,10 @@ yield: ({
           : Effect.fail(new NotFoundError("Post", id))
       )
     ),
-});
+})
+);
 
-@layer(HttpClient)
-const httpClientLive = {
+const httpClientLive = layer<HttpClient>({
   get: <T>(url: string) =>
     Effect.tryPromise({
       try: async () => {
@@ -292,7 +289,7 @@ const httpClientLive = {
       catch: (e) =>
         e instanceof HttpError ? e : new HttpError(500, String(e)),
     }),
-};
+});
 
 // ============================================================================
 // Business Logic — With @compiled Optimization
@@ -407,8 +404,7 @@ const appLayer = resolveLayer<AppRequirements>();
 //            - HttpClient (provided by httpClientLive at line 220)
 //            - Logger (provided by loggerLive at line 100)
 //    = help: Add a layer:
-//            @layer(UserRepo, { requires: [...] })
-//            const userRepoLive = ...
+//            const userRepoLive = layer<UserRepo, [...]>(...)
 
 // ============================================================================
 // Running the Program
@@ -464,7 +460,7 @@ export {
 //
 // 2. Layers:
 //    Before: Manual Layer.succeed/effect wrapping, manual Effect.gen
-//    After:  @layer decorators with declarative dependencies, do-notation
+//    After:  layer<Service, [Requires]>() with declarative dependencies, do-notation
 //
 // 3. Composition:
 //    Before: Manual Layer.mergeAll + Layer.provide chain

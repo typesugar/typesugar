@@ -34,7 +34,7 @@ console.log("=== Derive Macro Example ===\n");
 
 // --- Basic Derivations ---
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Point {
   constructor(
     public x: number,
@@ -58,7 +58,7 @@ console.log("p1.clone():", p1Clone.debug());
 
 // --- Ord Derivation ---
 
-@derive(Eq, Ord)
+/** @derive(Eq, Ord) */
 class Version {
   constructor(
     public major: number,
@@ -83,7 +83,7 @@ sorted.forEach((v) => console.log(`  ${v.major}.${v.minor}.${v.patch}`));
 
 // --- Json Derivation ---
 
-@derive(Json)
+/** @derive(Json) */
 class User {
   constructor(
     public id: number,
@@ -104,7 +104,7 @@ console.log("fromJson():", parsed);
 
 // --- Default Derivation ---
 
-@derive(Default)
+/** @derive(Default) */
 class Settings {
   theme: string = "dark";
   fontSize: number = 14;
@@ -120,7 +120,7 @@ console.log("Default settings:", defaultSettings);
 
 // --- TypeGuard Derivation ---
 
-@derive(TypeGuard)
+/** @derive(TypeGuard) */
 class ApiResponse {
   success!: boolean;
   data: unknown;
@@ -140,7 +140,7 @@ console.log(
 
 // --- Hash Derivation ---
 
-@derive(Hash, Eq)
+/** @derive(Hash, Eq) */
 class CacheKey {
   constructor(
     public namespace: string,

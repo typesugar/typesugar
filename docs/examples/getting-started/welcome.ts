@@ -16,7 +16,7 @@ staticAssert(1 + 1 === 2, "math works");
 staticAssert("typesugar".length === 9);
 
 // 3. @derive generates Eq — the === operator becomes Point.Eq.equals()
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(public x: number, public y: number) {}
 }

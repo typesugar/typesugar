@@ -6,7 +6,7 @@ import { derive, Eq, Hash, summon } from "typesugar";
 import { HashMap, HashSet } from "@typesugar/collections";
 
 // 👀 Check JS Output: @derive writes the comparison and the hash from the fields
-@derive(Eq, Hash)
+/** @derive(Eq, Hash) */
 class Slot {
   constructor(public room: string, public hour: number) {}
 }

@@ -11,7 +11,7 @@ import "@typesugar/std/syntax/eq/ops";
 // With Eq derived, === is rewritten to use structural equality!
 // 👀 Check JS Output — each derived instance becomes a companion property on the class
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Point {
   constructor(
     public x: number,

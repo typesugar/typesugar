@@ -38,7 +38,7 @@ staticAssert(requestTimeoutMs < lockTimeoutMs, "a lock must outlive the request 
 // 2. Compare, copy, print and parse, derived from the fields
 // ============================================================================
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class Settings {
   constructor(
     public host: string,

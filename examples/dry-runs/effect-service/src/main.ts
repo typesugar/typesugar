@@ -19,17 +19,17 @@ console.log(`App v${APP_VERSION} built at ${BUILD_TIME}`);
 // 2. @derive — Auto-generate Eq, Clone, Debug
 // ============================================================================
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class UserId {
   constructor(public value: string) {}
 }
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Email {
   constructor(public value: string) {}
 }
 
-@derive(Eq, Debug)
+/** @derive(Eq, Debug) */
 class User {
   constructor(
     public id: UserId,

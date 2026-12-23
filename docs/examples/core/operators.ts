@@ -27,7 +27,7 @@ const addableVec2: Addable<Vec2> = {
 };
 
 // @derive(Eq) gives us === for free (structural equality via companion)
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(public x: number, public y: number) {}
 }

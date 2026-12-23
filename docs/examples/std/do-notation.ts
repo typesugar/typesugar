@@ -1,5 +1,5 @@
 //! Do-Notation
-//! let:/yield: and par: for arrays and promises
+//! seq:/yield: and par: for arrays and promises
 
 import "typesugar/required";
 import "@typesugar/std/syntax/do";
@@ -8,7 +8,7 @@ import "@typesugar/std/syntax/do";
 // empty `if` keeps only the values that pass it.
 
 // Arrays: every combination that passes the guard
-const triples = let: {
+const triples = seq: {
   a << [3, 4, 5, 6, 7, 8];
   b << [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
   sum = a * a + b * b;
@@ -18,7 +18,7 @@ const triples = let: {
 yield: `${a}² + ${b}² = ${c}²`;
 console.log(triples); // ["3² + 4² = 5²", "5² + 12² = 13²", "6² + 8² = 10²"]
 
-// Promises: `let:` waits for each step, `par:` starts its steps together, and
+// Promises: `seq:` waits for each step, `par:` starts its steps together, and
 // `||` gives a step a fallback for when it fails
 const fetchUser = async (id: number) => ({ id, name: "Ada" });
 const fetchPosts = async (userId: number) => [`Notes ${userId}`, "Draft"];
@@ -26,7 +26,7 @@ const fetchPlan = async (_userId: number): Promise<string> => {
   throw new Error("503");
 };
 
-const profile = let: {
+const profile = seq: {
   user << fetchUser(7);
   par: {
     posts << fetchPosts(user.id);
@@ -40,7 +40,7 @@ profile.then((line) => console.log(line)); // "Ada (free): 2 posts, 3 likes"
 // A block is a value, so it can go inside an expression too
 console.log(
   "sums:",
-  let: {
+  seq: {
     x << [1, 2];
     y << [10, 20];
   }
