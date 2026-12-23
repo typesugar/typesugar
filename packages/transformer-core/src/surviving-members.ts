@@ -14,8 +14,8 @@
  * the macros saw (A), whose type-rewrite index says which types are erased.
  * B's own index can't: an `@adt` alias is already expanded there.
  *
- * The opposite is reported too: an accessor erased by the type of another
- * variable, where the value is no erased one and has the member (`isLost`).
+ * The opposite is reported too: a member erased by the type of another
+ * variable, where the value isn't an erased one (`isLost`).
  */
 
 import * as ts from "typescript";
@@ -142,7 +142,7 @@ export function survivingMemberDiagnostics(
     );
 
     const reads = erasedReads?.(sf.fileName);
-    const { nodes: gone, unknown } = findErasedReads(sf, reads ?? {});
+    const { nodes: gone, unsure, unknown } = findErasedReads(sf, reads ?? {});
     if (unknown.size > 0) {
       // Say what was skipped (CLAUDE.md).
       console.error(
@@ -211,18 +211,21 @@ export function survivingMemberDiagnostics(
     };
 
     /**
-     * Was `n` erased from a value that has the member at run time? A macro can
-     * bind a name that the checker of A takes for another variable.
+     * Was `n` erased by the type of another variable than it reads, from a
+     * value that isn't erased? A macro can bind a name that the checker of A
+     * takes for that variable.
      */
     const isLost = (n: ts.PropertyAccessExpression): boolean => {
+      if (!unsure.has(n)) return false;
       const name = n.name.text;
-      if (!gone.has(n) || !erased.accessors.has(name)) return false;
       const type = checker.getNonNullableType(checker.getTypeAtLocation(n.expression));
-      if (!checker.getPropertyOfType(type, name)) return false;
+      if (type.flags & ts.TypeFlags.Never) return false;
+      // An unknown member is reported by TypeScript.
+      if (errors.some((d) => d.start === n.name.getStart(sf))) return false;
       return (type.isUnion() ? type.types : [type]).some((part) => {
         let isErased = false;
         forEachTypeWithin(checker, part, (t) => {
-          isErased ||= erasedTypeOf(t)?.entry.accessors?.has(name) === true;
+          isErased ||= erasedTypeOf(t)?.members.has(name) === true;
           return isErased;
         });
         return !isErased;
@@ -297,11 +300,9 @@ function isAssignmentPattern(n: ts.Node): boolean {
 function erasedTypesOf(A: ts.Program): {
   byDeclaration: ReadonlyMap<ts.Node, ErasedType>;
   names: ReadonlySet<string>;
-  accessors: ReadonlySet<string>;
 } {
   const byDeclaration = new Map<ts.Node, ErasedType>();
   const names = new Set<string>();
-  const accessors = new Set<string>();
   const checker = A.getTypeChecker();
   const add = (declarations: readonly ts.Node[], type: ErasedType): void => {
     for (const name of type.members.keys()) names.add(name);
@@ -326,10 +327,7 @@ function erasedTypesOf(A: ts.Program): {
     const members = new Map<string, Member>();
     if (ts.isInterfaceDeclaration(declaration)) {
       if (symbol) for (const name of memberNames(symbol)) members.set(name, "unmapped");
-      for (const name of entry.accessors?.keys() ?? []) {
-        members.set(name, "rewritten");
-        accessors.add(name);
-      }
+      for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
       for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
       add(declarations, { entry, declaration, kind: "@opaque", members });
       continue;
@@ -355,7 +353,7 @@ function erasedTypesOf(A: ts.Program): {
       }
     }
   }
-  return { byDeclaration, names, accessors };
+  return { byDeclaration, names };
 }
 
 /**

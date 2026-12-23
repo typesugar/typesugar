@@ -21,6 +21,8 @@ export interface Erasure {
   readonly parenthesized?: boolean;
   /** Is what `keep` gives a member read (`b.value`) or a method call the JavaScript doesn't have? */
   readonly isRead?: boolean;
+  /** Was the read erased by a type that may be another variable's than the one it reads? */
+  readonly isUnsure?: boolean;
   /** What `keep` refers to that must be imported in the checked text. */
   readonly imports?: readonly KeptImport[];
   /** On a copy with no positions: what `keep` gives must have none either. */

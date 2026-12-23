@@ -1829,8 +1829,12 @@ function companionModuleSpecifier(
 
 /** Can `import { name }` bind it? `export { within as in }` gives a name that can't be. */
 function canBeImported(name: string): boolean {
+  if (name === "eval" || name === "arguments") return false;
   const kind = ts.identifierToKeywordKind(ts.factory.createIdentifier(name));
-  return kind === undefined || kind > ts.SyntaxKind.LastFutureReservedWord;
+  return (
+    kind === undefined ||
+    (kind > ts.SyntaxKind.LastFutureReservedWord && kind !== ts.SyntaxKind.AwaitKeyword)
+  );
 }
 
 /**
@@ -1887,7 +1891,8 @@ export function tryRewriteOpaqueMethodCall(
   if (!guarded) return undefined;
   const { methodName, receiver } = guarded;
 
-  if (programTypeRewrites(ctx).length === 0) return undefined;
+  // Cheap pre-filter: no checker call unless some entry has this method.
+  if (!programTypeRewrites(ctx).some((e) => e.methods?.has(methodName))) return undefined;
   // The checker can't type a macro-synthesized receiver (CLAUDE.md).
   if (!isProgramNode(receiver)) return undefined;
 
@@ -1917,11 +1922,13 @@ export function tryRewriteOpaqueMethodCall(
   const typeName = entry.typeName;
   const standaloneFnName = entry.methods!.get(methodName)!;
   if (!canBeImported(standaloneFnName)) return undefined;
+  const isUnsure = generatedScopesOf(ctx).mayMistype(receiver, ctx.typeChecker);
   // A branded or constrained type or a union, not the erased type itself.
   if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
     // The companion function takes no `undefined` for a short circuit.
     if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
-    if (generatedScopesOf(ctx).bindsRootOf(receiver, ctx.typeChecker)) return undefined;
+    // The value needn't have the brand of the variable the checker takes it for.
+    if (isUnsure) return undefined;
     if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
   }
 
@@ -1950,7 +1957,10 @@ export function tryRewriteOpaqueMethodCall(
           visitTypeArguments(node, visit),
           visitedArgs
         );
-      return preserveSourceMap(eraseTo(ctx.factory, result, written, { isRead: true }), node);
+      return preserveSourceMap(
+        eraseTo(ctx.factory, result, written, { isRead: true, isUnsure }),
+        node
+      );
     }
   }
 

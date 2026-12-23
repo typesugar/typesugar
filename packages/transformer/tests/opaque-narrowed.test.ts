@@ -53,19 +53,20 @@ export function open<A>(t: Tin<A>): string { return "tin " + (t as any); }
 export function twice<A>(t: Tin<A>): string { return "tins " + (t as any); }
 `;
 
-const EXT = `import type { Opt } from "./lib.js";
-export function shout<A>(self: Opt<A>, mark: string): string { return (self as any) + mark; }
-`;
-
 /** Companion functions that take less than the method they are for, and one no import can name. */
 const PICKY = `import "typesugar";
 /** @opaque A */
-export interface Num<A> { value: A; sum(): number; plus(n: number): string; show(): string; in(): string }
+export interface Num<A> { value: A; sum(): number; plus(n: number): string; show(): string; in(): string; await(): string; eval(): string }
 export function sum(n: Num<number[]>): number { return (n as any).reduce((a: number, b: number) => a + b, 0); }
 export function plus(n: Num<number>, m: string): string { return (n as any) + m.toUpperCase(); }
 export function show(n: Num<number> | Num<string>): string { return "num " + (n as any); }
 function within(n: Num<number>): string { return "in " + (n as any); }
-export { within as in };
+export { within as in, within as await, within as eval };
+export interface HasValue<A> { readonly value: A }
+/** @opaque A */
+export interface Step<A> extends HasValue<A> { readonly value: A; next(): Step<A> }
+export function step<A>(a: A): Step<A> { return a as any; }
+export function next<A>(s: Step<A>): HasValue<A> { return s; }
 /** @opaque { value: A } */
 export interface Held<A> { value: A }
 export const held = { value: 1 } as unknown as Held<number> & { __brand: 1 };
@@ -73,8 +74,6 @@ export const held = { value: 1 } as unknown as Held<number> & { __brand: 1 };
 
 const HEADER = `import { type Opt, type Box, some, none, isSome, box } from "./lib.js";
 import type { Tin } from "./tin.js";
-/** @extension */
-import { shout } from "./ext.js";
 import type { Num } from "./picky.js";
 type Brand = { __brand: 1 };
 `;
@@ -87,7 +86,6 @@ beforeAll(() => {
   const lib = `${LIB}export function twice<A>(b: Box<A>): string { return "boxes " + (b as any); }\n`;
   fs.writeFileSync(path.join(dir, "lib.ts"), lib);
   fs.writeFileSync(path.join(dir, "tin.ts"), TIN);
-  fs.writeFileSync(path.join(dir, "ext.ts"), EXT);
   fs.writeFileSync(path.join(dir, "picky.ts"), PICKY);
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -217,20 +215,19 @@ export const r = f(1 as any);`,
       1,
     ],
     [
-      "a generic extension",
-      `const f = (o: Opt<number> & Brand) => o.shout("!");
-const g = <T extends Opt<number>>(o: T) => o.shout("?");
-export const r = [f(some(1) as any), g(some(2))];`,
-      ["1!", "2?"],
+      "a companion that gives a supertype of what its method does",
+      `import { type Step, step } from "./picky.js";
+const f = (s: Step<number>) => s.next().value;
+export const r = f(step(1));`,
+      1,
     ],
   ];
 
   it.each(cases)("%s", (_name, body, value) => {
     const { code, source, expanded } = compile(body);
     expect(run(code), code).toEqual(value);
-    // The checker doesn't know the extension methods of the source.
-    const errors = source.filter((c) => c !== "TS2339");
-    expect(expanded, code).toEqual(errors);
+    expect(source).toEqual([]);
+    expect(expanded, code).toEqual([]);
   });
 
   it.each([
@@ -328,10 +325,126 @@ export const r = out;`,
         [],
       ],
       [
+        "the parameter of a callback",
+        bound(
+          "(Opt<number> & Brand)[]",
+          "number[][][]",
+          "a.map((x) => x.map((y) => y + 1))",
+          "[[[1, 2]]], []"
+        ),
+        [[[2, 3]]],
+        [],
+      ],
+      [
+        "a pattern in a callback's parameters",
+        bound(
+          "{ b: Box<number> & Brand }[]",
+          "{ b: { value: number } }[][]",
+          "a.map(({ b }) => b.value)",
+          "[[{ b: { value: 7 } }]], []"
+        ),
+        [[7]],
+        [],
+      ],
+      [
+        "what a call gives",
+        bound(
+          "Opt<number> & Brand",
+          "number[][]",
+          "(<T>(t: T) => t)(a).map((x: number) => x + 1)",
+          "[[1, 2]], 5 as any"
+        ),
+        [[2, 3]],
+        [],
+      ],
+      [
+        "a constant",
+        bound(
+          "Box<number> & Brand",
+          "{ value: number }[]",
+          "(() => { const z = [a]; for (const y of z) return y.value; })()",
+          "[{ value: 7 }], 5 as any"
+        ),
+        [7],
+        [],
+      ],
+      [
+        "a name whose type is written",
+        bound(
+          "string",
+          "number[]",
+          "[box(a) as Box<number> & Brand].map((x: Box<number> & Brand) => x.value + a)",
+          "[7], ''"
+        ),
+        [[14]],
+        [],
+      ],
+      [
+        "a callback that only uses the name",
+        bound(
+          "string",
+          "number[]",
+          "[5 as unknown as Box<number> & Brand].map((x) => x.value + a)",
+          "[7], ''"
+        ),
+        [[12]],
+        [],
+      ],
+      [
         "an accessor another type has too",
         bound("Box<number>", "{ value: number }[]", "a.value", "[{ value: 7 }], box(5)"),
         [{ value: 7 }],
         ["TS9228"],
+      ],
+      [
+        "an accessor another type has too, in a callback",
+        bound(
+          "Box<number>[]",
+          "{ value: number }[][]",
+          "a.map((x) => x.value)",
+          "[[{ value: 7 }]], []"
+        ),
+        [[{ value: 7 }]],
+        ["TS9228"],
+      ],
+      [
+        "an accessor of an any",
+        bound("Box<number>", "any[]", "a.value", "[{ value: 7 }], box(5)"),
+        [{ value: 7 }],
+        ["TS9228"],
+      ],
+      [
+        "an accessor of an index signature",
+        bound("Box<number>", "Record<string, number>[]", "a.value", "[{ value: 7 }], box(5)"),
+        [{ value: 7 }],
+        ["TS9228"],
+      ],
+      [
+        "an accessor another type doesn't have",
+        bound("Box<number>", "{ v: number }[]", "a.value", "[{ v: 7 }], box(5)"),
+        [{ v: 7 }],
+        ["TS2339"],
+      ],
+      [
+        "a union's accessor",
+        bound(
+          "Box<number> | Box<string>",
+          "(Box<number> | Box<string>)[]",
+          "a.value",
+          "[box(7)], box(5)"
+        ),
+        [7],
+        [],
+      ],
+      [
+        "a type parameter's accessor",
+        `import "@typesugar/std/syntax/do";
+const out: unknown[] = [];
+const f = <T extends Box<number>>(rows: T[], a: T) => { let: { a << rows; } yield: { out.push(a.value) } };
+f([box(7)], box(5));
+export const r = out;`,
+        [7],
+        [],
       ],
     ])("%s", (_name, body, value, errors) => {
       const { code, expanded } = compile(body);
@@ -368,6 +481,13 @@ export const r = out;`,
       [],
     ],
     ["a name no import can bind", `(n: Num<number>) => n.in()`, /n\.in\(\)/, ["TS9228"]],
+    [
+      "await, which no module can import",
+      `(n: Num<number>) => n.await()`,
+      /n\.await\(\)/,
+      ["TS9228"],
+    ],
+    ["eval, which no module can import", `(n: Num<number>) => n.eval()`, /n\.eval\(\)/, ["TS9228"]],
     [
       "a name no import can bind, branded",
       `(n: Num<number> & Brand) => n.in()`,
