@@ -1829,7 +1829,7 @@ function whyNotCopied(
   let reason: string | undefined;
   for (const { name, initializer } of fn.parameters) {
     reason ??= rewrittenSyntax(host, name, onFailure); // `{ same = a === b }`
-    if (!initializer || isImplicitDefault(initializer)) continue;
+    if (!initializer || isImplicitDefault(initializer, ctx.typeChecker)) continue;
     reason ??= rewrittenSyntax(host, initializer, onFailure);
   }
   reason ??= fn.body && rewrittenSyntax({ ...host, fillsDictionaries: true }, fn.body, onFailure);
@@ -1990,6 +1990,9 @@ export function tryAutoSpecialize(
 
   for (let i = 0; i < node.arguments.length; i++) {
     const arg = node.arguments[i];
+    // An instance after a spread isn't at the parameter its position gives,
+    // and the spread may pass the caller's own.
+    if (ts.isSpreadElement(arg)) break;
     const argName = getInstanceName(arg);
     if (!argName) continue;
 
@@ -2150,6 +2153,23 @@ export function tryAutoSpecialize(
     realLocation(node),
     new Set(instanceArgs.map((a) => a.index))
   );
+  const typeParamNames = new Set(fnBody.typeParameters?.map((tp) => tp.name.text));
+  const untyped = fnBody.parameters.find(
+    (p, i) =>
+      !instanceArgs.some((a) => a.index === i) &&
+      !instantiated?.params.has(i) &&
+      (p.type ? typeNodeRefsAny(p.type, typeParamNames) : !p.initializer)
+  );
+  // A label macro's block (`let: { … }`) is checked again after expansion, where
+  // `noImplicitAny` reports the parameter whose annotation the copy drops.
+  if (untyped && ts.findAncestor(realLocation(node), ts.isLabeledStatement)) {
+    if (!suppressWarnings) {
+      const name = ts.isIdentifier(untyped.name) ? untyped.name.text : "{ … }";
+      const reason = `the copy would have no type for its parameter '${name}' in this block`;
+      skippedSpecialization(ctx, node, fnName, `${reason}; falling back to dictionary passing.`);
+    }
+    return undefined;
+  }
   // Key by WHICH instance sits at WHICH position — two different Show<Point>
   // instances (or the same two swapped) must not share a body (tc#9) — and by
   // the types the copy is annotated with (`tag(x, 1)` and `tag(x, "s")`).

@@ -92,7 +92,12 @@ import {
 } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
 import { declareInstanceFix, missingInstancesFix, summonToDerivedFix } from "./instance-fixes.js";
-import { globalResolutionScope, cloneNodeDeep, unresolvedImportRef } from "@typesugar/core";
+import {
+  globalResolutionScope,
+  cloneNodeDeep,
+  cloneWithoutPositions,
+  unresolvedImportRef,
+} from "@typesugar/core";
 import { TS9001, TS9005, TS9008, TS9010, TS9011, TS9106, TS9107, TS9305 } from "@typesugar/core";
 import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
@@ -1056,13 +1061,14 @@ function generateCompanionConst(
 ): ts.Statement[] {
   const f = ctx.factory;
   const { name } = tc;
-  const members = sameFilePrimitiveInstances(ctx, target).map(({ key, local }) =>
-    // get number() { return eqNumber; }
+  const members = sameFilePrimitiveInstances(ctx, target).map(({ key, local, type }) =>
+    // get number(): Eq<number> { return eqNumber; }
+    // The instance's own annotation: `isolatedDeclarations` needs one.
     f.createGetAccessorDeclaration(
       undefined,
       f.createIdentifier(key),
       [],
-      undefined,
+      cloneWithoutPositions(type),
       f.createBlock([f.createReturnStatement(f.createIdentifier(local))], false)
     )
   );
@@ -1082,6 +1088,41 @@ function generateCompanionConst(
     )
   );
   return [companion];
+}
+
+/**
+ * A copy of an instance's annotation for its companion, in the namespace
+ * merged with `host`. Undefined (the type is inferred, as TypeScript would
+ * without it) when a copy could mean something else there: a union, which the
+ * initializer narrows, a type that an export of that namespace shadows, or
+ * `typeof x`, where `x` could be such an export or the companion itself.
+ */
+function companionAnnotation(
+  ctx: MacroContext,
+  type: ts.TypeNode,
+  host: ts.DeclarationStatement
+): ts.TypeNode | undefined {
+  if (!host.name || isSyntheticNode(host.name)) return undefined;
+  try {
+    const checker = ctx.typeChecker;
+    // An annotation the HKT expansion wrote is an object type, never a union.
+    if (!isSyntheticNode(type) && checker.getTypeFromTypeNode(type).isUnion()) return undefined;
+    const inside = checker.getSymbolAtLocation(host.name)?.exports;
+    const typeLike = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
+    const shadowed = (n: ts.Node): boolean => {
+      if (ts.isTypeQueryNode(n)) return true;
+      if (ts.isIdentifier(n)) return ((inside?.get(n.escapedText)?.flags ?? 0) & typeLike) !== 0;
+      return ts.forEachChild(n, (c) => shadowed(c) || undefined) === true;
+    };
+    return shadowed(type) ? undefined : cloneWithoutPositions(type);
+  } catch (e) {
+    ctx.reportWarning(
+      host,
+      `couldn't check an instance's annotation with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); its companion's type is inferred.`
+    );
+    return undefined;
+  }
 }
 
 /** Primitive type-argument keywords a typeclass companion carries instances for. */
@@ -1105,7 +1146,7 @@ const COMPANION_KEYWORDS: ReadonlyMap<ts.SyntaxKind, string> = new Map([
 function sameFilePrimitiveInstances(
   ctx: MacroContext,
   target: ts.InterfaceDeclaration
-): Array<{ key: string; local: string }> {
+): Array<{ key: string; local: string; type: ts.TypeNode }> {
   // The checker can't answer for a node outside the Program (CLAUDE.md).
   if (isSyntheticNode(target) || isSyntheticNode(target.name)) return [];
   const checker = ctx.typeChecker;
@@ -1121,7 +1162,7 @@ function sameFilePrimitiveInstances(
     return [];
   }
   if (!own) return [];
-  const out: Array<{ key: string; local: string }> = [];
+  const out: Array<{ key: string; local: string; type: ts.TypeNode }> = [];
   const seen = new Map<string, string>();
   // Only exported instances reach the companion: by the module's exports
   // (identity), so `export const`, `export { x }` and `export { x as y }` count
@@ -1189,7 +1230,7 @@ function sameFilePrimitiveInstances(
         continue;
       }
       seen.set(key, decl.name.text);
-      out.push({ key, local: decl.name.text });
+      out.push({ key, local: decl.name.text, type: ann });
     }
   }
   return out;
@@ -1510,6 +1551,7 @@ export const implAttribute = defineAttributeMacro({
 
     // For HKT typeclasses, try implicit resolution then generate expanded type
     let updatedTarget: ts.Node = target;
+    let annotation = decl?.type;
     if (isHKTInstance && decl) {
       // Tier 1 implicit resolution: if typeName isn't a known type function,
       // try to resolve it via TypeChecker and auto-register
@@ -1592,6 +1634,8 @@ export const implAttribute = defineAttributeMacro({
                 expandedType,
                 decl.initializer
               );
+
+        annotation = newDecl.type;
 
         if (ts.isVariableStatement(target)) {
           const newDeclList = factory.updateVariableDeclarationList(target.declarationList, [
@@ -1685,13 +1729,13 @@ export const implAttribute = defineAttributeMacro({
         );
       } else {
         emitted.set(key, { varName, tc: tcRef });
-        // namespace Type { export const TC = varName; }
-        // No `as TC<Type>` assertion: the companion takes the instance's own
-        // (declared or inferred) type. The assertion added nothing and didn't
-        // type-check in general — `TC` is often not a type in scope here (the
-        // typeclass is only named in the JSDoc tag) and an HKT instance's
-        // `Type` is a bare type constructor (`FlatMap<Box>`: "Box requires 1
-        // type argument"). Docs review r3 #1.
+        // namespace Type { export const TC: TC<Type> = varName; }
+        // The companion's type is the instance's own: its annotation where it
+        // has one (`isolatedDeclarations` needs it), else inferred. Never
+        // `TC<Type>` built from the tag: `TC` is often not a type in scope
+        // here (the typeclass is only named in the JSDoc tag) and an HKT
+        // instance's `Type` is a bare type constructor (`FlatMap<Box>`: "Box
+        // requires 1 type argument"). Docs review r3 #1.
         const hostExported =
           (host as ts.InterfaceDeclaration).modifiers?.some(
             (m) => m.kind === ts.SyntaxKind.ExportKeyword
@@ -1703,7 +1747,7 @@ export const implAttribute = defineAttributeMacro({
               factory.createVariableDeclaration(
                 companionName,
                 undefined,
-                undefined,
+                annotation && companionAnnotation(ctx, annotation, host as ts.DeclarationStatement),
                 factory.createIdentifier(varName)
               ),
             ],
