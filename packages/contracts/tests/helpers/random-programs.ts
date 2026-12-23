@@ -16,6 +16,10 @@
  * the inputs, and must give the same result or the same error, and leave its
  * arguments in the same state. A check removed that could fail shows up as a
  * difference.
+ *
+ * With calls (`judgeRandomCalls`), many call a function that has a `requires:`,
+ * often one that what was just tested contradicts. What the build says of each
+ * call is held against what its arguments are in every run.
  */
 
 import { expect } from "vitest";
@@ -292,8 +296,53 @@ class Generator {
   private isAsync = false;
   /** Does it test the elements of arrays? */
   private hasArrays = false;
+  /** The calls of functions with a `requires:`, if there are to be any. */
+  calls?: Call[];
+
+  /** Text that stands for a call, to be written in two ways. */
+  private guarded(known: readonly string[]): string {
+    const all = Object.keys(NEEDS);
+    let needs = this.pick(all);
+    let given = [this.argument(), this.argument()];
+    // Often about what is known, which may be the opposite.
+    const about = known.flatMap((c) => /^(!\()?(\S+) (\S+) ([^\s)]+)\)?$/.exec(c) ?? []);
+    if (about.length > 0 && this.random() < 0.6) {
+      const at = 5 * Math.floor((this.random() * about.length) / 5);
+      const [, isNot, left, op, right] = about.slice(at, at + 5);
+      const same = `P ${op} Q`;
+      const opposite = all.find((n) => n === `!(${same})`) ?? same;
+      needs = Boolean(isNot) === this.random() < 0.8 ? same : opposite;
+      given = [left, right];
+    }
+    this.calls!.push({ needs, given });
+    return `<<${this.calls!.length - 1}>>`;
+  }
+
+  /** A statement with such a call, in one of the places where it may stand. */
+  private guardedCall(known: readonly string[]): string {
+    const call = this.guarded(known);
+    const later = `later${this.labels++}`;
+    return this.pick([
+      () => `${call};`,
+      () => `${call};`,
+      () => `${this.change()} ${call};`,
+      () => `if (${call} > 0) { ${this.guarded(known)}; }`,
+      () => `${this.condition()} && ${call};`,
+      () => {
+        const c = this.condition();
+        return `x = ${c} ? ${this.guarded([...known, c])} : ${this.guarded([...known, `!(${c})`])};`;
+      },
+      () => `[1, 2].forEach(() => { ${call}; ${this.random() < 0.3 ? this.change() : ""} });`,
+      () => `{ const ${later} = () => ${call}; ${this.change()} ${later}(); }`,
+      () => `{ ${later}(); function ${later}(): void { ${call}; } }`,
+      () =>
+        `switch (k) { case 1: ${call}; case -1: ${this.guarded(["k === -1"])}; break; default: ${this.guarded(["k !== 1"])}; }`,
+      () => `new (class { v = ${call}; })();`,
+    ])();
+  }
 
   private statement(depth: number, known: readonly string[], inLoop: boolean): string {
+    if (this.calls && this.random() < 0.35) return this.guardedCall(known);
     if (this.random() < 0.2) return this.called(this.isAsync);
     const kind = this.random();
     const c = this.condition();
@@ -543,6 +592,22 @@ const ${name} = (x: number): number => [x].map(${name}$none.m)[0];`,
   }
 }
 
+/** What the functions that `Generator.calls` are of need of their `p` and `q`. */
+const NEEDS: Readonly<Record<string, string>> = Object.fromEntries(
+  [
+    ...[">", ">=", "<", "<=", "===", "!=="].flatMap((op) => [`P ${op} Q`, `!(P ${op} Q)`]),
+    ...["P > 0", "P < 0", "P < 0 || P > 1", "P >= 0 && Q > 0", "P > 0 && P < Q"],
+    ...["P + Q > 0", "P - Q < 1", "P % 2 === 0", "P * 2 > Q", "Math.max(P, 0) === P"],
+    ...["Number.isFinite(P)", "P !== 0 || Q !== 0"],
+  ].map((says, i) => [says, `need${i}`])
+);
+
+interface Call {
+  /** A key of `NEEDS`. */
+  readonly needs: string;
+  readonly given: readonly string[];
+}
+
 interface Callee {
   readonly call: string;
   /** Its promise: `R` is the result, `P` and `Q` the parameters. */
@@ -615,24 +680,23 @@ const INPUTS = {
   arrays: inputs([-1, 0, 0.5, 1, NaN], [-1, 1], [[], [1], [-1, 1], [1, NaN], [2, 1, 0.5]]),
 };
 
-/**
- * Write `functions` random functions, and compare them with proving on and off.
- * Returns the conditions whose checks were removed.
- */
-export async function compareRandomPrograms(options: {
+interface Options {
   readonly seed: number;
   readonly functions: number;
   readonly arrays: boolean;
-}): Promise<readonly ContractConditionRecord[]> {
+}
+
+/** `functions` random functions, and what they use, as a project. */
+function writePrograms(options: Options, calls?: Call[]) {
   const generator = new Generator(mulberry32(options.seed));
+  generator.calls = calls;
   const takers = Array.from({ length: 24 }, (_, i) => generator.takes(`take${i}`));
   const callees = Array.from({ length: 80 }, (_, i) => generator.callee(`g${i}`));
   const names = Array.from({ length: options.functions }, (_, i) => `f${i}`);
   const isAsync = (i: number): boolean => i % 5 === 0;
   const sources = names.map((name, i) => generator.fn(name, isAsync(i), options.arrays));
-  const project = new ContractProject(
-    {
-      "programs.ts": `import "@typesugar/contracts/syntax";
+  const files = {
+    "programs.ts": `import "@typesugar/contracts/syntax";
 import { exists, forall, range } from "@typesugar/contracts";
 import { Finite, NonNegative, Positive, type Vec } from "@typesugar/type-system";
 interface Box { n: number }
@@ -652,12 +716,24 @@ ${takers.join("\n")}
 ${callees.map((c) => c.ours).join("\n")}
 ${sources.join("\n")}
 `,
-      "callees.ts": `import "@typesugar/contracts/syntax";
+    "callees.ts": `import "@typesugar/contracts/syntax";
 ${callees.map((c) => c.theirs).join("\n")}
 `,
-    },
-    { lib: ["lib.es2022.d.ts", "lib.esnext.disposable.d.ts"] }
-  );
+  };
+  return { files, names, sources, isAsync };
+}
+
+const LIB = { lib: ["lib.es2022.d.ts", "lib.esnext.disposable.d.ts"] };
+
+/**
+ * Write `functions` random functions, and compare them with proving on and off.
+ * Returns the conditions whose checks were removed.
+ */
+export async function compareRandomPrograms(
+  options: Options
+): Promise<readonly ContractConditionRecord[]> {
+  const { files, names, sources, isAsync } = writePrograms(options);
+  const project = new ContractProject(files, LIB);
   const compile = (proveAtCompileTime: boolean): Record<string, any> => {
     contracts.setContractConfig({ mode: "full", proveAtCompileTime });
     for (const file of ["programs.ts", "callees.ts"]) {
@@ -689,3 +765,106 @@ ${callees.map((c) => c.theirs).join("\n")}
     project.dispose();
   }
 }
+
+/** What the build said of a call, and how often what it needs was true and false there. */
+export interface JudgedCall extends Call {
+  readonly said: "broken" | "unknown" | "nothing";
+  met: number;
+  broken: number;
+}
+
+const [BROKEN, UNPROVEN] = [9901, 9902];
+
+/**
+ * Write `functions` random functions with calls in them, and hold what the build
+ * says of each against every run. `nothing` is a call that is proven, or that the
+ * build takes for one that never runs.
+ *
+ * In the runs, a call only notes whether its condition is true, and carries on.
+ */
+export async function judgeRandomCalls(options: Options): Promise<readonly JudgedCall[]> {
+  const calls: Call[] = [];
+  const { files, names, isAsync } = writePrograms(options, calls);
+  const written = files["programs.ts"];
+  const needs = Object.entries(NEEDS).map(
+    ([says, name]) =>
+      `function ${name}(p: number, q: number): number { requires: { ${inParameters(says)}; } return 1; }`
+  );
+
+  // To be judged: the calls as they are, and where each one starts.
+  const starts = new Map<number, number>();
+  let judged = "";
+  let end = 0;
+  for (const match of written.matchAll(/<<(\d+)>>/g)) {
+    const { needs: says, given } = calls[Number(match[1])];
+    judged += written.slice(end, match.index);
+    starts.set(judged.length, Number(match[1]));
+    judged += `${NEEDS[says]}(${given.join(", ")})`;
+    end = match.index + match[0].length;
+  }
+  judged += `${written.slice(end)}\n${needs.join("\n")}\n`;
+  const said = new Map<number, JudgedCall["said"]>();
+  const toJudge = new ContractProject({ ...files, "programs.ts": judged }, LIB);
+  const configure = (proveAtCompileTime: boolean): void =>
+    contracts.setContractConfig({
+      mode: "full",
+      proveAtCompileTime,
+      warnOnUnprovenCallSite: proveAtCompileTime ? "warn" : "off",
+    });
+  try {
+    configure(true);
+    for (const { code, start } of toJudge.transform("programs.ts").diagnostics) {
+      const call = starts.get(start);
+      // The functions with an `ensures:` that call each other have no `requires:`.
+      expect([BROKEN, UNPROVEN]).toContain(code);
+      if (call !== undefined) said.set(call, code === BROKEN ? "broken" : "unknown");
+    }
+  } finally {
+    configure(false);
+    toJudge.dispose();
+  }
+
+  // To be run.
+  const results = calls.map(
+    (call, i): JudgedCall => ({
+      ...call,
+      said: said.get(i) ?? "nothing",
+      met: 0,
+      broken: 0,
+    })
+  );
+  const noted = written.replace(/<<(\d+)>>/g, (_, i: string) => {
+    const { needs: says, given } = calls[Number(i)];
+    return `note(${i}, (p, q) => ${inParameters(says)}, ${given.join(", ")})`;
+  });
+  const toRun = new ContractProject(
+    {
+      ...files,
+      "programs.ts": `${noted}
+export const notes: { add(call: number, isMet: boolean): void } = { add() {} };
+function note(call: number, isMet: (p: number, q: number) => boolean, p: number, q: number): number {
+  notes.add(call, isMet(p, q));
+  return 1;
+}
+`,
+    },
+    LIB
+  );
+  try {
+    const programs = toRun.load("programs.ts");
+    programs.notes.add = (call: number, isMet: boolean) => {
+      results[call][isMet ? "met" : "broken"]++;
+    };
+    for (const [i, name] of names.entries()) {
+      for (const args of INPUTS[options.arrays ? "arrays" : "plain"]) {
+        const outcome = outcomeOf(programs[name], args);
+        if (isAsync(i)) await outcome;
+      }
+    }
+  } finally {
+    toRun.dispose();
+  }
+  return results;
+}
+
+const inParameters = (says: string): string => says.replace(/\bP\b/g, "p").replace(/\bQ\b/g, "q");

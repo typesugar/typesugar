@@ -57,6 +57,7 @@ const REMOVED: Record<string, string> = {
   "a goal of which one side holds": `(xs: number[], n: number): number { requires: { forall(xs, (x) => x > 0 && x < 9); } for (const x of xs) { assert: { x < 0 || (x >= 0 && x <= 9); n > 5 || x > 0; } } return 1; }`,
   "a goal whose left side reads an object that an if found": `(b: Box | undefined, ok: boolean): number { if (!b || !ok) return 0; assert: { b.n > 0 || ok; } return 1; }`,
   "a goal whose left side reads an element, which can't throw": `(xs: number[], ok: boolean): number { if (!ok) return 0; assert: { xs[3] > 0 || ok; } return 1; }`,
+  "a goal whose left side reads a string that is there": `(t: string | undefined, u: string, ok: boolean): number { const s = t ?? "a"; const v = s; const { name = u } = { name: t }; if (!ok) return 0; assert: { v.length > 5 || ok; name.trim() === "" || ok; u.startsWith("a") || ok; } return 1; }`,
   "a result that is true, after an element": `(xs: number[]): boolean { ensures: { xs[3] > 0 || result; } return true; }`,
   "a predicate that returns from a block": `(xs: number[]): number { requires: { forall(xs, function (x) { return x > 0; }); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
   "a forall that an if tested": `(xs: number[]): number { if (!forall(xs, (x) => x > 0)) return 0; for (const x of xs) { assert: { x > 0; } } return 1; }`,
@@ -521,6 +522,54 @@ const THROWS: Record<string, [fn: string, args: () => unknown[]]> = {
   "a method of a missing string": [
     `(ss: string[], ok: boolean): number { if (!ok) return 0; assert: { ss[0].trim() === "" || ok; } return 1; }`,
     () => [[], true],
+  ],
+  "a method of a const that was a missing string": [
+    `(ss: string[], ok: boolean): number { const s = ss[0]; if (!ok) return 0; assert: { s.trim() === "" || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "the length of one that another const took, or a branch": [
+    `(ss: string[], ok: boolean): number { const s = ss[0]; const t = ok ? s : "a"; if (!ok) return 0; assert: { t.length > 5 || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "a property of a const that was a missing element": [
+    `(bs: Box[], ok: boolean): number { const b = bs[0]; if (!ok) return 0; assert: { b.n > 0 || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "an element of a const that was a missing row": [
+    `(rows: number[][], ok: boolean): number { const row = rows[0]; if (!ok) return 0; assert: { row[1] > 3 || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "a forall over a const that was a missing row": [
+    `(rows: number[][]): number { const row = rows[0]; assert: { forall(row, (x, i) => i >= 0); } return 1; }`,
+    () => [[]],
+  ],
+  "a string that a pattern takes from an array": [
+    `(ss: string[], ok: boolean): number { const [s] = ss; if (!ok) return 0; assert: { s.length > 5 || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "a string that a pattern takes from a record": [
+    `(names: Record<string, string>, ok: boolean): number { const { a: s } = names; if (!ok) return 0; assert: { s.length > 5 || ok; } return 1; }`,
+    () => [{}, true],
+  ],
+  "a string of a record, by its name": [
+    `(names: Record<string, string>, ok: boolean): number { const s = names.a; if (!ok) return 0; assert: { s.length > 5 || ok; } return 1; }`,
+    () => [{}, true],
+  ],
+  "a string that is only assumed to be there": [
+    `(t: string | undefined, ok: boolean): number { const s = t!; if (!ok) return 0; assert: { s.length > 5 || ok; } return 1; }`,
+    () => [undefined, true],
+  ],
+  "a string that a default takes from an array": [
+    `(ok: boolean, ss: string[], s: string = ss[0]): number { if (!ok) return 0; assert: { s.length > 5 || ok; } return 1; }`,
+    () => [true, []],
+  ],
+  "a string that was assigned": [
+    `(ss: string[], ok: boolean): number { let s = "a"; s = ss[0]; if (!ok) return 0; assert: { s.length > 5 || ok; } return 1; }`,
+    () => [[], true],
+  ],
+  "a method of a loop's element, at a hole": [
+    `(ss: string[], ok: boolean): number { if (!ok) return 0; for (const s of ss) { assert: { s.startsWith("a") || ok; } } return 1; }`,
+    () => [new Array(1), true],
   ],
   "a string method that rejects its argument": [
     `(s: string, n: number, ok: boolean): number { if (!ok) return 0; assert: { s.repeat(n) === "x" || ok; } return 1; }`,

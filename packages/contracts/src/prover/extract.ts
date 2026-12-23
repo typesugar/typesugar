@@ -26,7 +26,7 @@
 import * as ts from "typescript";
 import { isSyntheticNode, refinedBrandOf, type MacroContext } from "@typesugar/core";
 import { elementTypeOf } from "./quantifiers.js";
-import type { TypeFact } from "./type-facts.js";
+import { trustOf, type TypeFact } from "./type-facts.js";
 import { checksFunctionParameters, mayReceiveWiderValue } from "./receivers.js";
 import {
   canBeNullish,
@@ -50,6 +50,10 @@ export interface ExtractTypeFactsOptions {
    * `ensures` result parameter).
    */
   exclude?: ReadonlySet<string>;
+  /** The name that facts have for a parameter, where that is not its own. */
+  nameOf?: (parameter: ts.ParameterDeclaration) => string;
+  /** Leave what is wrong with a refined type's tags for the contract macros to report. */
+  isQuiet?: boolean;
 }
 
 /** A parameter typed as a refined type, and the facts that gives. */
@@ -79,12 +83,12 @@ export function extractParameterRefinements(
     if (mayReceiveWiderValue(ctx.typeChecker, param)) continue;
     const use = resolveRefinement(ctx.program, type, param.type);
     if (!use) continue;
-    reportProblems(ctx, use, param);
+    if (!options.isQuiet) reportProblems(ctx, use, param);
     const immutable = isImmutablePrimitive(type);
     if (!immutable && !use.refinement.frozen) continue;
     const fixedProperty = (name: string): ts.Type | undefined => {
       const held = fixedPropertyType(ctx.program, type, name, param);
-      if (!held && markPropertyReported(ctx.program, use.refinement, name)) {
+      if (!held && !options.isQuiet && markPropertyReported(ctx.program, use.refinement, name)) {
         ctx.reportWarning(
           param,
           `Refined type ${use.refinement.name}: @frozen: '${name}' can change in a frozen value ` +
@@ -94,17 +98,25 @@ export function extractParameterRefinements(
       }
       return held;
     };
-    out.push({
-      parameter: param,
-      name: paramName,
-      use,
-      facts: refinementFacts(ctx.program, use, paramName, {
+    const factsAs = (name: string): TypeFact[] =>
+      refinementFacts(ctx.program, use, name, {
         // The function as written: `fn` may be rebuilt by another macro, but
         // its parameters keep their place in the original.
         scope: scopeOf(param),
         type,
         fixedProperty: immutable ? undefined : fixedProperty,
-      }),
+      });
+    const name = options.nameOf?.(param) ?? paramName;
+    const own = factsAs(paramName);
+    out.push({
+      parameter: param,
+      name,
+      use,
+      facts:
+        name === paramName
+          ? own
+          : // Under another name, but said to rely on what the user wrote.
+            factsAs(name).map((fact, i) => ({ ...fact, trusts: trustOf(own[i]) })),
     });
   }
 
@@ -128,7 +140,8 @@ export interface ElementRefinement {
  */
 export function extractElementRefinements(
   ctx: MacroContext,
-  fn: ts.SignatureDeclaration
+  fn: ts.SignatureDeclaration,
+  options: Pick<ExtractTypeFactsOptions, "isQuiet"> = {}
 ): ElementRefinement[] {
   const { program, typeChecker: checker } = ctx;
   const out: ElementRefinement[] = [];
@@ -144,7 +157,7 @@ export function extractElementRefinements(
     if (canBeNullish(checker, element) || mayReceiveWiderValue(checker, param)) continue;
     const use = resolveRefinement(program, element);
     if (!use) continue;
-    reportProblems(ctx, use, param);
+    if (!options.isQuiet) reportProblems(ctx, use, param);
     out.push({
       parameter: param,
       type: param.type?.getText() ?? checker.typeToString(type),

@@ -1,6 +1,7 @@
 /**
  * `typesugar check --contracts-report` (PEP-069 Wave 2): which contract
- * checks the prover removed, and what each removal trusts.
+ * checks the prover removed, and what each removal trusts. And how many calls
+ * of a function are proven to meet its `requires` (Wave 6).
  *
  * The macros record it as they expand (`@typesugar/core`'s
  * contracts-report.ts); this only prints it.
@@ -14,6 +15,7 @@ import {
   contractsReportFor,
   type ContractConditionRecord,
   type ContractsConfig,
+  type PublishedRequires,
   type ReportSite,
   type TrustedCallee,
   type TrustedFact,
@@ -53,6 +55,8 @@ export interface ContractsReportJson {
   version: 1;
   totals: { removed: number; kept: number; stripped: number };
   conditions: Array<Place & Omit<ContractConditionRecord, keyof ReportSite>>;
+  /** The `requires` of functions in other packages that are called here. */
+  publishedRequires: PublishedRequires[];
   uncheckedRoutes: Array<Place & { route: string; type?: string }>;
 }
 
@@ -60,7 +64,7 @@ export function contractsReportJson(
   program: ts.Program,
   options: Pick<ContractsReportOptions, "cwd" | "toWritten">
 ): ContractsReportJson {
-  const { conditions, uncheckedRoutes } = contractsReportFor(program);
+  const { conditions, publishedRequires, uncheckedRoutes } = contractsReportFor(program);
   const count = (outcome: ContractConditionRecord["outcome"]): number =>
     conditions.filter((c) => c.outcome === outcome).length;
   const place = (site: ReportSite): Place => placeOf(site, options);
@@ -71,6 +75,7 @@ export function contractsReportJson(
       ...place({ file, start, length }),
       ...rest,
     })),
+    publishedRequires: [...publishedRequires],
     uncheckedRoutes: uncheckedRoutes.map(({ file, start, length, ...rest }) => ({
       ...place({ file, start, length }),
       ...rest,
@@ -129,6 +134,25 @@ export function formatContractsReport(
       `${unlisted} more removed ${unlisted === 1 ? "check trusts" : "checks trust"} nothing ` +
         `outside the code itself (--verbose lists them).`
     );
+  }
+
+  const called = [
+    ...report.conditions.flatMap(({ callSites, ...c }) =>
+      callSites ? [{ ...c, callSites, where: `${at(c)}  ${c.owner}` }] : []
+    ),
+    ...report.publishedRequires.map((r) => ({
+      ...r,
+      where: r.package === undefined ? r.owner : `${r.package}  ${r.owner}`,
+    })),
+  ].filter(({ callSites: n }) => n.proven + n.unknown + n.violated > 0);
+  if (called.length > 0) {
+    lines.push("", "Calls, and whether they are proven to meet a precondition:");
+    for (const { where, condition, callSites: calls } of called) {
+      lines.push(
+        `  ${where} requires ${condition}  call sites: ${calls.proven} proven, ` +
+          `${calls.unknown} unknown, ${calls.violated} violated`
+      );
+    }
   }
 
   const definitions = report.uncheckedRoutes.filter((r) => DEFINITIONS.has(r.route));

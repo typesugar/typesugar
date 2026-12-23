@@ -611,6 +611,7 @@ the build writes what callers may use into the JSDoc of each exported function:
 
 ```typescript
 /**
+ * @contractRequires lo <= hi
  * @contractEnsures result >= lo
  * @contractEnsures result <= hi
  * @contractStatus proven refined-parameter
@@ -618,7 +619,8 @@ the build writes what callers may use into the JSDoc of each exported function:
 export declare function clamp(x: Finite, lo: number, hi: number): number;
 ```
 
-`@contractStatus` is about all the function's conditions together:
+`@contractRequires` is for [calls that break a precondition](#calls-that-break-a-precondition). `@contractStatus` is about
+all the function's `ensures:` conditions together:
 
 | Status     | Means                                                | Callers use it |
 | ---------- | ---------------------------------------------------- | -------------- |
@@ -634,6 +636,85 @@ and the editor. A [ts-patched `tsc`](/getting-started/environments/tsc#alternati
 build again, and doesn't see the change. So with `--incremental`, `composite`, `--watch` or `--build` it uses
 only the promises of functions in the caller's own file. Don't let `typesugar watch` and a ts-patched
 `tsc --incremental` write to the same output folder: `tsc` would leave alone files whose promises have changed.
+
+### Calls that break a precondition
+
+With `proveAtCompileTime`, a call that breaks the `requires:` of the function it calls is an error:
+
+```typescript
+export function setVolume(level: Finite): number {
+  return clamp(level, 100, 0);
+  // ✗ error TS9901: This call breaks a precondition of clamp: it requires lo <= hi,
+  //   but lo is 100 and hi is 0
+}
+```
+
+The error means that the condition is false every time the call runs. What is known at the call decides that: the
+arguments, the branch it is in, checks that ran before it, the types of refined parameters and what other functions promise.
+
+```typescript
+function percent(n: number): string {
+  requires: {
+    n >= 0 && n <= 100;
+  }
+  return `${n}%`;
+}
+
+export function show(n: number): string {
+  if (n > 100) return percent(n); // ✗ error: n > 100
+  if (n < 0) return "none";
+  return percent(n); // ✓ no error: the function checks n when it runs
+}
+```
+
+There is no error when the condition may be true, in code that can't run (after a `return`, or in a branch that a
+refined type rules out, such as `if (n < 0)` with `n: Positive`), or for a call that can't be read:
+
+- the arguments that the condition mentions must be literals, `comptime` values, `const`s, or parameters never assigned;
+- the condition must be about parameters alone, and they must be numbers, strings or booleans;
+- the function must be one that callers can [use the promises of](#what-a-called-function-promises): a function of a
+  module or a static method, with no other macro on it.
+
+**If the error looks wrong**, read its notes. They list each fact it relies on that comes from a type, another function or
+an object, such as `the type of count, Positive, for count > 0 (refined-parameter)`. A cast in untyped code can make such a fact
+false. [What a removed check trusts](#what-a-removed-check-trusts) says how each kind can be wrong. Three more cases have no note:
+
+- **Code that only TypeScript's own types rule out**, such as the `default` of a `switch` that has a `case` for every
+  member of a union. The call never runs, but it would fail if it did. Throw there instead, or meet the condition.
+- **A function declared to return `never` that does return.** Nothing is expected to get past a call of it, so a later call
+  that is right can be reported.
+- **A function that a test replaces** (`vi.mock`). The call is judged by the function that is declared.
+
+**A test that breaks a contract on purpose** says so with a comment on the line above the call:
+
+```typescript
+it("rejects bounds in the wrong order", () => {
+  expect(() =>
+    // @ts-expect-error clamp requires lo <= hi
+    clamp(5, 100, 0)
+  ).toThrow(PreconditionError);
+});
+```
+
+Check such a file with `typesugar check` or in the editor. Plain `tsc` doesn't run the prover, so it calls the comment
+unused, and so do a [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) and `typesugar check` without `proveAtCompileTime`. `typesugar watch` with
+`noEmitOnError` does too, until the comment is gone or `noEmitOnError` is off.
+
+**Nothing about the output changes.** The function's check stays, whether the call is proven or not. The error doesn't
+depend on `mode` or `strip`: a call is as wrong in a build without checks.
+
+`typesugar check --contracts-report` counts the calls of each function that has a `requires:`. A call that never runs, or
+can't be read, counts as unknown:
+
+```
+Calls, and whether they are proven to meet a precondition:
+  src/clamp.ts:3:5  clamp requires lo <= hi  call sites: 4 proven, 1 unknown, 0 violated
+```
+
+To see the unknown ones in the build as warnings ([TS9902](/errors/TS9902)), set `contracts.warnOnUnprovenCallSite: "warn"`.
+
+**Other packages.** The build writes the conditions that callers can use into the `.d.ts`, as `@contractRequires` tags. They are
+there whatever the package's build did with its checks.
 
 ### What a removed check trusts
 
@@ -940,7 +1021,7 @@ conjuncts of the forms below are used, anything else is ignored):
 
 Products (`x * y > 0` fails on underflow), `2 * x > x` (fails for `Infinity`),
 `%`, and disjunctions are not proven. (In a function's body, a condition `a || b` is proven when either side is. When only `b` is, the check
-stays if reading `a` could throw: `xs[0].n > 0 || ok` does for an empty `xs`.)
+stays if reading `a` could throw: `xs[0].n > 0 || ok` does for an empty `xs`, and so does `x.n > 0 || ok` after `const x = xs[0]`.)
 
 ## Proof Certificates
 
@@ -1055,6 +1136,7 @@ export default {
   contracts: {
     mode: "full", // "full" | "assertions" | "none"
     proveAtCompileTime: true,
+    warnOnUnprovenCallSite: "off", // "warn": report calls not proven to meet a `requires:`
     decidabilityWarnings: {
       warnOnFallback: "warn",
       warnOnSMT: "off",

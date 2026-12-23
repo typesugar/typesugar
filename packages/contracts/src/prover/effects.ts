@@ -33,7 +33,7 @@ import {
   takesElement,
 } from "./quantifiers.js";
 import { isPrimitive, kindOf, unwrap } from "./values.js";
-import { variableOf, type FunctionVariables } from "./variables.js";
+import { variableOf, type Variables } from "./variables.js";
 
 export interface Changes {
   /** The variables assigned. */
@@ -59,14 +59,14 @@ export class Effects {
 
   constructor(
     private readonly ctx: MacroContext,
-    body: ts.Block,
-    variables: FunctionVariables,
+    root: ts.Node,
+    variables: Variables,
     /** Which labels are contract blocks in this file. */
     private readonly labelKind: ContractLabelKind
   ) {
     this.checker = ctx.typeChecker;
     this.types = new CurrentTypes(ctx.typeChecker, variables);
-    this.reading = { node: body, assigned: new Set(), trustsArrays: false };
+    this.reading = { node: root, assigned: new Set(), trustsArrays: false };
   }
 
   /**
@@ -285,7 +285,8 @@ export class Effects {
     );
   }
 
-  private runsAtBuild(call: ts.CallExpression): boolean {
+  /** Is `call` one of `comptime`, whose argument runs only in the build? */
+  runsAtBuild(call: ts.CallExpression): boolean {
     const target = declaredExportOf(this.checker, unwrap(call.expression));
     return target?.module === "@typesugar/macros" && target.name === "comptime";
   }
@@ -295,7 +296,7 @@ export class Effects {
    * its declaration has, whichever package that is: a function that only
    * shares a macro's name costs a proof, never a check.
    */
-  private isUnknownMacro(n: ts.Node): boolean {
+  isUnknownMacro(n: ts.Node): boolean {
     const callee = ts.isCallExpression(n)
       ? unwrap(n.expression)
       : ts.isTaggedTemplateExpression(n)

@@ -130,6 +130,13 @@ compiler.
 | [TS9803](./TS9803.md) *(reserved)* | Warning | `Operator '{operator}' has no registered overload for the operand type` |
 | [TS9804](./TS9804.md) | Warning | `Operator '{operator}' on '{type}' matches {typeclass}.{method}, but {typeclass} operator syntax is not activated in this file` |
 
+## Contracts
+
+| Code | Severity | Message |
+| --- | --- | --- |
+| [TS9901](./TS9901.md) | Error | `This call breaks a precondition of {callee}: it requires {condition}, but {but}` |
+| [TS9902](./TS9902.md) | Warning | `Not proven that this call meets a precondition of {callee}: it requires {condition}` |
+
 ## Internal
 
 | Code | Severity | Message |

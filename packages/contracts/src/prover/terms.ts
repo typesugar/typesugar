@@ -17,7 +17,7 @@ import {
 } from "@typesugar/core";
 import { A_STRING, callsBuiltin, isLibSymbol, returnTypeOfBuiltin } from "./builtin-calls.js";
 import { membersOf } from "./current-types.js";
-import { exprKey, type BinaryOp, type Expr } from "./expr.js";
+import { exprKey, renamed, showExpr, type BinaryOp, type Expr } from "./expr.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
 import {
   elementTypeOf,
@@ -30,7 +30,7 @@ import { resolveRefinement } from "./refinement-index.js";
 import { fixedPropertyType, isField } from "./stability.js";
 import type { ValueType } from "./type-facts.js";
 import { kindOf, unwrap, type Kind } from "./values.js";
-import { variableOf, type FunctionVariables } from "./variables.js";
+import { variableOf, type Variables } from "./variables.js";
 
 /** An expression with what its value depends on. */
 export interface Term {
@@ -114,6 +114,14 @@ const LOGICAL: Partial<Record<ts.SyntaxKind, BinaryOp>> = {
   [ts.SyntaxKind.AmpersandAmpersandToken]: "&&",
   [ts.SyntaxKind.BarBarToken]: "||",
 };
+/** The operators that give the value of one of their sides. */
+const GIVES_A_SIDE: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.AmpersandAmpersandToken,
+  ts.SyntaxKind.BarBarToken,
+  ts.SyntaxKind.QuestionQuestionToken,
+  ts.SyntaxKind.CommaToken,
+  ts.SyntaxKind.EqualsToken,
+]);
 /** `!(a === b)` is `a !== b`, NaN included. (`!(a < b)` is not `a >= b`.) */
 const UNEQUAL: Partial<Record<BinaryOp, BinaryOp>> = {
   "===": "!==",
@@ -129,15 +137,27 @@ export const isReadOperator = (kind: ts.SyntaxKind): boolean =>
 /** The kinds of value that never change and that facts can compare. */
 export const COMPARED: ReadonlySet<Kind> = new Set<Kind>(["number", "string", "boolean"]);
 
+/** May a value of `type` be `undefined` or `null`? */
+const isNullable = (type: ts.Type): boolean =>
+  membersOf(type).some(
+    (m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void)
+  );
+
 export class Terms {
   private readonly checker: ts.TypeChecker;
   private readonly names = new Map<ts.Symbol, string>();
+  /** The variable's own name, by the name it has in terms. */
+  private readonly written = new Map<string, string>();
   /** The path of each element read (`xs[i]`), and the name standing for it. */
   private readonly elements = new Map<string, string>();
   /** The element that each of those names stands for. */
   private readonly reads = new Map<string, ElementRead>();
   /** What may be missing, whatever its type says: elements by name, and the `o` of `o!.n`. */
   private readonly absent = new Set<string>();
+  /** Which variables may hold `undefined` where their type says otherwise. */
+  private readonly unsure = new Map<ts.Symbol, boolean>();
+  /** Their names. */
+  private readonly unsureNames = new Set<string>();
   /** The names standing for an element, a `forall` or an `exists` that may throw when it is read. */
   private readonly throwing = new Set<string>();
   /** The name standing for each `forall` and `exists`, by what it says, and for what it is about. */
@@ -148,7 +168,7 @@ export class Terms {
 
   constructor(
     private readonly ctx: MacroContext,
-    readonly variables: FunctionVariables,
+    readonly variables: Variables,
     parameters: Iterable<ts.Symbol>
   ) {
     this.checker = ctx.typeChecker;
@@ -162,8 +182,14 @@ export class Terms {
     if (name === undefined) {
       name = this.unused(variable.name);
       this.names.set(variable, name);
+      this.written.set(name, variable.name);
     }
     return name;
+  }
+
+  /** `expr` for a person to read, with the names that the user wrote. */
+  show(expr: Expr): string {
+    return showExpr(renamed(expr, this.written));
   }
 
   /** `name`, or one like it that nothing has yet. It has it from now on. */
@@ -397,6 +423,7 @@ export class Terms {
     // A `let` holding an object: its facts would be about the object's state.
     if (lasting === "local" && term.kind === "other") return undefined;
     this.noteConstant(variable, declaration, term.kind);
+    if (this.isUnsure(variable)) this.unsureNames.add(exprKey(term.expr));
     // The variable's value can't change, but what the object holds can.
     const current =
       term.kind === "other"
@@ -544,24 +571,12 @@ export class Terms {
       LOGICAL[kind] ? withFacts(place, saidBy(left.expr, op === "&&")) : place
     );
     if (!right) return undefined;
+    if (EQUALITY[kind]) return this.equality(op, left, right);
     const alike = left.kind === right.kind;
     const expr: Expr = { kind: "binary", op, left: left.expr, right: right.expr };
     const boolean = this.checker.getBooleanType();
     if (RELATIONAL[kind]) {
       if (!alike || (left.kind !== "number" && left.kind !== "string")) return undefined;
-      return this.term(expr, boolean, [left, right]);
-    }
-    if (EQUALITY[kind]) {
-      const withNullish = left.kind === "nullish" || right.kind === "nullish";
-      if (!withNullish && !(alike && COMPARED.has(left.kind))) return undefined;
-      // `xs[7] === xs[9]` holds of two missing elements, and says of neither
-      // that it is a number.
-      if (left.mayBeMissing && right.mayBeMissing) return undefined;
-      const known = literalsEqual(left.expr, right.expr);
-      if (known !== undefined) {
-        const value = known === (op === "===" || op === "==");
-        return this.term({ kind: "bool", value }, boolean, []);
-      }
       return this.term(expr, boolean, [left, right]);
     }
     if (LOGICAL[kind]) {
@@ -581,6 +596,24 @@ export class Terms {
     if (!alike || !(left.kind === "number" || adds)) return undefined;
     const type = adds ? this.checker.getStringType() : this.checker.getNumberType();
     return this.term(expr, type, [left, right]);
+  }
+
+  /** `left === right`, or another of the four operators; undefined when no fact can say it. */
+  equality(op: BinaryOp, left: Term, right: Term): Term | undefined {
+    const withNullish = left.kind === "nullish" || right.kind === "nullish";
+    const alike = left.kind === right.kind;
+    if (!withNullish && !(alike && COMPARED.has(left.kind))) return undefined;
+    // `xs[7] === xs[9]` holds of two missing elements, and says of neither
+    // that it is a number.
+    if (left.mayBeMissing && right.mayBeMissing) return undefined;
+    const boolean = this.checker.getBooleanType();
+    const known = literalsEqual(left.expr, right.expr);
+    if (known !== undefined) {
+      const value = known === (op === "===" || op === "==");
+      return this.term({ kind: "bool", value }, boolean, []);
+    }
+    const expr: Expr = { kind: "binary", op, left: left.expr, right: right.expr };
+    return this.term(expr, boolean, [left, right]);
   }
 
   /** A built-in a condition may call, of primitives: the same arguments give the same result. */
@@ -743,39 +776,110 @@ export class Terms {
 
   /** `o!.n` reads a property of what may be `undefined`. */
   private noteAbsent({ expr, type }: Term): void {
-    const nullish = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
-    if (membersOf(type).some((m) => m.flags & nullish)) this.absent.add(exprKey(expr));
+    if (isNullable(type)) this.absent.add(exprKey(expr));
   }
 
-  /** May `expr` be `undefined` or `null`, so that reading a property of it throws? */
-  mayBeAbsent(expr: Expr): boolean {
-    return this.absent.has(exprKey(expr));
+  /**
+   * May `variable` hold `undefined` where its type says otherwise? TypeScript
+   * gives an element its type whether or not it is there, so a name that takes
+   * its value from one (`const s = ss[0]`) is no surer than the element. The type
+   * of a parameter is believed, as everywhere.
+   */
+  private isUnsure(variable: ts.Symbol): boolean {
+    let isUnsure = this.unsure.get(variable);
+    if (isUnsure === undefined) {
+      this.unsure.set(variable, true); // until it is known: `const a = b, b = a`
+      this.unsure.set(variable, (isUnsure = this.takesUnsureValue(variable)));
+    }
+    return isUnsure;
+  }
+
+  private takesUnsureValue(variable: ts.Symbol): boolean {
+    const [declaration] = variable.declarations ?? [];
+    // One that is assigned may be given anything.
+    if (!declaration || this.variables.lasting(variable) !== "fixed") return true;
+    if (ts.isBindingElement(declaration)) {
+      if (declaration.initializer) return this.mayGiveNothing(declaration.initializer);
+      const { parent: pattern, propertyName, name } = declaration;
+      const key = propertyName ?? name;
+      return (
+        !ts.isObjectBindingPattern(pattern) ||
+        !(ts.isIdentifier(key) || ts.isStringLiteral(key)) ||
+        !this.declaresProperty(this.checker.getTypeAtLocation(pattern), key.text)
+      );
+    }
+    if (!ts.isParameter(declaration) && !ts.isVariableDeclaration(declaration)) return true;
+    const { initializer, parent } = declaration;
+    // An array may have holes.
+    if (ts.isVariableDeclarationList(parent) && ts.isForOfStatement(parent.parent)) return true;
+    return initializer !== undefined && this.mayGiveNothing(initializer);
+  }
+
+  /** May `node` give `undefined` where its type says otherwise? What a function gives is believed. */
+  private mayGiveNothing(node: ts.Expression): boolean {
+    const e = unwrap(node);
+    if (e !== node && isNullable(this.checker.getTypeAtLocation(e))) return true; // `x!`
+    if (ts.isIdentifier(e)) {
+      const variable = variableOf(this.checker, e);
+      return variable !== undefined && !this.isGlobal(variable) && this.isUnsure(variable);
+    }
+    if (ts.isElementAccessExpression(e)) return true;
+    if (ts.isPropertyAccessExpression(e)) {
+      return !this.declaresProperty(this.checker.getTypeAtLocation(e.expression), e.name.text);
+    }
+    if (ts.isAwaitExpression(e)) return this.mayGiveNothing(e.expression);
+    if (ts.isConditionalExpression(e)) {
+      return this.mayGiveNothing(e.whenTrue) || this.mayGiveNothing(e.whenFalse);
+    }
+    if (!ts.isBinaryExpression(e) || !GIVES_A_SIDE.has(e.operatorToken.kind)) return false;
+    // `a || b` and `a ?? b` give `a` only when it is there.
+    const isAnd = e.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+    return this.mayGiveNothing(e.right) || (isAnd && this.mayGiveNothing(e.left));
+  }
+
+  /** Has `type` a property `name` of its own, and not only an index signature? */
+  private declaresProperty(type: ts.Type, name: string): boolean {
+    return (
+      this.checker.getPropertyOfType(this.checker.getNonNullableType(type), name) !== undefined
+    );
+  }
+
+  /**
+   * May `expr` be `undefined` or `null`, so that reading a property of it throws?
+   * With `ofCallee` it is part of the condition of a function that is called, which
+   * believes the types of its parameters whatever the caller's names hold.
+   */
+  mayBeAbsent(expr: Expr, { ofCallee = false } = {}): boolean {
+    const key = exprKey(expr);
+    return this.absent.has(key) || (!ofCallee && this.unsureNames.has(key));
   }
 
   /**
    * Can evaluating `expr` throw? Reading a property of a missing element does,
    * and so do `range` and some of a string's methods (`s.repeat(-1)`).
+   * `ofCallee` as in {@link mayBeAbsent}.
    */
-  mayThrow(expr: Expr): boolean {
+  mayThrow(expr: Expr, options: { readonly ofCallee?: boolean } = {}): boolean {
+    const mayThrow = (part: Expr): boolean => this.mayThrow(part, options);
     switch (expr.kind) {
       case "id":
         return this.throwing.has(expr.name);
       case "member":
-        return this.mayBeAbsent(expr.object) || this.mayThrow(expr.object);
+        return this.mayBeAbsent(expr.object, options) || mayThrow(expr.object);
       case "call": {
         const { callee, args } = expr;
-        const isSafe =
-          callee.kind === "member"
-            ? callee.object.kind === "id" && NEVER_THROW.has(callee.object.name)
-            : callee.kind === "id" && callee.name !== "BigInt";
-        return !isSafe || args.some((a) => this.mayThrow(a));
+        if (args.some(mayThrow)) return true;
+        if (callee.kind !== "member") return callee.kind !== "id" || callee.name === "BigInt";
+        const { object, name } = callee;
+        if (object.kind === "id" && NEVER_THROW.has(object.name)) return false;
+        return !SAFE_ON_A_STRING.has(name) || this.mayBeAbsent(object, options) || mayThrow(object);
       }
       case "unary":
-        return this.mayThrow(expr.arg);
+        return mayThrow(expr.arg);
       case "binary":
-        return this.mayThrow(expr.left) || this.mayThrow(expr.right);
+        return mayThrow(expr.left) || mayThrow(expr.right);
       case "cond":
-        return [expr.test, expr.whenTrue, expr.whenFalse].some((e) => this.mayThrow(e));
+        return [expr.test, expr.whenTrue, expr.whenFalse].some(mayThrow);
       default:
         return false;
     }
@@ -847,6 +951,14 @@ export class Terms {
     return this.constants.get(variable);
   }
 
+  /** The value that `comptime(...)` has, when it is a literal. */
+  builtValue(call: ts.CallExpression): Term | undefined {
+    const value = this.constantValue(call);
+    if (!value) return undefined;
+    const literal = value.kind === "unary" ? value.arg : value;
+    return this.term(value, this.typeOfLiteral(literal), []);
+  }
+
   private noteConstant(
     variable: ts.Symbol,
     declaration: ts.Declaration | undefined,
@@ -890,6 +1002,61 @@ export class Terms {
 
 /** The global objects none of whose listed functions throws when given primitives. */
 const NEVER_THROW: ReadonlySet<string> = new Set(["Math", "Number"]);
+
+/** The methods of a string that throw for no primitive. */
+const SAFE_ON_A_STRING: ReadonlySet<string> = new Set([
+  ...["charAt", "charCodeAt", "endsWith", "includes", "indexOf", "lastIndexOf", "slice"],
+  ...["startsWith", "substring", "toLowerCase", "toUpperCase", "trim", "trimEnd", "trimStart"],
+]);
+
+/** The parts of `condition` that must all be true, in the order of `Terms.condition`. */
+export function partsOf(condition: ts.Expression): ts.Expression[] {
+  const node = unwrap(condition);
+  return ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    ? [...partsOf(node.left), ...partsOf(node.right)]
+    : [node];
+}
+
+/** Arithmetic that throws for some bigints. */
+const DIVIDES: ReadonlySet<ts.SyntaxKind> = new Set([
+  ts.SyntaxKind.SlashToken,
+  ts.SyntaxKind.PercentToken,
+  ts.SyntaxKind.AsteriskAsteriskToken,
+]);
+
+/**
+ * As `Terms.mayThrow`, for a part of a callee's condition that no term has the
+ * meaning of. It is about parameters of primitive types, which may be missing.
+ */
+export function mayThrowAsWritten(condition: ts.Expression): boolean {
+  const node = unwrap(condition);
+  if (ts.isIdentifier(node) || ts.isLiteralExpression(node) || ts.isTypeOfExpression(node)) {
+    return false;
+  }
+  if (ts.isPrefixUnaryExpression(node)) return mayThrowAsWritten(node.operand);
+  if (ts.isBinaryExpression(node)) {
+    const { left, operatorToken, right } = node;
+    const divides = DIVIDES.has(operatorToken.kind) && !ts.isNumericLiteral(unwrap(right));
+    return divides || mayThrowAsWritten(left) || mayThrowAsWritten(right);
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [node.condition, node.whenTrue, node.whenFalse].some(mayThrowAsWritten);
+  }
+  if (ts.isCallExpression(node)) {
+    const callee = unwrap(node.expression);
+    const never =
+      ts.isPropertyAccessExpression(callee) &&
+      ts.isIdentifier(callee.expression) &&
+      NEVER_THROW.has(callee.expression.text);
+    return !never || node.arguments.some(mayThrowAsWritten);
+  }
+  return ![
+    ts.SyntaxKind.TrueKeyword,
+    ts.SyntaxKind.FalseKeyword,
+    ts.SyntaxKind.NullKeyword,
+  ].includes(node.kind);
+}
 
 /** Where an element was read from. */
 interface ElementRead {
