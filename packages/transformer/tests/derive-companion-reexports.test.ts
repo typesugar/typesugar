@@ -81,6 +81,7 @@ function makeProject(compilerOptions: Record<string, unknown>): string {
         skipLibCheck: true,
         types: [],
         outDir: "out",
+        rootDir: "src",
         ...compilerOptions,
       },
       include: ["src"],

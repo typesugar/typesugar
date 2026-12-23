@@ -73,9 +73,11 @@ export const staticAssertMacro = defineExpressionMacro({
     // Build a readable comment for the output. The mark must say what
     // actually happened: a failed assertion (TS9217) printing "✓" in the
     // output read as a pass (docs review r3 #4).
-    const label = messageArg
-      ? ` staticAssert: "${message}"`
-      : ` staticAssert(${printConditionBrief(conditionArg)})`;
+    const label = onOneLine(
+      messageArg
+        ? ` staticAssert: "${message}"`
+        : ` staticAssert(${printConditionBrief(conditionArg)})`
+    );
     const comment = `${label} ✓`;
     const failedComment = `${label} ✗ FAILED`;
     const unverifiedComment = `${label} (unverified — not a compile-time constant)`;
@@ -84,13 +86,6 @@ export const staticAssertMacro = defineExpressionMacro({
     const result = ctx.evaluate(conditionArg);
 
     if (result.kind === "error") {
-      if (conditionArg.kind === ts.SyntaxKind.FalseKeyword) {
-        ctx.diagnostic(TS9217).at(callExpr).withArgs({ message }).emit();
-        return createRemoveExpression(ctx.factory, failedComment);
-      } else if (conditionArg.kind === ts.SyntaxKind.TrueKeyword) {
-        // Assertion passes — remove the call
-        return createRemoveExpression(ctx.factory, comment);
-      }
       ctx.diagnostic(TS9219).at(callExpr).note(`Original message: ${message}`).emit();
       return createRemoveExpression(ctx.factory, unverifiedComment);
     }
@@ -179,6 +174,18 @@ export const compileWarningMacro = defineExpressionMacro({
 // =============================================================================
 
 const printer = ts.createPrinter({ removeComments: true });
+
+/**
+ * `text` with its line terminators escaped. The comment is printed after `//`,
+ * which any of the four ends, U+2028 and U+2029 included.
+ */
+function onOneLine(text: string): string {
+  return text
+    .replaceAll("\r", "\\r")
+    .replaceAll("\n", "\\n")
+    .replaceAll("\u2028", "\\u2028")
+    .replaceAll("\u2029", "\\u2029");
+}
 
 /**
  * Best-effort short text for a condition expression (for replacement comments).

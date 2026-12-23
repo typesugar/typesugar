@@ -384,6 +384,12 @@ describe("codegen: output structure", () => {
     expect(code).toContain("})()");
   });
 
+  it("keeps its rules in the global Map, not one in the caller's scope", () => {
+    const code = generateParserCode(parseGrammarDef(`rule = "x"`));
+    const parser = new Function("Map", `return ${code}`)(class {});
+    expect(parser.rules).toBeInstanceOf(Map);
+  });
+
   it("generates no references to external runtime", () => {
     const rules = parseGrammarDef(`
       ident  = letter (letter | digit)*

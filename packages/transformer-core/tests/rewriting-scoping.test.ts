@@ -38,6 +38,7 @@ const FAKE_FP_DTS = [
   "  map<B>(f: (a: A) => B): Option<B>;",
   "  contains(a: A): boolean;",
   "}",
+  "/** @opaque-identity */",
   "export declare function Some<A>(a: A): Option<A>;",
   "export declare const None: Option<never>;",
   "export declare function map<A, B>(o: Option<A>, f: (a: A) => B): Option<B>;",

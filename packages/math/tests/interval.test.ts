@@ -291,6 +291,22 @@ describe("Interval", () => {
 
     it("toNumber returns midpoint", () => {
       expect(N.toNumber(interval(1, 5))).toBe(3);
+      expect(N.toNumber(entire)).toBe(0);
+      expect(N.toNumber(point(Number.MAX_VALUE))).toBe(Number.MAX_VALUE);
+      expect(N.toNumber(point(Number.MIN_VALUE))).toBe(Number.MIN_VALUE);
+    });
+
+    it("signum covers exactly the signs in the interval", () => {
+      expect(N.signum(point(0))).toEqual(point(0));
+      expect(N.signum(interval(0, 5))).toEqual(interval(0, 1));
+      expect(N.signum(interval(-5, 0))).toEqual(interval(-1, 0));
+      expect(N.signum(interval(-5, 5))).toEqual(interval(-1, 1));
+      expect(isIntervalEmpty(N.signum(empty))).toBe(true);
+    });
+
+    it("dividing an empty interval gives an empty interval", () => {
+      expect(isIntervalEmpty(N.div(empty, interval(-1, 1)))).toBe(true);
+      expect(isIntervalEmpty(N.div(interval(-1, 1), empty))).toBe(true);
     });
   });
 
@@ -307,6 +323,14 @@ describe("Interval", () => {
 
     it("equal intervals compare as 0", () => {
       expect(ordInterval.compare(interval(1, 5), interval(1, 5))).toBe(0);
+    });
+
+    it("orders the empty interval first, and equal to itself", () => {
+      expect(ordInterval.compare(empty, empty)).toBe(0);
+      expect(ordInterval.equals(empty, empty)).toBe(true);
+      expect(intervalEquals(empty, empty)).toBe(true);
+      expect(ordInterval.compare(empty, entire)).toBe(-1);
+      expect(ordInterval.compare(entire, empty)).toBe(1);
     });
   });
 

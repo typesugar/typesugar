@@ -66,7 +66,7 @@ bun dist/index.js
     "start": "bun dist/index.js"
   },
   "devDependencies": {
-    "@typesugar/transformer": "^0.1.0",
+    "@typesugar/transformer": "^0.4.0",
     "typescript": "^6.0.0"
   }
 }
@@ -81,8 +81,10 @@ bun dist/index.js
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "outDir": "./dist",
+    "rootDir": "./src",
     "plugins": [{ "transform": "@typesugar/transformer", "type": "program" }]
-  }
+  },
+  "include": ["src/**/*"]
 }
 ```
 

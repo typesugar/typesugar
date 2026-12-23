@@ -129,6 +129,19 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
       expect(fs.existsSync(path.join(tmpDir, "AGENTS.md"))).toBe(false);
     });
 
+    it("fails, and configures nothing, when a package install fails", () => {
+      const npm = path.join(tmpDir, ".fake-bin", "npm");
+      fs.writeFileSync(npm, "#!/bin/sh\nexit 1\n");
+      const before = fs.readFileSync(path.join(tmpDir, "tsconfig.json"), "utf-8");
+
+      const { status, output } = runCli(["init", "--yes", "--no-ai"], tmpDir, pm.env);
+
+      expect(status).toBe(1);
+      expect(output).toContain("npm install");
+      expect(output).not.toContain("Setup complete");
+      expect(fs.readFileSync(path.join(tmpDir, "tsconfig.json"), "utf-8")).toBe(before);
+    });
+
     it("--yes --ai scaffolds the AI context with no TTY", () => {
       const { status, output } = runCli(
         ["init", "--yes", "--ai", "--persona", "end-user"],
