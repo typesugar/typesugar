@@ -179,7 +179,9 @@ shape: `resolveLayer` reads each `@layer` decorator from its declaration and
 matches services by the declaration their names resolve to. So are refinement
 facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
 refined type's `@refinement`/`@widens`/`@decidable`/`@frozen` tags from the alias a
-parameter's type resolves to, built-ins included. So is which typeclass a
+parameter's type resolves to, built-ins included. So are the facts of a function's
+body (`prover/body-facts.ts`): read from the statements the user wrote, and none at all when
+another macro has rebuilt the body. So is which typeclass a
 `@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
 resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
 declaration emit dropped, read from the companion member's own `@impl
@@ -252,6 +254,12 @@ Lookups keyed by a bare name that remain, each for a stated reason:
   There is no declaration to resolve. It only words a suggested import, which
   `typesugar fix` applies unasked only when the export index has the name, the file
   already uses typesugar, and no other module the project uses exports the name.
+
+Macros matched by bare name, for a stated reason:
+
+- `isUnknownMacro` and `isMacroStatement` in `contracts/src/prover/effects.ts` ask whether any
+  registered macro has the name a call, template or JSDoc tag uses. They only end facts and
+  proofs: a function that merely shares a macro's name keeps a check, and never loses one.
 
 JSDoc tags matched by bare name, for a stated reason:
 

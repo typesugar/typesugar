@@ -257,6 +257,9 @@ export {
   isStructuredClone,
 } from "./assignment-targets.js";
 
+// The labeled statements of a function body, at any depth
+export { labeledStatementsIn } from "./labeled-statements.js";
+
 // Checks that read a whole file, registered by a package's ./macros entry
 export { registerFileCheck, runFileChecks, type FileCheck } from "./file-checks.js";
 

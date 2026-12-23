@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 and 2 implemented
+**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 3 implemented
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -315,16 +315,21 @@ makes the function a `@contract` function.
   `let`), it gets no facts at all.
 - A property or element path (`s.n`, `xs[i]`) rooted in one of these, or in an object-typed `const` or
   unassigned parameter, keeps facts until the next **effect**, and its facts carry `object-state`.
-  `.length` of a `string` or a `Vec` (frozen by `createVec`) is stable.
+  `.length` of a `string` or a `Vec` (frozen by `createVec`) is stable. Another property of a `@frozen` value is
+  stable only if it holds a primitive and is stored in the value: not a getter, nor a `Map`'s `size`.
 - A condition containing a call gives no fact, except the Wave 1 built-ins applied to stable primitives, and
   `forall` (Wave 5).
+- A property or element has its declared type, narrowed only by facts that still hold (`typeof o.n === "number"`,
+  `o.n !== undefined`, `r.kind === "ok"`). TypeScript's own narrowing is not used, because it outlasts a call that
+  changes the property. The same goes for deciding whether an operand is a primitive.
 - A fact ends when any term in it ends: a fact about `xs[i]` ends when `i` is assigned.
 - Facts never flow into nested functions; they run later.
 
 **What counts as an effect.** Everything not on this list: literals; reading a name, property or
-element (unless it resolves to a `get` accessor); operators whose operands are all primitives; assigning to a local variable; array and object
-literals without spread; creating a function; iterating an array or string; and the Wave 1 built-ins
-without a callback. So calls, `new`, `delete`, `await`, `yield`, tagged templates, property writes,
+element (unless it may be a `get` accessor or an `accessor` field, or its key may name one); operators whose operands are all primitives; assigning to a local variable; array and object
+literals without spread; creating a function; iterating a string; and the Wave 1 built-ins with
+primitive arguments, when they are global functions or called on a primitive or a global object. A method of any other
+object may be a subclass's own (`m.get("a")`, `xs.includes(1)`), and so may an array's iterator. So other calls, `new`, `delete`, `await`, `yield`, tagged templates, property writes,
 other iteration, and an operator that could call `valueOf` or `toString` are all effects. A labelled
 block or macro call the walk does not recognise is an effect too, and a function that contains one gets
 no per-exit proofs, because it may hide a `return`.
@@ -353,14 +358,20 @@ The check runs after the function's work is done, so what the proof used must st
 about anything but stable names is not proven per exit when:
 
 - the exit is inside a `try` or `catch` whose statement has a `finally`, in the scope of a
-  `using` declaration, or inside a `for…of` over anything but an array or string (returning closes the
-  iterator, which can run its code); or
+  `using` declaration (in a block, in the head of a `for` or `for…of`, or in any clause of the same `switch`), or
+  inside a `for…of` over anything but a string (returning closes the iterator, which can run its code); or
 - the function is `async`. There, `result` is the awaited value, so `e` must also have a primitive type.
 
 For `add` above, the goal becomes `a + b > 0`, which `a > 0` and `b > 0` prove. For `abs` the first path
 has `n < 0` and the goal `-n >= 0`, which holds. The second has `!(n < 0)` and the goal `n >= 0`, which
 does not follow: `abs(NaN)` returns `NaN`, so the runtime check stays, correctly. With `n: Finite` both
 paths prove.
+
+**Bodies that give no facts.** A body another macro has rebuilt (a public method of an `@invariant`
+class), a body that names `eval` or `arguments`, any body in a file that activates or declares a typeclass with
+operators (`a === b` may then call an instance), and any body compiled without `strictNullChecks`.
+Constants are looked up only in the file being compiled, because a build does not redo a file when
+the value of a constant it imports changes. Prover plugins are not asked about `assert:` or per-exit goals.
 
 **New prover rules.** `a + b > 0` proves today. These do not, and need rules with their own fuzz cases:
 
