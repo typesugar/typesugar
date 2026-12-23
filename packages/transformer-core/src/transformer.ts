@@ -27,6 +27,7 @@ import {
 
 import {
   tagParts,
+  decoratorMacroName,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -85,7 +86,6 @@ import {
   moduleMatchesMacro,
   fallbackNameLookupWithImports,
   lookupMacroByName,
-  isKnownNonMacro,
   resolveSymbolToMacro,
   resolveMacroFromSymbol as resolveMacroFromSymbolFn,
   isNodeInProgram,
@@ -2498,14 +2498,21 @@ class MacroTransformer {
     const declaration: ts.Node = varStmt ? varStmt.declarationList.declarations[0] : node;
 
     // The decorators, as sources for the shared dispatcher (attribute-dispatch.ts).
-    const sources: AttributeSource[] = decorators.map((decorator) => ({
-      ...parseDecorator(decorator),
-      decorator,
-      reportAt: decorator,
-      optOutAt: decorator,
-    }));
-    const isNonMacro = ({ identNode }: AttributeSource): boolean =>
-      !!identNode && isKnownNonMacro(this.ctx.typeChecker, this.ctx.program, identNode);
+    const sources: AttributeSource[] = decorators.map((decorator) => {
+      const { macroName, args, identNode } = parseDecorator(decorator);
+      return {
+        // None for a decorator that isn't a macro's, so that nothing looks it up by name.
+        macroName:
+          identNode && isNodeInProgram(this.ctx.program, identNode)
+            ? (decoratorMacroName(this.ctx.typeChecker, identNode) ?? "")
+            : macroName,
+        args,
+        identNode,
+        decorator,
+        reportAt: decorator,
+        optOutAt: decorator,
+      };
+    });
     const expansion = expandAttributeSources(
       this.ctx,
       this.verbose,
@@ -2515,20 +2522,16 @@ class MacroTransformer {
       {
         // The bare-name fallback picks among same-named macros of several
         // modules by the file's imports (lookupMacroByName), as every other
-        // bare-name site does. Never for a name that the file implements itself
-        // or imports from a module without macros: that decorator is kept as is.
-        resolve: (source) => {
-          const { macroName, identNode } = source;
+        // bare-name site does.
+        resolve: ({ macroName, identNode }) => {
           const resolved = identNode
             ? this.resolveMacroFromSymbol(identNode, macroName, "attribute")
             : undefined;
           if (resolved) return resolved as AttributeMacro;
-          if (isNonMacro(source)) return undefined;
           return lookupMacroByName(this.ctx.sourceFile, macroName, "attribute") as
             | AttributeMacro
             | undefined;
         },
-        isKnownNonMacro: isNonMacro,
         isFailed: ({ decorator }) => this.failedDecorators.has(decorator),
         markFailed: ({ decorator }) => this.failedDecorators.add(decorator),
         recordExpansion: this.attributeExpansionRecorder(node),

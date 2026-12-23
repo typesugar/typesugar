@@ -511,3 +511,14 @@ export const invariant = (_: unknown) => contract;
     }
   });
 });
+
+it("a JSDoc @invariant is documentation", () => {
+  const { diagnostics } = transform(`import { requires } from "@typesugar/contracts";
+/** @invariant the balance is never negative */
+export class Account { add(n: number) { requires(n > 0); } }
+/** @invariant sorted */
+export function sorted(xs: number[]): number[] { return xs; }
+/** @invariant lo <= hi */
+export interface Range { lo: number; hi: number }`);
+  expect(diagnostics).toEqual([]);
+});

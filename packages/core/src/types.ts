@@ -488,6 +488,12 @@ export interface AttributeMacro extends MacroDefinitionBase {
    * macro that takes no other expression in its decorator either.
    */
   tagArgumentsAdvice?: string;
+
+  /**
+   * This macro has no JSDoc tag, since it needs an argument that a tag can't
+   * pass: `/** @invariant the balance is never negative *\/` is documentation.
+   */
+  decoratorOnly?: boolean;
 }
 
 export type AttributeTarget =

@@ -53,8 +53,6 @@ export interface AttributeSource {
 export interface AttributeDispatchHooks {
   /** The macro a source names, if any (the decorator path resolves by symbol first). */
   resolve(source: AttributeSource): AttributeMacro | undefined;
-  /** Is the source's name something other than a macro in this file? Asked for `@derive`, which `resolve` isn't. */
-  isKnownNonMacro?(source: AttributeSource): boolean;
   /** Whether `macro` applies to `target` from this syntax; reports why not itself. */
   accepts?(source: AttributeSource, macro: AttributeMacro, target: ts.Node): boolean;
   /** A source that failed on an earlier visit of the same node: not retried. */
@@ -110,7 +108,6 @@ export function expandAttributeSources(
       // are registered under globalRegistry.getDerive. `@deriving(...)` is its
       // retired name.
       if (
-        hooks.isKnownNonMacro?.(source) ||
         isInOptedOutScope(ctx.sourceFile, source.optOutAt, globalResolutionScope, "derive") ||
         (source.prose && !isTypeDeclaration(declaration))
       ) {

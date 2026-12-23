@@ -138,7 +138,7 @@ export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | und
   // Several modules may register an attribute macro of this name (PEP-060
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
-  if (!macro?.module) return undefined;
+  if (macro?.kind !== "attribute" || !macro.module || macro.decoratorOnly) return undefined;
   return sf && fileImportsModule(sf, macro.module) ? name : undefined;
 }
 
@@ -649,7 +649,7 @@ export function createSyntheticDecorator(
 export function parseDecorator(decorator: ts.Decorator): {
   macroName: string;
   args: ts.Expression[];
-  identNode: ts.Node | undefined;
+  identNode: ts.Identifier | undefined;
 } {
   const expr = decorator.expression;
 
