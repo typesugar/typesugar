@@ -16,15 +16,13 @@
  * its files between jobs, so a file in two parts of one suite is an error. The
  * `shards` suite must also hold every test file in the repository, except those in
  * OTHER_SUITES. A file dropped by a shard or by a config glob would otherwise go
- * unnoticed, because vitest passes without it.
+ * unnoticed, because vitest passes without it. So would a suite that skips itself
+ * because a build is missing, so only the files in SKIPS_IN_CI may skip tests.
  *
  * With a baseline, prints each file whose counts differ and fails if a file has
  * fewer passed or more skipped tests. After a deliberate deletion, read the list.
  */
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { loadResults, testFiles } from "./test-results.mjs";
 
 /** Test files the root vitest run leaves out, and why. */
 const OTHER_SUITES = [
@@ -34,54 +32,25 @@ const OTHER_SUITES = [
   "sandbox/", // experiments, run by hand
 ];
 
-const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+/** Files allowed to skip tests in CI. */
+const SKIPS_IN_CI = new Set([
+  "tests/benchmark.test.ts", // timings: benchmark.yml runs them
+  "tests/benchmark-e2e.test.ts", // the same
+  "tests/red-team-mapper.test.ts", // #9
+  "packages/transformer/tests/node-loader-compile-review.test.ts", // needs a case-insensitive disk
+]);
+
 const problems = [];
 
-const testFiles = execFileSync("git", ["ls-files"], { cwd: repoRoot, encoding: "utf8" })
-  .split("\n")
-  .filter((f) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(f) && existsSync(join(repoRoot, f)));
-
-/** The results hold absolute paths from the machine that ran them. Finds its checkout from a file both have. */
-function checkoutRoot(names) {
-  const known = new Set(testFiles);
-  for (const name of names) {
-    for (let i = name.indexOf("/"); i !== -1; i = name.indexOf("/", i + 1)) {
-      if (known.has(name.slice(i + 1))) return name.slice(0, i + 1);
-    }
-  }
-  throw new Error("the results share no test file with this checkout");
-}
-
-/** suite -> file -> { parts, passed, skipped } */
-function load(dir) {
-  const suites = new Map();
-  for (const artifact of readdirSync(dir).filter((d) => d.startsWith("test-results-"))) {
-    const [suite, part = "all"] = artifact.slice("test-results-".length).split("--");
-    const files = suites.get(suite) ?? new Map();
-    suites.set(suite, files);
-    for (const json of readdirSync(join(dir, artifact)).filter((f) => f.endsWith(".json"))) {
-      const { testResults } = JSON.parse(readFileSync(join(dir, artifact, json), "utf8"));
-      const root = checkoutRoot(testResults.map((r) => r.name));
-      for (const { name, assertionResults } of testResults) {
-        const file = name.slice(root.length);
-        const entry = files.get(file) ?? { parts: [], passed: 0, skipped: 0 };
-        files.set(file, entry);
-        entry.parts.push(part);
-        for (const { status } of assertionResults) {
-          if (status === "passed") entry.passed++;
-          else if (status !== "failed") entry.skipped++;
-        }
-      }
-    }
-  }
-  if (suites.size === 0) throw new Error(`no test-results-* directory in ${dir}`);
-  return suites;
-}
-
-function checkEachFileRanOnce(suites) {
+function checkEachFileRan(suites) {
   for (const [suite, files] of suites) {
-    for (const [file, { parts }] of files) {
+    for (const [file, { parts, skipped }] of files) {
       if (parts.length > 1) problems.push(`${suite}: ${file} ran ${parts.length} times (${parts})`);
+      if (skipped > 0 && !SKIPS_IN_CI.has(file)) {
+        problems.push(
+          `${suite}: ${file} skipped ${skipped} test(s), which SKIPS_IN_CI does not allow`
+        );
+      }
     }
   }
   const shards = suites.get("shards");
@@ -116,13 +85,13 @@ if (!resultsDir) {
   process.exit(2);
 }
 
-const suites = load(resultsDir);
+const suites = loadResults(resultsDir);
 for (const [suite, files] of suites) {
   const sum = (key) => [...files.values()].reduce((n, f) => n + f[key], 0);
   console.log(`${suite}: ${files.size} files, ${sum("passed")} passed, ${sum("skipped")} skipped`);
 }
-checkEachFileRanOnce(suites);
-if (baselineDir) compare(suites, load(baselineDir));
+checkEachFileRan(suites);
+if (baselineDir) compare(suites, loadResults(baselineDir));
 
 for (const problem of problems) console.error(`✗ ${problem}`);
 process.exit(problems.length > 0 ? 1 : 0);
