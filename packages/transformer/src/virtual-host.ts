@@ -15,7 +15,9 @@
 import * as ts from "typescript";
 import * as path from "path";
 import type { RawSourceMap } from "@typesugar/core";
+import { copyCompilerOptions } from "@typesugar/transformer-core";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
+import { createProjectHost } from "./project-typescript.js";
 
 /**
  * Cached preprocessed file content
@@ -125,7 +127,7 @@ export class SharedDeclarationFiles {
  * one program must not leave behind for the next.
  */
 const SHARED_FILES =
-  /[\\/]node_modules[\\/](?:typescript[\\/]lib|@types)[\\/](?!.*[\\/]node_modules[\\/]).*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
+  /[\\/]node_modules[\\/](?:typescript[\\/]lib|@typescript[\\/][^\\/]+[\\/]lib|@types)[\\/](?!.*[\\/]node_modules[\\/]).*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
 
 /**
  * Room for two programs with the DOM library and `@types/node`, about 5 million
@@ -197,10 +199,9 @@ function resolveModule(
   if (result.resolvedModule || options.moduleResolution === ts.ModuleResolutionKind.Bundler) {
     return result;
   }
-  const asBundler = resolve({
-    ...options,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-  });
+  const asBundler = resolve(
+    copyCompilerOptions(options, { moduleResolution: ts.ModuleResolutionKind.Bundler })
+  );
   return asBundler.resolvedModule ? asBundler : result;
 }
 
@@ -241,7 +242,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
   private customFileExists: (fileName: string) => boolean;
 
   constructor(private options: VirtualCompilerHostOptions) {
-    this.baseHost = options.baseHost ?? ts.createCompilerHost(options.compilerOptions);
+    this.baseHost = options.baseHost ?? createProjectHost(options.compilerOptions);
     this.customReadFile = options.readFile ?? ts.sys.readFile;
     this.customFileExists = options.fileExists ?? ts.sys.fileExists;
   }

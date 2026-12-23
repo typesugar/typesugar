@@ -17,6 +17,7 @@ import * as path from "path";
 import * as ts from "typescript";
 import { isRequiredGuardModule } from "@typesugar/transformer-core";
 import { globalRegistry, config, type MacroDefinition } from "@typesugar/core";
+import { useEngineTypeScript } from "./macro-typescript.js";
 
 const _require = createRequire(import.meta.url);
 
@@ -86,18 +87,18 @@ const projectRequireCache = new Map<string, NodeRequire>();
  */
 function requireChain(dirs: readonly string[]): NodeRequire[] {
   if (_requireOverride) return [_requireOverride];
-  const chain: NodeRequire[] = [];
-  for (const dir of dirs) {
-    let req = projectRequireCache.get(dir);
-    if (!req) {
-      // createRequire needs a FILE path; it need not exist.
-      req = createRequire(path.join(dir, "__typesugar_macro_resolver__.js"));
-      projectRequireCache.set(dir, req);
-    }
-    chain.push(req);
+  return [...dirs.map(requireFrom), _require];
+}
+
+/** The `require` of a file in `dir`. */
+function requireFrom(dir: string): NodeRequire {
+  let req = projectRequireCache.get(dir);
+  if (!req) {
+    // createRequire needs a FILE path; it need not exist.
+    req = createRequire(path.join(dir, "__typesugar_macro_resolver__.js"));
+    projectRequireCache.set(dir, req);
   }
-  chain.push(_require);
-  return chain;
+  return req;
 }
 
 /** The directory imports in `fileName` resolve from, if it is a real path. */
@@ -108,9 +109,8 @@ function importerDir(fileName: string): string | undefined {
 /**
  * The directories a program's project-wide loads (the @typesugar/std
  * preload) resolve from: the tsconfig's directory when the host set
- * `configFilePath` (tsserver, tsc/ts-patch; the CLI doesn't, since TypeScript
- * 6 then requires an explicit `rootDir`), the directory holding the program's
- * root files, and its current directory.
+ * `configFilePath`, the directory holding the program's root files, and its
+ * current directory.
  */
 function programDirs(program: ts.Program): string[] {
   const dirs: string[] = [];
@@ -126,7 +126,7 @@ function programDirs(program: ts.Program): string[] {
 }
 
 /** The deepest directory containing every one of `files`. */
-function commonDirectory(files: string[]): string | undefined {
+export function commonDirectory(files: string[]): string | undefined {
   if (files.length === 0) return undefined;
   let common = path.dirname(files[0]);
   for (const f of files.slice(1)) {
@@ -192,8 +192,8 @@ interface ManifestFieldInfo {
    *  relative (`./macros` → `${pkg}/macros`) and facade cross-package
    *  (`@typesugar/macros/macros`) manifest values. */
   target: string;
-  /** The `require` that found the package's package.json; the target is
-   *  loaded through the same one. */
+  /** The `require` that loads the target: the one that found the package,
+   *  or, for a target in another package, the declaring package's own. */
   req: NodeRequire;
 }
 
@@ -440,7 +440,10 @@ function discoverPackage(pkg: string, dirs: readonly string[]): PackageDiscovery
     if (typeof macrosField === "string") {
       const target = resolveManifestTarget(pkg, macrosField);
       if (target) {
-        result = { kind: "manifest", target, req };
+        // The importer may not see another package that this one names (pnpm, Plug'n'Play).
+        const isOwn = getBasePackageName(target) === pkg;
+        const targetReq = isOwn ? req : (_requireOverride ?? requireFrom(resolved.dir));
+        result = { kind: "manifest", target, req: targetReq };
       }
     }
     break;
@@ -843,6 +846,7 @@ function tryLoadModule(
       if (byName) loadedPackageNames.add(pkg);
       return undefined;
     }
+    useEngineTypeScript(entry);
     const loaded = req(target);
     loadedEntries.add(entry);
     if (byName) loadedPackageNames.add(pkg);

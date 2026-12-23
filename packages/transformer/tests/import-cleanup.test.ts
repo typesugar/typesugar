@@ -71,7 +71,6 @@ function transformSource(source: string, extraFiles: Record<string, string> = {}
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       strict: true,
       noEmit: true,
-      baseUrl: tmpDir,
     };
 
     const program = ts.createProgram(filePaths, options);

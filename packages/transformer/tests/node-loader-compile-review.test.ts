@@ -35,7 +35,7 @@ function makeProject(compilerOptions: object, files: Record<string, string>): st
 const MACRO = `import { comptime } from "typesugar";\nexport const answer: number = comptime(() => 6 * 7);\n`;
 
 describe("node loader compile: class fields with no tsconfig target", () => {
-  it("uses tsc's default target's semantics (TypeScript 5.9: ES5, so assignment)", () => {
+  it("uses tsc's default target's semantics", () => {
     const options = {
       module: "ESNext",
       moduleResolution: "Bundler",
@@ -46,8 +46,8 @@ describe("node loader compile: class fields with no tsconfig target", () => {
     const out = createLoaderCompiler().compile(path.join(dir, "m.ts"), "module");
     if (!out.changed) throw new Error("expected a change");
     expect(out.source).toMatch(/export const answer = 42/);
-    // The default target differs between TypeScript versions (ES5 in 5.9),
-    // so ask this TypeScript what tsc emits for the same tsconfig.
+    // The default target differs between TypeScript versions, so ask this one
+    // what tsc emits for the same tsconfig.
     const tsc = ts.transpileModule(`export class C { x = 1; }\n`, {
       compilerOptions: ts.convertCompilerOptionsFromJson(options, dir).options,
     }).outputText;

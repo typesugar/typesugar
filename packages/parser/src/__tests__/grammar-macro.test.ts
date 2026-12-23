@@ -51,8 +51,7 @@ function compile(code: string): { errors: string[]; dts: string } {
     emitDeclarationOnly: true,
     skipLibCheck: true,
     types: [],
-    baseUrl: pkgDir,
-    paths: { "@typesugar/parser": ["src/index.ts"] },
+    paths: { "@typesugar/parser": [path.join(pkgDir, "src/index.ts")] },
   };
   const host = ts.createCompilerHost(options);
   const read = host.getSourceFile.bind(host);

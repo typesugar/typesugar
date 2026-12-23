@@ -26,6 +26,7 @@ import {
   type FileTimings,
   config as typesugarConfig,
   type ConfigSnapshot,
+  assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   forEachDescendant,
   TS9704,
@@ -69,6 +70,8 @@ import {
   type PreprocessedFile,
 } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { inProject } from "./project-typescript.js";
+import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
@@ -443,10 +446,12 @@ export function macroTransformerFactory(
   config?: MacroTransformerConfig,
   stateOrExtras?: TransformerState | TsPatchTransformerExtras
 ): ts.TransformerFactory<ts.SourceFile> {
-  // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
   assertSupportedTypeScript(ts);
   const state = isTransformerState(stateOrExtras) ? stateOrExtras : undefined;
   const tsPatchExtras = !state && isTsPatchExtras(stateOrExtras) ? stateOrExtras : undefined;
+  // The program can come from the project's TypeScript, and our own copy reads it.
+  if (tsPatchExtras?.ts) assertSupportedTypeScript(tsPatchExtras.ts, "ts-patch");
+  assertProgramOfSupportedTypeScript(program);
   const reportDiagnostic = (diag: ts.Diagnostic): void => {
     state?.recordDiagnostic(diag);
     config?.onDiagnostic?.(diag);
@@ -1338,7 +1343,6 @@ export class TransformationPipeline {
     fileNames: string[],
     private options: PipelineOptions = {}
   ) {
-    // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
     assertSupportedTypeScript(ts);
     this.verbose = options.verbose ?? false;
     this.transformerConfig = {
@@ -1414,10 +1418,15 @@ export class TransformationPipeline {
     return new TransformationPipeline(compilerOptions, fileNames, options);
   }
 
-  /** Run `fn` with this pipeline's project config current (see `PipelineOptions.config`). */
+  /**
+   * Run `fn` with this pipeline's project config current (see `PipelineOptions.config`),
+   * and the project's library names (see `inProject`).
+   */
   private withProjectConfig<T>(fn: () => T): T {
     const snapshot = this.options.config;
-    return snapshot ? typesugarConfig.runWith(snapshot, fn) : fn();
+    return inProject(this.compilerOptions.configFilePath, () =>
+      snapshot ? typesugarConfig.runWith(snapshot, fn) : fn()
+    );
   }
 
   /**
@@ -2244,7 +2253,9 @@ export class TransformationPipeline {
         );
       }
       // Pass old program for incremental compilation (reuses unchanged ASTs)
-      this.program = this.host.createProgram(this.fileNames, this.oldProgram ?? undefined);
+      this.program = inProject(this.compilerOptions.configFilePath, () =>
+        this.host.createProgram(this.fileNames, this.oldProgram ?? undefined)
+      );
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
       const elapsed = profiler.end("ensureProgram");
@@ -3005,32 +3016,10 @@ export function createPipeline(
   tsconfigPath: string,
   options?: PipelineOptions
 ): TransformationPipeline {
-  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (configFile.error) {
-    throw new Error(
-      `Error reading ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n")}`
-    );
-  }
-
-  // Passing the config file name sets `compilerOptions.configFilePath`,
-  // which comptime's fs project root prefers (the tsconfig's directory).
-  const parsed = ts.parseJsonConfigFileContent(
-    configFile.config,
-    ts.sys,
-    path.dirname(tsconfigPath),
-    undefined,
-    path.resolve(tsconfigPath)
-  );
-
   // Surface tsconfig problems (unknown options, bad `extends`, invalid
   // values) instead of silently building with a half-parsed config.
-  const configErrors = parsed.errors.filter((d) => d.category === ts.DiagnosticCategory.Error);
-  if (configErrors.length > 0) {
-    throw new Error(
-      `Error in ${tsconfigPath}:\n` +
-        configErrors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("\n")
-    );
-  }
+  const parsed = parseTsConfig(tsconfigPath);
+  if (parsed.errors.length > 0) throw new Error(tsConfigErrorText(tsconfigPath, parsed.errors));
 
   // Load the project's typesugar config (typesugar.config.*, package.json
   // "typesugar") searching from the tsconfig's directory, not process.cwd():
@@ -3090,13 +3079,16 @@ export function transformCode(
   // Unchanged code is checked too: a member an erasure missed (TS9228) can be
   // the only one in the file.
   if (options?.strictOutput) {
-    const outputDiags = typecheckOutput(
-      result,
-      code,
-      fileName,
-      options.extraRootFiles,
-      callerReadFile,
-      callerFileExists
+    // With its own options, so not a project's libraries.
+    const outputDiags = inProject(undefined, () =>
+      typecheckOutput(
+        result,
+        code,
+        fileName,
+        options.extraRootFiles,
+        callerReadFile,
+        callerFileExists
+      )
     );
     if (outputDiags.length > 0) {
       result.diagnostics = [...result.diagnostics, ...outputDiags];

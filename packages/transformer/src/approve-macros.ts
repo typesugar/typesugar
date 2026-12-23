@@ -12,6 +12,7 @@ import * as path from "path";
 import * as readline from "readline";
 import * as ts from "typescript";
 import { config as typesugarConfig } from "@typesugar/core";
+import { createProjectHost } from "./project-typescript.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { collectImportedModules, scanMacroPackages } from "./macro-loader.js";
 import { writeApprovedMacroPackages } from "./config-writer.js";
@@ -68,7 +69,8 @@ export async function runApproveMacros(options: ApproveMacrosOptions): Promise<v
   }
 
   const parsed = readTsConfig(options.project);
-  const program = ts.createProgram(parsed.fileNames, parsed.options);
+  const host = createProjectHost(parsed.options);
+  const program = ts.createProgram(parsed.fileNames, parsed.options, host);
   const importedModules = collectImportedModules(program);
 
   if (options.verbose) {

@@ -476,6 +476,16 @@ describe("classifyInlineFailure", () => {
     const block = parseBlock(`{ if (x) { for (const a of b) {} } return 0; }`);
     expect(classifyInlineFailure(block)).toBe("loop");
   });
+
+  it.each([
+    ["{ { while (x) f(); } return 0; }", "loop"],
+    ["{ all: for (const a of b) f(); return 0; }", "loop"],
+    ["{ if (x) { { do f(); while (x); } } return 0; }", "loop"],
+    ["{ switch (x) { default: try { f(); } finally { g(); } } return 0; }", "try/catch"],
+    ["{ const g = () => { while (x) f(); }; return g; }", null],
+  ])("looks inside every statement, not inside a function: %s", (source, reason) => {
+    expect(classifyInlineFailure(parseBlock(source))).toBe(reason);
+  });
 });
 
 describe("classifyInlineFailureDetailed", () => {
