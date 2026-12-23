@@ -13,8 +13,8 @@ Write code, see transformed output, and run examples — all in your browser.
 You need:
 
 - **Node.js 22.12 or later.**
-- **TypeScript 5.9 or 6.x:** `npm install --save-dev typescript@6`. `typescript@latest` is 7.x,
-  which [typesugar doesn't support](./troubleshooting.md#typescript-7).
+- **TypeScript 6:** `npm install --save-dev typescript@6`. `typescript@latest` is 7.x, which
+  typesugar [doesn't fully support yet](./troubleshooting.md#typescript-7).
 - **`"type": "module"` in `package.json`.** A project made with `npm init -y` and `tsc --init`
   lacks it and fails with TS1295 on every `import` and `export`; `npm pkg set type=module`
   fixes it.

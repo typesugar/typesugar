@@ -240,7 +240,7 @@ function isAssigned(e: ts.Expression): boolean {
  * Create the full processor that uses the actual typesugar transformer
  */
 export function createFullProcessor(): Linter.Processor {
-  // PEP-060 item 1: see createProcessor. Memoized.
+  // See createProcessor. Memoized.
   assertSupportedTypeScript(ts);
   return {
     meta: {

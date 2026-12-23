@@ -18,7 +18,7 @@
     "@types/node": "^22.0.0",
     "@typesugar/transformer": "workspace:^",
     "ts-patch": "^3.3.0",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "unplugin-typesugar": "workspace:^",
     "vite": "^6.0.0"
   }

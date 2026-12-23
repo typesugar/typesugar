@@ -65,7 +65,7 @@ my-macro-package/
   "keywords": ["typesugar", "macro", "typescript"],
   "peerDependencies": {
     "@typesugar/core": ">=0.4.0",
-    "typescript": ">=5.9.0 <7.0.0"
+    "typescript": ">=6.0.0 <7.0.0"
   },
   "devDependencies": {
     "@typesugar/core": "^0.4.0",
@@ -298,7 +298,7 @@ myMacro(x); // → (x) + (x)
 
 ## Requirements
 
-- TypeScript `>=5.9.0 <7.0.0` (5.9 or 6.x; TypeScript 7 is not supported)
+- TypeScript 6
 - @typesugar/core and the typesugar transformer
 ````
 
@@ -438,7 +438,7 @@ placeholders throw at runtime.
 // Good: peerDependency (the user's install provides it)
 "peerDependencies": {
   "@typesugar/core": ">=0.4.0",
-  "typescript": ">=5.9.0 <7.0.0"
+  "typescript": ">=6.0.0 <7.0.0"
 }
 ```
 

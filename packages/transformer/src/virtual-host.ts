@@ -126,7 +126,7 @@ export class SharedDeclarationFiles {
  * one program must not leave behind for the next.
  */
 const SHARED_FILES =
-  /[\\/]node_modules[\\/](?:typescript[\\/]lib|@types)[\\/](?!.*[\\/]node_modules[\\/]).*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
+  /[\\/]node_modules[\\/](?:(?:@typescript[\\/]old|typescript)[\\/]lib|@types)[\\/](?!.*[\\/]node_modules[\\/]).*\.d\.(?:[^./\\]+\.)?[cm]?ts$/;
 
 /**
  * Room for two programs with the DOM library and `@types/node`, about 5 million

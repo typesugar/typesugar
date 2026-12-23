@@ -140,8 +140,8 @@ next build
 ## With ts-loader
 
 If you're using `ts-loader` instead of the unplugin, install version 9
-(`npm install --save-dev ts-loader@9`): version 10 needs TypeScript 7, which typesugar
-doesn't support.
+(`npm install --save-dev ts-loader@9`): version 10 needs TypeScript 7, which can't run
+typesugar's transformer.
 
 ```javascript
 // webpack.config.js

@@ -12,7 +12,7 @@
   "dependencies": {
     "typesugar": "workspace:*",
     "ts-patch": "^3.3.0",
-    "typescript": "^5.9.3"
+    "typescript": "^6.0.3"
   },
   "devDependencies": {
     "@typesugar/transformer": "workspace:*"

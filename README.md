@@ -136,7 +136,7 @@ actively maintained surface.
 ## Getting Started
 
 ```bash
-npm install typesugar @typesugar/std @typesugar/transformer typescript
+npm install typesugar @typesugar/std @typesugar/transformer typescript@6
 ```
 
 Fastest way in — no build config:
