@@ -20,6 +20,7 @@ import {
   assignmentTargets,
   declaredExportOf,
   globalRegistry,
+  tagParts,
   type MacroContext,
 } from "@typesugar/core";
 import type { ContractLabelKind } from "../parser/contract-block.js";
@@ -297,17 +298,19 @@ export class Effects {
    * shares a macro's name costs a proof, never a check.
    */
   isUnknownMacro(n: ts.Node): boolean {
-    const callee = ts.isCallExpression(n)
-      ? unwrap(n.expression)
-      : ts.isTaggedTemplateExpression(n)
-        ? unwrap(n.tag)
-        : undefined;
-    if (!callee) return false;
+    if (ts.isCallExpression(n)) {
+      return !this.runsAtBuild(n) && this.isMacroCallee(unwrap(n.expression), "expression");
+    }
+    if (!ts.isTaggedTemplateExpression(n)) return false;
+    // name.member`...` is a use of the macro `name` (`memberTags`).
+    const base = tagParts(n.tag)?.base;
+    return [unwrap(n.tag), base].some((tag) => tag && this.isMacroCallee(tag, "tagged-template"));
+  }
+
+  private isMacroCallee(callee: ts.Expression, kind: "expression" | "tagged-template"): boolean {
     const target = declaredExportOf(this.checker, callee);
     if (target && EXPRESSION_ONLY.has(target.module)) return false;
-    if (ts.isCallExpression(n) && this.runsAtBuild(n)) return false;
     const name = target?.name ?? (ts.isIdentifier(callee) ? callee.text : undefined);
-    const kind = ts.isCallExpression(n) ? "expression" : "tagged-template";
     return name !== undefined && globalRegistry.getCandidates(name, kind).length > 0;
   }
 

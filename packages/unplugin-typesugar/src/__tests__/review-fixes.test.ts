@@ -116,6 +116,36 @@ describe("finding #7: dependencies are registered with the bundler", () => {
     plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file);
     expect(ctx.addWatchFile).toHaveBeenCalledWith(path.join(dir, "src/dep.ts"));
   });
+
+  it("calls addWatchFile for a file a macro read (PEP-067 Wave 1)", () => {
+    project({
+      "src/greeting.txt": "hello",
+      "src/a.ts": `import { includeStr } from "@typesugar/macros";\nexport const g = includeStr("./greeting.txt");\n`,
+    });
+    const { plugin, ctx } = makePlugin();
+    plugin.buildStart.call(ctx);
+    const file = path.join(dir, "src/a.ts");
+    plugin.transform.call(ctx, fs.readFileSync(file, "utf8"), file);
+    expect(ctx.addWatchFile).toHaveBeenCalledWith(path.join(dir, "src/greeting.txt"));
+  });
+
+  it("gives webpack a missing file as a missing dependency", () => {
+    project({
+      "src/a.ts": `import { includeStr } from "@typesugar/macros";\nexport const g = includeStr("./later.txt");\n`,
+    });
+    const { plugin, ctx } = makePlugin();
+    const loaderContext = { addMissingDependency: vi.fn() };
+    const native = { framework: "webpack", loaderContext };
+    const webpack = { ...ctx, error: vi.fn(), getNativeBuildContext: () => native };
+    plugin.buildStart.call(webpack);
+    const file = path.join(dir, "src/a.ts");
+    expect(() => plugin.transform.call(webpack, fs.readFileSync(file, "utf8"), file)).toThrow(
+      "Failed to read file"
+    );
+    const missing = path.join(dir, "src/later.txt");
+    expect(loaderContext.addMissingDependency).toHaveBeenCalledWith(missing);
+    expect(ctx.addWatchFile).not.toHaveBeenCalledWith(missing);
+  });
 });
 
 describe("built dist/*.js of workspace packages are left alone", () => {

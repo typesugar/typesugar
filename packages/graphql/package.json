@@ -1,0 +1,108 @@
+{
+  "name": "@typesugar/graphql",
+  "version": "0.0.0",
+  "private": true,
+  "description": "GraphQL queries typed at compile time from a checked-in schema (experimental)",
+  "author": "Dean Povey <dean.povey@gmail.com>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/typesugar/typesugar.git",
+    "directory": "packages/graphql"
+  },
+  "homepage": "https://github.com/typesugar/typesugar/tree/main/packages/graphql#readme",
+  "bugs": {
+    "url": "https://github.com/typesugar/typesugar/issues"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "type": "module",
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    },
+    "./macros": {
+      "import": {
+        "types": "./dist/macros.d.ts",
+        "default": "./dist/macros.js"
+      },
+      "require": {
+        "types": "./dist/macros.d.cts",
+        "default": "./dist/macros.cjs"
+      }
+    },
+    "./pull": {
+      "import": {
+        "types": "./dist/pull.d.ts",
+        "default": "./dist/pull.js"
+      },
+      "require": {
+        "types": "./dist/pull.d.cts",
+        "default": "./dist/pull.cjs"
+      }
+    }
+  },
+  "typesugar": {
+    "macros": "./macros"
+  },
+  "scripts": {
+    "build": "tsup",
+    "build:watch": "tsup --watch",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@apollo/client": "^4.0.0",
+    "@types/picomatch": "^4.0.0",
+    "@types/react": "^19.2.14",
+    "@typesugar/transformer": "workspace:*",
+    "graphql": "^16.12.0",
+    "graphql-17": "npm:graphql@^17.0.0",
+    "react": "^19.0.0",
+    "rxjs": "^7.8.0",
+    "urql": "^5.0.0",
+    "vitest": "^3.0.0"
+  },
+  "keywords": [
+    "typescript",
+    "macros",
+    "graphql",
+    "typed-document-node",
+    "codegen",
+    "typesugar"
+  ],
+  "dependencies": {
+    "@graphql-typed-document-node/core": "^3.2.0",
+    "@typesugar/core": "workspace:*",
+    "@typesugar/schema-provider": "workspace:*",
+    "picomatch": "^4.0.2",
+    "tinyglobby": "^0.2.14",
+    "yaml": "^2.8.0"
+  },
+  "peerDependencies": {
+    "typescript": ">=5.9.0 <7.0.0",
+    "graphql": "^16.9.0 || ^17.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "sideEffects": false
+}

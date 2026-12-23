@@ -39,6 +39,8 @@ Set `module` to your package name. Without it, the macro expands every tag with 
 whatever it was imported from. See
 [Macro identity](./index.md#macro-identity-module-and-export-name).
 
+To handle a member of the tag as well, such as `` myTag.member`...` `` or `` myTag["member"]`...` ``, set `memberTags: true` and read the member with `tagParts(node.tag)` from `@typesugar/core`. Without it, those are left as written.
+
 ## Template Structure
 
 A tagged template has two cases:

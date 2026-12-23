@@ -9,7 +9,7 @@
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
-import { createUnplugin, type UnpluginFactory } from "unplugin";
+import { createUnplugin, type UnpluginBuildContext, type UnpluginFactory } from "unplugin";
 import { createFilter } from "@rollup/pluginutils";
 import {
   createPipeline,
@@ -287,6 +287,21 @@ function warnAboutPlainPatterns(...patterns: Array<FilterPattern | undefined>): 
           `(substring matching was removed). Did you mean "${suggestGlob(p)}"?`
       );
     }
+  }
+}
+
+/**
+ * Re-run the transform when `file` changes. A macro can depend on a file that
+ * doesn't exist yet (a config it looked for). webpack and Rspack rebuild
+ * without end while a file dependency is missing, and have a separate list
+ * for those.
+ */
+function watch(context: UnpluginBuildContext | undefined, file: string): void {
+  const native = context?.getNativeBuildContext?.();
+  if (native && "loaderContext" in native && native.loaderContext && !fs.existsSync(file)) {
+    native.loaderContext.addMissingDependency(file);
+  } else {
+    context?.addWatchFile?.(file);
   }
 }
 
@@ -618,7 +633,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
 
       // Re-run when anything this file's expansion depends on changes.
       for (const dep of result.dependencies ?? []) {
-        this?.addWatchFile?.(dep);
+        watch(this, dep);
       }
 
       // Report macro diagnostics through the bundler (review #6): errors
