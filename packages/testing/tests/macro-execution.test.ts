@@ -19,13 +19,33 @@ import "../src/macro.js";
 
 interface Compiled {
   code: string;
+  /** The text the type check sees. */
+  checked: string;
   diagnostics: string[];
 }
 
-function compile(source: string, fileName = "/virtual/project/x.test.ts"): Compiled {
-  const r = transformCode(source, { fileName });
-  return { code: r.code, diagnostics: r.diagnostics.map((d) => d.message) };
+function compile(
+  source: string,
+  fileName = "/virtual/project/x.test.ts",
+  others: Record<string, string> = {}
+): Compiled {
+  const r = transformCode(source, {
+    fileName,
+    readFile: (f) => others[f] ?? ts.sys.readFile(f),
+    fileExists: (f) => f in others || ts.sys.fileExists(f),
+  });
+  return {
+    code: r.code,
+    checked: (r.checked ?? r).code,
+    diagnostics: r.diagnostics.map((d) => d.message),
+  };
 }
+
+const BOX = `import "typesugar";
+/** @opaque A */
+export interface Box<A> { value: A }
+export function Box<A>(a: A): Box<A> { return a as unknown as Box<A>; }
+`;
 
 interface RunResult {
   exports: Record<string, any>;
@@ -33,7 +53,11 @@ interface RunResult {
 }
 
 /** Transpile `code` to CJS and run it with `@typesugar/testing` bound to this package's runtime. */
-function run(code: string, extraGlobals: Record<string, unknown> = {}): RunResult {
+function run(
+  code: string,
+  extraGlobals: Record<string, unknown> = {},
+  extraModules: Record<string, unknown> = {}
+): RunResult {
   const out = ts.transpileModule(code, {
     reportDiagnostics: true,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -50,6 +74,7 @@ function run(code: string, extraGlobals: Record<string, unknown> = {}): RunResul
     typesugar: {},
     // An activation marker: imported for its effect on the transform only.
     "@typesugar/std/syntax/eq/ops": {},
+    ...extraModules,
   };
   const requireFn = (id: string) => {
     if (id in modules) return modules[id];
@@ -285,6 +310,50 @@ describe("assert() — evaluates each sub-expression once (finding #17)", () => 
     expect(message).toContain("assert(n++ === 5)");
     expect(message).toContain("false");
     expect(exports.get()).toBe(1);
+  });
+
+  // The diagram showed neither an erased read nor what it was read from.
+  it("shows the values of erased @opaque reads", () => {
+    const { code, diagnostics, checked } = compile(
+      [
+        `import "typesugar";`,
+        `import { assert } from "@typesugar/testing";`,
+        `import { Box } from "./box.js";`,
+        `const b = Box(41);`,
+        `const limit = { max: Box({ k: 7 }) };`,
+        `const none = undefined as undefined | { b: Box<{ k: number }> };`,
+        `const some = { b: Box({ k: 8 }) } as undefined | { b: Box<{ k: number }> };`,
+        `export const fails = [`,
+        `  () => assert(b.value === 42),`,
+        `  () => assert(limit.max.value.k > 10 && b.value > 1),`,
+        `  () => assert(Box(b.value + 1).value === 0),`,
+        `  () => assert(none?.b.value.k === 1),`,
+        `  () => assert(some?.b?.value.k === 1),`,
+        `];`,
+      ].join("\n"),
+      "/virtual/project/x.test.ts",
+      { "/virtual/project/box.ts": BOX }
+    );
+    expect(diagnostics).toEqual([]);
+    const { exports } = run(code, {}, { "./box.js": { Box: () => expect.fail("Box is erased") } });
+    const message = (i: number): string => {
+      try {
+        exports.fails[i]();
+      } catch (e) {
+        return (e as Error).message;
+      }
+      return "passed";
+    };
+    expect(message(0).match(/41/g)).toHaveLength(2);
+    expect(message(0)).toContain("false");
+    expect(message(1)).toContain('{"max":{"k":7}}');
+    expect(message(1).match(/\b7\b(?!})/g)).toHaveLength(1);
+    expect(message(2)).toContain("42");
+    expect(message(3)).toContain("undefined");
+    expect(message(4)).toMatch(/\b8\b(?!})/);
+    // The checked text has the reads, in chains that are still whole.
+    expect(checked).toContain("none?.b.value.k");
+    expect(checked).toContain("some?.b?.value.k");
   });
 
   it("keeps `this` for method calls, optional chains and short-circuiting intact", () => {
