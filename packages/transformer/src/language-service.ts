@@ -39,6 +39,7 @@ import {
   UNUSED_EXPECT_ERROR,
   directiveAbove,
   lineCoveredBy,
+  parseAsWritten,
   type PositionMapFn,
   type DiagnosticFix,
 } from "@typesugar/core";
@@ -48,6 +49,8 @@ import {
 } from "@typesugar/macros";
 import {
   ensureTypeRewriteProviders,
+  NOT_ERASABLE,
+  notErasable,
   placementInSource,
   survivingMemberDiagnostics,
 } from "@typesugar/transformer-core";
@@ -279,9 +282,8 @@ function isDependencyProject(projectName: string): boolean {
 function init(modules: { typescript: typeof ts }) {
   console.log("[typesugar] Language service plugin v2 (transform-first) initializing...");
   const tsModule = modules.typescript;
-  // PEP-060 item 1: tsserver hands us ITS TypeScript, which can differ from the
-  // one in node_modules; reject anything without the JS compiler API up front.
-  assertSupportedTypeScript(tsModule);
+  // tsserver hands us its TypeScript, whose types our own copy reads.
+  assertSupportedTypeScript(tsModule, "The editor");
 
   /**
    * tsserver calls init() once per project and keeps the returned module per
@@ -1195,12 +1197,23 @@ function init(modules: { typescript: typeof ts }) {
       const covered = lineCoveredBy(d.file.text, d.start + (d.length ?? 0));
       const at = covered === undefined ? null : result.mapper.toOriginal(covered);
       if (at === null) return false;
-      const written = tsModule.createSourceFile(
-        fileName,
-        result.original,
-        tsModule.ScriptTarget.Latest
-      );
+      const file = getPipeline().getProgram(fileName).getSourceFile(fileName);
+      if (!file) return false;
+      const written = parseAsWritten(file, result.original);
       return expected.includes(directiveAbove(written, at)?.range.pos ?? -1);
+    }
+
+    /**
+     * What `erasableSyntaxOnly` rejects in an expanded file as written (TS1294). TypeScript's own
+     * answer is about the expansion, which has the namespaces of generated companions too.
+     */
+    function unerasableAsWritten(
+      program: ts.Program | undefined,
+      fileName: string
+    ): ts.Diagnostic[] | undefined {
+      const result = programTransform(fileName);
+      if (!result?.changed) return undefined;
+      return result.unerasable?.map((span) => notErasable(program?.getSourceFile(fileName), span));
     }
 
     /**
@@ -1260,10 +1273,11 @@ function init(modules: { typescript: typeof ts }) {
       // Map remaining diagnostics back to original positions
       const answered = new Set<ts.Diagnostic>();
       const missed = missedErasures(program, normalizedFileName, diagnostics, answered);
-      const mapped = mapDiagnostics(
-        [...suppressionFiltered.filter((d) => !answered.has(d)), ...missed],
-        fileName
+      const unerasable = unerasableAsWritten(program, normalizedFileName);
+      const kept = suppressionFiltered.filter(
+        (d) => !answered.has(d) && !(unerasable && d.code === NOT_ERASABLE)
       );
+      const mapped = [...mapDiagnostics([...kept, ...missed], fileName), ...(unerasable ?? [])];
 
       // Convert raw macro diagnostics to ts.Diagnostic[] now that the program is available
       const rawDiags = rawMacroDiagnosticCache.get(normalizedFileName) ?? [];

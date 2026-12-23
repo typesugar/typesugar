@@ -62,6 +62,12 @@ export interface MacroSyntax {
    * `xs.map(f)` isn't reported either.
    */
   calledMembers: ReadonlySet<string>;
+  /**
+   * Start of the name of each `@extension` function, object or namespace the
+   * file declares that a member call may use: one of its functions is in
+   * `calledMembers`, or its functions aren't written out (a call's result).
+   */
+  usedExtensions: ReadonlySet<number>;
   /** Start of each name an import declaration binds. */
   importedNames: ReadonlySet<number>;
   /** The import declarations. */
@@ -133,6 +139,7 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
   const decorated: Array<readonly [number, number]> = [];
   const usedNames = new Set<string>();
   const calledMembers = new Set<string>();
+  const extensions: DeclaredExtension[] = [];
 
   const addIdentifiers = (node: ts.Node): void => {
     if (ts.isIdentifier(node)) usedNames.add(node.text);
@@ -161,6 +168,12 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
   const visit = (node: ts.Node): void => {
     if (isMisplacedDecorator(node)) {
       addIdentifiers(node);
+      const name = ts.isCallExpression(node.expression)
+        ? node.expression.expression
+        : node.expression;
+      if (ts.isIdentifier(name) && name.text === "extension" && ts.isStatement(node.parent)) {
+        extensions.push(...declaredExtensions(node.parent));
+      }
       const rest = node.parent.getChildren(sf).find((c) => c.getStart(sf) >= node.end);
       decorated.push([rest?.getStart(sf) ?? node.end, node.parent.end]);
       return;
@@ -168,8 +181,12 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
     if (ts.isStatement(node)) {
       for (const tag of ts.getJSDocTags(node)) {
         if (ts.isJSDocUnknownTag(tag)) decorated.push([node.getStart(sf), node.end]);
-        if (tag.tagName.text === "extension" && ts.isImportDeclaration(node)) {
-          if (node.importClause) addIdentifiers(node.importClause);
+        if (tag.tagName.text === "extension") {
+          if (ts.isImportDeclaration(node)) {
+            if (node.importClause) addIdentifiers(node.importClause);
+          } else {
+            extensions.push(...declaredExtensions(node));
+          }
         }
         if (!NAMING_TAGS.has(tag.tagName.text)) continue;
         const names = ts
@@ -177,6 +194,12 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
           ?.match(/[\p{ID_Start}$_][\p{ID_Continue}$]*/gu);
         for (const name of names ?? []) usedNames.add(name);
       }
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.getJSDocTags(node).some((tag) => tag.tagName.text === "extension")
+    ) {
+      extensions.push(...declaredExtensions(node));
     }
     if (ts.isLabeledStatement(node) && MACRO_LABELS.has(node.label.text)) readLabel(node);
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
@@ -193,9 +216,94 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
     decorated,
     usedNames,
     calledMembers,
+    usedExtensions: new Set(
+      extensions
+        .filter(({ methods }) => !methods || methods.some((m) => calledMembers.has(m)))
+        .map(({ name }) => name.getStart(sf))
+    ),
     importedNames: importedNames(sf),
     imports: importSpans(sf),
   };
+}
+
+interface DeclaredExtension {
+  name: ts.Node;
+  /** The methods it supplies; undefined when they aren't written out. */
+  methods: string[] | undefined;
+}
+
+/**
+ * What a statement tagged `@extension`, or one variable of it, declares: at the
+ * top level or in a namespace only.
+ */
+function declaredExtensions(node: ts.Statement | ts.VariableDeclaration): DeclaredExtension[] {
+  const siblings = ts.isVariableDeclaration(node) ? node.parent.parent.parent : node.parent;
+  if (!ts.isSourceFile(siblings) && !ts.isModuleBlock(siblings)) return [];
+  if (ts.isFunctionDeclaration(node) && node.name) {
+    const { text } = node.name;
+    // An unused overloaded function is reported on any of its signatures.
+    return siblings.statements.flatMap((s) =>
+      ts.isFunctionDeclaration(s) && s.name?.text === text
+        ? [{ name: s.name, methods: [text] }]
+        : []
+    );
+  }
+  if (ts.isVariableStatement(node)) {
+    return node.declarationList.declarations.flatMap(declaredExtensions);
+  }
+  if (ts.isVariableDeclaration(node)) {
+    return [{ name: node.name, methods: suppliedMethods(node) }];
+  }
+  if (ts.isModuleDeclaration(node) && node.body && ts.isModuleBlock(node.body)) {
+    const methods = node.body.statements.flatMap((s) =>
+      ts.isFunctionDeclaration(s) &&
+      s.name &&
+      s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+        ? [s.name.text]
+        : []
+    );
+    return [{ name: node.name, methods }];
+  }
+  return [];
+}
+
+/** Undefined for a value that may hold functions the syntax doesn't name: `Object.freeze({ … })`. */
+function suppliedMethods(variable: ts.VariableDeclaration): string[] | undefined {
+  if (!ts.isIdentifier(variable.name)) return [];
+  const isConst = (ts.getCombinedNodeFlags(variable) & ts.NodeFlags.Const) !== 0;
+  let value = variable.initializer;
+  while (
+    value &&
+    (ts.isParenthesizedExpression(value) ||
+      ts.isAsExpression(value) ||
+      ts.isSatisfiesExpression(value))
+  ) {
+    value = value.expression;
+  }
+  const isFunction = value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value));
+  if (value && ts.isObjectLiteralExpression(value)) {
+    if (!isConst) return [];
+  } else if (isFunction || !isConst) return [variable.name.text];
+  else return value && isPlainValue(value) ? [] : undefined;
+  const methods: string[] = [];
+  for (const { name: key } of value.properties) {
+    if (!key || ts.isComputedPropertyName(key)) return undefined;
+    methods.push(key.text);
+  }
+  return methods;
+}
+
+/** A value that holds no functions, whatever its parts: a string, a number, an array. */
+function isPlainValue(value: ts.Expression): boolean {
+  return (
+    ts.isLiteralExpression(value) ||
+    ts.isTemplateExpression(value) ||
+    ts.isPrefixUnaryExpression(value) ||
+    ts.isArrayLiteralExpression(value) ||
+    value.kind === ts.SyntaxKind.TrueKeyword ||
+    value.kind === ts.SyntaxKind.FalseKeyword ||
+    value.kind === ts.SyntaxKind.NullKeyword
+  );
 }
 
 /** The left-most operand of each case label's top-level `&&` chain, as the `match:` macro splits it. */

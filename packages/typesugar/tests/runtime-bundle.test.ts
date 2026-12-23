@@ -30,7 +30,9 @@ describe("typesugar root entry is runtime-safe", () => {
     const { inputs, size } = await bundle(
       `import { pipe, comptime, summon, includeBytes, cfgAttr, compileError } from "typesugar";\nconsole.log(pipe, comptime, summon, includeBytes, cfgAttr, compileError);\n`
     );
-    expect(inputs.some((f) => /node_modules[\\/]typescript[\\/]/.test(f))).toBe(false);
+    expect(inputs.some((f) => /node_modules[\\/](?:@typescript|typescript)[\\/]/.test(f))).toBe(
+      false
+    );
     expect(inputs.some((f) => /packages[\\/]macros[\\/]dist[\\/]index\.js$/.test(f))).toBe(false);
     expect(size).toBeLessThan(200_000);
   });
@@ -41,7 +43,9 @@ describe("derive markers from the umbrella", () => {
     const { inputs } = await bundle(
       `import { derive, Eq, Show, Semigroup, Monoid } from "typesugar";\nconsole.log(derive, Eq, Show, Semigroup, Monoid);\n`
     );
-    expect(inputs.some((f) => /node_modules[\\/]typescript[\\/]/.test(f))).toBe(false);
+    expect(inputs.some((f) => /node_modules[\\/](?:@typescript|typescript)[\\/]/.test(f))).toBe(
+      false
+    );
     const umbrella = (await import(path.join(pkgRoot, "dist/index.js"))) as Record<string, unknown>;
     const macros = (await import("@typesugar/macros/runtime")) as Record<string, unknown>;
     for (const name of ["Show", "Semigroup", "Monoid"]) {

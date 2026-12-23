@@ -89,16 +89,11 @@
     "@typesugar/schema-provider": "workspace:*",
     "picomatch": "^4.0.2",
     "tinyglobby": "^0.2.14",
+    "typescript": "workspace:@typesugar/typescript@*",
     "yaml": "^2.8.0"
   },
   "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0",
     "graphql": "^16.9.0 || ^17.0.0"
-  },
-  "peerDependenciesMeta": {
-    "typescript": {
-      "optional": true
-    }
   },
   "files": [
     "dist",

@@ -295,12 +295,11 @@ packages/<name>/
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
-  "peerDependencies": {
-    "typescript": ">=5.0.0"
+  "dependencies": {
+    "typescript": "workspace:@typesugar/typescript@^"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
-    "typescript": "^5.0.0",
     "vitest": "^2.0.0"
   }
 }

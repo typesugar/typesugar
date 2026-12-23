@@ -25,6 +25,7 @@ import {
   HygieneContext,
   scanImportsForScope,
   globalResolutionScope,
+  assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   type RawSourceMap,
   registerProgramHost,
@@ -209,8 +210,8 @@ export function transformCode(
   code: string,
   options: TransformCodeOptions = {}
 ): TransformCodeResult {
-  // PEP-060 item 1: reject TypeScript 7 (no JS compiler API) with one clear
-  // message before the first ts.* access below. Memoized; costs nothing after.
+  // Reject an unsupported TypeScript before the first ts.* access below.
+  // Memoized; costs nothing after.
   assertSupportedTypeScript(ts);
   const fileName = options.fileName ?? inferFileName(code);
   const verbose = options.verbose ?? false;
@@ -225,6 +226,7 @@ export function transformCode(
 
   if (options.program) {
     program = options.program;
+    assertProgramOfSupportedTypeScript(program);
     sourceFile = program.getSourceFile(fileName);
     if (!sourceFile) {
       return createErrorResult(code, fileName, `File ${fileName} not found in provided program`);

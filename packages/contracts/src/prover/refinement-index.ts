@@ -46,6 +46,7 @@ import {
   isJSDocTagAtLineStart,
   isSyntheticNode,
   numberToExpression,
+  readJSDocTagArguments,
   recordCrossFileRead,
 } from "@typesugar/core";
 import { predicateImpurity } from "../parser/purity.js";
@@ -549,6 +550,23 @@ function deriveRefinement(
   const problems: string[] = [];
   let tagged = false;
 
+  /** `("compile-time", "constant")`, of the decorator or of the tag. */
+  const readList = (args: readonly ts.Expression[]): void => {
+    const level = args[0] && ts.isStringLiteralLike(args[0]) ? args[0].text : undefined;
+    const strategy = args[1] && ts.isStringLiteralLike(args[1]) ? args[1].text : undefined;
+    if (args.length < 1 || args.length > 2 || level === undefined || (args[1] && !strategy)) {
+      problems.push("@decidable(...) expects 1-2 string literal arguments");
+      return;
+    }
+    const parsed = parseDecidability(level, strategy);
+    if (parsed.problem) {
+      problems.push(`@decidable: ${parsed.problem}`);
+    } else if (decidability === undefined) {
+      decidability = parsed.decidability;
+      preferredStrategy = parsed.preferredStrategy;
+    }
+  };
+
   for (const tag of tagsOf(declaration)) {
     const text = (ts.getTextOfJSDocComment(tag.comment) ?? "").trim();
     switch (tag.tagName.text) {
@@ -576,6 +594,11 @@ function deriveRefinement(
         break;
       case "decidable": {
         tagged = true;
+        const list = readJSDocTagArguments(tag);
+        if (list.written) {
+          readList(list.args);
+          break;
+        }
         const [level, strategy, ...rest] = text.split(/\s+/).filter(Boolean);
         const parsed = parseDecidability(level, strategy);
         if (parsed.problem || rest.length > 0) {
@@ -593,20 +616,7 @@ function deriveRefinement(
   for (const decorator of decoratorsOf(declaration)) {
     if (!isDecidableDecorator(program, checker, decorator)) continue;
     tagged = true;
-    const args = (decorator.expression as ts.CallExpression).arguments;
-    const level = args[0] && ts.isStringLiteralLike(args[0]) ? args[0].text : undefined;
-    const strategy = args[1] && ts.isStringLiteralLike(args[1]) ? args[1].text : undefined;
-    if (args.length < 1 || args.length > 2 || level === undefined || (args[1] && !strategy)) {
-      problems.push("@decidable(...) expects 1-2 string literal arguments");
-      continue;
-    }
-    const parsed = parseDecidability(level, strategy);
-    if (parsed.problem) {
-      problems.push(`@decidable: ${parsed.problem}`);
-    } else if (decidability === undefined) {
-      decidability = parsed.decidability;
-      preferredStrategy = parsed.preferredStrategy;
-    }
+    readList((decorator.expression as ts.CallExpression).arguments);
   }
 
   if (!tagged) return undefined;
