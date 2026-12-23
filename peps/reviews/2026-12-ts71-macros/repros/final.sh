@@ -7,4 +7,4 @@ one() { x=$1; n=${x//\//_}; T=projects/$x/tsconfig.json; [ -f $T ] || T=projects
  # the edited file is the one of middle size
  F=$(node -e 'const p=require("path"),fs=require("fs"),d=p.dirname(process.argv[1]);const w=(x)=>fs.readdirSync(x,{withFileTypes:true}).flatMap(e=>e.isDirectory()?(e.name=="node_modules"||e.name=="dist"?[]:w(x+"/"+e.name)):/\.tsx?$/.test(e.name)&&!/\.(test|d)\.tsx?$/.test(e.name)?[x+"/"+e.name]:[]);const c=w(fs.existsSync(d+"/src")?d+"/src":d).sort((a,b)=>fs.statSync(b).size-fs.statSync(a).size);console.log(p.relative(d,c[c.length>>1]))' $T)
  node expand.mjs $T ts6 --check --edit $F --rounds 5 --out $O/$n.6 > $O/$n.$r.ts6.json 2>$O/$n.6.err & env $SET node expand.mjs $T $ENGINE --check --edit $F --rounds 5 --out $O/$n.7 > $O/$n.$r.ts7.json 2>$O/$n.7.err & wait; [ $r = 1 ] && diff -r $O/$n.7 $O/$n.6 | grep '^[<>]' | grep -vcE 'BUILD_|buildId' > $O/$n.diff; return 0; }
-export -f one; export O; for r in $(seq $R); do export r; echo $P | tr ' ' '\n' | xargs -P ${JOBS:-1} -I{} bash -c 'one {}'; done
+export -f one; export O; for r in $(seq ${FROM:-1} $R); do export r; echo $P | tr ' ' '\n' | xargs -P ${JOBS:-1} -I{} bash -c 'one {}'; done

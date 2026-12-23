@@ -15,9 +15,9 @@ A prototype expanded 24 projects with today's macros, unchanged. The code and th
 
 The cost is compared with PEP-071 Wave 2, the accepted plan: macros on TypeScript 6, their output checked by 7.1.
 
-- **CPU, expanding and checking a project:** 19 projects use the same or less, by up to 37% where there are macros. Five use 8–18% more.
-- **Wall time:** lower on 12 projects and higher on 12, by up to 74%.
-- **One edit, after the first:** nine projects use more CPU, by up to 41%. Wall time is higher on 13, by up to about 0.16 s at the median and 0.29 s in the worst round.
+- **CPU, expanding and checking a project:** 19 projects use the same or less, by up to 37% where there are macros. Five use 7–13% more.
+- **Wall time:** lower on 12 projects and higher on 12, by up to 66%.
+- **One edit, after the first:** nine projects use more CPU, by up to 34%. Wall time is higher on 13, by up to about 0.14 s at the median and 0.29 s in the worst round.
 
 The goal was no more CPU than PEP-071 Wave 2, so five projects miss it. The check for refined types accounts for that on four of them, and [Wave 4](#plan) makes it ask less. Edits need more than that: with that check off, they still cost more on `fp-domain` and the 60 files, because every edit starts with nothing remembered. Until the goal is met the layer is an option, and TypeScript 6 stays the default.
 
@@ -28,7 +28,7 @@ It has two limits:
 
 ## Ways to make macros fast on 7.1
 
-7.1's checker runs in another process, so every question is a message. The table has the cost for a 16-file project, expanded and then checked, relative to PEP-071 Wave 2 run at the same time (the median of three pairs, five for the last "Yes" row). CPU is Node's and `tsc`'s together. Each "+" row includes the rows above it. Each row was run against its own baseline, at a load of 11–20, so a difference of a few hundredths means little.
+7.1's checker runs in another process, so every question is a message. The table has the cost for a 16-file project, expanded and then checked, relative to PEP-071 Wave 2 run at the same time (the median of three pairs, ten for the last "Yes" row). CPU is Node's and `tsc`'s together. Each "+" row includes the rows above it. Each row was run against its own baseline, at a load of 11–21, so a difference of a few hundredths means little.
 
 | Option                                                                                            | CPU                                            | Wall time         | Macro code that changes                      | Use it  |
 | ------------------------------------------------------------------------------------------------- | ---------------------------------------------- | ----------------- | -------------------------------------------- | ------- |
@@ -44,7 +44,7 @@ It has two limits:
 | Two processes with half the files each                                                            | 65% more instructions than one, expansion only | 10% less than one | None                                         | No      |
 | 7.1 in the same process, as WebAssembly                                                           | About 15 times native 7.1                      | Not measured      | None                                         | No      |
 
-All the layer's rows check the expanded text in the `tsc` that answered the macros, which the plan adds in Wave 4. With a `tsc` of its own for the check, the last "Yes" row is 1.04 instead of 1.00. The layer as Wave 2 leaves it, without the lazy program either, is 1.14 on the 16 files, 0.96 on `std` and 1.14 on `fp`.
+All the layer's rows check the expanded text in the `tsc` that answered the macros, which the plan adds in Wave 4. The layer as Wave 2 leaves it, with a `tsc` of its own for the check and without the lazy program, costs more: 1.13 instead of 1.01 on the 16 files, 0.98 instead of 0.87 on `std` and 1.12 instead of 1.09 on `fp`, all measured in one session on a quieter machine.
 
 Two costs remain:
 
@@ -55,37 +55,37 @@ Replay stays possible as a later step inside the layer. Its limit is that questi
 
 ## Results by project
 
-Expanding and checking each project, relative to PEP-071 Wave 2: the median of five pairs, with the range for CPU. One pair ran at a time, on a machine with other work (load 14–20 on 18 cores). "Edit" is a line added to one file, which is then expanded and checked again: the mean of four edits, after one that isn't counted. Both engines use 7.1's own `lib` files for the check. `GOGC=200` ([D3](#decisions)) is set for the layer only.
+Expanding and checking each project, relative to PEP-071 Wave 2: the median of ten pairs, with the range for CPU. One pair ran at a time, in two sessions on a machine with other work (load 11–21 on 18 cores). "Edit" is a line added to one file, which is then expanded and checked again: the mean of four edits, after one that isn't counted. Both engines use 7.1's own `lib` files for the check. `GOGC=200` ([D3](#decisions)) is set for the layer only.
 
 | Project                        | Files | Changed by macros |              CPU | Wall time | Edit, CPU |          Edit, wall |
 | ------------------------------ | ----: | ----------------: | ---------------: | --------: | --------: | ------------------: |
-| `units`                        |     4 |                 0 | 0.62 (0.61–0.62) |      0.66 |      0.46 |   0.57 (68 → 37 ms) |
-| neverthrow's consumer          |     7 |                 2 | 0.63 (0.61–0.64) |      0.74 |      0.88 | 1.08 (164 → 181 ms) |
-| `effect-service` example       |     1 |                 1 | 0.63 (0.61–0.68) |      0.65 |      1.02 | 1.14 (247 → 290 ms) |
-| `graph`                        |    19 |                 1 | 0.69 (0.69–0.70) |      0.85 |      0.55 | 0.74 (135 → 100 ms) |
-| `parser`                       |    14 |                 1 | 0.70 (0.68–0.73) |      0.83 |      0.74 | 0.87 (119 → 100 ms) |
-| remeda `stage-2`               |     3 |                 2 | 0.75 (0.75–0.77) |      0.78 |      0.81 | 0.92 (262 → 243 ms) |
-| `sql`                          |    18 |                 0 | 0.80 (0.79–0.82) |      0.95 |      0.71 | 0.95 (105 → 102 ms) |
-| `math`                         |    17 |                 5 | 0.83 (0.82–0.87) |      1.03 |      0.71 | 0.93 (118 → 108 ms) |
-| `parser-compiler` example      |     1 |                 0 | 0.83 (0.81–0.86) |      0.92 |      0.87 |   0.87 (37 → 32 ms) |
-| `data-pipeline` example        |     1 |                 1 | 0.85 (0.83–0.85) |      0.93 |      0.80 | 1.20 (155 → 189 ms) |
-| Rewritten syntax               |     3 |                 3 | 0.86 (0.85–0.88) |      0.90 |      1.12 |   1.41 (66 → 93 ms) |
-| dinero's operators demo        |     3 |                 2 | 0.86 (0.85–0.87) |      0.95 |      0.64 |   0.67 (39 → 25 ms) |
-| `validate`                     |    10 |                 2 | 0.87 (0.85–0.88) |      1.16 |      1.07 | 1.05 (132 → 138 ms) |
-| `effect`                       |    22 |                 0 | 0.87 (0.87–0.92) |      1.11 |      0.82 | 1.02 (251 → 266 ms) |
-| `scientific-computing` example |     1 |                 0 | 0.88 (0.84–0.88) |      0.94 |      0.72 |   0.85 (38 → 31 ms) |
-| `std`                          |    62 |                 2 | 0.89 (0.88–0.91) |      1.19 |      0.91 | 0.92 (184 → 160 ms) |
-| `rest-api` example             |     1 |                 1 | 0.96 (0.94–0.97) |      1.09 |      1.16 | 1.63 (187 → 305 ms) |
-| Documentation examples         |    33 |                32 | 1.00 (0.98–1.02) |      1.07 |      0.75 | 0.79 (200 → 153 ms) |
-| 16 files copied from examples  |    16 |                16 | 1.00 (0.99–1.02) |      1.13 |      1.13 | 1.28 (311 → 404 ms) |
-| `contracts`                    |    53 |                 0 | 1.08 (1.02–1.14) |      1.51 |      1.07 | 1.48 (188 → 298 ms) |
-| `fp-domain` example            |     1 |                 1 | 1.09 (1.09–1.16) |      1.30 |      1.41 | 1.95 (198 → 359 ms) |
-| 60 files copied from examples  |    60 |                60 | 1.13 (1.11–1.15) |      1.29 |      1.24 | 1.35 (455 → 570 ms) |
-| Check corpus                   |    34 |                25 | 1.15 (1.08–1.16) |      1.48 |      1.27 | 1.37 (109 → 159 ms) |
-| `fp`                           |    64 |                19 | 1.18 (1.11–1.19) |      1.74 |      0.98 | 1.17 (265 → 312 ms) |
+| neverthrow's consumer          |     7 |                 2 | 0.62 (0.60–0.64) |      0.70 |      0.85 | 1.06 (145 → 156 ms) |
+| `units`                        |     4 |                 0 | 0.62 (0.61–0.67) |      0.65 |      0.48 |   0.56 (60 → 35 ms) |
+| `effect-service` example       |     1 |                 1 | 0.63 (0.61–0.68) |      0.63 |      1.02 | 1.11 (228 → 237 ms) |
+| `graph`                        |    19 |                 1 | 0.69 (0.67–0.71) |      0.82 |      0.53 |  0.76 (128 → 95 ms) |
+| `parser`                       |    14 |                 1 | 0.70 (0.68–0.73) |      0.83 |      0.72 |  0.88 (104 → 94 ms) |
+| remeda `stage-2`               |     3 |                 2 | 0.77 (0.75–0.82) |      0.80 |      0.81 | 0.92 (223 → 188 ms) |
+| `sql`                          |    18 |                 0 | 0.80 (0.78–0.82) |      0.98 |      0.71 |  0.94 (99 → 101 ms) |
+| `math`                         |    17 |                 5 | 0.83 (0.81–0.87) |      1.01 |      0.73 | 0.93 (111 → 107 ms) |
+| `parser-compiler` example      |     1 |                 0 | 0.84 (0.81–0.87) |      0.92 |      0.84 |   0.83 (36 → 31 ms) |
+| `data-pipeline` example        |     1 |                 1 | 0.84 (0.83–0.85) |      0.92 |      0.79 | 1.14 (141 → 158 ms) |
+| Rewritten syntax               |     3 |                 3 | 0.86 (0.84–0.88) |      0.91 |      1.11 |   1.37 (64 → 90 ms) |
+| `scientific-computing` example |     1 |                 0 | 0.86 (0.84–0.88) |      0.94 |      0.71 |   0.80 (37 → 32 ms) |
+| dinero's operators demo        |     3 |                 2 | 0.86 (0.85–0.89) |      0.95 |      0.64 |   0.66 (35 → 23 ms) |
+| `validate`                     |    10 |                 2 | 0.87 (0.85–0.90) |      1.18 |      1.06 | 1.02 (122 → 124 ms) |
+| `effect`                       |    22 |                 0 | 0.88 (0.86–0.92) |      1.11 |      0.83 | 1.01 (232 → 234 ms) |
+| `std`                          |    62 |                 2 | 0.89 (0.88–0.91) |      1.18 |      0.88 | 0.93 (171 → 153 ms) |
+| `rest-api` example             |     1 |                 1 | 0.95 (0.93–0.97) |      1.08 |      1.15 | 1.60 (176 → 288 ms) |
+| Documentation examples         |    33 |                32 | 1.00 (0.98–1.02) |      1.07 |      0.75 | 0.79 (181 → 142 ms) |
+| 16 files copied from examples  |    16 |                16 | 1.00 (0.98–1.02) |      1.12 |      1.12 | 1.24 (294 → 376 ms) |
+| `contracts`                    |    53 |                 0 | 1.07 (1.02–1.15) |      1.55 |      1.04 | 1.40 (185 → 271 ms) |
+| `fp-domain` example            |     1 |                 1 | 1.09 (1.05–1.16) |      1.25 |      1.34 | 1.72 (186 → 324 ms) |
+| Check corpus                   |    34 |                25 | 1.12 (1.06–1.16) |      1.43 |      1.19 | 1.32 (102 → 129 ms) |
+| 60 files copied from examples  |    60 |                60 | 1.13 (1.10–1.16) |      1.29 |      1.21 | 1.27 (438 → 569 ms) |
+| `fp`                           |    64 |                19 | 1.13 (1.05–1.19) |      1.66 |      0.93 | 1.11 (238 → 276 ms) |
 
-- **The refined-types check** (`refined-routes.ts`, PEP-069) asks about every value that is passed, assigned or returned. It sends 73% of `fp`'s messages and 48% of the 60 files'. With it off in both engines, CPU is 0.88 on `contracts`, 0.89 on `fp`, 0.96 on `fp-domain`, 1.00 on the 60 files and 1.08 on the corpus. Wall time is still 1.10–1.35.
-- **An edit takes longer** where macros ask a lot, because each new snapshot starts with nothing remembered. With the refined-types check off, an edit still costs 1.36 times the CPU on `fp-domain` and 1.31 times on the 60 files. Only answers carried over from the last snapshot can change that.
+- **The refined-types check** (`refined-routes.ts`, PEP-069) asks about every value that is passed, assigned or returned. It sends 73% of `fp`'s messages and 48% of the 60 files'. With it off in both engines (five pairs), CPU is 0.88 on `contracts`, 0.89 on `fp`, 0.96 on `fp-domain`, 1.00 on the 60 files and 1.08 on the corpus. Wall time is still 1.10–1.35.
+- **An edit takes longer** where macros ask a lot, because each new snapshot starts with nothing remembered. With the refined-types check off, an edit still costs more CPU on `fp-domain` (1.36 times) and on the 60 files (about 1.3 times, less well known: five pairs). Only answers carried over from the last snapshot can change that.
 - **Memory** moves from Node to `tsc`. The 16 files used 535 MB in Node and 301 MB in `tsc`, against 625 and 156. `fp` used 531 and 325, against 467 and 227.
 
 ## How it works
@@ -100,15 +100,15 @@ A macro asks `ctx.typeChecker` and `ctx.program` as it does now. Third-party mac
 
 ## Decisions
 
-| #      | Question                      | Recommendation                                                                                                                                                             | Alternative, and why not                                                                                                                                                                                                                                                                                     |
-| ------ | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **D1** | How much of TypeScript 6 goes | Only the checker.                                                                                                                                                          | All of it. It removes both limits above. But 40 factory functions take different parameters in 7.1, 26 are missing, printing has no source maps, and every macro and macro package would have to change (size XL). The layer would still be used: macros could then move to 7.1's nodes a package at a time. |
-| **D2** | Which checker is the default  | TypeScript 6. An option in `typesugar.config.ts` turns the layer on, for projects on 7.1 only. Decide again after Wave 5.                                                  | On by default for projects on 7.1. Macros and the check would then always agree about types. But five projects use more CPU, 12 take longer, and the editor and node16 projects haven't been tested.                                                                                                         |
-| **D3** | Memory or CPU in `tsc`        | Start `tsc` with `GOGC=200` (it collects garbage half as often), unless the user has set `GOGC`. On the 16 files it saves 2–4% of the instructions and uses 20–80 MB more. | Leave Go's default. A higher number saves more CPU, but `GOGC=400` uses 270 MB more.                                                                                                                                                                                                                         |
+| #      | Question                      | Recommendation                                                                                                                                                                                                        | Alternative, and why not                                                                                                                                                                                                                                                                                     |
+| ------ | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **D1** | How much of TypeScript 6 goes | Only the checker.                                                                                                                                                                                                     | All of it. It removes both limits above. But 40 factory functions take different parameters in 7.1, 26 are missing, printing has no source maps, and every macro and macro package would have to change (size XL). The layer would still be used: macros could then move to 7.1's nodes a package at a time. |
+| **D2** | Which checker is the default  | TypeScript 6. An option in `typesugar.config.ts` turns the layer on, for projects on 7.1 only. Decide again after Wave 5.                                                                                             | On by default for projects on 7.1. Macros and the check would then always agree about types. But five projects use more CPU, 12 take longer, and the editor and node16 projects haven't been tested.                                                                                                         |
+| **D3** | Memory or CPU in `tsc`        | Start `tsc` with `GOGC=200` (it collects garbage half as often), unless the user has set `GOGC`. It lowers the whole check's CPU by 0.04 of PEP-071 Wave 2's on `std`, `fp` and the 16 files, and uses 27–48 MB more. | Leave Go's default. A higher number saves more CPU, but `GOGC=400` uses 270 MB more.                                                                                                                                                                                                                         |
 
 ## Plan
 
-Each wave is one or more draft pull requests into `main`, each with an independent review. TypeScript 6 stays the default throughout, and its output must not change. The gates that name CPU or wall time mean the median of five pairs of runs, one pair at a time, measured as above. "No more" allows 6% for a whole check: on nine projects of ten, the median of five pairs is known at least that well. An edit is shorter and its median is only known to about 18%, so its gate needs more edits in each run, until repeats agree within 6% too.
+Each wave is one or more draft pull requests into `main`, each with an independent review. TypeScript 6 stays the default throughout, and its output must not change. The gates that name CPU or wall time mean the median of ten pairs of runs, one pair at a time, measured as above. "No more" allows 3% for a whole check and 7% for an edit, because that is how well ten pairs give the median on nine projects of ten.
 
 | Wave                                 | Size | What                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Done when                                                                                                                                                                                                                                                                                                                     |
 | ------------------------------------ | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -134,7 +134,7 @@ Each wave is one or more draft pull requests into `main`, each with an independe
 ## Risks
 
 - **The CPU goal may stay out of reach on some projects.** With the refined-types check off, the corpus still costs 8% more, and wall time is higher on all five of those projects. Waves 1 and 2 are worth having without the rest: Wave 1 tidies code on TypeScript 6, and Wave 2 gives a checker that agrees with the project's own.
-- **Wave 2 alone makes edits slow.** Without the lazy program an edit costs 1.7–5 times the CPU in the prototype, which asks about every file again. So `watch` waits for Wave 3.
+- **Wave 2 alone makes edits slow.** Without the lazy program an edit costs 1.8–5.6 times the CPU in the prototype, which asks about every file again. So `watch` waits for Wave 3.
 - **Two parsers.** The layer matches nodes by position and kind. If the two versions parse some text differently, a node has no counterpart. In the runs above that happened for one kind, an omitted array element, which has no type. In JavaScript it also happens for JSDoc comments, so a `@typedef` there has no declaration. The layer must report such a node of the program rather than answer `any`.
 - **Modules only typesugar resolves.** Under node16 and nodenext, typesugar also finds an import written without an extension, as a bundler would. 7.1 doesn't, so a macro would see an error type there. No project above does this. Wave 2 has to detect it, and fall back to TypeScript 6 or report it.
 - **No array types on demand.** 7.1's API has no `createArrayType`. One place needs it: a contract's condition that spreads its subject (`[...xs]`). Without it the elements stay `any`, so a method on one isn't resolved. Wave 2's test has to include such a contract, and the layer has to report it if there is no other way to ask.
