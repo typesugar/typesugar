@@ -18,6 +18,7 @@ import {
   type ExpansionRecord,
   type RawSourceMap,
   profiler,
+  runFileChecks,
   PROFILING_ENABLED,
   type FileTimings,
   config as typesugarConfig,
@@ -534,6 +535,9 @@ export function macroTransformerFactory(
       }
 
       const ctx = createMacroContext(program, sourceFile, context, hygiene);
+      profiler.start("fileChecks");
+      runFileChecks(ctx);
+      profiler.end("fileChecks");
       const transformer = new MacroTransformer(ctx, verbose, expansionTracker, expansionCache);
 
       const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));

@@ -33,8 +33,8 @@ function withdraw(account: Account, amount: Positive): number {
 }
 
 const acc: Account = { balance: 10 };
-withdraw(acc, 3 as Positive); // 7
-withdraw(acc, 100 as Positive); // throws PreconditionError: Insufficient funds
+withdraw(acc, Positive.refine(3)); // 7
+withdraw(acc, Positive.refine(100)); // throws PreconditionError: Insufficient funds
 ```
 
 Without the `@typesugar/contracts/syntax` import, `requires:` and `ensures:` are plain

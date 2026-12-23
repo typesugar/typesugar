@@ -257,6 +257,27 @@ export {
   isStructuredClone,
 } from "./assignment-targets.js";
 
+// Checks that read a whole file, registered by a package's ./macros entry
+export { registerFileCheck, runFileChecks, type FileCheck } from "./file-checks.js";
+
+// Uses of a package's exports in a file, by identity
+export { ImportedUses } from "./imported-uses.js";
+
+// Is a type a `Refined` type (@typesugar/type-system)?
+export { refinedBrandOf } from "./refined-brand.js";
+
+// What the contracts prover did, for `typesugar check --contracts-report`
+export {
+  recordContractCondition,
+  recordUncheckedRoute,
+  contractsReportFor,
+  type ContractsReport,
+  type ContractConditionRecord,
+  type UncheckedRouteRecord,
+  type TrustedFact,
+  type ReportSite,
+} from "./contracts-report.js";
+
 // Receiver vs. an extension function's first parameter (transformer + suppression)
 export {
   receiverMatchesFirstParam,

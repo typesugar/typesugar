@@ -34,6 +34,15 @@ export type Decidability = "compile-time" | "decidable" | "runtime" | "undecidab
 export type ProofStrategy = "constant" | "type" | "algebra" | "linear";
 
 /**
+ * Why a fact is believed (PEP-069 Wave 2). Removing a check trusts the sources
+ * of every fact its proof used; the contracts guide says what each one relies
+ * on ("What a removed check trusts").
+ *
+ * - `refined-parameter`: the refined type of a parameter.
+ */
+export type FactSource = "refined-parameter";
+
+/**
  * What kind of value a variable or property holds. The order rules hold for
  * numbers and bigints, the rules for sums for numbers only (they round), and
  * neither for strings, which compare as text.
@@ -55,6 +64,8 @@ export interface TypeFact {
   valueTypes?: Readonly<Record<string, ValueType>>;
   /** The refined type the fact comes from (its alias name; for messages) */
   refinement?: string;
+  /** Why it is believed; unset for a fact given by hand (`tryProve(goal, facts)`) */
+  source?: FactSource;
   /** How that refined type's predicate is decided, if it says */
   decidability?: Decidability;
 }

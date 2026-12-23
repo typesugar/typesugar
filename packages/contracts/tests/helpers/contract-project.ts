@@ -97,6 +97,10 @@ export class ContractProject {
     return exports;
   }
 
+  get program(): ts.Program {
+    return this.pipeline.getProgram();
+  }
+
   dispose(): void {
     fs.rmSync(this.dir, { recursive: true, force: true });
   }
