@@ -339,7 +339,7 @@ const b = centimeters(100); // Also 1.0 meter internally
 assert(a.equals(b));
 
 // Equality with custom tolerance
-assert(a.equals(meters(1.0000001), 0.001));
+assert(a.equals(meters(1.0000001), millimeters(1)));
 assert(!a.equals(meters(2.0)));
 
 // Ordering compares SI values, whatever the display unit

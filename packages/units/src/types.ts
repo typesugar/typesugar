@@ -416,30 +416,39 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
   }
 
   /**
-   * Check equality with tolerance.
+   * Whether two quantities are equal. By default only float rounding is
+   * ignored: they may differ by one part in 10¹² of the larger one, so nothing
+   * but zero equals zero. Pass a quantity to allow a fixed difference:
+   * `a.equals(b, millimeters(1))`. A temperature tolerance counts degrees.
    */
-  equals(other: Unit<D>, tolerance: number = 1e-10): boolean {
-    return Math.abs(this.value - other.value) < tolerance;
+  equals(other: Unit<D>, tolerance?: Unit<D>): boolean {
+    if (this.value === other.value) return true;
+    const difference = Math.abs(this.value - other.value);
+    // Also false for NaN, and for an infinity, which would scale the tolerance to infinity.
+    if (!Number.isFinite(difference)) return false;
+    const rounding = 1e-12 * Math.max(Math.abs(this.value), Math.abs(other.value));
+    const allowed = tolerance ? tolerance.value - tolerance.displayOffset : 0;
+    return difference <= allowed + rounding;
   }
 
   /**
-   * Convert to a different unit of the same dimensions, for display.
+   * The same quantity, displayed in a different unit of the same dimensions.
    *
-   * The result's `value` is the number of target units, not the SI value, so use
-   * it to print or read a number, not in further arithmetic. {@link in} returns
-   * the number directly.
+   * `value` stays the SI value, so the result works in further arithmetic. Use
+   * {@link in} to get the number of target units.
    *
    * @param targetConstructor - A unit constructor function (e.g., kilometers, miles)
-   * @returns A new Unit with the value expressed in the target unit
+   * @returns The same quantity, printed in the target unit
    *
    * @example
    * ```typescript
-   * meters(1000).to(kilometers) // → Unit(1, "km")
-   * hours(2).to(minutes)        // → Unit(120, "min")
+   * meters(1000).to(kilometers).toString() // → "1 km"
+   * meters(1000).to(kilometers).value      // → 1000, still meters
    * ```
    */
   to(targetConstructor: (v: number) => Unit<D>): Unit<D> {
-    return new Unit(this.in(targetConstructor), targetConstructor(1).symbol);
+    const { factor, offset } = scaleOf(targetConstructor);
+    return new Unit(this.value, targetConstructor(1).symbol, factor, offset);
   }
 
   /**
@@ -505,6 +514,9 @@ function scaleOf(unit: (v: number) => Unit<any>): { factor: number; offset: numb
 // ============================================================================
 // Unit Constructors
 // ============================================================================
+
+// A plain number, such as a ratio
+export const dimensionless = (v: number): Unit<Dimensionless> => new Unit(v);
 
 // Length
 export const meters = (v: number): Unit<Length> => new Unit(v, "m");
@@ -587,13 +599,3 @@ export type SameDimensions<
   D1 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
   D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
 > = D1 extends D2 ? (D2 extends D1 ? true : false) : false;
-
-/**
- * Assert at compile time that dimensions are equal
- */
-export function assertSameDimensions<
-  D1 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
-  D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
->(_a: Unit<D1>, _b: Unit<D2>): SameDimensions<D1, D2> {
-  return true as SameDimensions<D1, D2>;
-}
