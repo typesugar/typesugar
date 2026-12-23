@@ -968,13 +968,14 @@ function localCandidateFor(d: LocalExtensionDeclaration, methodName: string): bo
 }
 
 /**
- * Is a value whose syntax doesn't say what it is (`Object.assign(f, { … })`, a
- * memoizer's result) a function? It then supplies itself only: its properties
+ * Is the declaration a function, by its syntax or (`Object.assign(f, { … })`, a
+ * memoizer's result) by its type? It then supplies itself only: its properties
  * are the function's own, as the attribute macro reads the same declaration.
  */
 function isFunctionValue(d: LocalExtensionDeclaration, checker: ts.TypeChecker): boolean {
   return (
-    d.isObject === undefined && checker.getTypeAtLocation(d.name).getCallSignatures().length > 0
+    d.isObject === false ||
+    (d.isObject === undefined && checker.getTypeAtLocation(d.name).getCallSignatures().length > 0)
   );
 }
 
@@ -1020,7 +1021,6 @@ export function findLocalExtensionMatches(
   for (const d of candidates) {
     if (d.isObject && hasNativeMember) continue;
     try {
-      if (d.name.text !== methodName && isFunctionValue(d, checker)) continue;
       // The declaration supplying it: as written, or (a `registerExtension(s)`
       // argument) what the checker resolves the argument to, which must be a
       // value of this file, not an import binding: an import supplies
@@ -1050,7 +1050,7 @@ export function findLocalExtensionMatches(
         argumentCount
       );
       if (!ext) continue;
-      if (ext.qualifier !== undefined && hasNativeMember) continue;
+      if (ext.qualifier !== undefined && (hasNativeMember || isFunctionValue(d, checker))) continue;
       inScope ??= checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
       const bound = inScope.find((s) => s.getName() === d.name.text);
       if (!bound?.declarations?.includes(declaration)) continue;

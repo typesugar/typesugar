@@ -68,6 +68,7 @@ import {
   type TypeclassRef,
 } from "@typesugar/core";
 
+import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
@@ -688,7 +689,7 @@ function resolveLocalExtension(
     ts.isVariableDeclaration(declaration) &&
     parsed &&
     isProgramNode(parsed) &&
-    runsBeforeInitialized(parsed, declaration)
+    runsBeforeInitialized(ctx, parsed, declaration)
   ) {
     const { qualifier } = match.ext;
     ctx.reportError(
@@ -712,8 +713,14 @@ function resolveLocalExtension(
  * (`xs.map((n) => n.double())`) and a function called by name may run early or
  * late, so they are not reported: `companionAssignedBefore` counts both as
  * early, which is right for its hint but would make this error a false one.
+ * A comprehension (`let: { … } yield: …`) is a callback too: its expansion puts
+ * all but the first bind in one.
  */
-function runsBeforeInitialized(call: ts.Node, declaration: ts.VariableDeclaration): boolean {
+function runsBeforeInitialized(
+  ctx: MacroContextImpl,
+  call: ts.Node,
+  declaration: ts.VariableDeclaration
+): boolean {
   if (call.pos >= declaration.end || isAmbient(declaration)) return false;
   for (let n = call.parent; n; n = n.parent) {
     if (ts.isDecorator(n)) n = ts.findAncestor(n, ts.isClassLike) ?? n;
@@ -725,8 +732,29 @@ function runsBeforeInitialized(call: ts.Node, declaration: ts.VariableDeclaratio
     } else if (ts.isConstructorDeclaration(n) || isInstanceField(n)) {
       if (!isCalledOnTheSpot(n.parent)) return false;
     } else if (ts.isFunctionLike(n)) return false;
+    else if (ts.isLabeledStatement(n) && isInComprehension(ctx, n)) return false;
   }
   return true;
+}
+
+/**
+ * Is `node` the block or the continuation of a comprehension: a block macro
+ * that takes a continuation (`yield:`), by what the file's imports bind its
+ * label to?
+ */
+function isInComprehension(ctx: MacroContextImpl, node: ts.LabeledStatement): boolean {
+  const continuationsOf = (statement: ts.Statement | undefined): readonly string[] => {
+    if (!statement || !ts.isLabeledStatement(statement)) return [];
+    const macro = getLabelBinding(ctx, statement.label.text)?.macro;
+    return macro?.kind === "labeled-block" && statementFitsLabelMacro(statement.statement, macro)
+      ? (macro.continuationLabels ?? [])
+      : [];
+  };
+  if (continuationsOf(node).length > 0) return true;
+  const { parent } = node;
+  if (!ts.isSourceFile(parent) && !ts.isBlock(parent) && !ts.isModuleBlock(parent)) return false;
+  const previous = parent.statements[parent.statements.indexOf(node) - 1];
+  return continuationsOf(previous).includes(node.label.text);
 }
 
 /** `(() => …)()` or `new (class { … })()`. */

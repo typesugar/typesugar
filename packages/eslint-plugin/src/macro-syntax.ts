@@ -168,6 +168,12 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
   const visit = (node: ts.Node): void => {
     if (isMisplacedDecorator(node)) {
       addIdentifiers(node);
+      const name = ts.isCallExpression(node.expression)
+        ? node.expression.expression
+        : node.expression;
+      if (ts.isIdentifier(name) && name.text === "extension" && ts.isStatement(node.parent)) {
+        extensions.push(...declaredExtensions(node.parent));
+      }
       const rest = node.parent.getChildren(sf).find((c) => c.getStart(sf) >= node.end);
       decorated.push([rest?.getStart(sf) ?? node.end, node.parent.end]);
       return;
@@ -188,6 +194,12 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
           ?.match(/[\p{ID_Start}$_][\p{ID_Continue}$]*/gu);
         for (const name of names ?? []) usedNames.add(name);
       }
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.getJSDocTags(node).some((tag) => tag.tagName.text === "extension")
+    ) {
+      extensions.push(...declaredExtensions(node));
     }
     if (ts.isLabeledStatement(node) && MACRO_LABELS.has(node.label.text)) readLabel(node);
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
@@ -220,9 +232,12 @@ interface DeclaredExtension {
   methods: string[] | undefined;
 }
 
-/** What a statement tagged `@extension` declares: at the top level or in a namespace only. */
-function declaredExtensions(node: ts.Statement): DeclaredExtension[] {
-  const siblings = node.parent;
+/**
+ * What a statement tagged `@extension`, or one variable of it, declares: at the
+ * top level or in a namespace only.
+ */
+function declaredExtensions(node: ts.Statement | ts.VariableDeclaration): DeclaredExtension[] {
+  const siblings = ts.isVariableDeclaration(node) ? node.parent.parent.parent : node.parent;
   if (!ts.isSourceFile(siblings) && !ts.isModuleBlock(siblings)) return [];
   if (ts.isFunctionDeclaration(node) && node.name) {
     const { text } = node.name;
@@ -234,10 +249,10 @@ function declaredExtensions(node: ts.Statement): DeclaredExtension[] {
     );
   }
   if (ts.isVariableStatement(node)) {
-    return node.declarationList.declarations.map(({ name, initializer }) => ({
-      name,
-      methods: ts.isIdentifier(name) ? suppliedMethods(name.text, initializer) : [],
-    }));
+    return node.declarationList.declarations.flatMap(declaredExtensions);
+  }
+  if (ts.isVariableDeclaration(node)) {
+    return [{ name: node.name, methods: suppliedMethods(node) }];
   }
   if (ts.isModuleDeclaration(node) && node.body && ts.isModuleBlock(node.body)) {
     const methods = node.body.statements.flatMap((s) =>
@@ -252,7 +267,11 @@ function declaredExtensions(node: ts.Statement): DeclaredExtension[] {
   return [];
 }
 
-function suppliedMethods(name: string, value: ts.Expression | undefined): string[] | undefined {
+/** Undefined for a value that may hold functions the syntax doesn't name: `Object.freeze({ … })`. */
+function suppliedMethods(variable: ts.VariableDeclaration): string[] | undefined {
+  if (!ts.isIdentifier(variable.name)) return [];
+  const isConst = (ts.getCombinedNodeFlags(variable) & ts.NodeFlags.Const) !== 0;
+  let value = variable.initializer;
   while (
     value &&
     (ts.isParenthesizedExpression(value) ||
@@ -261,14 +280,30 @@ function suppliedMethods(name: string, value: ts.Expression | undefined): string
   ) {
     value = value.expression;
   }
-  if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) return [name];
-  if (!value || !ts.isObjectLiteralExpression(value)) return undefined;
+  const isFunction = value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value));
+  if (value && ts.isObjectLiteralExpression(value)) {
+    if (!isConst) return [];
+  } else if (isFunction || !isConst) return [variable.name.text];
+  else return value && isPlainValue(value) ? [] : undefined;
   const methods: string[] = [];
   for (const { name: key } of value.properties) {
     if (!key || ts.isComputedPropertyName(key)) return undefined;
     methods.push(key.text);
   }
   return methods;
+}
+
+/** A value that holds no functions, whatever its parts: a string, a number, an array. */
+function isPlainValue(value: ts.Expression): boolean {
+  return (
+    ts.isLiteralExpression(value) ||
+    ts.isTemplateExpression(value) ||
+    ts.isPrefixUnaryExpression(value) ||
+    ts.isArrayLiteralExpression(value) ||
+    value.kind === ts.SyntaxKind.TrueKeyword ||
+    value.kind === ts.SyntaxKind.FalseKeyword ||
+    value.kind === ts.SyntaxKind.NullKeyword
+  );
 }
 
 /** The left-most operand of each case label's top-level `&&` chain, as the `match:` macro splits it. */

@@ -188,7 +188,8 @@ const NumberOps = {
 - `as const`, `satisfies T` and a type that names the members (`const NumberOps: NumOps = …`) all
   work. A type that doesn't name them (`Record<string, …>`) is an error: use `satisfies` instead.
 - A call at the top level, above the object, is an error: it would run before the object is initialized.
-  A callback (`xs.map((n) => n.double())`) or a function called there isn't checked, and throws.
+  A call inside a callback (`xs.map((n) => n.double())`), a named function or a do-notation block
+  (`let: { … } yield: …`) isn't checked: it throws if it runs before the object is initialized.
 - To use an exported object in another file, put the tag on the import
   ([Extension Objects](#extension-objects)).
 

@@ -88,7 +88,12 @@ namespace Names {
   export function shout(s: string) { return s + "!"; }
 }
 
+const /** @extension */ Tagged = { quarter: (n: number) => n / 4 };
+@extension
+function fifth(n: number) { return n / 5; }
+
 export const x = (5).double() + (5).triple() + (4).half() + "a".shout();
+export const y = (4).quarter() + (5).fifth();
 `,
   "a postcondition block": `
 import "@typesugar/contracts/syntax";
@@ -269,6 +274,21 @@ export class Token {}
       "an @extension object nothing calls",
       `/** @extension */\nconst Ops = { triple: (n: number) => n * 3 };\nexport const x = (1).other();\n`,
       "2:7",
+    ],
+    [
+      "a plain value beside an @extension object",
+      `/** @extension */\nconst A = { aa: (n: number) => n }, k = 1;\nexport const x = (1).aa();\n`,
+      "2:37",
+    ],
+    [
+      "a tagged object that isn't a const",
+      `/* eslint-disable prefer-const */\n/** @extension */\nlet Ops = { aa: (n: number) => n };\nexport const x = (1).aa();\n`,
+      "3:5",
+    ],
+    [
+      "a variable beside a tagged one",
+      `const /** @extension */ A = { aa: (n: number) => n }, B = { aa: 1 };\nexport const x = (1).aa();\n`,
+      "1:55",
     ],
     [
       "an @extension function nothing calls",

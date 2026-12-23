@@ -183,6 +183,8 @@ export {};`,
   it.each([
     ["a callback", `const later = [() => (7).triple()];`],
     ["a function", `function later() { return (() => (7).triple())(); }`],
+    ["a callback of a call", `const later = [7].map((n) => n.triple());`],
+    ["a generator, which hasn't begun", `(function* () { yield (7).triple(); })();`],
     ["an async function, which may wait first", `(async () => { await 0; (7).triple(); })();`],
     ["a member of a class", `class K { v = (7).triple(); m() { return (7).triple(); } }`],
   ])("a call above the object in %s is not reported", (_name, call) => {
@@ -193,7 +195,7 @@ const Ops = { triple: (n: number) => n * 3 };
 export {};`,
     });
     expect(errors).toEqual([]);
-    expect(code).toContain("Ops.triple((7))");
+    expect(code).toMatch(/Ops\.triple\(/);
   });
 
   it("an object declared with `declare` is there before the file runs", () => {
@@ -226,6 +228,22 @@ export const out = "A".slug();`,
     expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: ["TS2339 debug"] });
     expect(code).toContain("u.debug()");
     expect(code).toContain(`slug("A")`);
+  });
+
+  it.each([
+    ["Object.assign", `Object.assign((s: string) => s, { debug: (x: unknown) => "no" });`],
+    ["an assignment", `(s: string) => s;\ndebug.debug = (x: unknown) => "no";`],
+  ])("nor is a property with the function's own name, from %s", (_name, value) => {
+    const { code, errorsLeft } = transform({
+      "/main.ts": `interface User { name: string }
+/** @extension */
+const debug = ${value}
+export const f = (u: User) => u.debug();
+export const out = "A".debug();`,
+    });
+    expect(errorsLeft).toEqual(["TS2339 debug"]);
+    expect(code).toContain("u.debug()");
+    expect(code).toContain(`debug("A")`);
   });
 
   it("no rewrite, and TS2339, for what the object doesn't supply", () => {
@@ -303,6 +321,17 @@ export const out = ${use};`,
       }).errorsLeft.map((e) => e.slice(0, 6));
     expect(left(`[(1).aa(), (2).bb()]`)).toEqual([]);
     expect(left(`(1).aa()`)).toEqual(["TS6199"]);
+  });
+
+  it("of two objects with the same member, only the first is used", () => {
+    const { errorsLeft } = transform({
+      "/main.ts": `/** @extension */
+const A = { go: (n: number) => n };
+/** @extension */
+const B = { go: (n: number) => n };
+export const out = (1).go();`,
+    });
+    expect(errorsLeft).toEqual(["TS6133 B"]);
   });
 
   it("no signature of an overloaded function is unused when a call uses it", () => {
