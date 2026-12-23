@@ -701,6 +701,9 @@ function needsTest(p: PatternInfo): boolean {
       return true;
     case "object":
       return true;
+    // Not a binding either: `nestedProblem` reports it.
+    case "unsupported":
+      return true;
     case "array":
       return isExactArray(p) || restBeforeEnd(p) || p.elements.some((el) => needsTest(el.pattern));
     default:
@@ -1279,9 +1282,11 @@ function analyzeCase(
 
   ctx.reportError(
     node,
-    pattern.kind === "array"
-      ? "match: a match: switch can't test an array's shape; switch on its length, or use the fluent match()."
-      : "match: unsupported pattern in a match: switch (supported: literals, constants, object patterns, extractors, type tests, regexes)."
+    pattern.kind === "unsupported" && pattern.reason
+      ? `match: ${pattern.reason}`
+      : pattern.kind === "array"
+        ? "match: a match: switch can't test an array's shape; switch on its length, or use the fluent match()."
+        : "match: unsupported pattern in a match: switch (supported: literals, constants, object patterns, extractors, type tests, regexes)."
   );
   return undefined;
 }

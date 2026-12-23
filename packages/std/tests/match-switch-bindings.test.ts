@@ -104,6 +104,22 @@ export function f(t: { xs: number[] }): unknown {
     expect(r.errors).toEqual([rest, rest, rest, rest, rest, one]);
   });
 
+  it.each([
+    ["an expression", "{ a: 1 + 2 }", "unsupported pattern in a match: switch case"],
+    ["a call", "{ a: g() }", "g is not a class"],
+    ["an expression two levels down", "{ q: { a: 1 + 2 } }", "unsupported pattern"],
+    ["a pattern as an object's rest", "{ a, ...{ b } }", "the rest of an object pattern"],
+    ["the same, one level down", "{ q: { a, ...{ b } } }", "the rest of an object pattern"],
+  ])("reports %s, which it can't test or bind", (_name, pattern, message) => {
+    const r = transformAndRun(`import "@typesugar/std/syntax/match";
+declare const g: () => number;
+export function f(t: { a: number; b: number; q: { a: number; b: number } }): unknown {
+  match: switch (t) { case ${pattern}: return 1; default: return 2; }
+}
+`);
+    expect(r.errors).toEqual([expect.stringContaining(message)]);
+  });
+
   it("type-checks what it reads from an element that it tests", () => {
     const { code, diagnostics } = transformCode(
       `import "@typesugar/std/syntax/match";
