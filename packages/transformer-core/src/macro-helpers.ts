@@ -954,12 +954,14 @@ export function extractTypeInfo(
     const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
 
     // Skip methods, and a class's accessors, which hold nothing of their own.
-    // An interface's `get x(): T` declares a field.
+    // An interface's `get x(): T` declares a field, and so does `Pick<C, "x">`.
     if (
       decl &&
       (ts.isMethodDeclaration(decl) ||
         ts.isMethodSignature(decl) ||
-        (ts.isAccessor(decl) && ts.isClassLike(decl.parent)))
+        ((prop.flags & ts.SymbolFlags.Accessor) !== 0 &&
+          ts.isAccessor(decl) &&
+          ts.isClassLike(decl.parent)))
     ) {
       continue;
     }

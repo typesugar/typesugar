@@ -659,11 +659,14 @@ import { EffectEqual } from "@typesugar/effect";
 export interface P { id: number; get x(): number }
 /** @derive(EffectEqual) */
 export class C { id = 1; get x(): number { return Math.random(); } }
+/** @derive(EffectEqual) */
+export type Picked = Pick<C, "x">;
 `);
     expect(e.errors).toEqual([]);
     const m = run(e.code);
     expect(m.PEqual({ id: 1, x: 1 }, { id: 1, x: 2 })).toBe(false);
     expect(m.CEqual(new m.C(), new m.C())).toBe(true);
+    expect(m.PickedEqual({ x: 1 }, { x: 2 })).toBe(false);
   });
 
   it("schema, hash and equality all discriminate on the tag", () => {
