@@ -42,6 +42,7 @@ import {
   TS9216,
   TS9226,
 } from "@typesugar/core";
+import { warnConstantNames } from "./match-constant-names.js";
 import { missingChainArmsFix } from "./match-missing-fix.js";
 import {
   extractorErrorReported,
@@ -504,7 +505,7 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
   if (ts.isNumericLiteral(pattern)) {
     return { kind: "literal", node: pattern };
   }
-  if (ts.isStringLiteral(pattern)) {
+  if (ts.isStringLiteralLike(pattern)) {
     return { kind: "literal", node: pattern };
   }
   if (pattern.kind === ts.SyntaxKind.TrueKeyword || pattern.kind === ts.SyntaxKind.FalseKeyword) {
@@ -1216,7 +1217,7 @@ export function getPatternLiteralKey(pattern: PatternInfo): string | undefined {
   if (pattern.kind !== "literal") return undefined;
   if (pattern.key !== undefined) return pattern.key;
   const node = pattern.node;
-  if (ts.isStringLiteral(node)) return JSON.stringify(node.text);
+  if (ts.isStringLiteralLike(node)) return JSON.stringify(node.text);
   if (ts.isNumericLiteral(node)) return String(Number(node.text));
   if (node.kind === ts.SyntaxKind.TrueKeyword) return "true";
   if (node.kind === ts.SyntaxKind.FalseKeyword) return "false";
@@ -2936,6 +2937,16 @@ function expandFluentMatchInner(
     }
   }
   if (nestedUnsupported) return chainExpr;
+
+  for (const arm of arms) {
+    warnConstantNames(ctx, arm, {
+      scrutineeType: getScrutineeType(ctx, scrutinee),
+      hasElse: elseResult !== undefined,
+      binds: (id) => analyzePattern(id).kind === "variable",
+      extractorFor,
+      taken: namesInMatch,
+    });
+  }
 
   // Wave 5: Exhaustiveness check (type-driven, gracefully degrades)
   checkExhaustiveness(ctx, chainExpr, scrutinee, arms, elseResult !== undefined);
