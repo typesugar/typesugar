@@ -21,8 +21,11 @@ export interface JSDocTagArguments {
   readonly written: boolean;
   /** Where the list ends in the file, after its `)`. */
   readonly end?: number;
-  /** What a tag can't hold, and a node at its place in the file to report it at. */
-  readonly problem?: { readonly message: string; readonly at: ts.Node };
+  /**
+   * What a tag can't hold, and a node at its place in the file to report it at.
+   * `reason` is the message without its general advice, for a caller with a better one.
+   */
+  readonly problem?: { readonly message: string; readonly reason?: string; readonly at: ts.Node };
 }
 
 /**
@@ -77,7 +80,11 @@ export function readJSDocTagArguments(tag: ts.JSDocTag): JSDocTagArguments {
     const at = ts.setTextRange(ts.factory.createIdentifier(""), error);
     // So that `getSourceFile()` finds the file.
     (at as { parent: ts.Node }).parent = tag;
-    return { args: [], written: true, problem: { message: error.message, at } };
+    return {
+      args: [],
+      written: true,
+      problem: { message: error.message, reason: error.reason, at },
+    };
   }
 }
 
@@ -85,7 +92,8 @@ class NotLiteral {
   constructor(
     readonly message: string,
     readonly pos: number,
-    readonly end: number
+    readonly end: number,
+    readonly reason?: string
   ) {}
 }
 
@@ -272,12 +280,15 @@ class ArgumentReader {
       isName && written !== "null" && written !== "undefined"
         ? ` If it is text, quote it: "${written}".`
         : "";
-    throw new NotLiteral(
+    const reason =
       `A JSDoc tag can pass only string, number and boolean literals, and objects and lists of them, ` +
-        `and ${problem}.${quote} For any other expression, write @${tagName} as a decorator on a class ` +
+      `and ${problem}.`;
+    throw new NotLiteral(
+      `${reason}${quote} For any other expression, write @${tagName} as a decorator on a class ` +
         `or class member, or use a function call.`,
       start,
-      written ? end : start + 1
+      written ? end : start + 1,
+      reason
     );
   }
 

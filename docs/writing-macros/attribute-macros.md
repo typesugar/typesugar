@@ -223,6 +223,9 @@ Without `module`, a tag never runs the macro. The options decide what the tag ma
 | `takesTagArguments: true`    | `args` holds the list after the tag's name. It can hold only literals; any other expression is an error, and `expand` doesn't run. Without the option, `args` is empty and the text after the name is documentation. |
 | `expandsTaggedMembers: true` | `expand` also runs for a tag on a class member. `target` can be any member, a constructor too, so check its kind. Without the option, a tag on a member does nothing.                                                |
 
+If your decorator takes only literals too, set `tagArgumentsAdvice` to what to write instead. It replaces the
+error's general advice, which is to quote the text or use the decorator.
+
 TypeScript doesn't check a comment, so check each argument's kind, as above. Report at `decorator`, not at an
 argument: a tag's arguments have no position in the file.
 

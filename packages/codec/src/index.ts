@@ -26,4 +26,4 @@ export { createJsonCodec } from "./json-codec.js";
 
 export { createBinaryCodec, type FieldLayout } from "./binary-codec.js";
 
-export { SchemaBuilder, schema } from "./decorators.js";
+export { SchemaBuilder, codecSchema, schema } from "./decorators.js";
