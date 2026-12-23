@@ -292,6 +292,7 @@ describe("a value with a type that says it is frozen, and that nothing froze", (
     "export const f = <T extends Interval>(x: T) => <Wide {...x} />;",
     "export function f() { let wide: Bounds; wide = structuredClone(i); return wide; }",
     "console.log(structuredClone(i)); anyv.save(structuredClone(i));",
+    "const store = anyv; store.save(structuredClone(i));",
     "export const c = structuredClone(i).hi; export const d = structuredClone([1])[0];",
     "export const c = { ...structuredClone(i), hi: 3 };",
     "export const c = (Object.assign(draft, i), draft); void structuredClone(i);",
