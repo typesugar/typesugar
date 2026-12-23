@@ -386,7 +386,9 @@ function chainFix(
       : label
         ? `the block \`${label}:\` decides what this result is used for`
         : endsHere(ctx, call, results, arms.every(hasOwnType))
-          ? undefined
+          ? isOffDirective(sf, kept)
+            ? "a comment such as `eslint-disable-next-line` is about one line, and the arms get lines of their own"
+            : undefined
           : "the chain can have another type (`1 | 2` for `number`), and other code may take its type " +
             "from this result. Check that code after the fix";
   return {
@@ -397,6 +399,19 @@ function chainFix(
     doubt,
     edits,
   };
+}
+
+/** Does an arm leave the line that a comment for a linter or a compiler is about? */
+function isOffDirective(sf: ts.SourceFile, arms: readonly HandlerArm[]): boolean {
+  const lines = sf.getLineStarts();
+  return arms.some(({ node }) => {
+    const start = node.getStart(sf);
+    // An arm on a line of its own keeps it.
+    if (sf.text.slice(node.pos, start).includes("\n")) return false;
+    const { line } = sf.getLineAndCharacterOfPosition(start);
+    const around = sf.text.slice(lines[Math.max(line - 1, 0)], lines[line + 1]);
+    return /\/[/*].*(disable|ignore|expect)/.test(around);
+  });
 }
 
 /** The edits of the chain, or why a comment has no place in it. */
@@ -639,35 +654,19 @@ function endsHere(
 ): boolean {
   const { typeChecker } = ctx;
   const { parent } = node;
-  const isAll = (flags: ts.TypeFlags) =>
-    unionMembers(typeChecker.getTypeAtLocation(node)).every((t) => (t.flags & flags) !== 0);
   const outer = () => endsHere(ctx, parent, results, isPlain, isUse);
 
   if (ts.isParenthesizedExpression(parent) || ts.isSatisfiesExpression(parent)) return outer();
+  // `!1` is `false`, where `!n` is a `boolean`.
+  if (ts.isPrefixUnaryExpression(parent)) return outer();
   if (ts.isConditionalExpression(parent)) return parent.condition === node || outer();
   if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) return true;
   if (ts.isIfStatement(parent) || ts.isWhileStatement(parent) || ts.isDoStatement(parent)) {
     return true;
   }
   if (ts.isForStatement(parent)) return parent.condition === node;
-  if (ts.isPrefixUnaryExpression(parent)) return parent.operator === ts.SyntaxKind.ExclamationToken;
   if (ts.isTemplateSpan(parent)) {
-    const template = parent.parent;
-    // Not a tag's argument, nor where a template has a type of its own (`x-${"a" | "b"}`).
-    const { StringLiteral, TemplateLiteral } = ts.TypeFlags;
-    const wanted = typeChecker.getContextualType(template as ts.TemplateExpression);
-    const isConst = ts.findAncestor(template, (n) =>
-      ts.isAsExpression(n) ? ts.isConstTypeReference(n.type) : ts.isStatement(n) && "quit"
-    );
-    const isGeneric =
-      ts.isCallOrNewExpression(template.parent) &&
-      signaturesOf(typeChecker, template.parent).some((t) => t.typeParameters);
-    return (
-      !ts.isTaggedTemplateExpression(template.parent) &&
-      !isGeneric &&
-      !isConst &&
-      !(wanted ? unionMembers(wanted) : []).some((t) => t.flags & (StringLiteral | TemplateLiteral))
-    );
+    return !keepsLiteral(typeChecker, parent.parent as ts.TemplateExpression);
   }
   if (ts.isAsExpression(parent) || ts.isTypeAssertionExpression(parent)) {
     const type = typeChecker.getTypeAtLocation(parent);
@@ -684,12 +683,7 @@ function endsHere(
         isFilled(typeChecker, parent.left, results)
       );
     }
-    const isSum =
-      operator === ts.SyntaxKind.PlusToken ||
-      (operator === ts.SyntaxKind.PlusEqualsToken && parent.right === node);
-    return (
-      (isSum && isAll(StringLike)) || ((isSum || ARITHMETIC.has(operator)) && isAll(NumberLike))
-    );
+    return false;
   }
   if (ts.isCallOrNewExpression(parent)) {
     if (parent.expression === node) return false;
@@ -749,17 +743,28 @@ function signaturesOf(
   return ts.isCallExpression(call) ? callee.getCallSignatures() : callee.getConstructSignatures();
 }
 
-const ARITHMETIC: ReadonlySet<ts.SyntaxKind> = new Set([
-  ts.SyntaxKind.MinusToken,
-  ts.SyntaxKind.AsteriskToken,
-  ts.SyntaxKind.SlashToken,
-  ts.SyntaxKind.PercentToken,
-  ts.SyntaxKind.AsteriskAsteriskToken,
-  ts.SyntaxKind.LessThanToken,
-  ts.SyntaxKind.LessThanEqualsToken,
-  ts.SyntaxKind.GreaterThanToken,
-  ts.SyntaxKind.GreaterThanEqualsToken,
-]);
+/** Can `template` have a type such as `x-${"a" | "b"}`, and not `string`? */
+function keepsLiteral(checker: ts.TypeChecker, template: ts.TemplateExpression): boolean {
+  const { StringLiteral, TemplateLiteral } = ts.TypeFlags;
+  const wanted = checker.getContextualType(template);
+  if (wanted && unionMembers(wanted).some((t) => t.flags & (StringLiteral | TemplateLiteral))) {
+    return true;
+  }
+  // `T extends string` and `const T` keep it, also from inside an object or a callback.
+  const isNarrow = (t: ts.TypeParameter) =>
+    t.getConstraint() !== undefined ||
+    t.symbol.declarations?.some((d) => ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Const) ===
+      true;
+  const place = ts.findAncestor(template, (n) => {
+    if (ts.isAssertionExpression(n)) return ts.isConstTypeReference(n.type);
+    if (ts.isTaggedTemplateExpression(n)) return true;
+    if (ts.isCallOrNewExpression(n)) {
+      return signaturesOf(checker, n).some((s) => s.typeParameters?.some(isNarrow));
+    }
+    return ts.isFunctionDeclaration(n) || ts.isClassElement(n) ? "quit" : false;
+  });
+  return place !== undefined;
+}
 
 /** Is `target` declared with a type (`let x: number;`)? */
 function hasWrittenType({ typeChecker }: MacroContext, target: ts.Expression): boolean {

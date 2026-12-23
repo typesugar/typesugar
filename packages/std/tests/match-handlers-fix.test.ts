@@ -555,17 +555,16 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
       `while (${M}) log(0);`,
       `for (; ${M}; ) log(0);`,
       `export const n = ${M} ? 1 : 2;`,
-      `export const n = !${M};`,
+      `if (!${M}) log(0);`,
+      `export const n = !${M} ? 1 : 2;`,
+      `export const n: number = -${M};`,
       `export const n = \`\${${M}}\`;`,
       `declare function put(x: string): void; declare function put(x: number): void; put(\`\${${M}}\`);`,
-      `export const n = ${M} + 1;`,
-      `export const n = "a" + match(shape, ${L});`,
-      `export const n = 2 * ${M} < 3;`,
-      `sum += ${M};`,
+      `export const n = [shape].map((s) => \`\${${M}}\`);`,
       `log(${M});`,
       `class K { constructor(x: number) {} } new K(${M});`,
       // A new variable that only goes to such places.
-      `const n = ${M}; log(n); sum = n * 2;`,
+      `const n = ${M}; log(n); if (n) log(0);`,
       `const n: string | number = ${M}; log(n);`,
       `outer: for (;;) { log(${M}); break outer; }`,
     ]) {
@@ -603,9 +602,24 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
       `log\`\${${M}}\`;`,
       `export const n = \`\${match(shape, ${L})}\` as const;`,
       `declare const id: <T extends string>(x: T) => T; id(\`\${match(shape, ${L})}\`);`,
+      ...[
+        `<const>{ a: LABEL }`,
+        `keep({ a: LABEL })`,
+        `keep({ a: [shape].map(() => LABEL)[0] })`,
+        `exact([LABEL])`,
+      ].map(
+        (place) =>
+          `declare const keep: <T extends string>(o: { a: T }) => T; declare const exact: <const T>(x: T) => T; export const n = ${place.replace("LABEL", `\`\${match(shape, ${L})}\``)};`
+      ),
       `export const n: "x" | "y" = \`\${match(shape, { circle: () => "x" as const, square: () => "y" as const })}\`;`,
       `declare const many: (...xs: unknown[]) => void; many(...${M});`,
       `log(match(shape, { circle: () => 1n, square: () => 2n }) * 2n);`,
+      // `!1` is `false`.
+      `export const n = !${M};`,
+      `const n = ${M}; export const m = !n;`,
+      // Only the common places are known.
+      `export const n = ${M} + 1;`,
+      `sum += ${M};`,
       // An arm of a chain isn't checked against the type that the match goes to.
       `export const n: [number, string] = match(shape, { circle: () => [1, "a"], square: () => [2, "b"] });`,
       `export const n: (x: number) => number = match(shape, { circle: () => (x) => x, square: () => (x) => 1 });`,
@@ -623,6 +637,27 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
       );
     }
     expect(doubt(`block: { const f = () => { ${M}; }; }`)).toBe("safe");
+  });
+
+  it("only offered where an arm leaves the line of a directive", () => {
+    const [circle, square] = [`circle: () => eval("1")`, `square: () => eval("2")`];
+    const start = "export const n: number =";
+    for (const body of [
+      `// eslint-disable-next-line no-eval\n${start} match(shape, { ${circle}, ${square} });`,
+      `${start} match(shape, { ${circle}, ${square} }); // eslint-disable-line no-eval`,
+      `${start} match(shape, {\n  // @ts-expect-error\n  ${circle}, ${square},\n});`,
+      `${start} match(shape, {\n  ${circle}, ${square}, /* prettier-ignore */\n});`,
+    ]) {
+      expect(doubt(body), body).toMatch(/^The fix is only offered: a comment such as/);
+    }
+    for (const body of [
+      `${start} match(shape, {\n  // eslint-disable-next-line no-eval\n  ${circle},\n  ${square}, // eslint-disable-line no-eval\n});`,
+      `// Both are computed.\n${start} match(shape, { ${circle}, ${square} }); // see above`,
+      `// eslint-disable-next-line\nexport const m = 1;\n${start} match(shape, { ${circle}, ${square} });`,
+      `export const m = expect; ${start} match(shape, { ${circle}, ${square} });\ndeclare const expect: 1;`,
+    ]) {
+      expect(doubt(body), body).toBe("safe");
+    }
   });
 
   it("only offered where the value can be one that the type here leaves out", () => {
@@ -768,7 +803,7 @@ describe("the results are the same", () => {
       [": unknown", (m) => `return ${m};`],
       [": unknown", (m) => `${m}; return 0;`],
       [": unknown", (m) => `const n: unknown = ${m}; return n;`],
-      ["", (m) => `const n = ${m}; return [\`\${n}\`, !n];`],
+      ["", (m) => `const n = ${m}; return [\`\${n}\`, n ? 1 : 2];`],
       ["", (m) => `const n = ${m}; return n;`],
       ["", (m) => `return \`\${${m}}\`;`],
       ["", (m) => `return ${m} ? 1 : 2;`],
