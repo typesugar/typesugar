@@ -550,6 +550,28 @@ namespace N { export const key: unique symbol = Symbol(); }\n`;
     expect(why("Eq", "[own]: () => void")).toMatch(/^TS9101 .*`\[own\]`/);
   });
 
+  it("refuses a symbol key with a name that the generated code uses itself", () => {
+    const imports = `import type { Show, Debug, TypeGuard } from "typesugar";\n`;
+    const why = (tc: string, key: string, type = "number") =>
+      errorsOf(
+        `${imports}const ${key}: unique symbol = Symbol();\n` +
+          `/** @derive(${tc}) */ interface S { id: number; [${key}]: ${type} }`
+      ).join();
+    for (const [tc, key, type] of [
+      ["Eq", "b"],
+      ["Ord", "a"],
+      ["Hash", "h"],
+      ["Show", "a"],
+      ["Debug", "a"],
+      ["TypeGuard", "value"],
+      ["Clone", "a", "number[]"],
+    ]) {
+      expect(why(tc, key, type), `${tc} [${key}]`).toContain(`uses the name '${key}' itself`);
+    }
+    expect(why("Eq", "h")).toBe("");
+    expect(why("Clone", "a")).toBe("");
+  });
+
   it("an object brand holds nothing, so it doesn't stop a derive", () => {
     const brand = `declare const BRAND: unique symbol;
 type Brand<T extends string> = { readonly [BRAND]: { readonly [k in T]: true } };\n`;

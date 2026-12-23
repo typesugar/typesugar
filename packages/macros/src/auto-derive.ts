@@ -995,6 +995,19 @@ function deriveViaGeneric(
     });
     return { expression: null, trace };
   }
+  const expression = parseDerivedExpression(ctx, code);
+  const hidden = strategy.handles && hiddenSymbolKey(expression);
+  if (hidden) {
+    trace.push({
+      step: "code-generation",
+      target: `${typeclassName}<${typeName}>`,
+      result: "rejected",
+      reason:
+        `derived code can't read the field '[${hidden}]': it uses the name '${hidden}' ` +
+        `itself. Rename the symbol's constant.`,
+    });
+    return { expression: null, trace };
+  }
 
   // Scope-dependent output (field instances resolved from this file's scope,
   // possibly with an import injected into THIS pass's context) is not cached
@@ -1011,7 +1024,43 @@ function deriveViaGeneric(
     result: "found",
   });
 
-  return { expression: parseDerivedExpression(ctx, code), trace };
+  return { expression, trace };
+}
+
+/**
+ * A symbol key ({@link symbolKey}) that `code` reads where a parameter or
+ * variable of its own has the same name. The built-in strategies use no other
+ * name as a key but the indexes of their loops, `__i0`, `__i1`, ….
+ */
+function hiddenSymbolKey(code: ts.Expression): string | undefined {
+  const visit = (node: ts.Node, own: ReadonlySet<string>): string | undefined => {
+    let inside = own;
+    if (ts.isFunctionLike(node) || ts.isBlock(node) || ts.isForStatement(node)) {
+      const declared = ts.isFunctionLike(node)
+        ? node.parameters
+        : ts.isBlock(node)
+          ? node.statements.flatMap((s) =>
+              ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []
+            )
+          : node.initializer && ts.isVariableDeclarationList(node.initializer)
+            ? node.initializer.declarations
+            : [];
+      inside = new Set([
+        ...own,
+        ...declared.flatMap((d) => (ts.isIdentifier(d.name) ? [d.name.text] : [])),
+      ]);
+    }
+    const key = ts.isElementAccessExpression(node)
+      ? node.argumentExpression
+      : ts.isComputedPropertyName(node)
+        ? node.expression
+        : undefined;
+    if (key && ts.isIdentifier(key) && inside.has(key.text) && !/^__i\d+$/.test(key.text)) {
+      return key.text;
+    }
+    return ts.forEachChild(node, (child) => visit(child, inside));
+  };
+  return visit(code, new Set());
 }
 
 /**
