@@ -2943,6 +2943,7 @@ function expandFluentMatchInner(
       scrutineeType: getScrutineeType(ctx, scrutinee),
       hasElse: elseResult !== undefined,
       binds: (id) => analyzePattern(id).kind === "variable",
+      extractorFor,
       taken: namesInMatch,
     });
   }

@@ -13,60 +13,65 @@ import {
   type FixEdit,
   type MacroContext,
 } from "@typesugar/core";
+import type { ExtractorDef } from "./match-extractors.js";
 import type { CaseArm } from "./match.js";
 
 const f = ts.factory;
 
-/** A name that a pattern binds, and the types of the value there (a union's members), if known. */
+/** The types of a value: a union's members. Undefined when nothing is known of it. */
+type Members = readonly ts.Type[] | undefined;
+
+/** A name that a pattern binds, and what the value there can be. */
 interface BoundName {
   id: ts.Identifier;
-  types: readonly ts.Type[] | undefined;
+  types: Members;
 }
 
-/** A constant's name in a pattern, and the literal to write for it where that is better. */
+/** A constant's name in a pattern, and what to write for it instead where that is better. */
 interface ConstantName {
   id: ts.Identifier;
   literal: ts.Expression | undefined;
 }
 
+interface MatchNames {
+  /** Does this name bind, as a pattern? */
+  binds: (id: ts.Identifier) => boolean;
+  extractorFor: (name: ts.Identifier) => ExtractorDef | undefined;
+  /** The names in the match. */
+  taken: ReadonlySet<string>;
+}
+
 /**
  * Warn about each name that the arm's pattern binds and that is a constant's.
- * `binds` says which names bind, and `taken` are the names in the match. Not
- * where the name is meant to bind: the value can't equal the constant, or the
- * arm's own guard reads it.
+ * Not where the name is meant to bind: the value can't equal the constant, or
+ * the arm's own guard reads it.
  */
 export function warnConstantNames(
   ctx: MacroContext,
   arm: CaseArm,
-  options: {
-    scrutineeType: ts.Type | undefined;
-    hasElse: boolean;
-    binds: (id: ts.Identifier) => boolean;
-    taken: ReadonlySet<string>;
-  }
+  match: MatchNames & { scrutineeType: ts.Type | undefined; hasElse: boolean }
 ): void {
   const checker = ctx.typeChecker;
-  const constants = namesInValuePosition(
-    checker,
-    arm.pattern,
-    membersOf(checker, options.scrutineeType)
-  ).flatMap(({ id, types }): ConstantName[] => {
-    if (!options.binds(id)) return [];
-    const symbol = literalConst(checker, id);
-    if (!symbol || (arm.guard && reads(checker, arm.guard, symbol))) return [];
-    const type = checker.getTypeOfSymbol(symbol);
-    if (types && !types.some((t) => overlap(checker, t, type))) return [];
-    // A guarded arm covers no value of a closed set, so a match that lists them needs the literal.
-    const closed = types?.every((t) => (t.flags & ONE_VALUE) !== 0);
-    return [{ id, literal: closed ? literalOf(checker, type) : undefined }];
-  });
+  const constants = namesInValuePosition(checker, arm.pattern, match).flatMap(
+    ({ id, types }): ConstantName[] => {
+      const constant = match.binds(id) ? constantNamed(checker, id) : undefined;
+      if (!constant || (arm.guard && reads(checker, arm.guard, constant.symbol))) return [];
+      const { type } = constant;
+      if (types && !types.some((t) => mayEqual(checker, t, type))) return [];
+      // Where the type lists the constant's value, only the literal covers it, and takes it
+      // from the type in the arms that follow. A guard does neither.
+      const isListed = types?.some((t) => t.flags & ONE_VALUE && mayEqual(checker, t, type));
+      return [{ id, literal: isListed ? literalOf(checker, type, id) : undefined }];
+    }
+  );
   if (constants.length === 0) return;
-  const written = comparison(checker, arm, constants, options.taken);
+  const written = comparison(checker, arm, constants, match.taken);
   constants.forEach(({ id, literal }, i) => {
     const how = literal ? "write its value: " : "name the value and test it in a guard: ";
+    const name = written?.names[i] ?? "v";
     const example = literal
       ? `.case(${printFixNode(literal, ctx.sourceFile)})`
-      : `.case(v).if(v === ${id.text})`;
+      : `.case(${name}).if(${name} === ${id.text})`;
     // An arm of several lines may have comments, which don't fit on one.
     const isShort = written && written.arm.length <= MAX_SHOWN && !/[\r\n]/.test(written.arm);
     ctx
@@ -75,7 +80,9 @@ export function warnConstantNames(
       .withArgs({ name: id.text })
       .help(
         `To compare with ${id.text}, ${how}${isShort ? written.arm : example}` +
-          (literal || options.hasElse ? "" : ". If no other arm takes the rest, add .else()")
+          (literal || match.hasElse
+            ? ""
+            : ". An arm with a guard covers no value, so this match may need .else()")
       )
       // It rewrites the whole arm, so it is offered once.
       .fix(i === 0 ? written?.fix : undefined)
@@ -86,68 +93,91 @@ export function warnConstantNames(
 /** Longer than this, an arm is shown as an example of the form instead. */
 const MAX_SHOWN = 100;
 
-/** The names in `node` that are written as a value: not `{ name }`, and not `...name`. */
+/** The names in a pattern that are written as a value: not `{ name }`, and not `...name`. */
 function namesInValuePosition(
   checker: ts.TypeChecker,
-  node: ts.Expression,
-  types: readonly ts.Type[] | undefined
+  pattern: ts.Expression,
+  { scrutineeType, extractorFor }: MatchNames & { scrutineeType: ts.Type | undefined }
 ): BoundName[] {
-  if (ts.isIdentifier(node)) return [{ id: node, types }];
-  const inside = (n: ts.Expression, key?: string) =>
-    namesInValuePosition(
-      checker,
-      n,
-      key === undefined ? undefined : fieldTypes(checker, types, key)
-    );
-  if (ts.isArrayLiteralExpression(node)) {
-    const rest = node.elements.findIndex(ts.isSpreadElement);
-    return node.elements.flatMap((e, i) => {
-      if (!ts.isSpreadElement(e)) return inside(e, rest < 0 || i < rest ? String(i) : undefined);
-      return ts.isIdentifier(e.expression) ? [] : inside(e.expression);
+  const inside = (node: ts.Expression, types: Members): BoundName[] => {
+    if (ts.isIdentifier(node)) return [{ id: node, types }];
+    if (ts.isArrayLiteralExpression(node)) {
+      const rest = node.elements.findIndex(ts.isSpreadElement);
+      return node.elements.flatMap((e, i) => {
+        if (ts.isSpreadElement(e)) {
+          return ts.isIdentifier(e.expression) ? [] : inside(e.expression, undefined);
+        }
+        // After a rest, any of the elements.
+        const key = rest < 0 || i < rest ? String(i) : undefined;
+        return inside(e, fieldTypes(checker, types, key, ts.IndexKind.Number));
+      });
+    }
+    if (ts.isCallExpression(node)) {
+      const extractor = ts.isIdentifier(node.expression) && extractorFor(node.expression);
+      // `Date(d)` has no extractor, and names the whole value.
+      return node.arguments.flatMap((a, i) =>
+        inside(a, extractor ? payloadTypes(checker, extractor, types, i) : types)
+      );
+    }
+    if (!ts.isObjectLiteralExpression(node)) return [];
+    return node.properties.flatMap((p) => {
+      if (!ts.isPropertyAssignment(p)) return [];
+      const { name } = p;
+      const isKnown = ts.isIdentifier(name) || ts.isStringLiteralLike(name);
+      return inside(
+        p.initializer,
+        isKnown ? fieldTypes(checker, types, name.text, ts.IndexKind.String) : undefined
+      );
     });
-  }
-  if (ts.isCallExpression(node)) return node.arguments.flatMap((a) => inside(a));
-  if (!ts.isObjectLiteralExpression(node)) return [];
-  return node.properties.flatMap((p) => {
-    if (!ts.isPropertyAssignment(p)) return [];
-    const { name } = p;
-    return inside(
-      p.initializer,
-      ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined
-    );
-  });
+  };
+  return inside(pattern, membersOf(checker, scrutineeType));
 }
 
-/** The members of `type`, or undefined when it says nothing about the value. */
-function membersOf(
-  checker: ts.TypeChecker,
-  type: ts.Type | undefined
-): readonly ts.Type[] | undefined {
+function membersOf(checker: ts.TypeChecker, type: ts.Type | undefined): Members {
   const known = type && (checker.getBaseConstraintOfType(type) ?? type);
   if (!known || known.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return undefined;
   return known.isUnion() ? known.types : [known];
 }
 
-/** The types that field (or element) `key` has in those of `types` that have one. */
+/** The types that field `key` (any element, without one) has in those of `types` that have it. */
 function fieldTypes(
   checker: ts.TypeChecker,
-  types: readonly ts.Type[] | undefined,
-  key: string
-): readonly ts.Type[] | undefined {
-  const isIndex = /^\d+$/.test(key);
+  types: Members,
+  key: string | undefined,
+  kind: ts.IndexKind
+): Members {
   const fields = (types ?? []).flatMap((t) => {
-    const field = checker.getPropertyOfType(t, key);
-    if (field) return [membersOf(checker, checker.getTypeOfSymbol(field))];
-    const element = isIndex ? checker.getIndexTypeOfType(t, ts.IndexKind.Number) : undefined;
-    return element ? [membersOf(checker, element)] : [];
+    const field = key === undefined ? undefined : checker.getPropertyOfType(t, key);
+    const type = field ? checker.getTypeOfSymbol(field) : checker.getIndexTypeOfType(t, kind);
+    return type ? [membersOf(checker, type)] : [];
   });
   const known = fields.filter((m) => m !== undefined);
   return known.length > 0 && known.length === fields.length ? known.flat() : undefined;
 }
 
-/** Can a value of one type equal one of the other (TS2367 otherwise)? */
-function overlap(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
-  return checker.isTypeAssignableTo(a, b) || checker.isTypeAssignableTo(b, a);
+/** The types of an extractor's `i`th argument, for those of `types` that it takes. */
+function payloadTypes(
+  checker: ts.TypeChecker,
+  extractor: ExtractorDef,
+  types: Members,
+  i: number
+): Members {
+  const known = (types ?? []).flatMap(
+    (t) => membersOf(checker, extractor.payloadTyping?.(t)?.types[i]) ?? []
+  );
+  return known.length > 0 ? known : undefined;
+}
+
+/** Can a value of type `value` be the constant? */
+function mayEqual(checker: ts.TypeChecker, value: ts.Type, constant: ts.Type): boolean {
+  // What is still generic can be anything.
+  if (value.flags & ts.TypeFlags.InstantiableNonPrimitive) return true;
+  if (value.isIntersection()) {
+    // A branded string is a string when it runs.
+    const primitives = value.types.filter((t) => !(t.flags & ts.TypeFlags.Object));
+    return primitives.length > 0 && primitives.every((t) => mayEqual(checker, t, constant));
+  }
+  return checker.isTypeAssignableTo(constant, value) || checker.isTypeAssignableTo(value, constant);
 }
 
 /** Does `node` read the variable `symbol`? */
@@ -157,9 +187,12 @@ function reads(checker: ts.TypeChecker, node: ts.Node, symbol: ts.Symbol): boole
   return ts.forEachChild(node, (c) => reads(checker, c, symbol)) === true;
 }
 
-/** What `id` names, through an import. */
+/** The variable that `id` names, through an import. */
 function resolved(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
-  const symbol = checker.getSymbolAtLocation(id);
+  // The name in `{ id }` is the new object's field to the checker.
+  const symbol = ts.isShorthandPropertyAssignment(id.parent)
+    ? checker.getShorthandAssignmentValueSymbol(id.parent)
+    : checker.getSymbolAtLocation(id);
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
@@ -168,12 +201,16 @@ const ONE_VALUE =
   ts.TypeFlags.Literal | ts.TypeFlags.UniqueESSymbol | ts.TypeFlags.Null | ts.TypeFlags.Undefined;
 
 /**
- * The `const` that `id` names, when it holds one literal value. Read from the
- * declaration the name resolves to in scope (through an import too), and that
- * declaration's type: `const n: "a" | "b"` narrowed to `"a"` is no constant.
- * Nor is a `const` in its own initializer, which has no value yet.
+ * The `const` that `id` names, when it holds one known value, and that value's
+ * type. Read from the declaration the name resolves to in scope (through an
+ * import too): its type, or its initializer's, since `const MAX: number = 10`
+ * doesn't say it. `const n: "a" | "b"` narrowed to `"a"` is no constant. Nor is
+ * a `const` in its own initializer, which has no value yet.
  */
-function literalConst(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
+function constantNamed(
+  checker: ts.TypeChecker,
+  id: ts.Identifier
+): { symbol: ts.Symbol; type: ts.Type } | undefined {
   if (isSyntheticNode(id)) return undefined;
   const symbol = resolved(checker, id);
   const declaration = symbol?.valueDeclaration;
@@ -181,45 +218,51 @@ function literalConst(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | u
     !symbol ||
     !declaration ||
     !(ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) ||
-    (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const ||
-    ts.findAncestor(id, (n) => n === declaration)
+    (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const
   ) {
     return undefined;
   }
-  const isConstant =
-    (checker.getTypeOfSymbol(symbol).flags & ONE_VALUE) !== 0 ||
-    (ts.isVariableDeclaration(declaration) && isLiteral(declaration.initializer));
-  return isConstant ? symbol : undefined;
+  const variable = ts.isBindingElement(declaration)
+    ? ts.walkUpBindingElementsAndPatterns(declaration)
+    : declaration;
+  if (ts.findAncestor(id, (n) => n === variable)) return undefined;
+  const type = checker.getTypeOfSymbol(symbol);
+  if (type.flags & ONE_VALUE) return { symbol, type };
+  if (declaration !== variable || !variable.initializer) return undefined;
+  const value = checker.getTypeAtLocation(withoutCasts(variable.initializer));
+  return value.flags & ONE_VALUE ? { symbol, type: value } : undefined;
 }
 
-/** A literal as written, which `const MAX: number = 10` holds and its type doesn't say. */
-function isLiteral(e: ts.Expression | undefined): boolean {
-  if (!e) return false;
-  if (
+/** The expression inside parentheses and casts, which can say less of its value. */
+function withoutCasts(e: ts.Expression): ts.Expression {
+  while (
     ts.isParenthesizedExpression(e) ||
     ts.isAsExpression(e) ||
     ts.isSatisfiesExpression(e) ||
     ts.isTypeAssertionExpression(e)
   ) {
-    return isLiteral(e.expression);
+    e = e.expression;
   }
-  if (ts.isPrefixUnaryExpression(e)) {
-    return ts.isNumericLiteral(e.operand) || ts.isBigIntLiteral(e.operand);
-  }
-  return (
-    ts.isStringLiteralLike(e) ||
-    ts.isNumericLiteral(e) ||
-    ts.isBigIntLiteral(e) ||
-    e.kind === ts.SyntaxKind.TrueKeyword ||
-    e.kind === ts.SyntaxKind.FalseKeyword ||
-    e.kind === ts.SyntaxKind.NullKeyword
-  );
+  return e;
 }
 
-/** The literal whose type is `type`; undefined for a type with no literal, such as an enum member. */
-function literalOf(checker: ts.TypeChecker, type: ts.Type): ts.Expression | undefined {
-  const node = checker.typeToTypeNode(type, undefined, ts.NodeBuilderFlags.NoTruncation);
-  return node && ts.isLiteralTypeNode(node) ? node.literal : undefined;
+/**
+ * The pattern for the one value of `type`, written at `at`. Undefined where a
+ * pattern can't be written: a bigint, a symbol, an enum that isn't in scope.
+ */
+function literalOf(checker: ts.TypeChecker, type: ts.Type, at: ts.Node): ts.Expression | undefined {
+  if (type.flags & ts.TypeFlags.Undefined) return f.createIdentifier("undefined");
+  if (type.flags & ts.TypeFlags.BigIntLiteral) return undefined;
+  const node = checker.typeToTypeNode(type, at, ts.NodeBuilderFlags.NoTruncation);
+  if (!node) return undefined;
+  if (ts.isLiteralTypeNode(node)) return node.literal;
+  // `Role.Admin`
+  if (!ts.isTypeReferenceNode(node) || !ts.isQualifiedName(node.typeName)) return undefined;
+  const asValue = (name: ts.EntityName): ts.Expression =>
+    ts.isIdentifier(name)
+      ? f.createIdentifier(name.text)
+      : f.createPropertyAccessExpression(asValue(name.left), name.right.text);
+  return asValue(node.typeName);
 }
 
 /**
@@ -234,7 +277,7 @@ function comparison(
   arm: CaseArm,
   constants: readonly ConstantName[],
   taken: ReadonlySet<string>
-): { arm: string; fix: DiagnosticFix } | undefined {
+): { arm: string; names: readonly string[]; fix: DiagnosticFix } | undefined {
   const { pattern, guard } = arm;
   const caseCall = pattern.parent;
   const last = guard ? guard.parent : caseCall;
@@ -287,6 +330,7 @@ function comparison(
   }
   return {
     arm: `.${text}`,
+    names: written.map((w) => w.text),
     fix: {
       id: "compare-with-constant",
       description: `Compare with ${constants.map((c) => c.id.text).join(", ")}`,

@@ -91,6 +91,7 @@ export const f = (role: string) => match(role).case(ADMIN).then("is " + ADMIN).e
     ["a type", `type N = "a";`],
     ["a wider computed value", `const N: string = String(1);`],
     ["any member of an enum", `enum E { A = "abc".length }\ndeclare const N: E;`],
+    ["a field of a literal", `const { length: N } = "abc";`],
     ["nothing", ``],
   ])("says nothing about a name that is %s", (_, declaration) => {
     expect(warned(arm("N", declaration))).toEqual([]);
@@ -123,13 +124,24 @@ export const f = (role: string) => match(role).case(ADMIN).then("is " + ADMIN).e
       warned(`const id = "main";
 const wide: string = "main";
 const n = 1;
+enum E { A = 1, B }
+const inEnum = E.A;
 type Shape = { kind: "a"; id: number } | { kind: "b"; id: string; at: [string, number] };
-export const f = <T extends string, U>(x: ${type}) => match(x).case(${pattern}).then(1).else(0);`);
+export const f = <T extends string, N extends number, U>(x: ${type}) => match(x).case(${pattern}).then(1).else(0);`);
     for (const [type, pattern] of [
       ["number", "id"],
       ["boolean | null", "id"],
       ['"admin" | "user"', "id"],
+      ['"admin" | "user"', "wide"],
+      ["N", "id"],
+      ["number & { brand: 1 }", "id"],
+      ["{ b: 1 } & { c: 2 }", "id"],
       ["{ a: number }", "{ a: id }"],
+      ["{ a: number }", '{ "a": id }'],
+      ["Record<string, number>", "{ a: id }"],
+      ["number[]", "[..._, id]"],
+      ["Date", "Date(id)"],
+      ["E.B", "inEnum"],
       ["{ a: { b: number }[] }", "{ a: [{ b: id }] }"],
       ["[string, number]", "[n, id]"],
       ["Shape", "{ at: [n, id] }"],
@@ -140,11 +152,21 @@ export const f = <T extends string, U>(x: ${type}) => match(x).case(${pattern}).
       ["string", "id"],
       ["number | string", "id"],
       ["any", "id"],
+      ["{}", "id"],
       ["T", "id"],
+      ["U", "id"],
+      ["U | null", "id"],
+      ["{ a: U }", "{ a: id }"],
+      ["U[]", "[id]"],
+      ["U[keyof U]", "id"],
+      ["string & { brand: 1 }", "id"],
+      ["`${string}n`", "id"],
+      ["Record<string, string> | { a: boolean }", "{ a: id }"],
+      ["string | Date", "String(id)"],
       ['"main" | "user"', "id"],
       ["Shape", "{ id: id }"],
       ["Shape", "{ kind: _, at: [id, _] }"],
-      ["{ a?: string }", '{ "a": id }'],
+      ["{ a?: string }", "{ a: id }"],
       ["string[]", "[_, id]"],
       ["[number, number, string]", "[...most, id]"],
       ["{ b: string }[]", "[{ b: id }]"],
@@ -154,13 +176,32 @@ export const f = <T extends string, U>(x: ${type}) => match(x).case(${pattern}).
       expect(at(type, pattern), `${type}: ${pattern}`).toEqual(["id"]);
     }
     expect(at('"main" | "user"', "wide")).toEqual(["wide"]);
-    expect(at("number", "wide")).toEqual([]);
+    for (const type of ["E", "1 | 2", "number"]) {
+      expect(at(type, "inEnum"), type).toEqual(["inEnum"]);
+    }
+  });
+
+  it("knows what an extractor takes out", () => {
+    const at = (type: string, pattern: string) =>
+      warned(`import { type Option, type Either, Some, Right } from "@typesugar/fp";
+const id = "main";
+export const f = (x: ${type}) => match(x).case(${pattern}).then(1).else(0);`);
+    expect(at("Option<number>", "Some(id)")).toEqual([]);
+    expect(at("Option<{ a: number }>", "Some({ a: id })")).toEqual([]);
+    expect(at("Either<string, number>", "Right(id)")).toEqual([]);
+    expect(at("Option<string>", "Some(id)")).toEqual(["id"]);
+    expect(at("Either<number, string>", "Right(id)")).toEqual(["id"]);
+    expect(at("any", "Some(id)")).toEqual(["id"]);
   });
 
   it("is not about a name that the arm's guard reads", () => {
     const chain = (guard: string) => `const n = 0;
+const big = (o: { n: number }) => o.n > 5;
 export const f = (x: number, o: { n: number }) => match(x).case(n).if(${guard}).then("big " + n).else("small");`;
-    expect(warned(chain("n > 5"))).toEqual([]);
+    for (const guard of ["n", "n > 5", "x > 1 && (n + 1) * 2 > 5", "big({ n })"]) {
+      expect(warned(chain(guard)), guard).toEqual([]);
+    }
+    expect(warned(chain("big({ n: x })"))).toEqual(["n"]);
     expect(warned(chain("o.n > x"))).toEqual(["n"]);
   });
 
@@ -169,6 +210,11 @@ export const f = (x: number, o: { n: number }) => match(x).case(n).if(${guard}).
       warned(
         `export const ok = match({ k: 1 } as { k: unknown }).case({ k: ok }).then(true).else(true);`
       )
+    ).toEqual([]);
+    expect(
+      warned(`export const { ok } = match({ k: 1 } as { k: unknown })
+  .case({ k: ok }).then({ ok: true } as const)
+  .else({ ok: true } as const);`)
     ).toEqual([]);
   });
 
@@ -232,6 +278,8 @@ export const f = (x: unknown) => match(x).case(ADMIN).then(1).else(0);`);
     ["a number", "1 | -1", `-1`, "ADMIN", `-1`, [1, -1]],
     ["a boolean", "boolean", `true`, "ADMIN", `true`, [false, true]],
     ["null", '"user" | null', `null`, "ADMIN", `null`, ["user", null]],
+    ["undefined", '"user" | undefined', `undefined`, "ADMIN", `undefined`, ["user", undefined]],
+    ["a wider const", '"admin" | "user"', `<string>"admin"`, "ADMIN", `"admin"`, ["user", "admin"]],
   ])(
     "writes the literal where the type lists the values: %s",
     (_, type, value, pattern, literal, [first, second]) => {
@@ -245,11 +293,28 @@ export const f = (x: ${type}) => match(x).case(${JSON.stringify(first)}).then("f
     }
   );
 
-  it("compares in a guard where the type lists values that have no literal", () => {
-    const out = fixed(`enum E { A, B }
-const N = E.A;
-export const f = (x: E) => match(x).case(N).then(1).else(0);`);
-    expect(out).toContain(".case(v).if(v === N)");
+  it("writes the member of an enum that is in scope, and a guard for what no pattern can say", () => {
+    const at = (declarations: string, type: string) =>
+      fixed(`${declarations}
+export const f = (x: ${type}) => match(x).case(N).then(1).else(0);`);
+    expect(at(`enum E { A, B }\nconst N = E.A;`, "E")).toContain(".case(E.A).then(1)");
+    expect(at(`namespace M { export enum E { A, B } }\nconst N = M.E.A;`, "M.E")).toContain(
+      ".case(M.E.A).then(1)"
+    );
+    expect(at(`enum E { "a b", B }\nconst N = E["a b"];`, "E")).toContain(".case(v).if(v === N)");
+    expect(at(`const N = 2n;`, "1n | 2n")).toContain(".case(v).if(v === N)");
+    expect(at(`const N = -2n;`, "1n | -2n")).toContain(".case(v).if(v === N)");
+  });
+
+  it("writes the literal where the type lists it beside types with more values", () => {
+    const out = fixed(`const NONE = null;
+export const f = (x: string | null) => match(x).case(NONE).then(0).case(s).then(s.length);`);
+    expect(out).toContain(".case(null).then(0)");
+    const { f } = transformAndRun(out).exports as { f: (x: string | null) => number };
+    expect([f(null), f("abc")]).toEqual([0, 3]);
+    const other = `const N = "a";
+export const f = (x: string | null) => match(x).case(N).then(1).else(0);`;
+    expect(fixed(other)).toContain(".case(v).if(v === N)");
   });
 
   it("writes a literal and a guard in one arm", () => {
@@ -265,9 +330,9 @@ export const f = (x: U) => match(x).case({ role: ADMIN, n: ONE }).if(x.n > 0).th
       diagnose(`${HEADER}const ADMIN = "admin";
 export const f = (x: string) => match(x).case(ADMIN).then(1)${end};`).map((d) => d.message)[0];
     expect(help("")).toContain(
-      ".case(v).if(v === ADMIN). If no other arm takes the rest, add .else()"
+      ".case(v).if(v === ADMIN). An arm with a guard covers no value, so this match may need .else()"
     );
-    expect(help(".else(0)")).not.toContain("add .else()");
+    expect(help(".else(0)")).not.toContain("may need .else()");
   });
 
   it("compares when it runs", () => {
@@ -296,6 +361,9 @@ export const f = (u: { role: string; id: number }) => match(u)
     const lines = help("{\n    role: ADMIN, // the role\n    id,\n  }");
     expect(lines).toContain(".case(v).if(v === ADMIN)");
     expect(lines).not.toContain("the role");
+    const named = diagnose(`${HEADER}const v = "admin";
+export const f = (x: unknown) => match(x).case({\n  role: v,\n}).then(1).else(0);`);
+    expect(named[0].message).toContain(".case(v2).if(v2 === v)");
     const long = help(`{ role: ADMIN, ${"field: _, ".repeat(12)} }`);
     expect(long).toContain(".case(v).if(v === ADMIN)");
     expect(long).not.toContain("field");
