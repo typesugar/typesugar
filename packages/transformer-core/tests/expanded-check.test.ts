@@ -565,6 +565,23 @@ export const generic = <T>(x: T) => [x as unknown, x!, x satisfies unknown];
     }
   });
 
+  it("reports what the host found where the text as written has it", () => {
+    const { reported } = run({
+      a: types,
+      b: types + companion,
+      pairs: [],
+      options,
+      extra: { unerasable: () => [{ start: types.indexOf("name"), length: 4 }] },
+    });
+    expect(reported).toEqual(["TS1294@name"]);
+  });
+
+  it("reports nothing with `noCheck`, as TypeScript", () => {
+    const a = "export enum Colour { Red }\n" + types;
+    const given = { a, b: a + companion, pairs: [], options: { ...options, noCheck: true } };
+    expect(run(given).reported).toEqual([]);
+  });
+
   it("applies the directives and `@ts-nocheck` of the source", () => {
     const own = "// @ts-expect-error erased by our build\nexport enum Colour { Red }\n";
     for (const [a, expected] of [

@@ -105,6 +105,7 @@ export {
 export {
   checkExpandedProgram,
   placementInSource,
+  notErasable,
   unerasableSyntax,
   NOT_ERASABLE,
   type CheckExpandedProgramParams,

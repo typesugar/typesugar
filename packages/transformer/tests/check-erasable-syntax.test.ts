@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { createPipeline } from "../src/pipeline.js";
 import { TsServer, hasPluginBuild, writePluginProbe } from "./tsserver-harness.js";
@@ -90,6 +91,24 @@ export enum After { // not erasable
   One,
 }
 `,
+  "both.ts": `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+export interface Functor<F> {
+  map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
+}
+export const sums = let: { a << [1, 2] } yield: { a + 1 };
+export class Box {
+  constructor(private readonly value: number) {} // not erasable
+}
+`,
+  // As written, TypeScript reads the rest of this file as a part of the template.
+  "template.ts": `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+export const label = \`total \${let: { a << [1, 2] } yield: { a + 1 }} items\`;
+export enum Last { // not erasable
+  One,
+}
+`,
 };
 
 describe.skipIf(!fs.existsSync(cliPath))("erasableSyntaxOnly", () => {
@@ -118,13 +137,22 @@ describe.skipIf(!fs.existsSync(cliPath))("erasableSyntaxOnly", () => {
   });
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
+  const expectedIn = (name: string, text: string, linesTooLow = 0): string[] =>
+    text
+      .split("\n")
+      .flatMap((line, i) =>
+        line.includes("// not erasable") ? [`TS1294 ${name}:${i + 1 + linesTooLow}`] : []
+      );
   const expected = Object.entries(FILES)
-    .flatMap(([name, text]) =>
-      text
-        .split("\n")
-        .flatMap((line, i) => (line.includes("// not erasable") ? [`TS1294 ${name}:${i + 1}`] : []))
-    )
+    .flatMap(([name, text]) => expectedIn(name, text))
     .sort();
+  const placesOf = (errors: readonly ts.Diagnostic[]) =>
+    errors
+      .map((d) => {
+        const line = d.file!.getLineAndCharacterOfPosition(d.start!).line + 1;
+        return `TS${d.code} ${path.basename(d.file!.fileName)}:${line}`;
+      })
+      .sort();
 
   it.each([[[]], [["--strict"]], [["--check=expanded"]]])("check %j", (flags) => {
     const { stdout, stderr } = spawnSync(process.execPath, [cliPath, "check", ...flags], {
@@ -134,20 +162,48 @@ describe.skipIf(!fs.existsSync(cliPath))("erasableSyntaxOnly", () => {
     });
     const errors = [...(stdout + stderr).matchAll(/(\w+\.ts)\((\d+),\d+\): error (TS\d+)/g)];
     // The source check places every error in a file with `F<A>` one line too low.
-    const places = errors.map((m) => `${m[3]} ${m[1]}:${m[2]}`);
-    const known = flags.length === 0 ? /rewritten/ : /^$/;
-    expect(places.filter((p) => !known.test(p)).sort()).toEqual(
-      expected.filter((p) => !known.test(p))
+    const isTooLow = (name: string) => flags.length === 0 && FILES[name].includes("F<A>");
+    expect(errors.map((m) => `${m[3]} ${m[1]}:${m[2]}`).sort()).toEqual(
+      Object.entries(FILES)
+        .flatMap(([name, text]) => expectedIn(name, text, isTooLow(name) ? 1 : 0))
+        .sort()
     );
   });
 
   it.each([true, "incremental"] as const)("a bundler plugin's `strict: %j`", (strict) => {
     const errors = createPipeline(path.join(dir, "tsconfig.json"), { strict }).strictTypecheck();
-    const places = errors.map((d) => {
-      const line = d.file!.getLineAndCharacterOfPosition(d.start!).line + 1;
-      return `TS${d.code} ${path.basename(d.file!.fileName)}:${line}`;
+    expect(placesOf(errors)).toEqual(expected);
+  });
+
+  it('`strict: "incremental"` after an edit that expands to the same code', () => {
+    const file = path.join(dir, "casts.ts");
+    let text = FILES["casts.ts"];
+    const pipeline = createPipeline(path.join(dir, "tsconfig.json"), {
+      strict: "incremental",
+      readFile: (name) => (path.normalize(name) === file ? text : ts.sys.readFile(name)),
     });
-    expect(places.sort()).toEqual(expected);
+    const inCasts = () => placesOf(pipeline.strictTypecheck()).filter((p) => /casts/.test(p));
+    expect(inCasts()).toEqual(expectedIn("casts.ts", text));
+    for (const edited of [
+      // The macro discards the cast; the blank line moves the error further down.
+      text.replace("comptime(() => 1 + 2);", "comptime(() => <number>1 + 2); // not erasable\n"),
+      text,
+    ]) {
+      text = edited;
+      pipeline.invalidate(file);
+      expect(inCasts()).toEqual(expectedIn("casts.ts", text));
+    }
+  });
+
+  it("the disk cache keeps them", () => {
+    const strictCheck = () =>
+      createPipeline(path.join(dir, "tsconfig.json"), {
+        strict: true,
+        diskCache: path.join(dir, "cache"),
+      }).strictTypecheck();
+    const first = placesOf(strictCheck());
+    expect(first).toEqual(expected);
+    expect(placesOf(strictCheck())).toEqual(first);
   });
 
   it.skipIf(!hasPluginBuild)("the editor", async () => {

@@ -64,7 +64,11 @@ export function composeSourceMapChain(
   if (validMaps.length === 0) return null;
   if (validMaps.length === 1) return validMaps[0];
 
-  const composed = remapping(validMaps, () => null);
+  // They are all about one file. A map made without its name (the `F<A>` rewrite's) has
+  // the source "", which remapping takes for no source: it would drop every segment.
+  const name = validMaps.flatMap((m) => m.sources).find((s) => s) ?? "source.ts";
+  const named = validMaps.map((m) => ({ ...m, sources: m.sources.map((s) => s || name) }));
+  const composed = remapping(named, () => null);
 
   return {
     version: 3,

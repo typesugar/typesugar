@@ -33,8 +33,8 @@
  * 8. Discarded code: where a macro dropped user code from its output, A's
  *    semantic diagnostics inside that code are reported (through
  *    `filterDiscarded`); A's semantic check runs only for those files.
- * 9. `erasableSyntaxOnly` is about the source as written: TS1294 is read from
- *    its syntax, and B's own, which also has the namespaces of generated
+ * 9. `erasableSyntaxOnly` is about the source: TS1294 is read from the syntax
+ *    of A's text, and B's own, which also has the namespaces of generated
  *    companions, is dropped.
  *
  * @internal Shared by the CLI, the unplugin pipeline and `transformCode`;
@@ -114,6 +114,13 @@ export interface CheckExpandedProgramParams {
    * with it.
    */
   readonly usedDirectives?: (key: string) => readonly number[] | undefined;
+  /**
+   * Policy 9: what `erasableSyntaxOnly` rejects in a file (`unerasableSyntax`),
+   * in the text as written. Default: read from A's text and mapped. A host
+   * whose expansion maps to the text as written has no map for A's text here,
+   * and keeps this with the expansion.
+   */
+  readonly unerasable?: (key: string) => readonly ts.TextSpan[] | undefined;
   /** Keys of the files whose diagnostics are collected (default: all, with global ones). */
   readonly files?: ReadonlySet<string>;
   /**
@@ -165,17 +172,31 @@ const UNUSED_BINDING_CODES = new Set([6133, 6192, 6196, 6198]);
 /** "This syntax is not allowed when 'erasableSyntaxOnly' is enabled." */
 export const NOT_ERASABLE = 1294;
 
+/** The TS1294 at `span` of `file`. */
+export function notErasable(file: ts.SourceFile | undefined, span: ts.TextSpan): ts.Diagnostic {
+  return {
+    category: ts.DiagnosticCategory.Error,
+    code: NOT_ERASABLE,
+    file,
+    start: span.start,
+    length: span.length,
+    messageText: "This syntax is not allowed when 'erasableSyntaxOnly' is enabled.",
+  };
+}
+
 /**
- * Policy 9: the TS1294s of `file`, at the places where TypeScript's checker puts
- * them. It decides by the syntax alone, so nothing has to be checked or mapped.
+ * Policy 9: what `erasableSyntaxOnly` rejects in `file`, at the places where
+ * TypeScript's checker reports it. The checker decides by the syntax too.
  */
 export function unerasableSyntax(
   file: ts.SourceFile,
   options: ts.CompilerOptions
-): ts.Diagnostic[] {
+): readonly ts.TextSpan[] {
   // `// @ts-nocheck`
   const { checkJsDirective } = file as { checkJsDirective?: { enabled: boolean } };
-  if (checkJsDirective?.enabled === false) return [];
+  if (!options.erasableSyntaxOnly || options.noCheck || checkJsDirective?.enabled === false) {
+    return [];
+  }
 
   const found: Array<[start: number, end: number]> = [];
   const reported = (n: ts.Node, ambient: boolean): ts.Node | undefined => {
@@ -197,16 +218,7 @@ export function unerasableSyntax(
     if (ts.isTypeAssertionExpression(n)) found.push([n.getStart(file), n.expression.pos]);
     ts.forEachChild(n, (child) => void nodes.push([child, ambient]));
   }
-  return found
-    .sort(([a], [b]) => a - b)
-    .map(([start, end]) => ({
-      category: ts.DiagnosticCategory.Error,
-      code: NOT_ERASABLE,
-      file,
-      start,
-      length: end - start,
-      messageText: "This syntax is not allowed when 'erasableSyntaxOnly' is enabled.",
-    }));
+  return found.sort(([a], [b]) => a - b).map(([start, end]) => ({ start, length: end - start }));
 }
 
 /** Does this namespace exist at run time? One of types only doesn't. */
@@ -632,10 +644,12 @@ export function checkExpandedProgram(
     erasabilityFromSource.add(k);
     // The source check reports A's.
     if (params.keepAtProgramPosition) continue;
-    const isWritten = entry.mapsTo === "written";
-    const found = unerasableSyntax(isWritten ? writtenFile(aFile) : aFile, B.getCompilerOptions());
-    for (const d of found) {
-      const result = isWritten ? d : atWritten(d, aFile, d.start!, d.length!);
+    const found =
+      params.unerasable?.(k)?.map((span) => notErasable(writtenFile(aFile), span)) ??
+      unerasableSyntax(aFile, B.getCompilerOptions()).map((span) =>
+        atWritten(notErasable(aFile, span), aFile, span.start, span.length)
+      );
+    for (const result of found) {
       const st = directiveStateOf(directiveFiles, result.file!);
       if (st && suppressedByDirective(st, result)) {
         dropped.push({ diagnostic: result, reason: "directive" });

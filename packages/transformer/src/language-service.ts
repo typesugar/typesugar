@@ -49,9 +49,9 @@ import {
 import {
   ensureTypeRewriteProviders,
   NOT_ERASABLE,
+  notErasable,
   placementInSource,
   survivingMemberDiagnostics,
-  unerasableSyntax,
 } from "@typesugar/transformer-core";
 import { hashContent } from "./cache.js";
 import {
@@ -1185,14 +1185,12 @@ function init(modules: { typescript: typeof ts }) {
       program: ts.Program | undefined,
       fileName: string
     ): ts.Diagnostic[] | undefined {
-      const options = program?.getCompilerOptions();
-      if (!options?.erasableSyntaxOnly) return undefined;
       const result = programTransform(fileName);
-      if (!result?.changed) return undefined;
+      if (!result?.changed || !result.unerasable) return undefined;
       const written = parseWritten(fileName, result.original);
-      return unerasableSyntax(written, options)
-        .filter((d) => !directiveAbove(written, d.start!))
-        .map((d) => ({ ...d, file: program!.getSourceFile(fileName) }));
+      return result.unerasable
+        .filter((span) => !directiveAbove(written, span.start))
+        .map((span) => notErasable(program?.getSourceFile(fileName), span));
     }
 
     /**
