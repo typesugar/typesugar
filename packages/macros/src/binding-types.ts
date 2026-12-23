@@ -1,0 +1,175 @@
+/**
+ * The types of expressions that use the bindings of a `let:` block. Nothing
+ * declares those until the block is expanded, so the checker gives them, and
+ * what is read from them, the type `any`.
+ */
+
+import * as ts from "typescript";
+import { isSyntheticNode } from "@typesugar/core";
+import { isTypeReference, matchTypeParameters, mentions } from "./type-arguments.js";
+
+/** Reports `type` for a place of `parameter`: undefined when it isn't known. */
+type Report = (parameter: ts.Type, type: ts.Type | null | undefined, taken: boolean) => void;
+
+/** Reads the types of one call's arguments. */
+export class BindingTypes {
+  /** The types of names, by what they are declared or bound with. Undefined while one is read. */
+  private readonly names = new Map<ts.Node, ts.Type | undefined>();
+
+  constructor(private readonly checker: ts.TypeChecker) {}
+
+  /** {@link matchTypeParameters} of the type `declared` for a parameter, and the argument `value`. */
+  match(declared: ts.Type, value: ts.Expression, report: Report): void {
+    const { checker } = this;
+    const literal = ts.isParenthesizedExpression(value) ? value.expression : value;
+    const there = checker.getNonNullableType(declared);
+    if (
+      !isSyntheticNode(literal) &&
+      ts.isObjectLiteralExpression(literal) &&
+      !literal.properties.some(ts.isSpreadAssignment)
+    ) {
+      const values = literal.properties.map((p) =>
+        ts.isPropertyAssignment(p) ? p.initializer : ts.isShorthandPropertyAssignment(p) && p.name
+      );
+      const names = literal.properties.map((p) => p.name && checker.getSymbolAtLocation(p.name));
+      for (const property of there.getProperties()) {
+        const type = checker.getTypeOfSymbol(property);
+        const given = values[names.findIndex((n) => n?.name === property.name)];
+        if (given) this.match(type, given, report);
+        else matchTypeParameters(checker, type, undefined, report);
+      }
+      if (there.getProperties().length > 0) return;
+    }
+    const element = checker.isArrayType(there) && there.getNumberIndexType();
+    if (element && !isSyntheticNode(literal) && ts.isArrayLiteralExpression(literal)) {
+      for (const e of literal.elements) {
+        if (ts.isSpreadElement(e)) this.match(declared, e.expression, report);
+        else this.match(element, e, report);
+      }
+      return;
+    }
+    matchTypeParameters(checker, declared, this.typeOf(value), report);
+  }
+
+  /** The type of `e`, or undefined when it can't be told, or is `any`. */
+  private typeOf(e: ts.Expression): ts.Type | undefined {
+    const { checker } = this;
+    if (isSyntheticNode(e)) return undefined;
+    if (ts.isParenthesizedExpression(e)) return this.typeOf(e.expression);
+    if (ts.isNonNullExpression(e)) {
+      const type = this.typeOf(e.expression);
+      return type && checker.getNonNullableType(type);
+    }
+    const type = checker.getTypeAtLocation(e);
+    if (!mentions(checker, type, ts.TypeFlags.Any)) return type;
+    if (ts.isIdentifier(e)) return this.typeOfName(e);
+    if (ts.isAwaitExpression(e)) {
+      const promised = this.typeOf(e.expression);
+      return promised && checker.getAwaitedType(promised);
+    }
+    if (ts.isPropertyAccessExpression(e))
+      return e.questionDotToken ? undefined : this.typeOfMember(e);
+    if (ts.isCallExpression(e) && ts.isPropertyAccessExpression(e.expression)) {
+      return this.fromSignatures(e.expression, (signature) => signature.getReturnType());
+    }
+    return undefined;
+  }
+
+  private typeOfMember({ expression, name }: ts.PropertyAccessExpression): ts.Type | undefined {
+    const on = this.typeOf(expression);
+    const member = on && this.checker.getPropertyOfType(on, name.text);
+    return member && this.checker.getTypeOfSymbol(member);
+  }
+
+  /** What `read` gives for each signature of a method, if that is one type and the call has no part in it. */
+  private fromSignatures(
+    method: ts.PropertyAccessExpression,
+    read: (signature: ts.Signature) => ts.Type | undefined
+  ): ts.Type | undefined {
+    const signatures = this.typeOfMember(method)?.getCallSignatures() ?? [];
+    const [type, ...others] = signatures.map((signature) => {
+      const own = signature.getTypeParameters() ?? [];
+      const type = read(signature);
+      let fixed = true;
+      if (type) {
+        matchTypeParameters(this.checker, type, undefined, (p) => (fixed &&= !own.includes(p)));
+      }
+      return fixed ? type : undefined;
+    });
+    return others.every((t) => t === type) ? type : undefined;
+  }
+
+  private typeOfName(name: ts.Identifier): ts.Type | undefined {
+    const symbol = this.checker.getSymbolAtLocation(name);
+    const from = symbol ? symbol.valueDeclaration : bindingOf(name);
+    if (!from || isSyntheticNode(from) || this.names.has(from)) return from && this.names.get(from);
+    this.names.set(from, undefined);
+    const type = ts.isBinaryExpression(from)
+      ? this.typeOfBinding(from)
+      : ts.isVariableDeclaration(from) && !from.type && from.initializer
+        ? this.typeOf(from.initializer)
+        : ts.isParameter(from) && !from.type
+          ? this.typeOfCallbackParameter(from)
+          : undefined;
+    this.names.set(from, type);
+    return type;
+  }
+
+  /** `b` in `b << value`, one of what `value` holds, and in `b = value`. */
+  private typeOfBinding({ operatorToken, right }: ts.BinaryExpression): ts.Type | undefined {
+    const type = this.typeOf(right);
+    if (!type || operatorToken.kind === ts.SyntaxKind.EqualsToken) return type;
+    const args =
+      type.aliasTypeArguments ??
+      (isTypeReference(type) ? this.checker.getTypeArguments(type) : undefined);
+    return type.getNumberIndexType() ?? args?.[args.length - 1];
+  }
+
+  /** `x` in `b.map((x) => f(x))`. */
+  private typeOfCallbackParameter(parameter: ts.ParameterDeclaration): ts.Type | undefined {
+    const { checker } = this;
+    const fn = parameter.parent;
+    const call = fn.parent;
+    if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) {
+      return undefined;
+    }
+    const at = call.arguments.findIndex((arg) => arg === fn);
+    return this.fromSignatures(call.expression, (signature) => {
+      const callback = signature.getParameters()[at];
+      const [taken] = callback
+        ? checker.getNonNullableType(checker.getTypeOfSymbol(callback)).getCallSignatures()
+        : [];
+      const own = taken?.getParameters()[fn.parameters.indexOf(parameter)];
+      return own && checker.getTypeOfSymbol(own);
+    });
+  }
+}
+
+/**
+ * What a `let:` block binds the undeclared `name` with: `name << xs`, or
+ * `name = x`. By its spelling, as the block's expansion binds it.
+ */
+function bindingOf(name: ts.Identifier): ts.BinaryExpression | undefined {
+  const { LessThanLessThanToken, EqualsToken } = ts.SyntaxKind;
+  let bound: ts.BinaryExpression | undefined;
+  const search = (node: ts.Node): void => {
+    if (node.pos >= name.pos || ts.isFunctionLike(node)) return;
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === LessThanLessThanToken ||
+        node.operatorToken.kind === EqualsToken) &&
+      ts.isIdentifier(node.left) &&
+      node.left.text === name.text &&
+      node.end <= name.pos
+    ) {
+      bound = node;
+    }
+    ts.forEachChild(node, search);
+  };
+  for (let scope: ts.Node = name; scope.parent && !bound; scope = scope.parent) {
+    if (ts.isBlock(scope.parent) || ts.isSourceFile(scope.parent)) {
+      scope.parent.statements.filter(ts.isLabeledStatement).forEach(search);
+    }
+  }
+  return bound;
+}

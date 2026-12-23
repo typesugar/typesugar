@@ -66,6 +66,8 @@ import {
   buildInstanceReferenceAt,
   findInstanceForArguments,
   restArgumentsFit,
+  onlyForSameType,
+  type ResolvedInstance,
 } from "./instance-resolver.js";
 import {
   isTypeReference,
@@ -74,13 +76,14 @@ import {
   mentionsTypeParameter,
   namesType,
   isEmptyValue,
+  holdsUnknown,
   sameTypeArgument,
   servesFor,
   typeclassArguments,
   typeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
-import { readsBindingsOnly } from "./any-source.js";
+import { BindingTypes } from "./binding-types.js";
 import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
@@ -285,7 +288,7 @@ function declaredArguments(
 function findInImplicitScope(
   checker: ts.TypeChecker,
   scope: ImplicitScope,
-  { typeclass, wanted, target }: ImplicitRequest
+  { typeclass, wanted, target, passed, given }: ImplicitRequest
 ): { readonly entries: readonly ImplicitScopeEntry[]; readonly assumed: boolean } {
   const [{ type }, ...rest] = wanted;
   const entries = [...scope.entries]
@@ -323,7 +326,20 @@ function findInImplicitScope(
     if (serves && !inner) found.push(entry);
   }
   const assumed = wanted.some((w) => w.type && mentions(checker, w.type, unknownFlags(w)));
-  if (type.flags & unknownFlags(wanted[0])) return { entries: found, assumed };
+  if (assumed) {
+    const says = (entry: ImplicitScopeEntry) =>
+      given([entry.type!, ...(entry.rest ?? [])], (own, given) =>
+        [own, given].some((t) => mentions(checker, t, ts.TypeFlags.Any))
+          ? undefined
+          : same(own, given) || isMadeFrom(checker, own, { type: given, by: "call" })
+      );
+    const right = found.filter((entry) => says(entry) === true);
+    if (right.length > 0) return { entries: right, assumed: false };
+    if (passed !== "inside" && mentions(checker, type, unknownFlags(wanted[0]))) {
+      return { entries: [], assumed: false };
+    }
+    return { entries: found.filter((entry) => says(entry) === undefined), assumed };
+  }
   // A narrowed `B` of `B extends A` is an `A` too: the nearer type is meant.
   const nearer = (a: ImplicitScopeEntry, b: ImplicitScopeEntry) =>
     checker.isTypeAssignableTo(a.type!, b.type!) && !checker.isTypeAssignableTo(b.type!, a.type!);
@@ -382,14 +398,30 @@ interface ImplicitRequest {
   readonly wanted: readonly [WantedArgument & { readonly type: ts.Type }, ...WantedArgument[]];
   /** The parameter's type at the call. */
   readonly target?: ts.Type;
-  /** The call's arguments that have an `any` in the place of a type parameter in `wanted`. */
-  readonly anys: readonly ts.Expression[];
+  /**
+   * How the call gives the first of `wanted`. `"itself"`: it is a type
+   * parameter, with a written type argument or a value for a parameter
+   * `a: A`. `"inside"`: a value has it in it (`o: { v: A }`).
+   */
+  readonly passed: "itself" | "inside" | undefined;
+  /**
+   * Whether the call's arguments are for `types` in the place of `wanted`,
+   * also those that use a `let:` block's bindings. `isFor` says so of a type
+   * and the one that an argument has in its place: undefined when it can't tell.
+   */
+  given(
+    types: readonly ts.Type[],
+    isFor: (type: ts.Type, given: ts.Type) => boolean | undefined
+  ): boolean | undefined;
 }
 
-/** What a call's arguments say of a type parameter, and those that have an `any` in its place. */
+/** What a call's arguments say of a type parameter. */
 interface Evidence {
   readonly by: WantedArgument["by"];
-  readonly anys: readonly ts.Expression[];
+  /** The arguments for the parameters that name it, with the types these declare. */
+  readonly from: readonly { readonly declared: ts.Type; readonly arg: ts.Expression }[];
+  /** False when a spread or generated argument may give it too, which `from` doesn't have. */
+  readonly complete: boolean;
 }
 
 /**
@@ -445,7 +477,8 @@ function implicitRequests(
     const before = known.get(parameter);
     if (before) return before;
     const found = new Set<WantedArgument["by"]>();
-    const anys: ts.Expression[] = [];
+    const from: Evidence["from"][number][] = [];
+    let complete = true;
     params.forEach((param, i) => {
       if (!param.type || isImplicitDefault(param.initializer, checker)) return;
       const spread = args.slice(0, i + 1).some(ts.isSpreadElement);
@@ -455,7 +488,10 @@ function implicitRequests(
       if (!written || !namesType(checker, written, parameter)) return;
       const whole = checker.getTypeFromTypeNode(param.type);
       const declared = (param.dotDotDotToken && whole.getNumberIndexType()) || whole;
-      if (spread || passed.some(isSyntheticNode)) return void found.add("call");
+      if (spread || passed.some(isSyntheticNode)) {
+        complete = false;
+        return void found.add("call");
+      }
       for (const arg of passed) {
         const actual = checker.getTypeAtLocation(arg);
         const says = new Set<WantedArgument["by"]>();
@@ -463,30 +499,38 @@ function implicitRequests(
           if (p === parameter) says.add(saysOfType(checker, t, taken));
         });
         if (says.size === 0) says.add(actual.flags & ts.TypeFlags.Any ? "any" : "call");
-        if (says.has("any")) anys.push(arg);
+        from.push({ declared, arg });
         says.forEach((by) => found.add(by));
       }
     });
     const by = found.has("call") ? "call" : found.has("any") ? "any" : "nothing";
-    const evidence: Evidence = { by, anys };
+    const evidence: Evidence = { by, from, complete };
     known.set(parameter, evidence);
     return evidence;
   };
   /** {@link evidence} for a type built from type parameters: `A[]`. */
-  const evidenceFor = (type: ts.Type): Evidence => {
-    if (callExpr.typeArguments) return { by: "call", anys: [] };
-    const parts = new Set<Evidence>();
+  const evidenceFor = (type: ts.Type): WantedArgument["by"] => {
+    if (callExpr.typeArguments) return "call";
+    const found = new Set<WantedArgument["by"]>();
     matchTypeParameters(checker, type, undefined, (p) => {
-      if (own.includes(p)) parts.add(evidence(p));
+      if (own.includes(p)) found.add(evidence(p).by);
     });
-    const found = new Set([...parts].map(({ by }) => by));
-    const by = found.has("any")
-      ? "any"
-      : found.has("nothing") && found.size === 1
-        ? "nothing"
-        : "call";
-    return { by, anys: [...parts].flatMap(({ anys }) => anys) };
+    if (found.has("any")) return "any";
+    return found.has("nothing") && found.size === 1 ? "nothing" : "call";
   };
+  /**
+   * Is `actual` the `unknown` that TypeScript has for `parameter` when nothing
+   * in the call gives it a type (`Opt<B>` for an empty `Opt<never>`)?
+   */
+  const isUninferred = (actual: ts.Type, parameter: ts.Type): boolean => {
+    if (!(actual.flags & ts.TypeFlags.Unknown) || callExpr.typeArguments) return false;
+    if (!own.includes(parameter)) return false;
+    const { by, from, complete } = evidence(parameter);
+    const holds = (arg: ts.Expression) =>
+      !isEmptyNew(arg) && holdsUnknown(checker, checker.getTypeAtLocation(arg));
+    return by === "call" && complete && !from.some(({ arg }) => holds(arg));
+  };
+  const bindings = once(() => new BindingTypes(checker));
   return (index) => {
     const node = params[index].type;
     if (!node || !ts.isTypeReferenceNode(node)) return undefined;
@@ -498,24 +542,55 @@ function implicitRequests(
     const target = inSignature && typeAt(inSignature);
     const atCall = target ? typeclassArguments(checker, target, typeclass) : [];
     const annotated = typeclassArguments(checker, checker.getTypeFromTypeNode(node), typeclass);
-    const anys: ts.Expression[] = [];
-    const [first, ...rest] = declaredArguments(checker, node, annotated).map(
-      (parameter, n): WantedArgument => {
-        const { by, anys: read } = evidenceFor(parameter);
-        anys.push(...read);
-        const actual = atCall[n];
-        if (actual && !(actual.flags & ts.TypeFlags.Any)) return { type: actual, by };
-        const given = explicit(parameter) ?? bound().get(parameter);
-        if (given) return { type: given, by };
-        // The `any` that the checker has for `Box` in `Mapper<Box>` says nothing.
-        const depends = annotated[n] && mentionsTypeParameter(checker, annotated[n]);
-        if (actual && depends && by !== "nothing") return { type: actual, by };
-        return { type: n > 0 && own.includes(parameter) ? undefined : parameter, by };
-      }
-    );
+    const declared = declaredArguments(checker, node, annotated);
+    const [first, ...rest] = declared.map((parameter, n): WantedArgument => {
+      const by =
+        atCall[n] && isUninferred(atCall[n], parameter) ? "nothing" : evidenceFor(parameter);
+      const actual = atCall[n];
+      if (actual && !(actual.flags & ts.TypeFlags.Any)) return { type: actual, by };
+      const given = explicit(parameter) ?? bound().get(parameter);
+      if (given) return { type: given, by };
+      // The `any` that the checker has for `Box` in `Mapper<Box>` says nothing.
+      const depends = annotated[n] && mentionsTypeParameter(checker, annotated[n]);
+      if (actual && depends && by !== "nothing") return { type: actual, by };
+      return { type: n > 0 && own.includes(parameter) ? undefined : parameter, by };
+    });
     const { type } = first ?? {};
-    return type && { typeclass, wanted: [{ ...first, type }, ...rest], target, anys };
+    const itself = (parameter: ts.Type) =>
+      own.includes(parameter) &&
+      (callExpr.typeArguments !== undefined ||
+        params.some((p) => p.type && checker.getTypeFromTypeNode(p.type) === parameter));
+    const passed = !annotated[0]
+      ? undefined
+      : itself(annotated[0])
+        ? "itself"
+        : evidenceFor(annotated[0]) === "any"
+          ? "inside"
+          : undefined;
+    const given: ImplicitRequest["given"] = (types, isFor) => {
+      const says = new Set<boolean | undefined>();
+      declared.forEach((d, n) => {
+        if (!types[n]) return;
+        matchTypeParameters(checker, d, types[n], (parameter, type) => {
+          if (!type || !own.includes(parameter)) return void says.add(undefined);
+          if (!evidence(parameter).complete) says.add(undefined);
+          for (const { declared, arg } of evidence(parameter).from) {
+            bindings().match(declared, arg, (p, t, taken) => {
+              if (p !== parameter || saysOfType(checker, t, taken) === "nothing") return;
+              says.add(t ? isFor(type, t) : undefined);
+            });
+          }
+        });
+      });
+      return says.has(false) ? false : says.has(undefined) || says.size === 0 ? undefined : true;
+    };
+    return type && { typeclass, wanted: [{ ...first, type }, ...rest], target, passed, given };
   };
+}
+
+/** Is `arg` a new collection (`new Set()`), whose `unknown` is for want of a value? */
+function isEmptyNew(arg: ts.Expression): boolean {
+  return ts.isNewExpression(arg) && !arg.typeArguments && !arg.arguments?.length;
 }
 
 /** What an argument that has `type` in a type parameter's place says of it. */
@@ -723,7 +798,7 @@ export function transformImplicitsCall(
       );
       return undefined;
     }
-    const { typeclass, wanted, target, anys } = request;
+    const { typeclass, wanted, target, passed } = request;
     const [{ type: concreteTsType }, ...rest] = wanted;
     const typeclassSymbol = typeclass.symbol;
     const typeclassName = typeclass.name;
@@ -743,12 +818,11 @@ export function transformImplicitsCall(
       ? findInImplicitScope(ctx.typeChecker, enclosingScope, request)
       : { entries: [], assumed: false };
     const [provided] = entries;
-    // An `any` is taken for the enclosing function's type. A `let:` block's
-    // binding is checked once the block is expanded; anything else never is.
-    const unsure = provided && assumed && !readsBindingsOnly(ctx.typeChecker, anys);
+    // An `any` inside a value (`{ v: x }`) is taken for the enclosing
+    // function's type, which nothing checks.
     const other =
       entries[1]?.name ??
-      (unsure ? instanceNameInScope(ctx, typeclass, wanted, callExpr) : undefined);
+      (provided && assumed ? instanceNameInScope(ctx, typeclass, wanted, callExpr) : undefined);
     if (other) {
       ctx.reportError(
         callExpr,
@@ -758,7 +832,7 @@ export function transformImplicitsCall(
       );
       return undefined;
     }
-    if (unsure) {
+    if (provided && assumed) {
       ctx.reportWarning(
         callExpr,
         `implicit(): TypeScript has no type for a value here ('${askedType}'), so ` +
@@ -791,12 +865,20 @@ export function transformImplicitsCall(
     //    `getSynthesized` table alongside the pass-start scan.
     let instanceExpr: ts.Expression | undefined;
     let unread: readonly ScannedInstance[] = [];
+    const near = new Map<string, ResolvedInstance>();
     try {
       const lookUp = (t: ts.Type) => {
         let found = resolveInstance(ctx, typeclass, t, undefined, undefined, callExpr);
         // Then the typeclass's own package (see resolveFromTypeclassHome).
         if (!found && typeclassSymbol) {
           found = resolveFromTypeclassHome(ctx, typeclassSymbol, typeclass, t).result;
+        }
+        // For `a: A`, an instance for a type of the same shape serves as well
+        // (`summon` takes it too). Anywhere else, only one for the type itself.
+        if (found && passed !== "itself") {
+          const same = onlyForSameType(ctx, t, found);
+          same.near.forEach((r) => near.set(r.exportName, r));
+          found = same.result;
         }
         if (rest.length === 0 || !found) return found;
         // It compared the first type argument only.
@@ -922,6 +1004,14 @@ export function transformImplicitsCall(
           `'${exportName}' (@impl ${type}) could not be compared with this type: a tag's type ` +
             `arguments are read only when they are names or literals. Annotate it: ` +
             `const ${exportName}: ${type}`
+        );
+      }
+
+      for (const { localName, exportName, instanceType } of near.values()) {
+        const own = instanceType ? ctx.typeChecker.typeToString(instanceType) : "another type";
+        builder.note(
+          `'${localName ?? exportName}' is for '${own}', which is not the same type: it could ` +
+            `leave a part of the value out. Pass it explicitly if it is meant`
         );
       }
 

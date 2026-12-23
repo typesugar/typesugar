@@ -62,6 +62,7 @@ import {
 } from "./instance-scanner.js";
 import {
   instanceArgumentFits,
+  sameTypeArgument,
   withDefaultArguments,
   typeclassArguments,
   typeParameterUses,
@@ -99,6 +100,8 @@ export interface ResolvedInstance {
    * a tie between structurally identical types (see {@link pickResult}).
    */
   sameTypeIdentity?: boolean;
+  /** The type the instance is declared for ({@link ScannedInstance.forType}). */
+  instanceType?: ts.Type;
   /** The declaration the instance comes from ({@link ScannedInstance.origin}). */
   origin?: ts.Node;
   /**
@@ -1464,6 +1467,7 @@ function filterMatches(
       source,
       importSpecifier,
       sameTypeIdentity,
+      instanceType: inst.forType,
       origin: inst.origin,
     });
   }
@@ -1554,6 +1558,31 @@ export function findInstanceForArguments(
       ? buildImportedReference(ctx, exportName, hit.specifier)
       : buildModuleReferenceAt(ctx, exportName, at);
   return { found: { name: exportName, reference }, unread: [] };
+}
+
+/**
+ * `found` without the instances for a type other than `type`: a smaller one
+ * (`{ n: number }` for `{ n: number; by?: string }`) would leave a part of the
+ * value out. Another declaration of exactly the same fields is no such type.
+ * `near` are the names of those left out.
+ */
+export function onlyForSameType(
+  ctx: MacroContext,
+  type: ts.Type,
+  found: ResolvedInstance | AmbiguousInstances
+): { readonly result: ResolutionResult; readonly near: readonly ResolvedInstance[] } {
+  const checker = ctx.typeChecker;
+  const isSame = ({ instanceType: own }: ResolvedInstance): boolean =>
+    own !== undefined &&
+    (sameTypeArgument(checker, own, type, { byFields: true }) ||
+      isDefaultInstantiation(checker, type, own, scanWarnings(ctx)) ||
+      isDefaultInstantiation(checker, own, type, scanWarnings(ctx)));
+  const all = found.kind === "ambiguous" ? found.candidates : [found];
+  const same = all.filter(isSame);
+  return {
+    result: same.length > 1 ? { ...found, kind: "ambiguous", candidates: same } : same[0],
+    near: all.filter((r) => !same.includes(r)),
+  };
 }
 
 /** What is known of the types an instance's typeclass is applied to. */

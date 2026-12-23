@@ -30,6 +30,7 @@ export function reportUnfilledDefaults(
     if (!ts.isIdentifier(param.name)) reportUnfilledElements(ctx, callExpr, param, args, i);
     const overloaded = implementation && isImplicitDefault(param.initializer, checker);
     const problem = overloaded ? "overloaded" : unfilledDefault(param.initializer, checker);
+    if (runsImplicit(checker, param.initializer)) reportUndefined(ctx, callExpr, param, args, i);
     if (!problem || i < filledArguments(checker, args).count) return;
     const what = `implicit(): '${param.name.getText()}' is not filled in here. `;
     if (problem === "overloaded") {
@@ -52,6 +53,35 @@ export function reportUnfilledDefaults(
       );
     }
   });
+}
+
+/** Report the argument for `param` that is `undefined`, or may be: then the default runs. */
+function reportUndefined(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  param: ts.ParameterDeclaration,
+  args: readonly ts.Expression[],
+  index: number
+): void {
+  const arg = args[index];
+  if (!arg || args.slice(0, index + 1).some(ts.isSpreadElement) || isSyntheticNode(arg)) return;
+  const type = ctx.typeChecker.getTypeAtLocation(arg);
+  const given = givenFrom(ctx.typeChecker, type);
+  if (type.flags & ts.TypeFlags.Any || (given.type && !given.maybe)) return;
+  const name = param.name.getText();
+  if (given.type) {
+    ctx.reportWarning(
+      callExpr,
+      `implicit(): what is passed for '${name}' may be undefined. Its default, which throws, is ` +
+        `not filled in then. Pass an instance that is always there.`
+    );
+  } else {
+    ctx.reportError(
+      callExpr,
+      `implicit(): undefined is passed for '${name}', so its default runs, which throws. Leave ` +
+        `the argument out, or pass an instance.`
+    );
+  }
 }
 
 /** The declaration with the code of the overload `decl`. */
@@ -159,9 +189,10 @@ function findInPattern(
 function elementOf(
   checker: ts.TypeChecker,
   from: ts.Type,
-  { parent, propertyName, name }: ts.BindingElement,
+  element: ts.BindingElement,
   index: number
 ): Given {
+  const { parent, propertyName, name } = element;
   if (from.flags & ts.TypeFlags.Any) return { type: from, maybe: true };
   const list = ts.isArrayBindingPattern(parent);
   const key = propertyName ?? name;
@@ -174,6 +205,12 @@ function elementOf(
   if (property) {
     const given = givenFrom(checker, checker.getTypeOfSymbol(property));
     return property.flags & ts.SymbolFlags.Optional ? { ...given, maybe: true } : given;
+  }
+  if (from.isUnion()) {
+    const [some] = from.types
+      .map((member) => elementOf(checker, member, element, index))
+      .filter(({ type }) => type !== undefined);
+    if (some) return { ...some, maybe: true };
   }
   // `[S]` of a list, `{ S }` of a record, and `{ [key]: S }` may be there.
   const indexed = list ? from.getNumberIndexType() : from.getStringIndexType();
