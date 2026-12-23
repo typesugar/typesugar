@@ -233,6 +233,8 @@ A comprehension's value can be used in these positions. Every form works in ever
 
 In a `const` or `export default`, the output is the chain itself (`const r = p.then(…)`), with no temporary variable.
 
+A comprehension on its own with a `yield:` needs braces after `if (c)`, `else`, the head of a loop or another label: `if (c) { seq: { … } yield: { … } }`. Without them the statement ends after the first block, and typesugar reports the `yield:` as an error.
+
 "Inside an expression" covers arguments, array elements, operands, `await`, property values, template spans, JSX expressions and conditions. Two limits apply there:
 
 - After `?` or `:` of a conditional, `let: {` is ordinary JavaScript, so add parentheses: `ok ? (let: { … } yield: …) : none`.
