@@ -792,16 +792,15 @@ function checkSkipLibCheck(cwd: string): DiagnosticCheck {
 }
 
 /**
- * A `require` that finds `pkg`: the project's, or that of the typesugar package it has. The
- * project may not see what that one depends on (pnpm without hoisting, Plug'n'Play).
+ * The file of the project's `@typesugar/macros`: the one it sees, else the one that the typesugar
+ * package it has depends on (pnpm without hoisting and Plug'n'Play hide that one from it).
  */
-function requireThatSees(cwd: string, pkg: string): NodeRequire | undefined {
+function projectMacros(cwd: string): string | undefined {
   const project = nodeModule.createRequire(path.join(cwd, "package.json"));
   for (const via of [undefined, "typesugar", "@typesugar/transformer"]) {
     try {
-      const req = via === undefined ? project : nodeModule.createRequire(project.resolve(via));
-      req.resolve(pkg);
-      return req;
+      const from = via === undefined ? project : nodeModule.createRequire(project.resolve(via));
+      return from.resolve("@typesugar/macros");
     } catch {
       // Not from here.
     }
@@ -810,25 +809,21 @@ function requireThatSees(cwd: string, pkg: string): NodeRequire | undefined {
 }
 
 export function checkMacroRegistration(cwd: string): DiagnosticCheck {
-  // Load the PROJECT's own @typesugar/macros and read the registry from the
-  // PROJECT's own @typesugar/core (both through one CJS require, so they
-  // share an instance).
-  const projectRequire = requireThatSees(cwd, "@typesugar/core");
-  if (!projectRequire) {
+  // Load the PROJECT's own @typesugar/macros and read the registry of the
+  // @typesugar/core that it uses.
+  const macros = projectMacros(cwd);
+  if (macros === undefined) {
     return {
       name: "Macro registration",
       status: "skip",
-      message: "@typesugar/core is not installed in this project",
+      message: "@typesugar/macros is not installed in this project",
     };
   }
 
   try {
-    try {
-      projectRequire("@typesugar/macros");
-    } catch {
-      // Not installed / not loadable: the registry count below says so.
-    }
-    const { globalRegistry } = projectRequire("@typesugar/core") as {
+    const macrosRequire = nodeModule.createRequire(macros);
+    macrosRequire(macros);
+    const { globalRegistry } = macrosRequire("@typesugar/core") as {
       globalRegistry: { getAll(): unknown[] };
     };
     const all = globalRegistry.getAll();
@@ -851,7 +846,7 @@ export function checkMacroRegistration(cwd: string): DiagnosticCheck {
     return {
       name: "Macro registration",
       status: "warn",
-      message: `Could not load @typesugar/core: ${e instanceof Error ? e.message : String(e)}`,
+      message: `Could not load @typesugar/macros: ${e instanceof Error ? e.message : String(e)}`,
     };
   }
 }

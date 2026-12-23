@@ -620,14 +620,18 @@ function loadDiscoveredPackages(
  * Must be called before the visitor pass begins.
  */
 export function loadMacroPackages(program: ts.Program, verbose?: boolean): void {
-  // Every program gets @typesugar/std's macros, also one that imports no typesugar package: an
-  // error about a macro that a file uses and doesn't import (`let:`, `@derive(Destructure)`)
-  // can say what to import only when that macro is registered.
-  loadStd(verbose, programDirs(program));
+  const { dependencies, project } = collectProgramCandidates(program);
+
+  // Every program gets @typesugar/std's macros, also one that imports no typesugar package: a
+  // message about syntax that a file uses and doesn't import (`let:`, `===` on a type with `Eq`)
+  // can say what to import only when std is loaded.
+  const importers = dependencies.flatMap(({ pkg, importerDir }) =>
+    expectsMacros(pkg) && importerDir !== undefined ? [importerDir] : []
+  );
+  loadStd(verbose, [...new Set([...programDirs(program), ...importers])]);
 
   // Load warnings are reported per importing file, as diagnostics, by
   // `loadMacroPackagesFromFile` (the factory calls it for every file).
-  const { dependencies, project } = collectProgramCandidates(program);
   const { loaded, unapproved } = loadDiscoveredPackages(dependencies, verbose);
   loadProjectMacroPackages(project, verbose);
 
@@ -831,13 +835,14 @@ function loadPackage(
 }
 
 /**
- * Load @typesugar/std's macros: the copy that the project sees, else the one that `typesugar`
- * depends on. A project that installs only `typesugar` may not see its dependencies (pnpm
- * without hoisting, Plug'n'Play). Typesugar's own install comes last.
+ * Load @typesugar/std's macros: the first copy that one of `dirs` sees, else the one that
+ * `typesugar` depends on. A project that installs only `typesugar` may not see its dependencies
+ * (pnpm without hoisting, Plug'n'Play). Typesugar's own install comes last.
  */
 function loadStd(verbose: boolean | undefined, dirs: readonly string[]): void {
   if (loadedPackageNames.has("@typesugar/std")) return;
   const chain = requireChain(dirs);
+  // Its macros are another package's (`@typesugar/macros`), so `req` is the facade's own.
   const facade = discoverPackage("typesugar", dirs);
   if (facade.kind === "manifest") chain.splice(-1, 0, facade.req);
   loadPackage("@typesugar/std", verbose, chain);

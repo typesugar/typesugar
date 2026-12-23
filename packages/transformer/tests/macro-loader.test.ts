@@ -401,12 +401,15 @@ describe("@typesugar/std's macros, which every program gets", () => {
           `module: "@typesugar/fixture-std", description: "", expand: (_c, call) => call }];`,
       }
     );
-  const load = (text: string) => {
-    const file = path.join(dir, "main.ts");
-    fs.writeFileSync(file, text);
+  const load = (text: string, ...names: string[]) => {
+    const files = (names.length > 0 ? names : ["main.ts"]).map((name) => path.join(dir, name));
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, text);
+    }
     const options = { noLib: true, types: [], noResolve: true };
     const host = { ...ts.createCompilerHost(options), getCurrentDirectory: () => dir };
-    loadMacroPackages(ts.createProgram([file], options, host));
+    loadMacroPackages(ts.createProgram(files, options, host));
   };
 
   beforeEach(() => {
@@ -440,6 +443,14 @@ describe("@typesugar/std's macros, which every program gets", () => {
     load('import "typesugar";\n');
     expect(registered("projectsStd")).toBe(true);
     expect(registered("facadesStd")).toBe(false);
+  });
+
+  it("come from the copy that one package of a workspace has", () => {
+    provideStd(store, "facadesStdToo");
+    provideStd("packages/a/node_modules", "packageAsStd");
+    load('import "typesugar";\n', "packages/b/main.ts", "packages/a/main.ts");
+    expect(registered("packageAsStd")).toBe(true);
+    expect(registered("facadesStdToo")).toBe(false);
   });
 });
 

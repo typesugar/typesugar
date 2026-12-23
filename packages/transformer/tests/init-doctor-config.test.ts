@@ -158,6 +158,16 @@ describe("typesugar doctor", () => {
     expect(check.status, check.message).toBe("pass");
   });
 
+  it("macro registration check says that the macros don't load", () => {
+    const macros = path.join(dir, "node_modules", "@typesugar", "macros");
+    fs.mkdirSync(macros, { recursive: true });
+    fs.writeFileSync(path.join(macros, "index.js"), 'throw new Error("a broken install");');
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x" }));
+    const check = checkMacroRegistration(dir);
+    expect(check.status).toBe("warn");
+    expect(check.message).toBe("Could not load @typesugar/macros: a broken install");
+  });
+
   it("macro expansion test really runs the transformer", () => {
     linkWorkspaceModules();
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x" }));
