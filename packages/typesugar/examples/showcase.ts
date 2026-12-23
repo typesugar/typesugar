@@ -10,7 +10,7 @@
 // The build fails if typesugar didn't run on this file.
 import "typesugar/required";
 import { assert, typeAssert, type Equal } from "@typesugar/testing";
-import { comptime, derive, pipe, staticAssert, Clone, Debug, Eq, Json } from "typesugar";
+import { comptime, pipe, staticAssert, Clone, Debug, Eq, Json } from "typesugar";
 
 // Each import turns on one piece of syntax, in this file only.
 import "@typesugar/std/syntax/eq/ops"; // a === b

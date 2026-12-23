@@ -15,7 +15,7 @@
 
 import "typesugar/required";
 import { comptime, staticAssert, pipe, summon, implicit } from "typesugar";
-import { derive, Eq, Clone, Debug } from "typesugar";
+import { Eq, Clone, Debug } from "typesugar";
 import { typeInfo, fieldNames } from "typesugar";
 // Import-scoped activation (PEP-052): @derive(Eq)'s structural equality only
 // rewrites `.equals()`/`.notEquals()` method calls in files that explicitly

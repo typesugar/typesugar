@@ -72,7 +72,7 @@ Macros expand before tests run, so you can test both the macro output and the be
 ```typescript
 // src/user.test.ts
 import { describe, it, expect } from "vitest";
-import { comptime, derive, Eq, Clone } from "typesugar";
+import { comptime, Eq, Clone } from "typesugar";
 // Method syntax is opt-in per file (PEP-052)
 import "@typesugar/std/syntax/eq"; // .equals()
 import "@typesugar/std/syntax/clone"; // .clone()

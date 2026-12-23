@@ -42,15 +42,9 @@ const FUNCTIONS = new Map([
   ["registerExtensions", "/** @extension */"],
 ]);
 
-const FENCE = /^(\s*)(```+|~~~+)\s*([\w-]*)/;
-const LANGUAGES = {
-  ts: "ts",
-  typescript: "ts",
-  tsx: "tsx",
-  js: "ts",
-  javascript: "ts",
-  jsx: "tsx",
-};
+/** A fence, which can be in a quote or start a list item. */
+const FENCE = /^((?:\s|>|(?:[-*+]|\d+[.)])\s)*)(```+|~~~+)\s*([\w-]*)/;
+const TYPESCRIPT = /^(ts|typescript|tsx|mts|cts|js|javascript|jsx|mjs|cjs|diff)$/i;
 
 /** The TypeScript in a file: all of it, or its fenced blocks. `allowed` is set by a `retired-form` comment. */
 export function* codeIn(file, text) {
@@ -60,27 +54,36 @@ export function* codeIn(file, text) {
   }
   let open;
   let marked = false;
-  for (const [i, line] of text.split("\n").entries()) {
+  const lines = text.split("\n");
+  for (const [i, line] of lines.entries()) {
     const fence = FENCE.exec(line);
     if (open) {
-      if (fence && fence[2].startsWith(open.mark) && !fence[3]) {
-        if (open.language && !open.allowed) {
-          yield { line: open.line, code: open.lines.join("\n"), tsx: open.language === "tsx" };
-        }
+      const isEnd = fence?.[2].startsWith(open.mark) && !fence[3];
+      if (!isEnd) open.lines.push(line);
+      if (isEnd || i === lines.length - 1) {
+        if (!open.allowed) yield* codeOf(open);
         open = undefined;
-      } else open.lines.push(line);
+      }
     } else if (fence) {
-      open = {
-        mark: fence[2],
-        language: LANGUAGES[fence[3]],
-        line: i + 1,
-        lines: [],
-        allowed: marked,
-      };
+      open = { mark: fence[2], language: fence[3], line: i + 1, lines: [], allowed: marked };
+      open.isQuoted = fence[1].includes(">");
       marked = false;
     } else if (/<!--\s*retired-form:/.test(line)) marked = true;
     else if (line.trim()) marked = false;
   }
+}
+
+function* codeOf({ language, line, lines, isQuoted }) {
+  if (isQuoted) lines = lines.map((l) => l.replace(/^[\s>]*?>\s?/, ""));
+  if (language === "md" || language === "markdown") {
+    for (const nested of codeIn("nested.md", lines.join("\n"))) {
+      yield { ...nested, line: line + nested.line };
+    }
+  }
+  if (!TYPESCRIPT.test(language)) return;
+  // What a diff takes away may be a retired form.
+  if (language === "diff") lines = lines.map((l) => (l.startsWith("-") ? "" : l.slice(1)));
+  yield { line, code: lines.join("\n"), tsx: /x$/i.test(language) };
 }
 
 /** The retired forms in a piece of TypeScript, each `{ line, form, use }`. */
@@ -114,15 +117,21 @@ export function retiredForms(code, tsx = false) {
       add(d, "@defaultValue with a literal as a decorator", "/** @defaultValue(…) */");
     }
   };
+  /** `match` of another package, such as a router's. */
+  const isOtherMatch = file.statements.some(
+    (s) =>
+      ts.isImportDeclaration(s) &&
+      !s.moduleSpecifier.getText(file).includes("typesugar") &&
+      /\bmatch\b/.test(s.importClause?.getText(file) ?? "")
+  );
   const visit = (node) => {
     if (ts.isDecorator(node)) visitDecorator(node);
-    if (ts.isLabeledStatement(node) && LABELS.has(node.label.text) && ts.isBlock(node.statement)) {
-      add(node, `${node.label.text}:`, LABELS.get(node.label.text));
-    }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const name = node.expression.text;
-      const [, handlers] = node.arguments;
-      if (name === "match" && handlers && ts.isObjectLiteralExpression(handlers)) {
+      let handlers = node.arguments[1];
+      if (handlers && ts.isAsExpression(handlers)) handlers = handlers.expression;
+      const isHandlers = !!handlers && ts.isObjectLiteralExpression(handlers);
+      if (name === "match" && isHandlers && !isOtherMatch) {
         add(node, "match(x, { … })", "match(x).case(…).then(…)");
       }
     }
@@ -137,21 +146,22 @@ export function retiredForms(code, tsx = false) {
     }
     for (const doc of node.jsDoc ?? []) {
       for (const tag of doc.tags ?? []) {
-        if (RETIRED.has(tag.tagName.text))
-          add(tag, `/** @${tag.tagName.text} */`, RETIRED.get(tag.tagName.text));
+        const name = tag.tagName.text;
+        const use = RETIRED.get(name) ?? (name === "defaultValue" ? undefined : CALLS.get(name));
+        if (use) add(tag, `/** @${name} */`, use);
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(file);
-  // Where a value goes (`const n = let: { … }`), TypeScript's parser sees no label.
+  // From the tokens: where a value goes (`const n = let: { … }`), TypeScript's parser sees no label.
   const scanner = ts.createScanner(
     ts.ScriptTarget.Latest,
     true,
     tsx ? ts.LanguageVariant.JSX : undefined,
     code
   );
-  let [before, label] = [ts.SyntaxKind.Unknown, undefined];
+  let before = ts.SyntaxKind.Unknown;
   // The scanner needs telling where a `}` goes on with a template, and where a `/` starts a regex.
   const braces = [];
   const next = () => {
@@ -168,29 +178,36 @@ export function retiredForms(code, tsx = false) {
     }
     return token;
   };
+  const tokens = [];
   for (let token = next(); token !== ts.SyntaxKind.EndOfFileToken; token = next()) {
-    if (label && token === ts.SyntaxKind.ColonToken) {
-      found.push({
-        line: file.getLineAndCharacterOfPosition(label.pos).line + 1,
-        form: `${label.name}:`,
-        use: LABELS.get(label.name),
-      });
-    }
-    label =
-      STARTS_A_VALUE.has(before) && LABELS.has(scanner.getTokenText())
-        ? { name: scanner.getTokenText(), pos: scanner.getTokenStart() }
-        : undefined;
+    tokens.push({ kind: token, text: scanner.getTokenText(), at: scanner.getTokenStart() });
     before = token;
+  }
+  for (const [i, { text, at }] of tokens.entries()) {
+    if (!LABELS.has(text) || !isComprehension(tokens, i + 1)) continue;
+    const { line } = file.getLineAndCharacterOfPosition(at);
+    found.push({ line: line + 1, form: `${text}:`, use: LABELS.get(text) });
   }
   return found.sort((a, b) => a.line - b.line);
 }
 
-const STARTS_A_VALUE = new Set([
-  ts.SyntaxKind.EqualsToken,
-  ts.SyntaxKind.EqualsGreaterThanToken,
-  ts.SyntaxKind.OpenParenToken,
-  ts.SyntaxKind.ReturnKeyword,
-]);
+/** Are the tokens from `i` a `:` and a block that binds something (`x << e`), unlike a property's or a parameter's? */
+function isComprehension(tokens, i) {
+  const { ColonToken, OpenBraceToken, CloseBraceToken, LessThanLessThanToken, SemicolonToken } =
+    ts.SyntaxKind;
+  if (tokens[i]?.kind !== ColonToken || tokens[i + 1]?.kind !== OpenBraceToken) return false;
+  let depth = 0;
+  let isValue = false; // in `name: value`
+  for (const { kind } of tokens.slice(i + 1)) {
+    if (kind === OpenBraceToken) depth++;
+    else if (kind === CloseBraceToken && --depth === 0) return false;
+    if (depth !== 1) continue;
+    if (kind === LessThanLessThanToken && !isValue) return true;
+    if (kind === ColonToken) isValue = true;
+    if (kind === SemicolonToken) isValue = false;
+  }
+  return false;
+}
 
 const isSlash = (token) =>
   token === ts.SyntaxKind.SlashToken || token === ts.SyntaxKind.SlashEqualsToken;
@@ -215,6 +232,9 @@ const isLiteral = (e) =>
   !!e &&
   (ts.isStringLiteralLike(e) ||
     ts.isNumericLiteral(e) ||
+    (ts.isPrefixUnaryExpression(e) && isLiteral(e.operand)) ||
+    (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) ||
+    (ts.isObjectLiteralExpression(e) && e.properties.every((p) => isLiteral(p.initializer))) ||
     [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(
       e.kind
     ));

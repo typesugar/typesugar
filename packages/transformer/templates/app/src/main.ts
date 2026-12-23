@@ -7,7 +7,7 @@
 // Can't be resolved, on purpose: the typesugar transformer removes this import, so a
 // file built without the transformer fails to bundle or load.
 import "typesugar/required";
-import { comptime, derive, Eq, Clone, Debug, Json } from "typesugar";
+import { comptime, Eq, Clone, Debug, Json } from "typesugar";
 import { sql } from "@typesugar/sql";
 
 // Derived methods are opt-in per file: each import makes one family of them available.

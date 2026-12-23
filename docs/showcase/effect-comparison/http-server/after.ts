@@ -154,8 +154,8 @@ const databaseLive = layer<Database>({
 // Uses do-notation (seq:/yield:) for clean service access
 const userRepoLive = layer<UserRepo, [Database, Logger]>(
 seq: {
-  db << Database;
-  logger << Logger;
+  db << DatabaseTag;
+  logger << LoggerTag;
 }
 yield: ({
   findById: (id) =>
@@ -202,16 +202,16 @@ yield: ({
 // Compiles to:
 //   const userRepoLive = Layer.scoped(
 //     UserRepo.Tag,
-//     Effect.flatMap(Database, (db) =>
-//       Effect.map(Logger, (logger) => ({ ... }))
+//     Effect.flatMap(DatabaseTag, (db) =>
+//       Effect.map(LoggerTag, (logger) => ({ ... }))
 //     )
 //   )
 // resolveLayer<R>() reads provides/requires from the type arguments; nothing is registered.
 
 const postRepoLive = layer<PostRepo, [Database, Logger]>(
 seq: {
-  db << Database;
-  logger << Logger;
+  db << DatabaseTag;
+  logger << LoggerTag;
 }
 yield: ({
   findById: (id) =>

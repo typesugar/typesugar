@@ -361,7 +361,7 @@ The macro reports helpful errors:
 par: {
   x << getX();
   if (x > 0) {
-  } // Error: par: blocks do not support guards (use seq:)
+  } // Error: par: blocks do not support guards (if). Use seq: for monadic comprehensions with guards.
 }
 ```
 
@@ -372,8 +372,10 @@ The macro catches dependencies at compile time:
 ```typescript
 par: {
   user << fetchUser(id);
-  posts << fetchPosts(user.id); // Error: 'posts' references 'user' from a previous binding.
-} //        (use seq: for dependent bindings)
+  // Error: par: bindings must be independent, but 'posts' references 'user' from a previous binding.
+  // Use seq: for sequential/dependent bindings.
+  posts << fetchPosts(user.id);
+}
 ```
 
 ## Nesting: `par:` Inside `seq:`

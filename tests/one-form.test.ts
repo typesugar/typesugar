@@ -31,6 +31,7 @@ describe("one form per feature", () => {
 
   it.each([
     ["match(x, { … })", `const n = match(s, { circle: ({ r }) => r, _: () => 0 });`],
+    ["match(x, { … })", `const n = match(s, { a: 1, b: 2 } as const);`],
     ["@derive as a decorator", `@derive(Eq)\ninterface P { x: number }`],
     ["@derive as a decorator", `@derive(Eq) class P { x = 1 }`],
     ["@compiled as a decorator", `class P { @compiled f() {} }`],
@@ -42,6 +43,8 @@ describe("one form per feature", () => {
     ["@testCases on FunctionDeclaration", `@testCases([{ a: 1 }]) function t(a: number) {}`],
     ["@logged on FunctionDeclaration", `@logged function f() {}`],
     ["@defaultValue with a literal as a decorator", `class P { @defaultValue("a") a = ""; }`],
+    ["@defaultValue with a literal as a decorator", `class P { @defaultValue([-1, {}]) a = []; }`],
+    ["/** @layer */", `/** @layer(Repo) */ const live = impl;`],
     ["@deriving", `@deriving(Eq) class P {}`],
     ["/** @deriving */", `/** @deriving Eq */ interface P { x: number }`],
     ["@instance", `@instance("Eq<P>") const eq = {};`],
@@ -54,6 +57,10 @@ describe("one form per feature", () => {
     ["let:", "const s = `${a} and ${b}`;\nconst r =\nlet: { a << f(); } yield: a;"],
     ["let:", "const s = `${{ a }.a}}`, q = /[`'\"]/;\nconst r = let: { a << f(); } yield: a;"],
     ["all:", `all: { a << f(); b << g(); } yield: a;`],
+    ...["f(1, §)", "x ?? §", "[§]", "({ p: §)", "`${§}`", "export default §"].map((place) => [
+      "all:",
+      place.replace("§", "all: { a << f(); b << g(); } yield: a"),
+    ]),
     ["includeText", `import { includeText } from "typesugar";`],
     ["registerExtension", `registerExtension("number", double);`],
     ["registerExtensions", `registerExtensions("number", NumberOps);`],
@@ -71,7 +78,9 @@ describe("one form per feature", () => {
     `laws(sum, semigroupLaws, { arbitrary });\ntestCases(t, [[1]]);`,
     `seq: { a << f(); } yield: a;\npar: { a << f(); } yield: a;`,
     `@invariant((p) => p.x > 0) class P { x = 1; @defaultValue(now()) at = 0; @logged m() {} }`,
-    `let all = { let: { a: 1 }, all: { b: 2 } };`,
+    `let all = { let: { a: 1 }, all: { b: 1 << 2 } };`,
+    `function f(all: { a: number }) {}`,
+    `import { match } from "path-to-regexp";\nmatch("/x", { decode });`,
     `const s = "let: { }"; // let: { a << f(); }`,
   ])("finds nothing in %s", (code) => {
     expect(forms(code)).toEqual([]);
@@ -83,11 +92,11 @@ describe("one form per feature", () => {
       "const a = 1;",
       "```",
       "  ```typescript",
-      "  @derive(Eq) class P {}",
+      "  @derive(Eq) class P {}", // 5
       "  ```",
       "````md",
       "```ts",
-      "@derive(Eq) class Q {}",
+      "@derive(Eq) class Q {}", // 9
       "```",
       "````",
       "<!-- retired-form: how to move from it -->",
@@ -95,10 +104,25 @@ describe("one form per feature", () => {
       "```ts",
       "@derive(Eq) class R {}",
       "```",
+      "```diff",
+      "-@derive(Eq) class S {}",
+      "+@deriving(Eq) class S {}", // 19
+      "```",
+      "- ```mts",
+      "  @derive(Eq) class T {}", // 22
+      "  ```",
+      "> ```TypeScript",
+      "> @derive(Eq) class U {}", // 25
+      "> ```",
+      "```",
+      "@derive is what a message says",
+      "```",
+      "```ts",
+      "@derive(Eq) class V {}", // 31
     ].join("\n");
     const found = [...codeIn("a.md", page)].flatMap(({ line, code }) =>
       retiredForms(code).map((f) => line + f.line)
     );
-    expect(found).toEqual([5]);
+    expect(found).toEqual([5, 9, 19, 22, 25, 31]);
   });
 });

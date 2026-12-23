@@ -76,11 +76,11 @@ Powerful abstractions with zero runtime cost:
 
 Supercharge your existing tools:
 
-| Guide                    | Description                                     |
-| ------------------------ | ----------------------------------------------- |
-| [Effect-TS](./effect.md) | `@service`, `layer<R>()`, `resolveLayer<R>()`   |
-| [SQL](./sql.md)          | Doobie-like type-safe SQL                       |
-| [GraphQL](./graphql.md)  | Queries typed from a schema file (experimental) |
+| Guide                    | Description                                                     |
+| ------------------------ | --------------------------------------------------------------- |
+| [Effect-TS](./effect.md) | `@service`, `layer<Service, [Requires]>()`, `resolveLayer<R>()` |
+| [SQL](./sql.md)          | Doobie-like type-safe SQL                                       |
+| [GraphQL](./graphql.md)  | Queries typed from a schema file (experimental)                 |
 
 ## Developer Experience
 

@@ -254,6 +254,8 @@ globalRegistry.register(
 ```
 
 ```typescript
+import type { Guards } from "my-macros";
+
 interface Circle {
   kind: "circle";
   radius: number;

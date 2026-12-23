@@ -58,7 +58,7 @@ An argument that isn't a literal needs a decorator (`@macroName(expr)`), on a cl
 ### Examples
 
 ```typescript
-import { derive, Eq, Clone, Debug, Json } from "typesugar";
+import { Eq, Clone, Debug, Json } from "typesugar";
 import { reflect } from "@typesugar/reflect";
 
 // @derive — auto-generate typeclass instances
@@ -258,7 +258,7 @@ companion only in files that import the syntax marker (`@typesugar/std/syntax/eq
 ### Example
 
 ```typescript
-import { derive, Eq, Ord, Clone, Debug, Json } from "typesugar";
+import { Eq, Ord, Clone, Debug, Json } from "typesugar";
 import "@typesugar/std/syntax/eq";
 import "@typesugar/std/syntax/ord";
 import "@typesugar/std/syntax/clone";

@@ -684,7 +684,8 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing cases: "blue
 | Objects in extractors (`Err({ kind: "a" })`) | Each variant of the payload covered |
 | Tuple (`[number, string]`)                   | An arm of its length, bindings      |
 | `string`, `number`, arrays, etc.             | Requires `_` or `.else()`           |
-| `unknown` / `any`                            | Requires `_` or `.else()`           |
+| `unknown`                                    | Requires `_` or `.else()`           |
+| `any`, a type parameter                      | Not checked: add `_` or `.else()`   |
 
 Objects in extractors and fields count only under `strictNullChecks`, and only fields the type requires: a field typed `T | undefined` may be missing at run time (a class field with no initializer), so it needs a catch-all. A numeric enum counts as its members, as in TypeScript's own `switch` checks, although any `number` can be assigned to one.
 
@@ -1044,17 +1045,19 @@ What differs, and what to know while a handler form is still in the code:
   - The tag can be missing or null, and `undefined` or `null` has a handler:
     `match(value, { a: f, undefined: g }, "kind")`.
   - There is a `_` handler, and an earlier property in the list isn't the discriminant (a warning says so).
-- **Exhaustiveness.** A variant with no handler is TS9226 in both, but the handler form has no check, and throws
-  at run time, where the chain asks for `.else()`:
-  - a type with no list of values: a `string`, a `number`, `any` or `{}`;
-  - a mix of objects and primitives, or an object type with an index signature by string;
+- **Exhaustiveness.** A variant with no handler is TS9226 in both. The handler form has no check, and throws at
+  run time, where the chain asks for `.else()`: a type with no list of values (a `string`, a `number` or `{}`), a
+  mix of objects and primitives, and an object type with an index signature by string. It has none either for a
+  discriminant that isn't known at compile time (a third argument that is a union or a `string`). Add a `_` handler
+  there.
+
+  Neither form checks these, so add `.else()` or a `_` handler yourself:
+  - `any`;
   - a value whose type is a type parameter, in the places where TypeScript keeps it as one;
-  - a discriminant that isn't known at compile time (a third argument that is a union or a `string`);
   - `null` and `undefined` in a project without `strictNullChecks`, where types don't mention them.
 
-  Add a `_` handler there.
-
-- **An unmatched value** throws `MatchError` from the chain, and an `Error` from the handler form.
+- **An unmatched value** throws `MatchError` from the chain, and an `Error` from the handler form. A chain whose arms
+  cover every value of the type gives `undefined` for a value outside it.
 - **Without the transformer** the handler form runs as an ordinary function; the chain throws. The handler form also
   stays a call when the types don't show that every value is matched on the same property, or when a handler isn't a
   function written in place or the name of a function whose type takes a parameter (`{ a: make("a") }`).

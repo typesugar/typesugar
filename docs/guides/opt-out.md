@@ -130,8 +130,8 @@ When something isn't working as expected:
 function buggyCode() {
   "use no typesugar";
 
-  // See exactly what TypeScript sees without transformations
-  const result = match(option).case(Some(v)).then(v).else(defaultValue);
+  // With no transformation, pipe is an ordinary function call
+  const result = pipe(input, parse, normalize);
 
   // Check if the bug is in the macro or your logic
   console.log(result);

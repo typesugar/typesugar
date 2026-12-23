@@ -74,7 +74,7 @@ When you build directly with `tsc` (via ts-patch), macros expand during emit and
 If you've used `@derive(Eq)` on a class, the `.equals()` method doesn't exist in your source code — the macro generates an `Eq` instance, and method syntax (activated by importing `@typesugar/std/syntax/eq`) rewrites `p1.equals(p2)` to a call of it. Before macros run, the code is intentionally type-incomplete:
 
 ```typescript
-import { derive, Eq } from "typesugar";
+import { Eq } from "typesugar";
 import "@typesugar/std/syntax/eq";
 
 /** @derive(Eq) */

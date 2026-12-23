@@ -45,7 +45,7 @@ equality.
 **You write:**
 
 ```typescript
-import { derive, Eq, Clone } from "typesugar";
+import { Eq, Clone } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 
 /** @derive(Eq, Clone) */

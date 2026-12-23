@@ -11,7 +11,7 @@ The `/** @derive(...) */` tag auto-generates typeclass instances from your type'
 `@derive` takes a list of typeclass names and generates instances for your type. The generated instances are attached to the type's companion and resolved from scope, so they work with `summon()`, operator overloading, and generic functions — just like hand-written instances.
 
 ```typescript
-import { derive, summon, Eq, Clone, Debug, Json } from "typesugar";
+import { summon, Eq, Clone, Debug, Json } from "typesugar";
 import "@typesugar/std/syntax/eq/ops"; // activates === !== == != for Eq instances
 
 /** @derive(Eq, Clone, Debug, Json) */
@@ -87,7 +87,7 @@ reference identity in a file with the activation import, use `Object.is(p1, p2)`
 which is a call and is never rewritten.
 
 ```typescript
-import { derive, summon, Eq } from "typesugar";
+import { summon, Eq } from "typesugar";
 import "@typesugar/std/syntax/eq/ops"; // activates === !== == != for Eq types
 
 /** @derive(Eq) */
@@ -113,7 +113,7 @@ summon<Eq<Point>>().equals(p1, p2); // true
 Lexicographic comparison of fields. Enables `<`, `>`, `<=`, `>=` operator overloading.
 
 ```typescript
-import { derive, Eq, Ord } from "typesugar";
+import { Eq, Ord } from "typesugar";
 import "@typesugar/std/syntax/ord/ops"; // activates < <= > >= for Ord types
 
 /** @derive(Eq, Ord) */
@@ -261,7 +261,7 @@ summon<Json<User>>().fromJson({}); // throws: Missing required field id
 Human-readable string representation, as opposed to Debug's developer-focused format.
 
 ```typescript
-import { derive, summon, Show } from "typesugar";
+import { summon, Show } from "typesugar";
 
 /** @derive(Show) */
 class Point {
@@ -390,7 +390,7 @@ When you derive a typeclass that has operator mappings, the operators work in an
 | Hash      | (used by `HashSet`, `HashMap`) |
 
 ```typescript
-import { derive, Eq, Ord } from "typesugar";
+import { Eq, Ord } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/ord/ops";
 

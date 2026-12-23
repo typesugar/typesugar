@@ -2,7 +2,7 @@
 //! Auto-generate typeclass instances + operator overloading
 
 import "typesugar/required";
-import { derive, Eq, Clone, Debug, summon } from "typesugar";
+import { Eq, Clone, Debug, summon } from "typesugar";
 // Opt this file into Eq's operator syntax (PEP-052) — without this import,
 // === stays the native, unrewritten operator.
 import "@typesugar/std/syntax/eq/ops";

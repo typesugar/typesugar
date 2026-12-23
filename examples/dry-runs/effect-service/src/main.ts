@@ -2,7 +2,7 @@
 // Tests: comptime, pipe, @derive, implicit, typeInfo, Effect service layers
 
 import "typesugar/required";
-import { comptime, pipe, derive, Eq, Clone, Debug, implicit, typeInfo, type Show } from "typesugar";
+import { comptime, pipe, Eq, Clone, Debug, implicit, typeInfo, type Show } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 import { Effect, Context, Layer } from "effect";
 

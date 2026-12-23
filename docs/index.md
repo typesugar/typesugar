@@ -328,6 +328,10 @@ const program = Effect.flatMap(UserRepoTag, countPosts);
 Effect.runSync(program.pipe(Effect.provide(resolveLayer<UserRepo>()))); // 1
 ```
 
+Check and build this with `--strict` (`typesugar check --strict`): `UserRepoTag` exists only once
+`@service` has generated it, so plain `tsc` and the default check report it as missing. See
+[Tags that `@service` generates](/guides/effect#service-layer-system).
+
 ### Testing
 
 Power assertions and property-based testing:

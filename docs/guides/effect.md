@@ -91,6 +91,10 @@ const program = new UserService().getName("1");
 Effect.runPromise(Effect.provide(program, appLayer)).then(console.log); // "Ada"
 ```
 
+Check and build this with `--strict` (`typesugar check --strict`): `DatabaseTag` exists only once
+`@service` has generated it, so plain `tsc` and the default check report it as missing. See
+[Tags that `@service` generates](#service-layer-system).
+
 A layer that needs another service gets it with `yield* <Service>Tag` inside `Effect.gen`. Inside a `seq:` block (with `import "@typesugar/effect/syntax/do"`) you can bind the Tag directly, even when `@service` generated it in the same file: `db << DatabaseTag` compiles to `Effect.flatMap(DatabaseTag, (db) => …)`.
 
 When a layer is missing, you get a compile error naming it. Leaving `databaseLive` out of `layerMake` above gives:
