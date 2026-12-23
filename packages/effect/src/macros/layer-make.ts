@@ -94,7 +94,7 @@ function layerServicesOf(
       const declaration = symbol?.declarations?.find(ts.isVariableDeclaration);
       const layer = declaration ? getLayerDeclaration(ctx.program, declaration) : undefined;
       if (layer) {
-        if (!layer.provides) return undefined;
+        if (!layer.service.symbol) return undefined;
         return {
           name: exprName,
           provides: [layer.service],

@@ -418,7 +418,7 @@ export {
 } from "./portable-type-node.js";
 
 // Can a name in a type node be written at a place in a file?
-export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
+export { isTypeNodeNameableAt, canonicalSymbol, leftmostIdentifier } from "./type-node-scope.js";
 
 // The type a JSDoc tag names, without its description
 export { typeInTag, type TagType } from "./tag-type.js";

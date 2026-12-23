@@ -101,7 +101,7 @@ error[EFFECT001]: No layer provides `UserRepo`
    = note: Effect<void, Error, UserRepo | Database> needs:
            - UserRepo (no layer found)
            - Database (provided by databaseLive at src/layers.ts:8)
-   = help: Add a layer with @layer(UserRepo)
+   = help: Add a layer: const live = layer<UserRepo>(…), or @layer(UserRepo) on a const.
 ```
 
 ```

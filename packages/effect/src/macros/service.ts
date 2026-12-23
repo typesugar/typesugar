@@ -40,9 +40,13 @@
  */
 
 import * as ts from "typescript";
-import { type AttributeMacro, type MacroContext, defineAttributeMacro } from "@typesugar/core";
+import {
+  type AttributeMacro,
+  type MacroContext,
+  cloneNodeDeep,
+  defineAttributeMacro,
+} from "@typesugar/core";
 import { registerSynthesizedTypeConstructor } from "@typesugar/std/macros";
-import { isServiceInterface } from "./service-layer-index.js";
 
 /**
  * Method metadata for a service.
@@ -260,7 +264,8 @@ function generateTagClass(
   const extendsExpression = factory.createCallExpression(
     factory.createExpressionWithTypeArguments(tagCall, [
       identifier(),
-      iface.typeParameters ? identifier() : buildShapeType(ctx, iface),
+      // The literal has only the interface's own members, and can't use its type parameters.
+      iface.typeParameters || iface.heritageClauses ? identifier() : buildShapeType(ctx, iface),
     ]),
     undefined,
     []
@@ -293,32 +298,37 @@ const SERVICE_KEY = "ServiceKey";
  * still implements the interface.
  *
  * The key is effect's own unique symbol for tags, so that it is one key in all
- * packages and is not among the string names of the interface. An interface
+ * packages. It is in `keyof X`, and not in `keyof X & string`. An interface
  * that extends another service has the markers of both, or it couldn't extend it.
  */
 function markInterface(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.InterfaceDeclaration {
   const factory = ctx.factory;
   const readonly = () => [factory.createModifier(ts.SyntaxKind.ReadonlyKeyword)];
-  const keys = [
-    serviceTagKey(ctx.sourceFile.fileName, iface.name.text, ctx.program),
-    ...inheritedServiceKeys(ctx, iface),
-  ];
-  const marker = factory.createPropertySignature(
-    readonly(),
+  const key = () =>
     factory.createComputedPropertyName(
       factory.createPropertyAccessExpression(factory.createIdentifier(iface.name.text), SERVICE_KEY)
+    );
+  const own = factory.createTypeLiteralNode([
+    factory.createPropertySignature(
+      readonly(),
+      factory.createStringLiteral(
+        serviceTagKey(ctx.sourceFile.fileName, iface.name.text, ctx.program)
+      ),
+      undefined,
+      factory.createLiteralTypeNode(factory.createTrue())
     ),
+  ]);
+  const bases = (iface.heritageClauses ?? []).flatMap((clause) => clause.types);
+  const marker = factory.createPropertySignature(
+    readonly(),
+    key(),
     factory.createToken(ts.SyntaxKind.QuestionToken),
-    factory.createTypeLiteralNode(
-      keys.map((key) =>
-        factory.createPropertySignature(
-          readonly(),
-          factory.createStringLiteral(key),
-          undefined,
-          factory.createLiteralTypeNode(factory.createTrue())
-        )
-      )
-    )
+    bases.length === 0
+      ? own
+      : factory.createIntersectionTypeNode([
+          own,
+          ...bases.map((base) => markerOf(factory, key, base)),
+        ])
   );
   return factory.updateInterfaceDeclaration(
     iface,
@@ -331,37 +341,35 @@ function markInterface(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.In
 }
 
 /**
- * The keys of the services that `iface` extends, directly or not. Read from
- * their declarations: an `@service` interface of this program (whose marker is
- * not there yet), or the marker of a published one.
+ * The marker of `base`, which the interface extends, whatever `base` is made of
+ * (a service, `Omit<Database, "close">`, an interface that extends one); `unknown`
+ * when it has none: `Base extends { readonly [X.ServiceKey]?: infer Key } ? Key & {} : unknown`.
+ * Left to the checker of the expanded code, where the services have their
+ * markers.
  */
-function inheritedServiceKeys(ctx: MacroContext, iface: ts.InterfaceDeclaration): string[] {
-  const checker = ctx.typeChecker;
-  const keys = new Set<string>();
-  const seen = new Set<ts.Type>();
-  const visit = (type: ts.Type): void => {
-    if (seen.has(type)) return;
-    seen.add(type);
-    const symbol = type.getSymbol();
-    for (const declaration of symbol?.declarations ?? []) {
-      if (isServiceInterface(declaration, checker)) {
-        const file = declaration.getSourceFile().fileName;
-        keys.add(serviceTagKey(file, symbol!.name, ctx.program));
-      }
-    }
-    const marker = type
-      .getProperties()
-      .find((p) => String(p.escapedName).startsWith("__@TagTypeId@"));
-    if (marker) {
-      const names = checker.getNonNullableType(checker.getTypeOfSymbol(marker)).getProperties();
-      for (const { name } of names) keys.add(name);
-    }
-    type.getBaseTypes()?.forEach(visit);
-  };
-  for (const clause of iface.heritageClauses ?? []) {
-    for (const base of clause.types) visit(checker.getTypeAtLocation(base));
-  }
-  return [...keys];
+function markerOf(
+  factory: ts.NodeFactory,
+  key: () => ts.ComputedPropertyName,
+  base: ts.ExpressionWithTypeArguments
+): ts.TypeNode {
+  return factory.createParenthesizedType(
+    factory.createConditionalTypeNode(
+      cloneNodeDeep(base),
+      factory.createTypeLiteralNode([
+        factory.createPropertySignature(
+          [factory.createModifier(ts.SyntaxKind.ReadonlyKeyword)],
+          key(),
+          factory.createToken(ts.SyntaxKind.QuestionToken),
+          factory.createInferTypeNode(factory.createTypeParameterDeclaration(undefined, "Key"))
+        ),
+      ]),
+      factory.createIntersectionTypeNode([
+        factory.createTypeReferenceNode("Key"),
+        factory.createTypeLiteralNode([]),
+      ]),
+      factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)
+    )
+  );
 }
 
 /**

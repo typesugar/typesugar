@@ -280,17 +280,20 @@ export const app = resolveLayer<UserRepo>();${PROGRAM}`);
     expect(typeErrors(e.code)).toEqual([]);
   });
 
-  it("an Effect whose requirements are a type parameter may need a Scope", () => {
+  it("an Effect whose type or requirements are not known may need a Scope", () => {
     const e = expandOne(`${HEAD}
 class Db extends Context.Tag("Db")<Db, { a: number }>() {}
-export const make = <R>(e: Effect.Effect<{ a: number }, never, R>) => layer<typeof Db, [R]>(e);
 export const fixed = <F extends Effect.Effect<{ a: number }>>(e: F) => layer<typeof Db>(e);
 declare const untyped: any;
 export const unknown = layer<typeof Db>(untyped);
+export function make<R>(e: Effect.Effect<{ a: number }, never, R>) {
+  @layer(Db) const live = e;
+  return live;
+}
 `);
-    expect(e.code["a.ts"]).toContain("=> Layer.scoped(Db, e)");
     expect(e.code["a.ts"]).toContain("=> Layer.effect(Db, e)");
     expect(e.code["a.ts"]).toContain("Layer.scoped(Db, untyped)");
+    expect(e.code["a.ts"]).toContain("live = Layer.scoped(Db, e)");
   });
 
   // Each of these values is an Effect, and is the service (from effect 3.8 a Ref is one).
@@ -446,6 +449,26 @@ export const app = layerMake<UserRepo>(
 );${PROGRAM}`);
     expect(e.errors).toEqual([]);
     expect(provided(run(e.code))).toBe("inline user 42");
+  });
+
+  it("a Scope in the list needs no layer", () => {
+    const impl = `Effect.gen(function* () {
+  const db = yield* DatabaseTag;
+  yield* Effect.addFinalizer(() => Effect.void);
+  return { find: (id: string) => db.query(id) };
+})`;
+    for (const source of [
+      `const live = layer<UserRepo, [Database, Scope.Scope]>(${impl});
+export const app = resolveLayer<UserRepo>();`,
+      `@layer(UserRepo, { requires: [Database, Scope.Scope] }) const live = ${impl};
+export const app = resolveLayer<UserRepo>();`,
+      `export const app = layerMake<UserRepo>(databaseLive, layer<UserRepo, [Database, Scope.Scope]>(${impl}));`,
+    ]) {
+      const e = expandOne(SERVICES + DATABASE_LIVE + PROGRAM + source);
+      expect(e.errors).toEqual([]);
+      expect(provided(run(e.code))).toBe("rows for 42");
+      expect(typeErrors(e.code)).toEqual([]);
+    }
   });
 
   it("a requirement no layer provides is EFFECT001", () => {
@@ -610,6 +633,86 @@ export const prog = Effect.flatMap(GreeterTag, (g) => g.greet());
     expect(typeErrors({ "a.ts": source }).filter((m) => !m.includes("GreeterTag"))).toEqual(
       typeErrors({ "a.ts": source }).filter((m) => /'g' is of type 'unknown'/.test(m))
     );
+  });
+});
+
+describe("a tag for an interface without @service", () => {
+  const CLOCK = `${HEAD}
+interface Clock { now(): number }
+const ClockTag = Context.GenericTag<Clock>("Clock");
+class Out extends Context.Tag("Out")<Out, number>() {}
+export const prog = Out;
+const now = Effect.map(ClockTag, (c) => c.now());
+const other: Layer.Layer<Clock> = Layer.succeed(ClockTag, { now: () => 5 });
+`;
+
+  it.each([
+    [
+      "layerMake, from a layer's type",
+      `@layer(Out, { requires: [Clock] }) const outLive = now;
+export const app = layerMake<typeof Out>(outLive, other);`,
+    ],
+    [
+      "resolveLayer, from a layer of the tag",
+      `@layer(ClockTag) const clockLive = { now: () => 5 };
+@layer(Out, { requires: [Clock] }) const outLive = now;
+export const app = resolveLayer<typeof Out>();`,
+    ],
+    [
+      "for a type alias",
+      `type Time = { now(): number };
+const TimeTag = Context.GenericTag<Time>("Time");
+@layer(TimeTag) const timeLive = { now: () => 5 };
+@layer(Out, { requires: [Time] }) const outLive = Effect.map(TimeTag, (c) => c.now());
+export const app = resolveLayer<typeof Out>();`,
+    ],
+    [
+      "the call",
+      `const clockLive = layer<typeof ClockTag>({ now: () => 5 });
+const outLive = layer<typeof Out, [Clock]>(now);
+export const app = resolveLayer<typeof Out>();`,
+    ],
+  ])("is found by the name of its type: %s", (_name, source) => {
+    const e = expandOne(CLOCK + source);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe(5);
+  });
+
+  it("and by the name of a generic interface, in a decorator", () => {
+    const e = expandOne(`${HEAD}
+interface Store<T> { get(): T }
+const StoreTag = Context.GenericTag<Store<string>>("Store");
+class Out extends Context.Tag("Out")<Out, string>() {}
+export const prog = Out;
+const storeLive = Layer.succeed(StoreTag, { get: () => "s" });
+@layer(Out, { requires: [Store] }) const outLive = Effect.map(StoreTag, (s) => s.get());
+export const app = layerMake<typeof Out>(outLive, storeLive);
+`);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe("s");
+  });
+
+  it("can be a member of an object", () => {
+    const tags = `${HEAD}
+interface Clock { now(): number }
+export const Tags = { Clock: Context.GenericTag<Clock>("Clock") };
+class Out extends Context.Tag("Out")<Out, number>() {}
+const now = Effect.map(Tags.Clock, (c) => c.now());
+export const prog = Out;
+`;
+    const app = "\nexport const app = resolveLayer<typeof Out>();\n";
+    for (const source of [
+      `const clockLive = layer<typeof Tags.Clock>({ now: () => 5 });
+const outLive = layer<typeof Out, [typeof Tags.Clock]>(now);`,
+      `@layer(Tags.Clock) const clockLive = { now: () => 5 };
+@layer(Out, { requires: [Tags.Clock] }) const outLive = now;`,
+    ]) {
+      const e = expandOne(tags + source + app);
+      expect(e.errors).toEqual([]);
+      expect(e.code["a.ts"]).toContain("Layer.succeed(Tags.Clock, ");
+      expect(provided(run(e.code))).toBe(5);
+      expect(typeErrors(e.code)).toEqual([]);
+    }
   });
 });
 
@@ -1086,6 +1189,41 @@ export const wrong: Cache = log;
       expect(errors[0]).toMatch(/'Log' is not assignable to type 'Cache'/);
     });
 
+    it("one can extend a type made from another", () => {
+      const e = expandOne(`${READER}
+interface Plain { size: number }
+/** @service */
+export interface Few extends Omit<Store, "write">, Plain { a(): Effect.Effect<void> }
+/** @service */
+export interface Frozen extends Readonly<Store> { a(): Effect.Effect<void> }
+/** @service */
+export interface Both extends Reader, Store { a(): Effect.Effect<void> }
+/** @service */
+export interface Box<T> { get(): Effect.Effect<T> }
+/** @service */
+export interface OpenBox<T> extends Box<T> { a(): Effect.Effect<void> }
+declare const frozen: Frozen, two: Both, box: OpenBox<string>;
+export const fits: [Store, Reader, Store, Box<string>] = [frozen, two, two, box];
+export const wrong: Few = Object.assign({ size: 1, a: () => Effect.void }, null! as Store);
+`);
+      expect(e.errors).toEqual([]);
+      const errors = typeErrors(e.code);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/is not assignable to type 'Few'/);
+    });
+
+    it("the implementation of one that extends another has the members of both", () => {
+      const e = expandOne(`${READER}
+/** @service */
+export interface Cache extends Reader { size(): Effect.Effect<number> }
+export const app = layer<Cache>({ read: () => Effect.succeed("c"), size: () => Effect.succeed(1) });
+export const prog = Effect.flatMap(CacheTag, (c) => Effect.zip(c.read(), c.size()));
+`);
+      expect(e.errors).toEqual([]);
+      expect(typeErrors(e.code)).toEqual([]);
+      expect(provided(run(e.code))).toEqual(["c", 1]);
+    });
+
     it("a published one can be extended, and its tag names it", () => {
       const dts = declarationsOf(expandOne(READER).code["a.ts"]);
       const e = expand({
@@ -1100,8 +1238,9 @@ export const app = layerMake<Reader>(readerLive);
 `,
       });
       expect(e.errors).toEqual([]);
-      expect(e.code["a.ts"]).toMatch(/Cache": true;\s+readonly ".*Reader": true/);
       expect(typeErrors({ "a.ts": e.code["a.ts"], "lib.d.ts": dts })).toEqual([]);
+      const cache = declarationsOf(e.code["a.ts"].replaceAll("./lib.js", "./a.js"));
+      expect(cache).toMatch(/Cache": true;?\s*\} & \(Reader extends/);
     });
   });
 });

@@ -67,6 +67,7 @@ import {
   defineAttributeMacro,
   defineExpressionMacro,
   isSyntheticNode,
+  leftmostIdentifier,
 } from "@typesugar/core";
 import {
   detectLayerType,
@@ -363,10 +364,6 @@ function entityNameToExpression(factory: ts.NodeFactory, name: ts.EntityName): t
       );
 }
 
-function leftmostName(name: ts.EntityName): ts.Identifier {
-  return ts.isIdentifier(name) ? name : leftmostName(name.left);
-}
-
 /** The service named by the first type argument of `layer<Service>(impl)`, or an error. */
 function callService(
   ctx: MacroContext,
@@ -403,7 +400,7 @@ function callService(
     spelling: `layer<${node.getText()}>(…)`,
     symbol,
     form,
-    root: leftmostName(name),
+    root: leftmostIdentifier(name),
     reference: entityNameToExpression(ctx.factory, name),
   };
 }

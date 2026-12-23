@@ -159,7 +159,7 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
     const notImported: LayerDeclaration[] = [];
     const usable: LayerServices[] = [];
     for (const layer of layers) {
-      if (!layer.provides) continue;
+      if (!layer.service.symbol) continue;
       const path = bindings.get(layer.declaration);
       if (path === undefined) {
         notImported.push(layer);
@@ -238,7 +238,7 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
               )
               .help("Import that layer or pass it to layerMake<R>().");
           } else {
-            diag.help(`Add a layer with @layer(${m}).`);
+            diag.help(`Add a layer: const live = layer<${m}>(…), or @layer(${m}) on a const.`);
           }
           diag.emit();
         }

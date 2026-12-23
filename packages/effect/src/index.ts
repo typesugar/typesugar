@@ -47,11 +47,11 @@ export type ServiceShape<S> = S extends Context.Tag<any, infer Shape> ? Shape : 
 /** What Effect calls the service `S` in a requirement: the interface itself, or a tag's identifier. */
 export type ServiceId<S> = S extends Context.Tag<infer Id, any> ? Id : S;
 
-/** The layer that `layer<S, R, E>(impl)` is. */
+/** The layer that `layer<S, R, E>(impl)` is. It has its own `Scope`, so it requires none. */
 export type LayerFor<S, R extends readonly unknown[] = [], E = never> = Layer.Layer<
   ServiceId<S>,
   E,
-  ServiceId<R[number]>
+  Exclude<ServiceId<R[number]>, Scope.Scope>
 >;
 
 /**

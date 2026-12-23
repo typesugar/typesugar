@@ -111,6 +111,9 @@ The main value: define services and layers with minimal boilerplate, let the com
 
 ```typescript
 import { service } from "@typesugar/effect";
+import { Data, Effect } from "effect";
+
+class HttpError extends Data.TaggedError("HttpError")<{ cause: unknown }> {}
 
 /** @service */
 interface HttpClient {
@@ -150,7 +153,10 @@ const httpClientLive = layer<HttpClient>({
 const userRepoLive = layer<UserRepo, [Database]>(
   Effect.gen(function* () {
     const db = yield* DatabaseTag;
-    return { findById: (id: string) => db.query(`SELECT * FROM users WHERE id = '${id}'`) };
+    return {
+      findById: (id: string) =>
+        Effect.map(db.query(`SELECT * FROM users WHERE id = '${id}'`), (rows) => rows[0]),
+    };
   })
 );
 ```
@@ -178,6 +184,9 @@ acquires nothing it is the same as `Layer.effect`.
 `resolveLayer` finds a layer when the call, possibly under a cast, is the whole value of a `const` at
 the top level of a module. For `layer<Database>(…).pipe(…)`, use `layerMake`.
 
+Name the services themselves in the call. In a generic function, `layer<S>(…)` or
+`layer<UserRepo, [R]>(…)` with the function's own type parameter is an error: use `Layer.effect` there.
+
 ::: warning Tags that `@service` generates
 Plain `tsc`, `typesugar check` and `typesugar build` check the code before `DatabaseTag` exists. They
 report the name, and that the Effect's error and requirements are `unknown`. With `--strict`, `check`
@@ -192,16 +201,18 @@ import { layer } from "@typesugar/effect";
 
 @layer(HttpClient)
 const httpClientLive = {
-  get: (url) => Effect.tryPromise(() => fetch(url)),
-  post: (url, body) => Effect.tryPromise(() =>
-    fetch(url, { method: "POST", body: JSON.stringify(body) })
-  ),
+  get: (url: string) => request(url),
+  post: (url: string, body: unknown) =>
+    request(url, { method: "POST", body: JSON.stringify(body) }),
 };
 
 @layer(UserRepo, { requires: [Database] })
 const userRepoLive = Effect.gen(function* () {
   const db = yield* DatabaseTag;
-  return { findById: (id: string) => db.query(`SELECT * FROM users WHERE id = '${id}'`) };
+  return {
+    findById: (id: string) =>
+      Effect.map(db.query(`SELECT * FROM users WHERE id = '${id}'`), (rows) => rows[0]),
+  };
 });
 ```
 
@@ -253,12 +264,10 @@ The compiler finds the layers itself, among the `layer<…>(…)` and `@layer` c
 ```typescript
 import { resolveLayer } from "@typesugar/effect";
 
-const program: Effect<void, Error, UserRepo | HttpClient> = ...;
+declare const program: Effect.Effect<void, HttpError, UserRepo | HttpClient>;
 
 // Automatically finds and composes all required layers:
-const runnable = program.pipe(
-  Effect.provide(resolveLayer<UserRepo | HttpClient>())
-);
+const runnable = program.pipe(Effect.provide(resolveLayer<UserRepo | HttpClient>()));
 ```
 
 A layer is a candidate only if this file can name it: it is declared here, or imported (under any
