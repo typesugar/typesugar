@@ -57,6 +57,11 @@ import {
   valueBindingsInScope,
   type LayerDeclaration,
 } from "./service-layer-index.js";
+import {
+  reportServiceMismatch,
+  reportUnreadableServices,
+  type LayerServices,
+} from "./service-match.js";
 
 /**
  * Check if the argument is an options object with `debug: true`.
@@ -117,13 +122,12 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
 
     const debug = hasDebugOption(args);
     const checker = ctx.typeChecker;
-    const ids = new ServiceIds();
 
-    let requiredRefs: ReturnType<typeof serviceReferencesOf>;
+    let required: ReturnType<typeof serviceReferencesOf>;
     let bindings: Map<ts.Declaration, readonly string[]>;
     let layers: readonly LayerDeclaration[];
     try {
-      requiredRefs = serviceReferencesOf(checker, typeArgs[0]);
+      required = serviceReferencesOf(checker, typeArgs[0]);
       // Scope at the call (a synthetic call has no position: use the file's).
       bindings = valueBindingsInScope(checker, isSyntheticNode(callExpr) ? sourceFile : callExpr);
       layers = getProgramLayers(ctx.program);
@@ -136,42 +140,49 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
       return emptyLayer(ctx);
     }
 
-    if (requiredRefs.length === 0) {
+    if (reportUnreadableServices(ctx, "resolveLayer", required.unreadable)) return emptyLayer(ctx);
+    if (required.services.length === 0) {
       ctx.reportWarning(callExpr, "resolveLayer<R>() received no recognizable service types");
       return emptyLayer(ctx);
     }
-    const requiredServices = requiredRefs.map((r) => ids.id(r.symbol, r.text));
+    const ids = new ServiceIds([
+      ...required.services,
+      ...layers.flatMap((l) => [l.service, ...l.requires]),
+    ]);
+    const requiredServices = required.services.map((r) => ids.id(r));
 
     // service id → candidate layers in scope / out of scope
     const inScope = new Map<string, LayerInfo[]>();
     const outOfScope = new Map<string, LayerDeclaration[]>();
     // layer name as shown (`dbLive`, `A.databaseLive`) → its access path
     const accessPaths = new Map<string, readonly string[]>();
-    const notImported: { provides: ts.Symbol; layer: LayerDeclaration }[] = [];
+    const notImported: LayerDeclaration[] = [];
+    const usable: LayerServices[] = [];
     for (const layer of layers) {
       if (!layer.provides) continue;
       const path = bindings.get(layer.declaration);
       if (path === undefined) {
-        notImported.push({ provides: layer.provides, layer });
+        notImported.push(layer);
         continue;
       }
-      const service = ids.id(layer.provides, layer.providesText);
+      const service = ids.id(layer.service);
       const local = path.join(".");
       accessPaths.set(local, path);
       const list = inScope.get(service) ?? [];
-      list.push({
+      const info = {
         name: local,
-        provides: service,
-        requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
+        requires: layer.requires,
         sourceFile: layer.declaration.getSourceFile().fileName,
         layerType: layer.layerType,
-      });
+      };
+      usable.push({ ...info, provides: [layer.service] });
+      list.push({ ...info, provides: service, requires: layer.requires.map((r) => ids.id(r)) });
       inScope.set(service, list);
     }
     // After the layers in scope: the first service of a name gets the plain
     // name in messages, and that must not go to one this file never sees.
-    for (const { provides, layer } of notImported) {
-      const service = ids.id(provides, layer.providesText);
+    for (const layer of notImported) {
+      const service = ids.id(layer.service);
       const list = outOfScope.get(service) ?? [];
       list.push(layer);
       outOfScope.set(service, list);
@@ -185,6 +196,19 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
         // A layer declared in this file shadows imported ones for its service.
         ctx.sourceFile.fileName
       );
+      if (
+        reportServiceMismatch(
+          ctx,
+          callExpr,
+          "resolveLayer",
+          ids,
+          required.services,
+          usable,
+          resolution
+        )
+      ) {
+        return emptyLayer(ctx);
+      }
 
       if (resolution.ambiguous.length > 0) {
         for (const { service, candidates } of resolution.ambiguous) {

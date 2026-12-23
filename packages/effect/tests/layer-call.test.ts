@@ -8,6 +8,7 @@
  */
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
+import * as fs from "fs";
 import * as path from "path";
 import { createRequire } from "module";
 import { fileURLToPath } from "url";
@@ -53,12 +54,13 @@ interface Expanded {
   errors: string[];
 }
 
-/** Expand every file of the project, in the order given. */
-function expand(files: Files, order = Object.keys(files)): Expanded {
+/** Expand every file of the project, in the order given; `effect` is another copy of it to use. */
+function expand(files: Files, order = Object.keys(files), effect?: string): Expanded {
   project = new Map(Object.entries(files).map(([rel, text]) => [path.join(DIR, rel), text]));
   const roots = [...project.keys()];
-  const key = roots.join("\n");
-  const pipeline = pipelines.get(key) ?? new TransformationPipeline(OPTIONS, roots, host);
+  const key = [effect, ...roots].join("\n");
+  const options = effect ? { ...OPTIONS, paths: { ...OPTIONS.paths, effect: [effect] } } : OPTIONS;
+  const pipeline = pipelines.get(key) ?? new TransformationPipeline(options, roots, host);
   pipelines.set(key, pipeline);
   for (const f of roots) pipeline.invalidate(f);
   const out: Expanded = { code: {}, errors: [] };
@@ -78,12 +80,12 @@ const expandOne = (source: string): Expanded => expand({ "a.ts": source });
 const parsed = new Map<string, ts.SourceFile | undefined>();
 let previous: ts.Program | undefined;
 
-/** The type errors of a project, each as `file: message`. */
-function typeErrors(files: Files): string[] {
+function programOf(files: Files, options = OPTIONS): ts.Program {
   const texts = new Map(Object.entries(files).map(([rel, text]) => [path.join(DIR, rel), text]));
   const compilerHost = ts.createCompilerHost(OPTIONS);
   const { getSourceFile } = compilerHost;
   compilerHost.fileExists = (f) => texts.has(f) || ts.sys.fileExists(f);
+  compilerHost.directoryExists = (d) => d.startsWith(DIR) || ts.sys.directoryExists(d);
   compilerHost.readFile = (f) => texts.get(f) ?? ts.sys.readFile(f);
   compilerHost.getSourceFile = (f, lang) => {
     const text = texts.get(f);
@@ -91,17 +93,30 @@ function typeErrors(files: Files): string[] {
     if (!parsed.has(f)) parsed.set(f, getSourceFile(f, lang));
     return parsed.get(f);
   };
-  const program = ts.createProgram([...texts.keys()], OPTIONS, compilerHost, previous);
-  previous = program;
-  return [...texts.keys()].flatMap((f) =>
+  previous = ts.createProgram([...texts.keys()], options, compilerHost, previous);
+  return previous;
+}
+
+/** The type errors of a project, each as `file: message`. */
+function typeErrors(files: Files): string[] {
+  const program = programOf(files);
+  return Object.keys(files).flatMap((f) =>
     ts
-      .getPreEmitDiagnostics(program, program.getSourceFile(f))
+      .getPreEmitDiagnostics(program, program.getSourceFile(path.join(DIR, f)))
       .map((d) => `${path.basename(f)}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`)
   );
 }
 
+/** The `.d.ts` that tsc emits for `source`. */
+function declarationsOf(source: string): string {
+  const options = { ...OPTIONS, noEmit: false, declaration: true, emitDeclarationOnly: true };
+  let text = "";
+  programOf({ "a.ts": source }, options).emit(undefined, (_file, out) => void (text = out));
+  return text;
+}
+
 /** Run `entry` of the expanded project; returns its exports. */
-function run(code: Files, entry = "a.ts"): Record<string, any> {
+function run(code: Files, entry = "a.ts", effect = "effect"): Record<string, any> {
   const loaded = new Map<string, Record<string, any>>();
   const load = (rel: string): Record<string, any> => {
     const cached = loaded.get(rel);
@@ -113,7 +128,7 @@ function run(code: Files, entry = "a.ts"): Record<string, any> {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
     }).outputText;
     const require = (spec: string): unknown => {
-      if (spec === "effect") return req("effect");
+      if (spec === "effect") return req(effect);
       // Nothing of this package is left to call.
       if (spec.startsWith("@typesugar/effect")) return {};
       return load(path.posix.join(path.posix.dirname(rel), spec).replace(/\.js$/, ".ts"));
@@ -186,7 +201,7 @@ describe("layer<Service>(impl) gives what @layer(Service) gives", () => {
       "scoped",
       "p x",
     ],
-    ["Effect.scoped", `Effect.scoped(Effect.succeed(plain))`, "scoped", "p x"],
+    ["Effect.scoped", `Effect.scoped(Effect.succeed(plain))`, "effect", "p x"],
   ];
   const source = (live: string) => `${HEAD}${DATABASE}
 const plain = { query: (s: string) => Effect.succeed("p " + s) };
@@ -202,8 +217,12 @@ export const prog = Effect.flatMap(DatabaseTag, (d) => d.query("x"));
     expect(call.errors).toEqual([]);
     expect(decorator.errors).toEqual([]);
     expect(call.code["a.ts"]).toContain(`const live = Layer.${constructor}(Database.Tag, `);
+    // Only the call has types to check its output against.
     const compact = (e: Expanded) => e.code["a.ts"].replace(/[\s;]+/g, "");
-    expect(compact(call)).toBe(compact(decorator));
+    const check = `satisfiesimport("@typesugar/effect").LayerFor<Database>`;
+    expect(compact(call).replace(check, "")).toBe(compact(decorator));
+    expect(compact(call).includes(check)).toBe(constructor !== "succeed");
+    expect(typeErrors(call.code)).toEqual([]);
     expect(provided(run(call.code))).toBe(answer);
   });
 
@@ -239,6 +258,94 @@ export const prog = Effect.tap(Effect.flatMap(UserRepoTag, (r) => r.find("1")), 
     const m = run(e.code);
     expect(provided(m)).toBe("rows for 1");
     expect(m.log).toEqual(["open", "used", "close"]);
+  });
+
+  it("releases a resource of an Effect that is in a variable", () => {
+    const e = expandOne(`${SERVICES}${DATABASE_LIVE}
+export const log: string[] = [];
+const makeRepo = Effect.gen(function* () {
+  const db = yield* DatabaseTag;
+  yield* Effect.acquireRelease(
+    Effect.sync(() => log.push("open")),
+    () => Effect.sync(() => log.push("close"))
+  );
+  return { find: (id: string) => db.query(id) };
+});
+const userRepoLive = layer<UserRepo, [Database]>(makeRepo);
+export const app = resolveLayer<UserRepo>();${PROGRAM}`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(provided(m)).toBe("rows for 42");
+    expect(m.log).toEqual(["open", "close"]);
+    expect(typeErrors(e.code)).toEqual([]);
+  });
+
+  it("an Effect whose requirements are a type parameter may need a Scope", () => {
+    const e = expandOne(`${HEAD}
+class Db extends Context.Tag("Db")<Db, { a: number }>() {}
+export const make = <R>(e: Effect.Effect<{ a: number }, never, R>) => layer<typeof Db, [R]>(e);
+export const fixed = <F extends Effect.Effect<{ a: number }>>(e: F) => layer<typeof Db>(e);
+declare const untyped: any;
+export const unknown = layer<typeof Db>(untyped);
+`);
+    expect(e.code["a.ts"]).toContain("=> Layer.scoped(Db, e)");
+    expect(e.code["a.ts"]).toContain("=> Layer.effect(Db, e)");
+    expect(e.code["a.ts"]).toContain("Layer.scoped(Db, untyped)");
+  });
+
+  // Each of these values is an Effect, and is the service (from effect 3.8 a Ref is one).
+  it.each([
+    ["a Ref", "Ref.Ref<number>", "Ref.unsafeMake(7)", "Ref.get(s)"],
+    ["a Deferred", "Deferred.Deferred<number>", "done", "Deferred.await(s)"],
+    ["an Effect", "Effect.Effect<number>", "Effect.succeed(7)", "s"],
+    ["a Ref or null", "Ref.Ref<number> | null", "maybe", "s ? Ref.get(s) : Effect.succeed(0)"],
+  ])("a service that is %s takes one as its value", (_name, type, impl, use) => {
+    const source = (live: string) => `import { Context, Deferred, Effect, Ref } from "effect";
+import { layer } from "@typesugar/effect";
+class Svc extends Context.Tag("Svc")<Svc, ${type}>() {}
+const done = Effect.runSync(Effect.tap(Deferred.make<number>(), (d) => Deferred.succeed(d, 7)));
+const maybe = Math.random() < 2 ? Ref.unsafeMake(7) : null;
+${live}
+export { live as app };
+export const prog = Effect.flatMap(Svc, (s) => ${use});
+`;
+    for (const live of [
+      `const live = layer<typeof Svc>(${impl});`,
+      `@layer(Svc)\nconst live = ${impl};`,
+    ]) {
+      const e = expandOne(source(live));
+      expect(e.errors).toEqual([]);
+      expect(e.code["a.ts"]).toContain("Layer.succeed(Svc, ");
+      expect(provided(run(e.code))).toBe(7);
+      expect(typeErrors(e.code)).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["Ref.Ref<number>", "Ref.make(7)", "Effect.flatMap(Svc, (r) => Ref.get(r))"],
+    ["any", "Effect.succeed(7)", "Svc"],
+    ["{}", "Effect.succeed(7)", "Svc"],
+  ])("an Effect that makes a service typed %s is run", (type, impl, prog) => {
+    const e = expandOne(`import { Context, Effect, Ref } from "effect";
+import { layer } from "@typesugar/effect";
+class Svc extends Context.Tag("Svc")<Svc, ${type}>() {}
+export const app = layer<typeof Svc>(${impl});
+export const prog = ${prog};
+`);
+    expect(e.errors).toEqual([]);
+    expect(e.code["a.ts"]).toContain("Layer.effect(Svc, ");
+    expect(provided(run(e.code))).toBe(7);
+  });
+
+  it("a value with an EffectTypeId of its own is not an Effect", () => {
+    const e = expandOne(`${HEAD}${DATABASE}
+const EffectTypeId: unique symbol = Symbol("mine");
+const plain = { [EffectTypeId]: 1, query: (s: string) => Effect.succeed(s) };
+export const app = layer<Database>(plain);
+export const prog = Effect.flatMap(DatabaseTag, (d) => d.query("x"));
+`);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe("x");
   });
 
   it("an Effect that can fail", () => {
@@ -373,7 +480,54 @@ export const prog = Effect.flatMap(StoreTag, (s) => s.get("a"));
     const names = `const names = layer<Store<string>>({ get: () => Effect.succeed("") });`;
     const two = expandOne(source(`${numbers}\n${names}`, "Store<number>"));
     expect(two.errors.join("\n")).toMatch(/\[EFFECT003\] Multiple layers provide `Store`/);
+    const wrong = expandOne(source(numbers, "Store<string>"));
+    expect(wrong.errors).toHaveLength(1);
+    expect(wrong.errors[0]).toMatch(
+      /numbers provides 'Store<number>', and 'Store<string>' is required/
+    );
+    // As a requirement of a layer; one that isn't used is not asked.
+    const user = `/** @service */ interface User { a(): string }
+const user = layer<User, [Store<string>]>(Effect.map(StoreTag, () => ({ a: () => "" })));`;
+    const inList = source(`${numbers}\n${user}`, "User");
+    expect(expandOne(inList).errors.join()).toMatch(/'Store<string>' is required/);
+    expect(expandOne(inList.replace("<User>()", "<Store<number>>()")).errors).toEqual([]);
   });
+
+  it.each([
+    ["typeof a tag", "typeof Clock"],
+    ["typeof a tag in a union", "typeof Clock | Database"],
+    ["an alias of a union", "App"],
+    ["an alias of an alias", "Again"],
+  ])("R as %s", (_name, r) => {
+    const live = `${HEAD}${DATABASE}${DATABASE_LIVE}
+class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
+const clockLive = layer<typeof Clock>({ now: () => 5 });
+type App = (Clock | Database);
+type Again = App;
+export const prog = Effect.map(Clock, (c) => c.now());
+`;
+    for (const wiring of [`resolveLayer<${r}>()`, `layerMake<${r}>(clockLive, databaseLive)`]) {
+      const e = expandOne(`${live}export const app = ${wiring};`);
+      expect(e.errors).toEqual([]);
+      expect(provided(run(e.code))).toBe(5);
+      expect(/databaseLive\W/.test(e.code["a.ts"].split("export const app")[1])).toBe(
+        r !== "typeof Clock"
+      );
+    }
+  });
+
+  it.each(["resolveLayer<R>()", "layerMake<R>(databaseLive)"])(
+    "a part of R that names no service is an error: %s",
+    (wiring) => {
+      for (const part of ["typeof plain", "{ a: 1 }", "string"]) {
+        const e = expandOne(`${HEAD}${DATABASE}${DATABASE_LIVE}
+const plain = 1;
+export const app = ${wiring.replace("R", `Database | ${part}`)};`);
+        expect(e.errors).toHaveLength(1);
+        expect(e.errors[0]).toContain(`'${part}' does not name a service`);
+      }
+    }
+  );
 });
 
 describe("in a file with do-notation", () => {
@@ -459,6 +613,128 @@ export const prog = Effect.flatMap(GreeterTag, (g) => g.greet());
   });
 });
 
+describe("two tags with one identifier are two services", () => {
+  const POOLS = `${HEAD}
+interface Pool { query(s: string): string }
+const Primary = Context.GenericTag<Pool>("Primary");
+const Replica = Context.GenericTag<Pool>("Replica");
+const primaryLive = layer<typeof Primary>({ query: (s) => "primary " + s });
+/** @service */
+interface App { run(): string }
+export const prog = Effect.map(AppTag, (a) => a.run());
+const make = Effect.gen(function* () {
+  const p = yield* Primary;
+  const r = yield* Replica;
+  return { run: () => p.query("w") + "/" + r.query("r") };
+});
+`;
+  const REPLICA = `const replicaLive = layer<typeof Replica>({ query: (s) => "replica " + s });\n`;
+  const lives = [
+    `const appLive = layer<App, [typeof Primary, typeof Replica]>(make);\n`,
+    `@layer(App, { requires: [Primary, Replica] })\nconst appLive = make;\n`,
+  ];
+
+  it.each(lives)("each gets its own layer: %s", (live) => {
+    for (const wiring of [
+      "resolveLayer<App>()",
+      "layerMake<App>(appLive, primaryLive, replicaLive)",
+    ]) {
+      const e = expandOne(`${POOLS}${REPLICA}${live}export const app = ${wiring};`);
+      expect(e.errors).toEqual([]);
+      expect(provided(run(e.code))).toBe("primary w/replica r");
+    }
+  });
+
+  it.each(lives)("the one without a layer is EFFECT001: %s", (live) => {
+    const e = expandOne(`${POOLS}${live}export const app = resolveLayer<App>();`);
+    expect(e.errors).toHaveLength(1);
+    expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Replica`/);
+  });
+
+  it("the type they share is ambiguous", () => {
+    for (const wiring of ["resolveLayer<Pool>()", "layerMake<Pool>(primaryLive, replicaLive)"]) {
+      const e = expandOne(`${POOLS}${REPLICA}export const app = ${wiring};`);
+      expect(e.errors).toHaveLength(1);
+      expect(e.errors[0]).toMatch(/several tags identify as 'Pool' \(Primary, Replica\)/);
+      expect(e.errors[0]).toMatch(/typeof Primary or typeof Replica/);
+    }
+  });
+
+  it("identifiers of one generic type don't meet", () => {
+    const e = expandOne(`${HEAD}
+const Names = Context.GenericTag<Array<string>>("Names");
+const Ports = Context.GenericTag<Array<number>>("Ports");
+const portsLive = layer<typeof Ports>([1]);
+const namesLive = layer<typeof Names>(["a"]);
+export const app = resolveLayer<Array<string>>();
+export const prog = Names;
+`);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toEqual(["a"]);
+  });
+
+  it("the type they are for can be an alias", () => {
+    const e = expandOne(`${HEAD}
+type Time = { now(): number };
+const Clock = Context.GenericTag<Time>("Clock");
+class Out extends Context.Tag("Out")<Out, number>() {}
+const clockLive = layer<typeof Clock>({ now: () => 5 });
+const outLive = layer<typeof Out, [Time]>(Effect.map(Clock, (c) => c.now()));
+export const app = resolveLayer<Time | Out>();
+export const prog = Out;
+`);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe(5);
+  });
+
+  it("a tag whose identifier has no name", () => {
+    const e = expandOne(`${HEAD}
+const A = Context.GenericTag<{ a: number }>("A");
+const B = Context.GenericTag<{ b: number }>("B");
+class Out extends Context.Tag("Out")<Out, number>() {}
+const outLive = layer<typeof Out, [typeof A, typeof B]>(Effect.zipWith(A, B, (a, b) => a.a + b.b));
+export const app = layerMake<typeof Out>(outLive, layer<typeof A>({ a: 1 }), Layer.succeed(B, { b: 2 }));
+export const prog = Out;
+`);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe(3);
+    expect(typeErrors(e.code)).toEqual([]);
+  });
+});
+
+describe("effect 3.0, the oldest supported", () => {
+  it("reads its tags and Effects", () => {
+    // `Tag.Identifier` came in 3.6, and a Ref is an Effect from 3.8.
+    const oldEffect = fs.realpathSync(path.join(packageRoot, "node_modules", "effect-3.0"));
+    const e = expand(
+      {
+        "a.ts": `import { Context, Effect, Ref } from "effect";
+import { service, layer, resolveLayer } from "@typesugar/effect";
+interface ClockService { now(): number }
+const Clock = Context.GenericTag<ClockService>("Clock");
+class Count extends Context.Tag("Count")<Count, Ref.Ref<number>>() {}
+const clockLive = layer<typeof Clock>({ now: () => 5 });
+const countLive = layer<typeof Count>(Ref.unsafeMake(2));
+/** @service */
+interface Sum { get(): Effect.Effect<number> }
+const sumLive = layer<Sum, [ClockService, typeof Count]>(Effect.zipWith(Clock, Count, (clock, count) => ({
+  get: () => Effect.map(Ref.get(count), (n) => n + clock.now()),
+})));
+export const app = resolveLayer<Sum>();
+export const prog = Effect.flatMap(SumTag, (s) => s.get());
+`,
+      },
+      ["a.ts"],
+      oldEffect
+    );
+    expect(e.errors).toEqual([]);
+    expect(e.code["a.ts"]).toContain("sumLive = Layer.effect(");
+    const m = run(e.code, "a.ts", "effect-3.0");
+    const old = req("effect-3.0").Effect;
+    expect(old.runSync(old.provide(m.prog, m.app))).toBe(7);
+  });
+});
+
 describe("across files", () => {
   const db = (tag: string) => `${HEAD}${DATABASE}
 export const databaseLive = layer<Database>({ query: (s) => Effect.succeed("${tag}:" + s) });
@@ -505,7 +781,7 @@ export const prog = Effect.flatMap(B.Database.Tag, (d) => d.query("3"));
   ])("renames, re-exports and namespaces resolve to the declaration (%s)", (_name, order) => {
     const e = expand(FILES, order);
     expect(e.errors).toEqual([]);
-    expect(e.code["repo.ts"]).toContain("Layer.effect(UserRepo.Tag, ");
+    expect(e.code["repo.ts"]).toContain("Layer.scoped(UserRepo.Tag, ");
     const m = run(e.code, "app.ts");
     expect(provided(m)).toBe("a:1");
     const runB = (l: any) => Effect.runSync(Effect.provide(m.progB, l) as Effect.Effect<unknown>);
@@ -709,5 +985,123 @@ export const prog: Effect.Effect<string> = Effect.provide(needs, app);
     expect(e.code["a.ts"]).toMatch(/Context\.Tag\("[^"]*UserRepo"\)<UserRepo, /);
     expect(typeErrors(e.code)).toEqual([]);
     expect(Effect.runSync(run(e.code).prog)).toBe("rows for user 1");
+  });
+
+  // The Effect uses a generated tag, so only the expanded code has its types.
+  it.each([
+    ["a missing requirement", "layer<UserRepo>(repo)", /does not satisfy .*Database/s],
+    ["a wrong requirement", "layer<UserRepo, [Other]>(repo)", /does not satisfy .*Database/s],
+    ["a missing error", "layer<UserRepo, [Database]>(failing)", /does not satisfy .*DbError/s],
+    ["a right list", "layer<UserRepo, [Database, Other], DbError>(failing)", undefined],
+    ["a list behind an alias", "layer<UserRepo, Deps>(repo)", undefined],
+  ])("the expanded code checks %s against the Effect", (_name, call, message) => {
+    const e = expandOne(`${SERVICES}
+/** @service */
+interface Other { query(sql: string): Effect.Effect<string> }
+type Deps = [typeof Clock, Database];
+class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
+class DbError { readonly _tag = "DbError"; }
+const repo = ${REPO_GEN};
+const failing = Effect.zipRight(Effect.fail(new DbError()), repo);
+export const live = ${call};
+`);
+    expect(e.errors).toEqual([]);
+    const errors = typeErrors(e.code);
+    expect(errors).toHaveLength(message ? 1 : 0);
+    if (message) expect(errors[0]).toMatch(message);
+  });
+
+  describe("services with members in common", () => {
+    const READER = `${HEAD}
+/** @service */
+export interface Reader { read(): Effect.Effect<string> }
+/** @service */
+export interface Store { read(): Effect.Effect<string>; write(s: string): Effect.Effect<void> }
+export const readerLive = layer<Reader>({ read: () => Effect.succeed("r") });
+export const both = Effect.gen(function* () {
+  yield* (yield* StoreTag).write("x");
+  return yield* (yield* ReaderTag).read();
+});
+`;
+
+    it("one does not stand in for the other", () => {
+      const e = expandOne(`${READER}
+class Out extends Context.Tag("Out")<Out, number>() {}
+export const wrong: Effect.Effect<string> = Effect.provide(both, readerLive);
+export const list = layer<typeof Out, [Reader]>(Effect.map(StoreTag, () => 1));
+`);
+      expect(e.errors).toEqual([]);
+      const errors = typeErrors(e.code);
+      expect(errors).toHaveLength(2);
+      expect(errors[0]).toMatch(/'Effect<string, never, Store>' is not assignable/);
+      expect(errors[1]).toMatch(/does not satisfy/);
+    });
+
+    it("nor do two of one shape in different modules", () => {
+      const db = `${HEAD}${DATABASE}${DATABASE_LIVE}`;
+      const e = expand({
+        "x.ts": db,
+        "y.ts": db,
+        "a.ts": `import { Effect } from "effect";
+import { databaseLive } from "./x.js";
+import { Database } from "./y.js";
+export const wrong: Effect.Effect<string> = Effect.provide(Database.query(""), databaseLive);
+`,
+      });
+      expect(e.errors).toEqual([]);
+      expect(typeErrors(e.code)).toEqual([expect.stringMatching(/Database' is not assignable/)]);
+    });
+
+    it("plain objects still implement them, and their keys are the members", () => {
+      const e = expandOne(`${READER}
+const plain: Store = { read: () => Effect.succeed("s"), write: () => Effect.void };
+export const keys: Extract<keyof Store, string>[] = ["read", "write"];
+export const app = Layer.merge(readerLive, Layer.succeed(StoreTag, plain));
+export const prog: Effect.Effect<string> = Effect.provide(both, app);
+`);
+      expect(e.errors).toEqual([]);
+      expect(typeErrors(e.code)).toEqual([]);
+      expect(Effect.runSync(run(e.code).prog)).toBe("r");
+    });
+
+    it("one can extend another", () => {
+      const e = expand({
+        "lib.ts": READER,
+        "a.ts": `import { Effect } from "effect";
+import { service } from "@typesugar/effect";
+import { Reader } from "./lib.js";
+interface Mid extends Reader {}
+/** @service */
+export interface Cache extends Mid { clear(): Effect.Effect<void> }
+/** @service */
+export interface Log extends Reader { clear(): Effect.Effect<void> }
+declare const log: Log;
+export const reader: Reader = log;
+export const wrong: Cache = log;
+`,
+      });
+      expect(e.errors).toEqual([]);
+      const errors = typeErrors(e.code);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/'Log' is not assignable to type 'Cache'/);
+    });
+
+    it("a published one can be extended, and its tag names it", () => {
+      const dts = declarationsOf(expandOne(READER).code["a.ts"]);
+      const e = expand({
+        "lib.d.ts": dts,
+        "a.ts": `import { Effect } from "effect";
+import { service, layer, layerMake } from "@typesugar/effect";
+import { Reader, ReaderTag } from "./lib.js";
+/** @service */
+export interface Cache extends Reader { clear(): Effect.Effect<void> }
+const readerLive = layer<typeof ReaderTag>({ read: () => Effect.succeed("p") });
+export const app = layerMake<Reader>(readerLive);
+`,
+      });
+      expect(e.errors).toEqual([]);
+      expect(e.code["a.ts"]).toMatch(/Cache": true;\s+readonly ".*Reader": true/);
+      expect(typeErrors({ "a.ts": e.code["a.ts"], "lib.d.ts": dts })).toEqual([]);
+    });
   });
 });

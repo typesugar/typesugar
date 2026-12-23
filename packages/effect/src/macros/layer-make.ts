@@ -56,10 +56,14 @@ import {
   layerTypeServices,
   serviceReferencesOf,
 } from "./service-layer-index.js";
+import {
+  reportServiceMismatch,
+  reportUnreadableServices,
+  type LayerServices,
+} from "./service-match.js";
 
 /**
- * What a `layerMake` argument provides and requires, as LayerInfo entries
- * (one per provided service).
+ * What a `layerMake` argument provides and requires.
  *
  * 1. An identifier that resolves (through import aliases) to a `layer<…>(…)` or
  *    `@layer` const: from that declaration (service-layer-index.ts). The
@@ -72,19 +76,15 @@ import {
  * 2. Any other expression typed `Layer<ROut, E, RIn>` (effect's `Layer`), an
  *    inline `layer<…>(…)` included:
  *    from the declarations of `ROut` and `RIn`.
- *
- * Services are compared by declaration identity, through `ids`.
  */
-function layerInfosOf(
+function layerServicesOf(
   ctx: MacroContext,
   expr: ts.Expression,
-  exprName: string,
-  ids: ServiceIds
-): LayerInfo[] | undefined {
+  exprName: string
+): LayerServices | undefined {
   const checker = ctx.typeChecker;
   // CLAUDE.md: never ask the checker about a macro-generated node.
   if (isSyntheticNode(expr)) return undefined;
-  const sourceFile = ctx.sourceFile.fileName;
   try {
     if (ts.isIdentifier(expr)) {
       let symbol = checker.getSymbolAtLocation(expr);
@@ -95,27 +95,23 @@ function layerInfosOf(
       const layer = declaration ? getLayerDeclaration(ctx.program, declaration) : undefined;
       if (layer) {
         if (!layer.provides) return undefined;
-        return [
-          {
-            name: exprName,
-            provides: ids.id(layer.provides, layer.providesText),
-            requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
-            sourceFile: layer.declaration.getSourceFile().fileName,
-            layerType: layer.layerType,
-          },
-        ];
+        return {
+          name: exprName,
+          provides: [layer.service],
+          requires: layer.requires,
+          sourceFile: layer.declaration.getSourceFile().fileName,
+          layerType: layer.layerType,
+        };
       }
     }
     const services = layerTypeServices(checker, checker.getTypeAtLocation(expr));
     if (!services || services.provides.length === 0) return undefined;
-    const requires = services.requires.map((r) => ids.id(r, r.name));
-    return services.provides.map((p) => ({
+    return {
       name: exprName,
-      provides: ids.id(p, p.name),
-      requires,
-      sourceFile,
-      layerType: "effect" as const,
-    }));
+      ...services,
+      sourceFile: ctx.sourceFile.fileName,
+      layerType: "effect",
+    };
   } catch (e) {
     ctx.reportWarning(
       expr,
@@ -189,8 +185,6 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    const ids = new ServiceIds();
-
     // Get the type argument R from layerMake<R>(...)
     const typeArgs = callExpr.typeArguments;
     if (!typeArgs || typeArgs.length === 0) {
@@ -209,24 +203,23 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
     }
 
     // The target services, by the declarations the type argument names
-    const targetServices = serviceReferencesOf(ctx.typeChecker, typeArgs[0]).map((r) =>
-      ids.id(r.symbol, r.text)
-    );
-    if (targetServices.length === 0) {
+    const targets = serviceReferencesOf(ctx.typeChecker, typeArgs[0]);
+    if (reportUnreadableServices(ctx, "layerMake", targets.unreadable)) return emptyLayer(ctx);
+    if (targets.services.length === 0) {
       ctx.reportWarning(callExpr, "layerMake<R>() received no recognizable service types in R");
       return emptyLayer(ctx);
     }
 
     // Build LayerInfo for each provided layer argument
-    const providedLayers: LayerInfo[] = [];
+    const layers: LayerServices[] = [];
     const layerExprMap = new Map<string, ts.Expression>();
 
     for (const [index, layerArg] of layerArgs.entries()) {
       const name = getLayerExprName(layerArg, index);
-      const infos = layerInfosOf(ctx, layerArg, name, ids);
+      const services = layerServicesOf(ctx, layerArg, name);
 
-      if (infos) {
-        providedLayers.push(...infos);
+      if (services) {
+        layers.push(services);
         layerExprMap.set(name, layerArg);
       } else {
         ctx.reportWarning(
@@ -236,6 +229,20 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
         );
       }
     }
+
+    const ids = new ServiceIds([
+      ...targets.services,
+      ...layers.flatMap((l) => [...l.provides, ...l.requires]),
+    ]);
+    const targetServices = targets.services.map((s) => ids.id(s));
+    // One entry per provided service
+    const providedLayers = layers.flatMap((l): LayerInfo[] =>
+      l.provides.map((p) => ({
+        ...l,
+        provides: ids.id(p),
+        requires: l.requires.map((r) => ids.id(r)),
+      }))
+    );
 
     // Build a lookup function that only considers the explicitly provided layers
     const layersByService = new Map<string, LayerInfo[]>();
@@ -266,6 +273,11 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
     // Resolve the dependency graph
     try {
       const resolution = resolveGraph(targetServices, findLayersForService, providedLayers);
+      if (
+        reportServiceMismatch(ctx, callExpr, "layerMake", ids, targets.services, layers, resolution)
+      ) {
+        return emptyLayer(ctx);
+      }
 
       if (resolution.missing.length > 0) {
         for (const m of resolution.missing) {

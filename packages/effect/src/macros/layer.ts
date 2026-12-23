@@ -44,13 +44,17 @@
  *   post: (url, body) => Effect.tryPromise(() => fetch(url, { method: "POST", body: JSON.stringify(body) })),
  * })
  *
- * const userRepoLive = Layer.effect(UserRepo.Tag, Effect.gen(function*() {
+ * // `Layer.effect` where the Effect is known to need no `Scope`
+ * const userRepoLive = Layer.scoped(UserRepo.Tag, Effect.gen(function*() {
  *   const db = yield* DatabaseTag
  *   return {
  *     findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id])
  *   }
  * }))
  * ```
+ *
+ * The call's output also says `satisfies` the layer type that its type arguments
+ * give, so the expanded code is checked against them.
  *
  * @module
  */
@@ -309,11 +313,15 @@ function generateLayerWrapper(
 }
 
 /** {@link detectLayerType}; a checker failure is reported, and the syntax alone decides. */
-function layerTypeOf(ctx: MacroContext, impl: ts.Expression): "succeed" | "effect" | "scoped" {
+function layerTypeOf(
+  ctx: MacroContext,
+  impl: ts.Expression,
+  service: () => ts.Symbol | undefined
+): "succeed" | "effect" | "scoped" {
   try {
-    return detectLayerType(impl, ctx.typeChecker);
+    return detectLayerType(impl, ctx.typeChecker, service());
   } catch (e) {
-    const type = detectLayerType(impl, undefined);
+    const type = detectLayerType(impl, undefined, undefined);
     ctx.reportWarning(
       impl,
       `layer: the type checker failed on this implementation ` +
@@ -321,6 +329,28 @@ function layerTypeOf(ctx: MacroContext, impl: ts.Expression): "succeed" | "effec
     );
     return type;
   }
+}
+
+/**
+ * `live satisfies LayerFor<Service, [Requires], Error>`, with the type arguments
+ * the user wrote. Where the implementation uses a tag that `@service`
+ * generates, only the expanded code has the types to check them against. An
+ * import type, so that the file needs no import for it.
+ */
+function satisfiesLayerType(
+  factory: ts.NodeFactory,
+  live: ts.Expression,
+  typeArguments: readonly ts.TypeNode[]
+): ts.Expression {
+  return factory.createSatisfiesExpression(
+    live,
+    factory.createImportTypeNode(
+      factory.createLiteralTypeNode(factory.createStringLiteral("@typesugar/effect")),
+      undefined,
+      factory.createIdentifier("LayerFor"),
+      typeArguments
+    )
+  );
 }
 
 /** A type-position name (`UserRepo`, `Services.UserRepo`) as an expression. */
@@ -385,8 +415,9 @@ const LAYER_CALL_USAGE =
 /**
  * layer<Service, [Requires], Error>(impl) expression macro.
  *
- * The same output as `@layer(Service, { requires: [...] })` on a const. The
- * type arguments are for the checker and for `resolveLayer<R>()` /
+ * The same layer as `@layer(Service, { requires: [...] })` on a const. The
+ * type arguments are for the checker, which the output passes them on to
+ * ({@link satisfiesLayerType}), and for `resolveLayer<R>()` /
  * `layerMake<R>()`, which read them from the declaration
  * (service-layer-index.ts); nothing is registered here. Services are matched
  * by the declaration their names resolve to.
@@ -438,7 +469,8 @@ export const layerExpression: ExpressionMacro = defineExpressionMacro({
         );
         return callExpr;
       }
-      if (isEffectOrValue(ctx.typeChecker, impl)) {
+      const service = callService(ctx, serviceNode);
+      if (service && isEffectOrValue(ctx.typeChecker, impl, service.symbol)) {
         ctx.reportError(
           impl,
           `layer<…>(…): this is an Effect in one case and a plain value in another. ` +
@@ -446,10 +478,13 @@ export const layerExpression: ExpressionMacro = defineExpressionMacro({
         );
         return callExpr;
       }
-      const service = callService(ctx, serviceNode);
       const tag = service && serviceTagExpression(ctx, service);
       if (!tag || unreadable.length > 0) return callExpr;
-      return generateLayerWrapper(ctx, tag, impl, layerTypeOf(ctx, impl));
+      const layerType = layerTypeOf(ctx, impl, () => service.symbol);
+      const live = generateLayerWrapper(ctx, tag, impl, layerType);
+      return layerType === "succeed"
+        ? live
+        : satisfiesLayerType(ctx.factory, live, callExpr.typeArguments);
     } catch (e) {
       ctx.reportError(
         callExpr,
@@ -508,9 +543,11 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
       return target;
     }
 
-    const layerType = layerTypeOf(ctx, target.initializer);
     const tag = decoratorTagExpression(ctx, parsedArgs.service);
     if (!tag) return target;
+    const layerType = layerTypeOf(ctx, target.initializer, () =>
+      resolveServiceExpression(ctx.typeChecker, parsedArgs.service)
+    );
 
     return factory.createVariableDeclaration(
       target.name,

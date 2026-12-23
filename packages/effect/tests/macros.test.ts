@@ -63,7 +63,7 @@ describe("@layer index", () => {
       ["databaseLive", "Database", []],
       ["userRepoLive", "UserRepo", ["Database"]],
     ]);
-    expect(layers.map((l) => l.layerType)).toEqual(["succeed", "effect"]);
+    expect(layers.map((l) => l.layerType)).toEqual(["succeed", "scoped"]);
     // The required Database is the same declaration the other layer provides.
     expect(serviceKey(layers[1].requires[0].symbol!)).toBe(serviceKey(layers[0].provides!));
   });

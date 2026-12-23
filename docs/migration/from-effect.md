@@ -142,7 +142,7 @@ const userRepoLive = Effect.gen(function* () {
   const db = yield* DatabaseTag;
   return { findById: (id: string) => db.query(id) };
 });
-// → const userRepoLive = Layer.effect(UserRepo.Tag, Effect.gen(...))
+// → const userRepoLive = Layer.scoped(UserRepo.Tag, Effect.gen(...))
 
 // resolveLayer reads what it provides and requires from this decorator.
 // A plain object becomes Layer.succeed(Tag, object).

@@ -47,6 +47,13 @@ export type ServiceShape<S> = S extends Context.Tag<any, infer Shape> ? Shape : 
 /** What Effect calls the service `S` in a requirement: the interface itself, or a tag's identifier. */
 export type ServiceId<S> = S extends Context.Tag<infer Id, any> ? Id : S;
 
+/** The layer that `layer<S, R, E>(impl)` is. */
+export type LayerFor<S, R extends readonly unknown[] = [], E = never> = Layer.Layer<
+  ServiceId<S>,
+  E,
+  ServiceId<R[number]>
+>;
+
 /**
  * `layer<Service, [Requires], Error>(impl)`: a layer that provides `Service`,
  * built from an object with its members, a function, or an Effect that makes
@@ -68,10 +75,10 @@ export function layer<S, R extends readonly unknown[] = [], E = never>(
     : unknown extends S
       ? never
       : ServiceShape<S> | Effect.Effect<ServiceShape<S>, E, ServiceId<R[number]> | Scope.Scope>
-): Layer.Layer<ServiceId<S>, E, ServiceId<R[number]>>;
+): LayerFor<S, R, E>;
 /**
- * Decorator form, `@layer(Service, { requires: [...] })`: a no-op decorator
- * factory, transformed away at compile time.
+ * Decorator form, `@layer(Service, { requires: [...] })` on a `const`:
+ * transformed away at compile time, and an error at run time if it wasn't.
  */
 export function layer(service: unknown, options?: { requires?: unknown[] }): <T>(target: T) => T;
 export function layer(): never {

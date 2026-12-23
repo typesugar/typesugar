@@ -17,6 +17,7 @@
  * interface HttpClient {
  *   get(url: string): Effect.Effect<Response, HttpError>
  *   post(url: string, body: unknown): Effect.Effect<Response, HttpError>
+ *   readonly [HttpClient.ServiceKey]?: { readonly "my-app/src/http/HttpClient": true }
  * }
  *
  * export class HttpClientTag extends Context.Tag("my-app/src/http/HttpClient")<
@@ -28,6 +29,7 @@
  * >() {}
  *
  * export namespace HttpClient {
+ *   export declare const ServiceKey: Context.TagTypeId
  *   export const Tag = HttpClientTag
  *   export const get = Effect.serviceFunctionEffect(HttpClientTag, (_) => _.get)
  *   export const post = Effect.serviceFunctionEffect(HttpClientTag, (_) => _.post)
@@ -40,6 +42,7 @@
 import * as ts from "typescript";
 import { type AttributeMacro, type MacroContext, defineAttributeMacro } from "@typesugar/core";
 import { registerSynthesizedTypeConstructor } from "@typesugar/std/macros";
+import { isServiceInterface } from "./service-layer-index.js";
 
 /**
  * Method metadata for a service.
@@ -276,6 +279,91 @@ function generateTagClass(
   );
 }
 
+/** The name, in a service's namespace, of the key of its marker member. */
+const SERVICE_KEY = "ServiceKey";
+
+/**
+ * The interface with an optional member that names the service:
+ * `readonly [X.ServiceKey]?: { readonly "<key>": true }`.
+ *
+ * An Effect that uses the service requires the interface, and TypeScript
+ * compares interfaces by their members. Without the marker, a layer for
+ * `Reader { read() }` would satisfy a program that also needs
+ * `Store { read(); write() }`. No value has the member, and an object without it
+ * still implements the interface.
+ *
+ * The key is effect's own unique symbol for tags, so that it is one key in all
+ * packages and is not among the string names of the interface. An interface
+ * that extends another service has the markers of both, or it couldn't extend it.
+ */
+function markInterface(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.InterfaceDeclaration {
+  const factory = ctx.factory;
+  const readonly = () => [factory.createModifier(ts.SyntaxKind.ReadonlyKeyword)];
+  const keys = [
+    serviceTagKey(ctx.sourceFile.fileName, iface.name.text, ctx.program),
+    ...inheritedServiceKeys(ctx, iface),
+  ];
+  const marker = factory.createPropertySignature(
+    readonly(),
+    factory.createComputedPropertyName(
+      factory.createPropertyAccessExpression(factory.createIdentifier(iface.name.text), SERVICE_KEY)
+    ),
+    factory.createToken(ts.SyntaxKind.QuestionToken),
+    factory.createTypeLiteralNode(
+      keys.map((key) =>
+        factory.createPropertySignature(
+          readonly(),
+          factory.createStringLiteral(key),
+          undefined,
+          factory.createLiteralTypeNode(factory.createTrue())
+        )
+      )
+    )
+  );
+  return factory.updateInterfaceDeclaration(
+    iface,
+    iface.modifiers,
+    iface.name,
+    iface.typeParameters,
+    iface.heritageClauses,
+    [...iface.members, marker]
+  );
+}
+
+/**
+ * The keys of the services that `iface` extends, directly or not. Read from
+ * their declarations: an `@service` interface of this program (whose marker is
+ * not there yet), or the marker of a published one.
+ */
+function inheritedServiceKeys(ctx: MacroContext, iface: ts.InterfaceDeclaration): string[] {
+  const checker = ctx.typeChecker;
+  const keys = new Set<string>();
+  const seen = new Set<ts.Type>();
+  const visit = (type: ts.Type): void => {
+    if (seen.has(type)) return;
+    seen.add(type);
+    const symbol = type.getSymbol();
+    for (const declaration of symbol?.declarations ?? []) {
+      if (isServiceInterface(declaration, checker)) {
+        const file = declaration.getSourceFile().fileName;
+        keys.add(serviceTagKey(file, symbol!.name, ctx.program));
+      }
+    }
+    const marker = type
+      .getProperties()
+      .find((p) => String(p.escapedName).startsWith("__@TagTypeId@"));
+    if (marker) {
+      const names = checker.getNonNullableType(checker.getTypeOfSymbol(marker)).getProperties();
+      for (const { name } of names) keys.add(name);
+    }
+    type.getBaseTypes()?.forEach(visit);
+  };
+  for (const clause of iface.heritageClauses ?? []) {
+    for (const base of clause.types) visit(checker.getTypeAtLocation(base));
+  }
+  return [...keys];
+}
+
 /**
  * Generate accessor functions namespace.
  */
@@ -286,6 +374,28 @@ function generateAccessorNamespace(
 ): ts.ModuleDeclaration {
   const factory = ctx.factory;
   const statements: ts.Statement[] = [];
+
+  // The key of the interface's marker member (markInterface): a type only.
+  statements.push(
+    factory.createVariableStatement(
+      [
+        factory.createModifier(ts.SyntaxKind.ExportKeyword),
+        factory.createModifier(ts.SyntaxKind.DeclareKeyword),
+      ],
+      factory.createVariableDeclarationList(
+        [
+          factory.createVariableDeclaration(
+            SERVICE_KEY,
+            undefined,
+            factory.createTypeReferenceNode(
+              factory.createQualifiedName(ctx.ensureImport("Context", "effect"), "TagTypeId")
+            )
+          ),
+        ],
+        ts.NodeFlags.Const
+      )
+    )
+  );
 
   // Generate const accessor for the Tag
   statements.push(
@@ -411,8 +521,8 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
     // Generate outputs
     const outputs: ts.Node[] = [];
 
-    // 1. Keep the original interface (unchanged)
-    outputs.push(target);
+    // 1. Keep the original interface, with a member that names the service
+    outputs.push(markInterface(ctx, target));
 
     // 2. Generate the Context.Tag class
     outputs.push(generateTagClass(ctx, target, serviceName));
