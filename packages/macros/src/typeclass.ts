@@ -1436,11 +1436,11 @@ export const implAttribute = defineAttributeMacro({
         typeName = text;
       }
     } else if (ts.isIdentifier(firstArg)) {
-      // @instance(Typeclass, Type) format
+      // @impl(Typeclass, Type) format
       if (args.length < 2) {
         ctx.reportError(
           firstArg,
-          "@instance with identifier requires two arguments: @instance(Typeclass, Type)"
+          "@impl with a name requires two arguments: @impl(Typeclass, Type)"
         );
         return target;
       }
@@ -1459,7 +1459,7 @@ export const implAttribute = defineAttributeMacro({
 
       isHKTInstance = isHktImpl(ctx, tcName, target);
     } else {
-      ctx.reportError(firstArg, "@instance argument must be a string or identifier");
+      ctx.reportError(firstArg, "@impl argument must be a string or identifier");
       return target;
     }
 
@@ -1487,7 +1487,7 @@ export const implAttribute = defineAttributeMacro({
     if (!tcName || !typeName || !varName) {
       ctx.reportError(
         target,
-        '@instance: could not determine typeclass and type. Use @instance("Typeclass<Type>") or @instance(Typeclass, Type)'
+        "@impl: could not determine typeclass and type. Write /** @impl Typeclass<Type> */"
       );
       return target;
     }
@@ -2481,7 +2481,7 @@ export function summonInstanceExpression(
     step: "explicit-instance",
     target: `${tcName}<${typeName}>`,
     result: "not-found",
-    reason: "no @impl/@instance value for this type in scope",
+    reason: "no @impl value for this type in scope",
   });
 
   // 2. Try Scala 3-style derivation via Generic (GenericMeta)

@@ -15,9 +15,9 @@ compiler.
 | Code | Severity | Message |
 | --- | --- | --- |
 | [TS9001](./TS9001.md) | Error | `` No instance found for `{typeclass}<{type}>` `` |
-| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl/@instance must annotate a const declaration` |
-| [TS9003](./TS9003.md) *(reserved)* | Error | `@impl/@instance requires explicit type annotation (e.g., Typeclass<Type>)` |
-| [TS9004](./TS9004.md) *(reserved)* | Error | `@impl/@instance type must be a generic type reference (e.g., Show<Point>)` |
+| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl must annotate a const declaration` |
+| [TS9003](./TS9003.md) *(reserved)* | Error | `@impl requires explicit type annotation (e.g., Typeclass<Type>)` |
+| [TS9004](./TS9004.md) *(reserved)* | Error | `@impl type must be a generic type reference (e.g., Show<Point>)` |
 | [TS9005](./TS9005.md) | Error | `summon requires a type argument: summon<Typeclass<Type>>()` |
 | [TS9006](./TS9006.md) *(reserved)* | Warning | `Duplicate instance {typeclass}<{type}> registered` |
 | [TS9007](./TS9007.md) *(reserved)* | Error | `summon type argument '{typeArg}' is not a registered typeclass` |
@@ -75,7 +75,7 @@ compiler.
 | --- | --- | --- |
 | [TS9101](./TS9101.md) | Error | ``Cannot auto-derive {typeclass}<{type}>: field `{field}` has type `{fieldType}` which lacks {typeclass}`` |
 | [TS9102](./TS9102.md) | Error | `@derive({typeclass}) requires an interface, class, or type alias` |
-| [TS9103](./TS9103.md) | Error | `@deriving on union types requires a discriminant field` |
+| [TS9103](./TS9103.md) | Error | `@derive on union types requires a discriminant field` |
 | [TS9104](./TS9104.md) | Error | `Cannot derive {typeclass}: type {type} has no fields` |
 | [TS9105](./TS9105.md) *(reserved)* | Warning | `@derive(Builder) is not applicable to sum types` |
 | [TS9106](./TS9106.md) | Error | `Cannot derive {typeclass} for '{type}'` |

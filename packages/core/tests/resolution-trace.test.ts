@@ -494,7 +494,7 @@ describe("ResolutionTracer", () => {
     expect(hover).toContain("Typesugar Resolution");
     expect(hover).toContain("Eq");
     expect(hover).toContain("Point");
-    expect(hover).toContain("Explicit @instance declaration");
+    expect(hover).toContain("Explicit @impl declaration");
     expect(hover).toContain("@typesugar/std");
   });
 

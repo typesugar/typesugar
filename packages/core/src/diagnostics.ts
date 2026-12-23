@@ -300,7 +300,7 @@ export const TS9001: DiagnosticDescriptor = {
   explanation: `The typeclass system could not find or auto-derive an instance.
 
 Possible causes:
-1. The type has no @derive, @impl/@instance or derived<...>() instance for this
+1. The type has no @derive, @impl or derived<...>() instance for this
    typeclass in scope (declared in this file or in a module it imports)
 2. Auto-derivation failed (e.g., a field lacks a required instance)
 3. The type is opaque or from a library without typeclass support
@@ -319,8 +319,8 @@ export const TS9002: DiagnosticDescriptor = {
   code: 9002,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "@impl/@instance must annotate a const declaration",
-  explanation: `@impl (or @instance) is used to register a typeclass instance.
+  messageTemplate: "@impl must annotate a const declaration",
+  explanation: `@impl registers a typeclass instance.
 
 Correct (a JSDoc tag on a const; decorators are not valid on a const in TypeScript):
   /** @impl Show<Point> */
@@ -336,8 +336,8 @@ export const TS9003: DiagnosticDescriptor = {
   code: 9003,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "@impl/@instance requires explicit type annotation (e.g., Typeclass<Type>)",
-  explanation: `The @impl/@instance macro needs to know both the typeclass and the type.
+  messageTemplate: "@impl requires explicit type annotation (e.g., Typeclass<Type>)",
+  explanation: `The @impl macro needs to know both the typeclass and the type.
 
 Correct (a JSDoc tag on a const; decorators are not valid on a const in TypeScript):
   /** @impl Show<Point> */
@@ -355,7 +355,7 @@ export const TS9004: DiagnosticDescriptor = {
   code: 9004,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "@impl/@instance type must be a generic type reference (e.g., Show<Point>)",
+  messageTemplate: "@impl type must be a generic type reference (e.g., Show<Point>)",
   explanation: `The @impl JSDoc tag or type annotation must reference a registered typeclass with a type argument.
 
 Correct forms:
@@ -411,8 +411,8 @@ export const TS9007: DiagnosticDescriptor = {
 
 Common typeclasses: Show, Eq, Ord, Clone, Hash, Default, Json
 
-If you're using a custom typeclass, ensure it's decorated with @typeclass:
-  @typeclass
+If you're using a custom typeclass, tag it with @typeclass:
+  /** @typeclass */
   interface MyTypeclass<A> { ... }`,
   seeAlso: "https://typesugar.org/errors/TS9007",
 };
@@ -553,7 +553,7 @@ This differs from a conflict: both instances have the same priority,
 so typesugar cannot determine which to use.
 
 Common causes:
-1. Two @derive decorators on the same type for the same typeclass
+1. Two @derive tags on the same type for the same typeclass
 2. Two imported libraries both provide instances with the same priority
 3. Overlapping generic instances (e.g., Show<Array<T>> vs Show<Array<number>>)
 
@@ -691,7 +691,7 @@ export const TS9103: DiagnosticDescriptor = {
   code: 9103,
   severity: "error",
   category: DiagnosticCategory.DeriveFailed,
-  messageTemplate: "@deriving on union types requires a discriminant field",
+  messageTemplate: "@derive on union types requires a discriminant field",
   explanation: `When deriving typeclasses for discriminated unions (sum types),
 each variant must have a common discriminant field.
 
@@ -861,11 +861,11 @@ export const TS9206: DiagnosticDescriptor = {
   explanation: `This macro requires a named function declaration.
 
 Correct:
-  @tailrec
+  /** @tailrec */
   function factorial(n: number): number { ... }
 
 Incorrect:
-  @tailrec
+  /** @tailrec */
   const factorial = (n: number) => { ... }`,
   seeAlso: "https://typesugar.org/errors/TS9206",
 };
@@ -878,7 +878,7 @@ export const TS9207: DiagnosticDescriptor = {
   explanation: `This macro requires a function with an implementation body.
 
 Incorrect:
-  @tailrec
+  /** @tailrec */
   declare function factorial(n: number): number;  // No body`,
   seeAlso: "https://typesugar.org/errors/TS9207",
 };
@@ -1039,7 +1039,7 @@ export const TS9220: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate: "@tailrec: {reason}",
-  explanation: `The @tailrec decorator requires functions to be in tail-recursive form.
+  explanation: `The @tailrec macro requires functions to be in tail-recursive form.
 
 A tail-recursive call must be:
 1. The last expression before returning
@@ -1053,14 +1053,14 @@ export const TS9223: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate: "`yield:` cannot be used as a continuation label inside a generator function",
-  explanation: `The \`yield:\` continuation of a \`let:\`/\`seq:\`/\`par:\`/\`all:\` comprehension
+  explanation: `The \`yield:\` continuation of a \`seq:\` or \`par:\` comprehension
 collides with the \`yield\` keyword inside a generator function (\`function*\` or
 method generator), so TypeScript cannot parse it as a label.
 
 Use \`pure:\` as the continuation instead:
 
   function* g() {
-    const result = let: {
+    const result = seq: {
       x << effect1()
     }
     pure: { x + 1 }
@@ -1074,7 +1074,7 @@ export const TS9222: DiagnosticDescriptor = {
   severity: "warning",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate: "Result of {label}: comprehension is discarded",
-  explanation: `A do-comprehension (let:/yield:, par:/yield:, etc.) was used at
+  explanation: `A do-comprehension (seq:/yield:, par:/yield:) was used at
 statement position and its result is not assigned to anything. The
 comprehension computed a value, but nothing uses it.
 
@@ -1083,10 +1083,10 @@ means no side effects will run and the computation is silently dropped.
 Even for eager types, the computed value is wasted.
 
 Fix one of:
-1. Assign it:   const result = let: { ... } yield: { ... }
-2. Return it:   return let: { ... } yield: { ... }
-3. Use it where the value is needed: await let: { ... } yield: { ... }, or
-   as an argument: run(let: { ... } yield: { ... })
+1. Assign it:   const result = seq: { ... } yield: { ... }
+2. Return it:   return seq: { ... } yield: { ... }
+3. Use it where the value is needed: await seq: { ... } yield: { ... }, or
+   as an argument: run(seq: { ... } yield: { ... })
 4. If nothing needs the value, replace the comprehension with ordinary code.`,
   seeAlso: "https://typesugar.org/errors/TS9222",
 };
@@ -1111,12 +1111,12 @@ not rewritten, and TypeScript reports a syntax error there.
 Import the labels with a side-effect import of the macro's syntax module,
 which brings in all of its labels under their own names:
 
-  import "@typesugar/std/syntax/do";        // let:/seq:/par:/all: comprehensions
+  import "@typesugar/std/syntax/do";        // seq: and par: comprehensions
   import "@typesugar/contracts/syntax";     // requires:/ensures:/assert: contract blocks
 
 or import one by name to give it another name in this file:
 
-  import { let as doLet } from "@typesugar/std/syntax/do";   // doLet: { ... }
+  import { seq as doSeq } from "@typesugar/std/syntax/do";   // doSeq: { ... }
 
 If the labeled statement is intentional plain JavaScript, rename the label or
 opt out with \`"use no typesugar macros"\`.`,
@@ -1128,7 +1128,7 @@ export const TS9225: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.MacroSyntax,
   messageTemplate: "No {typeclass} instance for '{brand}' is in scope",
-  explanation: `A do-notation comprehension (let:/yield:, par:/yield:) inferred its
+  explanation: `A do-notation comprehension (seq:/yield:, par:/yield:) inferred its
 type constructor, but no matching instance is visible from this file
 (PEP-052: instance resolution is scope-based — an instance must be declared
 in this file or exported by some module this file imports; there is no
@@ -1270,15 +1270,15 @@ The uses typesugar doesn't rewrite:
      o && o.total.plus(m)
 6. A value whose type is known only once a macro has run. Give it a type, then
    read it:
-     const b: Box<number> = match(job)...; b.value  // also what match, let: bind
+     const b: Box<number> = match(job)...; b.value  // also what match, seq: bind
      const c: Num = a + b; c.value                  // an operator with an @op
-     const n: Num = yield* s.size(); n.value        // a @service tag in a @layer
+     const n: Num = yield* s.size(); n.value        // a @service tag in a layer
    In a contract, convert result instead:
      ensures: { (result as unknown as number) >= 0 }
-   Where another variable in scope has a name that match or let: binds, the
+   Where another variable in scope has a name that match or seq: binds, the
    code inside is typed by that variable: a member can be erased by the wrong
    type, and one of a narrowed or branded value is left. Rename one of them:
-     let: { b << records; } yield: b.value  // and const b = Box(1) outside
+     seq: { b << records; } yield: b.value  // and const b = Box(1) outside
 7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
    delete b.value. Or a member of super.
 8. A method of a library's type that no import specifier reaches: the library's
@@ -1431,7 +1431,7 @@ export const TS9302: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.HKT,
   messageTemplate: "@hkt can only be applied to interfaces or type aliases",
-  explanation: `The @hkt decorator marks a type as a higher-kinded type constructor.
+  explanation: `The @hkt macro marks a type as a higher-kinded type constructor.
 It can only be applied to interface or type alias declarations.`,
   seeAlso: "https://typesugar.org/errors/TS9302",
 };
@@ -1524,7 +1524,7 @@ export const TS9402: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Extension,
   messageTemplate: "registerExtensions expects 2 arguments: (typeName, namespace)",
-  explanation: `registerExtensions() (deprecated) makes the functions of a namespace extension methods in this file.
+  explanation: `registerExtensions() is a retired form (TS9232). It makes the functions of a namespace extension methods in this file.
 
 Usage:
   registerExtensions("number", NumberOps);
@@ -1540,7 +1540,7 @@ export const TS9403: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Extension,
   messageTemplate: "registerExtension expects 2 arguments: (typeName, function)",
-  explanation: `registerExtension() (deprecated) makes a single function an extension method in this file.
+  explanation: `registerExtension() is a retired form (TS9232). It makes a single function an extension method in this file.
 
 Usage:
   registerExtension("string", capitalize);

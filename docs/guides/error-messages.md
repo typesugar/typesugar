@@ -29,7 +29,7 @@ const eqPoint = summon<Eq<Point>>();
 ```
 src/palette.ts(15,17): error TS9001: [typesugar] [TS9001] No instance found for `Eq<Point>`
   = note: resolution trace for Eq<Point>:
-  = note:   1. explicit-instance: Eq<Point> — not found — no @impl/@instance value for this type in scope
+  = note:   1. explicit-instance: Eq<Point> — not found — no @impl value for this type in scope
   = note:   2. auto-derive via Generic: Eq<Point> — FAILED — see child attempts
   = note:     derivation-strategy: Eq — ok
   = note:     generic-meta: GenericMeta for Point: { x: number, y: number, color: Color } — FAILED — one or more fields lack required instance
@@ -280,7 +280,7 @@ When typeclass resolution fails (e.g., `summon<Eq<Point>>()` can't find an insta
 
 ```
 = note: resolution trace for Eq<Point>:
-= note:   1. explicit-instance: Eq<Point> — not found — no @impl/@instance value for this type in scope
+= note:   1. explicit-instance: Eq<Point> — not found — no @impl value for this type in scope
 = note:   2. auto-derive via Generic: Eq<Point> — FAILED — see child attempts
 = note:     derivation-strategy: Eq — ok
 = note:     generic-meta: GenericMeta for Point: { x: number, y: number, color: Color } — FAILED — one or more fields lack required instance

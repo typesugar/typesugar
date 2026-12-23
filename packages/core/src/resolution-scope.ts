@@ -111,7 +111,7 @@ export interface FileResolutionScope {
   unresolvedSyntaxMarkers: UnresolvedSyntaxMarker[];
   /**
    * The labels in scope in this file and the macro each means, built from the
-   * file's imports (PEP-066 §6, `label-scope.ts`). A `let: { ... }` block only
+   * file's imports (PEP-066 §6, `label-scope.ts`). A `seq: { ... }` block only
    * expands when `let` is bound here.
    */
   labels: FileLabelScope;

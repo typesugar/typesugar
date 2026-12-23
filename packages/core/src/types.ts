@@ -223,10 +223,10 @@ export interface MacroContext {
 
   /**
    * What `label` means in this file: the label macro the file's imports bind
-   * it to, and the label's own name (`let` for `doLet:` after
-   * `import { let as doLet }`); undefined when the file does not import that
+   * it to, and the label's own name (`seq` for `doSeq:` after
+   * `import { seq as doSeq }`); undefined when the file does not import that
    * label (PEP-066 §6). A macro that tells labels apart (a nested `par:`
-   * inside `let:`, `requires:` vs `ensures:`) asks this instead of comparing
+   * inside `seq:`, `requires:` vs `ensures:`) asks this instead of comparing
    * label text, so renamed imports work.
    */
   labelBinding(label: string): import("./label-scope.js").LabelBinding | undefined;
@@ -644,12 +644,12 @@ export interface TaggedTemplateMacroDef extends MacroDefinitionBase {
   validate?(ctx: MacroContext, node: ts.TaggedTemplateExpression): boolean;
 }
 
-/** Labeled block macro - transforms labeled statement blocks (e.g., `let: { ... } yield: { ... }`) */
+/** Labeled block macro - transforms labeled statement blocks (e.g., `seq: { ... } yield: { ... }`) */
 export interface LabeledBlockMacro extends MacroDefinitionBase {
   kind: "labeled-block";
 
   /**
-   * The label(s) that start this macro block (e.g., "let" for `let: { ... }`).
+   * The label(s) that start this macro block (e.g., "seq" for `seq: { ... }`).
    * Can be a single string or an array of aliases (e.g., ["let", "seq"]).
    */
   label: string | string[];
@@ -670,7 +670,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
 
   /**
    * The statement the label must be attached to for the macro to apply:
-   * `"block"` (the default, `let: { ... }`) or `"switch"` (`match: switch
+   * `"block"` (the default, `seq: { ... }`) or `"switch"` (`match: switch
    * (x) { ... }`). A label on any other statement is an ordinary JavaScript
    * label and is never a dispatch candidate (`all: for (...)` must not be
    * hijacked).
@@ -680,7 +680,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
   /**
    * Whether the expansion produces a value (vs. a side-effecting block).
    *
-   * Comprehensions like `let:/yield:`, `par:/yield:` evaluate to a value
+   * Comprehensions like `seq:/yield:`, `par:/yield:` evaluate to a value
    * (a monadic container). When true and the macro is used at statement
    * position (not assigned, not returned), the transformer emits a
    * discarded-value warning — analogous to TypeScript's `no-unused-expressions`
@@ -697,7 +697,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * The syntax module that exports this macro's labels (PEP-066 §6): a module
    * carrying a `@syntax-labels` marker that exports each label under its own
    * name (`export { marker as let }`). A file brings a label into scope by
-   * importing it from there, by name (renameable: `import { let as doLet }`)
+   * importing it from there, by name (renameable: `import { seq as doSeq }`)
    * or all at once with a side-effect import (`import "<syntaxModule>"`). A
    * label's identity is (this module's package, the label), so two packages
    * may offer the same label. Continuation labels are not exported: they
@@ -726,7 +726,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * Expand the labeled block to statements. A macro defines this,
    * {@link expandExpression}, or both.
    * @param ctx - The macro context
-   * @param mainBlock - The main labeled statement (e.g., `let: { ... }`, or
+   * @param mainBlock - The main labeled statement (e.g., `seq: { ... }`, or
    *   `match: switch (...) { ... }` for a `statement: "switch"` macro)
    * @param continuation - The optional continuation labeled statement (e.g., `yield: { ... }`)
    * @returns The expansion. On failure, report the error and return `mainBlock`
@@ -762,7 +762,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
 
 /**
  * A macro a file uses through a label (PEP-066 §6): a labeled-block macro
- * (`let:`), or an attribute macro applied by its trigger labels
+ * (`seq:`), or an attribute macro applied by its trigger labels
  * (`requires:`).
  */
 export type LabelMacro = LabeledBlockMacro | AttributeMacro;

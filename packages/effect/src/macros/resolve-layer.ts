@@ -240,7 +240,7 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
               )
               .help("Import that layer or pass it to layerMake<R>().");
           } else {
-            diag.help(`Add a layer: const live = layer<${m}>(…), or @layer(${m}) on a const.`);
+            diag.help(`Add a layer: const live = layer<${m}>(…).`);
           }
           diag.emit();
         }

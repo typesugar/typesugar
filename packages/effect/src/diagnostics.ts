@@ -87,13 +87,11 @@ Effect<{successType}, {errorType}, {requirements}> needs:
 To fix:
 1. Define a layer for the service:
    const {serviceLower}Live = layer<{service}>({ ... })
-   or: @layer({service})
-       const {serviceLower}Live = { ... }
 
 2. Or provide the service directly:
    Effect.provideService(program, {service}, impl)
 
-resolveLayer<R>() only uses layer consts (layer<Service>(...), or @layer) declared
+resolveLayer<R>() only uses layer consts (const live = layer<Service>(...)) declared
 in this file or imported into it. If the layer is in another module, import it.`,
   seeAlso: "https://typesugar.org/errors/EFFECT001",
 };
@@ -138,7 +136,7 @@ export const EFFECT003: EffectDiagnosticDescriptor = {
   messageTemplate: "Multiple layers provide `{service}`",
   explanation: `More than one layer provides {service}, and nothing says which one is meant.
 
-resolveLayer<R>() considers every layer const (layer<Service>(...), or @layer) this file declares or imports. A layer declared
+resolveLayer<R>() considers every layer const (const live = layer<Service>(...)) this file declares or imports. A layer declared
 in this file wins over imported ones, as a local declaration shadows an import. Between imported
 layers (or several declared in this file) it does not pick: no order between them (program file
 order, import order) reflects a choice you made, so it reports this error and lists the
@@ -406,7 +404,7 @@ type DiagnosticEmitter = (diagnostic: EffectRichDiagnostic) => void;
  *   .at(callExpr)
  *   .withArgs({ service: "UserRepo" })
  *   .note("Required by Accounts, which is required by Http")
- *   .help("Add @layer(UserRepo) const userRepoLive = { ... }")
+ *   .help("Add const userRepoLive = layer<UserRepo>({ ... })")
  *   .emit();
  * ```
  */

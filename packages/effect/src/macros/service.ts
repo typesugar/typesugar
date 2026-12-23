@@ -540,7 +540,7 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
     //
     // The generated `${serviceName}Tag` class is a Context.Tag — an Effect —
     // but the checker cannot see it this pass. Record it in std's live
-    // same-pass registry so `db << DatabaseTag` in a let:/par: block in this
+    // same-pass registry so `db << DatabaseTag` in a seq:/par: block in this
     // file infers "Effect" (docs review r3 guides-a #6).
     registerSynthesizedTypeConstructor(ctx.sourceFile.fileName, `${serviceName}Tag`, "Effect");
 

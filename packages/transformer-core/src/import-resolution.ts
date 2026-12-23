@@ -215,7 +215,7 @@ export function commentPlaceholderFor(factory: ts.NodeFactory, stmt: ts.Statemen
 
 /**
  * Remove the named imports of labels (PEP-066 §6) from a file the transform
- * changed: `import { let as doLet } from "@typesugar/std/syntax/do"` imports
+ * changed: `import { seq as doSeq } from "@typesugar/std/syntax/do"` imports
  * a label, which the transform consumed, not a value the output uses. A
  * specifier the output still references as a value is kept. When every
  * specifier of a declaration goes, it becomes a side-effect import of the
