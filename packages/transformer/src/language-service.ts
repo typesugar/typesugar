@@ -23,6 +23,7 @@ import type * as ts from "typescript";
 import * as path from "path";
 import * as fs from "fs";
 import {
+  isScriptFile,
   TransformationPipeline,
   type PipelineOptions,
   type TransformResult,
@@ -369,18 +370,34 @@ function init(modules: { typescript: typeof ts }) {
      * read (`result.readFiles`: `includeStr`, comptime `fs`, a schema) may be
      * outside the program, where tsserver's script version never changes, so
      * it uses the file's modification time and size on disk, whatever its
-     * extension. Edits to such a file count once it is saved. The stored
+     * extension. Edits to such a file count once it is saved. A script a macro
+     * read may also be in the program, read through it (a fragment that `gql`
+     * finds in another module), so its editor version counts too. The stored
      * version's `file:` prefix says which kind it was when checking it.
      */
     function dependencyVersion(dep: string, readByMacro: boolean): string {
       if (!readByMacro) return boundGetScriptVersion(dep);
+      const inEditor = isScriptFile(dep) ? `:${editorVersion(dep)}` : "";
       try {
         const st = fs.statSync(dep);
         // The change time too: a rename can put an older file in place.
-        return `file:${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
+        return `file:${st.mtimeMs}:${st.ctimeMs}:${st.size}${inEditor}`;
       } catch {
-        return "file:missing";
+        return `file:missing${inEditor}`;
       }
+    }
+
+    /**
+     * The version of a script the editor may have open. In tsserver, asking the
+     * host would add a file from outside the program to the project, so this
+     * asks for what is already loaded.
+     */
+    function editorVersion(fileName: string): string {
+      const { projectService } = info.project;
+      if (typeof projectService?.getScriptInfo !== "function") {
+        return boundGetScriptVersion(fileName);
+      }
+      return projectService.getScriptInfo(fileName)?.getLatestVersion() ?? "";
     }
 
     /**

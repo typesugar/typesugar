@@ -6,12 +6,12 @@
  */
 
 import * as ts from "typescript";
-import * as fs from "fs";
 import * as path from "path";
-import * as crypto from "crypto";
 import {
   globalExpansionTracker,
   collectFileDependencies,
+  hashFileOnDisk,
+  settledFileStamp,
   globalRegistry,
   globalResolutionScope,
   scanImportsForScope,
@@ -109,14 +109,9 @@ import {
  */
 const READ_FILE_HASH_PREFIX = "read:";
 
-function readFileDependencyHash(fileName: string): string {
-  let bytes: Buffer;
-  try {
-    bytes = fs.readFileSync(fileName);
-  } catch {
-    return `${READ_FILE_HASH_PREFIX}<missing>`;
-  }
-  return READ_FILE_HASH_PREFIX + crypto.createHash("sha1").update(bytes).digest("hex");
+/** A file that can be a source file of the program as well as read by a macro. */
+export function isScriptFile(fileName: string): boolean {
+  return /\.[cm]?[jt]sx?$/.test(fileName);
 }
 
 // ---------------------------------------------------------------------------
@@ -1691,7 +1686,7 @@ export class TransformationPipeline {
       () => this.runMacroTransformer(sourceFile, codeForTransform),
       // Hashed as the macro is about to read it: hashed any later, a save in
       // between would store what the old contents gave as current.
-      (file) => readHashes.set(file, readFileDependencyHash(file))
+      (file) => readHashes.set(file, this.readFileHash(file, false))
     );
 
     // Expanded with what other files say: their types, or what a function there
@@ -2606,6 +2601,18 @@ export class TransformationPipeline {
   }
 
   /**
+   * A script can be read by a macro both ways: from disk (`includeStr`) and
+   * through the program, which an editor's unsaved text changes first. Its hash
+   * covers both. `fresh` is false for what a macro is about to read: it gets the
+   * text the program holds, whose hash is the kept one, and not a newer text.
+   */
+  private readFileHash(fileName: string, fresh: boolean): string {
+    const onDisk = READ_FILE_HASH_PREFIX + (hashFileOnDisk(fileName) ?? "<missing>");
+    if (!isScriptFile(fileName)) return onDisk;
+    return `${onDisk}:${this.getContentHash(fileName, fresh) ?? "<missing>"}`;
+  }
+
+  /**
    * The current hash of a dependency, computed the same way as `stored` was:
    * a file a macro read is hashed from its bytes on disk (the stored hash
    * carries the `READ_FILE_HASH_PREFIX`), any other dependency through the
@@ -2614,7 +2621,7 @@ export class TransformationPipeline {
    */
   private currentDependencyHash(fileName: string, stored: string): string | undefined {
     return stored.startsWith(READ_FILE_HASH_PREFIX)
-      ? readFileDependencyHash(fileName)
+      ? this.readFileHash(fileName, true)
       : this.getContentHash(fileName, true);
   }
 
@@ -2644,16 +2651,11 @@ export class TransformationPipeline {
   private readonly hashed = new Map<string, string>();
 
   /**
-   * What the file system says of a file, which differs once it has been written.
-   * Undefined where that proves nothing: for a host's own `readFile` (an editor's
-   * buffers), and for a file written so recently that another write could get the
-   * same time.
+   * The {@link settledFileStamp}. A host's own `readFile` (an editor's buffers)
+   * has none: the file system doesn't say when it changes.
    */
   private stampOf(fileName: string): string | undefined {
-    if (this.customReadFile !== ts.sys.readFile) return undefined;
-    const stat = fs.statSync(fileName, { throwIfNoEntry: false });
-    if (!stat || Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) < 2000) return undefined;
-    return `${stat.mtimeMs} ${stat.ctimeMs} ${stat.size} ${stat.ino}`;
+    return this.customReadFile === ts.sys.readFile ? settledFileStamp(fileName) : undefined;
   }
 
   /**

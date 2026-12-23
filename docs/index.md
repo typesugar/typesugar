@@ -443,10 +443,11 @@ function debug() {
 
 ### Ecosystem Integrations
 
-| Package                                         | Description       |
-| ----------------------------------------------- | ----------------- |
-| [@typesugar/effect](/reference/packages#effect) | Effect-TS adapter |
-| [@typesugar/sql](/reference/packages#sql)       | Doobie-like SQL   |
+| Package                                           | Description                                             |
+| ------------------------------------------------- | ------------------------------------------------------- |
+| [@typesugar/effect](/reference/packages#effect)   | Effect-TS adapter                                       |
+| [@typesugar/sql](/reference/packages#sql)         | Doobie-like SQL                                         |
+| [@typesugar/graphql](/reference/packages#graphql) | GraphQL queries typed from a schema file (experimental) |
 
 ### Developer Experience
 
