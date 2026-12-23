@@ -186,11 +186,15 @@ const sum = fused(
 
 ```typescript
 const total = (() => {
+  const src = users;
+  const isActive = (u) => u.active;
+  const score = (u) => u.score * 2;
+  const add = (a, b) => a + b;
   let acc = 0;
-  for (const el of users) {
-    if (!((u) => u.active)(el)) continue;
-    const v = ((u) => u.score * 2)(el);
-    acc = ((a, b) => a + b)(acc, v);
+  for (const el of src) {
+    if (!isActive(el)) continue;
+    const v = score(el);
+    acc = add(acc, v);
   }
   return acc;
 })();
@@ -203,16 +207,33 @@ Two chain shapes are fused, each keeping its own semantics:
 | An array or tuple | `map`, `filter`         | `reduce` (with an initial value), `find`, `some`, `every`, `forEach`                     | `(value, index, array)`, as the Array methods pass them                              |
 | `lazy(iterable)`  | `map`, `filter`, `take` | `toArray`, `reduce`, `sum`, `count`, `find`, `some`, `every`, `forEach`, `first`, `last` | the value only; `find`/`first`/`last` return `null` when empty, as LazyPipeline does |
 
-Anything else — another receiver type, an unsupported step (`sort`, `flatMap`, `min`, …), or a
-callback containing `await`/`yield` that the loop's wrapper function would capture — is left
-unfused: `fused(chain)` becomes plain `chain`, with identical behaviour. Without the
-transformer, `fused` is the identity function.
+Any other chain is left unfused: `fused(chain)` becomes plain `chain`, and a compiler warning says
+why. The usual reasons:
+
+- **A step the loop doesn't run**, such as `sort`, `slice`, `flatMap` or `drop`, or no final step
+  that gives a result (`fused(xs.map(f))`).
+- **Another receiver**: `range(...)`, or a pipeline held in a variable. The `lazy(...)` call must be
+  written in the chain.
+- **`?.` in the chain**, which can make the whole chain `undefined`.
+- **A callback that may read its array argument, after the first step.** The loop never builds that
+  array. This includes a callback whose code the compiler can't see, such as a parameter or a
+  package's function: write it as an arrow, `.map((x) => format(x))`.
+- **`await` or `yield`** in an argument, which the loop's wrapper function would capture.
+
+Without the transformer, `fused` is the identity function.
 
 A fused array chain runs item by item: each element goes through every step before the next
-element starts, where Array methods run one whole step at a time. Results are the same, but
-callbacks with side effects (logging, counting) run in a different order, holes in a sparse
-array reach the callbacks as `undefined`, and items the first callback appends to the array
-are visited. Use `fused()` on chains whose callbacks don't depend on that order.
+element starts, where Array methods run one whole step at a time. The result is the same when the
+callbacks only compute a value from their arguments. It can differ in these cases:
+
+- **Callbacks with side effects** run in a different order. When `find`, `some` or `every` stops
+  early, the earlier steps don't run for the remaining items, so a callback that would have thrown
+  on one of them doesn't.
+- **An argument that reads what an earlier step's callback wrote** sees the value from before the
+  loop: the source and all the arguments are evaluated first, left to right. In
+  `xs.map((x) => (n += x)).reduce(add, n)`, `n` is read before the `map` runs.
+- **Holes** in a sparse array reach the callbacks as `undefined`.
+- **Items a callback appends** to the array are visited.
 
 `take(n)` and `drop(n)` count like `slice`, with or without `fused()`: a fractional count is
 truncated (`take(2.5)` takes 2) and `NaN` counts as 0.

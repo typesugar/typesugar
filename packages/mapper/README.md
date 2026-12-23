@@ -2,7 +2,7 @@
 
 > 📖 **Full documentation:** [Object Mapping guide](https://typesugar.org/guides/mapper). The microsite is the canonical reference; this README is a quickstart.
 
-Zero-cost compile-time object mapping and transformation between DTOs, entities, and domain models — inspired by Scala's Chimney and .NET's AutoMapper, with zero runtime overhead.
+Compile-time object mapping between database rows, API types and domain models, inspired by Scala's Chimney. The build fails when a target field has no source or the wrong type.
 
 ## Installation
 
@@ -17,20 +17,30 @@ Requires the typesugar transformer to be configured in your build tool.
 ```typescript
 import { transformInto } from "@typesugar/mapper";
 
-const user = { first_name: "John", last_name: "Doe", age: 30 };
+interface User {
+  first_name: string;
+  last_name: string;
+  age: number;
+}
+
+interface UserDTO {
+  firstName: string;
+  lastName: string;
+  age: number;
+  role: string;
+}
+
+const user: User = { first_name: "John", last_name: "Doe", age: 30 };
 
 const dto = transformInto<User, UserDTO>(user, {
   rename: { firstName: "first_name", lastName: "last_name" },
   const: { role: "user" },
 });
-// dto is { firstName: "John", lastName: "Doe", age: 30, role: "user" }
+// { firstName: "John", lastName: "Doe", age: 30, role: "user" }
 ```
 
-Each copied field is type-checked against its target field (a mismatched or optional-to-required
-field is a compile error), and the config must be written inline in the call: the macro reads it
-at compile time, so a config held in a variable is reported as an error.
+Write the config inline in the call: the macro reads it at compile time.
 
 ## Documentation
 
-- [Object Mapping guide](https://typesugar.org/guides/mapper) — full reference
-- [Validation guide](https://typesugar.org/guides/validate) — planned integration target
+- [Object Mapping guide](https://typesugar.org/guides/mapper): computed fields, nested objects, arrays

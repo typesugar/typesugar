@@ -50,6 +50,8 @@ import {
   isSyntheticNode,
   preserveSourceMap,
   getProgramTypeRewrites,
+  forEachTypeWithin,
+  getMemberRewrites,
   getTypeRewriteForType,
   getModuleExportSymbols,
   type TypeRewriteEntry,
@@ -68,6 +70,7 @@ import {
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
+import { generatedScopesOf } from "./generated-scope.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
 import { inferMethodSugarCallType } from "./method-sugar.js";
@@ -262,6 +265,8 @@ function checkMethodCallDispatchGuards(
   const propAccess = node.expression as ts.PropertyAccessExpression;
   const methodName = propAccess.name.text;
   const receiver = propAccess.expression;
+  // `super` is no value: a function can't be given it.
+  if (receiver.kind === ts.SyntaxKind.SuperKeyword) return undefined;
 
   if (ts.isCallExpression(receiver) && ts.isIdentifier(receiver.expression)) {
     const calleeName = receiver.expression.text;
@@ -1822,6 +1827,49 @@ function companionModuleSpecifier(
   return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, entry.sourceModule);
 }
 
+/** Can `import { name }` bind it? `export { within as in }` gives a name that can't be. */
+function canBeImported(name: string): boolean {
+  if (name === "eval" || name === "arguments") return false;
+  const kind = ts.identifierToKeywordKind(ts.factory.createIdentifier(name));
+  return (
+    kind === undefined ||
+    (kind > ts.SyntaxKind.LastFutureReservedWord && kind !== ts.SyntaxKind.AwaitKeyword)
+  );
+}
+
+/**
+ * Can one call of the companion function take every value of `type`? A union
+ * needs it to accept the union itself, or each member to be a value of one
+ * instance: TypeScript finds no type argument of `toArray<A>(o: Option<A>)`
+ * for an `Option<number> | Option<string>`.
+ */
+function isTakenWhole(
+  ctx: MacroContextImpl,
+  entry: TypeRewriteEntry,
+  companion: string,
+  type: ts.Type
+): boolean {
+  const checker = ctx.typeChecker;
+  let taken = false;
+  forEachTypeWithin(checker, type, (t) => {
+    const isInstance = getTypeRewriteForType(ctx.program, t) !== undefined;
+    taken ||= isInstance && checker.isTypeAssignableTo(type, t);
+    return taken || isInstance;
+  });
+  if (taken) return true;
+  const file = ctx.program.getSourceFile(entry.declarationFile);
+  const symbol = file && getModuleExportSymbols(checker, file).get(companion);
+  if (!symbol) return false;
+  return checker
+    .getTypeOfSymbolAtLocation(symbol, file)
+    .getCallSignatures()
+    .some(({ parameters: [self] }) => {
+      return (
+        self && checker.isTypeAssignableTo(type, checker.getTypeOfSymbolAtLocation(self, file))
+      );
+    });
+}
+
 /**
  * Rewrite a method call on an @opaque type.
  *
@@ -1843,7 +1891,8 @@ export function tryRewriteOpaqueMethodCall(
   if (!guarded) return undefined;
   const { methodName, receiver } = guarded;
 
-  if (programTypeRewrites(ctx).length === 0) return undefined;
+  // Cheap pre-filter: no checker call unless some entry has this method.
+  if (!programTypeRewrites(ctx).some((e) => e.methods?.has(methodName))) return undefined;
   // The checker can't type a macro-synthesized receiver (CLAUDE.md).
   if (!isProgramNode(receiver)) return undefined;
 
@@ -1859,21 +1908,31 @@ export function tryRewriteOpaqueMethodCall(
   }
   if (!ctx.isTypeReliable(receiverType)) return undefined;
 
-  // Matched by the receiver type's declaration, not its name (see
-  // resolveTypeRewriteEntry): an unrelated `class Option` is never rewritten.
-  const resolvedEntry = resolveTypeRewriteEntry(ctx, receiverType);
-  if (!resolvedEntry) return undefined;
-  const { entry, typeName } = resolvedEntry;
-
-  if (entry.transparent && isInDefiningModule(ctx, entry)) {
-    return undefined;
+  // Matched by the declarations the receiver's type resolves to, not by name:
+  // an unrelated `class Option` is never rewritten.
+  const entries = getMemberRewrites(
+    ctx.program,
+    receiverType,
+    methodName,
+    (e) => e.methods?.has(methodName) === true && !(e.transparent && isInDefiningModule(ctx, e))
+  );
+  // Two companion functions: neither is right for the other type's method.
+  if (entries.length !== 1) return undefined;
+  const [entry] = entries;
+  const typeName = entry.typeName;
+  const standaloneFnName = entry.methods!.get(methodName)!;
+  if (!canBeImported(standaloneFnName)) return undefined;
+  // By the type of another variable than the receiver's, maybe.
+  let isUnsure = generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
+  // A branded or constrained type or a union, not the erased type itself.
+  if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
+    // The companion function takes no `undefined` for a short circuit.
+    if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
+    // The value needn't have the brand of the variable the checker takes it for.
+    if (isUnsure) return undefined;
+    if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
+    isUnsure = true;
   }
-
-  const methods = entry.methods;
-  if (!methods) return undefined;
-
-  const standaloneFnName = methods.get(methodName);
-  if (!standaloneFnName) return undefined;
 
   const inlinePattern = entry.methodInlines?.get(methodName);
   if (inlinePattern) {
@@ -1900,7 +1959,10 @@ export function tryRewriteOpaqueMethodCall(
           visitTypeArguments(node, visit),
           visitedArgs
         );
-      return preserveSourceMap(eraseTo(ctx.factory, result, written, { isRead: true }), node);
+      return preserveSourceMap(
+        eraseTo(ctx.factory, result, written, { isRead: true, isUnsure }),
+        node
+      );
     }
   }
 

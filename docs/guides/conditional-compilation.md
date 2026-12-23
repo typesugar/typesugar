@@ -29,7 +29,7 @@ function experimentalFeature(): void {
 }
 ```
 
-A decorator on a function declaration is not valid TypeScript, so plain `tsc` reports TS1206 on it; the typesugar transformer still handles it. On classes, methods and properties, `@cfgAttr` is an ordinary decorator.
+A decorator on a function declaration is not valid TypeScript, so plain `tsc` reports TS1206 on it; the typesugar transformer still handles it. On classes, methods and properties, `@cfgAttr` is an ordinary decorator. [On a function](#on-functions), the JSDoc form avoids TS1206.
 
 ## Configuration
 
@@ -218,6 +218,19 @@ function debugOnly(): void { /* ... */ }
 // Function is completely removed if debug is false
 ```
 
+The JSDoc form does the same and is valid in plain TypeScript, where a decorator on a function reports TS1206. It needs an import from `typesugar` in the file (`import "typesugar"` is enough):
+
+```typescript
+/** @cfgAttr("debug") */
+function debugOnly(): void {
+  /* ... */
+}
+```
+
+It also works on classes, interfaces and type aliases, not on enums. On a variable it is an error: use `cfg()` for the variable's value. On an overloaded function it is an error too, because a tag belongs to one signature.
+
+With other macro tags on the same declaration, put `@cfgAttr` last: once it removes the declaration, a tag after it has nothing to work on. Don't combine it with `@derive`, whose generated instances stay.
+
 ### On Classes
 
 ```typescript
@@ -240,6 +253,8 @@ class Service {
   }
 }
 ```
+
+Use the decorator on class members. A JSDoc `@cfgAttr` on a method or property does nothing.
 
 ### With Conditions
 

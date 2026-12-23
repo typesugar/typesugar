@@ -36,9 +36,8 @@ function registerTestDoMacro(): void {
       description: "test-only do-notation macro for comprehension dispatch tests",
       label: ["let", "seq"],
       continuationLabels: ["yield", "pure", "return"],
-      valueProducing: true,
       syntaxModule: SYNTAX_MODULE,
-      expand(
+      expandExpression(
         ctx: MacroContext,
         mainBlock: ts.LabeledStatement,
         continuation?: ts.LabeledStatement
@@ -52,12 +51,10 @@ function registerTestDoMacro(): void {
         const contText = continuation
           ? printer.printNode(ts.EmitHint.Unspecified, continuation.statement, ctx.sourceFile)
           : "";
-        return ctx.factory.createExpressionStatement(
-          ctx.factory.createCallExpression(
-            ctx.factory.createIdentifier("__testDoResult"),
-            undefined,
-            [ctx.factory.createStringLiteral(mainText), ctx.factory.createStringLiteral(contText)]
-          )
+        return ctx.factory.createCallExpression(
+          ctx.factory.createIdentifier("__testDoResult"),
+          undefined,
+          [ctx.factory.createStringLiteral(mainText), ctx.factory.createStringLiteral(contText)]
         );
       },
     })
@@ -152,32 +149,26 @@ describe("statement-position do-notation: let: { ... } yield: { ... } (no assign
   });
 });
 
-describe("arrow-body preprocessor wrapper cleanup", () => {
-  // Simulates arrow-comprehension-preprocess.ts's own output shape for
-  // `(x) => let: {...} yield: {...}` -- transformCode() doesn't run the
-  // (Node-only, pipeline.ts-level) text preprocessor itself, so this hand-
-  // writes the exact double-nested `{ { const __tag = let: {...} yield: {...};
-  // return __tag; } } ` wrapper the preprocessor emits, to prove the
-  // transformer-side cleanup (flatten -> reconstruct -> arrow-body collapse)
-  // still works without the preprocessor actually running.
-  it("flattens the wrapper, reconstructs the comprehension, and collapses the arrow body", () => {
+describe("the value slot of a labeled block in expression position", () => {
+  // transformCode() here doesn't run the text rewrite (it is in
+  // @typesugar/transformer), so this writes the shape the rewrite produces
+  // for `(x) => let: {...} yield: {...}`.
+  it("gives the block's value to the statement that reads it, and collapses the arrow", () => {
     const result = transformCode(
       ACTIVATE +
         [
-          "const fn = (x: number) => { { const __letyield_0 = let: {",
+          "const fn = (x: number) => { let: {",
           "  a << e1();",
           "}",
-          "yield: { a }; return __letyield_0; } }",
+          "yield: { a } return __labelvalue_0; }",
           "declare function e1(): number;",
         ].join("\n"),
-      { fileName: "comp-arrow-wrapper.ts" }
+      { fileName: "comp-arrow-slot.ts" }
     );
 
-    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
-    // Collapsed to `(x) => __testDoResult(...)` -- no leftover Block, no
-    // leftover `__letyield_0` synthetic name, no bare `return` statement.
+    expect(result.diagnostics).toEqual([]);
     expect(result.code).toMatch(/const fn = \(x: number\) => __testDoResult/);
-    expect(result.code).not.toContain("__letyield_");
+    expect(result.code).not.toContain("__labelvalue_");
     expect(result.code).not.toContain("return");
     expect(result.code).toContain("a << e1()");
   });

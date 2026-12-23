@@ -1,460 +1,321 @@
-/**
- * Tests for @typesugar/eslint-plugin processors
- *
- * Tests the lightweight processor that handles typesugar syntax before ESLint linting.
- * The full processor tests are limited since it requires a complete TypeScript program.
- */
+/** The lightweight processor, through ESLint with typescript-eslint's parser. */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
+import type { Linter } from "eslint";
 import { createProcessor } from "../src/processor.js";
+import { fix, lint, suggestions } from "./lint.js";
 
-describe("ESLint Lightweight Processor", () => {
-  let processor: ReturnType<typeof createProcessor>;
+const UNUSED = "@typescript-eslint/no-unused-vars";
+const REMOVE_UNUSED_IMPORTS: Linter.RulesRecord = {
+  [UNUSED]: ["error", { enableAutofixRemoval: { imports: true } }],
+};
 
-  beforeEach(() => {
-    processor = createProcessor();
-  });
+/** Source whose names only a macro uses, so ESLint alone reports or rejects it. */
+const USED_BY_A_MACRO: Record<string, string> = {
+  "the user's own typeclass, on a class": `
+import { derive } from "typesugar";
+import { Pretty } from "./pretty";
 
-  describe("meta", () => {
-    it("should have correct meta information", () => {
-      expect(processor.meta).toBeDefined();
-      expect(processor.meta?.name).toBe("typesugar");
-      expect(processor.meta?.version).toMatch(/^\d+\.\d+\.\d+/);
-    });
+@derive(Pretty)
+export class Point {}
+`,
+  "the user's own typeclass, on an interface": `
+import { derive } from "typesugar";
+import { Pretty } from "./pretty";
 
-    it("should support autofix", () => {
-      expect(processor.supportsAutofix).toBe(true);
-    });
-  });
+@derive(Pretty)
+export interface Point { x: number }
+`,
+  "the user's own typeclass, in a JSDoc @derive": `
+import { Pretty } from "./pretty";
 
-  describe("preprocess", () => {
-    describe("file type filtering", () => {
-      it("should pass through non-TS files unchanged", () => {
-        const source = "@derive(Eq) class Foo {}";
-        const result = processor.preprocess(source, "test.js");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toBe(source);
-      });
+/** @derive(Pretty) */
+export interface Point { x: number }
+`,
+  "the user's own typeclass, in a JSDoc @impl": `
+import { Pretty } from "./pretty";
+import { Point } from "./point";
 
-      it("should pass through .ts files that don't use typesugar unchanged", () => {
-        const source = "const x: number = 42;";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toBe(source);
-      });
+/** @impl Pretty<Point> */
+export const prettyPoint = { pretty: () => "point" };
+`,
+  "a helper, a parameter and a constant used only in contracts": `
+import "@typesugar/contracts/syntax";
+import { isOpen } from "./account";
 
-      it("should process .ts files with typesugar syntax", () => {
-        const source = "@derive(Eq) class Foo {}";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).not.toBe(source); // Should be transformed
-      });
-
-      it("should process .tsx files with typesugar syntax", () => {
-        const source = "@derive(Eq) class Foo {}";
-        const result = processor.preprocess(source, "test.tsx");
-        expect(result).toHaveLength(1);
-        expect(result[0]).not.toBe(source); // Should be transformed
-      });
-    });
-
-    describe("decorator handling", () => {
-      it("should comment out @derive decorator", () => {
-        const source = "@derive(Eq, Clone) class Foo {}";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain("/* @derive(Eq, Clone) */");
-      });
-
-      it("should comment out @deriving decorator when file uses typesugar", () => {
-        // @deriving alone doesn't trigger detection, but combined with other markers it does
-        const source = `@derive(Eq) class A {}
-@deriving(Show, Ord) interface Bar {}`;
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        // The processor should comment out both decorators
-        expect(result[0]).toContain("/* @derive(Eq) */");
-        expect(result[0]).toContain("/* @deriving(Show, Ord) */");
-      });
-
-      it("should transform @typeclass decorator without syntax errors", () => {
-        const source = "@typeclass() interface Functor<F> {}";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        // The preprocessor transforms @typeclass to a function call
-        expect(typeof result[0]).toBe("string");
-        // Original decorator should be transformed
-        expect(result[0]).not.toBe(source);
-      });
-
-      it("should transform @instance decorator without syntax errors", () => {
-        const source = "@instance() const eqFoo: Eq<Foo> = { equals: () => true };";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        // The preprocessor transforms @instance to a function call
-        expect(typeof result[0]).toBe("string");
-        // Original decorator should be transformed
-        expect(result[0]).not.toBe(source);
-      });
-
-      it("should comment out @operators decorator", () => {
-        const source = '@operators({ "+": "add" }) class Vec {}';
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain('/* @operators({ "+": "add" }) */');
-      });
-
-      it("should comment out @reflect decorator", () => {
-        const source = "@reflect() interface User {}";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain("/* @reflect() */");
-      });
-
-      it("should comment out @contract decorator", () => {
-        const source = "@contract() function foo() {}";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain("/* @contract() */");
-      });
-
-      it("should comment out @invariant decorator", () => {
-        const source = "@invariant(x > 0) class Positive {}";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain("/* @invariant(x > 0) */");
-      });
-
-      it("should handle multiple decorators in one file", () => {
-        const source = `
-@derive(Eq)
-class A {}
-
-@derive(Clone)
-class B {}
-`;
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain("/* @derive(Eq) */");
-        expect(result[0]).toContain("/* @derive(Clone) */");
-      });
-    });
-
-    describe("labeled block handling", () => {
-      it("should comment out requires: blocks", () => {
-        const source = `
-function foo(x: number) {
+const MAX = 100;
+export function withdraw(id: number, amount: number, limit: number) {
   requires: {
-    x > 0;
+    isOpen(id);
+    amount <= limit;
+    amount < MAX;
   }
-  return x * 2;
-}`;
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain("/*");
-        expect(result[0]).toContain("requires");
-      });
+  ensures: (result: number) => result >= 0;
+  return id;
+}
+`,
+  "a multi-line typesugar import": `
+import {
+  derive,
+  Eq,
+} from "typesugar";
 
-      it("should comment out ensures: blocks", () => {
-        const source = `
-function bar(): number {
-  ensures: {
-    result > 0;
+@derive(Eq)
+export interface Point { x: number }
+`,
+  "an extension function": `
+import { clamp } from "./numbers";
+
+export const x = (12).clamp(0, 10);
+`,
+  "an extension object": `
+/** @extension */
+import { log } from "./logger";
+
+export const x = user.info();
+`,
+  "a postcondition block": `
+import "@typesugar/contracts/syntax";
+
+export function half(n: number) {
+  ensures: (result) => {
+    result < n;
+  };
+  return n / 2;
+}
+`,
+  "a do-notation block with a guard": `
+import "@typesugar/std/syntax/do";
+
+export function pairs() {
+  let: {
+    x << [1, 2];
+    if (x > 1) {}
+    y << [x];
   }
-  return 42;
-}`;
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0]).toContain("/*");
-        expect(result[0]).toContain("ensures");
-      });
-    });
+  yield: x + y;
+}
+`,
+  "a guarded match: label": `
+import "@typesugar/std/syntax/match";
 
-    describe("HKT syntax handling", () => {
-      it("should detect and process HKT <_> syntax", () => {
-        const source = "interface Functor<F<_>> { map: <A>(fa: F<A>) => void; }";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        // The preprocessor should handle F<_> syntax
-        expect(typeof result[0]).toBe("string");
-      });
-    });
+export function area(s: unknown) {
+  match: switch (s) {
+    case { kind: "rect", w } && w > 0:
+      return w;
+    default:
+      return 0;
+  }
+}
+`,
+};
 
-    describe("pipeline operator handling", () => {
-      it("should detect and process |> syntax", () => {
-        const source = "const result = x |> f |> g;";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        // The preprocessor should transform |> to function calls
-        expect(typeof result[0]).toBe("string");
-      });
-    });
-
-    describe("cons operator handling", () => {
-      it("should detect and process :: syntax", () => {
-        const source = "const list = 1 :: 2 :: [];";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        // The preprocessor should transform :: to function calls
-        expect(typeof result[0]).toBe("string");
-      });
-    });
-
-    describe("comptime handling", () => {
-      it("should process files with comptime() calls", () => {
-        const source = "const value = comptime(() => 1 + 2);";
-        const result = processor.preprocess(source, "test.ts");
-        expect(result).toHaveLength(1);
-        // File should be marked as using typesugar
-        expect(typeof result[0]).toBe("string");
-      });
-    });
+describe.each(Object.entries(USED_BY_A_MACRO))("%s", (_name, source) => {
+  it("is clean, and --fix leaves it alone", () => {
+    expect(lint(source)).toEqual([]);
+    expect(fix(source, { rules: REMOVE_UNUSED_IMPORTS })).toEqual({ output: source, messages: [] });
   });
 
-  describe("postprocess", () => {
-    describe("message filtering", () => {
-      it("should filter out unused import errors for typesugar packages", () => {
-        const source = 'import { derive } from "typesugar";';
-
-        // First preprocess to set up state
-        processor.preprocess(source, "test.ts");
-
-        const messages = [
-          [
-            {
-              ruleId: "no-unused-vars",
-              message: "'derive' is defined but never used",
-              line: 1,
-              column: 10,
-            },
-          ],
-        ];
-
-        const result = processor.postprocess(messages, "test.ts");
-        expect(result).toHaveLength(0);
-      });
-
-      it("should filter out @typescript-eslint unused import errors for typesugar packages", () => {
-        const source = 'import { Eq, Clone } from "@typesugar/std";';
-
-        processor.preprocess(source, "test.ts");
-
-        const messages = [
-          [
-            {
-              ruleId: "@typescript-eslint/no-unused-vars",
-              message: "'Eq' is defined but never used",
-              line: 1,
-              column: 10,
-            },
-          ],
-        ];
-
-        const result = processor.postprocess(messages, "test.ts");
-        expect(result).toHaveLength(0);
-      });
-
-      it("should NOT filter unused import errors for non-typesugar packages", () => {
-        const source = 'import { foo } from "lodash";';
-
-        processor.preprocess(source, "test.ts");
-
-        const messages = [
-          [
-            {
-              ruleId: "no-unused-vars",
-              message: "'foo' is defined but never used",
-              line: 1,
-              column: 10,
-            },
-          ],
-        ];
-
-        const result = processor.postprocess(messages, "test.ts");
-        expect(result).toHaveLength(1);
-      });
-
-      it("should filter unused import errors for legacy package names", () => {
-        const source = 'import { derive } from "@ttfx/core";';
-
-        processor.preprocess(source, "test.ts");
-
-        const messages = [
-          [
-            {
-              ruleId: "no-unused-vars",
-              message: "'derive' is defined but never used",
-              line: 1,
-              column: 10,
-            },
-          ],
-        ];
-
-        const result = processor.postprocess(messages, "test.ts");
-        expect(result).toHaveLength(0);
-      });
-
-      it("should filter unused-imports plugin errors", () => {
-        const source = 'import { summon } from "typesugar";';
-
-        processor.preprocess(source, "test.ts");
-
-        const messages = [
-          [
-            {
-              ruleId: "unused-imports/no-unused-imports",
-              message: "'summon' is defined but never used",
-              line: 1,
-              column: 10,
-            },
-          ],
-        ];
-
-        const result = processor.postprocess(messages, "test.ts");
-        expect(result).toHaveLength(0);
-      });
-    });
-
-    describe("message passing", () => {
-      it("should pass through non-unused-import errors", () => {
-        const source = "const x = 1;";
-        processor.preprocess(source, "test.ts");
-
-        const messages = [
-          [
-            {
-              ruleId: "no-console",
-              message: "Unexpected console statement",
-              line: 1,
-              column: 1,
-            },
-          ],
-        ];
-
-        const result = processor.postprocess(messages, "test.ts");
-        expect(result).toHaveLength(1);
-        expect(result[0].ruleId).toBe("no-console");
-      });
-
-      it("should flatten nested message arrays", () => {
-        const source = "const x = 1;";
-        processor.preprocess(source, "test.ts");
-
-        const messages = [
-          [
-            { ruleId: "error1", message: "Error 1", line: 1, column: 1 },
-            { ruleId: "error2", message: "Error 2", line: 2, column: 1 },
-          ],
-        ];
-
-        const result = processor.postprocess(messages, "test.ts");
-        expect(result).toHaveLength(2);
-      });
-
-      it("should handle empty message arrays", () => {
-        const source = "const x = 1;";
-        processor.preprocess(source, "test.ts");
-
-        const result = processor.postprocess([[]], "test.ts");
-        expect(result).toHaveLength(0);
-      });
+  it("is clean with the processor alone, without the preset's rules", () => {
+    expect(fix(source, { setup: "processor only", rules: REMOVE_UNUSED_IMPORTS })).toEqual({
+      output: source,
+      messages: [],
     });
   });
 });
 
-describe("Position Mapping Utilities", () => {
-  let processor: ReturnType<typeof createProcessor>;
+it.each([
+  ["interface", "@tailrec\nexport interface A {\n  a: 1;\n}\n"],
+  ["function", '@cfgAttr("debug")\nexport function a() {}\n'],
+  ["variable", "@instance\nexport const a = 1;\n"],
+  ["type alias", "@reflect()\nexport type A = 1;\n"],
+  ["short name", "@adt\nexport type A = 1;\n"],
+  ["several lines", "@service({\n  a: 1,\n}\n)\nexport interface A {\n  a: 1;\n}\n"],
+  ["comment inside", "@derive(Eq /* why */, Ord)\nexport interface A {\n  a: 1;\n}\n"],
+])("accepts any decorator the parser rejects: %s", (_name, source) => {
+  expect(lint(source, { setup: "none" })).toEqual([
+    expect.stringContaining("Decorators are not valid here"),
+  ]);
+  expect(lint(source)).toEqual([]);
+  // A report after the decorator keeps its position.
+  expect(lint(`${source}debugger;\n`, { rules: { "no-debugger": "error" } })).toEqual([
+    `${source.split("\n").length}:1 no-debugger`,
+  ]);
+});
 
-  beforeEach(() => {
-    processor = createProcessor();
+it.each(["file.mts", "file.cts", "file.tsx"])("processes %s", (filename) => {
+  expect(lint("@derive(Eq)\nexport interface A {\n  a: 1;\n}\n", { filename })).toEqual([]);
+});
+
+it("hides an unused typesugar import written with require", () => {
+  const rules: Linter.RulesRecord = { "@typescript-eslint/no-require-imports": "off" };
+  const source = 'import std = require("@typesugar/std");\nexport {};\n';
+  expect(lint(source, { setup: "none", rules })).toEqual([`1:8 ${UNUSED}`]);
+  expect(lint(source, { rules })).toEqual([]);
+});
+
+describe("edits that could change what a macro does", () => {
+  it("reports an import only the type checker can see is used, without removing it", () => {
+    const source = `import * as points from "./points";
+import { showPoint } from "./instances";
+
+export const text = p.show() + p.dist(q);
+`;
+    const messages = [`1:13 ${UNUSED}`, `2:10 ${UNUSED}`];
+    expect(fix(source, { rules: REMOVE_UNUSED_IMPORTS })).toEqual({ output: source, messages });
+    expect(suggestions(source)).toEqual([]);
   });
 
-  it("should map positions back to original source", () => {
-    const source = `@derive(Eq)
-class Foo {
-  x: number;
-}`;
-    processor.preprocess(source, "test.ts");
+  it("matches rules whatever prefix the config gives their plugin", () => {
+    const rules: Linter.RulesRecord = {
+      [UNUSED]: "off",
+      "ts/no-unused-vars": ["error", { enableAutofixRemoval: { imports: true } }],
+      "ts/consistent-type-imports": "error",
+      "ts/no-unused-expressions": "error",
+    };
+    const source = `import * as P from "./points";
+import { showPoint } from "./instances";
 
-    const messages = [
-      [
-        {
-          ruleId: "some-rule",
-          message: "Some error",
-          line: 2,
-          column: 1,
-          endLine: 2,
-          endColumn: 5,
-        },
-      ],
-    ];
+export function f(a: P.Point) {
+  requires: {
+    a.x > 0;
+  }
+  return a.dist(a) + a.show();
+}
+`;
+    const { output, messages } = fix(source, { rules });
+    expect(output).toBe(source);
+    expect(messages).toEqual(["1:1 ts/consistent-type-imports", "2:10 ts/no-unused-vars"]);
+  });
 
-    const result = processor.postprocess(messages, "test.ts");
-    expect(result).toHaveLength(1);
-    // Position should be mapped back correctly
-    expect(result[0].line).toBeDefined();
-    expect(result[0].column).toBeDefined();
+  it("reports an import used only as a type, without making it type-only", () => {
+    const rule = "@typescript-eslint/consistent-type-imports";
+    const source = `import * as P from "./points";
+/** @extension */
+import { PointOps } from "./ops";
+
+export type Ops = typeof PointOps;
+export const f = (a: P.Point) => a.dist(a);
+`;
+    const alone = fix(source, { setup: "none", rules: { [rule]: "error" } });
+    expect(alone.output).toContain("import type * as P");
+    expect(fix(source, { rules: { [rule]: "error" } })).toEqual({
+      output: source,
+      messages: [`1:1 ${rule}`, `3:1 ${rule}`],
+    });
+  });
+
+  it.each(["@tailrec", "/** @tailrec */"])("offers no removal that leaves %s behind", (tag) => {
+    const rules: Linter.RulesRecord = { [UNUSED]: "off", "no-unused-vars": "error" };
+    const source = `${tag}\nfunction a() {}\n/** @returns 1 */\nfunction b() {}\nexport {};\n`;
+    expect(lint(source, { rules })).toEqual(["2:10 no-unused-vars", "4:10 no-unused-vars"]);
+    expect(suggestions(source, rules)).toEqual(["4:10 no-unused-vars"]);
   });
 });
 
-describe("Plugin Configuration", () => {
-  it("should export default plugin with processors", async () => {
-    const plugin = await import("../src/index.js");
-    expect(plugin.default).toBeDefined();
-    expect(plugin.default.processors).toBeDefined();
-    expect(plugin.default.processors?.typesugar).toBeDefined();
-    expect(plugin.default.processors?.["typesugar-full"]).toBeDefined();
+it.each([
+  ["a statement", "@todo\nfoo();\n"],
+  ["an interface member", "export interface A {\n  @dec x: 1;\n}\n"],
+  ["the end of the file", "export {};\n@dec\n"],
+])("a stray decorator on %s is still a syntax error", (_name, source) => {
+  expect(lint(source)).toEqual(lint(source, { setup: "none" }));
+  expect(lint(source)).toHaveLength(1);
+});
+
+describe("still reports real problems", () => {
+  it("a class decorator keeps its own names used, and others unused", () => {
+    const source = `import { contract } from "ponder";
+import { Unused } from "./other";
+@contract("erc20")
+export class Token {}
+`;
+    expect(lint(source)).toEqual([`2:10 ${UNUSED}`]);
   });
 
-  it("should export recommended config", async () => {
-    const plugin = await import("../src/index.js");
-    expect(plugin.recommendedConfig).toBeDefined();
-    expect(plugin.recommendedConfig.name).toBe("@typesugar/recommended");
-    expect(plugin.recommendedConfig.processor).toBe("@typesugar/typesugar");
+  it.each([
+    ["another package", `import { foo } from "lodash";\nexport {};\n`, "1:10"],
+    ["a similar package name", `import { x } from "typesugar-extras";\nexport {};\n`, "1:10"],
+    ["a module named in a comment", `const x = 1; // from "typesugar"\nexport {};\n`, "1:7"],
+    ["a local named like a method", `const clamp = 1;\nexport const x = n.clamp(1);\n`, "1:7"],
+  ])("unused name: %s", (_name, source, at) => {
+    expect(lint(source)).toEqual([`${at} ${UNUSED}`]);
   });
 
-  it("should export full config", async () => {
-    const plugin = await import("../src/index.js");
-    expect(plugin.fullConfig).toBeDefined();
-    expect(plugin.fullConfig.name).toBe("@typesugar/full");
-    expect(plugin.fullConfig.processor).toBe("@typesugar/typesugar-full");
+  it("an unused expression inside a macro's callback or a match: arm", () => {
+    const source = `export function f(s: number) {
+  requires: {
+    check(() => {
+      s;
+    });
+  }
+  match: switch (s) {
+    case 1:
+      s;
+  }
+  yield: () => {
+    s;
+  };
+}
+`;
+    const rule = "@typescript-eslint/no-unused-expressions";
+    expect(lint(source)).toEqual([`4:7 ${rule}`, `9:7 ${rule}`, `12:5 ${rule}`]);
   });
 
-  it("should export strict config", async () => {
-    const plugin = await import("../src/index.js");
-    expect(plugin.strictConfig).toBeDefined();
-    expect(plugin.strictConfig.name).toBe("@typesugar/strict");
+  it("an ordinary unused label, with the processor alone", () => {
+    expect(
+      lint("export function f() {\n  outer: {\n    f();\n  }\n}\n", { setup: "processor only" })
+    ).toEqual(["2:3 no-unused-labels"]);
   });
 
-  it("should disable no-unused-labels in recommended config", async () => {
-    const plugin = await import("../src/index.js");
-    expect(plugin.recommendedConfig.rules?.["no-unused-labels"]).toBe("off");
-    expect(plugin.recommendedConfig.rules?.["no-labels"]).toBe("off");
+  it("a constant condition outside a match: label", () => {
+    const source = `export function f(s: unknown, ok: boolean) {
+  switch (s) {
+    case { kind: "rect" } && ok:
+      return 1;
+  }
+  return { a: 1 } && ok;
+}
+`;
+    const rule = "no-constant-binary-expression";
+    expect(lint(source)).toEqual([`3:10 ${rule}`, `6:10 ${rule}`]);
   });
 });
 
-describe("Full Processor", () => {
-  it("should export clearTransformCache function", async () => {
-    const { clearTransformCache } = await import("../src/full-processor.js");
-    expect(typeof clearTransformCache).toBe("function");
-    // Should not throw when called
-    clearTransformCache();
+describe("text handed to ESLint", () => {
+  const preprocess = (text: string, filename = "file.ts") =>
+    createProcessor().preprocess!(text, filename)[0];
+
+  it("is the source itself when there is nothing to change", () => {
+    const source = `const x = "@derive(Eq)"; // @derive(Eq)\n@derive(Eq)\nclass A {}\n`;
+    expect(preprocess(source)).toBe(source);
   });
 
-  it("should create full processor with correct meta", async () => {
-    const { createFullProcessor } = await import("../src/full-processor.js");
-    const processor = createFullProcessor();
-    expect(processor.meta?.name).toBe("typesugar-full");
-    expect(processor.meta?.version).toMatch(/^\d+\.\d+\.\d+/);
-    expect(processor.supportsAutofix).toBe(true);
+  it("leaves other file types alone", () => {
+    const source = "@derive(Eq) interface A {}";
+    expect(preprocess(source, "file.js")).toBe(source);
   });
 
-  it("should pass through non-TS files unchanged", async () => {
-    const { createFullProcessor } = await import("../src/full-processor.js");
-    const processor = createFullProcessor();
-    const source = "@derive(Eq) class Foo {}";
-    const result = processor.preprocess(source, "test.js");
-    expect(result).toHaveLength(1);
-    expect(result[0]).toBe(source);
+  it("comments a decorator out without moving anything", () => {
+    expect(preprocess("@derive(Eq, Ord) interface A {}")).toBe("/* rive(Eq, O */ interface A {}");
   });
+
+  it("rewrites HKT type references", () => {
+    expect(preprocess("interface Functor<F> { of<A>(a: A): F<A>; }")).toContain("Kind<F, A>");
+  });
+});
+
+it("drops a file's state once postprocess has run, and keeps files apart", () => {
+  const processor = createProcessor();
+  const unused = (column: number): Linter.LintMessage => ({
+    ruleId: UNUSED,
+    message: "unused",
+    severity: 2,
+    line: 1,
+    column,
+  });
+  processor.preprocess!('import { Eq } from "typesugar";\n', "a.ts");
+  processor.preprocess!('import { foo } from "lodash";\n', "b.ts");
+  expect(processor.postprocess!([[unused(10)]], "a.ts")).toEqual([]);
+  expect(processor.postprocess!([[unused(10)]], "b.ts")).toEqual([unused(10)]);
+  expect(processor.postprocess!([[unused(10)]], "a.ts")).toEqual([unused(10)]);
 });

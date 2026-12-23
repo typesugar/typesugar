@@ -251,7 +251,9 @@ const _getBoolean: Get<boolean> = makeGet(
     if (v === null) return null;
     if (typeof v === "boolean") return v;
     if (v === "t" || v === "true" || v === 1) return true;
-    if (v === "f" || v === "false" || v === 0) return false;
+    if (v === "f" || v === "false" || v === "0" || v === 0) return false;
+    // MySQL BIT(1): mysql2 returns the raw byte.
+    if (v instanceof Uint8Array) return v.some((byte) => byte !== 0);
     return Boolean(v);
   },
   ["BOOLEAN"]
@@ -412,6 +414,21 @@ function makePut<A>(encode: (value: A) => unknown, sqlType: SqlTypeName): Put<A>
   };
 }
 
+/**
+ * The day a DATE value stands for, as `YYYY-MM-DD`. `Get.dateOnly` gives UTC
+ * midnight for a string; drivers that build the Date themselves (pg) give local
+ * midnight, whose UTC day is the day before anywhere east of Greenwich.
+ */
+function encodeDateOnly(v: Date): string {
+  const localMidnight = new Date(v.getFullYear(), v.getMonth(), v.getDate());
+  const isUtcMidnight = v.getTime() % 86_400_000 === 0;
+  const day =
+    !isUtcMidnight && v.getTime() === localMidnight.getTime()
+      ? new Date(Date.UTC(v.getFullYear(), v.getMonth(), v.getDate()))
+      : v;
+  return day.toISOString().split("T")[0];
+}
+
 // Pre-create primitive Put instances
 const _putString: Put<string> = makePut((v: string) => v, "TEXT");
 const _putNumber: Put<number> = makePut((v: number) => v, "NUMERIC");
@@ -419,7 +436,7 @@ const _putInt: Put<number> = makePut((v: number) => Math.trunc(v), "INTEGER");
 const _putBigint: Put<bigint> = makePut((v: bigint) => v.toString(), "BIGINT");
 const _putBoolean: Put<boolean> = makePut((v: boolean) => v, "BOOLEAN");
 const _putDate: Put<Date> = makePut((v: Date) => v.toISOString(), "TIMESTAMPTZ");
-const _putDateOnly: Put<Date> = makePut((v: Date) => v.toISOString().split("T")[0], "DATE");
+const _putDateOnly: Put<Date> = makePut(encodeDateOnly, "DATE");
 const _putUuid: Put<string> = makePut((v: string) => v, "UUID");
 const _putJson: Put<unknown> = makePut((v: unknown) => JSON.stringify(v), "JSONB");
 const _putBuffer: Put<Buffer> = makePut((v: Buffer) => v, "BYTEA");
@@ -434,9 +451,9 @@ export namespace Put {
     return makePut((b: B) => pa.put(f(b)), pa.sqlType);
   }
 
-  /** Make a Put nullable. */
+  /** Make a Put nullable. `undefined` (an omitted optional field) is written as NULL too. */
   export function nullable<A>(pa: Put<A>): Put<A | null> {
-    return makePut((v: A | null) => (v === null ? null : pa.put(v)), pa.sqlType);
+    return makePut((v: A | null) => (v == null ? null : pa.put(v)), pa.sqlType);
   }
 
   /** Make a Put optional. */

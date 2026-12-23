@@ -45,8 +45,7 @@ export {
 // List — Persistent linked list
 // ============================================================================
 
-export type { List } from "./list.js";
-export { Cons, Nil, isCons, isNil, destructureCons, destructureNil } from "./list.js";
+export { List, Cons, Nil, isCons, isNil, destructureCons, destructureNil } from "./list.js";
 
 // ============================================================================
 // NonEmptyList — List with at least one element
@@ -75,6 +74,12 @@ export {
   isInvalid,
 } from "./validated.js";
 export type { ValidatedNel } from "./validated.js";
+
+// ============================================================================
+// RemoteData — Async data state
+// ============================================================================
+
+export { RemoteData } from "./remote-data.js";
 
 // ============================================================================
 // State — Stateful computation

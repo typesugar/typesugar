@@ -290,4 +290,3 @@ For detailed documentation beyond this overview:
 - **Code quality**: `.cursor/rules/code-quality-checklist.mdc`
 - **HKT conventions**: `.cursor/rules/hkt-conventions.mdc`
 - **Zero-cost guidelines**: `.cursor/rules/zero-cost-guidelines.mdc`
-- **Collections patterns**: `.cursor/rules/collections-patterns.mdc`
