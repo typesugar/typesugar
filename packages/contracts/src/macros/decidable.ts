@@ -72,9 +72,8 @@ export const decidableAttribute = defineAttributeMacro({
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
-    const isTag = isJSDocTagDecorator(decorator);
     // `@decidable compile-time constant`: the prover reads and checks the words.
-    if (isTag && args.length === 0) return target;
+    if (isJSDocTagDecorator(decorator) && args.length === 0) return target;
 
     // Validate arguments: @decidable(decidability, strategy?)
     if (args.length < 1 || args.length > 2) {
@@ -125,8 +124,7 @@ export const decidableAttribute = defineAttributeMacro({
       ctx.reportError(decorator, "@decidable applies to a refined type alias");
       return stripDecorator(ctx, target, decorator);
     }
-    // The prover reads the tag as it is written, here and in the `.d.ts`.
-    if (isTag) return target;
+    // For a `.d.ts` to say it. A tag that is there already stays as it is.
     return withJsDocTag(
       stripDecoratorFromTypeAlias(ctx, target, decorator),
       target,

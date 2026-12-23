@@ -43,6 +43,14 @@ describe("@decidable as a JSDoc tag with arguments", () => {
     expect(facts).toEqual(factsOf(`/**\n * ${words}\n */`));
   });
 
+  it("leaves the tag in the output once, for a .d.ts to say it", () => {
+    const { code } = transformCode(
+      `import "@typesugar/contracts";\n/** @decidable("runtime", "linear") */\nexport type Neg = number;\n`,
+      { fileName: "/virtual/decidable-output.ts" }
+    );
+    expect(code.match(/@decidable.*/g)).toEqual(['@decidable("runtime", "linear") */']);
+  });
+
   it("accepts both ways of writing it", () => {
     expect(errorsOf('@decidable("runtime", "linear")')).toEqual([]);
     expect(errorsOf("@decidable runtime linear")).toEqual([]);

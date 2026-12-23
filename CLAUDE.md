@@ -293,6 +293,9 @@ JSDoc tags matched by bare name, for a stated reason:
   (`codec/src/macros.ts`), as tags or decorators: none is exported, so there is no import to
   resolve. The field ones are read only from the members of a type whose schema `@codec` or
   `codecSchema` generates, and a tag only with an argument list or a whole number alone.
+- `OWN_TEXT_TAGS` (`transformer-core/src/macro-helpers.ts`), the tags whose macro reads the
+  tag's own text (`@opaque`, `@impl`, `@adt`, …): only how the text after a tag is parsed, once
+  the dispatcher has decided which macro the tag names.
 
 ## Calling the type checker on macro-generated nodes
 
