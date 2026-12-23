@@ -237,6 +237,7 @@ export {
   getRemoveComment,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
+  tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,
   type JsValueContext,

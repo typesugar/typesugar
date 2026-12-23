@@ -65,23 +65,25 @@ decorator form.
 
 ### A JSDoc tag must start its own comment line
 
-A tag only triggers a macro when it begins a line of the comment directly above the declaration:
-`/** @derive(Eq) */` or ` * @derive(Eq)` on its own line. A tag mentioned
-mid-sentence (`/** Derives @derive(Eq) for you */`) or inside a fenced code
-example in the comment is treated as prose and does nothing, so documentation
-comments can talk about macros without triggering them. An `@example` without a
-fence ends at the next line-start tag, as in any JSDoc: a ` * @derive(Eq)` line
-after an example's code is a real tag, so fence example code that shows one. On a declaration `@derive` can't apply to (the `const` of a derive macro
-you are writing), a `@derive(X)` line followed by more text,
-`@derive(Read) — derives a Read instance`, is documentation too.
-
-Three positions run nothing. The first two give a warning when the tag has its arguments
-in parentheses and its macro takes them ([below](#arguments-in-a-tag)):
+A tag triggers a macro only when it begins a line of the comment directly above the declaration:
+`/** @derive(Eq) */` or ` * @derive(Eq)` on its own line. Anywhere else it does nothing, so
+documentation can mention macros. A tag that has its arguments in parentheses, for a macro that takes
+them ([below](#arguments-in-a-tag)), may have been meant, so in these positions it gives a warning:
 
 - after text on the same line: `/** Dev only. @cfgAttr("debug") */`;
 - after another tag on the same line: `/** @pure @effect("io") */`;
-- in a comment that TypeScript doesn't attach to the declaration, such as one on the line of the
+- in a comment above the last one: TypeScript reads only the last comment before a declaration.
+
+These never give a warning:
+
+- a tag in backticks, in a fenced code example, or later on a line of an `@example` or `@see`;
+- a tag in a comment that TypeScript doesn't attach to the declaration, such as one on the line of the
   `{` before it: `class A { /** @cfgAttr("debug") */ f() {} }`. Start a new line after the `{`.
+
+An `@example` without a fence ends at the next line-start tag, as in any JSDoc: a ` * @derive(Eq)` line
+after an example's code is a real tag, so fence example code that shows one. On a declaration `@derive`
+can't apply to (the `const` of a derive macro you are writing), a `@derive(X)` line followed by more text,
+`@derive(Read) — derives a Read instance`, is documentation too.
 
 A `@derive` tag's list is the parenthesized names, or the comma-separated names that start the
 tag (`@derive Eq, Clone`). Text after the list, on the same line or the lines below it, is

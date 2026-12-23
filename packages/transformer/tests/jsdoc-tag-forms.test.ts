@@ -257,6 +257,15 @@ describe("a macro's tag with arguments after other text on its line", () => {
   it.each([
     ["a sentence", `/** Dev only. @cfgAttr("nope") */`, "cfgAttr"],
     ["another tag", `/** @pure @effect("io") */`, "effect"],
+    ["a bullet", `/**\n * - @effect("io") writes\n */`, "effect"],
+    ["a sentence above a reference", `/**\n * Like @effect("io")\n * @see f\n */`, "effect"],
+    ["the text of a parameter", `/** @param x like @effect("io") */`, "effect"],
+    ["code in backticks", `/** Like \`g\`: @effect("io") */`, "effect"],
+    [
+      "a sentence below an example",
+      `/**\n * @example f()\n * @returns @effect("io")\n */`,
+      "effect",
+    ],
   ])("is a warning after %s, and runs nothing", (_, comment, name) => {
     const imports = `${SUGAR}${TYPES}`;
     for (const source of [
@@ -275,9 +284,30 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["a name no macro has", `/** See @nothing("x") */`],
     ["the string of another tag", `/** @cfgAttr("'see @effect(1)' !== 'a'") */`],
     ["a fenced example", '/**\n * ```ts\n * f(); // @cfgAttr("x")\n * ```\n */'],
+    ["an open backtick", `/** Written as \`foo @effect("io")\` here */`],
+    ["the text of an example", `/** @example @effect("io") f() */`],
+    ["an example's code", `/**\n * @example\n * const a = 1; // @effect("io")\n */`],
+    ["a reference", `/** @see @effect("io") */`],
     ["a comment in a comment", `/**\n * /** @cfgAttr("x") *\\/\n */`],
   ])("is no warning for %s", (_, comment) => {
     expect(warnings(`${SUGAR}${TYPES}${comment}\nexport function f() {}\n`)).toEqual([]);
+  });
+
+  it.each([
+    ["is a warning", `/** @effect("io") */`, 1],
+    ["is a mention in a fence", '/**\n * ```ts\n * @effect("io")\n * ```\n */', 0],
+    ["has no list", "/** @effect of the change */", 0],
+    ["is not a macro with arguments", "/** @tailrec(yes) */", 0],
+  ])("in a comment above the last one %s", (_, comment, count) => {
+    const imports = `${SUGAR}${TYPES}`;
+    for (const source of [
+      `${imports}${comment}\n/** The log. */\nexport function f() {}\n`,
+      `${imports}${comment}\n/** @cfgAttr("nope") */\nexport const f = 1;\n`,
+      `${imports}export class C {\n${comment}\n/** The log. */\nf() {}\n}\n`,
+    ]) {
+      expect(warnings(source)).toHaveLength(count);
+      if (count) expect(warnings(source)[0]).toMatch(/^warning @effect\("io"\)/);
+    }
   });
 
   it("is documentation in a file that doesn't import the macro", () => {

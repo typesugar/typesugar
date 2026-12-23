@@ -98,6 +98,37 @@ describe("@effect as a JSDoc tag", () => {
     expect(diagnostics.filter((d) => /effect/.test(d.message))).toEqual([]);
   });
 
+  it.each([
+    ["io", `"io"`],
+    [`"io", "async"`, `"io", "async"`],
+    ["io async", `"io", "async"`],
+    ["'dom'", `"dom"`],
+    ["io writes the log", undefined],
+    ["io, writes", undefined],
+    ["myown", undefined],
+    ["", undefined],
+  ])("is a warning when its text is only built-in names: @effect %s", (text, names) => {
+    const comments = [`/** @effect ${text} */`, `/**\n * @effect ${text}\n * @returns it\n */`];
+    for (const comment of comments) {
+      for (const code of [
+        `${comment}\nexport function f() {}`,
+        `${comment}\nexport const f = 1;`,
+        `export class C {\n${comment}\nf() {}\n}`,
+      ]) {
+        const { diagnostics } = transformCode(`import "@typesugar/type-system";\n${code}\n`, {
+          fileName: "/virtual/effect-names.ts",
+        });
+        expect(diagnostics.map((d) => `${d.severity} ${d.message}`)).toEqual(
+          names
+            ? [
+                `warning [typesugar] Write @effect(${names}). Without parentheses it is documentation.`,
+              ]
+            : []
+        );
+      }
+    }
+  });
+
   it("needs a name in its list, and a function or method", () => {
     const messages = (member: string) =>
       transformCode(`import "@typesugar/type-system";\nexport class C {\n${member}\n}\n`, {

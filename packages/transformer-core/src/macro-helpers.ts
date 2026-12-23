@@ -48,6 +48,7 @@ import {
   TS9104,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
+  tagsOfEarlierComments,
   deriveTagNames,
   jsDocTagSpelledNames,
   readJSDocTagArguments,
@@ -171,37 +172,47 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
   const tags = ts.getJSDocTags(node);
   for (const tag of tags) {
     const name = jsDocTagMacroName(tag, node);
-    if (name && (isJSDocTagAtLineStart(tag) || isMidLineArgumentTag(tag, name, node))) {
-      return true;
-    }
+    if (name && isJSDocTagAtLineStart(tag)) return true;
   }
-  return false;
+  return ignoredArgumentTags(node).length > 0;
 }
 
 /**
- * Is `tag` a macro's with its arguments, but after other text on its line? It
- * runs nothing there, as prose doesn't, so it is reported.
+ * The tags of macros, with their arguments, that run nothing where they are
+ * (as prose doesn't), and why. They are reported, since they may be meant.
  */
-function isMidLineArgumentTag(tag: ts.JSDocTag, macroName: string, node: ts.Node): boolean {
+function ignoredArgumentTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
   const file = sourceFileOf(node);
-  return (
-    file?.text[tag.tagName.end] === "(" &&
-    jsDocTagPosition(tag) === "mid-line" &&
-    !!tagArgumentsMacro(file, macroName) &&
-    // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
-    !ts
-      .getJSDocTags(node)
-      .some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos)
+  const hasArguments = (tag: ts.JSDocTag): boolean => {
+    if (file?.text[tag.tagName.end] !== "(") return false;
+    const name = jsDocTagMacroName(tag, node);
+    return name !== undefined && !!tagArgumentsMacro(file, name);
+  };
+  const tags = ts.getJSDocTags(node);
+  const midLine = tags.filter(
+    (tag) =>
+      hasArguments(tag) &&
+      jsDocTagPosition(tag) === "mid-line" &&
+      // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
+      !tags.some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos)
   );
-}
-
-function reportMidLineTag(ctx: MacroContextImpl, tag: ts.JSDocTag): void {
-  const name = tag.tagName.text;
-  ctx.reportWarning(
-    tag,
-    `@${name}(...) is ignored here: a macro's tag must start a line of the comment. ` +
-      `Put it on a line of its own, or write it without parentheses if it is only a mention.`
+  const earlier = tagsOfEarlierComments(node).filter(
+    (tag) => hasArguments(tag) && isJSDocTagAtLineStart(tag)
   );
+  return [
+    ...midLine.map((tag) => ({
+      tag,
+      message:
+        `@${tag.tagName.text}(...) is ignored here: a macro's tag must start a line of the comment. ` +
+        `Put it on a line of its own, or put it in backticks if it is only a mention.`,
+    })),
+    ...earlier.map((tag) => ({
+      tag,
+      message:
+        `@${tag.tagName.text}(...) is ignored here: TypeScript reads only the last of the comments ` +
+        `above a declaration. Move the tag to that one.`,
+    })),
+  ];
 }
 
 /** The attribute macro `name` is in `file`, if it takes arguments in a tag. */
@@ -239,9 +250,9 @@ export function applyMemberTags(
     return undefined;
   }
   const sources: AttributeSource[] = [];
+  for (const { tag, message } of ignoredArgumentTags(member)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(member)) {
     const name = jsDocTagMacroName(tag, member);
-    if (name && isMidLineArgumentTag(tag, name, member)) reportMidLineTag(ctx, tag);
     if (!name || !isJSDocTagAtLineStart(tag)) continue;
     const macro = lookupMacroByName(ctx.sourceFile, name, "attribute");
     if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
@@ -324,14 +335,12 @@ export function tryExpandJSDocMacros(
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
   // A derive that did not apply used no import.
   const inactiveDerives = new Set<string>();
+  for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
     // Prose / fenced-example / nested-comment mentions are not triggers.
-    if (!isJSDocTagAtLineStart(tag)) {
-      if (isMidLineArgumentTag(tag, macroName, node)) reportMidLineTag(ctx, tag);
-      continue;
-    }
+    if (!isJSDocTagAtLineStart(tag)) continue;
 
     let args: ts.Expression[];
     let prose: boolean | undefined;
