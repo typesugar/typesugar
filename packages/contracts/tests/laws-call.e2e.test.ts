@@ -7,6 +7,7 @@
 
 import { describe, it, expect, vi, afterEach } from "vitest";
 import * as ts from "typescript";
+import * as fs from "fs";
 import * as path from "path";
 // The transformer is a sibling workspace package (not a dependency of
 // contracts); import its pipeline from source, as its own tests do.
@@ -165,6 +166,21 @@ ${SUM}${call}\n{ const it = 1; ${call} }`);
     ]);
   });
 
+  it("an instance or law generator that is named `describe` or `it` is not the runner", () => {
+    const { results } = run(`const law = defineLaw({ name: "l", arity: 0, check: () => true });
+const same = (a: string, b: unknown) => a === b;
+const wrap = (a: string, b?: () => void) => {};
+const give = (a: unknown, b?: () => void): LawSet => [law];
+for (const describe of [same, wrap]) laws(describe, () => [law], { arbitrary: arbNumber });
+for (const it of [same, wrap]) laws(it, () => [law], { arbitrary: arbNumber });
+for (const it of [give]) laws(1, it, { arbitrary: arbNumber });`);
+    expect(results).toEqual([
+      ...Array(2).fill("describe laws > satisfies l: passed"),
+      ...Array(2).fill("it laws > satisfies l: passed"),
+      "1 laws > satisfies l: passed",
+    ]);
+  });
+
   it("the decorator's expansion type-checks for laws with typed parameters", () => {
     const { code, messages } =
       expand(`declare const describe: (name: string, fn: () => void) => void;
@@ -178,12 +194,28 @@ const other = sum;`);
     expect(tsc(code.slice(code.indexOf("declare const describe")))).toEqual([]);
   });
 
-  it("leaves the decorator's own call alone", () => {
-    const { code, messages } = expand(
-      `const options = {};\nexport const decorate = [laws(() => []), laws(() => [], options)];`
+  it.each([
+    ["a statement", `laws(oneLaw);`],
+    ["options", `laws(oneLaw, { iterations: 5 });`],
+    ["parentheses", `(laws(oneLaw));`],
+    ["void", `void laws(oneLaw);`],
+    ["await", `await laws(oneLaw);`],
+    ["an arrow's result", `[1].forEach(() => laws(oneLaw));`],
+    ["a constant", `export const decorate = laws(oneLaw);`],
+  ])("the instance left out is an error: %s", (_name, source) => {
+    const { messages } = expand(`const oneLaw = (s: Semigroup<number>): LawSet => [];\n${source}`);
+    expect(messages).toEqual([
+      expect.stringMatching(
+        /^error \[typesugar\] laws needs the instance to test: laws\(instance, oneLaw, …\)/
+      ),
+    ]);
+  });
+
+  it("the decorator's own call is no error", () => {
+    const { messages } = expand(
+      `class C {\n  @laws(() => []) a = 1;\n  @(laws(() => [], {})) b = 1;\n}`
     );
-    expect(messages).toEqual([]);
-    expect(code).toContain("[laws(() => []), laws(() => [], options)]");
+    expect(messages.filter((m) => m.includes("needs the instance"))).toEqual([]);
     expect(runtime.laws(() => [], {})).toBeTypeOf("function");
   });
 });
@@ -201,10 +233,19 @@ describe("laws(instance, lawGenerator, options) without the transformer", () => 
     call({}, () => [{ ...law, check: () => false }], { arbitrary });
     // A promise is no answer, whatever it resolves to.
     call({}, () => [{ ...law, check: async () => true }], { arbitrary });
+    call({}, () => [{ ...law, check: () => false }], { arbitrary: { arbitrary: () => 1n } });
+    const cycle: { self?: unknown } = {};
+    cycle.self = cycle;
+    call({}, () => [{ ...law, check: () => false }], { arbitrary: { arbitrary: () => cycle } });
+    // Neither is a promise of a value, which no law could refuse.
+    call({}, someLaws, { arbitrary: { arbitrary: async () => 1 } });
     expect(results).toEqual([
       "someLaws laws > satisfies l: passed",
       "instance laws > satisfies l: Law 'l' failed for: [1]",
       "instance laws > satisfies l: Law 'l' failed for: [1]",
+      `instance laws > satisfies l: Law 'l' failed for: ["1n"]`,
+      "instance laws > satisfies l: Law 'l' failed for: [object]",
+      "someLaws laws > satisfies l: laws(): `arbitrary()` must return a value, not a promise of one.",
     ]);
   });
 
@@ -217,9 +258,23 @@ describe("laws(instance, lawGenerator, options) without the transformer", () => 
     ["NaN", [{}, someLaws, { arbitrary, iterations: NaN }], /positive integer, not NaN/],
     ["half", [{}, someLaws, { arbitrary, iterations: 1.5 }], /positive integer, not 1.5/],
     ["no laws", [{}, () => [], { arbitrary }], /gave no laws/],
+    ["no arity", [{}, () => [{ ...law, arity: undefined }], { arbitrary }], /`arity` of law 'l'/],
+    ["half an arity", [{}, () => [{ ...law, arity: 0.5 }], { arbitrary }], /0 or more, not 0.5/],
+    ["a negative arity", [{}, () => [{ ...law, arity: -1 }], { arbitrary }], /0 or more, not -1/],
   ])("%s is an error", (_name, args, message) => {
     for (const [name, fn] of Object.entries(runner([]))) vi.stubGlobal(name, fn);
     expect(() => call(...args)).toThrow(message);
+  });
+
+  it.each(["describe", "it"])("no `%s` is an error, also when it names what is tested", (name) => {
+    for (const [global, fn] of Object.entries(runner([]))) vi.stubGlobal(global, fn);
+    vi.stubGlobal(name, undefined);
+    for (const tested of [() => {}, someLaws]) {
+      const instance = tested === someLaws ? {} : tested;
+      expect(() => call(instance, someLaws, { arbitrary }, { [name]: tested })).toThrow(
+        /found no /
+      );
+    }
   });
 
   it.each(["describe", "it"])("no `%s` is an error that says what to turn on", (missing) => {
@@ -289,6 +344,18 @@ laws(add, magmaLaws, {
     const { code, messages } = expand(example);
     expect(messages).toEqual([]);
     expect(outcomes(code).results).toEqual(["add laws > satisfies associativity: passed"]);
+  });
+
+  it("accepts the example in the module's documentation", () => {
+    const file = path.resolve(__dirname, "../src/laws/index.ts");
+    const [, example] = /```typescript\n([^]*?)```/.exec(fs.readFileSync(file, "utf8"))!;
+    const code = example.replace(/^ \* ?/gm, "").replace(/^import .*$/m, "");
+    expect(
+      tsc(`declare const eqString: Eq<string>;
+declare const arbString: { arbitrary(): string };
+declare const ArrayStack: new () => Stack<string>;
+${code}`)
+    ).toEqual([]);
   });
 
   it.each([

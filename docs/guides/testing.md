@@ -125,11 +125,18 @@ testCases(testIsBlank, [
 ```
 
 TypeScript checks every value against its parameter. The test function can be `async`, and can be written in the call. The
-cases can come from a variable or a spread; their titles then show the values without the parameters' names. An empty list is
-an error.
+cases can come from a variable or a spread; their titles then show the values without the parameters' names. An empty list, or
+one with a hole in it, is an error.
+
+A test fails when it throws, or when it returns `false` or a promise of `false`. It also fails when it returns a generator or a
+function, because nothing would run that. Prefer an assertion, whose message says what went wrong.
 
 The tests use the `it` that the file imports, or else a global one (vitest with `globals: true`, or jest). Without the
-transformer they need the global one, and their titles have no parameter names.
+transformer they need the global one, and their titles have no parameter names. An `it` that is used only this way, such as
+`const it = base.extend({ … })`, is reported as unused: write `void it;` after it.
+
+`testCases(cases)` without the test function runs nothing. The transformer reports it as an error; without the transformer,
+nothing does. Don't call `testCases` in a hook such as `beforeAll` either: vitest ignores an `it` there.
 
 The decorator form takes each case as an object, matched to the parameters by name. TypeScript doesn't allow a decorator
 on a function, so plain `tsc` reports TS1206 for it.

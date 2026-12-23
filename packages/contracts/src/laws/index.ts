@@ -8,13 +8,7 @@
  * ## Quick Start
  *
  * ```typescript
- * import {
- *   type Law,
- *   type LawSet,
- *   defineLaw,
- *   verifyLaws,
- *   laws,
- * } from "@typesugar/contracts";
+ * import { defineLaw, laws } from "@typesugar/contracts";
  *
  * // 1. Define an interface
  * interface Stack<T> {
@@ -24,7 +18,7 @@
  * }
  *
  * // 2. Define laws for the interface
- * function stackLaws<T>(stack: Stack<T>, eq: Eq<T>): LawSet {
+ * function stackLaws<T>(stack: Stack<T>, eq: Eq<T>) {
  *   return [
  *     defineLaw({
  *       name: "pop-after-push",

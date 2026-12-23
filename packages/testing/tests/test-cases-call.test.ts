@@ -14,10 +14,13 @@ import "../src/macro.js";
 
 const IMPORT = `import { testCases, assert } from "@typesugar/testing";\n`;
 
-function expand(source: string) {
-  const r = transformCode(IMPORT + source, { fileName: "/virtual/project/x.test.ts" });
+/** `fileName` is where imports resolve from: by default, nowhere. */
+function expand(source: string, fileName = "/virtual/project/x.test.ts") {
+  const r = transformCode(IMPORT + source, { fileName });
   return { code: r.code, errors: r.diagnostics.map((d) => d.message) };
 }
+
+const RESOLVING = fileURLToPath(new URL("./x.test.ts", import.meta.url));
 
 type Tests = Array<{ name: string; fn: () => unknown }>;
 const recorder = (tests: Tests) => (name: string, fn: () => unknown) => tests.push({ name, fn });
@@ -164,11 +167,61 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
       `declare global { function it(name: string, f: () => void): void }`,
       `import type { it } from "vitest";`,
       `const it = 1;`,
+      `const it = (s: string) => s.length;`,
+      `const it = (n: number, f: () => void) => f();`,
+      `const it = (a: string, b: unknown) => a === b;`,
+      `const it: any = (s: string) => s.length;`,
     ]) {
       const { code } = expand(`${other}\n${use}`);
-      expect(code).toContain(`testCases(t, [[1]], { titles: ["t (case #1: a=1)"] })`);
+      expect(code).toContain(`testCases(t, [[1]], { name: "t", labels: ["a=1"] })`);
       expect(names(record(code).tests)).toEqual(["t (case #1: a=1)"]);
     }
+  });
+
+  it("uses an `it` made from the runner's, or whose types are missing", () => {
+    for (const own of [
+      `import { it as base } from "vitest";\nconst it = (name: string, f?: (() => void) | number) => base("own " + name, f);`,
+      `import { it } from "vitest";`,
+    ]) {
+      const { imported, tests } = testsOf(`${own}\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
+      expect([names(imported), names(tests)]).toEqual([
+        [expect.stringMatching(/^(own )?t \(case #1: a=1\)$/)],
+        [],
+      ]);
+    }
+  });
+
+  it("a test function that is named `it` is not the runner", () => {
+    const { exports, tests } = testsOf(`export const seen: string[] = [];
+const parse = (input: string) => { seen.push(input); };
+const wrap = (input: string, then?: () => void) => { seen.push(input); };
+[parse].forEach((it) => testCases(it, [["a"]]));
+[wrap].forEach((it) => testCases(it, [["b"]]));`);
+    expect(names(tests)).toEqual(['it (case #1: input="a")', 'it (case #1: input="b")']);
+    expect(exports.seen).toEqual([]);
+    for (const t of tests) t.fn();
+    expect(exports.seen).toEqual(["a", "b"]);
+  });
+
+  it("titles name the function through what only the type checker reads", () => {
+    const { tests } = testsOf(`function t(a: number) {}
+// Other names than the functions have themselves.
+const n = t;
+const g = function made<A>(a: A) {};
+const s = { m: t };
+const mk = () => function made(a: number) {};
+testCases((t), [[1]]);
+testCases(t as (a: number) => void, [[1]]);
+testCases(t satisfies (a: number) => void, [[1]]);
+testCases(n!, [[1]]);
+testCases(g<number>, [[1]]);
+testCases(s["m"], [[1]]);
+testCases(mk(), [[1]]);
+testCases(((a: number) => {}) as (b: number) => void, [[1]]);`);
+    expect(names(tests)).toEqual([
+      ...["t", "t", "t", "n", "g", "m", "made"].map((name) => `${name} (case #1: a=1)`),
+      "anonymous (case #1: a=1)",
+    ]);
   });
 
   it("another module's testCases is an ordinary call", () => {
@@ -177,10 +230,28 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
     expect(r.code).toContain("testCases(t, [[1]])");
   });
 
-  it("leaves the decorator's own call alone", () => {
-    const { code, errors } = expand(`export const decorate = testCases([{ a: 1 }]);`);
-    expect(errors).toEqual([]);
-    expect(code).toContain("decorate = testCases([{ a: 1 }])");
+  it.each([
+    ["a statement", `testCases([{ a: 2 }]);`],
+    ["parentheses", `(testCases([{ a: 2 }]));`],
+    ["void", `void testCases([{ a: 2 }]);`],
+    ["await", `await testCases([{ a: 2 }]);`],
+    ["an arrow's result", `[1].forEach(() => testCases([{ a: 2 }]));`],
+    ["&&", `true && testCases([{ a: 2 }]);`],
+    ["a constant", `export const decorate = testCases([{ a: 2 }]);`],
+    ["a spread", `const args: [Record<string, unknown>[]] = [[{ a: 2 }]];\ntestCases(...args);`],
+  ])("the test function left out is an error: %s", (_name, source) => {
+    expect(expand(source, RESOLVING).errors).toEqual([
+      expect.stringMatching(/^\[typesugar\] testCases needs the test function: testCases\(test, /),
+    ]);
+  });
+
+  it("the decorator's own call is no error", () => {
+    const { errors } = expand(
+      `@testCases([{ a: 1 }])\nfunction t(a: number) {}
+@(testCases([{ a: 1 }]))\nfunction u(a: number) {}`,
+      RESOLVING
+    );
+    expect(errors.filter((e) => e.includes("needs the test function"))).toEqual([]);
     expect(runtime.testCases([{ a: 1 }])).toBeTypeOf("function");
   });
 });
@@ -212,9 +283,38 @@ describe("testCases(test, cases) without the transformer", () => {
     ["no cases", [t], /must list at least one case/],
     ["an empty list", [t, []], /must list at least one case/],
     ["a case that is no list", [t, [{ a: 1 }]], /case #1 must be a list of arguments/],
+    ["a list of holes", [t, new Array(3)], /case #1 must be a list of arguments/],
+    // eslint-disable-next-line no-sparse-arrays
+    ["a hole in the list", [t, [[1, "x"], , [2, "y"]]], /case #2 must be a list of arguments/],
   ])("%s is an error", (_name, args, message) => {
     vi.stubGlobal("it", () => {});
     expect(() => (runtime.testCases as (...a: unknown[]) => void)(...args)).toThrow(message);
+  });
+
+  it.each<[string, () => unknown, RegExp]>([
+    ["false", () => false, /the test returned false/],
+    ["a promise of false", async () => false, /the test returned false/],
+    ["a generator", function* () {}, /returned a generator, which nothing runs/],
+    ["an async generator", async function* () {}, /returned a generator, which nothing runs/],
+    ["a function", () => () => {}, /returned a function, which nothing runs/],
+  ])("a test that returns %s fails", async (_name, test, message) => {
+    const tests: Tests = [];
+    vi.stubGlobal("it", recorder(tests));
+    runtime.testCases(test, [[]]);
+    await expect((async () => tests[0].fn())()).rejects.toThrow(message);
+  });
+
+  it.each([undefined, null, true, 0, "", {}, [false]])("a test that returns %j passes", (value) => {
+    const tests: Tests = [];
+    vi.stubGlobal("it", recorder(tests));
+    runtime.testCases(() => value, [[]]);
+    expect(tests[0].fn()).toBeUndefined();
+  });
+
+  it("no `it` is an error, also when the test function has that name", () => {
+    vi.stubGlobal("it", undefined);
+    const run = runtime.testCases as (...args: unknown[]) => void;
+    expect(() => run(t, [[1, "x"]], { it: t })).toThrow(/found no `it`/);
   });
 
   it("no `it` is an error that says what to turn on", () => {

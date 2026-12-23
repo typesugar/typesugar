@@ -150,11 +150,12 @@ export function hasSourceText(node: ts.Node): boolean {
 }
 
 /**
- * Whether `name` at `at` is a function that the file imports or declares, so
- * that generated code can use the name there. False for a global. An import
- * whose types are missing counts: the name is still the file's own.
+ * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
+ * file imports or declares, so that generated code can use the name there. False
+ * for a global. It is told by its type: a signature takes a string first and a
+ * function second. An import whose types are missing counts too.
  */
-export function ownFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
+export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
   const parsed = ts.getParseTreeNode(at);
   const location = parsed && !isSyntheticNode(parsed) ? parsed : ctx.sourceFile;
   const checker = ctx.typeChecker;
@@ -162,7 +163,30 @@ export function ownFunctionInScope(ctx: MacroContext, at: ts.Node, name: string)
   const symbol = checker.resolveName(name, location, meaning, /* excludeGlobals */ true);
   if (!symbol || symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
   const type = checker.getTypeOfSymbolAtLocation(symbol, location);
-  return (type.flags & ts.TypeFlags.Any) !== 0 || type.getCallSignatures().length > 0;
+  if (type.flags & ts.TypeFlags.Any) return (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+  return type.getCallSignatures().some((signature) => {
+    const [title, body] = signature
+      .getParameters()
+      .map((p) => checker.getTypeOfSymbolAtLocation(p, location));
+    if (!title || !body || !checker.isTypeAssignableTo(checker.getStringType(), title))
+      return false;
+    return (body.isUnion() ? body.types : [body]).some((t) => t.getCallSignatures().length > 0);
+  });
+}
+
+/**
+ * Whether `call`, of a function that is also a decorator factory (`laws`,
+ * `testCases`), gives a decorator (by its resolved signature) and isn't written
+ * as one (`@laws(…)`).
+ */
+export function isStrayDecoratorCall(ctx: MacroContext, call: ts.CallExpression): boolean {
+  const parsed = ts.getParseTreeNode(call, ts.isCallExpression);
+  if (!parsed || isSyntheticNode(parsed)) return false;
+  let { parent } = parsed;
+  while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (ts.isDecorator(parent)) return false;
+  const signature = ctx.typeChecker.getResolvedSignature(parsed);
+  return !!signature && signature.getReturnType().getCallSignatures().length > 0;
 }
 
 // =============================================================================

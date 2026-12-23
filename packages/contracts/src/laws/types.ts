@@ -7,15 +7,13 @@
  *
  * @example
  * ```typescript
- * import { type Law, type LawSet } from "@typesugar/contracts";
- *
  * // Define laws for a custom Cache interface
  * interface Cache<K, V> {
  *   get(k: K): V | undefined;
  *   set(k: K, v: V): void;
  * }
  *
- * function cacheLaws<K, V>(c: Cache<K, V>, eq: Eq<V>): LawSet {
+ * function cacheLaws<K, V>(c: Cache<K, V>, eq: Eq<V>) {
  *   return [
  *     {
  *       name: "get after set",

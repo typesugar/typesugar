@@ -262,6 +262,8 @@ export function testCases(
  * test's title, and the `it` the file imports; without it, the titles have the
  * values only, and `it` must be a global.
  *
+ * A test fails by throwing, or by returning `false` or a promise of it.
+ *
  * @param test - The test function
  * @param cases - One list of arguments per test
  * @param context - @internal What the transformer adds
@@ -296,29 +298,54 @@ export function testCases(...params: unknown[]): unknown {
       "testCases(): the second argument must list at least one case, or nothing is tested."
     );
   }
-  const it = context.it ?? (globalThis as { it?: TestCasesContext["it"] }).it;
-  if (typeof it !== "function") {
+  // A parameter named `it` may be the function under test.
+  const it = [context.it, (globalThis as TestCasesContext).it].find(
+    (f) => typeof f === "function" && f !== test
+  );
+  if (!it) {
     throw new Error(
       "testCases() found no `it` to register its tests with. Turn on your test runner's globals " +
         "(`globals: true` in vitest), or import `it` in this file and run it through typesugar."
     );
   }
-  cases.forEach((args: unknown, i) => {
+  // Not forEach, which skips the holes in the list.
+  for (let i = 0; i < cases.length; i++) {
+    const args: unknown = cases[i];
     if (!Array.isArray(args)) {
       throw new TypeError(`testCases(): case #${i + 1} must be a list of arguments.`);
     }
-    const title = () =>
-      `${test.name || "anonymous"} (case #${i + 1}: ${args.map((v) => formatValue(v)).join(", ")})`;
-    it(context.titles?.[i] ?? title(), () => test(...args));
-  });
+    const label = context.labels?.[i] ?? args.map((v) => formatValue(v)).join(", ");
+    it(`${context.name ?? (test.name || "anonymous")} (case #${i + 1}: ${label})`, () => {
+      const result: unknown = test(...args);
+      return typeof (result as PromiseLike<unknown> | undefined)?.then === "function"
+        ? (result as PromiseLike<unknown>).then(rejectAnswer)
+        : rejectAnswer(result);
+    });
+  }
+}
+
+/** Fail a test whose result says that it did not pass, or did not run: nothing else reads it. */
+function rejectAnswer(result: unknown): void {
+  if (result === false) {
+    throw new Error("testCases(): the test returned false. To fail with a reason, throw an error.");
+  }
+  // `function*` and `(a) => () => …`: the body that was meant to test never ran.
+  const isGenerator = /Generator\]$/.test(Object.prototype.toString.call(result));
+  if (isGenerator || typeof result === "function") {
+    throw new TypeError(
+      `testCases(): the test returned a ${isGenerator ? "generator" : "function"}, which nothing runs.`
+    );
+  }
 }
 
 /** What the transformer adds to a `testCases()` call. */
 interface TestCasesContext {
   /** The `it` in scope at the call. */
   it?: (name: string, test: () => any) => unknown;
-  /** The title of each case that is written in the call. */
-  titles?: ReadonlyArray<string | undefined>;
+  /** The test function's name, as written. */
+  name?: string;
+  /** The arguments of each case that is written in the call, for its title. */
+  labels?: ReadonlyArray<string | undefined>;
 }
 
 // ============================================================================

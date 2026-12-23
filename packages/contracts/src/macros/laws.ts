@@ -9,10 +9,9 @@
  *
  * ```typescript
  * import { laws } from "@typesugar/contracts";
- * import type { Law, LawSet } from "@typesugar/contracts";
  *
  * // Define laws for your interface
- * function cacheLaws<K, V>(cache: Cache<K, V>, eq: Eq<V>): LawSet {
+ * function cacheLaws<K, V>(cache: Cache<K, V>, eq: Eq<V>) {
  *   return [
  *     {
  *       name: "get-after-set",
@@ -46,7 +45,8 @@ import {
   defineAttributeMacro,
   defineExpressionMacro,
   globalRegistry,
-  ownFunctionInScope,
+  isStrayDecoratorCall,
+  ownTestFunctionInScope,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import type { VerificationMode, UndecidableAction, LawsDecoratorOptions } from "../laws/types.js";
@@ -148,12 +148,21 @@ export const lawsMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
+    if (isStrayDecoratorCall(ctx, callExpr)) {
+      const generator = args.length > 0 ? safeText(args[0]).replace(/\s+/g, " ") : "myLaws";
+      ctx.reportError(
+        callExpr,
+        `laws needs the instance to test: laws(instance, ${generator}, …). ` +
+          "This call only makes a decorator, so it tests nothing."
+      );
+      return callExpr;
+    }
     // Fewer arguments are the decorator's, or an error the function throws;
     // four are this macro's own output.
     if (args.length !== 3 || args.some(ts.isSpreadElement)) return callExpr;
     const f = ctx.factory;
     const context: ts.ObjectLiteralElementLike[] = (["describe", "it"] as const)
-      .filter((name) => ownFunctionInScope(ctx, callExpr, name))
+      .filter((name) => ownTestFunctionInScope(ctx, callExpr, name))
       .map((name) => f.createShorthandPropertyAssignment(name));
     const name = safeText(args[0]).replace(/\s+/g, " ");
     context.push(f.createPropertyAssignment("name", f.createStringLiteral(name)));

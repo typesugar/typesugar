@@ -137,9 +137,11 @@ export function laws(...params: unknown[]): unknown {
     throw new RangeError(`laws(): \`iterations\` must be a positive integer, not ${iterations}.`);
   }
   const globals = globalThis as LawsContext;
-  const describe = context.describe ?? globals.describe;
-  const it = context.it ?? globals.it;
-  if (typeof describe !== "function" || typeof it !== "function") {
+  // A parameter named `it` or `describe` may be what is tested.
+  const isRunner = (f: unknown) => typeof f === "function" && f !== instance && f !== lawGenerator;
+  const describe = [context.describe, globals.describe].find(isRunner);
+  const it = [context.it, globals.it].find(isRunner);
+  if (!describe || !it) {
     throw new Error(
       "laws() found no `describe` and `it` to register its tests with. Turn on your test runner's " +
         "globals (`globals: true` in vitest), or import both in this file and run it through typesugar."
@@ -149,19 +151,38 @@ export function laws(...params: unknown[]): unknown {
   if (!Array.isArray(lawSet) || lawSet.length === 0) {
     throw new TypeError("laws(): the law generator gave no laws, so nothing is tested.");
   }
+  for (const { name, arity } of lawSet) {
+    if (!Number.isInteger(arity) || arity < 0) {
+      throw new TypeError(
+        `laws(): the \`arity\` of law '${name}' must be a whole number of 0 or more, not ${arity}.`
+      );
+    }
+  }
   describe(`${context.name ?? (lawGenerator.name || "instance")} laws`, () => {
     for (const law of lawSet) {
       it(`satisfies ${law.name}`, () => {
         for (let i = 0; i < iterations; i++) {
           const args = Array.from({ length: law.arity }, () => arbitrary.arbitrary());
+          if (args.some((v) => typeof (v as PromiseLike<unknown> | null)?.then === "function")) {
+            throw new TypeError("laws(): `arbitrary()` must return a value, not a promise of one.");
+          }
           // Not just truthy: the promise of an async check is no answer.
           if (law.check(...args) !== true) {
-            throw new Error(`Law '${law.name}' failed for: ${JSON.stringify(args)}`);
+            throw new Error(`Law '${law.name}' failed for: ${showValues(args)}`);
           }
         }
       });
     }
   });
+}
+
+/** The values as JSON, or their types where JSON can't show them (a cycle). */
+function showValues(values: unknown[]): string {
+  try {
+    return JSON.stringify(values, (_key, v) => (typeof v === "bigint" ? `${v}n` : v));
+  } catch {
+    return `[${values.map((v) => typeof v).join(", ")}]`;
+  }
 }
 
 /** What the transformer adds to a `laws()` call. */

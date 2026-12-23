@@ -20,8 +20,8 @@ const arbitrary = { arbitrary: () => Math.floor(Math.random() * 100) };
 laws(sum, semigroupLaws, { eq: (a, b) => a === b, arbitrary });
 laws(sum, semigroupLaws, { /*!TS2322*/eq: "text", arbitrary });
 
-function isShort(input: string, expected: boolean): boolean {
-  return input.length < 3 === expected;
+function isShort(input: string, expected: boolean): void {
+  if (input.length < 3 !== expected) throw new Error(input);
 }
 const more: [string, boolean][] = [["long", false]];
 

@@ -24,7 +24,8 @@ import {
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
-  ownFunctionInScope,
+  isStrayDecoratorCall,
+  ownTestFunctionInScope,
   writtenFormOf,
   type MacroContext,
   type AttributeTarget,
@@ -433,21 +434,18 @@ export const staticAssertMacro = _staticAssertMacro;
 // ============================================================================
 
 /** `<fn> (case #<n>: a=1, b="x")`, from the source text of the values. */
-function caseTitle(
+function caseLabel(
   ctx: MacroContext,
-  fnName: string,
-  index: number,
   values: Iterable<readonly [name: string | undefined, value: ts.Expression]>
 ): string {
   // Printing is used ONLY for this human-readable text (a string literal).
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
-  const label = Array.from(values, ([name, value]) => {
+  return Array.from(values, ([name, value]) => {
     const text = isSyntheticNode(value)
       ? printer.printNode(ts.EmitHint.Expression, value, ctx.sourceFile)
       : value.getText(ctx.sourceFile);
     return `${name === undefined ? "" : `${name}=`}${text.replace(/\s+/g, " ")}`;
   }).join(", ");
-  return `${fnName} (case #${index + 1}: ${label})`;
 }
 
 export const testCasesAttribute = defineAttributeMacro({
@@ -519,7 +517,7 @@ export const testCasesAttribute = defineAttributeMacro({
       statements.push(
         f.createExpressionStatement(
           f.createCallExpression(f.createIdentifier("it"), undefined, [
-            f.createStringLiteral(caseTitle(ctx, fnName, i, props)),
+            f.createStringLiteral(`${fnName} (case #${i + 1}: ${caseLabel(ctx, props)})`),
             f.createArrowFunction(
               isAsync ? [f.createModifier(ts.SyntaxKind.AsyncKeyword)] : undefined,
               undefined,
@@ -560,17 +558,34 @@ function parameterNames(ctx: MacroContext, test: ts.Expression): Array<string | 
   return signature?.getParameters().map((p) => nameOf(p.valueDeclaration)) ?? [];
 }
 
-/** `e` as an array literal, through parentheses, `as`, `satisfies` and `<T>`. */
-function asArrayLiteral(e: ts.Expression): ts.ArrayLiteralExpression | undefined {
+/** `e` without parentheses and what only the type checker reads: `as`, `satisfies`, `<T>`, `!`, `f<T>`. */
+function unwrap(e: ts.Expression): ts.Expression {
   while (
     ts.isParenthesizedExpression(e) ||
     ts.isAsExpression(e) ||
     ts.isSatisfiesExpression(e) ||
-    ts.isTypeAssertionExpression(e)
+    ts.isTypeAssertionExpression(e) ||
+    ts.isNonNullExpression(e) ||
+    ts.isExpressionWithTypeArguments(e)
   ) {
     e = e.expression;
   }
-  return ts.isArrayLiteralExpression(e) ? e : undefined;
+  return e;
+}
+
+function asArrayLiteral(e: ts.Expression): ts.ArrayLiteralExpression | undefined {
+  const list = unwrap(e);
+  return ts.isArrayLiteralExpression(list) ? list : undefined;
+}
+
+/** The name `test` is written with: `t`, `suite.t`, `suite["t"]`. */
+function writtenName(test: ts.Expression): string | undefined {
+  if (ts.isIdentifier(test)) return test.text;
+  if (ts.isPropertyAccessExpression(test)) return test.name.text;
+  if (ts.isElementAccessExpression(test) && ts.isStringLiteralLike(test.argumentExpression)) {
+    return test.argumentExpression.text;
+  }
+  return undefined;
 }
 
 const hasSpread = (list: ts.ArrayLiteralExpression) => list.elements.some(ts.isSpreadElement);
@@ -578,8 +593,8 @@ const hasSpread = (list: ts.ArrayLiteralExpression) => list.elements.some(ts.isS
 /**
  * `testCases(test, [[…], […]])`: the call form of `@testCases` (PEP-070 D2).
  * The function itself registers the tests; this adds, as its last argument,
- * what a function can't know: the file's own `it`, and a title for each case
- * written in the call, as the decorator gives it.
+ * what a function can't know: the file's own `it`, and for each case written
+ * in the call the title that the decorator gives it.
  */
 export const testCasesMacro = defineExpressionMacro({
   name: "testCases",
@@ -592,37 +607,42 @@ export const testCasesMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
+    if (isStrayDecoratorCall(ctx, callExpr)) {
+      ctx.reportError(
+        callExpr,
+        "testCases needs the test function: testCases(test, [[…], […]]). " +
+          "This call only makes a decorator, so it runs no test."
+      );
+      return callExpr;
+    }
     // One argument is the decorator, three are this macro's own output.
     if (args.length !== 2 || args.some(ts.isSpreadElement)) return callExpr;
-    const [test, cases] = args;
+    const [, cases] = args;
+    const test = unwrap(args[0]);
     const f = ctx.factory;
     const context: ts.ObjectLiteralElementLike[] = [];
-    if (ownFunctionInScope(ctx, callExpr, "it")) {
+    if (ownTestFunctionInScope(ctx, callExpr, "it")) {
       context.push(f.createShorthandPropertyAssignment("it"));
     }
     const list = asArrayLiteral(cases);
     // After a spread, a case's number isn't its place in the list.
     if (list && !hasSpread(list)) {
-      const named = ts.isIdentifier(test)
-        ? test
-        : ts.isPropertyAccessExpression(test) || ts.isFunctionExpression(test)
-          ? test.name
-          : undefined;
-      const name = named?.text ?? "anonymous";
       const params = parameterNames(ctx, test);
-      const titles = list.elements.map((written, i) => {
+      const labels = list.elements.map((written) => {
         const values = asArrayLiteral(written);
         return values && !hasSpread(values)
-          ? caseTitle(
+          ? caseLabel(
               ctx,
-              name,
-              i,
               values.elements.map((v, j) => [params[j], v] as const)
             )
           : undefined;
       });
-      if (titles.some((t) => t !== undefined)) {
-        context.push(f.createPropertyAssignment("titles", dataToExpression(f, titles)));
+      if (labels.some((label) => label !== undefined)) {
+        const name = writtenName(test);
+        if (name !== undefined) {
+          context.push(f.createPropertyAssignment("name", f.createStringLiteral(name)));
+        }
+        context.push(f.createPropertyAssignment("labels", dataToExpression(f, labels)));
       }
     }
     if (context.length === 0) return callExpr;
