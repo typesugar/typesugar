@@ -1308,6 +1308,8 @@ interface StrictTypecheckCache {
 export class TransformationPipeline {
   private host: VirtualCompilerHost;
   private program: ts.Program | null = null;
+  /** The program that a result's transform failed in. In another one it is tried again. */
+  private readonly failedIn = new WeakMap<TransformResult, ts.Program | null>();
   private cache: TransformCache;
   private diskCache: DiskTransformCache | null = null;
   private verbose: boolean;
@@ -1682,6 +1684,7 @@ export class TransformationPipeline {
         diagnostics: rawMacroDiagnostics,
         printMs,
         expansions,
+        failed,
       },
       files: macroReadFiles,
     } = collectFileDependencies(
@@ -1766,14 +1769,16 @@ export class TransformationPipeline {
       this.applyTranspileStep(result, normalizedFileName, composedMap);
     }
 
-    // Cache the result with dependencies
+    // Cache the result with dependencies. The cause of a failure can be in a file
+    // that isn't one of them: an import of an unapproved package stops every file.
+    if (failed) this.failedIn.set(result, this.program);
     this.cacheResult(
       normalizedFileName,
       result,
       contentHash,
       dependencies,
       imports,
-      true,
+      !failed,
       readHashes
     );
 
@@ -2316,6 +2321,8 @@ export class TransformationPipeline {
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
+    /** The macros didn't run: `diagnostics` says why. */
+    failed?: boolean;
   } {
     return this.runTypescriptTransformer(sourceFile, originalCode);
   }
@@ -2336,6 +2343,8 @@ export class TransformationPipeline {
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
+    /** The macros didn't run: `diagnostics` says why. */
+    failed?: boolean;
   } {
     // Clear expansion tracker before transformation
     globalExpansionTracker.clear();
@@ -2496,6 +2505,7 @@ export class TransformationPipeline {
           },
         ],
         printMs: 0,
+        failed: true,
       };
     }
   }
@@ -2528,8 +2538,11 @@ export class TransformationPipeline {
       return null;
     }
 
-    const entry = this.cache.getTransformed(fileName);
-    return entry?.result ?? null;
+    const result = this.cache.getTransformed(fileName)?.result;
+    if (!result || (this.failedIn.has(result) && this.failedIn.get(result) !== this.program)) {
+      return null;
+    }
+    return result;
   }
 
   /**

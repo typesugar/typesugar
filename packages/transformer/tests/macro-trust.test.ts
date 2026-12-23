@@ -823,4 +823,30 @@ describe("each project's pipeline keeps its own config", () => {
     expect(messagesWhen([])).toContain("acme-dep");
     expect(messagesWhen(["acme-dep"])).toBe("");
   });
+
+  it.each([true, false])(
+    "a file is no longer refused once no file imports the package (disk cache: %s)",
+    (onDisk) => {
+      write("tsconfig.json", TSCONFIG);
+      const use = write("src/use.ts", `import "acme-dep";\nexport const y = 1;\n`);
+      const other = write("src/other.ts", `export const z = 1;\n`);
+      macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+      const start = () =>
+        createPipeline(path.join(root, "tsconfig.json"), {
+          diskCache: onDisk && path.join(root, "cache"),
+        });
+      const errorsIn = (pipeline: TransformationPipeline) =>
+        pipeline.transform(other).diagnostics.map((d) => d.message);
+      let pipeline = start();
+      expect(errorsIn(pipeline)).toEqual([expect.stringContaining("acme-dep")]);
+      write("src/use.ts", `export const y = 1;\n`);
+      if (onDisk) {
+        pipeline.cleanup();
+        pipeline = start();
+      } else {
+        pipeline.invalidate(use);
+      }
+      expect(errorsIn(pipeline)).toEqual([]);
+    }
+  );
 });
