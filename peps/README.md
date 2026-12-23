@@ -77,4 +77,4 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [067](PEP-067-schema-providers.md)                      | Schema Providers — Compile-Time Types from Schemas            | In Progress (steps 1–4 implemented; packages private; not a 1.0 item)        |
 | [068](PEP-068-compiled-pipes.md)                        | Compiling a Library's `pipe` into One Loop                    | Implemented (Waves 1-2; Wave 3 = remeda case study Stage 2)                  |
 | [069](PEP-069-contract-facts.md)                        | Contract Facts Beyond Parameter Types                         | All six waves implemented                                                    |
-| [072](PEP-072-macros-on-typescript-7.md)                | Macros on TypeScript 7.1's Type Checker                       | Draft (decisions pending)                                                    |
+| [072](PEP-072-macros-on-typescript-7.md)                | Macros on TypeScript 7.1's Type Checker                       | Draft (D1, D2 accepted; D3 pending)                                          |

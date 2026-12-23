@@ -458,7 +458,7 @@
           prop: "<p>The same. A file with macros still can't use syntax newer than 6.0.</p>",
           inputs: [],
           outputs: ["Text"],
-          decisions: ["D1: TypeScript 6 keeps parsing, building nodes and printing"],
+          decisions: ["D1 (accepted): TypeScript 6 keeps parsing, building nodes and printing"],
           checks: [],
         },
         decl: {
@@ -498,7 +498,7 @@
             "Declaration files",
           ],
           outputs: ["File list, module resolution and file facts", "Symbols, types and signatures"],
-          decisions: ["D3: start <code>tsc</code> with <code>GOGC=200</code>"],
+          decisions: ["D3 (pending): start <code>tsc</code> with <code>GOGC=200</code>"],
           checks: [
             "Peak memory of <code>tsc</code>, 16 files: 301 MB against 156 MB. Node: 535 MB against 625 MB",
             "If <code>tsc</code> stops, expansion fails with that message",
@@ -527,7 +527,9 @@
           prop: "<p>Stays the default. The option replaces it with the checker layer.</p>",
           inputs: ["Questions from macros"],
           outputs: ["Symbols, types and signatures"],
-          decisions: ["D2: the default until Wave 5's results are in"],
+          decisions: [
+            "D2 (accepted): the default, until a whole check and an edit are both at least as fast with the layer and Dean decides again",
+          ],
           checks: [],
         },
         layer: {
@@ -538,7 +540,7 @@
           inputs: ["Questions from macros, through <code>ctx.typeChecker</code>"],
           outputs: ["Objects with TypeScript 6's shape"],
           decisions: [
-            "D2: off by default, an option in <code>typesugar.config.ts</code>",
+            "D2 (accepted): an option in <code>typesugar.config.ts</code>, off by default",
             "A method it lacks is an error that names it",
             "A node a macro made gets TypeScript 6's error type",
           ],
@@ -582,7 +584,7 @@
           inputs: ["Nodes from macros"],
           outputs: ["Text and a source map"],
           decisions: [
-            "D1: not moved to 7.1. There, 40 factory functions take different parameters, 26 are missing, and printing has no source maps",
+            "D1 (accepted): not moved to 7.1. There, 40 factory functions take different parameters, 26 are missing, and printing has no source maps",
           ],
           checks: [],
         },
