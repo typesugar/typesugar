@@ -147,7 +147,7 @@ Like Rust's `#[derive(Clone)]`: each field is cloned through its own `Clone`, so
 | `any`, `unknown`, `object`, type parameters     | By reference: there is no type to clone by. A `Clone<any>`/`Clone<unknown>` instance in scope is used if there is one |
 | A class with no `Clone` instance                | By reference, with a warning: give it `@derive(Clone)` or an `@impl Clone<...>`                                       |
 
-The copy starts as a spread of the original and then sets the fields that need cloning, so an optional field that is absent stays absent, and properties the type doesn't declare are kept (by reference). A class's clone is an instance of the same class: it is created with the original's prototype (`Object.create(Object.getPrototypeOf(a))`) and its own fields are copied onto it, so methods, getters, `instanceof` and a subclass's overrides all work on the copy, and no constructor runs. The same holds for a type made from a class, such as `Readonly<Point>`.
+The copy starts as a spread of the original and then sets the fields that need cloning, so an optional field that is absent stays absent, and properties the type doesn't declare are kept (by reference). A class's clone is an instance of the same class: the copy of its own fields gets the original's prototype (`Object.setPrototypeOf({ ...a }, Object.getPrototypeOf(a))`), so methods, getters, `instanceof` and a subclass's overrides all work on it, and no constructor or setter runs. The same holds for a type made from a class, such as `Readonly<Point>`.
 
 ```typescript
 import type { Clone } from "typesugar";
@@ -180,10 +180,17 @@ const c1 = new Config("localhost", 3000);
 const c2 = summon<Clone<Config>>().clone(c1);
 c2 instanceof Config; // true
 // Config.Clone compiles to:
-// { clone: (a: Config): Config => (Object.assign(Object.create(Object.getPrototypeOf(a)), a)) }
+// { clone: (a: Config): Config => (Object.setPrototypeOf({ ...a }, Object.getPrototypeOf(a))) }
 ```
 
-Some classes can't be copied field by field, and `@derive(Clone)` on them is an error ([TS9106](/errors/TS9106)) that says why: a class with a `#private` member (field, method or accessor, or an `accessor` field), whose copy, made outside the class, could not have it; an interface or intersection that includes such a class; and a class that extends a built-in such as `Map`, `Date` or `Error`, whose state lives in internal slots. Write their `Clone` by hand with `/** @impl Clone<T> */`.
+Some types are more than the fields they show, and a derived `Clone` for one, or for a type with a field of one, is an error ([TS9106](/errors/TS9106)) that says why:
+
+- **A class with a `#private` member or an `accessor` field.** A copy made outside the class can't have it.
+- **A type built on a built-in** such as `Map`, `Date`, `Error` or an array: a class or interface that extends one, or `Date & { zone?: string }`. The state of a built-in isn't in its fields.
+- **A type made from such a class,** by `extends`, `&` or a utility type such as `Readonly<T>`.
+- **A type that takes a class's method but leaves out data the class has,** such as `Pick<Cart, "size">`. The copy would share that data.
+
+Write their `Clone` by hand with `/** @impl Clone<T> */`. A field whose type is the class itself is copied by reference, with a warning, as the table says.
 
 ### Debug — Developer-Facing String Representation
 
@@ -409,7 +416,7 @@ interface Doc {
 }
 ```
 
-Derive `Eq` for `Memo`, or write one. `Clone` needs neither here: it copies `memo` by its own fields. It copies a class with no `Clone` of its own by reference, with a warning. The same rule picks the instance for a member of a union, and a member with none is read field by field.
+Derive `Eq` for `Memo`, or write one. `Clone` needs that too: an instance written for `Note` may do more than copy its fields. The same rule picks the instance for a member of a union, but a member with none is read field by field.
 
 With an `Eq` for `Note` and one for `Memo` in scope, a field declared as `Memo` uses its own, but `Readonly<Memo>` matches both and the derive is an error. `Clone` then copies the field by its own fields. Declare the field as `Memo`, or write an instance for `Readonly<Memo>`.
 

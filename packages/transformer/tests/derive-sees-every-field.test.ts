@@ -348,37 +348,6 @@ export declare const sum: ${tc}<Note>;
     }
   });
 
-  it("Clone copies a field by itself when the only instance is for another type", () => {
-    expect(
-      outcome(
-        "clone-field",
-        `interface Note { n: number }
-interface Memo { n: number; by?: string }
-/** @impl Clone<Note> */ export const cloneNote: Clone<Note> = { clone: (a) => ({ n: a.n }) };
-class A { constructor(public n: number) {} double() { return this.n * 2; } }
-class Other { constructor(public n: number) {} double() { return 0; } }
-/** @impl Clone<Other> */ export const cloneOther: Clone<Other> = { clone: (o) => new Other(o.n) };
-/** @derive(Clone) */ interface Doc { memo: Memo; a: A; tagged: A & { t?: string } }
-const doc: Doc = { memo: { n: 1, by: "x" }, a: new A(1), tagged: Object.assign(new A(2), { t: "t" }) };
-const copy = Doc.Clone.clone(doc);
-const result = [copy.memo, copy.a instanceof A, copy.tagged.double(), copy.tagged, copy.tagged === doc.tagged];`
-      )
-    ).toEqual([{ n: 1, by: "x" }, true, 4, { n: 2, t: "t" }, false]);
-    // A class with no Clone of its own is copied by reference.
-    const { diagnostics } = transformCode(
-      `import type { Clone } from "typesugar";
-/** @derive(Clone) */ class Base { constructor(public n: number) {} }
-class Sub extends Base { by?: string }
-/** @derive(Clone) */ export interface Doc { sub: Sub }`,
-      { fileName: path.join(dir, "clone-subclass.ts"), compilerOptions }
-    );
-    expect(diagnostics.map((d) => d.message)).toEqual([
-      expect.stringMatching(
-        /'Sub' is a class .* copied by reference\. `Base\.Clone` is for Base, which has no `by`\./
-      ),
-    ]);
-  });
-
   /** The type an instance is for, a field's type, and why the one doesn't serve the other. */
   type Pair = [instance: string, field: string, why: string];
   /** One module: each pair has a derive, and so an error, of its own. */
@@ -461,6 +430,112 @@ const [note, memo] = [make<Note>(null!), make<Memo>(null!)];
 type OfNote = typeof note;
 ${eq("OfNote", "a.v.n === b.v.n", "eqNote")}/** @derive(Eq) */ interface Doc { f: typeof memo }`)[0]
     ).toContain("which declares `v` as Note, not Memo");
+  });
+
+  it("Clone refuses a field when the only instance is for another type", () => {
+    // Every field is in an interface, but the instance makes a class: a copy by field would lose it.
+    expect(
+      errorsOf(`class Circle { #r: number; constructor(r: number) { this.#r = r; } area() { return this.#r; } }
+interface Shape { area(): number }
+interface Labelled { area(): number; label?: string }
+/** @impl Clone<Shape> */ export const cloneShape: Clone<Shape> = { clone: (s) => new Circle(s.area()) };
+/** @derive(Clone) */ interface One { s: Labelled }
+/** @derive(Clone) */ interface Two { s: Labelled | null }
+class Base { constructor(public n: number) {} }
+class Sub extends Base { by?: string }
+class Same { constructor(public n: number) {} }
+/** @impl Clone<Base> */ export const cloneBase: Clone<Base> = { clone: (b) => new Base(b.n) };
+/** @derive(Clone) */ interface Three { s: Sub }
+/** @derive(Clone) */ interface Four { s: Same }
+/** @derive(Clone) */ interface Five { s: Readonly<Same> }`)
+    ).toEqual([
+      expect.stringContaining(
+        "`cloneShape` is for Shape, which has no `label`. Derive Clone for Lab"
+      ),
+      expect.stringContaining(
+        "`cloneShape` is for Shape, which has no `label`. Derive Clone for Lab"
+      ),
+      expect.stringContaining("`cloneBase` is for Base, which has no `by`. Derive Clone for Sub"),
+      expect.stringContaining("which is another type, and a class needs an instance of its own. D"),
+      expect.stringContaining(
+        "which doesn't take `n` from the class that Readonly<Same> is made f"
+      ),
+    ]);
+  });
+
+  it("Clone copies field by field only what its fields make up", () => {
+    const errors = errorsOf(`class Secret { #n = 1; label = "s"; get() { return this.#n; } }
+class Cart { private list = ["pen"]; label = "c"; size() { return this.list.length; } }
+class Slot { accessor n = 1; }
+class Bag extends Map<string, number> { n = 1; }
+/** @derive(Clone) */ interface D0 { f: Date & { zone?: string } }
+interface Lookup extends Map<string, number> { note?: string }
+/** @derive(Clone) */ interface D1 { f: Lookup }
+/** @derive(Clone) */ interface D2 { f: Readonly<Bag> }
+interface Rows extends Array<number> { note?: string }
+/** @derive(Clone) */ interface D3 { f: Readonly<Rows> & { n?: 1 } }
+/** @derive(Clone) */ interface D4 { f: Readonly<Secret> }
+/** @derive(Clone) */ interface D5 { f: Readonly<Slot> }
+interface Draft { kind: "d"; n: number }
+/** @impl Clone<Draft> */ export const cloneDraft: Clone<Draft> = { clone: (d) => ({ kind: "d", n: d.n }) };
+type Item = { kind: "d"; n: number; by?: string } | { kind: "e" };
+/** @derive(Clone) */ interface D6 { item: Item; f: Pick<Cart, "size"> }`);
+    expect(errors).toEqual(
+      [
+        "'Date'",
+        "'Map'",
+        "'Map'",
+        "'Array'",
+        "'#n' (in class Secret)",
+        "'n' (in class Slot)",
+        "'list'",
+      ].map((what, i) =>
+        expect.stringMatching(new RegExp(`'D${i}'[^]*can't be derived[^]*${escaped(what)}`))
+      )
+    );
+    // A member is copied by its fields, and says nothing about the other field.
+    expect(errors[6]).not.toContain("cloneDraft");
+    expect(
+      outcome(
+        "clone-by-field",
+        `class Point { constructor(public at: number[]) {} sum() { return this.at[0]; } }
+class Cart {
+  tags = ["t"];
+  get items(): string[] { return ["new"]; }
+  set items(v: string[]) { throw new Error("set"); }
+}
+interface Options extends PropertyDescriptor { tags: string[] }
+/** @derive(Clone) */ interface Doc {
+  p: Readonly<Point>; both: Point & { t?: string }; cart: Readonly<Cart>; own: Readonly<Cart>; o: Options; none: Readonly<Point> | null;
+}
+const own: Cart = Object.create(Cart.prototype, { tags: { value: [], enumerable: true }, items: { value: ["pen"], enumerable: true, writable: true } });
+const doc: Doc = {
+  p: new Point([1]), both: Object.assign(new Point([2]), { t: "t" }), cart: new Cart(), own, o: { value: 1, tags: ["x"] }, none: null,
+};
+const copy = Doc.Clone.clone(doc);
+doc.p.at.push(9); doc.both.at.push(9); own.items.push("ink"); doc.o.tags.push("y");
+const result = [copy.p.sum(), copy.p, copy.both.sum(), copy.both, Object.keys(copy.cart), copy.own.items, copy.o, copy.none];`
+      )
+    ).toEqual([
+      1,
+      { at: [1] },
+      2,
+      { at: [2], t: "t" },
+      ["tags"],
+      ["pen"],
+      { value: 1, tags: ["x"] },
+      null,
+    ]);
+    // A null that the project doesn't check for stays null.
+    expect(
+      outcome(
+        "clone-hidden-null",
+        `class Point { constructor(public n: number) {} double() { return this.n * 2; } }
+/** @derive(Clone) */ interface Doc { p: Readonly<Point>; s: { a: number[] } }
+const result = Doc.Clone.clone({ p: null, s: null });`,
+        { strictNullChecks: false }
+      )
+    ).toEqual({ p: null, s: null });
   });
 
   it("an instance serves its own type, and one with exactly the same fields", () => {
@@ -912,7 +987,7 @@ const result = [up, down].map((o) => o.compare({ level: "low" }, { level: "high"
       `type Tagged = Acc & { extra: number[] };\nexport const c = derived<Clone<Tagged>>();`,
       `interface Tagged extends Acc { extra: number[] }\n/** @derive(Clone) */ interface Doc { t: Tagged }`,
     ]) {
-      expect(errorsOf(acc + source)[0]).toMatch(/'#n' is #private/);
+      expect(errorsOf(acc + source)[0]).toContain("'#n' (in class Acc) is #private");
     }
   });
 
