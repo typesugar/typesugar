@@ -117,6 +117,12 @@ export interface TypesugarConfig {
    * `import "typesugar/required"` guard (default `"warn"`).
    */
   requiredGuard?: "warn" | "off";
+  /**
+   * Whose type checker macros ask in `typesugar build`, `check` and `expand`:
+   * the one of the TypeScript 6 that typesugar has (`"built-in"`, the default) or
+   * the one of the project's TypeScript 7.1 or later (`"project"`).
+   */
+  checker?: "built-in" | "project";
   /** Custom user configuration */
   [key: string]: unknown;
 }

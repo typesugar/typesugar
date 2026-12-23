@@ -1,0 +1,227 @@
+/**
+ * The two syntax trees of a file: TypeScript 6's, which macros read and rewrite,
+ * and 7's, which its checker is asked about. A node's counterpart is the one of
+ * the same kind at the same position, under the counterpart of its parent.
+ */
+
+import * as ts from "typescript";
+import type { Api, Node7, Sync } from "./api.js";
+import type { Failures } from "./failure.js";
+
+type Handle = NonNullable<Sync.Symbol["valueDeclaration"]>;
+
+/** Kinds with another name in 7. */
+const RENAMED: Record<string, string> = {
+  EndOfFile: "EndOfFileToken",
+  JSDocUnknownTag: "JSDocTag",
+};
+
+/** The `A.B<C>` of an `extends` or `implements`: an expression in TypeScript 6, a type in 7. */
+const HERITAGE: Record<number, string> = {
+  [ts.SyntaxKind.ExpressionWithTypeArguments]: "TypeReference",
+  [ts.SyntaxKind.PropertyAccessExpression]: "QualifiedName",
+};
+
+export class Nodes {
+  private readonly to7 = new Map<ts.Node, Node7>();
+  private readonly to6 = new Map<Node7, ts.Node>();
+  private readonly kinds6 = new Map<number, ts.SyntaxKind>();
+  private readonly kinds7 = new Map<ts.SyntaxKind, number>();
+  private readonly heritage = new Map<ts.SyntaxKind, number>();
+  private readonly files = new Map<ts.SourceFile, Node7>();
+  private isBound = false;
+
+  constructor(
+    private readonly program: ts.Program,
+    private readonly program7: Sync.Program,
+    ast: Api["ast"],
+    private readonly failures: Failures
+  ) {
+    const six = ts.SyntaxKind as unknown as Record<string, number>;
+    for (const [name, kind] of Object.entries(ast.SyntaxKind)) {
+      if (typeof kind !== "number" || /^(First|Last)[A-Z]/.test(name)) continue;
+      const kind6 = six[RENAMED[name] ?? name];
+      if (kind6 === undefined) continue;
+      this.kinds6.set(kind, kind6);
+      this.kinds7.set(kind6, kind);
+    }
+    for (const [kind6, name] of Object.entries(HERITAGE)) {
+      this.heritage.set(Number(kind6), (ast.SyntaxKind as never)[name]);
+    }
+  }
+
+  /** TypeScript 6's number for a kind; undefined for a kind it doesn't have. */
+  kindOf(node: Node7): ts.SyntaxKind | undefined {
+    return this.kinds6.get(node.kind);
+  }
+
+  /** 7's number for a kind. */
+  kind7Of(kind: ts.SyntaxKind): number | undefined {
+    return this.kinds7.get(kind);
+  }
+
+  /**
+   * The counterpart of a node, or of the one it was made from. Undefined for a node
+   * that isn't the program's (a macro's own), for which TypeScript 6 has no answer either.
+   */
+  of(from: ts.Node | undefined): Node7 | undefined {
+    const node = from && ts.getParseTreeNode(from);
+    if (!node) return undefined;
+    const known = this.to7.get(node);
+    if (known) return known;
+    const file = this.fileOf(node);
+    if (!file) return undefined;
+    if (!this.files.has(file) && this.program.getSourceFile(file.fileName) !== file) {
+      return undefined;
+    }
+    // 7 has no node for the gap in `[, x]`, and it has no type.
+    if (ts.isOmittedExpression(node)) return undefined;
+
+    // Down from the nearest ancestor that is known.
+    const path: ts.Node[] = [];
+    let at: ts.Node = node;
+    for (; at !== file && !this.to7.has(at); at = at.parent) path.push(at);
+    let found: Node7 | undefined = at === file ? this.file(file) : this.to7.get(at);
+    for (let i = path.length - 1; found && i >= 0; i--) {
+      this.pairChildren(path[i].parent, found);
+      found = this.to7.get(path[i]);
+    }
+    if (found) return found;
+    throw this.failures.record(
+      `it has no counterpart of the ${ts.SyntaxKind[node.kind]} at ${placeOf(file, node.pos)}`
+    );
+  }
+
+  /** The node of TypeScript 6 that an answer names. */
+  from(handle: Handle): ts.Node {
+    const node7 = handle.resolve();
+    if (!node7)
+      throw this.failures.record(`it names a node of ${handle.path} that it doesn't have`);
+    const known = this.to6.get(node7);
+    if (known) return known;
+    const file = this.program.getSourceFileByPath(handle.path as string as ts.Path);
+    if (!file) {
+      throw this.failures.record(
+        `it names a declaration in ${handle.path}, which typesugar didn't load`
+      );
+    }
+    this.file(file);
+
+    const path: Node7[] = [];
+    let at: Node7 = node7;
+    for (; at && !this.to6.has(at); at = at.parent) path.push(at);
+    let found = at && this.to6.get(at);
+    for (let i = path.length - 1; found && i >= 0; i--) {
+      const child = this.childLike(found, path[i]);
+      if (child) this.pair(child, path[i]);
+      found = child;
+    }
+    if (found) return found;
+    throw this.failures.record(
+      `it names a node at ${placeOf(file, node7.pos)} that TypeScript 6 doesn't have`
+    );
+  }
+
+  /** The file of a node; undefined for a tree that isn't a file's. */
+  private fileOf(node: ts.Node): ts.SourceFile | undefined {
+    const file = node.getSourceFile() as ts.SourceFile | undefined;
+    if (file || this.isBound) return file;
+    // The binder sets each `parent`, and the parser only a few. TypeScript 6 binds every
+    // file when it makes a checker.
+    this.isBound = true;
+    this.program.getSourceFiles().forEach((each) => this.bind(each));
+    return node.getSourceFile() as ts.SourceFile | undefined;
+  }
+
+  /** Has the binder give a file's nodes their parents, symbols and locals, unless it has. */
+  bind(file: ts.SourceFile): void {
+    const { bindSourceFile } = ts as unknown as {
+      bindSourceFile(file: ts.SourceFile, options: ts.CompilerOptions): void;
+    };
+    bindSourceFile(file, this.program.getCompilerOptions());
+  }
+
+  /** The counterpart of a file, whose text has to be the same. */
+  private file(file: ts.SourceFile): Node7 {
+    const known = this.files.get(file);
+    if (known) return known;
+    this.bind(file);
+    const file7 = this.program7.getSourceFile(file.fileName);
+    if (!file7) throw this.failures.record(`it didn't load ${file.fileName}`);
+    // A declaration file comes from the disk for both; reading its text here costs more
+    // than matching it does.
+    const isSame = file.isDeclarationFile ? file7.end === file.end : file7.text === file.text;
+    if (!isSame) throw this.failures.record(`it read another text of ${file.fileName}`);
+    this.files.set(file, file7);
+    this.pair(file, file7);
+    return file7;
+  }
+
+  private pair(node: ts.Node, node7: Node7): void {
+    this.to7.set(node, node7);
+    this.to6.set(node7, node);
+  }
+
+  private isPair(node: ts.Node, node7: Node7): boolean {
+    if (node.end !== node7.end) return false;
+    const isSameKind = node.kind === this.kinds6.get(node7.kind);
+    // 7 counts the space before a comment as part of it.
+    if (isSameKind && ts.isJSDoc(node)) return true;
+    return node.pos === node7.pos && (isSameKind || this.heritage.get(node.kind) === node7.kind);
+  }
+
+  /** Pairs all the children at once: a file's nodes are mostly asked about together. */
+  private pairChildren(parent: ts.Node, parent7: Node7): void {
+    const children7: Node7[] = [];
+    parent7.forEachChild((child) => void children7.push(child));
+    const docs7 = (parent7 as { jsDoc?: readonly Node7[] }).jsDoc;
+    if (docs7) children7.push(...docs7);
+    let next = 0;
+    for (const child of childrenOf(parent)) {
+      // The two list them in the same order, as a rule.
+      const same = children7[next];
+      if (same && this.isPair(child, same)) {
+        next++;
+        this.pair(child, same);
+        continue;
+      }
+      const index = children7.findIndex((child7) => this.isPair(child, child7));
+      if (index < 0) continue;
+      this.pair(child, children7[index]);
+      next = index + 1;
+    }
+  }
+
+  private childLike(parent: ts.Node, node7: Node7): ts.Node | undefined {
+    if (ts.isSourceFile(parent)) {
+      const { statements } = parent;
+      let low = 0;
+      let high = statements.length - 1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        const statement = statements[middle];
+        if (statement.pos === node7.pos && statement.end === node7.end) {
+          return this.isPair(statement, node7) ? statement : undefined;
+        }
+        if (statement.pos < node7.pos || statement.end < node7.end) low = middle + 1;
+        else high = middle - 1;
+      }
+    }
+    return childrenOf(parent).find((child) => this.isPair(child, node7));
+  }
+}
+
+function childrenOf(node: ts.Node): ts.Node[] {
+  const children: ts.Node[] = [];
+  ts.forEachChild(node, (child) => void children.push(child));
+  const docs = (node as { jsDoc?: readonly ts.Node[] }).jsDoc;
+  if (docs) children.push(...docs);
+  return children;
+}
+
+export function placeOf(file: ts.SourceFile, position: number): string {
+  const { skipTrivia } = ts as unknown as { skipTrivia(text: string, position: number): number };
+  const at = skipTrivia(file.text, position);
+  const { line, character } = file.getLineAndCharacterOfPosition(at);
+  return `${file.fileName}:${line + 1}:${character + 1}`;
+}

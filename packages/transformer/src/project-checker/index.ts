@@ -1,0 +1,100 @@
+/**
+ * Macros on the type checker of the project's own TypeScript (PEP-072): the option
+ * `checker: "project"`. TypeScript 6 still parses, builds nodes and prints; only
+ * `program.getTypeChecker()` changes, for whoever asks the program from outside it.
+ * TypeScript 6's own diagnostics and emit keep the checker they had.
+ */
+
+import * as ts from "typescript";
+import { config, TS9706 } from "@typesugar/core";
+import { runnableTypeScript } from "../project-typescript.js";
+import { messageOf, startApi } from "./api.js";
+export { stopApis } from "./api.js";
+import { createChecker } from "./checker.js";
+import { Failures } from "./failure.js";
+import { openProgram } from "./open.js";
+
+/** Programs that have asked for the project's checker, and got it. */
+const failuresOf = new WeakMap<ts.Program, Failures>();
+
+/**
+ * Has `program` give out the checker of its project's TypeScript, when the
+ * configuration says so. It is started when the program is first asked for its
+ * checker. A project whose TypeScript can't be asked keeps TypeScript 6's, and
+ * `warn` is told why.
+ */
+export function useProjectChecker(
+  program: ts.Program,
+  warn: (message: string) => void = warnOnce
+): void {
+  const wanted: unknown = config.get("checker");
+  if (wanted === undefined || wanted === "built-in") return;
+  if (wanted !== "project") {
+    warn(
+      `\`checker\` is "built-in" or "project", not ${JSON.stringify(wanted)}. Using "built-in".`
+    );
+    return;
+  }
+  keys.set(program, checkerKey(program.getCompilerOptions(), wanted));
+  const ownChecker = program.getTypeChecker;
+  let checker: ts.TypeChecker | undefined;
+  program.getTypeChecker = () => {
+    if (checker) return checker;
+    const opened = open(program);
+    if (typeof opened !== "string") return (checker = opened);
+    warn(`\`checker: "project"\` can't be used: ${opened}. Macros ask TypeScript 6's checker.`);
+    program.getTypeChecker = ownChecker;
+    return ownChecker();
+  };
+}
+
+/**
+ * The error (TS9706) for what the project's checker couldn't answer about `program`.
+ * The command has to report it, as the macro that asked may have caught the exception,
+ * and no cache may keep what was made.
+ */
+export function unansweredByProject(
+  program: ts.Program
+): { code: number; message: string } | undefined {
+  const failure = failuresOf.get(program)?.first;
+  return failure && { code: TS9706.code, message: failure.message };
+}
+
+/** By program: {@link checkerKey}. */
+const keys = new WeakMap<ts.Program, string | undefined>();
+export const checkerKeyOf = (program: ts.Program): string | undefined => keys.get(program);
+
+/** For the key of a cache of expansions: which checker they were made with, unless it is TypeScript 6's. */
+export function checkerKey(options: ts.CompilerOptions, wanted: unknown): string | undefined {
+  if (wanted !== "project" || typeof options.configFilePath !== "string") return undefined;
+  const typescript = runnableTypeScript(options.configFilePath);
+  return typeof typescript === "string" ? undefined : `TypeScript ${typescript.version}`;
+}
+
+function open(program: ts.Program): ts.TypeChecker | string {
+  const { configFilePath } = program.getCompilerOptions();
+  if (typeof configFilePath !== "string") return "there is no tsconfig.json";
+  const typescript = runnableTypeScript(configFilePath);
+  if (typeof typescript === "string") {
+    return `it needs TypeScript 7.1 or later, and the project has ${typescript}`;
+  }
+  const api = startApi(typescript);
+  if (typeof api === "string") return `the project has ${api}`;
+  try {
+    const program7 = openProgram(program, configFilePath, api);
+    if (typeof program7 === "string") return `with TypeScript ${api.version}, ${program7}`;
+    const failures = new Failures(api.version);
+    const checker = createChecker(program, api, program7, failures);
+    failuresOf.set(program, failures);
+    return checker;
+  } catch (error) {
+    return `TypeScript ${api.version} can't open the project (${messageOf(error)})`;
+  }
+}
+
+const warned = new Set<string>();
+function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(`[typesugar] ${message}`);
+}

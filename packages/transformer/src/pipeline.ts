@@ -77,6 +77,12 @@ import {
 } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
 import { inProject } from "./project-typescript.js";
+import {
+  checkerKey,
+  checkerKeyOf,
+  unansweredByProject,
+  useProjectChecker,
+} from "./project-checker/index.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
@@ -229,9 +235,11 @@ function isTsPatchExtras(value: unknown): value is TsPatchTransformerExtras {
 function expansionCacheDir(
   cacheDir: string | undefined,
   compilerOptions: ts.CompilerOptions | undefined,
-  cfgConfig: Record<string, unknown> | undefined
+  cfgConfig: Record<string, unknown> | undefined,
+  checker?: string
 ): string {
-  const key = computeCacheConfigKey({ compilerOptions, cfgConfig, kind: "macro-expansions" });
+  const kind = "macro-expansions";
+  const key = computeCacheConfigKey({ compilerOptions, cfgConfig, kind, extra: checker });
   return path.join(cacheDir ?? ".typesugar-cache", `expansions-${key}`);
 }
 
@@ -505,7 +513,12 @@ export function macroTransformerFactory(
     expansionCache =
       cacheDir !== false
         ? new MacroExpansionCache(
-            expansionCacheDir(cacheDir, program.getCompilerOptions(), config?.cfgConfig)
+            expansionCacheDir(
+              cacheDir,
+              program.getCompilerOptions(),
+              config?.cfgConfig,
+              checkerKeyOf(program)
+            )
           )
         : undefined;
     activeExpansionCache = expansionCache;
@@ -843,6 +856,12 @@ export interface PipelineOptions {
    * don't support the full TypeScript language (namespaces, const enums, etc.).
    */
   emitJs?: boolean;
+  /**
+   * Let the project's config choose whose type checker macros ask (`checker`,
+   * PEP-072). For a command that expands a project once: TypeScript 7 opens the
+   * project again for each new Program, so an editor or `watch` doesn't set it.
+   */
+  projectChecker?: boolean;
 }
 
 /** Leaf token classes `generateASTSourceMap` matches between the AST and the output. */
@@ -1390,6 +1409,10 @@ export class TransformationPipeline {
               !!this.transformerConfig.warnMissingGuard && setting("requiredGuard") !== "off",
             // Which checks are emitted, removed or stripped.
             contracts: setting("contracts"),
+            // Undefined, and so not in the key, for TypeScript 6's.
+            checker: options.projectChecker
+              ? checkerKey(compilerOptions, setting("checker"))
+              : undefined,
           },
         }),
       });
@@ -1732,6 +1755,7 @@ export class TransformationPipeline {
       mapDiagnosticToOriginal(d, preMapper, codeForTransform, original)
     );
     const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
+    const unanswered = unansweredByProject(this.program);
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
@@ -1763,7 +1787,21 @@ export class TransformationPipeline {
       sourceMap: composedMap,
       mapper,
       changed,
-      diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
+      diagnostics: [
+        ...compDiagnostics,
+        ...diagnostics,
+        ...(unanswered
+          ? [
+              {
+                ...unanswered,
+                file: normalizedFileName,
+                start: 0,
+                length: 0,
+                severity: "error" as const,
+              },
+            ]
+          : []),
+      ],
       dependencies,
       readFiles: macroReadFiles,
       expansions,
@@ -1782,7 +1820,7 @@ export class TransformationPipeline {
       contentHash,
       dependencies,
       imports,
-      true,
+      !unanswered,
       readHashes
     );
 
@@ -2260,6 +2298,9 @@ export class TransformationPipeline {
       );
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
+      if (this.options.projectChecker) {
+        this.withProjectConfig(() => useProjectChecker(this.program!));
+      }
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(

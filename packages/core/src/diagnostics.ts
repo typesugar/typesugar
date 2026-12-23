@@ -1684,6 +1684,27 @@ To turn the warning off for a project, set \`requiredGuard: "off"\` in typesugar
   seeAlso: "https://typesugar.org/errors/TS9705",
 };
 
+export const TS9706: DiagnosticDescriptor = {
+  code: 9706,
+  severity: "error",
+  category: DiagnosticCategory.Internal,
+  messageTemplate: "TypeScript {version}'s type checker couldn't answer a macro: {reason}",
+  explanation: `typesugar's configuration has \`checker: "project"\`, so macros ask the type checker of the
+project's own TypeScript. It couldn't answer one question, and typesugar doesn't guess: a
+macro would generate wrong code from a wrong answer. What was written for this run may be
+incomplete.
+
+The usual reasons are:
+- a macro uses a part of TypeScript 6's checker that TypeScript 7 doesn't have
+- TypeScript 7's process ended, for example because the machine ran out of memory
+- the two versions read a file differently
+
+Solutions:
+1. Remove \`checker: "project"\` from typesugar's configuration: macros then ask TypeScript 6
+2. Report it at https://github.com/typesugar/typesugar/issues, with the message`,
+  seeAlso: "https://typesugar.org/errors/TS9706",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -1963,6 +1984,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9703, TS9703],
   [9704, TS9704],
   [9705, TS9705],
+  [9706, TS9706],
 
   // Operator System (9800-9899)
   [9800, TS9800],

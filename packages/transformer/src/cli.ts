@@ -63,6 +63,8 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
+import { unansweredByProject, useProjectChecker } from "./project-checker/index.js";
+import { ProjectCheckerError } from "./project-checker/failure.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
@@ -102,6 +104,7 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
+  TS9706,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 
@@ -657,6 +660,23 @@ function nothingChecked(project: string, references: readonly string[]): ts.Diag
   };
 }
 
+/** TS9706 if the project's checker couldn't answer a macro. */
+function unanswered(program: ts.Program): ts.Diagnostic[] {
+  const found = unansweredByProject(program);
+  if (!found) return [];
+  return [
+    {
+      category: ts.DiagnosticCategory.Error,
+      code: found.code,
+      source: "typesugar",
+      file: undefined,
+      start: undefined,
+      length: undefined,
+      messageText: found.message,
+    },
+  ];
+}
+
 /** A file's TS9224 first: label syntax that isn't activated causes TypeScript errors all over. */
 function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
   const isCause = (d: ts.Diagnostic) => d.code === TS9224.code && isTypesugar(d);
@@ -838,6 +858,8 @@ function build(options: CliOptions): void {
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
   let program = ts.createProgram(config.fileNames, compilerOptions, host);
+  useProjectChecker(program);
+  const firstProgram = program;
   profiler.end("cli.build.createProgram");
 
   // Stage 2b: expression-position labeled blocks (`(id) => let: {...} yield:
@@ -854,6 +876,7 @@ function build(options: CliOptions): void {
   if ([...comprehensionRewrites.values()].some((rw) => rw.source !== rw.original)) {
     for (const [resolved, rw] of comprehensionRewrites) preprocessedFiles.set(resolved, rw.source);
     program = ts.createProgram(config.fileNames, compilerOptions, host, program);
+    useProjectChecker(program);
   }
   profiler.end("cli.build.comprehensions");
   const originalSourceFiles = new Map<string, ts.SourceFile>();
@@ -1194,6 +1217,8 @@ function build(options: CliOptions): void {
     allDiagnostics = [nothingChecked(options.project, projects), ...allDiagnostics];
   }
   allDiagnostics = causesFirst(allDiagnostics);
+  const open = dedupeDiagnostics([...unanswered(firstProgram), ...unanswered(program)]);
+  allDiagnostics.push(...open);
   let errorCount = reportDiagnostics(allDiagnostics, program);
   if (holdEmit && errorCount === 0) {
     const unwritten: ts.Diagnostic[] = [];
@@ -1265,9 +1290,10 @@ function build(options: CliOptions): void {
 
   profiler.end("cli.build.total");
 
-  // Save caches to disk
-  saveExpansionCache();
-  if (diskCache) {
+  // Save caches to disk, but not what a macro made without an answer it asked for.
+  const isComplete = open.length === 0;
+  if (isComplete) saveExpansionCache();
+  if (diskCache && isComplete) {
     diskCache.save();
     if (options.verbose) {
       console.log(`🧊 ${diskCache.getStatsString()}`);
@@ -1853,6 +1879,7 @@ function expand(options: CliOptions): void {
     // VirtualCompilerHost preprocesses all files (including imports)
     const host = new VirtualCompilerHost({ compilerOptions });
     const program = ts.createProgram([filePath], compilerOptions, host);
+    useProjectChecker(program);
     const sourceFile = program.getSourceFile(filePath);
 
     if (!sourceFile) {
@@ -1870,7 +1897,9 @@ function expand(options: CliOptions): void {
 
     const result = ts.transform(sourceFile, [transformerFactory]);
     const transformedSourceFile = result.transformed[0];
-    reportDiagnostics(dedupeDiagnostics(macroDiagnostics));
+    const open = unanswered(program);
+    if (open.length > 0) process.exitCode = 1;
+    reportDiagnostics(dedupeDiagnostics([...macroDiagnostics, ...open]));
 
     const ast = JSON.stringify(syntaxTreeToJson(transformedSourceFile), null, 2);
     console.log(ast);
@@ -1889,6 +1918,7 @@ function expand(options: CliOptions): void {
   const pipeline = new TransformationPipeline({ ...config.options, noEmit: true }, allFiles, {
     verbose: options.verbose,
     emitJs: options.js,
+    projectChecker: true,
   });
   const result = pipeline.transform(filePath);
 
@@ -1897,6 +1927,7 @@ function expand(options: CliOptions): void {
     for (const d of result.diagnostics) {
       const prefix = d.severity === "error" ? "error" : "warning";
       console.error(`${d.file}:${d.start}: ${prefix}: ${d.message}`);
+      if (d.code === TS9706.code) process.exitCode = 1;
     }
   }
 
@@ -2387,7 +2418,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  if (err instanceof UnapprovedMacroPackagesError) {
+  if (err instanceof UnapprovedMacroPackagesError || err instanceof ProjectCheckerError) {
     console.error(err.message);
     process.exit(1);
   }
