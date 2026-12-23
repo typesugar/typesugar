@@ -176,7 +176,7 @@ Two labeled block macros with aliases for effect-based programming:
 
 ### `let:/yield:` — Sequential Comprehensions
 
-Bindings can depend on previous bindings. Supports guards, fallbacks, discard bindings, and pure map steps. Every file that uses the syntax needs the activation import `import "@typesugar/std/syntax/do";`, and the comprehension is an expression: assign it, return it, or use it as an arrow body (a bare one at statement position is reported as TS9222, "result discarded").
+Bindings can depend on previous bindings. Supports guards, fallbacks, discard bindings, and pure map steps. Every file that uses the syntax needs the activation import `import "@typesugar/std/syntax/do";`, and the comprehension is an expression: assign it, return it, use it as an arrow body, or put it inside a larger expression, such as `render(let: { x << load(); } yield: { x })`. [Using the result](https://github.com/typesugar/typesugar/blob/main/docs/guides/do-notation.md#using-the-result) lists every position. A comprehension on its own, whose value nothing reads, is reported as TS9222.
 
 ```typescript
 import "@typesugar/std/syntax/do";

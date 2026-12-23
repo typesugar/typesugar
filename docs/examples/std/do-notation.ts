@@ -37,5 +37,15 @@ const profile = let: {
 yield: `${user.name} (${plan}): ${posts.length} posts, ${likes} likes`;
 profile.then((line) => console.log(line)); // "Ada (free): 2 posts, 3 likes"
 
+// A block is a value, so it can go inside an expression too
+console.log(
+  "sums:",
+  let: {
+    x << [1, 2];
+    y << [10, 20];
+  }
+  yield: { x + y }
+); // sums: [11, 21, 12, 22]
+
 // 👀 Check JS Output: the blocks become flatMap/map, then and Promise.all calls
 // Try: make fetchPlan return a plan, or change the guard to `a > b`

@@ -62,7 +62,10 @@ import {
 import {
   collapseLabelValues,
   expandLabeledBlock,
+  isWrappedLabelValue,
   labelValueReturnedBy,
+  startsWithComment,
+  unwrapLabelValue,
   reportUnfilledLabelValues,
   valueSlotAt,
 } from "./label-value.js";
@@ -622,6 +625,14 @@ class MacroTransformer {
       return this.visitLeftNestedBinary(node);
     }
 
+    // A labeled block in the middle of an expression, in the arrow the text
+    // rewrite put around it: leave only its value.
+    if (isWrappedLabelValue(node)) {
+      const visited = this.visitDispatch(node);
+      if (Array.isArray(visited)) return visited;
+      return unwrapLabelValue(this.ctx, visited, node) ?? visited;
+    }
+
     return this.visitDispatch(node);
   }
 
@@ -1122,7 +1133,7 @@ class MacroTransformer {
                 .withArgs({ label: labelName })
                 .help(
                   `Assign it (const result = ${form}), ` +
-                    `or return it from an arrow function (\`=>\` then ${labelName}: on the next line).`
+                    `return it, or use it where the value is needed (f(${form})).`
                 )
                 .emit();
             }
@@ -1233,7 +1244,11 @@ class MacroTransformer {
             if (ts.isBlock(out)) {
               const ret = labelValueReturnedBy(out);
               if (ret) {
-                out = this.ctx.factory.createReturnStatement(ret);
+                out = this.ctx.factory.createReturnStatement(
+                  startsWithComment(ret, this.ctx.sourceFile)
+                    ? this.ctx.factory.createParenthesizedExpression(ret)
+                    : ret
+                );
                 modified = true;
               }
             }

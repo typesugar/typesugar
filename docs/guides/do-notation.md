@@ -228,11 +228,17 @@ A comprehension's value can be used in these positions. Every form works in ever
 | `return`                    | `return par: { … } yield: …`                         | Returned                       |
 | Arrow body                  | `const f = () =>` then `let: { … }` on the next line | Returned from `f`              |
 | `export default`            | `export default let: { … } yield: …`                 | The module's default export    |
+| Inside an expression        | `await let: { … } yield: …`, `f(x, let: { … } …)`    | Used in place                  |
 | Statement on its own        | `let: { … } yield: …`                                | Discarded, with warning TS9222 |
 
 In a `const` or `export default`, the output is the chain itself (`const r = p.then(…)`), with no temporary variable.
 
-The arrow-body, `return` and `export default` positions are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => let: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead.
+"Inside an expression" covers arguments, array elements, operands, `await`, property values, template spans, JSX expressions and conditions. Two limits apply there:
+
+- After `?` or `:` of a conditional, `let: {` is ordinary JavaScript, so add parentheses: `ok ? (let: { … } yield: …) : none`.
+- `yield: <expr>` takes everything up to the next comma or closing bracket. To use the result as an operand, write the braces or add parentheses: `(let: { … } yield: x).length`.
+
+All positions except a `const` or a statement on its own are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => let: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead. The in-browser `@typesugar/playground` package can't either.
 
 ### Type Checking
 
