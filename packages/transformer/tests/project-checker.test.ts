@@ -1,0 +1,418 @@
+/**
+ * Macros on the project's own TypeScript 7.1 checker (PEP-072), the option
+ * `checker: "project"`: the same output as with TypeScript 6's, and an error, never a
+ * guess, where it has no answer.
+ *
+ * Build first: `pnpm --filter @typesugar/transformer build`.
+ */
+
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import childProcess, { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
+import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
+import { startApi, stopApis } from "../src/project-checker/api.js";
+import { createChecker } from "../src/project-checker/checker.js";
+import { Failures } from "../src/project-checker/failure.js";
+import { openProgram } from "../src/project-checker/open.js";
+import { createProjectHost, inProject, runnableTypeScript } from "../src/project-typescript.js";
+import { readTsConfig } from "../src/tsconfig-utils.js";
+
+const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(pkgRoot, "../..");
+const cliPath = path.join(pkgRoot, "dist", "cli.js");
+const typescript7 = fs.realpathSync(path.join(pkgRoot, "node_modules/typescript-7"));
+const typescript6 = fs.realpathSync(path.join(repoRoot, "node_modules/typescript"));
+
+const dirs: string[] = [];
+afterAll(() => {
+  stopApis();
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const OPTIONS = {
+  target: "ES2022",
+  module: "ESNext",
+  moduleResolution: "Bundler",
+  strict: true,
+  skipLibCheck: true,
+  experimentalDecorators: true,
+  types: [],
+  rootDir: "src",
+  outDir: "out",
+};
+
+/** A project with these files under `src`, this repo's packages, and a TypeScript of its own. */
+function makeProject(
+  files: Record<string, string>,
+  options: Record<string, unknown> = {},
+  typescript = typescript7
+): string {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-checker-")));
+  dirs.push(dir);
+  const link = (target: string, name: string) => {
+    const at = path.join(dir, "node_modules", name);
+    fs.mkdirSync(path.dirname(at), { recursive: true });
+    fs.symlinkSync(target, at, "dir");
+  };
+  for (const folder of fs.readdirSync(path.join(repoRoot, "packages"))) {
+    const manifest = path.join(repoRoot, "packages", folder, "package.json");
+    if (!fs.existsSync(manifest)) continue;
+    link(path.dirname(manifest), JSON.parse(fs.readFileSync(manifest, "utf-8")).name);
+  }
+  link(path.join(repoRoot, "node_modules/effect"), "effect");
+  link(typescript, "typescript");
+  const write = (name: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), text);
+  };
+  for (const [name, text] of Object.entries(files)) write(`src/${name}`, text);
+  write("package.json", `{"type":"module","typesugar":{"requiredGuard":"off"}}`);
+  write(
+    "tsconfig.json",
+    JSON.stringify({ compilerOptions: { ...OPTIONS, ...options }, include: ["src"] })
+  );
+  return dir;
+}
+
+/** The TypeScript files of a folder of the repo, whose macros give the same result each time. */
+function filesOf(folder: string, under = ""): Record<string, string> {
+  const root = path.join(repoRoot, folder);
+  const files = fs.readdirSync(root, { recursive: true, encoding: "utf-8" });
+  const found: Record<string, string> = {};
+  for (const file of files) {
+    if (!/\.tsx?$/.test(file) || /node_modules|dist/.test(file)) continue;
+    found[path.posix.join(under, file)] = fs
+      .readFileSync(path.join(root, file), "utf-8")
+      .replaceAll("new Date()", "new Date(0)")
+      .replaceAll("Math.random()", "0.5");
+  }
+  return found;
+}
+
+interface Run {
+  code: number | null;
+  output: string;
+}
+
+function runCli(dir: string, args: string[], env: Record<string, string> = {}): Promise<Run> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cliPath, ...args], {
+      cwd: dir,
+      env: { ...process.env, ...env },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (chunk) => (output += chunk));
+    child.stderr.on("data", (chunk) => (output += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, output }));
+  });
+}
+
+const FAILED = "type checker couldn't answer a macro";
+
+describe("the same output with either checker", { timeout: 180_000 }, () => {
+  /** What `build` writes and says: the expanded text, JavaScript, declarations and maps. */
+  async function built(dir: string, checker: string): Promise<Record<string, string>> {
+    const out = path.join(dir, checker);
+    const project = path.join(dir, `tsconfig.${checker}.json`);
+    const compilerOptions = { outDir: checker, sourceMap: true, declaration: true };
+    fs.writeFileSync(project, JSON.stringify({ extends: "./tsconfig.json", compilerOptions }));
+    const args = ["build", "-p", project, "--emit-expanded", path.join(out, "expanded")];
+    const { code, output } = await runCli(dir, args, { TYPESUGAR_CHECKER: checker });
+    const result: Record<string, string> = { output: `${output}exit ${code}` };
+    for (const file of fs.readdirSync(out, { recursive: true, encoding: "utf-8" })) {
+      const at = path.join(out, file);
+      if (fs.statSync(at).isFile()) result[file] = fs.readFileSync(at, "utf-8");
+    }
+    return result;
+  }
+
+  const examples = fs.readdirSync(path.join(repoRoot, "examples/dry-runs"));
+  const SPREADS = `import "@typesugar/contracts/syntax";
+import { contract } from "@typesugar/contracts";
+interface Odd { check(): boolean }
+@contract
+export function array(x: string[]): string[] { ensures: { [...result].every((s) => s.trim() === s); } return x; }
+@contract
+export function fixed(x: readonly string[]): readonly string[] { ensures: { [...result].every((s) => s.trim() === s); } return x; }
+@contract
+export function tuple(x: [string, number]): [string, number] { ensures: { [...result].every((s) => s.toString() !== ""); } return x; }
+@contract
+export function text(x: string): string { ensures: { [...result].every((s) => s.trim() === s); } return x; }
+@contract
+export function impure(x: Odd[]): Odd[] { ensures: { [...result].every((s) => s.check()); } return x; }
+`;
+
+  it.concurrent.each<[string, () => Record<string, string>, number]>([
+    [
+      "the check corpus",
+      () => filesOf("packages/transformer/tests/fixtures/check-corpus/cases"),
+      30,
+    ],
+    ["the documentation examples", () => filesOf("docs/examples"), 30],
+    [
+      "the examples, and contracts that spread their subject",
+      () => ({
+        ...Object.assign({}, ...examples.map((e) => filesOf(`examples/dry-runs/${e}`, e))),
+        ...filesOf("examples/basic/src", "basic"),
+        ...filesOf("examples/implicits", "implicits"),
+        "spreads.ts": SPREADS,
+      }),
+      8,
+    ],
+  ])("%s", async (_name, files, atLeast) => {
+    const dir = makeProject(files());
+    const [six, seven] = await Promise.all([built(dir, "built-in"), built(dir, "project")]);
+    expect(Object.keys(six).filter((f) => f.startsWith("expanded")).length).toBeGreaterThan(
+      atLeast
+    );
+    expect(Object.keys(six).some((f) => f.endsWith(".js.map"))).toBe(true);
+    // One file at a time: the difference is then readable.
+    for (const file of new Set([...Object.keys(six), ...Object.keys(seven)])) {
+      expect(seven[file], file).toBe(six[file]);
+    }
+  });
+});
+
+describe("the project's checker", { timeout: 60_000 }, () => {
+  afterEach(() => {
+    delete process.env.TYPESUGAR_CHECKER;
+    stopApis();
+    vi.restoreAllMocks();
+  });
+
+  const DERIVES = `import { Eq } from "@typesugar/std";
+import type { Id } from "./id";
+/** @derive(Eq) */
+export interface User { id: Id; name: string }
+`;
+  const FILES = { "main.ts": DERIVES, "id.ts": "export type Id = number;\n" };
+
+  function pipelineOf(dir: string, options = {}): TransformationPipeline {
+    process.env.TYPESUGAR_CHECKER = "project"; // As the pipeline loads the project's own configuration.
+    const project = path.join(dir, "tsconfig.json");
+    return createPipeline(project, { projectChecker: true, cacheDir: false, ...options });
+  }
+
+  /** A program with its checker in TypeScript 7.1, and what it couldn't answer. */
+  function open(files: Record<string, string>) {
+    const dir = makeProject(files);
+    const configFile = path.join(dir, "tsconfig.json");
+    return inProject(configFile, () => {
+      const parsed = readTsConfig(configFile);
+      const host = createProjectHost(parsed.options);
+      const program = ts.createProgram(parsed.fileNames, parsed.options, host);
+      const typescript = runnableTypeScript(configFile);
+      const api = typeof typescript === "string" ? typescript : startApi(typescript);
+      if (typeof api === "string") throw new Error(api);
+      const program7 = openProgram(program, configFile, api);
+      if (typeof program7 === "string") throw new Error(program7);
+      const failures = new Failures(api.version);
+      const checker = createChecker(program, api, program7, failures);
+      const file = program.getSourceFile(path.join(dir, "src/main.ts"))!;
+      return { program, checker, failures, file };
+    });
+  }
+
+  it("describes types, symbols and signatures as TypeScript 6's does", () => {
+    const { program, checker, file } = open({
+      "main.ts": `
+interface Eq<A> { equals(a: A, b: A): boolean }
+export interface Ord<A> extends Eq<A> { compare?(a: A, ...rest: A[]): number; readonly tag: "ord" }
+export class Box<T extends object = {}> implements Ord<T> {
+  declare readonly tag: "ord"; #own = 1; static made = 0;
+  constructor(readonly value: T) {} equals(a: T, b: T) { return a === b && this.#own > 0; }
+}
+export enum Color { Red, Green = 5 } export const enum Text { A = "a" }
+export const tuple: readonly [a: string, b?: number, ...rest: boolean[]] = ["x"];
+export type Keys<T> = { readonly [K in keyof T as \`get\${K & string}\`]?: T[K] };
+export type Pick2<T> = T extends (infer U)[] ? U : never; export type At<T, K extends keyof T> = T[K];
+export const values = [1n, -5n, "s", 3, true, null, undefined, Color.Green, Text.A, Symbol.iterator] as const;
+export const keys: Keys<{ a: 1; b?: 2 }> = {}; export declare const at: At<Box, "value">;
+export function isText(x: unknown): x is string { return typeof x === "string"; }
+export abstract class Shape { abstract area(): number; get size() { return this.area(); } }
+export const box = new Box({ n: 1 }); box.value.n.toFixed(Color.Green); isText(tuple[0]);
+export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map((v) => v);
+`,
+    });
+    const six = program.getTypeChecker();
+    const { NoTruncation } = ts.TypeFormatFlags;
+    const printer = ts.createPrinter({ removeComments: true });
+    const describeType = (c: ts.TypeChecker, type: ts.Type, node: ts.Node) => ({
+      text: c.typeToString(type, node, NoTruncation),
+      flags: type.flags,
+      objectFlags: ((type as ts.ObjectType).objectFlags ?? 0) & 0x3f, // What kind of object.
+      symbol: type.symbol?.name,
+      alias: type.aliasSymbol?.name,
+      value: type.isLiteral() ? type.value : undefined,
+      // Of a union, both have only the first member's, and their orders differ.
+      properties: type.flags & ts.TypeFlags.Object ? type.getProperties().length : 0,
+      signatures: type.getCallSignatures().map((s) => c.signatureToString(s, node, NoTruncation)),
+      constructors: type.getConstructSignatures().map((s) => c.signatureToString(s, node)),
+      node: printer.printNode(
+        ts.EmitHint.Unspecified,
+        c.typeToTypeNode(type, node, ts.NodeBuilderFlags.NoTruncation)!,
+        file
+      ),
+    });
+    const describeSymbol = (symbol: ts.Symbol | undefined) =>
+      symbol && {
+        name: symbol.name,
+        flags: symbol.flags & ~ts.SymbolFlags.Transient,
+        declarations: symbol.declarations?.map((d) => d), // The same nodes, not alike ones.
+      };
+    let asked = 0;
+    const visit = (node: ts.Node) => {
+      if (ts.isExpression(node) || ts.isTypeNode(node)) {
+        asked++;
+        // As words in any order: 7 puts the members of a union in another one.
+        const of = (c: ts.TypeChecker) => {
+          const { text, node: written, ...rest } = describeType(c, c.getTypeAtLocation(node), node);
+          return { ...rest, words: `${text} ${written}`.split(/\W+/).sort().join(" ") };
+        };
+        expect(of(checker), node.getText()).toEqual(of(six));
+      }
+      if (ts.isIdentifier(node)) {
+        const mine = describeSymbol(checker.getSymbolAtLocation(node));
+        const theirs = describeSymbol(six.getSymbolAtLocation(node));
+        expect({ ...mine, declarations: 0 }, node.text).toEqual({ ...theirs, declarations: 0 });
+        mine?.declarations?.forEach((d, i) => expect(d === theirs?.declarations?.[i]).toBe(true));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    expect(asked).toBeGreaterThan(100);
+  });
+
+  it("finds what TypeScript 7 doesn't: under node16, an import without its extension", () => {
+    const dir = makeProject(FILES, { module: "Node16", moduleResolution: "Node16" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const main = path.join(dir, "src/main.ts");
+    const { code, diagnostics } = pipelineOf(dir).transform(main);
+    expect(warn).not.toHaveBeenCalled();
+    expect(diagnostics).toEqual([]);
+    delete process.env.TYPESUGAR_CHECKER;
+    const project = path.join(dir, "tsconfig.json");
+    expect(code).toBe(createPipeline(project, { cacheDir: false }).transform(main).code);
+    expect(code).toContain("a.id === b.id");
+  });
+
+  it("reports TS9706, and caches nothing, when tsc has ended", () => {
+    const dir = makeProject(FILES);
+    const cache = path.join(dir, "cache");
+    const pipeline = pipelineOf(dir, { diskCache: cache });
+    pipeline.getProgram().getTypeChecker(); // Opens the project.
+    stopApis();
+    const { diagnostics } = pipeline.transform(path.join(dir, "src/main.ts"));
+    const [found] = diagnostics.filter((d) => d.code === 9706);
+    expect(found).toMatchObject({ severity: "error", message: expect.stringContaining(FAILED) });
+    pipeline.cleanup();
+    const manifest = path.join(cache, "manifest.json");
+    expect(fs.existsSync(manifest) ? fs.readFileSync(manifest, "utf-8") : "").not.toContain(
+      "main.ts"
+    );
+  });
+
+  it("throws for a node it has no counterpart of, and for a method it doesn't have", () => {
+    const { checker, failures, file } = open({
+      "main.ts": "export const a = 1;\nexport const b = a;\n",
+    });
+    const { declarationList } = file.statements[1] as ts.VariableStatement;
+    const [declaration] = declarationList.declarations;
+    (declaration as { end: number }).end--;
+    expect(() => checker.getTypeAtLocation(declaration)).toThrow(
+      /no counterpart of the VariableDeclaration at .*main\.ts:2:14/
+    );
+    expect(() => checker.getJsxIntrinsicTagNamesAt(file)).toThrow("getJsxIntrinsicTagNamesAt");
+    expect(failures.first?.message).toContain("no counterpart");
+    // What TypeScript 6 has no answer for either isn't a failure.
+    const made = ts.factory.createIdentifier("a");
+    expect(checker.getSymbolAtLocation(made)).toBeUndefined();
+    expect(checker.typeToString(checker.getTypeAtLocation(made))).toBe("any");
+  });
+
+  it("fails the command when a macro goes on without its answer", async () => {
+    const dir = makeProject({
+      "main.ts": `import "@typesugar/contracts/syntax";
+import { contract } from "@typesugar/contracts";
+@contract
+export function set(x: Set<number>): Set<number> { ensures: { [...result].every((v) => v > 0); } return x; }
+`,
+    });
+    const env = { TYPESUGAR_CHECKER: "project" };
+    const [check, expand] = await Promise.all([
+      runCli(dir, ["check"], env),
+      runCli(dir, ["expand", "src/main.ts"], env),
+    ]);
+    for (const { code, output } of [check, expand]) {
+      expect(output).toContain(FAILED);
+      expect(output).toContain("it can't make the type of an array of `number`");
+      expect(code).toBe(1);
+    }
+    expect(check.output).toContain("error TS9706");
+  });
+
+  it("isn't used unless the configuration asks for it, nor by a host that doesn't", () => {
+    const dir = makeProject(FILES);
+    const project = path.join(dir, "tsconfig.json");
+    const isBuiltIn = (pipeline: TransformationPipeline) => {
+      const program = pipeline.getProgram();
+      const node = program.getSourceFile(path.join(dir, "src/id.ts"))!.statements[0];
+      return !("seven" in program.getTypeChecker().getTypeAtLocation(node));
+    };
+    expect(isBuiltIn(createPipeline(project, { projectChecker: true, cacheDir: false }))).toBe(
+      true
+    );
+    expect(isBuiltIn(pipelineOf(dir, { projectChecker: false }))).toBe(true);
+    expect(isBuiltIn(pipelineOf(dir))).toBe(false);
+  });
+
+  it.each([
+    ["project", "it needs TypeScript 7.1 or later, and the project has TypeScript 6."],
+    ["projct", `"built-in" or "project", not "projct"`],
+  ])("falls back to TypeScript 6's, and says so: %s", async (checker, message) => {
+    const dir = makeProject(FILES, {}, typescript6);
+    const { code, output } = await runCli(dir, ["check"], { TYPESUGAR_CHECKER: checker });
+    expect(output).toContain(message);
+    expect(output.match(/\[typesugar\]/g)).toHaveLength(1);
+    expect(code).toBe(0);
+  });
+
+  describe("GOGC", () => {
+    const { spawn: original } = childProcess;
+    const before = process.env.GOGC;
+    let started: (string | undefined)[];
+    beforeAll(() => {
+      childProcess.spawn = ((...args: Parameters<typeof spawn>) => {
+        started.push((args[2]?.env ?? process.env).GOGC);
+        return original(...args);
+      }) as typeof spawn;
+      syncBuiltinESMExports();
+    });
+    afterAll(() => {
+      childProcess.spawn = original;
+      syncBuiltinESMExports();
+      if (before === undefined) delete process.env.GOGC;
+      else process.env.GOGC = before;
+    });
+
+    it.each([
+      ["is 200 for TypeScript 7's process only", undefined, "200"],
+      ["stays what the user has set", "75", "75"],
+      ["stays what the user has set, even to nothing", "", ""],
+    ])("%s", (_name, own, expected) => {
+      if (own === undefined) delete process.env.GOGC;
+      else process.env.GOGC = own;
+      started = [];
+      open({ "main.ts": "export {};\n" });
+      expect(started).toEqual([expected]);
+      expect(process.env.GOGC).toBe(own);
+    });
+  });
+});

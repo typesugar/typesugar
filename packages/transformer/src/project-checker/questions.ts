@@ -3,7 +3,6 @@
  * Each question is a message to another process, so asking twice is what costs.
  */
 
-import { messageOf } from "./api.js";
 import type { Failures } from "./failure.js";
 
 export class Questions {
@@ -35,11 +34,7 @@ export class Questions {
 
   /** Not remembered: for a message that asks many questions, whose answers are then `give`n. */
   send<T>(what: string, question: () => T): T {
-    try {
-      return question();
-    } catch (error) {
-      throw this.failures.record(`${what} failed (${messageOf(error)})`);
-    }
+    return this.failures.ask(what, question);
   }
 
   private placeOf(method: string, about: readonly unknown[]): [Map<unknown, unknown>, unknown] {

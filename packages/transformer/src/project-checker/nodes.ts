@@ -94,7 +94,7 @@ export class Nodes {
 
   /** The node of TypeScript 6 that an answer names. */
   from(handle: Handle): ts.Node {
-    const node7 = handle.resolve();
+    const node7 = this.failures.ask("reading a declaration", () => handle.resolve());
     if (!node7)
       throw this.failures.record(`it names a node of ${handle.path} that it doesn't have`);
     const known = this.to6.get(node7);
@@ -146,7 +146,9 @@ export class Nodes {
     const known = this.files.get(file);
     if (known) return known;
     this.bind(file);
-    const file7 = this.program7.getSourceFile(file.fileName);
+    const file7 = this.failures.ask("reading a file", () =>
+      this.program7.getSourceFile(file.fileName)
+    );
     if (!file7) throw this.failures.record(`it didn't load ${file.fileName}`);
     // A declaration file comes from the disk for both; reading its text here costs more
     // than matching it does.

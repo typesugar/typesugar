@@ -31,6 +31,7 @@ import {
   forEachDescendant,
   TS9704,
   TS9705,
+  TS9706,
   TS9224,
   isInOptedOutScope,
   registerProgramHost,
@@ -80,6 +81,7 @@ import { inProject } from "./project-typescript.js";
 import {
   checkerKey,
   checkerKeyOf,
+  ProjectCheckerError,
   unansweredByProject,
   useProjectChecker,
 } from "./project-checker/index.js";
@@ -864,6 +866,16 @@ export interface PipelineOptions {
   projectChecker?: boolean;
 }
 
+/** TS9706: the project's checker couldn't answer a macro. */
+const unansweredIn = (file: string, { message }: ProjectCheckerError): TransformDiagnostic => ({
+  file,
+  start: 0,
+  length: 0,
+  message,
+  severity: "error",
+  code: TS9706.code,
+});
+
 /** Leaf token classes `generateASTSourceMap` matches between the AST and the output. */
 type LeafKind = "identifier" | "string" | "template" | "literal" | "keyword";
 
@@ -1462,7 +1474,18 @@ export class TransformationPipeline {
    * Transform a single file
    */
   transform(fileName: string): TransformResult {
-    return this.withProjectConfig(() => this.transformFile(fileName));
+    return this.withProjectConfig(() => {
+      try {
+        return this.transformFile(fileName);
+      } catch (error) {
+        // Asked before the file's macros ran, for the labels it uses, say.
+        if (!(error instanceof ProjectCheckerError)) throw error;
+        profiler.end("transform");
+        const original = this.customReadFile(fileName) ?? "";
+        const diagnostics = [unansweredIn(path.normalize(fileName), error)];
+        return { ...this.createEmptyResult(fileName), original, code: original, diagnostics };
+      }
+    });
   }
 
   private transformFile(fileName: string, isRetry = false): TransformResult {
@@ -1790,17 +1813,7 @@ export class TransformationPipeline {
       diagnostics: [
         ...compDiagnostics,
         ...diagnostics,
-        ...(unanswered
-          ? [
-              {
-                ...unanswered,
-                file: normalizedFileName,
-                start: 0,
-                length: 0,
-                severity: "error" as const,
-              },
-            ]
-          : []),
+        ...(unanswered ? [unansweredIn(normalizedFileName, unanswered)] : []),
       ],
       dependencies,
       readFiles: macroReadFiles,

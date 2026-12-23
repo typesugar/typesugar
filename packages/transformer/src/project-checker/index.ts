@@ -6,12 +6,12 @@
  */
 
 import * as ts from "typescript";
-import { config, TS9706 } from "@typesugar/core";
+import { config } from "@typesugar/core";
 import { runnableTypeScript } from "../project-typescript.js";
 import { messageOf, startApi } from "./api.js";
-export { stopApis } from "./api.js";
+export { ProjectCheckerError } from "./failure.js";
 import { createChecker } from "./checker.js";
-import { Failures } from "./failure.js";
+import { Failures, ProjectCheckerError } from "./failure.js";
 import { openProgram } from "./open.js";
 
 /** Programs that have asked for the project's checker, and got it. */
@@ -53,12 +53,8 @@ export function useProjectChecker(
  * The command has to report it, as the macro that asked may have caught the exception,
  * and no cache may keep what was made.
  */
-export function unansweredByProject(
-  program: ts.Program
-): { code: number; message: string } | undefined {
-  const failure = failuresOf.get(program)?.first;
-  return failure && { code: TS9706.code, message: failure.message };
-}
+export const unansweredByProject = (program: ts.Program): ProjectCheckerError | undefined =>
+  failuresOf.get(program)?.first;
 
 /** By program: {@link checkerKey}. */
 const keys = new WeakMap<ts.Program, string | undefined>();

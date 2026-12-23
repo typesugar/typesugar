@@ -30,8 +30,8 @@ interface Internal {
     enclosing?: ts.Node,
     flags?: ts.TypeFormatFlags
   ): string;
-  /** 7.1 can't make a type. `@typesugar/core`'s `checker-internals.ts` does without them. */
-  createArrayType: undefined;
+  createArrayType(element: ts.Type): ts.Type;
+  /** 7.1 can't make a type. `@typesugar/core`'s `mappedTypeKeys` does without this one. */
   getIndexType: undefined;
 }
 
@@ -259,7 +259,9 @@ export function createChecker(
       of("symbolToString", symbol, counterpart(enclosing), meaning, flags),
     signatureToString(signature, enclosing, flags, kind) {
       refuse("a signature's text as another kind", kind);
-      return of("signatureToString", signature, counterpart(enclosing), flags);
+      const text = of<string>("signatureToString", signature, counterpart(enclosing), flags);
+      // TypeScript 6 writes a constructor's as a call, unless it is asked for the other kind.
+      return text.startsWith("new ") ? text.slice("new ".length) : text;
     },
     typePredicateToString(predicate, enclosing, flags) {
       const predicate7 = predicates7.get(predicate);
@@ -314,7 +316,10 @@ export function createChecker(
       ).map((method) => [method, plain(method)])
     ),
 
-    createArrayType: undefined,
+    createArrayType(element) {
+      const text = checker.typeToString!(element);
+      throw failures.record(`it can't make the type of an array of \`${text}\``);
+    },
     getIndexType: undefined,
   };
 

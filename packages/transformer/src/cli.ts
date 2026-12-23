@@ -63,8 +63,11 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
-import { unansweredByProject, useProjectChecker } from "./project-checker/index.js";
-import { ProjectCheckerError } from "./project-checker/failure.js";
+import {
+  ProjectCheckerError,
+  unansweredByProject,
+  useProjectChecker,
+} from "./project-checker/index.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
@@ -667,7 +670,7 @@ function unanswered(program: ts.Program): ts.Diagnostic[] {
   return [
     {
       category: ts.DiagnosticCategory.Error,
-      code: found.code,
+      code: TS9706.code,
       source: "typesugar",
       file: undefined,
       start: undefined,
@@ -2418,8 +2421,13 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  if (err instanceof UnapprovedMacroPackagesError || err instanceof ProjectCheckerError) {
+  if (err instanceof UnapprovedMacroPackagesError) {
     console.error(err.message);
+    process.exit(1);
+  }
+  if (err instanceof ProjectCheckerError) {
+    // Asked outside a macro. `unanswered` reports the others.
+    console.error(`error TS${TS9706.code}: ${err.message}`);
     process.exit(1);
   }
   console.error(err);
