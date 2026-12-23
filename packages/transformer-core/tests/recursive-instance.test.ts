@@ -32,6 +32,10 @@ const NAMES = ["A", "B", "C", "D", "E", "F"];
 
 interface Case {
   source: string;
+  /** Other modules it imports, by file name; transformed first, in this order. */
+  files?: Record<string, string>;
+  /** What a module with only a `.d.ts` exports. */
+  declared?: Record<string, unknown>;
   result: unknown;
   /** How often each text occurs in the output from `result` on. */
   uses?: Record<string, number>;
@@ -39,11 +43,16 @@ interface Case {
   growth?: number;
 }
 
+/** `showN0.show` calls `showN1.show`, and so on to the last: `length` of them. */
+const showChain = (length: number): string =>
+  Array.from({ length }, (_, i) => {
+    const next = i + 1 < length;
+    return `interface N${i} { v: number${next ? `; n: N${i + 1}` : ""} }
+      /** @impl Show<N${i}> */
+      const showN${i}: Show<N${i}> = { show: (x) => x.v + ${next ? `showN${i + 1}.show(x.n)` : '""'} };`;
+  }).join("\n");
+
 const cases: Record<string, Case> = {
-  "only the declaration": {
-    source: `${SHOW_LIST}export const result = typeof showList.show;`,
-    result: "function",
-  },
   "a call": {
     source: `${SHOW_LIST}export const result = showList.show(list(1, 2, 3, 4)!);`,
     result: "1,2,3,4",
@@ -166,6 +175,72 @@ const cases: Record<string, Case> = {
     result: "12...",
     growth: 5,
   },
+  "calls nested thirteen deep": {
+    source: `${showChain(14)}
+      const n = (i: number): N0 => ({ v: i, n: i < 13 ? n(i + 1) : undefined }) as unknown as N0;
+      export const result = showN0.show(n(0));`,
+    result: "012345678910111213",
+    // The outermost and ten more are inlined; what is left in there is a call.
+    uses: { "showN10.show(": 0, "showN11.show(": 1, "showN12.show(": 0 },
+  },
+  // No body names the instance, so only the depth limit ends this one.
+  "an instance passed to itself": {
+    source: `interface Self<A> { run(self: Self<A>, a: A): string }
+      /** @impl Self<List | null> */
+      const selfList: Self<List | null> = {
+        run: (self, l) => (l === null ? "." : l.v + self.run(self, l.next)),
+      };
+      const l = list(...Array(12).fill(1));
+      export const result = selfList.run(selfList, l);`,
+    result: "1".repeat(12) + ".",
+    uses: { "selfList.run(": 1, "=== null": 11 },
+  },
+  "an instance of another file": {
+    source: `import { showList } from "./list.js";
+      interface Box { l: List }
+      /** @impl Show<Box> */
+      const showBox: Show<Box> = { show: (b) => "<" + showList.show(b.l) + ">" };
+      export const result = [showList.show(list(1, 2, 3)!), showBox.show({ l: list(4, 5)! })];`,
+    files: { "list.ts": TYPES + SHOW_LIST },
+    result: ["1,2,3", "<4,5>"],
+    // Inlined once in the first; the call in `showBox` and the one it leaves stay.
+    uses: { ".next ?": 1, "showList.show(": 2 },
+  },
+  "two instances of two files that call each other": {
+    source: `import { showEven } from "./even.js";
+      import { showOdd } from "./odd.js";
+      export const result = [showEven.show({ o: { e: { o: null } } }), showOdd.show({ e: null })];`,
+    files: {
+      "even.ts": `import type { Show } from "@typesugar/std";
+        import { showOdd, type Odd } from "./odd.js";
+        export interface Even { o: Odd | null }
+        /** @impl Show<Even> */
+        export const showEven: Show<Even> = { show: (x) => "e" + (x.o ? showOdd.show(x.o) : "") };`,
+      "odd.ts": `import type { Show } from "@typesugar/std";
+        import { showEven, type Even } from "./even.js";
+        export interface Odd { e: Even | null }
+        /** @impl Show<Odd> */
+        export const showOdd: Show<Odd> = { show: (x) => "o" + (x.e ? showEven.show(x.e) : "") };`,
+    },
+    result: ["eoe", "o"],
+    growth: 2,
+  },
+  "an instance with only a declaration file": {
+    source: `import { showList } from "./list.js";
+      interface Box { l: List }
+      /** @impl Show<Box> */
+      const showBox: Show<Box> = { show: (b) => "<" + showList.show(b.l) + ">" };
+      export const result = showBox.show({ l: list(1, 2)! });`,
+    files: {
+      "list.d.ts": `import type { Show } from "@typesugar/std";
+        interface List { v: number; next: List | null }
+        /** @impl Show<List> */
+        export declare const showList: Show<List>;`,
+    },
+    declared: { showList: { show: (l: { v: number }) => `list ${l.v}` } },
+    result: "<list 1>",
+    uses: { "showList.show(": 1, "showBox.show(": 0 },
+  },
   // A plain function's parameters are never replaced, so this is no self-call.
   "itself passed to a plain function": {
     source: `interface Cmp<A> { cmp(a: A, b: A): number; max(a: A, b: A): A }
@@ -199,13 +274,16 @@ const cases: Record<string, Case> = {
 
 let dir: string;
 let program: ts.Program;
-const fileOf = (name: string): string => path.join(dir, `c${Object.keys(cases).indexOf(name)}.ts`);
+const dirOf = (name: string): string => path.join(dir, `c${Object.keys(cases).indexOf(name)}`);
 
 beforeAll(() => {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "recursive-instance-")));
   fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-  for (const [name, { source }] of Object.entries(cases)) {
-    fs.writeFileSync(fileOf(name), TYPES + source);
+  for (const [name, { source, files }] of Object.entries(cases)) {
+    fs.mkdirSync(dirOf(name));
+    for (const [file, text] of Object.entries({ ...files, "main.ts": TYPES + source })) {
+      fs.writeFileSync(path.join(dirOf(name), file), text);
+    }
   }
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
@@ -217,7 +295,7 @@ beforeAll(() => {
     types: [],
   };
   program = ts.createProgram(
-    Object.keys(cases).map(fileOf),
+    Object.keys(cases).map((name) => path.join(dirOf(name), "main.ts")),
     options,
     ts.createCompilerHost(options, true)
   );
@@ -227,24 +305,38 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 describe("an instance method that calls itself", () => {
   it.each(Object.keys(cases))("%s", (name) => {
-    const { result, uses, growth } = cases[name];
-    const fileName = fileOf(name);
-    const { code, diagnostics } = transformCode(program.getSourceFile(fileName)!.text, {
-      program,
-      fileName,
-    });
-    expect(diagnostics.filter((d) => d.severity === "error").map((d) => d.message)).toEqual([]);
+    const { source, files, declared, result, uses, growth } = cases[name];
+    const js = new Map<string, string>();
+    let code = "";
+    for (const file of [...Object.keys(files ?? {}), "main.ts"]) {
+      if (file.endsWith(".d.ts")) continue;
+      const fileName = path.join(dirOf(name), file);
+      const output = transformCode(program.getSourceFile(fileName)!.text, { program, fileName });
+      const errors = output.diagnostics.filter((d) => d.severity === "error");
+      expect(errors.map((d) => d.message)).toEqual([]);
+      code = output.code;
+      const { outputText } = ts.transpileModule(code, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+      });
+      js.set(`./${path.basename(file, ".ts")}.js`, outputText);
+    }
 
-    const js = ts.transpileModule(code, {
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-    }).outputText;
-    const exports: Record<string, unknown> = {};
-    new Function("exports", "require", js)(exports, () => ({}));
-    expect(exports.result, code).toEqual(result);
+    const loaded = new Map<string, Record<string, unknown>>();
+    const load = (id: string): Record<string, unknown> => {
+      const text = js.get(id);
+      if (text === undefined) return declared ?? {};
+      let exports = loaded.get(id);
+      if (!exports) {
+        loaded.set(id, (exports = {}));
+        new Function("exports", "require", text)(exports, load);
+      }
+      return exports;
+    };
+    expect(load("./main.js").result, code).toEqual(result);
     const use = code.slice(code.indexOf("const result"));
     for (const [text, times] of Object.entries(uses ?? {})) {
       expect(use.split(text).length - 1, `${text} in ${use}`).toBe(times);
     }
-    if (growth) expect(code.length / (TYPES + cases[name].source).length).toBeLessThan(growth);
+    if (growth) expect(code.length / (TYPES + source).length).toBeLessThan(growth);
   });
 });
