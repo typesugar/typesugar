@@ -149,7 +149,7 @@ const g = grams(1000);
 assert(g.value === 1); // 1000 g = 1 kg
 
 const lb = pounds(1);
-assert(Math.abs(lb.value - 0.453592) < 0.001);
+assert(lb.value === 0.45359237);
 
 console.log("2. Unit conversions: km→m, ft→m, hours→s, grams→kg");
 
@@ -339,8 +339,12 @@ const b = centimeters(100); // Also 1.0 meter internally
 assert(a.equals(b));
 
 // Equality with custom tolerance
-assert(a.equals(meters(1.0000001), 0.001));
+assert(a.equals(meters(1.0000001), millimeters(1)));
 assert(!a.equals(meters(2.0)));
+
+// Ordering compares SI values, whatever the display unit
+assert(meters(500) < kilometers(1));
+assert(meters(1500).in(kilometers) === 1.5);
 
 // toString formatting
 assert(meters(42).toString() === "42 m");
@@ -422,8 +426,7 @@ Features demonstrated:
   9. Physics: kinetic energy (½mv²)
  10. Dimensional analysis: PE=mgh, W=F·d, P=W/t
 
-Zero-cost guarantee:
-  All dimension checking happens at the type level.
-  At runtime, Unit is just a number + optional symbol string.
-  No dimension metadata is stored or checked at runtime.
+Runtime cost:
+  Dimensions are checked by TypeScript and are absent at run time.
+  Each quantity is a small object: its SI value and how to display it.
 `);

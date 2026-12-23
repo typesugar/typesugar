@@ -69,7 +69,7 @@ interface Post {
 // - LoggerTag class (extends Context.Tag)
 // - Logger namespace with accessor functions (and Logger.Tag)
 
-@service
+/** @service */
 interface Logger {
   info(message: string): Effect.Effect<void>;
   error(message: string, error?: unknown): Effect.Effect<void>;
@@ -84,13 +84,13 @@ interface Logger {
 //     export const debug = Effect.serviceFunctionEffect(LoggerTag, _ => _.debug)
 //   }
 
-@service
+/** @service */
 interface Database {
   query<T>(sql: string, params?: unknown[]): Effect.Effect<T, DbError>;
   transaction<T, E, R>(effect: Effect.Effect<T, E, R>): Effect.Effect<T, E | DbError, R>;
 }
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<User | null, DbError>;
   findByEmail(email: string): Effect.Effect<User | null, DbError>;
@@ -98,7 +98,7 @@ interface UserRepo {
   update(id: string, data: Partial<User>): Effect.Effect<User, DbError | NotFoundError>;
 }
 
-@service
+/** @service */
 interface PostRepo {
   findById(id: string): Effect.Effect<Post | null, DbError>;
   findByAuthor(authorId: string): Effect.Effect<Post[], DbError>;
@@ -106,7 +106,7 @@ interface PostRepo {
   publish(id: string): Effect.Effect<Post, DbError | NotFoundError>;
 }
 
-@service
+/** @service */
 interface HttpClient {
   get<T>(url: string): Effect.Effect<T, HttpError>;
   post<T>(url: string, body: unknown): Effect.Effect<T, HttpError>;

@@ -34,6 +34,13 @@ export { invariantAttribute } from "./macros/invariant.js";
 export { decidableAttribute } from "./macros/decidable.js";
 export { lawsAttribute, type LawsDecoratorOptions } from "./macros/laws.js";
 
+// --- Checks on the ways to make a refined value, whose types the prover trusts ---
+import "@typesugar/type-system/macros"; // casts, `any` and unsafeRefine
+import "./macros/widen-check.js";
+
+// --- Calls that break a `requires` ---
+import "./macros/call-check.js";
+
 // --- old() capture helpers (operate on the TS AST) ---
 export { type OldCapture, extractOldCaptures, generateOldCaptureStatements } from "./macros/old.js";
 

@@ -146,16 +146,15 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
     const outOfScope = new Map<string, LayerDeclaration[]>();
     // layer name as shown (`dbLive`, `A.databaseLive`) → its access path
     const accessPaths = new Map<string, readonly string[]>();
+    const notImported: { provides: ts.Symbol; layer: LayerDeclaration }[] = [];
     for (const layer of layers) {
       if (!layer.provides) continue;
-      const service = ids.id(layer.provides, layer.providesText);
       const path = bindings.get(layer.declaration);
       if (path === undefined) {
-        const list = outOfScope.get(service) ?? [];
-        list.push(layer);
-        outOfScope.set(service, list);
+        notImported.push({ provides: layer.provides, layer });
         continue;
       }
+      const service = ids.id(layer.provides, layer.providesText);
       const local = path.join(".");
       accessPaths.set(local, path);
       const list = inScope.get(service) ?? [];
@@ -167,6 +166,14 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
         layerType: layer.layerType,
       });
       inScope.set(service, list);
+    }
+    // After the layers in scope: the first service of a name gets the plain
+    // name in messages, and that must not go to one this file never sees.
+    for (const { provides, layer } of notImported) {
+      const service = ids.id(provides, layer.providesText);
+      const list = outOfScope.get(service) ?? [];
+      list.push(layer);
+      outOfScope.set(service, list);
     }
 
     try {
@@ -255,8 +262,13 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
 /**
  * Runtime placeholder for resolveLayer<R>().
  * Should be transformed at compile time.
+ *
+ * Before expansion its type is a layer that provides `R` and cannot fail. Only
+ * the expanded code (`typesugar check --strict`) shows what else the layers
+ * provide, the errors they can fail with, and the tag class that an `@service`
+ * interface in `R` stands for.
  */
-export function resolveLayer<R>(_options?: { debug?: boolean }): never {
+export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect").Layer.Layer<R> {
   void _options;
   throw new Error(
     "resolveLayer<R>() was not transformed at compile time. " +

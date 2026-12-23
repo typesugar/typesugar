@@ -10,8 +10,8 @@
  *   - raiseError(e).flatMap(f) === raiseError(e)
  */
 
-import type { Applicative, Apply } from "./applicative.js";
-import type { Monad, FlatMap } from "./monad.js";
+import type { Applicative } from "./applicative.js";
+import type { Monad } from "./monad.js";
 import type { Kind } from "../hkt.js";
 // The package's real Either/Option (`{left}|{right}` and `A | null`), not a
 // private `{_tag, value}` shape that no other part of @typesugar/fp produces.
@@ -163,10 +163,6 @@ export function onError<F, E>(
   return <A>(fa: Kind<F, A>, handler: (e: E) => Kind<F, void>): Kind<F, A> =>
     F.handleErrorWith(fa, (e: E) => F.flatMap(handler(e), () => F.raiseError<A>(e)));
 }
-
-// ============================================================================
-// Helper Types
-// ============================================================================
 
 // ============================================================================
 // Instance Creator

@@ -64,12 +64,14 @@ export function nth<A>(arr: readonly A[], n: number): A | undefined {
 // Slicing (Scala take/drop/splitAt/span, Haskell takeWhile/dropWhile)
 // ============================================================================
 
+// A negative count takes or drops nothing.
+
 export function take<A>(arr: readonly A[], n: number): A[] {
-  return arr.slice(0, n);
+  return arr.slice(0, Math.max(0, n));
 }
 
 export function drop<A>(arr: readonly A[], n: number): A[] {
-  return arr.slice(n);
+  return arr.slice(Math.max(0, n));
 }
 
 export function takeRight<A>(arr: readonly A[], n: number): A[] {
@@ -78,7 +80,7 @@ export function takeRight<A>(arr: readonly A[], n: number): A[] {
 }
 
 export function dropRight<A>(arr: readonly A[], n: number): A[] {
-  return arr.slice(0, -n || undefined);
+  return n > 0 ? arr.slice(0, -n) : [...arr];
 }
 
 export function takeWhile<A>(arr: readonly A[], pred: (a: A) => boolean): A[] {
@@ -97,7 +99,7 @@ export function dropWhile<A>(arr: readonly A[], pred: (a: A) => boolean): A[] {
 }
 
 export function splitAt<A>(arr: readonly A[], n: number): [A[], A[]] {
-  return [arr.slice(0, n), arr.slice(n)];
+  return [take(arr, n), drop(arr, n)];
 }
 
 export function span<A>(arr: readonly A[], pred: (a: A) => boolean): [A[], A[]] {
@@ -208,7 +210,7 @@ export function zipWithNext<A>(arr: readonly A[]): [A, A][] {
   return result;
 }
 
-export function unzip<A, B>(arr: readonly [A, B][]): [A[], B[]] {
+export function unzip<A, B>(arr: readonly (readonly [A, B])[]): [A[], B[]] {
   const as: A[] = [];
   const bs: B[] = [];
   for (const [a, b] of arr) {
@@ -415,7 +417,8 @@ export function intercalate<A>(arr: readonly A[][], sep: readonly A[]): A[] {
   if (arr.length === 0) return [];
   const result: A[] = [...arr[0]];
   for (let i = 1; i < arr.length; i++) {
-    result.push(...sep, ...arr[i]);
+    for (const x of sep) result.push(x);
+    for (const x of arr[i]) result.push(x);
   }
   return result;
 }
@@ -438,12 +441,13 @@ export function rotate<A>(arr: readonly A[], n: number): A[] {
   return [...arr.slice(k), ...arr.slice(0, k)];
 }
 
+/** Rows become columns. Rows may differ in length: a shorter one is skipped where it has no item. */
 export function transpose<A>(arr: readonly (readonly A[])[]): A[][] {
   if (arr.length === 0) return [];
-  const maxLen = Math.max(...arr.map((r) => r.length));
+  const maxLen = arr.reduce((max, r) => Math.max(max, r.length), 0);
   const result: A[][] = [];
   for (let i = 0; i < maxLen; i++) {
-    result.push(arr.map((r) => r[i]).filter((x) => x !== undefined));
+    result.push(arr.filter((r) => i < r.length).map((r) => r[i]));
   }
   return result;
 }

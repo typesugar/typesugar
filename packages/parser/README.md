@@ -88,25 +88,28 @@ expr.parseAll("(2 + 3) * 4"); // 20
 
 PEG grammar definitions support these constructs:
 
-| Syntax               | Meaning                                                       |
-| -------------------- | ------------------------------------------------------------- |
-| `rule = expr`        | Rule definition                                               |
-| `a b c`              | Sequence                                                      |
-| `a \| b`             | Ordered alternation (first match wins)                        |
-| `a*`                 | Zero or more                                                  |
-| `a+`                 | One or more                                                   |
-| `a?`                 | Optional                                                      |
-| `"text"` or `'text'` | String literal                                                |
-| `'a'..'z'`           | Character range (inclusive)                                   |
-| `.`                  | Any single character                                          |
-| `!a b`               | Negative lookahead: succeed only if `a` fails, then match `b` |
-| `(group)`            | Grouping                                                      |
-| `ruleName`           | Reference to another rule                                     |
-| `// comment`         | Line comment                                                  |
+| Syntax               | Meaning                                                                             |
+| -------------------- | ----------------------------------------------------------------------------------- |
+| `rule = expr`        | Rule definition                                                                     |
+| `a b c`              | Sequence                                                                            |
+| `a \| b` or `a / b`  | Ordered alternation (first match wins)                                              |
+| `a*`                 | Zero or more                                                                        |
+| `a+`                 | One or more                                                                         |
+| `a?`                 | Optional                                                                            |
+| `"text"` or `'text'` | String literal                                                                      |
+| `'a'..'z'`           | Character range (inclusive)                                                         |
+| `.`                  | Any single character                                                                |
+| `!a b`               | Negative lookahead: succeed only if `a` fails, then match `b`                       |
+| `&a b`               | Positive lookahead: succeed only if `a` matches, then match `b` from the same place |
+| `(group)`            | Grouping                                                                            |
+| `ruleName`           | Reference to another rule                                                           |
+| `// comment`         | Line comment                                                                        |
 
-The first rule defined is the start rule by default.
+The first rule defined is the start rule by default. A parse returns the matched text in nested arrays, typed `unknown`; the [guide](https://typesugar.org/guides/parser#what-a-parse-returns) lists the shapes.
 
-String literals accept the escapes `\n \r \t \b \f \v \0 \\ \" \' \xHH \uHHHH \u{H…}`; any other escape is a grammar error. A newline ends a rule's sequence, except inside a parenthesized group (which may span lines) or before a `|` continuation. Template interpolation (`${...}`) is not supported and is an error, both at build time and at runtime.
+String literals accept the escapes ``\n \r \t \b \f \v \0 \\ \" \' \` \$ \/ \xHH \uHHHH \u{H…}``; any other escape is a grammar error. Write each escape once in a template: `'\''` is a quote and `"\\"` is one backslash.
+
+A range has a literal of one character on each side of `..`. A rule may be defined only once. Its expression may start on the line after `=`; after that a newline ends it, except inside parentheses, or before or after a `|` or `/`. Template interpolation (`${...}`) is not supported and is an error, both at build time and at runtime.
 
 ## Combinator Reference
 
@@ -148,7 +151,7 @@ String literals accept the escapes `\n \r \t \b \f \v \0 \\ \" \' \xHH \uHHHH \u
 | `token(p)`       | Parse `p`, skip surrounding whitespace   |
 | `integer()`      | Integer with optional leading `-`        |
 | `float()`        | Floating-point number                    |
-| `quotedString()` | Double-quoted string with escape support |
+| `quotedString()` | Double-quoted string with JSON's escapes |
 
 ## PEG vs CFG
 
@@ -157,6 +160,7 @@ This package uses PEG (Parsing Expression Grammar) semantics:
 - **Ordered alternation**: `a | b` tries `a` first. If `a` succeeds, `b` is never tried. No ambiguity.
 - **Greedy repetition**: `a*` matches as many as possible.
 - **No left recursion**: PEG parsers cannot handle left-recursive rules. The grammar parser detects this and throws a helpful error suggesting how to rewrite.
+- **Limits**: backtracking can take exponential time, and nesting is limited by the call stack. See [Limits](https://typesugar.org/guides/parser#limits).
 
 ## How It Works
 
@@ -175,7 +179,7 @@ Parse error at line 1, col 1: expected 'a'..'z'
   ...42nope...
 ```
 
-The parser tracks the "furthest failure" position across all alternation branches, so error messages point to the most likely problem location.
+When a grammar's start rule fails, the error is at the furthest position where any rule failed. When it matches only the beginning of the input, the error is `end of input` where the match stopped.
 
 ## Comparison to PEG.js / Peggy
 
@@ -183,6 +187,6 @@ The parser tracks the "furthest failure" position across all alternation branche
 | ------------------ | ---------------------- | -------------------------------------------------------------------- |
 | Grammar definition | Separate `.pegjs` file | Inline tagged template or combinators                                |
 | Code generation    | Separate build step    | Compile-time macro (with the transformer)                            |
-| Type safety        | Manual typing          | Full TypeScript inference                                            |
+| Type safety        | Manual typing          | Combinators are inferred; a grammar's result is `unknown`            |
 | Runtime overhead   | Pre-generated parser   | Inlined at compile time with the transformer; interpreted without it |
 | Integration        | Standalone tool        | Part of your TypeScript build                                        |

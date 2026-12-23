@@ -14,12 +14,18 @@ import type { FusedVec } from "./types.js";
  * literals `1 | 2 | 3` that arithmetic results can't be assigned back to.
  */
 export function vec<T extends number = number>(data: readonly NoInfer<T>[]): FusedVec<T> {
-  return { data, length: data.length };
+  return vecOf(data);
 }
 
 /** Create a FusedVec from any readonly array */
 export function vecOf<T>(data: readonly T[]): FusedVec<T> {
-  return { data, length: data.length };
+  return {
+    data,
+    // The caller's array may still grow or shrink.
+    get length() {
+      return data.length;
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -91,7 +97,12 @@ export function magnitude(a: FusedVec<number>): number {
   for (let i = 0; i < a.length; i++) {
     sumSq += a.data[i] * a.data[i];
   }
-  return Math.sqrt(sumSq);
+  if (sumSq !== Infinity) return Math.sqrt(sumSq);
+  // The squares overflowed, but the root may still fit: scale by the largest.
+  let largest = 0;
+  for (let i = 0; i < a.length; i++) largest = Math.max(largest, Math.abs(a.data[i]));
+  if (largest === Infinity) return Infinity;
+  return largest * magnitude(scale(a, 1 / largest));
 }
 
 /** Normalize to unit length */

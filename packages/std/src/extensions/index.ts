@@ -43,49 +43,179 @@ export * from "./date";
 export * from "./promise";
 export * from "./function";
 
-// Re-export specific items from modules with conflicting names
-// Using aliases for duplicates: toInt, toMap. (`groupBy` is exported under
-// its own name too: map.ts's is `groupMapBy` now, and method syntax
-// `xs.groupBy(f)` resolves through an import NAMED `groupBy`;
-// `arrayGroupBy` stays as an alias.)
+// Every method that global-augmentations.ts declares is exported under its own
+// name: the transformer pairs `xs.take(2)` with an import named `take`.
+// augmentation-consistency.test.ts checks this. Names that two types share
+// (`last`, `toInt`) are the dispatching functions at the end of this file.
 
-// String utilities
+// String methods
 export {
   capitalize,
-  truncate,
-  words,
+  uncapitalize,
+  titleCase,
+  swapCase,
   camelCase,
-  kebabCase,
   pascalCase,
   snakeCase,
-  isBlank,
+  kebabCase,
+  constantCase,
+  dotCase,
+  pathCase,
+  sentenceCase,
+  words,
+  lines,
+  chars,
+  graphemes,
+  trimIndent,
+  stripMargin,
+  stripPrefix,
+  stripSuffix,
+  removeSurrounding,
+  squeeze,
+  collapseWhitespace,
+  center,
+  padLeft,
+  padRight,
+  zfill,
+  truncate,
+  truncateWords,
+  ellipsis,
+  substringBefore,
+  substringAfter,
+  substringBeforeLast,
+  substringAfterLast,
+  between,
+  scan,
+  count,
   reverse,
+  insert,
+  remove,
+  wrap,
+  unwrap,
+  indent,
+  dedent,
+  mask,
+  isBlank,
+  isNotBlank,
+  isAlpha,
+  isAlphaNumeric,
+  isDigit,
+  isLowerCase,
+  isUpperCase,
+  isAscii,
   isPalindrome,
+  isEmail,
+  isUrl,
+  isJson,
+  isUuid,
+  isHex,
+  toSlug,
+  toNumber,
+  toFloat,
+  toBoolean,
+  toCharCodes,
+  escapeHtml,
+  unescapeHtml,
+  escapeRegex,
+  toBase64,
+  fromBase64,
   toInt as parseIntSafe,
 } from "./string";
 
-// Boolean utilities
-export { toInt as boolToInt } from "./boolean";
+// Boolean methods
+export {
+  toSign,
+  toYesNo,
+  toOnOff,
+  thenSome,
+  andThen,
+  elseSome,
+  fold,
+  toggle,
+  and,
+  or,
+  xor,
+  nand,
+  nor,
+  implies,
+  guard,
+  expect,
+  compareTo,
+  toInt as boolToInt,
+} from "./boolean";
 
-// Array utilities (`last` is exported below: it serves both Array and Range)
+// Array methods
 export {
   head,
   tail,
-  chunk,
-  compact,
-  flatten,
-  groupBy,
-  groupBy as arrayGroupBy,
-  partition,
-  shuffle,
-  sortBy,
-  unique,
-  uniqueBy,
-  zip,
-  zipWith,
-  intersperse,
+  init,
+  headOrThrow,
+  lastOrThrow,
+  nth,
+  take,
+  drop,
+  takeRight,
+  dropRight,
   takeWhile,
   dropWhile,
+  splitAt,
+  span,
+  groupBy,
+  keyBy,
+  countBy,
+  chunk,
+  sliding,
+  partition,
+  zip,
+  zip3,
+  zipWith,
+  zipWithIndex,
+  zipWithNext,
+  unzip,
+  unique,
+  uniqueBy,
+  duplicates,
+  frequencies,
+  difference,
+  intersection,
+  union,
+  symmetricDifference,
+  isSubsetOf,
+  isSupersetOf,
+  foldRight,
+  scanLeft,
+  scanRight,
+  sumBy,
+  minBy,
+  maxBy,
+  average,
+  median,
+  product,
+  sortBy,
+  sortByDesc,
+  intersperse,
+  intercalate,
+  compact,
+  flatten,
+  flattenDeep,
+  rotate,
+  transpose,
+  interleave,
+  shuffle,
+  sample,
+  sampleN,
+  none,
+  isPrefixOf,
+  isSuffixOf,
+  isSorted,
+  tails,
+  inits,
+  mkString,
+  associate,
+  toMap,
+  toSet,
+  zipObject,
+  groupBy as arrayGroupBy,
   toMap as arrayToMap,
 } from "./array";
 
@@ -102,11 +232,32 @@ export {
 } from "./object";
 
 import { last as arrayLast } from "./array";
+import { toInt as booleanToInt } from "./boolean";
 import { last as rangeLast } from "./range";
+import { toInt as stringToInt } from "./string";
 import type { Range } from "../data/range";
 
-// Map/Set utilities
-export { filterMapKeys, filterMapValues, setUnion, setIntersection, setDifference } from "./map";
+// Map methods, and Set functions (Set is not augmented)
+export {
+  getOrDefault,
+  getOrPut,
+  mapMapValues,
+  mapMapKeys,
+  filterMap,
+  filterMapKeys,
+  filterMapValues,
+  mergeMap,
+  mapUnion,
+  mapIntersection,
+  mapDifference,
+  invertMap,
+  groupMapBy,
+  mapToPairs,
+  mapFold,
+  setUnion,
+  setIntersection,
+  setDifference,
+} from "./map";
 
 // Range utilities
 // Note: `to` and `until` come from "./number" via `export * from "./number"`.
@@ -138,4 +289,14 @@ export function last<A>(arr: readonly A[]): A | undefined;
 export function last(r: Range): number | undefined;
 export function last<A>(x: readonly A[] | Range): A | number | undefined {
   return Array.isArray(x) ? arrayLast(x as readonly A[]) : rangeLast(x as Range);
+}
+
+/**
+ * `true.toInt()` is 1 and `false.toInt()` is 0. `"42".toInt(radix?)` parses an
+ * integer, and is undefined when the string doesn't start with one.
+ */
+export function toInt(b: boolean): 0 | 1;
+export function toInt(s: string, radix?: number): number | undefined;
+export function toInt(x: boolean | string, radix?: number): number | undefined {
+  return typeof x === "boolean" ? booleanToInt(x) : stringToInt(x, radix);
 }

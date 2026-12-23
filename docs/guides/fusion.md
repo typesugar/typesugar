@@ -83,6 +83,19 @@ p.join(", "); // join strings
 
 Calling any terminal runs the entire pipeline in a single pass.
 
+A pipeline is also an iterable, computed one item at a time. It works in `for...of` and spread, and as the source of
+another pipeline:
+
+```typescript
+for (const n of range(1, Infinity).filter((x) => x % 7 === 0)) {
+  if (n > 30) break; // 7, 14, 21, 28
+}
+
+lazy([1, 2, 3])
+  .flatMap((n) => range(0, n))
+  .toArray(); // [0, 0, 1, 0, 1, 2]
+```
+
 ## Infinite Sources
 
 Generate data on the fly — combined with `take()`, these are safe to use:
@@ -109,6 +122,9 @@ range(1, Infinity)
 ```
 
 `take()` and `takeWhile()` provide early termination — the pipeline stops as soon as enough elements are collected.
+This holds inside `flatMap` too: with an endless generator `naturals`, `lazy([1]).flatMap(naturals).take(3)` reads three
+items. `take(0)` reads none. A pipeline closes its source, and the iterable passed to `zip`, as `for...of` does, so a
+generator object can be used in one run only.
 
 ## Vector Operations
 
@@ -186,11 +202,15 @@ const sum = fused(
 
 ```typescript
 const total = (() => {
+  const src = users;
+  const isActive = (u) => u.active;
+  const score = (u) => u.score * 2;
+  const add = (a, b) => a + b;
   let acc = 0;
-  for (const el of users) {
-    if (!((u) => u.active)(el)) continue;
-    const v = ((u) => u.score * 2)(el);
-    acc = ((a, b) => a + b)(acc, v);
+  for (const el of src) {
+    if (!isActive(el)) continue;
+    const v = score(el);
+    acc = add(acc, v);
   }
   return acc;
 })();
@@ -203,16 +223,33 @@ Two chain shapes are fused, each keeping its own semantics:
 | An array or tuple | `map`, `filter`         | `reduce` (with an initial value), `find`, `some`, `every`, `forEach`                     | `(value, index, array)`, as the Array methods pass them                              |
 | `lazy(iterable)`  | `map`, `filter`, `take` | `toArray`, `reduce`, `sum`, `count`, `find`, `some`, `every`, `forEach`, `first`, `last` | the value only; `find`/`first`/`last` return `null` when empty, as LazyPipeline does |
 
-Anything else — another receiver type, an unsupported step (`sort`, `flatMap`, `min`, …), or a
-callback containing `await`/`yield` that the loop's wrapper function would capture — is left
-unfused: `fused(chain)` becomes plain `chain`, with identical behaviour. Without the
-transformer, `fused` is the identity function.
+Any other chain is left unfused: `fused(chain)` becomes plain `chain`, and a compiler warning says
+why. The usual reasons:
+
+- **A step the loop doesn't run**, such as `sort`, `slice`, `flatMap` or `drop`, or no final step
+  that gives a result (`fused(xs.map(f))`).
+- **Another receiver**: `range(...)`, or a pipeline held in a variable. The `lazy(...)` call must be
+  written in the chain.
+- **`?.` in the chain**, which can make the whole chain `undefined`.
+- **A callback that may read its array argument, after the first step.** The loop never builds that
+  array. This includes a callback whose code the compiler can't see, such as a parameter or a
+  package's function: write it as an arrow, `.map((x) => format(x))`.
+- **`await` or `yield`** in an argument, which the loop's wrapper function would capture.
+
+Without the transformer, `fused` is the identity function.
 
 A fused array chain runs item by item: each element goes through every step before the next
-element starts, where Array methods run one whole step at a time. Results are the same, but
-callbacks with side effects (logging, counting) run in a different order, holes in a sparse
-array reach the callbacks as `undefined`, and items the first callback appends to the array
-are visited. Use `fused()` on chains whose callbacks don't depend on that order.
+element starts, where Array methods run one whole step at a time. The result is the same when the
+callbacks only compute a value from their arguments. It can differ in these cases:
+
+- **Callbacks with side effects** run in a different order. When `find`, `some` or `every` stops
+  early, the earlier steps don't run for the remaining items, so a callback that would have thrown
+  on one of them doesn't.
+- **An argument that reads what an earlier step's callback wrote** sees the value from before the
+  loop: the source and all the arguments are evaluated first, left to right. In
+  `xs.map((x) => (n += x)).reduce(add, n)`, `n` is read before the `map` runs.
+- **Holes** in a sparse array reach the callbacks as `undefined`.
+- **Items a callback appends** to the array are visited.
 
 `take(n)` and `drop(n)` count like `slice`, with or without `fused()`: a fractional count is
 truncated (`take(2.5)` takes 2) and `NaN` counts as 0.
@@ -257,26 +294,24 @@ compiled code type-checks where the call did and still checks the callback again
 - **`fused(...)`:** no pipeline object and no method dispatch: the chain becomes the loop you
   would write by hand.
 
-## When to Use `lazy()` vs Plain Array Methods
+## Which One to Use
 
-| Scenario                                  | Use                                           |
-| ----------------------------------------- | --------------------------------------------- |
-| Small arrays (< 100 elements)             | Plain array methods — overhead doesn't matter |
-| Long chains (3+ operations)               | `lazy()` — avoids intermediate allocations    |
-| Early termination needed (`take`, `find`) | `lazy()` — stops as soon as result is found   |
-| Infinite/generated sequences              | `lazy()` with `range()`, `iterate()`, etc.    |
-| Single operation (just `.map()`)          | Plain array — no benefit from fusion          |
+| Situation                                                                                 | Use                 |
+| ----------------------------------------------------------------------------------------- | ------------------- |
+| A chain `fused()` supports, compiled with the transformer                                 | `fused(...)`        |
+| The chain can stop early (`take`, `find`, `some`), and the source is long                 | `lazy()`            |
+| The source is generated, endless, or too big to hold as an array (`range()`, a generator) | `lazy()`            |
+| Any other pass over an array                                                              | Plain array methods |
 
-Without the transformer, a `lazy()` pipeline pays for its pipeline object and per-step dispatch:
-in the remeda case study, `lazy(users).filter(f).map(g).take(10).toArray()` ran at about 0.9 M
-operations per second against 2.2 M for remeda's `pipe` and 23 M for the same chain in
-`fused()`. Use `fused()` where speed matters.
+`lazy()` saves the intermediate arrays, not time. Each item goes through a function call per step, so a chain that reads
+the whole array usually runs slower than the same Array methods, however many steps it has. What it saves is the work
+after an early stop, and memory: between steps it holds one item at a time.
 
 ## Integration
 
 `@typesugar/fusion` is designed to interoperate with the rest of the typesugar ecosystem:
 
-- **Any Iterable source** — `lazy()` accepts any `Iterable`: plain arrays, Sets, Maps, strings and generators. `@typesugar/std`'s `Range` and `@typesugar/fp`'s `List` are plain data, not iterables, so convert them to an array first (for a Range, `toArray(range)` from `@typesugar/std`).
+- **Any Iterable source** — `lazy()` accepts any `Iterable`: plain arrays, Sets, Maps, strings, generators and other pipelines. `@typesugar/std`'s `Range` and `@typesugar/fp`'s `List` are plain data, not iterables, so convert them to an array first (for a Range, `toArray(range)` from `@typesugar/std`).
 - **Vec + numeric math** — `vec()` operations (`add`, `scale`, `dot`, etc.) provide SIMD-style element-wise arithmetic on numeric arrays, complementing the iterator pipeline for batch math workloads.
 - **Macro registration** — the `fused` macro is loaded from the package's `./macros` entry, like every other typesugar macro package. `lazy` is a plain runtime function, not a macro.
 

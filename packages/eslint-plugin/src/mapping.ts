@@ -17,12 +17,13 @@
  * Under those conditions applying `[start + d, end + d]` to the original
  * performs exactly the edit ESLint computed on the transformed text, on the
  * same characters. Fixes on (or spanning) any line the transform changed —
- * a macro decorator, a `requires:` block, an HKT rewrite, macro-expanded
+ * a commented-out decorator, an HKT rewrite, macro-expanded
  * code — fail the check and are DROPPED (the problem is still reported,
  * just not auto-fixed). Dropping is always safe; mis-applying never is.
  */
 
 import type { Linter, Rule } from "eslint";
+import { isInTypesugarImport, readImports } from "./macro-syntax.js";
 
 /** transformed offset -> original offset (null when unmappable) */
 export type ToOriginal = (transformedOffset: number) => number | null;
@@ -190,91 +191,20 @@ export function mapMessages(
 }
 
 // ---------------------------------------------------------------------------
-// Edit-list mapper (exact, for edits the processor makes itself)
-// ---------------------------------------------------------------------------
-
-/** Replace `[start, end)` of the input with `text`. */
-export interface TextEdit {
-  start: number;
-  end: number;
-  text: string;
-}
-
-/**
- * Apply non-overlapping edits and return the output plus an EXACT
- * output-offset -> input-offset mapper. A position inside replacement text
- * maps to the start of the replaced input range.
- */
-export function applyEdits(
-  input: string,
-  edits: readonly TextEdit[]
-): { output: string; toInput: (outputOffset: number) => number } {
-  const sorted = [...edits].sort((a, b) => a.start - b.start);
-  const segments: Array<{ outStart: number; outEnd: number; inStart: number; edit: boolean }> = [];
-  let out = "";
-  let cursor = 0;
-  for (const e of sorted) {
-    if (e.start < cursor || e.end < e.start || e.end > input.length) {
-      throw new Error("overlapping or out-of-range edit");
-    }
-    if (e.start > cursor) {
-      segments.push({
-        outStart: out.length,
-        outEnd: out.length + (e.start - cursor),
-        inStart: cursor,
-        edit: false,
-      });
-      out += input.slice(cursor, e.start);
-    }
-    segments.push({
-      outStart: out.length,
-      outEnd: out.length + e.text.length,
-      inStart: e.start,
-      edit: true,
-    });
-    out += e.text;
-    cursor = e.end;
-  }
-  segments.push({
-    outStart: out.length,
-    outEnd: out.length + (input.length - cursor),
-    inStart: cursor,
-    edit: false,
-  });
-  out += input.slice(cursor);
-
-  const toInput = (p: number): number => {
-    for (const s of segments) {
-      if (p < s.outEnd || (p === s.outEnd && s === segments[segments.length - 1])) {
-        return s.edit ? s.inStart : s.inStart + (p - s.outStart);
-      }
-    }
-    return input.length;
-  };
-  return { output: out, toInput };
-}
-
-// ---------------------------------------------------------------------------
 // Shared: typesugar unused-import filtering
 // ---------------------------------------------------------------------------
 
-/** typesugar package prefixes for import detection */
-const TYPESUGAR_PACKAGE_PREFIXES = [
-  "typesugar",
-  "@typesugar/",
-  "typemacro", // legacy name
-  "@typemacro/", // legacy name
-  "ttfx", // legacy name
-  "@ttfx/", // legacy name
-];
+/** A rule's own name. A flat config chooses the prefix: `@typescript-eslint/`, `ts/`. */
+export function ruleName(ruleId: string | null | undefined): string {
+  return ruleId?.slice(ruleId.lastIndexOf("/") + 1) ?? "";
+}
 
-const UNUSED_IMPORT_RULES = [
+/** Names of rules that report an unused name, and may offer to remove it. */
+export const UNUSED_RULES: ReadonlySet<string> = new Set([
   "no-unused-vars",
-  "@typescript-eslint/no-unused-vars",
-  "import/no-unused-modules",
-  "unused-imports/no-unused-imports",
-  "unused-imports/no-unused-vars",
-];
+  "no-unused-modules",
+  "no-unused-imports",
+]);
 
 /**
  * Whether a lint message (already mapped to ORIGINAL coordinates) is about an
@@ -285,17 +215,10 @@ export function isTypesugarUnusedImportError(
   message: Linter.LintMessage,
   originalSource: string
 ): boolean {
-  if (!UNUSED_IMPORT_RULES.includes(message.ruleId ?? "")) return false;
-  if (message.line === undefined) return false;
-
-  const errorLine = originalSource.split("\n")[message.line - 1] ?? "";
-  const importMatch = errorLine.match(/from\s+["']([^"']+)["']/);
-  if (!importMatch) return false;
-
-  const modulePath = importMatch[1];
-  return TYPESUGAR_PACKAGE_PREFIXES.some(
-    (prefix) => modulePath === prefix.replace(/\/$/, "") || modulePath.startsWith(prefix)
-  );
+  if (!UNUSED_RULES.has(ruleName(message.ruleId))) return false;
+  if (message.line === undefined || message.column === undefined) return false;
+  const offset = new LineIndex(originalSource).toOffset(message.line, message.column);
+  return isInTypesugarImport(readImports(originalSource), offset);
 }
 
 /** Strip a UTF-8 BOM: ESLint applies fixes to the BOM-less text. */

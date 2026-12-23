@@ -14,14 +14,13 @@
 
 import { Unit, type Dimensions, type DimExp } from "@typesugar/units";
 import type { Rational } from "../types/rational.js";
-import { rational, toNumber, fromNumber } from "../types/rational.js";
+import { numericRational, toNumber, fromNumber } from "../types/rational.js";
 
 /**
  * Extract the numeric value of a unit as a Rational.
  *
- * Since Unit stores its value as a number, this converts that number
- * to a rational approximation. Use this when you need exact arithmetic
- * on unit values.
+ * The result converts back to exactly the unit's value. To round to a nearby
+ * short fraction instead, use `unitToRationalPrecise`.
  *
  * @example
  * ```typescript
@@ -32,7 +31,7 @@ import { rational, toNumber, fromNumber } from "../types/rational.js";
 export function unitToRational<
   D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
 >(u: Unit<D>): Rational {
-  return rational(BigInt(Math.round(u.value * 1000000)), 1000000n);
+  return numericRational.fromNumber(u.value);
 }
 
 /**
@@ -62,7 +61,7 @@ export function rationalToUnit<
 /**
  * Convert a unit's value to a rational with a specific denominator bound.
  *
- * This gives more control over precision than the default unitToRational.
+ * Use this instead of unitToRational when you need a small denominator.
  *
  * @param u - The unit to convert
  * @param maxDenominator - Maximum denominator for the rational approximation
@@ -76,7 +75,8 @@ export function unitToRationalPrecise<
 /**
  * Scale a unit by a rational factor.
  *
- * Useful for exact scaling without floating-point accumulation.
+ * The factor is converted to a number first, so the result is rounded like any
+ * floating-point product.
  *
  * @example
  * ```typescript

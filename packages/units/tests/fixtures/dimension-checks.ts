@@ -7,11 +7,13 @@
  */
 import {
   Unit,
+  dimensionless,
   meters,
   seconds,
   kilograms,
   newtons,
   metersPerSecondSquared,
+  kilometers,
   type Mass,
   type Length,
   type Area,
@@ -46,6 +48,18 @@ export const g: Unit<Mass> = kilograms(2).mul(metersPerSecondSquared(3));
 // @ts-expect-error .to() target must have the same dimensions
 export const h = meters(1).to(seconds);
 
+// @ts-expect-error cannot order Length and Time
+export const k = meters(1) < seconds(1);
+
+// @ts-expect-error `+` is not defined for units
+export const l = meters(1) + meters(1);
+
+// @ts-expect-error .in() target must have the same dimensions
+export const m = meters(1).in(seconds);
+
+// @ts-expect-error a tolerance is a quantity, not a number
+export const n = meters(1).equals(meters(1), 0.1);
+
 // MU-20: exponent overflow must not saturate into a valid exponent.
 const L5 = meters(1).mul(meters(1)).mul(meters(1)).mul(meters(1)).mul(meters(1));
 const L6 = L5.mul(meters(1));
@@ -71,6 +85,10 @@ export const ok5 = newtons(1).add(kilograms(2).mul(metersPerSecondSquared(3)));
 export const ok6: Unit<Dimensionless> = meters(4).div(meters(2));
 export const ok7: Unit<Length> = meters(10).div(seconds(2)).mul(seconds(2));
 export const ok8 = L5.div(meters(1)).add(meters(1).mul(meters(1)).mul(meters(1)).mul(meters(1)));
+
+export const ok12: Unit<Velocity> = meters(1).mul(dimensionless(1).div(seconds(1)));
+export const ok10: boolean = meters(1) < kilometers(1);
+export const ok11: number = meters(1500).in(kilometers);
 
 // The runtime `units` fallback's dimension is statically unknown: it must stay
 // assignable to a specific dimension (it was, before MU-2, by accident).

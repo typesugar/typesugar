@@ -65,6 +65,7 @@ const CATEGORY_LABELS = {
   hkt: "Higher-Kinded Types",
   extension: "Extension Methods",
   operator: "Operators",
+  contract: "Contracts",
   "opt-out": "Opt-Out",
   internal: "Internal",
 };
@@ -87,7 +88,6 @@ const RESERVED_CODES = new Set([
   "TS9006",
   "TS9007",
   "TS9052",
-  "TS9060",
   "TS9061",
   "TS9062",
   "TS9063",

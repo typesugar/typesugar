@@ -12,7 +12,50 @@ import {
   createExtensionImportRule,
 } from "./diagnostic-suppression-rules.js";
 import { registerTypeclassMacros } from "./typeclass.js";
-import { globalResolutionScope } from "@typesugar/core";
+import {
+  globalRegistry,
+  globalResolutionScope,
+  defineLabeledBlockMacro,
+  defineAttributeMacro,
+} from "@typesugar/core";
+
+// PEP-066 §6: a label means a macro only through the file's imports, resolved
+// to a REGISTERED label macro (by package and export name). @typesugar/macros
+// can't import @typesugar/std or @typesugar/contracts (they depend on it), so
+// register stand-ins with the real macros' names, labels and syntax modules;
+// the rules key on those, never on expansion.
+for (const def of [
+  defineLabeledBlockMacro({
+    name: "matchSwitch",
+    label: "match",
+    statement: "switch",
+    syntaxModule: "@typesugar/std/syntax/match",
+    expand: (_ctx, main) => main,
+  }),
+  defineLabeledBlockMacro({
+    name: "letYield",
+    label: ["let", "seq"],
+    continuationLabels: ["yield", "pure", "return"],
+    syntaxModule: "@typesugar/std/syntax/do",
+    expand: (_ctx, main) => main,
+  }),
+  defineLabeledBlockMacro({
+    name: "parYield",
+    label: ["par", "all"],
+    continuationLabels: ["yield", "pure"],
+    syntaxModule: "@typesugar/std/syntax/do",
+    expand: (_ctx, main) => main,
+  }),
+  defineAttributeMacro({
+    name: "contract",
+    validTargets: ["function", "method"],
+    triggerLabels: ["requires", "ensures", "assert"],
+    syntaxModule: "@typesugar/contracts/syntax",
+    expand: (_ctx, _decorator, target) => target,
+  }),
+]) {
+  globalRegistry.register(def);
+}
 
 /**
  * Build an in-memory Program for `code` and return its semantic diagnostics.
@@ -864,7 +907,7 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
     const sf = program.getSourceFile(fileName)!;
     const diags = program
       .getSemanticDiagnostics(sf)
-      .filter((d) => d.code === 2304 || d.code === 7006);
+      .filter((d) => [2304, 2448, 2454, 7006, 7031, 2695].includes(d.code));
     return { program, sf, checker: program.getTypeChecker(), diags };
   }
 
@@ -914,6 +957,104 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
       { text: "missing", suppressed: false },
       { text: "result", suppressed: false },
     ]);
+  });
+
+  it("suppresses an untyped parameter that gets its type from the result, and no other", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `interface Row { readonly cells: number[]; readonly size: number }`,
+        `declare function call(f: unknown): boolean;`,
+        `declare const loose: any;`,
+        `export function f(): Row[] {`,
+        `  ensures: { result.every((own) => own.size > 0); }`,
+        `  ensures: { result.every((outer) => outer.cells.every((inner, at) => inner >= at)); }`,
+        `  ensures: { result.every(({ size }) => size > 0); }`,
+        `  ensures: { result[0]!.cells.slice(1).every(function (sliced) { return sliced > 0; }); }`,
+        `  ensures: (r) => { r.every((ofArrow) => ofArrow.size > 0); }`,
+        `  ensures: { call((passed) => passed); }`,
+        `  ensures: { loose.every((elsewhere) => elsewhere.cells.every((within) => within)); }`,
+        `  requires: { loose.every((required) => required); }`,
+        `  return loose.map((later) => later);`,
+        `}`,
+        `export function g(): Row[] {`,
+        `  ensures: (r) => { result.every((notBound) => notBound); }`,
+        `  return [];`,
+        `}`,
+      ].join("\n"),
+      "contract-callbacks"
+    );
+    const flagged = diags
+      .filter((d) => d.code === 7006 || d.code === 7031)
+      .map((d) => [
+        sf.text.slice(d.start!, d.start! + d.length!),
+        rule.shouldSuppress(d, checker, sf, { program }),
+      ]);
+    const ofResult = ["own", "outer", "inner", "at", "size", "sliced", "r", "ofArrow"];
+    const others = ["passed", "elsewhere", "within", "required", "later", "notBound"];
+    expect(Object.fromEntries(flagged)).toEqual({
+      ...Object.fromEntries(ofResult.map((name) => [name, true])),
+      ...Object.fromEntries(others.map((name) => [name, false])),
+    });
+  });
+
+  it("suppresses a use of result before the body declares its own, and of no other name", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `export function f(n: number): number {`,
+        `  ensures: { result > least; }`,
+        `  const least = 0;`,
+        `  const result = n + 1;`,
+        `  return result;`,
+        `}`,
+      ].join("\n"),
+      "contract-own-result"
+    );
+    const flagged = diags.map((d) => [
+      d.code,
+      sf.text.slice(d.start!, d.start! + d.length!),
+      rule.shouldSuppress(d, checker, sf, { program }),
+    ]);
+    expect(flagged).toEqual([
+      [2448, "result", true],
+      [2454, "result", true],
+      [2448, "least", false],
+      [2454, "least", false],
+    ]);
+  });
+
+  it("suppresses the unused left side of a condition's message, and of no other comma", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `export function f(n: number, m: number): number {`,
+        `  requires: { (n > 0, "n"); (n > 1, m); }`,
+        `  ensures: (r) => { (n > 2, "r"); }`,
+        `  if (n > 9) { assert: { ((n > 3), "a"); } }`,
+        `  other: { (n > 4, "o"); }`,
+        `  requires: { ((n > 5, m), "nested"); }`,
+        `  return (n > 6, m);`,
+        `}`,
+      ].join("\n"),
+      "contract-messages"
+    );
+    const suppressed = diags
+      .filter((d) => d.code === 2695)
+      .map((d) => [
+        sf.text.slice(d.start!, d.start! + d.length!),
+        rule.shouldSuppress(d, checker, sf, { program }),
+      ]);
+    expect(Object.fromEntries(suppressed)).toEqual({
+      "n > 0": true,
+      "n > 1": false,
+      "n > 2": true,
+      "(n > 3)": true,
+      "n > 4": false,
+      "n > 5": false,
+      "(n > 5, m)": true,
+      "n > 6": false,
+    });
   });
 });
 
@@ -1359,7 +1500,7 @@ export const after = name.length + top.length;
     expect(reported()).toEqual(["length", "top"]);
   });
 
-  it("suppresses TS2304 on the expression-position preprocessor's __letyield_N tag, right after the comprehension only", () => {
+  it("suppresses TS2304 on the expression-position preprocessor's __labelvalue_N tag, right after the comprehension only", () => {
     // The text arrow-comprehension-preprocess.ts serves for
     // \`(id) => let: {...} yield: ...\` and \`const r = let: {...}\`.
     const { diags, reported } = check(`import "./do.js";
@@ -1367,14 +1508,14 @@ ${DECLS}
 export const g = (id: number) => {
   let: { user << fetchUser(id); }
   yield: user.name;
-  return __letyield_0;
+  return __labelvalue_0;
 };
 let: { a << fetchAge("a"); }
-export const r = __letyield_1;
-export const elsewhere = __letyield_2;
+export const r = __labelvalue_1;
+export const elsewhere = __labelvalue_2;
 `);
     expect(diags.filter((d) => d.code === 2304).length).toBeGreaterThan(2);
-    expect(reported()).toEqual(["__letyield_2"]);
+    expect(reported()).toEqual(["__labelvalue_2"]);
   });
 
   it("reports an ordinary label, and a comprehension label not on a block", () => {
@@ -1391,7 +1532,7 @@ export function f(): void {
   });
 });
 
-describe("JSDocDeriveImport — an import a JSDoc @derive tag uses is not unused (audit F23)", () => {
+describe("JSDocDeriveImport — an import a JSDoc macro tag uses is not unused (audit F23)", () => {
   const rule = createJSDocDeriveImportRule();
 
   /** The unused-import diagnostics of `code` under noUnusedLocals, and which the rule hides. */
@@ -1460,6 +1601,67 @@ describe("JSDocDeriveImport — an import a JSDoc @derive tag uses is not unused
     );
     expect(r.kept.join(" ")).toContain("Ord");
     expect(r.kept.join(" ")).not.toMatch(/\bEq\b/);
+  });
+
+  it("reads the typeclass and every type an @impl or @instance tag spells", () => {
+    const r = unused(
+      [
+        `import { type Show, type Eq, Option } from "typesugar";`,
+        `import type { Point, Line } from "./shapes";`,
+        `/** @impl Show<Option<Point>[]> */`,
+        `export const showPoints = 1;`,
+        `/** @instance Eq<[Line, "Option"]> */`,
+        `export const eqLine = 1;`,
+      ].join("\n")
+    );
+    expect(r.codes.length).toBeGreaterThan(0);
+    expect(r.kept).toEqual([]);
+  });
+
+  it("does not take a property, a literal or prose in an @impl tag for a use", () => {
+    const r = unused(
+      [
+        `import { type Show } from "typesugar";`,
+        `import type { Point } from "./shapes";`,
+        `import type { Line } from "./shapes";`,
+        `import type { Circle } from "./shapes";`,
+        `/** @impl Show<{ Point: "Line" }> like Circle */`,
+        `export const show = 1;`,
+      ].join("\n")
+    );
+    expect(r.kept.join("\n")).toMatch(/Point[^]*Line[^]*Circle/);
+    expect(r.kept.join("\n")).not.toMatch(/Show/);
+  });
+
+  it("hides the report for a macro imported for its tag, on a local function too", () => {
+    const r = unused(
+      [
+        `import { typeclass, impl } from "typesugar";`,
+        `/** @typeclass */`,
+        `export interface Size<A> { size(a: A): number }`,
+        `export function outer() {`,
+        `  /** @impl Size<string> */`,
+        `  const sizeString = 1;`,
+        `  return sizeString;`,
+        `}`,
+      ].join("\n")
+    );
+    expect(r.codes).toContain(6192);
+    expect(r.kept.filter((text) => /typeclass|impl/.test(text))).toEqual([]);
+  });
+
+  it("keeps the report for an import that only shares a tag's name", () => {
+    const r = unused(
+      [
+        `import { deprecated } from "./notes";`,
+        `import { typeclass } from "./school";`,
+        `/** @deprecated */`,
+        `export const a = 1;`,
+        `/** @typeclass */`,
+        `export interface B<A> { x: A }`,
+      ].join("\n")
+    );
+    expect(r.kept.join("\n")).toMatch(/deprecated[^]*typeclass/);
   });
 
   it("keeps every report in a file with no @derive tag", () => {

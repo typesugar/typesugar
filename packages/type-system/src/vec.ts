@@ -19,7 +19,7 @@
  * // Create vectors with known length
  * const empty = Vec.empty<string>();           // Vec<string, 0>
  * const single = Vec.singleton("hello");       // Vec<string, 1>
- * const three = Vec.from(["a", "b", "c"]);    // Vec<string, 3> (length inferred from the tuple)
+ * const three = Vec.from(["a", "b", "c"]);    // Vec<string, 3> (length inferred from the literal)
  * const checked = Vec.from(arr, 3);            // Vec<T, 3> (length checked at runtime)
  *
  * // Operations preserve length information
@@ -47,7 +47,7 @@
  * For larger numbers, lengths are computed at runtime and encoded as `number`.
  */
 
-import { type Refined } from "./refined.js";
+import { unsafeFrozenRefine, type Frozen, type Refined } from "./refined.js";
 
 // ============================================================================
 // Type Arithmetic Utilities
@@ -203,10 +203,11 @@ type SubtractionTable = {
  * The length is tracked at the type level via the brand.
  *
  * The prover reads the fact below for a literal `N` (`Vec<number, 3>`).
+ * Every constructor freezes the array, so the length cannot change.
  * @refinement $.length === ${N}
  * @decidable compile-time constant
  */
-export type Vec<T, N extends number> = Refined<readonly T[], `Vec<${N}>`> & {
+export type Vec<T, N extends number> = Frozen<Refined<readonly T[], `Vec<${N}>`>> & {
   readonly length: N;
 };
 
@@ -225,9 +226,12 @@ export type VecBrand<N extends number> = `Vec<${N}>`;
 const VEC_BRAND = Symbol.for("@typesugar/type-system/Vec");
 
 /**
- * Check if a value is a Vec.
+ * Check if a value is a Vec. It looks at no elements, so it says of them only
+ * what the value's own type says: nothing, for one of type `unknown`.
  */
-export function isVec<T>(value: unknown): value is Vec<T, number> {
+export function isVec<T>(value: readonly T[]): value is Vec<T, number>;
+export function isVec(value: unknown): value is Vec<unknown, number>;
+export function isVec(value: unknown): value is Vec<unknown, number> {
   return Array.isArray(value) && (value as any)[VEC_BRAND] === true;
 }
 
@@ -255,7 +259,7 @@ function createVec<T, N extends number>(arr: readonly T[], expectedLength: N): V
 
   // TSP-6: freeze so `push`/`pop`/`splice`/index writes cannot break the
   // length invariant that the prover treats as a proven fact.
-  return Object.freeze(vec) as Vec<T, N>;
+  return unsafeFrozenRefine<Vec<T, N>>(vec);
 }
 
 /**
@@ -275,7 +279,7 @@ function unsafeVec<T, N extends number>(arr: T[]): Vec<T, N> {
     enumerable: false,
     writable: false,
   });
-  return Object.freeze(vec) as Vec<T, N>;
+  return unsafeFrozenRefine<Vec<T, N>>(vec);
 }
 
 // ============================================================================
@@ -285,15 +289,29 @@ function unsafeVec<T, N extends number>(arr: T[]): Vec<T, N> {
 /**
  * Create a Vec from an array.
  *
- * - `Vec.from([1, 2, 3])` — the length is inferred from the tuple type
- *   (`Vec<number, 3>`); a plain `number[]` gives `Vec<number, number>`.
+ * - `Vec.from([1, 2, 3])` — the length is inferred from an array literal or a
+ *   `readonly` tuple (`Vec<number, 3>`). A variable of type `number[]` or
+ *   `[number, number]` gives `Vec<number, number>`: `push` changes the length
+ *   of either, and not its type.
  * - `Vec.from(arr, 3)` — the length is checked at runtime (throws on mismatch).
  *
  * TSP-6: `from<T, N>(arr)` used to "check" `arr.length` against itself and
  * let `N` be inferred from the contextual return type, so
  * `const v: Vec<number, 3> = Vec.from([1, 2])` type-checked.
  */
-function vecFrom<A extends readonly unknown[] | []>(arr: A): Vec<A[number], A["length"]>;
+// First, for an array or tuple that is not `readonly`. A literal is not one
+// here: `const A` infers a `readonly` tuple for it, which makes the parameter
+// `never`, so it falls through to the next overload.
+function vecFrom<const A extends readonly unknown[]>(
+  arr: A & (A extends unknown[] ? unknown : never)
+): Vec<A[number], number>;
+// The condition is always true for a type that is known here. For a type
+// parameter it isn't decided, so a generic call takes the overload after it:
+// `T["length"]` would later be read from whatever tuple `T` turns out to be.
+function vecFrom<A extends readonly unknown[] | []>(
+  arr: A & (A extends readonly unknown[] ? unknown : never)
+): Vec<A[number], A["length"]>;
+function vecFrom<A extends readonly unknown[]>(arr: A): Vec<A[number], number>;
 function vecFrom<T, N extends number>(arr: readonly T[], length: N): Vec<T, N>;
 /**
  * @deprecated Explicit `Vec.from<T, N>(arr)` is an UNCHECKED assertion that
@@ -350,7 +368,11 @@ export const Vec = {
   from: vecFrom,
 
   /**
-   * Create a Vec from a tuple with inferred length.
+   * Create a Vec from its elements, with inferred length.
+   *
+   * Spreading a tuple trusts its type: after `t.push(3)` on a
+   * `[number, number]`, `Vec.tuple(...t)` is a `Vec<number, 2>` of three
+   * elements. Use `Vec.from(t, 2)`, which checks.
    *
    * @example
    * ```typescript

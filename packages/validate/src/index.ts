@@ -23,8 +23,9 @@ export function is(..._args: unknown[]): unknown {
 }
 
 /**
- * `assert<T>()` returns an assertion `(value: unknown) => T` that throws on
- * failure; `assert<T>(value)` asserts `value` immediately and returns it.
+ * `assert<T>()` returns an assertion `(value: unknown) => T` that throws a
+ * {@link ValidationFailedError} on failure; `assert<T>(value)` asserts `value`
+ * immediately and returns it.
  *
  * Also exported as {@link assertType}, which can sit next to
  * @typesugar/testing's `assert(cond)` in one file.
@@ -58,4 +59,5 @@ export function validate(..._args: unknown[]): unknown {
 }
 
 export * from "./types";
+export * from "./errors";
 export * from "./schema";

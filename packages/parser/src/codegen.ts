@@ -81,7 +81,7 @@ export function generateParserCode(rules: Map<string, GrammarRule>, startRule?: 
   lines.push(``);
 
   // Build the rules Map for the Grammar interface
-  lines.push(`  var __rules = new Map();`);
+  lines.push(`  var __rules = new globalThis.Map();`);
   for (const [name, rule] of rules) {
     lines.push(`  __rules.set(${JSON.stringify(name)}, ${JSON.stringify(rule)});`);
   }
@@ -266,7 +266,9 @@ function emitRepetition(
   lines.push(emitRule(rule, indent + "    "));
   lines.push(`${indent}  })(input, ${curPos});`);
   lines.push(`${indent}  if (!${rVar}.ok) break;`);
-  lines.push(`${indent}  if (${rVar}.pos === ${curPos}) break;`);
+  // An empty match counts towards `min` (`e+` is `e e*`), then ends the loop.
+  const enough = min > 0 ? ` && ${items}.length >= ${min}` : "";
+  lines.push(`${indent}  if (${rVar}.pos === ${curPos}${enough}) break;`);
   lines.push(`${indent}  ${items}.push(${rVar}.value);`);
   lines.push(`${indent}  ${curPos} = ${rVar}.pos;`);
   lines.push(`${indent}}`);

@@ -121,14 +121,86 @@ export function eqArray<A>(E: Eq<A>): Eq<A[]> {
   return {
     equals: (xs, ys) => {
       if (xs.length !== ys.length) return false;
-      return xs.every((x, i) => E.equals(x, ys[i]));
+      // Not `every`, which skips holes: [, 1] would equal [0, 1].
+      for (let i = 0; i < xs.length; i++) if (!E.equals(xs[i], ys[i])) return false;
+      return true;
     },
     notEquals: (xs, ys) => {
       if (xs.length !== ys.length) return true;
-      return xs.some((x, i) => E.notEquals(x, ys[i]));
+      for (let i = 0; i < xs.length; i++) if (E.notEquals(xs[i], ys[i])) return true;
+      return false;
     },
   };
 }
+
+/**
+ * Can `xs` and `ys` be paired off, each item with one equal to it? `eq` must
+ * be an equivalence, so any equal item will do as the partner.
+ */
+function samePairs<A>(xs: readonly A[], ys: readonly A[], eq: (x: A, y: A) => boolean): boolean {
+  if (xs.length !== ys.length) return false;
+  const left = ys.slice();
+  return xs.every((x) => {
+    const i = left.findIndex((y) => eq(x, y));
+    if (i === -1) return false;
+    left.splice(i, 1);
+    return true;
+  });
+}
+
+/**
+ * Eq for sets: the same size, and each element paired with one that `E` says
+ * is equal, in any order. The time is linear when equal elements are also the
+ * same to `Set` (primitives, shared references), quadratic otherwise.
+ */
+export function eqSet<A>(E: Eq<A>): Eq<Set<A>> {
+  return makeEq((xs, ys) => {
+    if (xs.size !== ys.size) return false;
+    // An element in both sets pairs with itself; only the others need a search.
+    const inBoth = (x: A): boolean => xs.has(x) && ys.has(x) && E.equals(x, x);
+    const only = (s: Set<A>): A[] => [...s].filter((x) => !inBoth(x));
+    return samePairs(only(xs), only(ys), E.equals);
+  });
+}
+
+/**
+ * Eq for maps: the same size, and each entry paired with one whose key is
+ * equal by `K` and whose value is equal by `V`, in any order. Linear when
+ * equal keys are also the same to `Map`, quadratic otherwise.
+ */
+export function eqMap<K, V>(EK: Eq<K>, EV: Eq<V>): Eq<Map<K, V>> {
+  return makeEq((xs, ys) => {
+    if (xs.size !== ys.size) return false;
+    const inBoth = (k: K): boolean =>
+      xs.has(k) && ys.has(k) && EK.equals(k, k) && EV.equals(xs.get(k)!, ys.get(k)!);
+    const only = (m: Map<K, V>): [K, V][] => [...m].filter(([k]) => !inBoth(k));
+    return samePairs(
+      only(xs),
+      only(ys),
+      ([k1, v1], [k2, v2]) => EK.equals(k1, k2) && EV.equals(v1, v2)
+    );
+  });
+}
+
+/**
+ * Eq for records: the same own enumerable string keys, in any order, with
+ * equal values. A key set to `undefined` is a key. The prototype is ignored,
+ * so a prototype-less record equals an object literal with the same entries.
+ */
+export function eqRecord<V, K extends string | number = string>(E: Eq<V>): Eq<Record<K, V>> {
+  return makeEq((a, b) => {
+    const keys = Object.keys(a) as K[];
+    return (
+      keys.length === Object.keys(b).length &&
+      keys.every((k) => Object.prototype.propertyIsEnumerable.call(b, k) && E.equals(a[k], b[k]))
+    );
+  });
+}
+
+/** Eq for byte arrays: the same length and the same bytes. */
+export const eqUint8Array: Eq<Uint8Array> = makeEq(
+  (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i])
+);
 
 // ============================================================================
 // Hash — Haskell Hashable, Rust Hash, Scala hashCode, Swift Hashable
@@ -211,6 +283,49 @@ export function hashArray<A>(H: Hash<A>): Hash<A[]> {
     },
   };
 }
+
+/** Spread the bits of a hash, so that adding hashes together loses little (murmur3's finalizer). */
+function mixHash(h: number): number {
+  h = Math.imul(h ^ (h >>> 16), 0x85ebca6b);
+  h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
+  return (h ^ (h >>> 16)) | 0;
+}
+
+/** One hash for items in any order. */
+function hashUnordered(hashes: readonly number[]): number {
+  return hashes.reduce((sum, h) => (sum + mixHash(h)) | 0, hashes.length);
+}
+
+const hashEntry = (key: number, value: number): number => (Math.imul(mixHash(key), 31) + value) | 0;
+
+/** Hash for sets, whatever the insertion order. Goes with `eqSet`. */
+export function hashSet<A>(H: Hash<A>): Hash<Set<A>> {
+  return { hash: (s) => hashUnordered([...s].map((x) => H.hash(x))) };
+}
+
+/** Hash for maps, whatever the insertion order. Goes with `eqMap`. */
+export function hashMap<K, V>(HK: Hash<K>, HV: Hash<V>): Hash<Map<K, V>> {
+  return {
+    hash: (m) => hashUnordered([...m].map(([k, v]) => hashEntry(HK.hash(k), HV.hash(v)))),
+  };
+}
+
+/** Hash for records (own enumerable string keys), whatever the key order. Goes with `eqRecord`. */
+export function hashRecord<V, K extends string | number = string>(H: Hash<V>): Hash<Record<K, V>> {
+  return {
+    hash: (r) =>
+      hashUnordered(Object.entries<V>(r).map(([k, v]) => hashEntry(hashString.hash(k), H.hash(v)))),
+  };
+}
+
+/** Hash for byte arrays. Goes with `eqUint8Array`. */
+export const hashUint8Array: Hash<Uint8Array> = {
+  hash: (a) => {
+    let h = 0x811c9dc5 | 0;
+    for (const byte of a) h = Math.imul(h ^ byte, 0x01000193);
+    return h;
+  },
+};
 
 // ============================================================================
 // Ord — Haskell Ord, Rust Ord, Scala Ordering
@@ -309,19 +424,8 @@ export const ordBoolean: Ord<boolean> = {
   greaterThanOrEqual: (a, b) => a || !b,
 };
 
-export const ordDate: Ord<Date> = {
-  equals: (a, b) => a.getTime() === b.getTime(),
-  notEquals: (a, b) => a.getTime() !== b.getTime(),
-  compare: (a, b) => {
-    const ta = a.getTime();
-    const tb = b.getTime();
-    return ta < tb ? LT : ta > tb ? GT : EQ_ORD;
-  },
-  lessThan: (a, b) => a.getTime() < b.getTime(),
-  lessThanOrEqual: (a, b) => a.getTime() <= b.getTime(),
-  greaterThan: (a, b) => a.getTime() > b.getTime(),
-  greaterThanOrEqual: (a, b) => a.getTime() >= b.getTime(),
-};
+/** Ord by time. An invalid date sorts after every other, and equals another invalid one, as NaN does in `ordNumber`. */
+export const ordDate: Ord<Date> = makeOrd((a, b) => compareNumber(a.getTime(), b.getTime()));
 
 /**
  * Create an Ord instance from a compare function.
@@ -687,10 +791,15 @@ export interface Integral<A> {
 
 export const integralNumber: Integral<number> = {
   div: (a, b) => Math.floor(a / b),
-  mod: (a, b) => ((a % b) + b) % b,
+  mod: (a, b) => {
+    const r = a % b;
+    // Adding `b` only when the signs differ keeps the rest exact. `+ 0` turns -0 into 0.
+    return r !== 0 && r < 0 !== b < 0 ? r + b : r + 0;
+  },
   divMod: (a, b) => {
-    const d = Math.floor(a / b);
-    return [d, a - d * b];
+    const m = integralNumber.mod(a, b);
+    const q = (a - m) / b;
+    return [Number.isFinite(q) ? Math.round(q) + 0 : Math.floor(a / b), m];
   },
   quot: (a, b) => Math.trunc(a / b),
   rem: (a, b) => a % b,
@@ -918,8 +1027,11 @@ export const debugBigInt: Debug<bigint> = {
   debug: (a) => `${a}n`,
 };
 
+/** toISOString throws for an invalid date. */
+const isoDate = (d: Date): string => (Number.isNaN(d.getTime()) ? "Invalid Date" : d.toISOString());
+
 export const debugDate: Debug<Date> = {
-  debug: (a) => `Date(${JSON.stringify(a.toISOString())})`,
+  debug: (a) => `Date(${JSON.stringify(isoDate(a))})`,
 };
 
 /**
@@ -980,7 +1092,7 @@ export const showNull: Show<null> = {
 };
 
 export const showDate: Show<Date> = {
-  show: (d) => `Date(${d.toISOString()})`,
+  show: (d) => `Date(${isoDate(d)})`,
 };
 
 export const showSymbol: Show<symbol> = {

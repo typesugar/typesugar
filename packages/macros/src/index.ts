@@ -159,13 +159,14 @@ export {
   extractBrandFromImpl,
   type InstanceExtractionContext,
 } from "./instance-extraction.js";
+export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
+export { activatedOperatorTypeclasses } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
+export { isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
   summonAllMacro,
-  isImplicitDefault,
   hasImplicitParams,
   getImplicitParamIndices,
-  valueParameters,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -407,7 +408,12 @@ export {
 } from "./extension.js";
 
 // --- Opaque type macro (PEP-012) ---
-export { opaqueAttribute, deriveOpaqueInterfaceRewrite } from "./opaque.js";
+export {
+  opaqueAttribute,
+  opaqueIdentityAttribute,
+  deriveOpaqueInterfaceRewrite,
+  opaqueTagType,
+} from "./opaque.js";
 
 // --- ADT macro (PEP-014) ---
 export { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
@@ -425,10 +431,11 @@ export {
   createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createJSDocDeriveImportRule,
+  createLabelImportRule,
   createExtensionImportRule,
   generatedValueNames,
   isDerivedValueSymbol,
-  activatedOperatorTypeclasses,
+  comprehensionBindSource,
 } from "./diagnostic-suppression-rules.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---

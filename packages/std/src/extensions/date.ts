@@ -14,6 +14,13 @@
  * - Most-requested JS/TS: relative time, format, add/subtract, diff, start/end of period
  */
 
+/** `new Date(...)` with local fields, which reads the years 0-99 as 1900-1999. This doesn't. */
+function localDate(year: number, month: number, day: number): Date {
+  const result = new Date(2000, 0, 1);
+  result.setFullYear(year, month, day);
+  return result;
+}
+
 // ============================================================================
 // Arithmetic
 // ============================================================================
@@ -59,6 +66,11 @@ export function addYears(date: Date, years: number): Date {
 // ============================================================================
 // Difference
 // ============================================================================
+
+// Two rules. Milliseconds to weeks are elapsed time, `a - b`, with a fraction: a
+// day is always 24 hours, so two midnights around a clock change are not a whole
+// number of days apart. Months and years count the calendar months and years
+// between the two local dates and ignore the rest: 31 Jan to 1 Feb is 1 month.
 
 export function diffInMilliseconds(a: Date, b: Date): number {
   return a.getTime() - b.getTime();
@@ -118,19 +130,19 @@ export function startOfWeek(date: Date, weekStartsOn: number = 0): Date {
 }
 
 export function startOfMonth(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth(), 1);
+  return localDate(date.getFullYear(), date.getMonth(), 1);
 }
 
 export function endOfMonth(date: Date): Date {
-  return new Date(date.getFullYear(), date.getMonth() + 1, 0, 23, 59, 59, 999);
+  return endOfDay(localDate(date.getFullYear(), date.getMonth() + 1, 0));
 }
 
 export function startOfYear(date: Date): Date {
-  return new Date(date.getFullYear(), 0, 1);
+  return localDate(date.getFullYear(), 0, 1);
 }
 
 export function endOfYear(date: Date): Date {
-  return new Date(date.getFullYear(), 11, 31, 23, 59, 59, 999);
+  return endOfDay(localDate(date.getFullYear(), 11, 31));
 }
 
 // ============================================================================
@@ -184,7 +196,8 @@ export function isWeekend(date: Date): boolean {
 }
 
 export function isWeekday(date: Date): boolean {
-  return !isWeekend(date);
+  const day = date.getDay();
+  return day >= 1 && day <= 5;
 }
 
 export function isLeapYear(date: Date): boolean {
@@ -196,22 +209,34 @@ export function isLeapYear(date: Date): boolean {
 // Formatting
 // ============================================================================
 
+const isInvalid = (date: Date): boolean => Number.isNaN(date.getTime());
+
+/** What `String(date)` gives for one. The formatters below return it too. */
+const INVALID = "Invalid Date";
+
+/** `3 hours ago`, `1 day from now`. */
 export function formatRelative(date: Date, now: Date = new Date()): string {
+  if (isInvalid(date) || isInvalid(now)) return INVALID;
   const diffMs = now.getTime() - date.getTime();
   const absDiff = Math.abs(diffMs);
   const future = diffMs < 0;
   const suffix = future ? "from now" : "ago";
+  const count = (unit: string, ms: number): string => {
+    const n = Math.floor(absDiff / ms);
+    return `${n} ${unit}${n === 1 ? "" : "s"} ${suffix}`;
+  };
 
   if (absDiff < 1000) return "just now";
-  if (absDiff < 60_000) return `${Math.floor(absDiff / 1000)} seconds ${suffix}`;
-  if (absDiff < 3_600_000) return `${Math.floor(absDiff / 60_000)} minutes ${suffix}`;
-  if (absDiff < 86_400_000) return `${Math.floor(absDiff / 3_600_000)} hours ${suffix}`;
-  if (absDiff < 2_592_000_000) return `${Math.floor(absDiff / 86_400_000)} days ${suffix}`;
-  if (absDiff < 31_536_000_000) return `${Math.floor(absDiff / 2_592_000_000)} months ${suffix}`;
-  return `${Math.floor(absDiff / 31_536_000_000)} years ${suffix}`;
+  if (absDiff < 60_000) return count("second", 1000);
+  if (absDiff < 3_600_000) return count("minute", 60_000);
+  if (absDiff < 86_400_000) return count("hour", 3_600_000);
+  if (absDiff < 2_592_000_000) return count("day", 86_400_000);
+  if (absDiff < 31_536_000_000) return count("month", 2_592_000_000);
+  return count("year", 31_536_000_000);
 }
 
 export function formatISO(date: Date): string {
+  if (isInvalid(date)) return INVALID;
   return date.toISOString();
 }
 
@@ -223,6 +248,7 @@ const pad2 = (n: number): string => String(n).padStart(2, "0");
 
 /** Local calendar date as `YYYY-MM-DD`. */
 export function formatDate(date: Date): string {
+  if (isInvalid(date)) return INVALID;
   const y = date.getFullYear();
   const year = y < 0 ? "-" + String(-y).padStart(4, "0") : String(y).padStart(4, "0");
   return `${year}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
@@ -230,11 +256,13 @@ export function formatDate(date: Date): string {
 
 /** Local time of day as `HH:MM:SS`. */
 export function formatTime(date: Date): string {
+  if (isInvalid(date)) return INVALID;
   return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`;
 }
 
 /** Local date and time as `YYYY-MM-DD HH:MM:SS`. */
 export function formatDateTime(date: Date): string {
+  if (isInvalid(date)) return INVALID;
   return `${formatDate(date)} ${formatTime(date)}`;
 }
 
@@ -262,7 +290,7 @@ export function weekOfYear(date: Date): number {
 }
 
 export function daysInMonth(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate();
+  return localDate(date.getFullYear(), date.getMonth() + 1, 0).getDate();
 }
 
 export function daysInYear(date: Date): number {
@@ -298,7 +326,9 @@ export function eachDay(start: Date, end: Date): Date[] {
   const last = startOfDay(end);
   while (current <= last) {
     result.push(new Date(current));
-    current = addDays(current, 1);
+    // Where a clock change skips midnight the day starts at 01:00, and addDays
+    // would keep that time for the days after it.
+    current = startOfDay(addDays(current, 1));
   }
   return result;
 }
@@ -336,7 +366,7 @@ export const DateExt = {
   isSameDay,
   isSameMonth,
   isSameYear,
-  isBetween: isBetweenDates,
+  isBetweenDates,
   isToday,
   isYesterday,
   isTomorrow,
@@ -353,7 +383,7 @@ export const DateExt = {
   daysInMonth,
   daysInYear,
   quarter,
-  clamp: clampDate,
+  clampDate,
   min: minDate,
   max: maxDate,
   eachDay,

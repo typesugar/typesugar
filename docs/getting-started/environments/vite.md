@@ -47,7 +47,7 @@ typesugar({
   // Enable verbose logging for debugging
   verbose: false,
 
-  // Files to transform: globs (picomatch) or RegExps; default /\.[jt]sx?$/.
+  // Files to transform: globs (picomatch) or RegExps; default /\.[cm]?[jt]sx?$/.
   // Relative globs resolve against Vite's root.
   include: ["src/**/*.ts", "src/**/*.tsx"],
 

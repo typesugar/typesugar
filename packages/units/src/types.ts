@@ -369,7 +369,6 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
 
   /**
    * Add two quantities with the same dimensions.
-   * Enables `unit1 + unit2` syntax via transformer operator rewriting.
    */
   add(other: Unit<D>): Unit<D> {
     return new Unit(this.value + other.value, this.symbol, this.displayFactor, this.displayOffset);
@@ -377,7 +376,6 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
 
   /**
    * Subtract two quantities with the same dimensions.
-   * Enables `unit1 - unit2` syntax via transformer operator rewriting.
    */
   sub(other: Unit<D>): Unit<D> {
     // A difference is a delta, so it is displayed without the zero offset
@@ -387,7 +385,6 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
 
   /**
    * Multiply by another unit (dimensions add).
-   * Enables `unit1 * unit2` syntax via transformer operator rewriting.
    */
   mul<D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>>(
     other: Unit<D2>
@@ -397,7 +394,6 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
 
   /**
    * Divide by another unit (dimensions subtract).
-   * Enables `unit1 / unit2` syntax via transformer operator rewriting.
    */
   div<D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>>(
     other: Unit<D2>
@@ -420,39 +416,61 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
   }
 
   /**
-   * Check equality with tolerance.
-   * Enables `unit1 === unit2` syntax via transformer operator rewriting.
+   * Whether two quantities are equal. By default only float rounding is
+   * ignored: they may differ by one part in 10¹² of the larger one, so nothing
+   * but zero equals zero. Pass a quantity to allow a fixed difference:
+   * `a.equals(b, millimeters(1))`. A temperature tolerance counts degrees.
    */
-  equals(other: Unit<D>, tolerance: number = 1e-10): boolean {
-    return Math.abs(this.value - other.value) < tolerance;
+  equals(other: Unit<D>, tolerance?: Unit<D>): boolean {
+    if (this.value === other.value) return true;
+    const difference = Math.abs(this.value - other.value);
+    // Also false for NaN, and for an infinity, which would scale the tolerance to infinity.
+    if (!Number.isFinite(difference)) return false;
+    const rounding = 1e-12 * Math.max(Math.abs(this.value), Math.abs(other.value));
+    const allowed = tolerance ? tolerance.value - tolerance.displayOffset : 0;
+    return difference <= allowed + rounding;
   }
 
   /**
-   * Convert to a different unit of the same dimensions.
+   * The same quantity, displayed in a different unit of the same dimensions.
    *
-   * Since all values are stored internally in SI base units, conversion works by
-   * dividing by the target unit's SI factor: `display_value = si_value / factor`.
-   *
-   * Note: For temperature, celsius and kelvin store values as-is (factor = 1),
-   * so `.to()` works correctly for temperature *differences* but NOT for absolute
-   * temperature conversion (which requires an offset).
+   * `value` stays the SI value, so the result works in further arithmetic. Use
+   * {@link in} to get the number of target units.
    *
    * @param targetConstructor - A unit constructor function (e.g., kilometers, miles)
-   * @returns A new Unit with the value expressed in the target unit
+   * @returns The same quantity, printed in the target unit
    *
    * @example
    * ```typescript
-   * meters(1000).to(kilometers) // → Unit(1, "km")
-   * hours(2).to(minutes)        // → Unit(120, "min")
+   * meters(1000).to(kilometers).toString() // → "1 km"
+   * meters(1000).to(kilometers).value      // → 1000, still meters
    * ```
    */
   to(targetConstructor: (v: number) => Unit<D>): Unit<D> {
-    const atZero = targetConstructor(0);
-    const atOne = targetConstructor(1);
-    const factor = atOne.value - atZero.value;
-    const offset = atZero.value;
-    const convertedValue = (this.value - offset) / factor;
-    return new Unit(convertedValue, atOne.symbol);
+    const { factor, offset } = scaleOf(targetConstructor);
+    return new Unit(this.value, targetConstructor(1).symbol, factor, offset);
+  }
+
+  /**
+   * The number of `unit`s in this quantity.
+   *
+   * @example
+   * ```typescript
+   * meters(1500).in(kilometers) // → 1.5
+   * celsius(100).in(fahrenheit) // → 212, give or take float rounding
+   * ```
+   */
+  in(unit: (v: number) => Unit<D>): number {
+    const { factor, offset } = scaleOf(unit);
+    return (this.value - offset) / factor;
+  }
+
+  /**
+   * Makes `<`, `>`, `<=` and `>=` compare SI values. Without it JavaScript
+   * compares the `toString()` texts, where "10 m" sorts before "9 m".
+   */
+  [Symbol.toPrimitive](hint: string): number | string {
+    return hint === "number" ? this.value : this.toString();
   }
 
   /**
@@ -463,16 +481,42 @@ export class Unit<D extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, D
   toString(): string {
     let shown = this.value;
     if (this.displayFactor !== 1 || this.displayOffset !== 0) {
+      shown = (this.value - this.displayOffset) / this.displayFactor;
+      if (this.displayOffset !== 0) {
+        // Subtracting the offset leaves an error of a few of its last binary
+        // digits, whatever the size of the result.
+        const noise = Math.abs(this.displayOffset / this.displayFactor) * 2 * Number.EPSILON;
+        const decimals = Math.floor(-Math.log10(noise));
+        shown = Number(shown.toFixed(Math.min(100, Math.max(0, decimals))));
+      }
       // Round away the float noise of SI → display (100 / 3.6 * 3.6).
-      shown = Number(((this.value - this.displayOffset) / this.displayFactor).toPrecision(15));
+      shown = Number(shown.toPrecision(15));
     }
     return this.symbol ? `${shown} ${this.symbol}` : `${shown}`;
   }
 }
 
+/**
+ * A unit's size and zero in SI units, measured by calling its constructor, so a
+ * caller's own constructor works without display arguments. An offset adds float
+ * noise to the measured factor, so a declared one is preferred and the
+ * measurement takes a large step.
+ */
+function scaleOf(unit: (v: number) => Unit<any>): { factor: number; offset: number } {
+  const offset = unit(0).value;
+  const one = unit(1);
+  if (offset === 0) return { factor: one.value, offset };
+  if (one.displayOffset === offset) return { factor: one.displayFactor, offset };
+  const step = 2 ** 20;
+  return { factor: (unit(step).value - offset) / step, offset };
+}
+
 // ============================================================================
 // Unit Constructors
 // ============================================================================
+
+// A plain number, such as a ratio
+export const dimensionless = (v: number): Unit<Dimensionless> => new Unit(v);
 
 // Length
 export const meters = (v: number): Unit<Length> => new Unit(v, "m");
@@ -487,7 +531,7 @@ export const miles = (v: number): Unit<Length> => new Unit(v * 1609.344, "mi", 1
 export const kilograms = (v: number): Unit<Mass> => new Unit(v, "kg");
 export const grams = (v: number): Unit<Mass> => new Unit(v / 1000, "g", 1 / 1000);
 export const milligrams = (v: number): Unit<Mass> => new Unit(v / 1e6, "mg", 1 / 1e6);
-export const pounds = (v: number): Unit<Mass> => new Unit(v * 0.453592, "lb", 0.453592);
+export const pounds = (v: number): Unit<Mass> => new Unit(v * 0.45359237, "lb", 0.45359237);
 
 // Time
 export const seconds = (v: number): Unit<Time> => new Unit(v, "s");
@@ -555,13 +599,3 @@ export type SameDimensions<
   D1 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
   D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
 > = D1 extends D2 ? (D2 extends D1 ? true : false) : false;
-
-/**
- * Assert at compile time that dimensions are equal
- */
-export function assertSameDimensions<
-  D1 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
-  D2 extends Dimensions<DimExp, DimExp, DimExp, DimExp, DimExp, DimExp, DimExp>,
->(_a: Unit<D1>, _b: Unit<D2>): SameDimensions<D1, D2> {
-  return true as SameDimensions<D1, D2>;
-}

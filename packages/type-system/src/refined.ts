@@ -17,8 +17,11 @@
  *    `type Port = Refined<number, "Port", (n: number) => n >= 1 && n <= 65535>`
  *
  * 2. Create refined values:
- *    - `refine<Port>(8080)` — compile-time validated if literal, runtime checked otherwise
- *    - `unsafeRefine<Port>(n)` — bypass validation (escape hatch)
+ *    - `Port.refine(8080)`: checked at run time; throws if it is not a Port
+ *    - `unsafeRefine<Port>(n)`: not checked (the explicit escape hatch)
+ *
+ *    A refinement of an object or array that must stay true is
+ *    `frozen(refinement(...))`, which freezes the value.
  *
  * 3. Use refined values:
  *    - Refined<number, "Port"> is assignable to number (widening)
@@ -52,9 +55,9 @@
  * listen(isPort.refine(8080)); // OK
  * ```
  *
- * The `refine` / `unsafeRefine` macro definitions live in the package's
- * `./macros` entry (loaded by the transformer at build time). This module is
- * runtime-only and does NOT import `typescript`.
+ * The `unsafeRefine` macro and the check on casts to refined types live in the
+ * package's `./macros` entry (loaded by the transformer at build time). This
+ * module is runtime-only and does NOT import `typescript`.
  */
 
 // ============================================================================
@@ -63,6 +66,9 @@
 
 /** Brand symbol for refinement types */
 declare const __refined__: unique symbol;
+
+/** Key of the marker that {@link Frozen} adds */
+declare const __frozen__: unique symbol;
 
 /**
  * A refined type — Base type with a brand that encodes the refinement.
@@ -74,15 +80,79 @@ export type Refined<Base, Brand extends string> = Base & {
 };
 
 /**
+ * Says that a value was frozen when it was made. A class with a private member,
+ * because TypeScript drops those from `{ ...value }` and from mapped types
+ * (`Required<T>`, `Omit<T, K>`), whose values are not frozen, and because
+ * another declaration of the same members is not assignable to it.
+ */
+declare class FrozenMark {
+  private readonly [__frozen__]: true;
+}
+
+/**
+ * An object or array that freezing fixes: not one that keeps its contents where
+ * freezing doesn't reach (`Map`, `Set`, `Date`, a typed array). The bound of a
+ * `Base` that gets a brand: with {@link Freezable}, which excludes brands, the
+ * refined type would be `never`.
+ */
+type FixedByFreezing = object & {
+  /** `Map`, `Set`, `Promise`, `ArrayBuffer`, `Uint8Array`, ... have one. */
+  readonly [Symbol.toStringTag]?: never;
+  /** `Date` has one. */
+  readonly [Symbol.toPrimitive]?: never;
+  /** A function has one. `Readonly` of it couldn't be called. */
+  readonly [Symbol.hasInstance]?: never;
+};
+
+/**
+ * What {@link freeze} and {@link frozen} take: an object or array, but not one
+ * that keeps its contents where freezing doesn't reach (`Map`, `Set`, `Date`, a
+ * typed array), and not a {@link Refined} one, which may have changed since it
+ * was tested. The bound for a type parameter that is frozen:
+ * `<T extends Freezable>(x: T): Frozen<T>`.
+ */
+export type Freezable = FixedByFreezing & {
+  readonly [__refined__]?: never;
+};
+
+/**
+ * An object or array that was frozen when it was made: `Readonly<T>`, and
+ * nothing that is not frozen can be passed for it. Made by {@link freeze}, or
+ * from a refinement by {@link frozen}.
+ *
+ * Only such a type lets the contracts prover rely on what an object or array
+ * says of itself, or an array's type of its elements.
+ *
+ * Freezing fixes the value's own properties, not what they refer to.
+ *
+ * @example
+ * ```typescript
+ * type Interval = Frozen<Refined<{ lo: number; hi: number }, "Interval">>;
+ * type Levels = Frozen<Positive[]>;
+ * ```
+ */
+export type Frozen<T extends FixedByFreezing> = (T extends FrozenMark
+  ? T
+  : T extends { readonly [__refined__]: infer Brand extends string }
+    ? // The base alone: `Readonly` of an array with a brand is not an array.
+      T extends Refined<infer Base, Brand>
+      ? Refined<Readonly<Base>, Brand>
+      : never
+    : Readonly<T>) &
+  FrozenMark;
+
+/**
  * Extract the base type from a Refined type.
  */
 export type BaseOf<T> = T extends { readonly [__refined__]: infer Brand extends string }
   ? // Matched against the exact brand, so the brand member is removed from
     // the intersection and Base is what is left. Against `string`, the
     // literal brand did not match and Base was the whole refined type.
-    T extends Refined<infer Base, Brand>
+    T extends Refined<infer Base, Brand> & FrozenMark
     ? Base
-    : never
+    : T extends Refined<infer Base, Brand>
+      ? Base
+      : never
   : T;
 
 /**
@@ -93,10 +163,16 @@ export interface Refinement<Base, Brand extends string> {
   /** Validate and refine a value. Throws if the predicate fails. */
   readonly refine: (value: Base) => Refined<Base, Brand>;
 
-  /** Check if a value satisfies the refinement without throwing. */
+  /**
+   * Check if a value satisfies the refinement without throwing.
+   * @pure
+   */
   readonly is: (value: Base) => value is Refined<Base, Brand>;
 
-  /** Refine a value, returning undefined if validation fails. */
+  /**
+   * Refine a value, returning undefined if validation fails.
+   * @pure
+   */
   readonly from: (value: Base) => Refined<Base, Brand> | undefined;
 
   /** Refine a value, returning a Result-like object. */
@@ -106,6 +182,36 @@ export interface Refinement<Base, Brand extends string> {
 
   /** The brand name for error messages. */
   readonly brand: Brand;
+
+  /** Not a {@link FrozenRefinement}, whose `is` asks for more than its predicate. */
+  readonly freezes?: never;
+}
+
+/** A refinement whose values are frozen. Made by {@link frozen}. */
+export interface FrozenRefinement<Base extends FixedByFreezing, Brand extends string> {
+  /** Test `value` and freeze it. Throws, and freezes nothing, if the predicate fails. */
+  readonly refine: (value: Readonly<Base>) => Frozen<Refined<Base, Brand>>;
+
+  /**
+   * Is `value` frozen already, and does it satisfy the predicate? Freezes nothing.
+   * @pure
+   */
+  readonly is: (
+    value: Readonly<Base> | Frozen<Refined<Base, Brand>>
+  ) => value is Frozen<Refined<Base, Brand>>;
+
+  /** Test `value` and freeze it, or return undefined, and freeze nothing, if it fails. */
+  readonly from: (value: Readonly<Base>) => Frozen<Refined<Base, Brand>> | undefined;
+
+  /** Like `from`, returning a Result-like object. */
+  readonly safe: (
+    value: Readonly<Base>
+  ) => { ok: true; value: Frozen<Refined<Base, Brand>> } | { ok: false; error: string };
+
+  /** The brand name for error messages. */
+  readonly brand: Brand;
+
+  readonly freezes: true;
 }
 
 /**
@@ -162,7 +268,114 @@ export function refinement<Base, Brand extends string>(
 }
 
 /**
+ * Make a refinement of an object or array freeze its values.
+ *
+ * `refine`, `from` and `safe` freeze the value they are given, and return it.
+ * Give them a copy (`Interval.refine({ ...raw })`) to go on changing the original.
+ *
+ * @example
+ * ```typescript
+ * /** @refinement $.lo <= $.hi *\/
+ * type Interval = Frozen<Refined<{ lo: number; hi: number }, "Interval">>;
+ * const Interval = frozen(
+ *   refinement<{ lo: number; hi: number }, "Interval">((i) => i.lo <= i.hi, "Interval")
+ * );
+ *
+ * const i = Interval.refine({ lo: 0, hi: 10 });
+ * i.hi = -5; // error: hi is read-only
+ * ```
+ */
+export function frozen<Base extends Freezable, Brand extends string>(
+  refinement: Refinement<Base, Brand>
+): FrozenRefinement<Base, Brand> {
+  const { brand, refine, is, from, safe } = refinement as unknown as Refinement<
+    Readonly<Base>,
+    Brand
+  >;
+  const freezeRefined = (value: object) => Object.freeze(value) as Frozen<Refined<Base, Brand>>;
+  return {
+    brand,
+    freezes: true,
+    refine: (value) => freezeRefined(refine(value)),
+    is: (value): value is Frozen<Refined<Base, Brand>> =>
+      Object.isFrozen(value) && is(value as Readonly<Base>),
+    from(value) {
+      const passed = from(value);
+      return passed && freezeRefined(passed);
+    },
+    safe(value) {
+      const result = safe(value);
+      return result.ok ? { ok: true, value: freezeRefined(result.value) } : result;
+    },
+  };
+}
+
+/**
+ * Freeze an object or array, which gives it the type {@link Frozen}. It freezes
+ * `value` itself, as `Object.freeze` does: give it a copy (`freeze([...xs])`)
+ * to go on changing the original.
+ *
+ * Not for a value that a refinement made, which may have changed since it was
+ * tested: make the refinement {@link frozen} instead.
+ *
+ * @example
+ * ```typescript
+ * const levels = freeze([3, 5].map((n) => Positive.refine(n))); // Frozen<Positive[]>
+ * levels.push(-1); // error: levels is read-only
+ * ```
+ */
+export function freeze<T extends Freezable>(value: T): Frozen<T> {
+  return Object.freeze(value) as Frozen<T>;
+}
+
+/** What {@link unsafeRefine} takes for a {@link Frozen} type: nothing. */
+export interface UseUnsafeFrozenRefine {
+  readonly [__frozen__]: never;
+}
+
+/**
+ * Give `value` the refined type `T` without checking it.
+ *
+ * This is the one unchecked way to make a refined value; a cast (`x as
+ * Positive`) is an error. The contracts prover removes checks that the type
+ * implies, so use it only where you know that the value satisfies the type,
+ * and `typesugar check --contracts-report` lists every use. For a
+ * {@link Frozen} type, use {@link unsafeFrozenRefine}.
+ *
+ * Under the transformer it compiles to `value`.
+ * @pure
+ *
+ * @example
+ * ```typescript
+ * const port = unsafeRefine<Port>(server.address().port); // the OS chose it
+ * ```
+ */
+export function unsafeRefine<T extends Refined<unknown, string>>(
+  value: T extends FrozenMark ? UseUnsafeFrozenRefine : BaseOf<T>
+): T {
+  return value as unknown as T;
+}
+
+/**
+ * Freeze `value` and give it the {@link Frozen} refined type `T`, without
+ * testing it. {@link unsafeRefine} for types that are frozen; the same report
+ * lists it.
+ *
+ * @example
+ * ```typescript
+ * const week = unsafeFrozenRefine<Interval>({ lo: 0, hi: 6 }); // written here, so it holds
+ * ```
+ */
+export function unsafeFrozenRefine<T extends Refined<object, string> & FrozenMark>(
+  value: BaseOf<T>
+): T {
+  return Object.freeze(value) as unknown as T;
+}
+
+/**
  * Compose two refinements — the value must satisfy both predicates.
+ *
+ * Compose first, then freeze: `frozen(composeRefinements(A, B, "Both"))`.
  *
  * @example
  * ```typescript
@@ -204,7 +417,9 @@ export function composeRefinements<Base, B1 extends string, B2 extends string, B
  * ```
  */
 export function widen<Target extends Refined<any, string>>(
-  value: Refined<BaseOf<Target>, string>
+  value: Target extends FrozenMark
+    ? Refined<BaseOf<Target>, string> & FrozenMark
+    : Refined<BaseOf<Target>, string>
 ): Target {
   return value as unknown as Target;
 }
@@ -222,11 +437,20 @@ export function widen<Target extends Refined<any, string>>(
  * const pos = widenTo(Negative.refine(-1), Positive);
  * ```
  */
+export function widenTo<
+  Base extends FixedByFreezing,
+  FromBrand extends string,
+  ToBrand extends string,
+>(
+  value: Refined<Readonly<Base>, FromBrand> & FrozenMark,
+  target: FrozenRefinement<Base, ToBrand>
+): Frozen<Refined<Base, ToBrand>>;
 export function widenTo<FromBase, FromBrand extends string, ToBrand extends string>(
   value: Refined<FromBase, FromBrand>,
-  _target: Refinement<FromBase, ToBrand>
-): Refined<FromBase, ToBrand> {
-  return value as unknown as Refined<FromBase, ToBrand>;
+  target: Refinement<FromBase, ToBrand>
+): Refined<FromBase, ToBrand>;
+export function widenTo(value: unknown, _target: unknown): unknown {
+  return value;
 }
 
 // ============================================================================
@@ -248,6 +472,11 @@ export function widenTo<FromBase, FromBrand extends string, ToBrand extends stri
 //   (names resolved from this declaration's scope, each to a refined type).
 //   Their facts hold too.
 // - `@decidable <level> [strategy]`: how the predicate is decided.
+//
+// A refinement of an object or array gives the prover facts only if it is
+// `Frozen`.
+//
+// A predicate may name only `$`, `${N}` and standard globals.
 //
 // The predicates are the prover's simplified forms; the runtime refinements
 // below may check more (e.g. `Number.isInteger`).
@@ -432,11 +661,16 @@ export const Uuid = refinement<string, "Uuid">(
 );
 
 // --- Array refinements ---
+//
+// These stay mutable (`xs.pop()` is legal on a NonEmptyArray), so what was
+// checked when the value was refined may no longer hold where it is used: the
+// prover takes no facts from them and the length check runs. `Vec` is a
+// `Frozen`, so its length is a fact.
 
 /**
  * Non-empty array.
  * @refinement $.length > 0
- * @decidable compile-time constant
+ * @decidable runtime
  */
 export type NonEmptyArray<T> = Refined<T[], "NonEmptyArray">;
 export function NonEmptyArray<T>(): Refinement<T[], "NonEmptyArray"> {
@@ -448,7 +682,7 @@ export function NonEmptyArray<T>(): Refinement<T[], "NonEmptyArray"> {
 /**
  * Array of at most `N` elements.
  * @refinement $.length <= ${N}
- * @decidable compile-time linear
+ * @decidable runtime
  */
 export type MaxLength<T, N extends number = number> = Refined<T[], `MaxLength<${N}>`>;
 export function MaxLength<T, N extends number = number>(
@@ -460,7 +694,7 @@ export function MaxLength<T, N extends number = number>(
 /**
  * Array of at least `N` elements.
  * @refinement $.length >= ${N}
- * @decidable compile-time linear
+ * @decidable runtime
  */
 export type MinLength<T, N extends number = number> = Refined<T[], `MinLength<${N}>`>;
 export function MinLength<T, N extends number = number>(

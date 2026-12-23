@@ -1,5 +1,5 @@
 import type { Codec, FieldMeta, Schema } from "./types.js";
-import { defineSchema, validateSchema } from "./schema.js";
+import { assertValidSchema, defineSchema } from "./schema.js";
 import { createJsonCodec } from "./json-codec.js";
 import { createBinaryCodec, type FieldLayout } from "./binary-codec.js";
 
@@ -59,15 +59,10 @@ export class SchemaBuilder<T> {
     const s = defineSchema(this._name, {
       version: this._version,
       format: this._format,
-      fields: this._fields,
+      fields: [...this._fields],
     });
 
-    const errors = validateSchema(s);
-    if (errors.length > 0) {
-      const messages = errors.map((e) => `  ${e.field}: ${e.message}`);
-      throw new Error(`Schema "${this._name}" validation failed:\n${messages.join("\n")}`);
-    }
-
+    assertValidSchema(s);
     return s;
   }
 

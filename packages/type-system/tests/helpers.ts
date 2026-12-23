@@ -50,11 +50,14 @@ export function run(code: string, extra: Record<string, unknown> = {}): Record<s
 }
 
 /**
- * Type-check a snippet that imports from `@typesugar/type-system` (resolved to
- * this package's src via `paths`). Returns the semantic error messages.
+ * Type-check snippets that import from `@typesugar/type-system` (resolved to
+ * this package's src via `paths`), each a module of its own in one program.
+ * Returns the semantic error messages of each.
  */
-export function typeErrors(src: string): string[] {
-  const fileName = path.join(PKG_DIR, `__ts_typecheck_input_${counter++}.ts`);
+export function typeErrorsOf(sources: readonly string[]): string[][] {
+  const files = new Map(
+    sources.map((src) => [path.join(PKG_DIR, `__ts_typecheck_input_${counter++}.ts`), src])
+  );
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
@@ -67,12 +70,19 @@ export function typeErrors(src: string): string[] {
   };
   const host = ts.createCompilerHost(options);
   const orig = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lang, ...rest) =>
-    path.resolve(f) === fileName ? ts.createSourceFile(f, src, lang, true) : orig(f, lang, ...rest);
+  host.getSourceFile = (f, lang, ...rest) => {
+    const src = files.get(path.resolve(f));
+    return src === undefined ? orig(f, lang, ...rest) : ts.createSourceFile(f, src, lang, true);
+  };
   const origExists = host.fileExists.bind(host);
-  host.fileExists = (f) => path.resolve(f) === fileName || origExists(f);
-  const program = ts.createProgram([fileName], options, host);
-  return ts
-    .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
-    .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+  host.fileExists = (f) => files.has(path.resolve(f)) || origExists(f);
+  const program = ts.createProgram([...files.keys()], options, host);
+  return [...files.keys()].map((fileName) =>
+    ts
+      .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"))
+  );
 }
+
+/** The same for one snippet. */
+export const typeErrors = (src: string): string[] => typeErrorsOf([src])[0];

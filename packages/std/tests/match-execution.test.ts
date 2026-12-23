@@ -786,7 +786,7 @@ export const f = (r: Result<number, C | D>) =>
   match(r).case(Ok(v)).then("ok").case(Err({ kind: "c", x })).then("c").case(Err({ kind: "d" })).then("d");`,
           {
             fileName: path.resolve(here, "__match_f19_old_fields.ts"),
-            compilerOptions: { strictNullChecks: true, useDefineForClassFields: false },
+            compilerOptions: { strictNullChecks: true, useDefineForClassFields: false, types: [] },
           }
         );
         const msgs = (old.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
@@ -838,7 +838,7 @@ export const f = (s: S) =>
             fileName: path.resolve(here, "__match_f19_tree_strict.ts"),
             strictOutput: true,
             // Nested object patterns count only under strictNullChecks.
-            compilerOptions: { strict: true },
+            compilerOptions: { strict: true, types: [] },
           }
         );
         const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
@@ -858,7 +858,7 @@ export const g = (t: T) =>
             fileName: path.resolve(here, "__match_f19_strict.ts"),
             strictOutput: true,
             // Nested object patterns count only under strictNullChecks.
-            compilerOptions: { strict: true },
+            compilerOptions: { strict: true, types: [] },
           }
         );
         const msgs = (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
@@ -922,6 +922,7 @@ export const f = (r: Result<number, string>) => match(r).case(Ok(1)).then(1).cas
         const out = transformCode(code, {
           fileName: path.resolve(here, `__match_f16_${name}.ts`),
           strictOutput: true,
+          compilerOptions: { types: [] },
         });
         return (out.diagnostics ?? []).map((d: { message?: string }) => String(d.message));
       };
@@ -1179,6 +1180,13 @@ describe("runtime match (#6, #17)", () => {
     expect(
       runtimeMatch({ kind: "constructor" } as { kind: string }, { _: () => "fb" } as never)
     ).toBe("fb");
+  });
+
+  it("matches a function that carries a tag, and never by the function's own name", () => {
+    const tagged = Object.assign(function b() {}, { kind: "a" as const });
+    expect(runtimeMatch(tagged, { a: (f) => f === tagged })).toBe(true);
+    expect(runtimeMatch(tagged as never, { b: () => 1, _: () => 0 } as never)).toBe(0);
+    expect(runtimeMatch(tagged as never, { b: () => 1 } as never, "name" as never)).toBe(1);
   });
 
   it("MatchError.throw exists and throws a MatchError", () => {

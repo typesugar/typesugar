@@ -45,17 +45,17 @@ describe("Polynomial", () => {
     });
 
     it("creates constant polynomial", () => {
-      const p = constant(5);
+      const p = constant(5, N);
       expect(p.coeffs).toEqual([5]);
     });
 
     it("constant zero is empty", () => {
-      const p = constant(0);
+      const p = constant(0, N);
       expect(p.coeffs).toEqual([]);
     });
 
     it("creates monomial", () => {
-      const p = monomial(3, 2, 0);
+      const p = monomial(3, 2, N);
       expect(p.coeffs).toEqual([0, 0, 3]);
     });
 
@@ -110,7 +110,7 @@ describe("Polynomial", () => {
     });
 
     it("evaluates constant polynomial", () => {
-      const p = constant(5);
+      const p = constant(5, N);
       expect(evaluate(p, 100, N)).toBe(5);
     });
 
@@ -178,7 +178,7 @@ describe("Polynomial", () => {
     });
 
     it("derivative of constant is zero", () => {
-      const p = constant(5);
+      const p = constant(5, N);
       expect(isZeroPoly(derivative(p, N))).toBe(true);
     });
 

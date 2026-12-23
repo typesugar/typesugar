@@ -126,16 +126,25 @@ function layerInfosOf(
 }
 
 /**
- * Get a stable name for a layer expression (for graph building and diagnostics).
+ * The name of the layer at `index`, for the graph and for messages. The graph
+ * tells layers apart by it, so two arguments share a name only when they are
+ * the same reference: an identifier or a dotted path (`db.live`) is its own
+ * name, and any other expression is named by its position.
  */
-function getLayerExprName(expr: ts.Expression): string {
-  if (ts.isIdentifier(expr)) {
-    return expr.text;
-  }
-  if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.name)) {
-    return expr.name.text;
-  }
-  return `<anonymous layer>`;
+function getLayerExprName(expr: ts.Expression, index: number): string {
+  return dottedPath(expr) ?? `<layer argument ${index + 1}>`;
+}
+
+function dottedPath(expr: ts.Expression): string | undefined {
+  if (ts.isIdentifier(expr)) return expr.text;
+  if (!ts.isPropertyAccessExpression(expr) || !ts.isIdentifier(expr.name)) return undefined;
+  const base = dottedPath(expr.expression);
+  return base === undefined ? undefined : `${base}.${expr.name.text}`;
+}
+
+/** Each layer's name once: a layer has an entry for every service it provides. */
+function layerNames(infos: readonly LayerInfo[]): string[] {
+  return [...new Set(infos.map((l) => l.name))];
 }
 
 /**
@@ -211,8 +220,8 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
     const providedLayers: LayerInfo[] = [];
     const layerExprMap = new Map<string, ts.Expression>();
 
-    for (const layerArg of layerArgs) {
-      const name = getLayerExprName(layerArg);
+    for (const [index, layerArg] of layerArgs.entries()) {
+      const name = getLayerExprName(layerArg, index);
       const infos = layerInfosOf(ctx, layerArg, name, ids);
 
       if (infos) {
@@ -260,9 +269,7 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
       if (resolution.missing.length > 0) {
         for (const m of resolution.missing) {
           // Which provided layers require this missing service
-          const requiredBy = providedLayers
-            .filter((l) => l.requires.includes(m))
-            .map((l) => l.name);
+          const requiredBy = layerNames(providedLayers.filter((l) => l.requires.includes(m)));
           const diag = reportEffectDiagnostic(ctx, EFFECT001).at(callExpr).withArgs({ service: m });
           if (requiredBy.length > 0) diag.note(`required by ${requiredBy.join(", ")}`);
           diag.help(`Add a layer providing ${m} to the layerMake<R>() arguments.`).emit();
@@ -271,7 +278,7 @@ export const layerMakeMacro: ExpressionMacro = defineExpressionMacro({
       }
 
       if (resolution.unused.length > 0) {
-        const unusedNames = resolution.unused.map((l) => l.name).join(", ");
+        const unusedNames = layerNames(resolution.unused).join(", ");
         ctx.reportWarning(callExpr, `Unused layers (provided but not required): ${unusedNames}`);
       }
 
@@ -309,8 +316,13 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
 /**
  * Runtime placeholder for layerMake macro.
  * The compiler plugin replaces this with the composed Layer expression.
+ *
+ * Before expansion its type is a layer that provides `R` and cannot fail. Only
+ * the expanded code (`typesugar check --strict`) shows what else the layers
+ * provide, the errors they can fail with, and the tag class that an `@service`
+ * interface in `R` stands for.
  */
-export function layerMake<R>(...args: unknown[]): never {
+export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<R> {
   void args;
   throw new Error(
     "layerMake<R>() was not transformed at compile time. " +
