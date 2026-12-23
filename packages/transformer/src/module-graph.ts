@@ -49,7 +49,7 @@ function specifierOf(node: ts.Node): ts.Node | undefined {
 /** Does `file` declare something for files that don't import it: globals, or a part of another module? */
 export function declaresForOthers(file: ts.SourceFile): boolean {
   // The types leave out the mark of a CommonJS file.
-  const { commonJsModuleIndicator }: { commonJsModuleIndicator?: ts.Node } = file;
+  const { commonJsModuleIndicator } = file as { commonJsModuleIndicator?: ts.Node } & ts.SourceFile;
   if (commonJsModuleIndicator || file.fileName.endsWith(".json")) return false;
   const isPart = (s: ts.Statement): boolean =>
     ts.isModuleDeclaration(s) &&
