@@ -33,7 +33,6 @@ const OPTIONS: ts.CompilerOptions = {
   skipLibCheck: true,
   noEmit: true,
   types: [],
-  baseUrl: DIR,
   paths: {
     effect: [path.join(packageRoot, "node_modules", "effect")],
     "@typesugar/effect/syntax/do": [path.join(packageRoot, "src", "syntax", "do.ts")],
