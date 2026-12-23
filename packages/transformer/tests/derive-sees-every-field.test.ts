@@ -447,6 +447,73 @@ const result = [
     ]);
   });
 
+  it("Ord puts undefined first, then null, then the values", () => {
+    expect(
+      outcome(
+        "ord-null",
+        `/** @derive(Eq, Ord) */ interface P { s?: string | null }
+/** @derive(Eq, Ord) */ type U = { kind: "a"; n: number | null } | { kind: "b"; n?: number };
+const ps: P[] = [{ s: "b" }, { s: null }, { s: "" }, {}, { s: "a" }, { s: undefined }];
+const us: U[] = [null, 0, -1].map((n): U => ({ kind: "a", n })).concat([{ kind: "b", n: 0 }, { kind: "b" }]);
+const lawful = <T>(E: Eq<T>, O: Ord<T>, xs: T[]) => xs.every((x) => xs.every((y) =>
+  (O.compare(x, y) === 0) === E.equals(x, y) && O.compare(x, y) + O.compare(y, x) === 0 &&
+  xs.every((z) => !(O.compare(x, y) <= 0 && O.compare(y, z) <= 0) || O.compare(x, z) <= 0)));
+const result = [
+  [...ps].sort(P.Ord.compare).map((p) => p.s ?? String(p.s)),
+  [...us].sort(U.Ord.compare).map((u) => u.kind + String(u.n)),
+  lawful(P.Eq, P.Ord, ps),
+  lawful(U.Eq, U.Ord, us),
+];`
+      )
+    ).toEqual([
+      ["undefined", "undefined", "null", "", "a", "b"],
+      ["anull", "a-1", "a0", "bundefined", "b0"],
+      true,
+      true,
+    ]);
+  });
+
+  it("Ord takes a null field when the project doesn't check for null, and an absent one", () => {
+    const source = (more: string) => `/** @derive(Ord) */ interface P { s?: string; xs?: number[] }
+const { compare } = P.Ord;
+const result = [compare({}, { s: "" }), compare({ s: "" }, {}), compare({ xs: [] }, {}), ${more}];`;
+    expect(outcome("ord-exact", source("0"), { exactOptionalPropertyTypes: true })).toEqual([
+      -1, 1, 1, 0,
+    ]);
+    expect(
+      outcome(
+        "ord-loose",
+        source("compare({ s: null }, { s: '' }), compare({ xs: [null] }, { xs: [0] })"),
+        {
+          strict: false,
+          strictNullChecks: false,
+        }
+      )
+    ).toEqual([-1, 1, 1, -1, -1]);
+  });
+
+  it("Ord compares arrays element by element", () => {
+    expect(
+      outcome(
+        "ord-arrays",
+        `/** @derive(Eq, Ord) */ interface N { xs: number[] }
+/** @derive(Eq, Ord) */ interface S { xs: string[] }
+/** @derive(Eq, Ord) */ interface Deep { xs: string[][] | null }
+const n = (a: number[], b: number[]) => N.Ord.compare({ xs: a }, { xs: b });
+const d = (a: Deep["xs"], b: Deep["xs"]) => Deep.Ord.compare({ xs: a }, { xs: b });
+const result = [
+  [n([10], [9]), n([1], [1, 0]), n([], [0]), n([1, 2], [1, 2]), n([2], [1, 5])],
+  [S.Ord.compare({ xs: ["a,b"] }, { xs: ["a", "b"] }), S.Ord.compare({ xs: [""] }, { xs: [] })],
+  [d(null, []), d([["a"], []], [["a"], ["a"]]), d([["a"]], [["a"]]), d([["b"]], [["a", "a"]])],
+];`
+      )
+    ).toEqual([
+      [1, -1, -1, 0, 1],
+      [1, 1],
+      [-1, -1, 0, 1],
+    ]);
+  });
+
   it("Clone copies the data of a nested union whose members share a tag, or is refused", () => {
     const doc = (packed: string, value: string) => `
 interface Paid { kind: "held"; from: "paid"; items: number[] }

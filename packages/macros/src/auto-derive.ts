@@ -1920,8 +1920,15 @@ registerBuiltinDerivation("Ord", {
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
   deriveProduct(ctx, typeName, meta) {
-    if (!meta.fieldNames) return null;
-    return ordFromCompare(typeName, `${lexCompare(meta.fieldNames, "a", "b")} return 0;`);
+    if (!meta.fieldNames || !meta.fieldTypes) return null;
+    const types = mirrorTypes.get(meta);
+    const fields = meta.fieldNames.map((name, i) => ({
+      name,
+      shape: types
+        ? maybeAbsent(ordShape(ctx, types.fieldTypes[i]), types.optional[i])
+        : ordShapeFromText(meta.fieldTypes![i]),
+    }));
+    return ordFromCompare(typeName, `${lexCompare(fields, "a", "b")} return 0;`);
   },
 
   deriveSum(ctx, typeName, meta) {
@@ -1952,7 +1959,10 @@ registerBuiltinDerivation("Ord", {
       if (!fields.every((f) => isPrimitiveLike(splitNullable(ctx, f.type).base))) return null;
       cases.push(
         `case ${JSON.stringify(v.tag)}: { ${lexCompare(
-          fields.map((f) => f.name),
+          fields.map((f) => ({
+            name: f.name,
+            shape: maybeAbsent(ordShape(ctx, f.type), f.optional),
+          })),
           "(a as any)",
           "(b as any)"
         )} return 0; }`
@@ -2985,14 +2995,64 @@ function ordFromCompare(typeName: string, compareBody: string): string {
   );
 }
 
-/** Lexicographic comparison statements over primitive fields. */
-function lexCompare(names: string[], a: string, b: string): string {
-  return names
-    .map((name) => {
-      const x = access(a, name);
-      const y = access(b, name);
-      return `{ const c = ${x} < ${y} ? -1 : ${x} > ${y} ? 1 : 0; if (c !== 0) return c; }`;
-    })
+/** How `Ord` reads a field: its values are primitives, or arrays of them. */
+interface OrdShape {
+  /** It can be `null`, `undefined` or absent. */
+  readonly nullable: boolean;
+  readonly element?: OrdShape;
+}
+
+function ordShape(ctx: MacroContext, t: ts.Type): OrdShape {
+  const { base, nullable } = splitNullable(ctx, t);
+  const element = arrayElementType(ctx, base);
+  return {
+    nullable: nullable || nullsHidden(ctx),
+    element: element && ordShape(ctx, element),
+  };
+}
+
+/** With `exactOptionalPropertyTypes`, an optional field's type doesn't say that it can be absent. */
+function maybeAbsent(shape: OrdShape, optional: boolean): OrdShape {
+  return optional ? { ...shape, nullable: true } : shape;
+}
+
+/** {@link ordShape}, for a GenericMeta without ts.Types (a strategy called directly). */
+function ordShapeFromText(fieldType: string): OrdShape {
+  const text = stripNullableText(fieldType);
+  const array = /^(.+)\[\]$/.exec(text) ?? /^Array<(.+)>$/.exec(text);
+  return {
+    nullable: text !== fieldType.trim(),
+    element: array ? ordShapeFromText(array[1].trim()) : undefined,
+  };
+}
+
+/**
+ * Statements that return how `x` and `y` compare, unless they are equal.
+ * `undefined` comes first and `null` next: `<` and `>` say of either that it
+ * equals every string, which is no order.
+ */
+function compareStatements(shape: OrdShape, x: string, y: string, depth = 0): string {
+  let code: string;
+  if (shape.element) {
+    const i = `__i${depth}`;
+    const each = compareStatements(shape.element, `__x${depth}`, `__y${depth}`, depth + 1);
+    code =
+      `for (let ${i} = 0; ${i} < ${x}.length && ${i} < ${y}.length; ${i}++) { ` +
+      `const __x${depth} = ${x}[${i}]!; const __y${depth} = ${y}[${i}]!; ${each} } ` +
+      `if (${x}.length !== ${y}.length) return ${x}.length < ${y}.length ? -1 : 1;`;
+  } else {
+    code = `{ const c = ${x} < ${y} ? -1 : ${x} > ${y} ? 1 : 0; if (c !== 0) return c; }`;
+  }
+  if (!shape.nullable) return code;
+  const first = (nothing: string): string =>
+    `if (${x} === ${nothing} || ${y} === ${nothing}) return ${x} === ${nothing} ? -1 : 1;`;
+  return `if (${x} !== ${y}) { ${first("undefined")} ${first("null")} ${code} }`;
+}
+
+/** Lexicographic comparison statements over the fields. */
+function lexCompare(fields: { name: string; shape: OrdShape }[], a: string, b: string): string {
+  return fields
+    .map((f) => compareStatements(f.shape, access(a, f.name), access(b, f.name)))
     .join(" ");
 }
 
