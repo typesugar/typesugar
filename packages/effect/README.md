@@ -16,12 +16,12 @@ npm install @typesugar/effect effect
 import { Effect } from "effect";
 import { service, layer, layerMake } from "@typesugar/effect";
 
-@service
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<string>;
 }
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<string>;
 }

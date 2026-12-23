@@ -7,8 +7,9 @@
  * Inspired by Scala's Cats Effect Resource
  */
 
-import { IO, runIO } from "./io.js";
-import { Left, Right } from "../data/either.js";
+import { IO } from "./io.js";
+import { cancelable } from "../internal/cancelable.js";
+import { Right } from "../data/either.js";
 
 // ============================================================================
 // Resource Type
@@ -335,24 +336,34 @@ export class ResourcePool<A> {
    */
   borrow(): Resource<A> {
     return Resource.make(
-      IO.async<A>((cb) => {
-        if (this.pool.length > 0) {
-          cb(Right(this.pool.pop()!));
-        } else if (this.created < this.maxSize) {
-          this.created++;
-          runIO(this.create).then(
-            (a) => cb(Right(a)),
-            (e) => {
-              this.created--;
-              cb(Left(e instanceof Error ? e : new Error(String(e))));
-            }
-          );
-        } else {
-          this.waiters.push((a) => cb(Right(a)));
-        }
+      IO.suspend(() => {
+        if (this.pool.length > 0) return IO.pure(this.pool.pop()!);
+        if (this.created >= this.maxSize) return this.waitForReturn();
+        this.created++;
+        return IO.onError(this.create, () => IO.delay(() => void this.created--));
       }),
       (a) => this.release(a)
     );
+  }
+
+  /** Can be cancelled. A resource that arrives together with the cancel goes back. */
+  private waitForReturn(): IO<A> {
+    return IO.suspend(() => {
+      let received: { resource: A } | undefined;
+      const wait = IO.async<A>((cb) => {
+        const waiter = (resource: A) => {
+          received = { resource };
+          cb(Right(resource));
+        };
+        this.waiters.push(waiter);
+        return () => {
+          this.waiters = this.waiters.filter((w) => w !== waiter);
+        };
+      });
+      return IO.onError(cancelable(wait), () =>
+        received === undefined ? IO.unit : this.release(received.resource)
+      );
+    });
   }
 
   /**

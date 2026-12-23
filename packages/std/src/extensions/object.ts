@@ -13,6 +13,8 @@
  * - Most-requested JS/TS: deep clone, deep merge, deep equal, get/set path, diff
  */
 
+import { getOwn, setOwn } from "./own-property";
+
 /**
  * A fresh prototype-less record. The helpers that build a record from
  * caller-supplied keys (pickBy, mapValues, mapKeys, mapEntries, invert,
@@ -31,7 +33,9 @@ function dict<V>(): Record<string, V> {
 export function pick<T extends object, K extends keyof T>(obj: T, keys: readonly K[]): Pick<T, K> {
   const result = {} as Pick<T, K>;
   for (const key of keys) {
-    if (key in obj) result[key] = obj[key];
+    if (key === "__proto__" ? Object.prototype.hasOwnProperty.call(obj, key) : key in obj) {
+      setOwn(result, key, obj[key]);
+    }
   }
   return result;
 }
@@ -116,14 +120,28 @@ export function defaults<T extends object>(obj: T, ...sources: Partial<T>[]): T 
   const result = { ...obj };
   for (const source of sources) {
     for (const key of Object.keys(source) as (keyof T)[]) {
-      if (result[key] === undefined) {
-        result[key] = source[key] as T[keyof T];
+      if (getOwn(result, key) === undefined) {
+        setOwn(result, key, source[key] as T[keyof T]);
       }
     }
   }
   return result;
 }
 
+/** An object literal or a prototype-less record: not an array, a class instance, a Date or a Map. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+/**
+ * Merge `sources` into a copy of `target`, later ones winning. A plain object
+ * is merged with the fields of the object already under its key; the result is
+ * a plain object, also when that was a class instance. Any other value (an
+ * array, a Date, a Map, a class instance) replaces what was there, and is not
+ * copied.
+ */
 export function deepMerge<T extends Record<string, unknown>>(
   target: T,
   ...sources: Partial<T>[]
@@ -131,21 +149,15 @@ export function deepMerge<T extends Record<string, unknown>>(
   const result = { ...target } as Record<string, unknown>;
   for (const source of sources) {
     for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
-      if (
-        value !== null &&
-        typeof value === "object" &&
-        !Array.isArray(value) &&
-        result[key] !== null &&
-        typeof result[key] === "object" &&
-        !Array.isArray(result[key])
-      ) {
-        result[key] = deepMerge(
-          result[key] as Record<string, unknown>,
-          value as Record<string, unknown>
-        );
-      } else {
-        result[key] = value;
-      }
+      const current = getOwn(result, key);
+      const merged =
+        isPlainObject(value) &&
+        typeof current === "object" &&
+        current !== null &&
+        !Array.isArray(current)
+          ? deepMerge(current as Record<string, unknown>, value)
+          : value;
+      setOwn(result, key, merged);
     }
   }
   return result as T;
@@ -170,6 +182,7 @@ export function getPathOr<T>(obj: unknown, path: string | readonly string[], def
   return (result === undefined ? defaultValue : result) as T;
 }
 
+/** A copy of `obj` with `value` at `path`. Plain objects and arrays on the way are copied, not changed. */
 export function setPath<T extends Record<string, unknown>>(
   obj: T,
   path: string | readonly string[],
@@ -178,19 +191,19 @@ export function setPath<T extends Record<string, unknown>>(
   const keys = typeof path === "string" ? path.split(".") : [...path];
   if (keys.length === 0) return obj;
 
-  const result = { ...obj } as Record<string, unknown>;
+  const shallowCopy = (o: object): Record<string, unknown> =>
+    (Array.isArray(o) ? o.slice() : { ...o }) as Record<string, unknown>;
+  const result = shallowCopy(obj);
   let current = result;
 
   for (let i = 0; i < keys.length - 1; i++) {
-    const key = keys[i];
-    current[key] =
-      current[key] != null && typeof current[key] === "object"
-        ? { ...(current[key] as Record<string, unknown>) }
-        : {};
-    current = current[key] as Record<string, unknown>;
+    const old = getOwn(current, keys[i]);
+    const next = typeof old === "object" && old !== null ? shallowCopy(old) : {};
+    setOwn(current, keys[i], next);
+    current = next;
   }
 
-  current[keys[keys.length - 1]] = value;
+  setOwn(current, keys[keys.length - 1], value);
   return result as T;
 }
 
@@ -238,22 +251,26 @@ export function deepClone<T>(obj: T): T {
  *
  * - Primitives: `Object.is`, except `0` equals `-0` (so NaN equals NaN).
  * - Objects must share a prototype: `[1]` is not equal to `{ 0: 1 }`, and a
- *   class instance is not equal to a plain object with the same fields.
+ *   class instance is not equal to a plain object with the same fields. A
+ *   prototype-less record counts as a plain object.
  * - Date (by time), RegExp (source + flags), boxed primitives (by value),
  *   Map (same keys by SameValueZero, deep-equal values), Set (same members by
  *   SameValueZero — members are not compared deeply), typed arrays / DataView
- *   (bytewise), arrays (element-wise), other objects (own enumerable string
- *   keys, deep-equal values).
+ *   (bytewise), URL (by href), arrays (element-wise), other objects (own
+ *   enumerable string keys, deep-equal values; for an Error also its name,
+ *   message and cause).
  * - Cycles are handled.
  */
 export function deepEqual(a: unknown, b: unknown): boolean {
   return deepEqualImpl(a, b, new Map());
 }
 
+const prototypeOf = (o: object): unknown => Object.getPrototypeOf(o) ?? Object.prototype;
+
 function deepEqualImpl(a: unknown, b: unknown, seen: Map<object, Set<object>>): boolean {
   if (a === b || (a !== a && b !== b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
-  if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+  if (prototypeOf(a) !== prototypeOf(b)) return false;
 
   // Assume a pair already being compared is equal (cycle); a real difference
   // is found elsewhere in the walk.
@@ -263,6 +280,12 @@ function deepEqualImpl(a: unknown, b: unknown, seen: Map<object, Set<object>>): 
   partners.add(b);
 
   if (a instanceof Date) return Object.is(a.getTime(), (b as Date).getTime());
+  if (typeof URL !== "undefined" && a instanceof URL) return a.href === (b as URL).href;
+  if (a instanceof Error) {
+    const eb = b as Error;
+    if (a.name !== eb.name || a.message !== eb.message) return false;
+    if (!deepEqualImpl(a.cause, eb.cause, seen)) return false;
+  }
   if (a instanceof RegExp) {
     const rb = b as RegExp;
     return a.source === rb.source && a.flags === rb.flags;
@@ -319,13 +342,20 @@ function deepEqualImpl(a: unknown, b: unknown, seen: Map<object, Set<object>>): 
   return true;
 }
 
+/**
+ * Freeze `obj` and every object reachable through its enumerable properties.
+ * Typed arrays are left as they are: JavaScript can't freeze their elements.
+ */
 export function deepFreeze<T extends object>(obj: T): Readonly<T> {
-  Object.freeze(obj);
-  for (const value of Object.values(obj)) {
-    if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
-      deepFreeze(value);
-    }
-  }
+  const seen = new Set<unknown>();
+  const freeze = (value: unknown): void => {
+    if (typeof value !== "object" || value === null) return;
+    if (seen.has(value) || ArrayBuffer.isView(value)) return;
+    seen.add(value);
+    Object.freeze(value);
+    Object.values(value).forEach(freeze);
+  };
+  freeze(obj);
   return obj;
 }
 
@@ -336,9 +366,9 @@ export function diff(
   const result: Record<string, { from: unknown; to: unknown }> = {};
   const allKeys = new Set([...Object.keys(a), ...Object.keys(b)]);
   for (const key of allKeys) {
-    if (!deepEqual(a[key], b[key])) {
-      result[key] = { from: a[key], to: b[key] };
-    }
+    const from = getOwn(a, key);
+    const to = getOwn(b, key);
+    if (!deepEqual(from, to)) setOwn(result, key, { from, to });
   }
   return result;
 }
@@ -348,19 +378,20 @@ export function diff(
 // ============================================================================
 
 export function isEmpty(obj: object): boolean {
-  return Object.keys(obj).length === 0;
+  return size(obj) === 0;
 }
 
 export function isNotEmpty(obj: object): boolean {
-  return Object.keys(obj).length > 0;
+  return size(obj) > 0;
 }
 
 export function hasKey(obj: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
 
+/** The number of entries of a Map or Set, and of own enumerable keys otherwise. */
 export function size(obj: object): number {
-  return Object.keys(obj).length;
+  return obj instanceof Map || obj instanceof Set ? obj.size : Object.keys(obj).length;
 }
 
 // ============================================================================

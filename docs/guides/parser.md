@@ -29,23 +29,48 @@ When the transformer runs, the `grammar` template is parsed at build time and re
 
 The `grammar` tagged template accepts PEG (Parsing Expression Grammar) syntax. The first rule is the start rule.
 
-| Syntax               | Meaning                                                    |
-| -------------------- | ---------------------------------------------------------- |
-| `rule = expr`        | Rule definition                                            |
-| `a b c`              | Sequence — match a, then b, then c                         |
-| `a \| b`             | Ordered alternation — try a first, then b                  |
-| `a*`                 | Zero or more                                               |
-| `a+`                 | One or more                                                |
-| `a?`                 | Optional                                                   |
-| `"text"` or `'text'` | String literal                                             |
-| `'a'..'z'`           | Character range (inclusive)                                |
-| `.`                  | Any single character                                       |
-| `!a b`               | Negative lookahead — succeed only if a fails, then match b |
-| `(group)`            | Grouping                                                   |
-| `ruleName`           | Reference to another rule                                  |
-| `// comment`         | Line comment                                               |
+| Syntax               | Meaning                                                                          |
+| -------------------- | -------------------------------------------------------------------------------- |
+| `rule = expr`        | Rule definition                                                                  |
+| `a b c`              | Sequence — match a, then b, then c                                               |
+| `a \| b` or `a / b`  | Ordered alternation — try a first, then b                                        |
+| `a*`                 | Zero or more                                                                     |
+| `a+`                 | One or more                                                                      |
+| `a?`                 | Optional                                                                         |
+| `"text"` or `'text'` | String literal                                                                   |
+| `'a'..'z'`           | Character range (inclusive)                                                      |
+| `.`                  | Any single character                                                             |
+| `!a b`               | Negative lookahead — succeed only if a fails, then match b                       |
+| `&a b`               | Positive lookahead — succeed only if a matches, then match b from the same place |
+| `(group)`            | Grouping                                                                         |
+| `ruleName`           | Reference to another rule                                                        |
+| `// comment`         | Line comment                                                                     |
 
-PEG alternation is **ordered** — `a | b` tries `a` first. If it matches, `b` is never tried. No ambiguity, no backtracking surprises.
+PEG alternation is **ordered**: `a | b` tries `a` first. If it matches, `b` is never tried, so a grammar is never ambiguous. Put the longer alternative first: `"<" | "<="` never matches `<=`.
+
+**Strings.** The escapes are ``\n \r \t \b \f \v \0 \\ \" \' \` \$ \/ \xHH \uHHHH \u{H…}``, and any other is an
+error. Write them once in a template: `'\''` is a quote and `"\\"` is one backslash.
+
+**Ranges** have a literal of one character on each side. A character above U+FFFF, such as an emoji, counts as two, and
+can't be the end of a range.
+
+**Lines.** A rule's expression may start on the line after `=`. After that a newline ends it, except inside
+parentheses, or before or after a `|` or `/`. Defining a rule twice is an error.
+
+### What a parse returns
+
+A grammar has no actions, so a parse returns the matched text in nested arrays, typed `unknown`:
+
+| Expression          | Value                                 |
+| ------------------- | ------------------------------------- |
+| literal, range, `.` | The matched string                    |
+| `a b`               | An array, one entry for each element  |
+| `a \| b`            | The value of the alternative it chose |
+| `a*`, `a+`          | An array of values                    |
+| `a?`                | The value, or `null`                  |
+| `!a`, `&a`          | `""`                                  |
+
+To compute values as you parse, use the combinators.
 
 ## Combinator API
 
@@ -111,63 +136,66 @@ const signed = seq(optional(char("-")), integer());
 
 ## Building a JSON Parser
 
-Here's a step-by-step JSON value parser showing how combinators compose:
+This parser reads JSON into plain values:
 
 ```typescript
 import {
-  literal,
-  char,
-  many,
   alt,
-  seq,
-  map,
-  sepBy,
   between,
-  lazy,
-  token,
-  integer,
+  char,
   float,
+  lazy,
+  literal,
+  map,
   quotedString,
+  sepBy,
+  seq3,
+  token,
+  type Parser,
 } from "@typesugar/parser";
 
-const jsonValue = lazy(() =>
-  alt(alt(alt(jsonString, jsonNumber), alt(jsonBool, jsonNull)), alt(jsonArray, jsonObject))
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+
+const value: Parser<Json> = lazy(() =>
+  token(alt(alt(alt(string, float()), alt(array, object)), constant))
+);
+const string = quotedString();
+const constant = alt(
+  alt(
+    map(literal("true"), () => true),
+    map(literal("false"), () => false)
+  ),
+  map(literal("null"), () => null)
+);
+const array = between(char("["), sepBy(value, char(",")), token(char("]")));
+const pair = map(seq3(token(string), char(":"), value), ([key, , value]) => [key, value] as const);
+const object = map(between(char("{"), sepBy(pair, char(",")), token(char("}"))), (pairs) =>
+  Object.fromEntries(pairs)
 );
 
-const jsonString = token(quotedString());
-const jsonNumber = token(float());
-const jsonBool = alt(
-  map(token(literal("true")), () => true),
-  map(token(literal("false")), () => false)
-);
-const jsonNull = map(token(literal("null")), () => null);
-
-const jsonArray = between(token(char("[")), sepBy(jsonValue, token(char(","))), token(char("]")));
-
-const jsonPair = map(
-  seq3(token(quotedString()), token(char(":")), jsonValue),
-  ([key, , value]) => [key, value] as const
-);
-
-const jsonObject = map(
-  between(token(char("{")), sepBy(jsonPair, token(char(","))), token(char("}"))),
-  (pairs) => Object.fromEntries(pairs)
-);
-
-jsonValue.parseAll('{"name": "Alice", "scores": [1, 2, 3]}');
+value.parseAll('{ "name": "Alice", "scores": [1, 2.5] }'); // { name: "Alice", scores: [1, 2.5] }
 ```
 
-Key pattern: `lazy()` breaks the circular reference between `jsonValue` and the containers that reference it.
+`lazy()` lets `value` refer to `array` and `object` before they are defined. A recursive parser needs
+its type written out, because TypeScript can't infer a type that refers to itself.
+
+`quotedString()` reads every JSON string. It is laxer than JSON in one way: it accepts control characters,
+such as a line break, that JSON requires to be escaped.
 
 ## Error Handling
 
 Parse failures include position and what was expected:
 
 ```
-Parse error at line 3, col 5: expected "}" or ","
+Parse error at line 1, col 6: expected '0'..'9'
 ```
 
-The parser tracks the "furthest failure" across all alternation branches, so errors point to the most likely problem — not just the first branch that failed.
+- When a grammar's start rule fails, the error is at the furthest position where any rule failed. It names
+  one thing that was expected there, not all of them.
+- When the start rule matches only the beginning of the input, `parseAll` reports `end of input` where
+  the match stopped. For `sum = digit ("+" digit)*`, `1+x` is reported at column 2, not at the `x`.
+- Combinators report where the failing parser stopped. `alt` gives the further of its two positions and
+  names both expectations.
 
 Every parser — combinators, the runtime `grammar`/`buildParser`, and the parser the
 transformer inlines for a `grammar` template — throws a `ParseError`. It carries `pos` (the
@@ -186,13 +214,24 @@ try {
 }
 ```
 
+## Limits
+
+- **Backtracking can take exponential time.** A failed alternative starts again from the same position
+  and remembers nothing. In `expr = term "+" expr | term`, where a `term` can be a parenthesised `expr`,
+  every level of nesting doubles the work: 22 nested parentheses take over half a second. Write
+  `expr = term ("+" term)*`, which parses each `term` once.
+- **Nesting is limited by the call stack.** Input nested too deeply throws a `RangeError`, not a
+  `ParseError`. An arithmetic grammar with three rules reaches it above 600 nested parentheses on Node's
+  default stack. Check the depth or length of untrusted input first.
+- **Left recursion is an error.** The grammar is rejected, with the rules that form the loop.
+
 ## Grammar DSL vs Combinators
 
 |                  | Grammar DSL                       | Combinators                 |
 | ---------------- | --------------------------------- | --------------------------- |
 | Best for         | Declarative grammars, readability | Dynamic parser construction |
 | Recursive rules  | Automatic by name reference       | Requires `lazy()`           |
-| Type inference   | Limited (string-based)            | Full TypeScript inference   |
+| Result type      | `unknown`                         | Inferred by TypeScript      |
 | Semantic actions | Not supported                     | `map()` on any parser       |
 
 Use the grammar DSL when the structure is known upfront and readability matters. Use combinators when you need to build parsers dynamically or want full type inference on results.

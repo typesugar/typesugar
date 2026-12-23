@@ -95,6 +95,7 @@ import {
   type MatchCoverage,
   type PatternInfo,
 } from "./match.js";
+import { missingSwitchCasesFix } from "./match-missing-fix.js";
 
 const DEFAULT_FALLBACK = "a default: clause";
 
@@ -264,25 +265,45 @@ function classify(f: ts.NodeFactory, sw: ts.SwitchStatement): Clause[] {
   });
 }
 
+/** Does `p` bind `name`? */
+function binds(p: PatternInfo, name: string): boolean {
+  switch (p.kind) {
+    case "variable":
+      return p.name === name;
+    case "array":
+      return p.elements.some((el) => binds(el.pattern, name));
+    case "object":
+      return p.properties.some((prop) => binds(prop.pattern, name));
+    case "extractor":
+      return p.bindings.some((b) => binds(b, name));
+    case "type-constructor":
+      return binds(p.binding, name);
+    default:
+      return false;
+  }
+}
+
 /** Does any pattern case bind `name`? */
 function patternsBind(clauses: readonly Clause[], name: string): boolean {
-  const binds = (p: PatternInfo): boolean => {
-    switch (p.kind) {
-      case "variable":
-        return p.name === name;
-      case "array":
-        return p.elements.some((el) => binds(el.pattern));
-      case "object":
-        return p.properties.some((prop) => binds(prop.pattern));
-      case "extractor":
-        return p.bindings.some(binds);
-      case "type-constructor":
-        return binds(p.binding);
-      default:
-        return false;
-    }
-  };
-  return clauses.some((c) => c.kind === "pattern" && binds(c.pattern));
+  return clauses.some((c) => c.kind === "pattern" && binds(c.pattern, name));
+}
+
+/**
+ * Is `name` a word anywhere in the file? `tryShortName` looks for declared
+ * names, and a name in a pattern is only a reference until its case's `const`
+ * is generated: that `const` could then read itself (`const _ext = _ext`), and
+ * a switch nested in the case could hide it.
+ */
+function isWordInFile(ctx: MacroContext, name: string): boolean {
+  const word = name.replace(/\$/g, "\\$&");
+  return new RegExp(`(?<![\\w$])${word}(?![\\w$])`).test(ctx.sourceFile.text);
+}
+
+/** A name for a generated variable: `preferred`, or a unique one where the file uses it. */
+function tempName(ctx: MacroContext, preferred: string): ts.Identifier {
+  return isWordInFile(ctx, preferred)
+    ? ctx.generateUniqueName(preferred)
+    : ctx.tryShortName(preferred);
 }
 
 /** The key (in match.ts's literal-key form) a value case covers, if it is one value. */
@@ -323,7 +344,13 @@ function checkCoverage(
   defaultClause: ts.DefaultClause | undefined
 ): void {
   if (!defaultClause || onlyThrows(defaultClause)) {
-    reportMissingCases(ctx, labeled.label, coverage, DEFAULT_FALLBACK);
+    reportMissingCases(
+      ctx,
+      labeled.label,
+      coverage,
+      DEFAULT_FALLBACK,
+      missingSwitchCasesFix(labeled, coverage)
+    );
     return;
   }
   if (coverage.kind === "complete" && isEnumerable(ctx, scrutinee)) {
@@ -376,16 +403,19 @@ function keyToLiteral(key: string): ts.Expression {
  * (binds nothing), or `false` when it would need a runtime test (a literal,
  * an extractor or a type test below the top level).
  */
-function toBinding(f: ts.NodeFactory, p: PatternInfo): ts.BindingName | undefined | false {
+function toBinding(ctx: MacroContext, p: PatternInfo): ts.BindingName | undefined | false {
+  const f = ctx.factory;
   switch (p.kind) {
     case "wildcard":
       return undefined;
     case "variable":
       return f.createIdentifier(p.name);
     case "array": {
+      // `const [a, ...mid, z]` is a syntax error.
+      if (restBeforeEnd(p)) return false;
       const elements: ts.ArrayBindingElement[] = [];
       for (const el of p.elements) {
-        const b = toBinding(f, el.pattern);
+        const b = toBinding(ctx, el.pattern);
         if (b === false) return false;
         if (b === undefined) {
           if (!el.isRest) elements.push(f.createOmittedExpression());
@@ -407,6 +437,7 @@ function toBinding(f: ts.NodeFactory, p: PatternInfo): ts.BindingName | undefine
     }
     case "object": {
       const elements: ts.BindingElement[] = [];
+      const hasRest = p.properties.some((prop) => prop.isRest);
       for (const prop of p.properties) {
         if (prop.isRest) {
           if (prop.pattern.kind !== "variable") return false;
@@ -419,11 +450,17 @@ function toBinding(f: ts.NodeFactory, p: PatternInfo): ts.BindingName | undefine
           );
           continue;
         }
-        const b = toBinding(f, prop.pattern);
+        const b = toBinding(ctx, prop.pattern);
         if (b === false) return false;
-        if (b === undefined) continue;
+        if (b === undefined) {
+          // `{ y: _, ...more }` names `y`, so `more` doesn't have it.
+          if (hasRest) elements.push(leftOut(ctx, prop.key));
+          continue;
+        }
         const shorthand = ts.isIdentifier(b) && b.text === prop.key;
-        elements.push(f.createBindingElement(undefined, shorthand ? undefined : prop.key, b));
+        elements.push(
+          f.createBindingElement(undefined, shorthand ? undefined : propertyName(f, prop.key), b)
+        );
       }
       return f.createObjectBindingPattern(elements);
     }
@@ -488,20 +525,16 @@ function collectPaths(
   base: () => ts.Expression,
   out: BindingPaths
 ): void {
-  const slice = (i: number) =>
-    f.createCallExpression(f.createPropertyAccessExpression(base(), "slice"), undefined, [
-      f.createNumericLiteral(i),
-    ]);
   switch (p.kind) {
     case "variable":
       out.read.set(p.name, base);
       return;
     case "array":
       p.elements.forEach((el, i) => {
-        // `[head, ...tail]`: tail is the rest of the array, `x.slice(1)`;
-        // `[head, ...[a, b]]` reads a and b from it.
-        if (el.isRest) collectPaths(f, el.pattern, () => slice(i), out);
-        else collectPaths(f, el.pattern, () => f.createElementAccessExpression(base(), i), out);
+        const variable = elementVariables.get(el.pattern);
+        const read = () =>
+          variable ? f.createIdentifier(variable.text) : elementAccess(f, p, i, base);
+        collectPaths(f, el.pattern, read, out);
       });
       return;
     case "type-constructor":
@@ -536,8 +569,26 @@ function collectPaths(
   }
 }
 
+/** `key: _excl_key`, which keeps `key` out of the rest beside it. */
+function leftOut(ctx: MacroContext, key: string): ts.BindingElement {
+  const f = ctx.factory;
+  const plain = IDENTIFIER.test(key);
+  const name = plain ? `_excl_${key}` : "_excl";
+  return f.createBindingElement(
+    undefined,
+    propertyName(f, key),
+    // A name that no key makes unique, or that the file uses, gets a unique one.
+    plain && !isWordInFile(ctx, name) ? f.createIdentifier(name) : ctx.generateUniqueName(name)
+  );
+}
+
 /** A property key that can be written `.key`. */
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/** `key`, or `"key"` when it is not an identifier. */
+function propertyName(f: ts.NodeFactory, key: string): ts.PropertyName {
+  return IDENTIFIER.test(key) ? f.createIdentifier(key) : f.createStringLiteral(key);
+}
 
 /** `base.key`, or `base["key"]` when the key is not an identifier. */
 function fieldAccess(f: ts.NodeFactory, base: ts.Expression, key: string): ts.Expression {
@@ -546,8 +597,86 @@ function fieldAccess(f: ts.NodeFactory, base: ts.Expression, key: string): ts.Ex
     : f.createElementAccessExpression(base, f.createStringLiteral(key));
 }
 
+type ArrayPattern = PatternInfo & { kind: "array" };
+
+/** `[a, ...mid, z]`: a rest with elements after it, which no destructuring can say. */
+function restBeforeEnd(p: ArrayPattern): boolean {
+  return p.elements.slice(0, -1).some((el) => el.isRest);
+}
+
+/**
+ * Where element `i` of `p` is read from: `x[0]`; `x.slice(1)` for the rest of
+ * `[a, ...tail]`; in `[a, ...mid, z]`, `x.slice(1, -1)` for `mid`, and
+ * `x[x.length - 1]` for `z`.
+ */
+function elementAccess(
+  f: ts.NodeFactory,
+  p: ArrayPattern,
+  i: number,
+  base: () => ts.Expression
+): ts.Expression {
+  const rest = p.elements.findIndex((el) => el.isRest);
+  const fromEnd = p.elements.length - i;
+  if (rest === -1 || i < rest) return f.createElementAccessExpression(base(), i);
+  if (i > rest) {
+    return f.createElementAccessExpression(
+      base(),
+      f.createSubtract(f.createPropertyAccessExpression(base(), "length"), numeric(f, fromEnd))
+    );
+  }
+  return f.createCallExpression(f.createPropertyAccessExpression(base(), "slice"), undefined, [
+    numeric(f, i),
+    ...(fromEnd > 1 ? [f.createPrefixMinus(numeric(f, fromEnd - 1))] : []),
+  ]);
+}
+
+const numeric = (f: ts.NodeFactory, n: number) => f.createNumericLiteral(n);
+
+/**
+ * The variable an element's pattern is tested and bound through, for elements
+ * after a rest that test more than a literal: TypeScript doesn't narrow
+ * `x[x.length - 1]`, so its fields wouldn't type-check. Keyed by the pattern's
+ * own object, from `declareElements` to the end of its expansion.
+ */
+const elementVariables = new WeakMap<PatternInfo, ts.Identifier>();
+
+/** Give each such element of `p` a variable, and return the declarations. */
+function declareElements(ctx: MacroContext, p: PatternInfo): ts.Statement[] {
+  const f = ctx.factory;
+  switch (p.kind) {
+    case "array": {
+      const rest = p.elements.findIndex((el) => el.isRest);
+      return p.elements.flatMap(({ pattern }, i) => {
+        const inner = declareElements(ctx, pattern);
+        if (rest === -1 || i <= rest || pattern.kind === "literal" || !needsTest(pattern)) {
+          return inner;
+        }
+        const variable = tempName(ctx, "_last");
+        elementVariables.set(pattern, variable);
+        return [letDecl(f, variable), ...inner];
+      });
+    }
+    case "object":
+      return p.properties.flatMap((prop) => declareElements(ctx, prop.pattern));
+    case "extractor":
+      return p.bindings.flatMap((b) => declareElements(ctx, b));
+    case "type-constructor":
+      return declareElements(ctx, p.binding);
+    default:
+      return [];
+  }
+}
+
+/** `let name;`, which takes its type from each assignment. */
+function letDecl(f: ts.NodeFactory, name: ts.Identifier): ts.Statement {
+  return f.createVariableStatement(
+    undefined,
+    f.createVariableDeclarationList([f.createVariableDeclaration(name)], ts.NodeFlags.Let)
+  );
+}
+
 /** A `[x, y, ...[]]` array pattern: nothing after its elements (an exact length). */
-function isExactArray(p: PatternInfo & { kind: "array" }): boolean {
+function isExactArray(p: ArrayPattern): boolean {
   const last = p.elements[p.elements.length - 1];
   return (
     !!last && last.isRest && last.pattern.kind === "array" && last.pattern.elements.length === 0
@@ -560,8 +689,8 @@ function isExactArray(p: PatternInfo & { kind: "array" }): boolean {
  * the value is an object (or a function), as the fluent form does, so
  * `Err({ kind })` doesn't match a string error and `{ a: { b } }` doesn't
  * destructure a null `a` (review of #121). An array shape tests only through
- * a part that does, or an exact length (`[x, y, ...[]]`). Anything else
- * destructures.
+ * a part that does, an exact length (`[x, y, ...[]]`), or elements after a
+ * rest (`[a, ...mid, z]` needs two). Anything else destructures.
  */
 function needsTest(p: PatternInfo): boolean {
   switch (p.kind) {
@@ -572,8 +701,11 @@ function needsTest(p: PatternInfo): boolean {
       return true;
     case "object":
       return true;
+    // Not a binding either: `nestedProblem` reports it.
+    case "unsupported":
+      return true;
     case "array":
-      return isExactArray(p) || p.elements.some((el) => !el.isRest && needsTest(el.pattern));
+      return isExactArray(p) || restBeforeEnd(p) || p.elements.some((el) => needsTest(el.pattern));
     default:
       return false;
   }
@@ -763,7 +895,8 @@ function switchTests(
     }
     case "array": {
       const plain = p.elements.filter((el) => !el.isRest);
-      if (isExactArray(p)) {
+      const fromEnd = restBeforeEnd(p);
+      if (isExactArray(p) || fromEnd) {
         const value = base();
         out.push(
           f.createBinaryExpression(
@@ -775,23 +908,37 @@ function switchTests(
             ts.SyntaxKind.AmpersandAmpersandToken,
             f.createBinaryExpression(
               f.createPropertyAccessExpression(base(), "length"),
-              ts.SyntaxKind.EqualsEqualsEqualsToken,
+              fromEnd
+                ? ts.SyntaxKind.GreaterThanEqualsToken
+                : ts.SyntaxKind.EqualsEqualsEqualsToken,
               f.createNumericLiteral(plain.length)
             )
           )
         );
       }
-      for (let i = 0; i < plain.length; i++) {
-        if (!needsTest(plain[i].pattern)) continue;
+      for (let i = 0; i < p.elements.length; i++) {
+        const el = p.elements[i];
+        if (el.isRest || !needsTest(el.pattern)) continue;
+        const variable = elementVariables.get(el.pattern);
+        if (variable) {
+          // `(_last = x[x.length - 1], true)`
+          const assign = f.createAssignment(variable, elementAccess(f, p, i, base));
+          out.push(f.createParenthesizedExpression(f.createComma(assign, f.createTrue())));
+        }
         const problem = switchTests(
           f,
-          plain[i].pattern,
+          el.pattern,
           () =>
-            f.createElementAccessChain(
-              base(),
-              f.createToken(ts.SyntaxKind.QuestionDotToken),
-              f.createNumericLiteral(i)
-            ),
+            // With a rest before the end, the length is known to reach.
+            variable
+              ? f.createIdentifier(variable.text)
+              : fromEnd
+                ? elementAccess(f, p, i, base)
+                : f.createElementAccessChain(
+                    base(),
+                    f.createToken(ts.SyntaxKind.QuestionDotToken),
+                    f.createNumericLiteral(i)
+                  ),
           out
         );
         if (problem) return problem;
@@ -801,6 +948,26 @@ function switchTests(
     default:
       return undefined;
   }
+}
+
+/**
+ * Why the rest of `[a, ...rest, z]` can't be matched, or undefined when it
+ * can. What a rest takes is only bound, never tested, so a part that tests
+ * (`...[7]`, `...[]` before the end) would match every array.
+ */
+function restProblem(p: ArrayPattern): string | undefined {
+  const rests = p.elements.filter((el) => el.isRest);
+  if (rests.length > 1) {
+    return "match: an array pattern has one rest element (`[first, ...middle, last]`).";
+  }
+  const isEmpty = (q: PatternInfo) => q.kind === "array" && q.elements.length === 0;
+  if (rests.some((el) => needsTest(el.pattern) || (isEmpty(el.pattern) && !isExactArray(p)))) {
+    return (
+      "match: a rest element in a match: switch case is a name or `_`, or `...[]` at the end for " +
+      "an exact length. Bind it and test it in a guard or in the case body."
+    );
+  }
+  return undefined;
 }
 
 /** Why sub-pattern `p` can't be tested below the top level, or undefined when it can. */
@@ -820,7 +987,10 @@ function nestedProblem(p: PatternInfo): string | undefined {
     case "object":
       return p.properties.map((prop) => nestedProblem(prop.pattern)).find((x) => x !== undefined);
     case "array":
-      return p.elements.map((el) => nestedProblem(el.pattern)).find((x) => x !== undefined);
+      return (
+        restProblem(p) ??
+        p.elements.map((el) => nestedProblem(el.pattern)).find((x) => x !== undefined)
+      );
     case "unsupported":
       return `match: ${p.reason ?? "unsupported pattern in a match: switch case"}`;
     default:
@@ -847,15 +1017,7 @@ function pathConsts(ctx: MacroContext, paths: BindingPaths): ts.Statement[] {
       constDecl(
         f,
         f.createObjectBindingPattern([
-          ...keys.map((k) =>
-            IDENTIFIER.test(k)
-              ? f.createBindingElement(undefined, k, ctx.tryShortName(`_excl_${k}`))
-              : f.createBindingElement(
-                  undefined,
-                  f.createStringLiteral(k),
-                  ctx.tryShortName("_excl")
-                )
-          ),
+          ...keys.map((k) => leftOut(ctx, k)),
           f.createBindingElement(
             f.createToken(ts.SyntaxKind.DotDotDotToken),
             undefined,
@@ -930,20 +1092,14 @@ function analyzeCase(
       }
       if (!restProp && named.length === 1) {
         // `{ type: "Point", coordinates: [x, y] }` → `const [x, y] = geom.coordinates;`
-        const b = toBinding(f, named[0].pattern) as ts.BindingName;
-        return [constDecl(f, b, f.createPropertyAccessExpression(s(), named[0].key))];
+        const b = toBinding(ctx, named[0].pattern) as ts.BindingName;
+        return [constDecl(f, b, fieldAccess(f, s(), named[0].key))];
       }
       if (!restProp && named.length === 0) return [];
       // A rest binding is the properties the pattern doesn't name, tested ones included.
       const elements: ts.BindingElement[] = [];
-      for (const lit of literals) {
-        if (restProp) {
-          elements.push(
-            f.createBindingElement(undefined, lit.key, f.createIdentifier(`_excl_${lit.key}`))
-          );
-        }
-      }
-      const obj = toBinding(f, {
+      if (restProp) elements.push(...literals.map((lit) => leftOut(ctx, lit.key)));
+      const obj = toBinding(ctx, {
         kind: "object",
         properties: bindingProps,
         hasRest: !!restProp,
@@ -978,7 +1134,7 @@ function analyzeCase(
         );
       }
       for (const lit of literals) {
-        parts.push(literalCheck(f, f.createPropertyAccessExpression(s(), lit.key), lit.node));
+        parts.push(literalCheck(f, fieldAccess(f, s(), lit.key), lit.node));
       }
       for (const prop of tested) {
         switchTests(f, prop.pattern, () => fieldAccess(f, s(), prop.key), parts);
@@ -1096,7 +1252,7 @@ function analyzeCase(
     }
     const bindings: { field: string; name: ts.BindingName }[] = [];
     for (let i = 0; i < pattern.bindings.length; i++) {
-      const b = toBinding(f, pattern.bindings[i]) as ts.BindingName | undefined;
+      const b = toBinding(ctx, pattern.bindings[i]) as ts.BindingName | undefined;
       if (b !== undefined && fields[i] !== undefined) bindings.push({ field: fields[i], name: b });
     }
     const discValue = def.discriminantValue;
@@ -1126,9 +1282,11 @@ function analyzeCase(
 
   ctx.reportError(
     node,
-    pattern.kind === "array"
-      ? "match: a match: switch can't test an array's shape; switch on its length, or use the fluent match()."
-      : "match: unsupported pattern in a match: switch (supported: literals, constants, object patterns, extractors, type tests, regexes)."
+    pattern.kind === "unsupported" && pattern.reason
+      ? `match: ${pattern.reason}`
+      : pattern.kind === "array"
+        ? "match: a match: switch can't test an array's shape; switch on its length, or use the fluent match()."
+        : "match: unsupported pattern in a match: switch (supported: literals, constants, object patterns, extractors, type tests, regexes)."
   );
   return undefined;
 }
@@ -1225,6 +1383,15 @@ function scopeDeclarations(node: ts.Node): Set<string> | undefined {
   return undefined;
 }
 
+/** Does a scope inside `node` declare `name`? */
+function declares(node: ts.Node, name: string): boolean {
+  return (
+    scopeDeclarations(node)?.has(name) ||
+    ts.forEachChild(node, (child) => declares(child, name)) ||
+    false
+  );
+}
+
 /**
  * The guard with each name the case's pattern binds replaced by the place it
  * is read from (`w` → `s.w`): the guard runs as part of the case's test,
@@ -1297,7 +1464,7 @@ function analyzeCustomCase(
   const f = ctx.factory;
   const bindings: (ts.BindingName | undefined)[] = [];
   for (const b of pattern.bindings) {
-    const name = toBinding(f, b);
+    const name = toBinding(ctx, b);
     if (name === false) {
       ctx.reportError(
         clause.expression,
@@ -1308,15 +1475,12 @@ function analyzeCustomCase(
     }
     bindings.push(name);
   }
-  const temp = ctx.tryShortName("_ext");
+  const temp = tempName(ctx, "_ext");
   const ref = () => f.createIdentifier(temp.text);
   const named = bindings.some((b) => b !== undefined);
   return {
     literals: [],
-    prelude: f.createVariableStatement(
-      undefined,
-      f.createVariableDeclarationList([f.createVariableDeclaration(temp)], ts.NodeFlags.Let)
-    ),
+    prelude: letDecl(f, temp),
     bind: () => {
       if (!named) return [];
       if (bindings.length === 1) return [constDecl(f, bindings[0]!, ref())];
@@ -1482,9 +1646,11 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
   // Pattern form (or guarded cases).
   const scrutineeType = getScrutineeType(ctx, scrutinee);
   const cases = new Map<ts.CaseClause, PatternCase>();
+  const casePreludes: ts.Statement[] = [];
   let failed = false;
   for (const c of clauses) {
     if (c.kind !== "pattern") continue;
+    casePreludes.push(...declareElements(ctx, c.pattern));
     const pc = analyzeCase(ctx, c.clause, c.pattern, scrutineeType);
     if (!pc) {
       failed = true;
@@ -1498,10 +1664,10 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
       );
       failed = true;
     }
+    if (pc.prelude) casePreludes.push(pc.prelude);
     cases.set(c.clause, pc);
   }
   if (failed) return [sw];
-  const casePreludes = [...cases.values()].flatMap((pc) => (pc.prelude ? [pc.prelude] : []));
 
   const coverage = findMissingCases(ctx, scrutinee, [
     ...clauses.flatMap((c) =>
@@ -1518,14 +1684,18 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
   // identifier or `this` (a property may be a getter, a call has effects). An
   // identifier a case's pattern also binds is read from a const too: inside
   // the case, `const s = s.s` would read the binding (TDZ), not the scrutinee.
+  // So is one that a guard declares again (`&& xs.some((s) => s === first)`).
   const rereadable =
-    (ts.isIdentifier(scrutinee) && !patternsBind(clauses, scrutinee.text)) ||
+    (ts.isIdentifier(scrutinee) &&
+      !patternsBind(clauses, scrutinee.text) &&
+      !clauses.some((c) => c.kind === "pattern" && c.guard && declares(c.guard, scrutinee.text))) ||
     scrutinee.kind === ts.SyntaxKind.ThisKeyword;
   const prelude: ts.Statement[] = [...casePreludes];
   let ref: () => ts.Expression = () =>
     ts.isIdentifier(scrutinee) ? f.createIdentifier(scrutinee.text) : f.createThis();
   const hoist = () => {
-    const name = ctx.tryShortName(
+    const name = tempName(
+      ctx,
       ts.isPropertyAccessExpression(scrutinee) ? `_${scrutinee.name.text}` : "_m"
     );
     prelude.push(constDecl(f, name, scrutinee));
@@ -1562,7 +1732,7 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
     // switch (geom.type) { case "Point": { const [x, y] = geom.coordinates; ... } }
     const anyBinds = all.some((pc) => pc.bindsNames);
     if (anyBinds && !rereadable) hoist();
-    const discriminantExpr = f.createPropertyAccessExpression(anyBinds ? ref() : scrutinee, field);
+    const discriminantExpr = fieldAccess(f, anyBinds ? ref() : scrutinee, field);
     const newClauses = sw.caseBlock.clauses.map((clause) => {
       if (ts.isDefaultClause(clause)) return defaultClauseOf(clause);
       const pc = cases.get(clause)!;
@@ -1578,7 +1748,12 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
   // chain with switch semantics, so break / fallthrough / continue mean what
   // they say, and a failing guard goes on to the next case.
   if (!rereadable) hoist();
-  const guardNullish = !isGuaranteedObject(ctx, scrutinee);
+  // A case for `null` says the value may be one, also when its type doesn't
+  // (no strictNullChecks, or `xs[0]`).
+  const testsNullish = clauses.some(
+    (c) => c.kind === "value" && ["null", "undefined"].includes(valueKey(ctx, c.label) ?? "")
+  );
+  const guardNullish = testsNullish || !isGuaranteedObject(ctx, scrutinee);
   const tests = new Map<ts.CaseClause, ts.Expression>();
   for (const clause of sw.caseBlock.clauses) {
     if (ts.isDefaultClause(clause)) continue;

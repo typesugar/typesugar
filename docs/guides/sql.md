@@ -284,7 +284,7 @@ import {
 
 // Join conditions with AND
 const conditions = andTyped(sql$`name = ${"Alice"}`, sql$`city = ${"Paris"}`);
-// SQL: "name = $1 AND city = $2"
+// SQL: "(name = $1) AND (city = $2)"
 
 // Join conditions with OR (wrapped in parentheses, like Fragment.or)
 const alternatives = orTyped(sql$`status = ${"active"}`, sql$`role = ${"admin"}`);
@@ -321,7 +321,7 @@ const where = whereAndTyped(
   city ? sql$`city = ${city}` : null,
   team ? sql$`team = ${team}` : null
 );
-// SQL: "WHERE name = $1 AND city = $2 AND team = $3"
+// SQL: "WHERE (name = $1) AND (city = $2) AND (team = $3)"
 // Only includes non-null conditions
 ```
 
@@ -330,6 +330,15 @@ fragments' parameter tuples in order, so fragments with different parameter
 types combine: ``andTyped(sql$`name = ${"Alice"}`, sql$`age > ${21}`)`` is a
 `TypedFragment<[string, number], void>`. In `whereAndTyped`, a `null`,
 `undefined` or `false` condition contributes no parameters.
+
+Each condition gets its own parentheses, so one that contains an `OR` keeps its meaning. Empty fragments (what `whenTyped(false, …)` gives) are
+skipped. With nothing left to join, `andTyped` and `whereAndTyped` give the empty fragment,
+and `orTyped` throws, because "any of no conditions" is false and dropping it would match
+every row. `Fragment.and`, `Fragment.whereAnd` and `Fragment.or` do the same.
+
+`Fragment.set({ name, email })` leaves out a field whose value is `undefined` and writes
+`NULL` for `null`. It throws when no field is left, as `setTyped` does, and `Fragment.values`
+and `valuesManyTyped` throw when they get no rows.
 
 ## The sql$ Macro — Compile-Time Type Inference
 
@@ -353,13 +362,8 @@ const findUser = sql$<User>`SELECT id, name FROM users WHERE id = ${userId}`;
 // TypedFragment<[number], User>
 ```
 
-### Schema-Based Inference (Planned — not in 1.0)
-
-Inferring a result type from a registered table schema is not implemented.
-`@schema("users")` on an interface reports a warning that it has no effect and
-leaves the declaration unchanged, and `sql$` without a type argument types its
-rows as `Record<string, unknown>` whatever the columns. Give the row type
-explicitly instead: ``sql$<UsersTable>`SELECT * FROM users` ``.
+Without a type argument, a statement that returns rows is typed `Record<string, unknown>`
+whatever its columns; `sql$` does not read your database schema.
 
 ### Query Builder DSL
 
@@ -372,8 +376,8 @@ const query = select<User>("id", "name", "email")
   .from("users")
   .where(sql$`active = ${true}`)
   .andWhere(sql$`age > ${21}`)
-  .join("profiles", "profiles.user_id = users.id")
-  .leftJoin("preferences", "preferences.user_id = users.id")
+  .join("profiles", sql$`profiles.user_id = users.id`)
+  .leftJoin("preferences", sql$`preferences.user_id = users.id`)
   .orderBy("created_at DESC", "name ASC")
   .limit(10)
   .offset(20)
@@ -383,9 +387,13 @@ const query = select<User>("id", "name", "email")
 //   params: [true, 21] }
 ```
 
-Column, table and ORDER BY names are validated as plain identifiers (they are spliced into
-the SQL text); anything else throws. The `on` condition of `join`/`leftJoin` is raw SQL —
-pass a fragment, or a string you control, never user input.
+A column, table or ORDER BY name is a plain identifier or a [`Fragment.ident(...)`](#dialects-and-identifiers);
+anything else throws. Conditions (`where`, and the `on` of `join`/`leftJoin`) are fragments, so
+the values in them stay bound parameters. For a condition you hold as a string and control,
+use `Fragment.raw(text)`, never with user input.
+
+`offset(n)` without `limit(n)` works in every dialect: MySQL and SQLite, which have no
+`OFFSET` on its own, get a `LIMIT` that never cuts anything off.
 
 ## Dialects and Identifiers
 
@@ -400,17 +408,27 @@ typedQuery.toSql("sqlite"); // "?" placeholders
 Transactor.fromPool(pool, { dialect: "mysql" }); // everything this transactor runs uses `?`
 ```
 
-Identifiers can't be parameterised. APIs that take a column/table name as a string
-(`Fragment.set`, `Fragment.inList`, `inListTyped`, `setTyped`, `select()`,
-`executeWithKeys` columns) accept only plain identifiers (letters, digits, `_`, `$`,
-optionally dotted like `public.users`) and pass them through unchanged — they are not
-quoted, so Postgres case-folding of your existing names is unchanged. Anything else throws.
-To use an unusual name, quote it explicitly:
+Identifiers can't be parameterised. APIs that take a column or table name (`Fragment.set`,
+`Fragment.inList`, `inListTyped`, `select()`, `executeWithKeys` and `withGeneratedKeys`
+columns) accept a plain identifier as a string: letters, digits, `_` and `$`, optionally
+dotted like `public.users`. It goes into the SQL unquoted, so Postgres folds its case as
+usual. Any other string throws, including one that already has quotes around it.
+
+For any other name, pass `Fragment.ident(name)`. It is quoted when the query is rendered, for
+the dialect it is rendered for. `Fragment.set` takes such names in `[name, value]` pairs.
+`setTyped` takes its names from the `Write`, so it can't use them:
 
 ```typescript
-Fragment.ident('order"s'); // "order""s"   (Postgres / SQLite)
-Fragment.ident("orders", "mysql"); // `orders`
-quoteIdent("public.users"); // "public"."users"
+const orders = Fragment.ident("order items");
+const query = select("*").from(orders);
+
+query.build().sql; // SELECT * FROM "order items"
+query.build("mysql").sql; // SELECT * FROM `order items`
+
+Fragment.set([[Fragment.ident("order"), 1]]).text; // SET "order" = $1
+
+Fragment.ident('order"s').text; // "order""s"
+quoteIdent("public.users"); // "public"."users" (a string, not a fragment)
 ```
 
 ## SQL Typeclasses — Doobie-Style Type Mapping
@@ -488,9 +506,9 @@ Meta.int; // INTEGER, INT (truncates to integer)
 Meta.bigint; // BIGINT
 Meta.boolean; // BOOLEAN
 Meta.date; // TIMESTAMP, TIMESTAMPTZ
-Meta.dateOnly; // DATE (without time)
+Meta.dateOnly; // DATE; writes the calendar day of a UTC-midnight or local-midnight Date
 Meta.uuid; // UUID
-Meta.json; // JSON, JSONB
+Meta.json; // JSON, JSONB, parsed by the driver or as text (a parsed string like "123" is read as JSON again)
 Meta.buffer; // BYTEA
 
 // Combinators
@@ -577,7 +595,8 @@ interface User {
 // Using @derive (requires the transformer) — generates ReadUser, WriteUser, CodecUser,
 // each exactly once. `@derive(Codec)` alone generates all three as well.
 // Field types: string, number, boolean, bigint, Date, Buffer, arrays, `T | null`,
-// `T | undefined`, string/number literal unions and enums. camelCase fields map to
+// `T | undefined`, string/number literal unions and enums. A generic type can't be derived
+// unless every type parameter has a default. camelCase fields map to
 // snake_case columns; override with a JSDoc tag: `/** @column("created") */`.
 /** @derive(Read, Write, Codec) */
 interface User { ... }
@@ -767,6 +786,40 @@ const program = findUser(id).chain((user) => updateLastLogin(user.id));
 const program = logAccess(userId).andThen(findUser(userId));
 ```
 
+### Do-Notation
+
+When each step uses the result of the one before, a [`let:` block](./do-notation.md) reads better
+than nested `flatMap` calls. The package exports the `FlatMap` instance it needs, so the file only
+has to turn the syntax on:
+
+```typescript
+import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import { sql, ConnectionIO } from "@typesugar/sql";
+
+const balance = (id: number) =>
+  ConnectionIO.query(
+    sql`SELECT balance FROM accounts WHERE id = ${id}`.toQuery<{ balance: number }>()
+  );
+const add = (id: number, n: number) =>
+  ConnectionIO.execute(
+    sql`UPDATE accounts SET balance = balance + ${n} WHERE id = ${id}`.toUpdate()
+  );
+
+// Move up to `amount`, but no more than the account holds
+const transfer = (from: number, to: number, amount: number): ConnectionIO<number> =>
+  let: {
+    row << balance(from);
+    taken << add(from, -Math.min(amount, row!.balance));
+    given << add(to, Math.min(amount, row!.balance));
+  }
+  yield: {
+    taken + given;
+  }
+
+await transactor.transact(transfer(1, 2, 50));
+```
+
 ### Applicative Operations
 
 ```typescript
@@ -818,6 +871,21 @@ const atomicProgram = ConnectionIO.execute(debitAccount)
 // If either fails, both are rolled back
 ```
 
+The program's own error is what you catch. If the rollback fails too, that second error is on
+it as `rollbackError`.
+
+#### Nested transactions
+
+A `transact()` inside another transaction does not start a second one. What happens when the
+inner one fails and the outer program handles the error depends on the connection:
+
+- **With `savepoint`** (an optional method of [`DbConnection`](#dbconnection-interface)): only
+  the inner work is undone, and the outer transaction carries on and can commit.
+- **Without it**: the inner work is part of the outer transaction and can't be undone alone, so
+  the outer commit fails and everything is rolled back. The error's `cause` is the inner failure.
+
+If the error is not handled, everything is rolled back in both cases.
+
 ### ORM Integration with Queryable
 
 Use `fromQueryable` to integrate with Kysely, Drizzle, or other ORMs:
@@ -843,7 +911,7 @@ const program = ConnectionIO.fromQueryable(
 ### Combinators
 
 ```typescript
-import { sequence, traverse, parZip, parSequence, when, whenA, unfold } from "@typesugar/sql";
+import { sequence, traverse, when, whenA, unfold } from "@typesugar/sql";
 
 // sequence — Run multiple operations, collect results
 const programs = [findUser(1), findUser(2), findUser(3)];
@@ -853,14 +921,6 @@ const all = sequence(programs);
 // traverse — Map then sequence
 const userIds = [1, 2, 3];
 const users = traverse(userIds, (id) => findUser(id));
-// ConnectionIO<(User | null)[]>
-
-// parZip — Run two operations. In 1.0 this is sequential (the same as zip).
-const both = parZip(findUser(1), findProfile(1));
-// ConnectionIO<[User | null, Profile | null]>
-
-// parSequence — Run all operations. In 1.0 this is sequential (the same as sequence).
-const all = parSequence([findUser(1), findUser(2), findUser(3)]);
 // ConnectionIO<(User | null)[]>
 
 // when — Conditional execution (void result)
@@ -929,7 +989,27 @@ interface DbConnection {
   begin(): Promise<void>;
   commit(): Promise<void>;
   rollback(): Promise<void>;
+  // Optional: lets a nested transact() undo only its own work
+  savepoint?(name: string): Promise<Savepoint>;
 }
+
+interface Savepoint {
+  release(): Promise<void>;
+  rollback(): Promise<void>;
+}
+```
+
+For a driver that runs plain SQL, `savepoint` is three statements (`name` is always a plain
+identifier):
+
+```typescript
+const savepoint = async (name: string) => {
+  await client.query(`SAVEPOINT ${name}`);
+  return {
+    release: async () => void (await client.query(`RELEASE SAVEPOINT ${name}`)),
+    rollback: async () => void (await client.query(`ROLLBACK TO SAVEPOINT ${name}`)),
+  };
+};
 ```
 
 ## Queryable — ORM Integration Interface
@@ -998,7 +1078,8 @@ When used with the typesugar transformer, additional compile-time features are a
 const bad = sql`SELECT * FROM users WHERE (id = ${1}`;
 ```
 
-The checks are warnings, not errors, and they are syntactic only (for example,
+The checks cover `sql` and `sql$`, skip string literals and comments, and are warnings, not
+errors. They are syntactic only (for example,
 `` sql`DELETE FROM users` `` gets no diagnostic).
 
 ### Type Inference
@@ -1033,7 +1114,7 @@ cost per step, the same as any free-monad library.
 | Function                         | Description                    |
 | -------------------------------- | ------------------------------ |
 | `emptyTyped`                     | Empty fragment                 |
-| `andTyped(...frags)`             | Join with AND                  |
+| `andTyped(...frags)`             | Join with AND, parenthesised   |
 | `orTyped(...frags)`              | Join with OR                   |
 | `commasTyped(...frags)`          | Join with commas               |
 | `intercalateTyped(sep, frags)`   | Join with custom separator     |

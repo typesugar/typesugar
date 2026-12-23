@@ -11,15 +11,12 @@
  * @module
  */
 
-import type { Traverse } from "../typeclasses/traverse.js";
+import { type Traverse, sequence } from "../typeclasses/traverse.js";
 import type { Applicative } from "../typeclasses/applicative.js";
 import type { Kind } from "../hkt.js";
-import type { Law, LawSet } from "./types.js";
+import type { LawSet } from "./types.js";
 import { functorLaws } from "./functor.js";
 import type { EqFA } from "./types.js";
-import { foldableLaws } from "./foldable.js";
-import type { Monoid } from "../typeclasses/semigroup.js";
-import type { Eq } from "../typeclasses/eq.js";
 
 // ============================================================================
 // Identity Applicative (for testing)
@@ -63,16 +60,6 @@ export function traverseLaws<F, A>(T: Traverse<F>, EqFA: EqFA<F, A>): LawSet {
         return EqFA.equals(result as Kind<F, A>, fa);
       },
     },
-    {
-      name: "traverse preserves structure",
-      arity: 1,
-      description: "traverse(G)(fa, G.pure) should equal G.pure(fa) for any applicative G",
-      check: (fa: Kind<F, A>): boolean => {
-        // Using identity applicative, traverse should preserve the structure
-        const result = T.traverse(idApplicative)(fa, idApplicative.pure);
-        return EqFA.equals(result as Kind<F, A>, fa);
-      },
-    },
   ] as unknown as LawSet;
 }
 
@@ -107,7 +94,7 @@ export function traverseLawsWithApplicative<F, G, A>(
  * Generate sequence laws derived from traverse.
  *
  * @param T - The Traverse instance to verify
- * @param G - The Applicative to sequence
+ * @param Ap - The Applicative to sequence
  * @param EqGFA - Eq instance for comparing G[F[A]] values
  * @returns Array of sequence-related laws
  */
@@ -118,14 +105,15 @@ export function sequenceLaws<F, G, A>(
 ): LawSet {
   return [
     {
-      name: "sequence via traverse",
-      arity: 1,
-      description: "sequence(fga) === traverse(fga, identity)",
-      check: (fga: Kind<F, Kind<G, A>>): boolean => {
-        const viaSequence = T.traverse(Ap)(fga, (x: Kind<G, A>) => x);
-        const viaTraverse = T.traverse(Ap)(fga, (x: Kind<G, A>) => x);
-        return EqGFA.equals(viaSequence, viaTraverse);
-      },
+      name: "sequence naturality",
+      arity: 2,
+      description:
+        "mapping before or after sequencing is the same: traverse(fga, ga => G.map(ga, f)) === G.map(sequence(fga), fa => F.map(fa, f))",
+      check: (fga: Kind<F, Kind<G, A>>, f: (a: A) => A): boolean =>
+        EqGFA.equals(
+          T.traverse(Ap)(fga, (ga: Kind<G, A>) => Ap.map(ga, f)),
+          Ap.map(sequence(T)(Ap)(fga), (fa: Kind<F, A>) => T.map(fa, f))
+        ),
     },
   ] as unknown as LawSet;
 }

@@ -107,16 +107,16 @@ par: { a << [1]; b << [2]; } yield: (out.push({ a, b }));`)
     const r1 = run(`export const r = let: { a << ${P("1")}; b << ${P("2")}; } yield: ({ a, b });`);
     const ex = ok(r1);
     await expect(ex.r).resolves.toEqual({ a: 1, b: 2 });
-    expect(r1.code).not.toMatch(/__letyield_/);
+    expect(r1.code).not.toMatch(/__labelvalue_/);
     const r2 = run(`export function f() {
   const r = let: { a << [1, 2]; } yield: ({ v: a });
   return r;
 }`);
     expect((ok(r2).f as () => unknown)()).toEqual([{ v: 1 }, { v: 2 }]);
-    expect(r2.code).not.toMatch(/__letyield_/);
+    expect(r2.code).not.toMatch(/__labelvalue_/);
     const r3 = run(`export default let: { a << [3]; } yield: { a };`);
     expect(ok(r3).default).toEqual([3]);
-    expect(r3.code).not.toMatch(/__letyield_/);
+    expect(r3.code).not.toMatch(/__labelvalue_/);
   });
 
   it("module-level const, seq:, multi-line", async () => {
@@ -306,6 +306,6 @@ describe("module-level const: shapes the old error-recovery merge mangled", () =
   it("a failed expansion is a clean error and keeps the declaration", () => {
     const r = run(`export const r = let: { x << 42; } yield: { x }`);
     expect(r.errors.length).toBeGreaterThan(0);
-    expect(r.code).toMatch(/const r = __letyield_\d+/);
+    expect(r.code).toMatch(/const r = __labelvalue_\d+/);
   });
 });

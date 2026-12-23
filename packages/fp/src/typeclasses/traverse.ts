@@ -101,16 +101,9 @@ import type { MonoidK } from "./alternative.js";
  * Traverse with an effectful function that returns a nested structure,
  * then flatten the inner layer using MonoidK.
  *
- * This is the proper implementation that correctly combines all inner structures.
- *
- * @example
- * ```typescript
- * // For List[Option[Int]], flatten using optionMonoidK
- * const result = flatTraverseK(listTraverse, optionMonoidK)(optionApplicative)(
- *   list,
- *   (a) => optionApplicative.pure(someList(a))
- * );
- * ```
+ * The Traverse and the MonoidK are for the same structure. With `arrayTraverse`,
+ * `arrayMonoidK` and `optionMonad`, mapping each `n` of `[1, 2]` to
+ * `Some([n, n * 10])` gives `Some([1, 10, 2, 20])`.
  */
 export function flatTraverseK<F>(
   F: Traverse<F>,
@@ -121,31 +114,10 @@ export function flatTraverseK<F>(
   return <G>(G: Applicative<G>) =>
     <A, B>(fa: Kind<F, A>, f: (a: A) => Kind<G, Kind<F, B>>): Kind<G, Kind<F, B>> =>
       G.map(F.traverse(G)(fa, f), (nested: Kind<F, Kind<F, B>>) => {
-        // Properly flatten using MonoidK: fold over nested, combining each inner F<B>
         return F.foldLeft<Kind<F, B>, Kind<F, B>>(nested, MK.emptyK<B>(), (acc, fb) =>
           MK.combineK(acc, fb)
         );
       });
-}
-
-/**
- * Traverse with an effectful function that returns a nested structure,
- * then flatten the inner layer.
- *
- * @deprecated Use `flatTraverseK` with an explicit MonoidK parameter instead.
- * This version throws an error to prevent silent incorrect behavior.
- */
-export function flatTraverse<F>(
-  F: Traverse<F>
-): <G>(
-  G: Applicative<G>
-) => <A, B>(fa: Kind<F, A>, f: (a: A) => Kind<G, Kind<F, B>>) => Kind<G, Kind<F, B>> {
-  return (_G) => (_fa, _f) => {
-    throw new Error(
-      "flatTraverse requires a MonoidK instance to properly flatten nested structures. " +
-        "Use flatTraverseK(F, MK)(G)(fa, f) instead, passing the MonoidK explicitly."
-    );
-  };
 }
 
 // ============================================================================

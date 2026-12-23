@@ -41,7 +41,7 @@
  *
  * ```typescript
  * interface EitherF<E> { _: Either<E, this["__kind__"]> }
- * // Kind<EitherF<string>, number> → Either<string, number>
+ * // Apply<EitherF<string>, number> → Either<string, number>
  * ```
  */
 
@@ -75,12 +75,13 @@ import type { Validated } from "./data/validated.js";
 import type { State } from "./data/state.js";
 import type { Reader } from "./data/reader.js";
 import type { Writer } from "./data/writer.js";
+import type { Id } from "./data/id.js";
 import type { IO } from "./io/io.js";
 import type { Resource } from "./io/resource.js";
 
 // Re-export the data types for convenience
 export type { Option, Either, List, NonEmptyList, Validated };
-export type { State, Reader, Writer, IO, Resource };
+export type { State, Reader, Writer, Id, IO, Resource };
 
 // Re-export type-level functions from data modules (colocated with their types)
 export type { OptionF } from "./data/option.js";
@@ -99,7 +100,7 @@ export type { ValidatedF } from "./data/validated.js";
  *
  * @example
  * ```typescript
- * type CounterState<A> = Kind<StateF<number>, A>; // → State<number, A>
+ * type CounterState<A> = Apply<StateF<number>, A>; // → State<number, A>
  * ```
  */
 export interface StateF<S> extends TypeFunction {
@@ -112,7 +113,7 @@ export interface StateF<S> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type ConfigReader<A> = Kind<ReaderF<Config>, A>; // → Reader<Config, A>
+ * type ConfigReader<A> = Apply<ReaderF<Config>, A>; // → Reader<Config, A>
  * ```
  */
 export interface ReaderF<R> extends TypeFunction {
@@ -125,7 +126,7 @@ export interface ReaderF<R> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type LogWriter<A> = Kind<WriterF<string[]>, A>; // → Writer<string[], A>
+ * type LogWriter<A> = Apply<WriterF<string[]>, A>; // → Writer<string[], A>
  * ```
  */
 export interface WriterF<W> extends TypeFunction {
@@ -138,7 +139,7 @@ export interface WriterF<W> extends TypeFunction {
  *
  * @example
  * ```typescript
- * type IOAction = Kind<IOF, string>; // → IO<string>
+ * type IOAction = Apply<IOF, string>; // → IO<string>
  * ```
  */
 export interface IOF extends TypeFunction {
@@ -151,7 +152,7 @@ export interface IOF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type Identity = Kind<IdF, number>; // → number (Id is transparent)
+ * type Identity = Apply<IdF, number>; // → Id<number>
  * ```
  */
 export interface IdF extends TypeFunction {
@@ -164,24 +165,10 @@ export interface IdF extends TypeFunction {
  *
  * @example
  * ```typescript
- * type ResourceHandle = Kind<ResourceF, FileHandle>; // → Resource<FileHandle>
+ * type ResourceHandle = Apply<ResourceF, FileHandle>; // → Resource<FileHandle>
  * ```
  */
 export interface ResourceF extends TypeFunction {
   readonly __kind__: unknown;
   readonly _: Resource<this["__kind__"]>;
 }
-
-// ============================================================================
-// Simple Type Aliases
-// ============================================================================
-
-/**
- * Id is the identity functor — it does nothing, just wraps a value.
- * At the type level, `Id<A> = A`.
- */
-export type Id<A> = A;
-
-// ============================================================================
-// Legacy Compatibility (deprecated)
-// ============================================================================

@@ -1,61 +1,37 @@
 /**
- * My typesugar Macros
+ * The runtime entry: the placeholders users import. The transformer replaces each call
+ * with the code its macro (src/macros/index.ts) builds.
  *
- * This package provides custom macros for typesugar.
- *
- * ## Runtime API (for users)
- *
- * Import from the main entry point:
- *
- * ```typescript
- * import { logged, memo, DeriveValidation } from "my-typesugar-macros";
- * ```
- *
- * ## Macro Registration (for transformer)
- *
- * The transformer will automatically load macros from:
- *
- * ```typescript
- * import "my-typesugar-macros/macros";
- * ```
+ * Don't import `typescript` or `@typesugar/*` here: they would end up in your users' apps.
  */
 
-// Runtime placeholder functions
-// These are replaced at compile-time by the transformer
+function notExpanded(name: string): never {
+  throw new Error(`${name}() was not expanded. Is the typesugar transformer configured?`);
+}
 
 /**
- * Wraps a function with console logging of inputs and outputs.
+ * Logs each call of `fn` with its arguments, then its result.
  *
  * @example
  * const add = logged((a: number, b: number) => a + b);
- * add(1, 2); // logs: "add(1, 2) => 3"
+ * add(1, 2); // logs "Call: 1 2", then "Result: 3"
  */
-export declare function logged<F extends (...args: unknown[]) => unknown>(fn: F): F;
+export function logged<F extends (...args: any[]) => unknown>(_fn: F): F {
+  return notExpanded("logged");
+}
 
 /**
- * Memoizes a pure function.
+ * Remembers the results of a pure function, by its arguments as JSON.
  *
  * @example
- * const fib = memo((n: number): number => {
- *   if (n <= 1) return n;
- *   return fib(n - 1) + fib(n - 2);
- * });
+ * const fib = memo((n: number): number => (n <= 1 ? n : fib(n - 1) + fib(n - 2)));
  */
-export declare function memo<F extends (...args: unknown[]) => unknown>(fn: F): F;
+export function memo<F extends (...args: any[]) => unknown>(_fn: F): F {
+  return notExpanded("memo");
+}
 
 /**
- * Derive macro that generates validation for a class.
- *
- * @example
- * ```typescript
- * @derive(Validation)
- * class User {
- *   @validate.email
- *   email: string;
- *
- *   @validate.min(0)
- *   age: number;
- * }
- * ```
+ * `@derive(Validation)` on `User` generates `validateUser(value)`, which returns what is
+ * wrong with `value`: an empty array when nothing is.
  */
-export const Validation = Symbol("Validation");
+export const Validation = "Validation";

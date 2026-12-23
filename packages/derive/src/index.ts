@@ -1,11 +1,12 @@
 /**
  * @typesugar/derive - Compile-time Derivation Macros
  *
- * This package re-exports derive functionality from @typesugar/macros.
  * It provides:
  * - @derive decorator for deriving implementations
  * - Built-in derives: Eq, Ord, Clone, Debug, Hash, Default, Json, TypeGuard
- * - Utilities for creating custom derives
+ *
+ * To write a derive of your own, import defineCustomDerive or
+ * registerGenericDerivation from @typesugar/macros.
  *
  * @example
  * ```typescript
@@ -22,10 +23,9 @@
  * @module
  */
 
-// Re-export everything from @typesugar/macros that relates to derivation
-
-// Runtime stub
-export { derive } from "@typesugar/macros";
+// The TypeScript-free entry, so an application that imports a marker from here
+// doesn't bundle the compiler.
+export { derive } from "@typesugar/macros/runtime";
 
 // Derive markers for use in @derive() decorators. Each is also the
 // @typesugar/std typeclass of that name as a type: a derive picks its
@@ -41,7 +41,7 @@ import {
   Default as DefaultMarker,
   Json as JsonMarker,
   TypeGuard as TypeGuardMarker,
-} from "@typesugar/macros";
+} from "@typesugar/macros/runtime";
 
 /** `@derive(Eq)`, and the `Eq` typeclass (`@typesugar/std`). */
 export const Eq: typeof EqMarker = EqMarker;
@@ -67,44 +67,3 @@ export type Json<A> = import("@typesugar/std").Json<A>;
 /** `@derive(TypeGuard)`, and the `TypeGuard` typeclass (`@typesugar/std`). */
 export const TypeGuard: typeof TypeGuardMarker = TypeGuardMarker;
 export type TypeGuard<A> = import("@typesugar/std").TypeGuard<A>;
-
-// For testing and advanced use
-export { createDerivedFunctionName } from "@typesugar/macros";
-
-// Custom derive API
-export {
-  defineCustomDerive,
-  defineCustomDeriveAst,
-  defineFieldDerive,
-  defineTypeFunctionDerive,
-} from "@typesugar/macros";
-
-export type { SimpleFieldInfo, SimpleTypeInfo } from "@typesugar/macros";
-
-// Generic programming for structural derivation
-export {
-  genericDerive,
-  showProduct,
-  showSum,
-  eqProduct,
-  eqSum,
-  ordProduct,
-  hashProduct,
-  deriveShowViaGeneric,
-  deriveEqViaGeneric,
-} from "@typesugar/macros";
-
-export type { Product, Sum, Field, Variant, Generic, Rep, GenericMeta } from "@typesugar/macros";
-
-// Auto-derivation via Mirror/Generic
-export {
-  registerGenericDerivation,
-  stdTypeclass,
-  getGenericDerivation,
-  hasGenericDerivation,
-  tryDeriveViaGeneric,
-  clearDerivationCaches,
-  makePrimitiveChecker,
-} from "@typesugar/macros";
-
-export type { GenericDerivation, DerivationResult, TypeclassKey } from "@typesugar/macros";

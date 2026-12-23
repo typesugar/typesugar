@@ -35,7 +35,8 @@ export function step(r: Range, s: number): Range {
 
 /**
  * Returns a Range over the same elements in reverse order (it starts at the
- * last element, which for a stepped range need not be `end`).
+ * last element, which for a stepped range need not be `end`). With a
+ * fractional step the elements can differ in the last digit.
  *
  * @example
  * (1).to(5).reversed().toArray() // [5, 4, 3, 2, 1]
@@ -55,6 +56,17 @@ export function reversed(r: Range): Range {
 // ============================================================================
 // Materialization
 // ============================================================================
+//
+// Every operation below reads the same elements: `size(r)` of them, the i-th
+// being `elementAt(r, i)`. Adding the stride up instead would let them disagree
+// for a fractional step.
+
+/** The i-th element. Rounding must not carry the last one past `end`. */
+function elementAt({ start, end, stride }: Range, i: number): number {
+  if (i === 0) return start;
+  const n = start + i * stride;
+  return stride > 0 ? Math.min(n, end) : Math.max(n, end);
+}
 
 /**
  * Materializes the Range into an array of numbers.
@@ -74,12 +86,8 @@ export function toArray(r: Range): number[] {
  * for (const n of (1).to(5).iterator()) console.log(n)
  */
 export function* iterator(r: Range): IterableIterator<number> {
-  const { start, end, stride, inclusive } = r;
-  if (stride > 0) {
-    for (let i = start; inclusive ? i <= end : i < end; i += stride) yield i;
-  } else if (stride < 0) {
-    for (let i = start; inclusive ? i >= end : i > end; i += stride) yield i;
-  }
+  const n = size(r);
+  for (let i = 0; i < n; i++) yield elementAt(r, i);
 }
 
 // ============================================================================
@@ -95,15 +103,8 @@ export function* iterator(r: Range): IterableIterator<number> {
  * (1).to(10).step(2).contains(4) // false (only odd numbers)
  */
 export function contains(r: Range, value: number): boolean {
-  const { start, end, stride, inclusive } = r;
-  if (stride > 0) {
-    if (inclusive ? value > end : value >= end) return false;
-    if (value < start) return false;
-  } else {
-    if (inclusive ? value < end : value <= end) return false;
-    if (value > start) return false;
-  }
-  return (value - start) % stride === 0;
+  const i = Math.round((value - r.start) / r.stride);
+  return i >= 0 && i < size(r) && elementAt(r, i) === value;
 }
 
 /**
@@ -116,13 +117,30 @@ export function contains(r: Range, value: number): boolean {
  */
 export function size(r: Range): number {
   const { start, end, stride, inclusive } = r;
-  if (stride === 0 || Number.isNaN(stride)) return 0;
-  if (!Number.isFinite(stride)) return [...iterator(r)].length; // ±Infinity: at most 1
-  // Number of whole steps from start that stay on the near side of `end`.
-  const steps = (end - start) / stride;
-  if (steps < 0) return 0;
+  // How far `end` lies in the direction of the stride. Not >= 0 for a NaN bound or stride.
+  const distance = (end - start) * Math.sign(stride);
+  if (stride === 0 || !(distance >= 0)) return 0;
+  let steps = distance / Math.abs(stride);
+  // (0.6 - 0) / 0.1 is 5.999999999999999. Read a quotient within its rounding error
+  // of a whole number as that number, so that 0 to 0.6 by 0.1 includes 0.6.
+  const whole = Math.round(steps);
+  const furthest = Math.max(Math.abs(start), Math.abs(end)) / Math.abs(stride);
+  const error = Number.EPSILON * (furthest + steps);
+  if (whole > 0 && Math.abs(steps - whole) <= Math.min(error, 0.25)) steps = whole;
   if (inclusive) return Math.floor(steps) + 1;
-  return Math.ceil(steps);
+  if (distance === 0) return 0;
+  const n = Math.max(1, Math.ceil(steps));
+  if (n === 1 || n === Infinity || elementAt(r, n - 1) !== end) return n;
+  // The last elements round to `end`, which the range leaves out: find the first that does.
+  let before = 0;
+  let reaches = n - 1;
+  for (;;) {
+    const middle = Math.floor((before + reaches) / 2);
+    // Equal when they are adjacent, or above 2 ** 53, where whole numbers have gaps.
+    if (middle <= before || middle >= reaches) return reaches;
+    if (elementAt(r, middle) === end) reaches = middle;
+    else before = middle;
+  }
 }
 
 /**
@@ -145,9 +163,8 @@ export function first(r: Range): number | undefined {
  * (1).to(10).step(3).last()     // 10
  */
 export function last(r: Range): number | undefined {
-  let result: number | undefined;
-  for (const n of iterator(r)) result = n;
-  return result;
+  const n = size(r);
+  return n === 0 ? undefined : elementAt(r, n - 1);
 }
 
 /**

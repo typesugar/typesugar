@@ -229,7 +229,7 @@ describe.skipIf(!hasBuild)("the typesugar command", () => {
       output: expect.stringMatching(/^Can't reach 127\.0\.0\.1:1: .+\n$/),
     });
     expect(unknown.code).toBe(1);
-    expect(unknown.output).toContain("Can't find @typesugar/nothing/pull");
+    expect(unknown.output).toContain("@typesugar/nothing is not installed");
     expect(help).toEqual({ code: 0, output: expect.stringContaining("--url <endpoint>") });
   }, 30_000);
 });

@@ -9,10 +9,26 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
+const PEP = "https://github.com/typesugar/typesugar/blob/main/peps/PEP-067-schema-providers.md";
+
 const USAGE = `Usage: typesugar schema pull <provider> [options]
 
-Saves a schema to a file in your repository. Providers: graphql.
+Saves a schema to a file in your repository. Experimental.
+The one provider is graphql, in the package @typesugar/graphql, which was not
+on npm yet when this version of typesugar was released.
 Run "typesugar schema pull <provider> --help" for a provider's options.`;
+
+/** Why `name` has no command to run, for a failed lookup of `name/pull`. */
+function notFound(name: string, error: unknown): string {
+  if ((error as NodeJS.ErrnoException).code === "ERR_PACKAGE_PATH_NOT_EXPORTED") {
+    return `${name} has no schema to pull. The one provider is graphql.`;
+  }
+  const missing = `${name} is not installed in ${process.cwd()}.`;
+  return name === "@typesugar/graphql"
+    ? `${missing} It is experimental, and was not on npm yet when this version of typesugar ` +
+        `was released, so there may be nothing to install. Its state is in PEP-067: ${PEP}`
+    : `${missing} The one provider is graphql.`;
+}
 
 /** Run the command; returns the exit code. */
 export async function runSchemaCommand(args: readonly string[]): Promise<number> {
@@ -32,8 +48,8 @@ export async function runSchemaCommand(args: readonly string[]): Promise<number>
   let entry: string;
   try {
     entry = createRequire(path.join(process.cwd(), "package.json")).resolve(`${name}/pull`);
-  } catch {
-    console.error(`Can't find ${name}/pull from ${process.cwd()}. Is ${name} installed there?`);
+  } catch (error) {
+    console.error(notFound(name, error));
     return 1;
   }
   try {

@@ -3,8 +3,9 @@
  * printed verbatim by TypeScript's JavaScript emit, which elides type-only
  * syntax only in its own parse-tree declarations: `import { match, type
  * Destructure } from "@typesugar/std"` became `import { type Destructure }`
- * in the emitted .js, a syntax error. keepMacroReferencedImports drops that
- * syntax in the JavaScript emit; a pass printed as TypeScript keeps it.
+ * in the emitted .js, a syntax error. The macros make it `import type`, and
+ * keepMacroReferencedImports drops that in the JavaScript emit; a pass printed
+ * as TypeScript keeps it.
  */
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
@@ -102,7 +103,7 @@ describe("a rebuilt import's type-only syntax in the JavaScript emit", () => {
     ]);
     const printed = ts.createPrinter().printFile(result.transformed[0]);
     result.dispose();
-    expect(printed).toMatch(/type Destructure/);
+    expect(printed).toMatch(/^import type \{ Destructure \} from "@typesugar\/std";$/m);
   });
 
   it("drops a plain specifier the emitted code uses only as a type", () => {
@@ -120,11 +121,23 @@ export type S = Show<number>;
     expect(js).toMatch(/export function C\(/);
   });
 
-  it("keeps the module's side effects under verbatimModuleSyntax", () => {
+  it("is dropped under verbatimModuleSyntax, which keeps the imports the macros left alone", () => {
     const { program, file } = programFor(SRC, { verbatimModuleSyntax: true });
     const js = emitJs(program, file);
-    expect(js).toMatch(/^import "@typesugar\/std";$/m);
+    // Only `match` asked for @typesugar/std to run, and it has expanded.
+    expect(js).not.toMatch(/^import .*"@typesugar\/std"/m);
+    // TypeScript's own output for `import { type Eq } from "typesugar"`.
+    expect(js).toMatch(/^import \{\} from "typesugar";$/m);
     expect(js).not.toMatch(/\btype (Destructure|Eq)\b/);
+  });
+
+  it("stays beside a value the source uses under verbatimModuleSyntax", () => {
+    const { program, file } = programFor(
+      SRC.replace("{ match, type Destructure }", "{ match, range, type Destructure }") +
+        "export const r = range(0, 3);\n",
+      { verbatimModuleSyntax: true }
+    );
+    expect(emitJs(program, file)).toMatch(/^import \{ range \} from "@typesugar\/std";$/m);
   });
 
   it("drops a plain specifier used only in an implements clause", () => {

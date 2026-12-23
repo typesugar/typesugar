@@ -1,7 +1,8 @@
 /**
  * @typesugar/reflect - Compile-time Reflection Macros
  *
- * This package re-exports reflection functionality from @typesugar/macros.
+ * The reflection functions you import, from @typesugar/macros. The macro
+ * definitions are in @typesugar/macros itself.
  * It provides:
  * - @reflect decorator for enabling reflection on types
  * - typeInfo<T>() for getting type metadata
@@ -32,20 +33,10 @@
  * @module
  */
 
-// Re-export everything from @typesugar/macros that relates to reflection
+// The TypeScript-free entry, so an application that imports a function from here
+// doesn't bundle the compiler.
+export { reflect, typeInfo, fieldNames, validator } from "@typesugar/macros/runtime";
 
-// Runtime stubs
-export { reflect, typeInfo, fieldNames, validator } from "@typesugar/macros";
-
-// Macro definitions
-export {
-  reflectAttribute,
-  typeInfoMacro,
-  fieldNamesMacro,
-  validatorMacro,
-} from "@typesugar/macros";
-
-// Type exports
 export type {
   TypeInfo,
   FieldInfo,

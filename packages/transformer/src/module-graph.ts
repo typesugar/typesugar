@@ -1,0 +1,89 @@
+/**
+ * What a file of a program says about others: the modules it names, and what it
+ * declares for files that don't import it. Read by both hosts that expand a file
+ * again when one it rests on has changed (`pipeline.ts`, `cross-file-emit.ts`).
+ */
+
+import * as ts from "typescript";
+
+const specifiersIn = new WeakMap<ts.SourceFile, readonly ts.StringLiteralLike[]>();
+
+/**
+ * The module specifiers in `file`: of `import`s and `export ... from`, and of
+ * `import x = require()`, `import()` types and calls and `require()` calls anywhere.
+ */
+export function moduleSpecifiersIn(file: ts.SourceFile): readonly ts.StringLiteralLike[] {
+  const known = specifiersIn.get(file);
+  if (known) return known;
+  const found: ts.StringLiteralLike[] = [];
+  const isJs = /\.[cm]?jsx?$/.test(file.fileName);
+  // Explicit stack, not recursion: a deeply nested expression (e.g. a
+  // 10k-term `1 + 1 + ...` chain) would overflow the call stack.
+  const stack: ts.Node[] = [file];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const specifier = specifierOf(node);
+    if (specifier && ts.isStringLiteralLike(specifier)) found.push(specifier);
+    const children: ts.Node[] = [];
+    ts.forEachChild(node, (child) => {
+      children.push(child);
+    });
+    // In JavaScript the types are in the comments: `@type {import("./t").T}`, `@import`.
+    if (isJs) children.push(...((node as { jsDoc?: readonly ts.JSDoc[] }).jsDoc ?? []));
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+  }
+  specifiersIn.set(file, found);
+  return found;
+}
+
+function specifierOf(node: ts.Node): ts.Node | undefined {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isJSDocImportTag(node)) {
+    return node.moduleSpecifier;
+  }
+  if (ts.isExternalModuleReference(node)) return node.expression;
+  if (ts.isImportTypeNode(node)) {
+    return ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined;
+  }
+  const isImport =
+    ts.isCallExpression(node) &&
+    (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === "require"));
+  return isImport ? node.arguments[0] : undefined;
+}
+
+/** Does `file` declare something for files that don't import it: globals, or a part of another module? */
+export function declaresForOthers(file: ts.SourceFile): boolean {
+  // The types leave out the mark of a CommonJS file.
+  const { commonJsModuleIndicator } = file as { commonJsModuleIndicator?: ts.Node } & ts.SourceFile;
+  if (commonJsModuleIndicator || file.fileName.endsWith(".json")) return false;
+  const isPart = (s: ts.Statement): boolean =>
+    ts.isNamespaceExportDeclaration(s) || // `export as namespace Lib`
+    (ts.isModuleDeclaration(s) &&
+      (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0));
+  return !ts.isExternalModule(file) || file.statements.some(isPart);
+}
+
+const isInstalled = (file: ts.SourceFile): boolean => file.fileName.includes("node_modules");
+
+/**
+ * The project's files that every file of `program` may rest on: those that
+ * declare something for others, and what these import, directly or not.
+ */
+export function filesForAll(program: ts.Program): ReadonlySet<ts.SourceFile> {
+  const checker = program.getTypeChecker();
+  const found = new Set(
+    program
+      .getSourceFiles()
+      .filter(
+        (f) => !isInstalled(f) && !program.isSourceFileDefaultLibrary(f) && declaresForOthers(f)
+      )
+  );
+  // A set takes in what is added while it is walked.
+  for (const file of found) {
+    for (const specifier of moduleSpecifiersIn(file)) {
+      const to = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
+      if (to && !isInstalled(to)) found.add(to);
+    }
+  }
+  return found;
+}
