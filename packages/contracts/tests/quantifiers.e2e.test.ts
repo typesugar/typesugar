@@ -99,6 +99,7 @@ const REMOVED: Record<string, string> = {
   "a Vec in an inline import": `(v: import("@typesugar/type-system").Vec<Positive, 2>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
   "an array type that says more of its elements": `(xs: number[] & { readonly [i: number]: Positive }): number { requires: { forall(xs, (x) => x > 1); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
   "a frozen array": `(xs: Frozen<Positive[]>): number { assert: { forall(xs, (x) => x > 0); } for (const x of xs) assert: { x > 0; } return 1; }`,
+  "an array frozen twice": `(xs: Frozen<Frozen<Positive[]>>): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
   "a frozen tuple": `(xs: Frozen<[Positive, Positive]>): number { assert: { forall(xs, (x) => x > 0); } for (const x of xs) assert: { x > 0; } return 1; }`,
   "a frozen array type of the user's": `(xs: Scores): number { assert: { forall(xs, (x) => x > 0); xs[0] > 0; } return 1; }`,
   "elements of a frozen array, once something has run": `(v: Vec<Positive, 3>, b: Box, n: number = drop(b)): number { drop(b); assert: { forall(v, (x) => x > 0); v[1] > 0; } for (const x of v) { drop(b); assert: { x > 0; } } return 1; }`,

@@ -162,6 +162,7 @@ describe("the type of a frozen value", () => {
     "take(widenTo(Plain.refine(raw), Interval));",
     'composeRefinements(Interval, Plain, "Both"); // its test asks for a frozen value',
     "frozen(Interval);",
+    'frozen(refinement<Interval, "Tight">((x) => x.hi < 100, "Tight")); // would be never',
     "unsafeFrozenRefine<Positive>(1);",
     "unsafeFrozenRefine<Levels>(ps);",
   ];
