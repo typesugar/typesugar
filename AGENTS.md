@@ -114,7 +114,7 @@ packages/
 ├── mapper/             # @typesugar/mapper — zero-cost object mapping
 │
 │   ## Ecosystem Integrations
-├── effect/             # @typesugar/effect — Effect TS integration (@service, layer<S>() / @layer, layerMake, resolveLayer, derives)
+├── effect/             # @typesugar/effect — Effect TS integration (@service, @layer, layerMake, resolveLayer, derives)
 └── sql/                # @typesugar/sql — typed SQL fragments
 ```
 
