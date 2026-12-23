@@ -14,6 +14,7 @@ import { transformCode } from "../../transformer/src/pipeline.js";
 import "@typesugar/contracts/macros";
 import * as contracts from "@typesugar/contracts";
 import { setContractConfig } from "@typesugar/contracts";
+import { ContractProject } from "./helpers/contract-project.js";
 
 let counter = 0;
 
@@ -485,4 +486,39 @@ export function late(amount: Positive): number {
     const r = transform(SRC, STRICT);
     expect(fn(r.code, "deposit")).toContain("PreconditionError");
   });
+});
+
+describe("another module's contract and invariant", () => {
+  it("stay the decorators they are", () => {
+    const uses = `@invariant((a: A) => a.x > 0)
+export class A {
+    x = 1;
+    @contract
+    m() { }
+}`;
+    const project = new ContractProject({
+      "own.ts": `export const contract = (..._: unknown[]): void => {};
+export const invariant = (_: unknown) => contract;
+`,
+      "a.ts": `import { contract, invariant } from "./own.js";\n${uses}\n`,
+    });
+    try {
+      const { code, errors } = project.transform("a.ts");
+      expect(errors).toEqual([]);
+      expect(code).toContain(uses);
+    } finally {
+      project.dispose();
+    }
+  });
+});
+
+it("a JSDoc @invariant is documentation", () => {
+  const { diagnostics } = transform(`import { requires } from "@typesugar/contracts";
+/** @invariant the balance is never negative */
+export class Account { add(n: number) { requires(n > 0); } }
+/** @invariant sorted */
+export function sorted(xs: number[]): number[] { return xs; }
+/** @invariant lo <= hi */
+export interface Range { lo: number; hi: number }`);
+  expect(diagnostics).toEqual([]);
 });

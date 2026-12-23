@@ -23,7 +23,7 @@ import {
   getOrCreateWeak,
   globalRegistry,
   isJSDocTagAtLineStart,
-  appliedDeriveTagNames,
+  deriveNamesOf,
   isSyntheticNode,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
@@ -1045,7 +1045,7 @@ function deriveCompanionInstances(
   program: ts.Program | undefined,
   onFailure: ScannerCheckerFailure
 ): ScannedInstance[] {
-  const names = deriveNamesOf(decl);
+  const names = deriveNamesOf(typeChecker, decl);
   if (names.length === 0) return [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
   let forType: ts.Type | undefined;
@@ -1091,47 +1091,12 @@ function deriveCompanionInstances(
 }
 
 /**
- * The typeclass names a type declaration derives, from either form:
- * `@derive(Eq, Clone)` as a decorator, or a `/** @derive(Eq, Clone) *\/` /
- * `@derive Eq, Clone` / `@deriving ...` JSDoc tag. Tags in prose or fenced
- * examples don't count. Reading the names is syntax (which typeclasses the
- * annotation names), not a decision about what a type is.
- */
-export function deriveNamesOf(decl: ts.Node): string[] {
-  const names: string[] = [];
-  if (ts.canHaveDecorators(decl)) {
-    for (const dec of ts.getDecorators(decl) ?? []) {
-      const e = dec.expression;
-      if (
-        ts.isCallExpression(e) &&
-        ts.isIdentifier(e.expression) &&
-        (e.expression.text === "derive" || e.expression.text === "deriving")
-      ) {
-        for (const arg of e.arguments) if (ts.isIdentifier(arg)) names.push(arg.text);
-      }
-    }
-  }
-  for (const tag of ts.getJSDocTags(decl)) {
-    const tagName = tag.tagName.text;
-    if (tagName !== "derive" && tagName !== "deriving") continue;
-    // The shared parser (the leading list only, never prose after it), and
-    // only the derives that apply: one the file doesn't import was not
-    // expanded, so it has no companion to scan (audit F23).
-    for (const name of appliedDeriveTagNames(tag)) {
-      if (/^[A-Za-z_$][\w$]*$/.test(name)) names.push(name);
-    }
-  }
-  return names;
-}
-
-/**
- * The typeclasses the derive `names` on `decl` derive, by identity (PEP-060
- * item 13): each name resolved at the declaration through the checker
+ * The typeclasses that `decl` derives ({@link deriveNamesOf}), by identity
+ * (PEP-060 item 13): each name resolved at the declaration through the checker
  * ({@link resolveTypeclassNameAt}: imports, renames and forwarding aliases
  * followed), with the name as written, which is the derived companion's
  * member (`Point.Eq`). A name that means no typeclass there derives nothing
  * and is left out; so is one the checker fails on, after `onFailure` is told.
- * `names` defaults to the annotation's ({@link deriveNamesOf}).
  *
  * In a declaration file the name usually means nothing: declaration emit
  * drops an import that only a JSDoc tag used. There the companion member
@@ -1142,12 +1107,11 @@ export function derivedTypeclassesOf(
   checker: ts.TypeChecker,
   decl: ts.Node,
   program: ts.Program | undefined,
-  onFailure: (name: string, error: unknown) => void,
-  names: readonly string[] = deriveNamesOf(decl)
+  onFailure: (name: string, error: unknown) => void
 ): Array<{ name: string; typeclass: TypeclassRef }> {
   const out: Array<{ name: string; typeclass: TypeclassRef }> = [];
   const inDeclarationFile = decl.getSourceFile().isDeclarationFile;
-  for (const name of names) {
+  for (const name of deriveNamesOf(checker, decl)) {
     try {
       const typeclass =
         resolveTypeclassNameAt(checker, name, decl, program) ??

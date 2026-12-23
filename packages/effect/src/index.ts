@@ -9,14 +9,13 @@
  *   `specializeSchema()` macros replace at compile time (they throw / no-op if the
  *   transformer didn't run),
  * - the `@derive` tokens (`EffectSchema`, `EffectEqual`, `EffectHash`),
- * - the Effect typeclass instances, extension namespaces, testing utilities and
- *   diagnostics, and
+ * - the Effect typeclass instances, extension namespaces and testing utilities, and
  * - the `FlatMap`/`ParCombine` instances for Effect that power @typesugar/std's
  *   generic `let:/yield:`/`par:` do-notation (PEP-052: resolved from scope —
  *   bring them in with `import "@typesugar/effect/syntax/do"`).
  *
- * The macro *definitions* (which import `typescript`) live in the `./macros`
- * entry, loaded by the transformer at build time. See PEP-050.
+ * The macro *definitions* and their diagnostics (which import `typescript`) live in
+ * the `./macros` entry, loaded by the transformer at build time. See PEP-050.
  *
  * @module
  */
@@ -261,33 +260,6 @@ export {
 // ============================================================================
 
 export { EffectExt, OptionExt, EitherExt } from "./extensions.js";
-
-// ============================================================================
-// Diagnostics
-// ============================================================================
-
-export {
-  EFFECT001,
-  EFFECT002,
-  EFFECT003,
-  EFFECT010,
-  EFFECT011,
-  EFFECT020,
-  EFFECT021,
-  EFFECT030,
-  EFFECT040,
-  effectDiagnostics,
-  getEffectDiagnostic,
-  EffectDiagnosticBuilder,
-  EffectDiagnosticCategory,
-  formatEffectDiagnosticCLI,
-  toTsDiagnostic,
-  reportEffectDiagnostic,
-  type EffectDiagnosticDescriptor,
-  type EffectLabeledSpan,
-  type EffectCodeSuggestion,
-  type EffectRichDiagnostic,
-} from "./diagnostics.js";
 
 // ============================================================================
 // Testing utilities

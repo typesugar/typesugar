@@ -254,7 +254,6 @@ export {
 export {
   InstanceScanner,
   instanceScanner,
-  deriveNamesOf,
   derivedTypeclassesOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
