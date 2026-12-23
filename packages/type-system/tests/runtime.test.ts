@@ -99,6 +99,38 @@ export const w: Vec<number, 2> = Vec.from([1, 2], 2);
 `);
     expect(errs).toEqual([]);
   });
+
+  it("a generic call does not take the length from the type it is later given", () => {
+    const errs = typeErrors(`import { Vec } from "@typesugar/type-system";
+const mk = <T extends number[]>(t: T) => Vec.from(t);
+const pair = <T extends readonly [number, number]>(t: T) => Vec.from(t);
+declare const t: [number, number];
+export const v: Vec<number, 2> = mk(t);
+export const w: Vec<number, 2> = pair(t);
+export const any: Vec<number, number> = mk(t);
+`);
+    expect(errs).toHaveLength(2);
+    expect(errs.join("\n")).toMatch(/Vec<number, number>/);
+  });
+
+  it("a mutable tuple's type does not give the length: push changes it", () => {
+    const errs = typeErrors(`import { Vec } from "@typesugar/type-system";
+const t: [number, number] = [1, 2];
+t.push(3);
+export const v: Vec<number, 2> = Vec.from(t);
+`);
+    expect(errs.join("\n")).toMatch(/Vec<number, number>/);
+    expect(
+      typeErrors(`import { Vec } from "@typesugar/type-system";
+declare const t: [number, number];
+declare const r: readonly [number, number];
+export const checked: Vec<number, 2> = Vec.from(t, 2);
+export const fixed: Vec<number, 2> = Vec.from(r);
+export const objects: Vec<{ a: number }, 1> = Vec.from([{ a: 1 }]);
+export const none: Vec<number, 0> = Vec.from([]);
+`)
+    ).toEqual([]);
+  });
 });
 
 describe("TSP-7: opaqueModule brands are distinct", () => {

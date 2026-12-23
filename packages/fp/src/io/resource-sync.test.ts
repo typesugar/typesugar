@@ -4,7 +4,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import * as path from "node:path";
@@ -182,40 +182,38 @@ describe("Console (#5, #6)", () => {
 
   const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../dist/io");
 
-  it.runIf(existsSync(path.join(dist, "console.js")))(
-    "readLine works from the built ESM and CJS dist (no bare require)",
-    () => {
-      const dir = mkdtempSync(path.join(tmpdir(), "fp-console-"));
-      const esmFile = path.join(dir, "esm.mjs");
-      writeFileSync(
-        esmFile,
-        `const { Console } = await import(${JSON.stringify(path.join(dist, "console.js"))});
+  // Needs `pnpm --filter @typesugar/fp build`.
+  it("readLine works from the built ESM and CJS dist (no bare require)", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "fp-console-"));
+    const esmFile = path.join(dir, "esm.mjs");
+    writeFileSync(
+      esmFile,
+      `const { Console } = await import(${JSON.stringify(path.join(dist, "console.js"))});
          const { runIO } = await import(${JSON.stringify(path.join(dist, "io.js"))});
          const s = await runIO(Console.readLine()); process.stdout.write("[" + s + "]");`
-      );
-      const cjsFile = path.join(dir, "cjs.cjs");
-      writeFileSync(
-        cjsFile,
-        `const { Console } = require(${JSON.stringify(path.join(dist, "console.cjs"))});
+    );
+    const cjsFile = path.join(dir, "cjs.cjs");
+    writeFileSync(
+      cjsFile,
+      `const { Console } = require(${JSON.stringify(path.join(dist, "console.cjs"))});
          const { runIO } = require(${JSON.stringify(path.join(dist, "io.cjs"))});
          runIO(Console.readLine()).then((s) => process.stdout.write("[" + s + "]"));`
-      );
-      try {
-        const esm = execFileSync(process.execPath, [esmFile], {
-          input: "hello\n",
-          encoding: "utf8",
-        });
-        expect(esm).toContain("[hello]");
-        const cjs = execFileSync(process.execPath, [cjsFile], {
-          input: "world\n",
-          encoding: "utf8",
-        });
-        expect(cjs).toContain("[world]");
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+    );
+    try {
+      const esm = execFileSync(process.execPath, [esmFile], {
+        input: "hello\n",
+        encoding: "utf8",
+      });
+      expect(esm).toContain("[hello]");
+      const cjs = execFileSync(process.execPath, [cjsFile], {
+        input: "world\n",
+        encoding: "utf8",
+      });
+      expect(cjs).toContain("[world]");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
-  );
+  });
 });
 
 // keep isSome referenced for Option-shape sanity in this file

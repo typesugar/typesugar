@@ -1,314 +1,102 @@
 /**
- * @typesugar/validate Showcase
+ * @typesugar/validate showcase: one set of types, checked where data enters.
  *
- * Self-documenting examples of schema validation macros and the
- * Schema typeclass for library-agnostic validation. Provides is<T>(),
- * assert<T>(), validate<T>() macros plus a Schema typeclass that
- * abstracts over Zod, Valibot, ArkType, and native validators.
- *
- * This showcase demonstrates runtime validation — all assertions use
- * assert() for runtime checks. The validation types are inferred
- * correctly by TypeScript without needing explicit type assertions.
- *
- * Run:   typesugar run examples/showcase.ts
- * Build: npx tspc && node dist/examples/showcase.js
+ * Run: typesugar run examples/showcase.ts
  */
-
+import "@typesugar/core/required";
 import { assert } from "@typesugar/testing";
-import { isValid, isInvalid, Valid, invalidNel } from "@typesugar/fp";
+import { type List, isInvalid, isValid } from "@typesugar/fp";
+import { type ValidationError, assertType, is, validate } from "@typesugar/validate";
 
-import {
-  // Core types
-  type Validator,
-  type ValidationError,
-
-  // Native Schema instance
-  nativeSchema,
-
-  // Derived operations for native validators
-  nativeParseOrElse,
-  nativeParseMap,
-  nativeParseAll,
-
-  // Schema constructors
-  makeNativeSchema,
-} from "../src/index.js";
-
-// ============================================================================
-// 1. NATIVE VALIDATORS - Type Guards as Schema Instances
-// ============================================================================
-
-// Create type guard validators
-const isNumber: Validator<number> = (value: unknown): value is number =>
-  typeof value === "number" && !Number.isNaN(value);
-
-const isString: Validator<string> = (value: unknown): value is string =>
-  typeof value === "string";
-
-const isPositive: Validator<number> = (value: unknown): value is number =>
-  typeof value === "number" && value > 0;
-
-// nativeSchema.parse validates and returns the value or throws
-const num = nativeSchema.parse(isNumber, 42);
-assert(num === 42);
-
-const str = nativeSchema.parse(isString, "hello");
-assert(str === "hello");
-
-// Invalid input throws
-let threw = false;
-try {
-  nativeSchema.parse(isNumber, "not a number");
-} catch {
-  threw = true;
-}
-assert(threw);
-
-console.log("1. Native validators: type guard functions as schema instances");
-
-// ============================================================================
-// 2. SAFE PARSING - ValidatedNel Error Accumulation
-// ============================================================================
-
-// safeParse returns Valid or Invalid with accumulated errors
-const validResult = nativeSchema.safeParse(isNumber, 42);
-assert(isValid(validResult));
-assert(validResult.value === 42);
-
-const invalidResult = nativeSchema.safeParse(isNumber, "bad");
-assert(isInvalid(invalidResult));
-
-// Errors carry path and message
-if (isInvalid(invalidResult)) {
-  const error: ValidationError = invalidResult.error.head;
-  assert(error.path === "$");
-  assert(typeof error.message === "string");
+interface Address {
+  city: string;
+  postcode: string;
 }
 
-console.log("2. Safe parsing: ValidatedNel accumulates all errors");
+type Payment = { method: "card"; last4: string } | { method: "invoice"; dueDays: number };
 
-// ============================================================================
-// 3. DERIVED OPERATIONS (NATIVE) - Composable Validation Patterns
-// ============================================================================
-
-// parseOrElse — validate or return default
-const orElse = nativeParseOrElse(nativeSchema);
-assert(orElse(isNumber, 42, 0) === 42);
-assert(orElse(isNumber, "bad", 0) === 0);
-
-// parseMap — validate then transform
-const pMap = nativeParseMap(nativeSchema);
-const doubled = pMap(isNumber, 5, (n) => n * 2);
-assert(doubled === 10);
-
-// parseAll — validate array of values
-const pAll = nativeParseAll(nativeSchema);
-const nums = pAll(isNumber, [1, 2, 3]);
-assert(nums.length === 3);
-assert(nums[0] === 1);
-
-// parseAll throws on first invalid
-let allThrew = false;
-try {
-  pAll(isNumber, [1, "bad", 3]);
-} catch {
-  allThrew = true;
+interface Order {
+  id: string;
+  lines: { sku: string; quantity: number }[];
+  shipTo: Address;
+  billTo?: Address;
+  payment: Payment;
+  notes: Record<string, string>;
 }
-assert(allThrew);
 
-console.log("3. Derived operations: parseOrElse, parseMap, parseAll for native validators");
+const order = {
+  id: "A-1",
+  lines: [{ sku: "guitar", quantity: 1 }],
+  shipTo: { city: "Brisbane", postcode: "4000" },
+  payment: { method: "card", last4: "4242" },
+  notes: { door: "ring twice" },
+};
 
-// ============================================================================
-// 4. SCHEMA TYPECLASS - Library-Agnostic Validation
-// ============================================================================
+// 1. is<T>(value) narrows unknown data -------------------------------------
 
-// The Schema<F> typeclass abstracts over validation libraries.
-// Any library that can parse unknown → A and safeParse unknown → ValidatedNel
-// can be an instance.
+function describe(data: unknown): string {
+  if (!is<Order>(data)) return "not an order";
+  return `${data.id}: ${data.lines.length} line(s) to ${data.shipTo.city}`;
+}
+assert(describe(order) === "A-1: 1 line(s) to Brisbane");
+assert(describe({ ...order, payment: { method: "card" } }) === "not an order");
 
-// Create a custom Schema instance using makeNativeSchema
-const customSchema = makeNativeSchema(
-  (validator, data) => {
-    if (validator(data)) return data;
-    throw new Error("Custom validation failed");
-  },
-  (validator, data) => {
-    if (validator(data)) {
-      return Valid(data);
+// Without a value it is a guard, so it fits filter()
+const cards = [order.payment, { method: "invoice", dueDays: 30 }, null].filter(
+  is<Extract<Payment, { method: "card" }>>()
+);
+assert(cards.length === 1);
+assert(cards[0].last4 === "4242");
+
+// 2. validate<T>() reports every problem, with its path ----------------------
+
+const checkOrder = validate<Order>();
+
+function problems(data: unknown): string[] {
+  const result = checkOrder(data);
+  const out: string[] = [];
+  if (isInvalid(result)) {
+    for (let e: List<ValidationError> = result.error; e !== null; e = e.tail) {
+      out.push(`${e.head.path}: ${e.head.message}`);
     }
-    return invalidNel({ path: "$", message: "Custom validation failed" });
-  },
-);
+  }
+  return out;
+}
 
-const customResult = customSchema.parse(isString, "works");
-assert(customResult === "works");
+assert(isValid(checkOrder(order)));
+const found = problems({
+  ...order,
+  lines: [{ sku: "guitar", quantity: "1" }],
+  shipTo: { city: "Brisbane" },
+  notes: { door: 2 },
+});
+console.log(found.join("\n"));
+assert(found.length === 3);
+assert(found[0] === "$.lines[0].quantity: expected number");
+assert(found[1] === "$.shipTo.postcode: expected string");
+assert(found[2] === '$.notes["door"]: expected string');
 
-console.log("4. Schema typeclass: library-agnostic validation interface");
+// 3. assertType<T>() returns the typed value or throws -----------------------
 
-// ============================================================================
-// 5. COMPLEX VALIDATORS - Structured Data Validation
-// ============================================================================
+const parsed = assertType<Order>(JSON.parse(JSON.stringify(order)));
+assert(parsed.shipTo.postcode === "4000");
 
-// Compose validators for complex types
-interface User {
+let message = "";
+try {
+  assertType<Address>({ city: "Brisbane" });
+} catch (e) {
+  message = String(e);
+}
+assert(message.includes("postcode"));
+
+// 4. Recursive types ---------------------------------------------------------
+
+interface Folder {
   name: string;
-  age: number;
-  email: string;
+  folders: Folder[];
 }
+const isFolder = is<Folder>();
+assert(isFolder({ name: "a", folders: [{ name: "b", folders: [] }] }));
+assert(!isFolder({ name: "a", folders: [{ name: "b" }] }));
 
-const isUser: Validator<User> = (value: unknown): value is User => {
-  if (typeof value !== "object" || value === null) return false;
-  const obj = value as Record<string, unknown>;
-  return (
-    typeof obj.name === "string" &&
-    typeof obj.age === "number" &&
-    obj.age >= 0 &&
-    typeof obj.email === "string" &&
-    obj.email.includes("@")
-  );
-};
-
-const validUser = nativeSchema.parse(isUser, {
-  name: "Alice",
-  age: 30,
-  email: "alice@example.com",
-});
-assert(validUser.name === "Alice");
-assert(validUser.age === 30);
-
-// Invalid user
-const badUserResult = nativeSchema.safeParse(isUser, {
-  name: "Bob",
-  age: -1,
-  email: "not-an-email",
-});
-assert(isInvalid(badUserResult));
-
-// Array of users
-const users = pAll(isUser, [
-  { name: "Alice", age: 30, email: "alice@example.com" },
-  { name: "Bob", age: 25, email: "bob@example.com" },
-]);
-assert(users.length === 2);
-
-console.log("5. Complex validators: structured User data validation");
-
-// ============================================================================
-// 6. VALIDATION ERROR STRUCTURE
-// ============================================================================
-
-// ValidationError carries path and message for diagnostics
-const err: ValidationError = {
-  path: "user.address.zipCode",
-  message: "Expected string, got number",
-};
-assert(err.path === "user.address.zipCode");
-assert(err.message.includes("Expected"));
-
-// Errors are useful for building detailed error reports
-const errors: ValidationError[] = [
-  { path: "name", message: "Required" },
-  { path: "age", message: "Must be non-negative" },
-  { path: "email", message: "Invalid format" },
-];
-assert(errors.length === 3);
-
-// Build a formatted error report
-const report = errors.map((e) => `${e.path}: ${e.message}`).join("; ");
-assert(report.includes("name: Required"));
-assert(report.includes("age: Must be non-negative"));
-
-console.log("6. Validation errors: path + message for detailed diagnostics");
-
-// ============================================================================
-// 7. COMPILE-TIME MACROS (TRANSFORMER REQUIRED)
-// ============================================================================
-
-// These macros generate validators from TypeScript types at compile time:
-//
-// is<T>() — Generates a type guard function
-//   const isUser = is<User>();
-//   if (isUser(data)) { ... }
-//
-// assert<T>() — Generates an assertion function (throws on invalid)
-//   const assertUser = assert<User>();
-//   const user = assertUser(data);
-//
-// validate<T>() — Generates a ValidatedNel result
-//   const validateUser = validate<User>();
-//   const result = validateUser(data);
-//   if (isValid(result)) { result.value } else { result.error /* NonEmptyList */ }
-//
-// These are compile-time macros — they analyze the type T at build time
-// and generate the validation logic. Without the transformer, calling
-// them throws an error explaining the setup requirement.
-
-console.log("7. Compile-time macros: is<T>(), assert<T>(), validate<T>() (need transformer)");
-
-// ============================================================================
-// 8. REAL-WORLD EXAMPLE - API Request Validation Pipeline
-// ============================================================================
-
-interface CreateOrderRequest {
-  productId: string;
-  quantity: number;
-  customerId: string;
-}
-
-const isCreateOrderRequest: Validator<CreateOrderRequest> = (
-  value: unknown,
-): value is CreateOrderRequest => {
-  if (typeof value !== "object" || value === null) return false;
-  const obj = value as Record<string, unknown>;
-  return (
-    typeof obj.productId === "string" &&
-    obj.productId.length > 0 &&
-    typeof obj.quantity === "number" &&
-    obj.quantity > 0 &&
-    Number.isInteger(obj.quantity) &&
-    typeof obj.customerId === "string" &&
-    obj.customerId.length > 0
-  );
-};
-
-// Validate and transform in one pipeline
-const processOrder = nativeParseMap(nativeSchema);
-const orderSummary = processOrder(
-  isCreateOrderRequest,
-  { productId: "PROD-123", quantity: 3, customerId: "CUST-456" },
-  (order) => `Order: ${order.quantity}x ${order.productId} for ${order.customerId}`,
-);
-assert(orderSummary.includes("PROD-123"));
-assert(orderSummary.includes("3"));
-
-// Validate with fallback
-const safeOrder = nativeParseOrElse(nativeSchema);
-const fallbackResult = safeOrder(
-  isCreateOrderRequest,
-  { bad: "data" },
-  { productId: "DEFAULT", quantity: 1, customerId: "UNKNOWN" },
-);
-assert(fallbackResult.productId === "DEFAULT");
-
-console.log("8. Real-world: API request validation with parse, map, fallback");
-
-// ============================================================================
-// SUMMARY
-// ============================================================================
-
-console.log("\n=== @typesugar/validate Showcase Complete ===");
-console.log(`
-Features demonstrated:
-  1. Native validators (type guard functions)
-  2. Safe parsing with ValidatedNel error accumulation
-  3. Derived operations (parseOrElse, parseMap, parseAll)
-  4. Schema typeclass (library-agnostic validation)
-  5. Complex validators (structured data)
-  6. ValidationError structure (path + message)
-  7. Compile-time macros (is<T>(), assert<T>(), validate<T>())
-  8. Real-world API request validation pipeline
-
-Zero-cost philosophy:
-  Schema<F> + specialize() compiles to direct library calls.
-  Generic validation code has zero overhead after specialization.
-`);
+console.log("All checks passed");

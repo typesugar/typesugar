@@ -94,8 +94,9 @@ export function sentenceCase(s: string): string {
 // Word/Line Splitting
 // ============================================================================
 
+/** The words of any identifier style: `fooBar`, `HTMLParser`, `foo-bar`, `MAX_RETRY_2`. */
 export function words(s: string): string[] {
-  return s.match(/[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]|[0-9]+/g) || [];
+  return s.match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+/g) || [];
 }
 
 export function lines(s: string): string[] {
