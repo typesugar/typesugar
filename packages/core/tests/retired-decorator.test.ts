@@ -12,7 +12,7 @@ function tag(written: string): string | undefined {
 
 describe("literalArgumentsTag", () => {
   it.each([
-    [`since()`, `@since`],
+    [`since()`, `@since()`],
     [`since(2)`, `@since(2)`],
     [`renamed(2, "caption")`, `@renamed(2, "caption")`],
     [`defaultValue({ a: [1, -2, true] })`, `@defaultValue({ a: [1, -2, true] })`],

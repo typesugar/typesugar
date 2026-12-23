@@ -112,9 +112,8 @@ function layerFix(
   layerType: "succeed" | "effect" | "scoped"
 ): DiagnosticFix | undefined {
   const removal = removeDecoratorEdit(sf, decorator);
-  const { initializer: impl, parent: list } = live;
-  const isAlone = ts.isVariableDeclarationList(list) && list.declarations.length === 1;
-  if (!removal || !impl || isSyntheticNode(impl) || !isAlone) return undefined;
+  const { initializer: impl } = live;
+  if (!removal || !impl || isSyntheticNode(impl)) return undefined;
   const { fileName: file } = sf;
   const start = impl.getStart(sf);
   const { end } = impl;

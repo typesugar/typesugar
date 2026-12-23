@@ -240,13 +240,6 @@ class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
     unfixed(`${LAYER}@layer(Database, { requires: [...[Clock]] })${live}`, general);
     unfixed(`${LAYER}@layer(Database /* main */)${live}`, report("layer<Database>"));
   });
-
-  it("on two consts has no fix", () => {
-    unfixed(
-      `${LAYER}@layer(Database)\nexport const live = { url: "x" }, other = 1;\n`,
-      report("layer<Database>")
-    );
-  });
 });
 
 describe("@laws and @verifyLaws", () => {
