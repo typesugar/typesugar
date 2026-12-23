@@ -134,6 +134,12 @@ function check(...args: string[]): Promise<Report> {
 }
 
 const SUMMARY = /Found (\d+) errors?\. Watching for file changes\./;
+/**
+ * Where folders can't be watched recursively (Linux), TypeScript sees that a file went before
+ * it lists the folder again. The cycle between says this; the one that counts comes after it.
+ */
+const IS_GONE = /^File '.*' not found\.$/m;
+const lastCycle = (output: string): string => output.split(/File change detected/).pop()!;
 
 class Watch {
   private output = "";
@@ -153,11 +159,12 @@ class Watch {
     let seen = "";
     for (let i = 0; i < 150; i++) {
       await new Promise((resolve) => setTimeout(resolve, 400));
-      if (this.output === seen && SUMMARY.test(seen.trimEnd().split("\n").pop()!)) break;
+      const hasEnded = SUMMARY.test(seen.trimEnd().split("\n").pop()!);
+      if (this.output === seen && hasEnded && !IS_GONE.test(lastCycle(seen))) break;
       seen = this.output;
     }
     this.output = "";
-    const cycle = seen.split(/File change detected/).pop()!;
+    const cycle = lastCycle(seen);
     const summary = SUMMARY.exec(cycle);
     expect(summary, seen).not.toBeNull();
     const report = reportIn(cycle);
