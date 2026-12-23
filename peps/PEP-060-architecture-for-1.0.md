@@ -29,10 +29,12 @@ users and macro authors cannot observe can follow in 1.x.
 
 ## The headline: TypeScript 7 has shipped
 
-`typescript@latest` is **7.0.2** (verified on the registry, 2026-10-19). Its root entry
-exports only `version`; the compiler lives under `./unstable/*` as an IPC API with no
-transformer hook, no `createProgram`, and no plugin surface. TypeScript 6.0.x (the last
-JS-API line) is `6.0.3`.
+`typescript@latest` is **7.1.2** (checked on the registry, 2026-12-22). Its root entry
+exports only `version`. The compiler is a native process that `typescript/sync` and
+`typescript/async` talk to: they have `createProgram`, a checker, a printer, a node
+factory, virtual files and emit to memory. They have no transformer hook and no tsserver
+plugins. TypeScript 6.0.x (the last JS-API line) is `6.0.3`. (Until 2026-12-22 this section
+described 7.0.2, whose API was unstable and had no `createProgram`.)
 
 Every typesugar package, including pure-runtime ones such as `@typesugar/collections`,
 peers `typescript ">=5.0.0 <6.0.0"`. So today a new project that runs
@@ -42,7 +44,8 @@ under TS 7 `import * as ts from "typescript"` yields only the version object, so
 first `ts.factory` access throws something opaque.
 
 This changes several answers below, most importantly the editor engine (D5), and makes
-the compiler strategy the first 1.0 decision.
+the compiler strategy the first 1.0 decision. [PEP-071](PEP-071-typescript-7.md) tests 7.1
+and decides how typesugar supports it.
 
 ## Recommendations
 
@@ -225,8 +228,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        opacity is checked nowhere: `email.toUpperCase()` on an `@opaque string` passes,
        and errors in the interface's own method signatures vanish. `.d.ts` needs a second,
        declared-view program; the editor can't use the view (completions after `opt.`
-       would list `number`'s members); under TS 7 typesugar can't rewrite the `.d.ts`
-       files tsgo reads.
+       would list `number`'s members). (TS 7.1 no longer rules it out: a host can lay
+       rewritten `.d.ts` files over the ones on disk. The other reasons stand.)
      - (b) _Declared view, explicit conversions._ B sees the real interfaces. The
        expansion asserts where it erases: constructors (`Some(x)`), constants (`None`),
        accessors (`m.value` → `m`), payload access after narrowing (match already emits
@@ -246,7 +249,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        can't run under tsgo.
 
      _Recommended: (b)._ It is the only option where B is sound for opaque types and
-     works under TS 7. (c) is the fallback if the breaking change costs too much; W0
+     works under plain `tsc` 7 (typesugar's own host could run (c)'s rule on 7.1's errors). (c) is
+     the fallback if the breaking change costs too much; W0
      counts the conversions in the examples and forks to size it.
 
    - **Q2. Errors only in generated code.** (a) Report them at the macro invocation
@@ -1263,10 +1267,12 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
     macro definitions (mark the involved exports `@internal` at 1.0). (E R11)
 21. Hygiene from the checker (`resolveName` at the use site) instead of a top-level
     binding scan; one root cause behind six review findings. (E R12)
-22. TypeScript 7 host prototype: prototype one host against the TS 7.1 API when its beta
-    ships (overlay + `createProgram` + checker over IPC); measure per-call checker cost —
-    the key risk, since macros make many checker calls per file. Feeds the separate TS 7
-    PEP that D4 calls for.
+22. TypeScript 7 host prototype. **Done (2026-12-23):** [PEP-071](PEP-071-typescript-7.md) is
+    the separate PEP that D4 calls for. TS 7.1.2 checks and emits the expanded text of the
+    dry-run examples with the results `check --strict` gives today, and reports the same errors
+    for the check corpus, ten typesugar packages and parts of three ported libraries. The risk
+    named here is real: macros that ask 7.1 one question at a time use 2 to 3 times the CPU
+    they use on TS 6, and less than TS 6 if they ask in batches.
 
 ### Deprecations scheduled for removal
 
@@ -1292,7 +1298,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   cost; honest errors; correct `.d.ts`; suppression mostly retired) or (b) keep
   pre-expansion checking with suppression (fast; unsound; `.d.ts` wrong).
   _Recommended: (a)._ PHILOSOPHY.md's "Safety Guarantee 1" already promises it, and under
-  TS 7 (b) cannot work at all because suppression can't run inside tsgo.
+  TS 7 (b) cannot work at all because suppression can't run inside tsgo. (With TS 7.1 typesugar's
+  own commands can filter the errors they get back, so this now holds only for `tsc` itself.)
   **Decided (Dean, 2026-12-06):** checking the expanded program ships in 1.0, at least as an
   option (a strict check mode). Whether it becomes the default is open.
   **Decided (Dean, 2026-12-20):** it is the default for `check` and `build` in 1.0, and JS
@@ -1314,6 +1321,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 - **D4. TypeScript strategy.** _Recommended:_ typesugar owns a pinned JS TS 6.x and
   expands source-to-source; widen to `<7` now with a TS 7 guard; freeze MacroContext v1 on
   the 5.x/6.x API; open a separate PEP for TS 7.
+  **Decided (Dean, 2026-12-23), in [PEP-071](PEP-071-typescript-7.md) D4 and D5:** the engine brings its own
+  TypeScript 6.0.x, projects can be on 6.0 or 7.1, and 5.9 is dropped before 1.0.
 - **D5. Editor engine — the reviewers disagree.** The engine reviewer recommends the
   **tsserver plugin** (workspace TS version, project references, multi-project, works in
   every tsserver-based editor; the LSP is single-project with no references or file
@@ -1341,6 +1350,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
   are plugin-first for every editor (`docs/getting-started/editor-setup.md`). TS 7 has no tsserver
   plugins; the TS 7 editor path is a follow-up PEP on 7.1 content mappers, not the
   LSP.
+  **Changed for TS 7 (Dean, 2026-12-23):** content mappers can't serve plain `.ts`. TS 7.1.2
+  refuses to register `.ts`, `.tsx` or any extension that ends in one (TS18066). PEP-071 D2
+  decides on a language server in front of `tsc --lsp`. The tsserver plugin stays the answer
+  on TS 6.
 - **D6. Is the Engine/Session refactor (items 2, 7) in 1.0 or 1.1?** _Recommended:_ in
   1.0 ship the `@internal` marking, one public entry-point name (so
   `TransformationPipeline` doesn't freeze), and build/watch routed through the existing
