@@ -276,9 +276,9 @@ function moduleOf(checker: ts.TypeChecker, specifier: ts.Expression): ts.SourceF
 
 /**
  * A specifier that `from` can import `name` by, which `target`, a file of a linked package,
- * exports: a module that `from` imports already, else an entry of the package. Either has to
- * re-export it under its own name, and not only as a type. A module that `from` loads comes
- * before one that it only takes types from.
+ * exports: a module that `from` loads already, else another entry of the package, else a
+ * module that `from` only takes types from. It has to re-export it under its own name, and not only as
+ * a type.
  */
 function specifierExporting(
   program: ts.Program,
@@ -291,7 +291,8 @@ function specifierExporting(
     checker.getSymbolAtLocation(file)?.exports?.get(ts.escapeLeadingUnderscores(name));
   const meantBy = (symbol: ts.Symbol): ts.Symbol =>
     symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-  const declared = ownExport(target);
+  const targetModule = checker.getSymbolAtLocation(target);
+  const declared = targetModule && checker.tryGetMemberInModuleExports(name, targetModule);
   if (!declared) return undefined;
   const wanted = meantBy(declared);
 
@@ -316,16 +317,20 @@ function specifierExporting(
     const { isTypeOnly } = ts.isImportDeclaration(stmt) ? (stmt.importClause ?? {}) : stmt;
     (isTypeOnly ? typesOnly : loaded).push(spec);
   }
-  for (const spec of [...loaded, ...typesOnly]) {
-    const module = moduleOf(checker, spec);
-    if (module && isExportedBy(module, new Set())) return spec.text;
-  }
+  const exporting = (specifiers: ts.StringLiteral[]): string | undefined =>
+    specifiers.find((spec) => {
+      const module = moduleOf(checker, spec);
+      return module !== undefined && isExportedBy(module, new Set());
+    })?.text;
   const pkg = packageOf(program, target.fileName);
-  return (pkg ? packageCandidates(pkg, target.fileName) : []).find((candidate) => {
-    const fileName = resolveSpecifier(program, from, candidate);
-    const file = fileName === undefined ? undefined : program.getSourceFile(fileName);
-    return file !== undefined && isExportedBy(file, new Set());
-  });
+  const entry = (): string | undefined =>
+    (pkg ? packageCandidates(pkg, target.fileName) : []).find((candidate) => {
+      if (typesOnly.some((spec) => spec.text === candidate)) return false;
+      const fileName = resolveSpecifier(program, from, candidate);
+      const file = fileName === undefined ? undefined : program.getSourceFile(fileName);
+      return file !== undefined && isExportedBy(file, new Set());
+    });
+  return exporting(loaded) ?? entry() ?? exporting(typesOnly);
 }
 
 // ---------------------------------------------------------------------------

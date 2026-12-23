@@ -190,6 +190,36 @@ describe("the source of a linked package", () => {
       expect(imported(project)).toBe("@acme/lib/client");
     });
 
+    it("takes a module that the file imports only types from last", () => {
+      const project = using(`export * from "./shapes.js";\n`);
+      project.write(
+        "lib/server.ts",
+        `export * from "./shapes.js";\nthrow new Error("only on a server");\n`
+      );
+      const entries = { "./server": "./server.ts", ".": "./index.ts" };
+      project.write("lib/package.json", JSON.stringify({ name: "@acme/lib", exports: entries }));
+      project.write(
+        "app/one.ts",
+        `import { Metres } from "@acme/lib";\nexport const one = Metres(1);\n`
+      );
+      project.write(
+        "app/entry.ts",
+        `import type { Metres } from "@acme/lib/server";\nimport { one } from "./one.js";\nexport const two: Metres = one.plus(one);\n`
+      );
+      expect(imported(project)).toBe("@acme/lib");
+    });
+
+    it("finds a function that the type's file re-exports with `export *`", () => {
+      const project = using(`export * from "./shapes.js";\n`);
+      const [declared, methods] = SHAPES.split("export function plus");
+      project.write("lib/shapes.ts", `${declared}export * from "./methods.js";\n`);
+      project.write(
+        "lib/methods.ts",
+        `import type { Metres } from "./shapes.js";\nexport function plus${methods}`
+      );
+      expect(imported(project)).toBe("@acme/lib");
+    });
+
     it("takes a package that re-exports the linked one", () => {
       const project = using(`export * from "./shapes.js";\n`);
       project.write("ui/package.json", `{ "name": "@acme/ui", "exports": "./index.ts" }`);
