@@ -7,6 +7,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "outDir": "./dist",
+    "rootDir": "./src",
     "plugins": [{ "name": "@typesugar/transformer/language-service" }]
   },
   "include": ["src/**/*.ts"]

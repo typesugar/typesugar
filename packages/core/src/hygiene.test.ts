@@ -70,3 +70,60 @@ describe("FileBindingCache.ensureImport", () => {
     expect(imports[0]).toBe(`import { MatchError } from "@typesugar/std";`);
   });
 });
+
+describe("FileBindingCache.safeRef", () => {
+  it("keeps its bare name when ensureImport asks for the same name from another module", () => {
+    const cache = cacheFor(``);
+    const fromA = cache.safeRef("Eq", "@a/x");
+    const fromB = cache.ensureImport("Eq", "@b/y");
+    expect(fromA.text).toBe("Eq");
+    expect(fromB.text).not.toBe("Eq");
+    expect(printImports(cache)).toEqual([`import { Eq as ${fromB.text} } from "@b/y";`]);
+  });
+
+  it("does not hand the same bare name to two modules", () => {
+    const cache = cacheFor(``);
+    expect(cache.safeRef("Eq", "@a/x").text).toBe("Eq");
+    expect(cache.safeRef("Eq", "@b/y").text).not.toBe("Eq");
+  });
+
+  it("then ensureImport from the same module imports the bare name", () => {
+    const cache = cacheFor(``);
+    cache.safeRef("Eq", "@a/x");
+    expect(cache.ensureImport("Eq", "@a/x").text).toBe("Eq");
+    expect(cache.safeRef("Eq", "@a/x").text).toBe("Eq");
+    expect(printImports(cache)).toEqual([`import { Eq } from "@a/x";`]);
+  });
+
+  it("a global it returned is not captured by a later import of that name", () => {
+    const cache = cacheFor(``);
+    expect(cache.safeRef("Error", "@a/x").text).toBe("Error");
+    const imported = cache.ensureImport("Error", "@b/y");
+    expect(imported.text).not.toBe("Error");
+    expect(cache.safeRef("Error", "@a/x").text).toBe("Error");
+    expect(printImports(cache)).toEqual([`import { Error as ${imported.text} } from "@b/y";`]);
+  });
+
+  it("an export named like a global, then imported from the same module, keeps the bare name", () => {
+    const cache = cacheFor(``);
+    expect(cache.safeRef("File", "./models").text).toBe("File");
+    expect(cache.ensureImport("File", "./models").text).toBe("File");
+    expect(cache.safeRef("File", "./models").text).toBe("File");
+    expect(printImports(cache)).toEqual([`import { File } from "./models";`]);
+  });
+
+  it("a global two modules asked for is captured by neither", () => {
+    const cache = cacheFor(``);
+    expect(cache.safeRef("Error", "@a/x").text).toBe("Error");
+    expect(cache.safeRef("Error", "@b/y").text).toBe("Error");
+    expect(cache.ensureImport("Error", "@b/y").text).not.toBe("Error");
+  });
+
+  it("a bare name it returned counts as bound", () => {
+    const cache = cacheFor(``);
+    cache.safeRef("Eq", "@a/x");
+    cache.safeRef("Error", "@a/x");
+    expect(cache.isNameBound("Eq")).toBe(true);
+    expect(cache.isNameBound("Error")).toBe(true);
+  });
+});

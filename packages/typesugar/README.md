@@ -40,7 +40,7 @@ export default {
 
 ```typescript
 import "typesugar/required"; // fails the build if the transformer didn't run on this file
-import { comptime, derive, pipe, Eq, Debug, Clone } from "typesugar";
+import { comptime, pipe, type Eq, type Debug, type Clone } from "typesugar";
 
 // Compile-time evaluation
 const factorial5 = comptime(() => {
@@ -51,7 +51,7 @@ const factorial5 = comptime(() => {
 // Compiles to: const factorial5 = 120;
 
 // Auto-derived implementations
-@derive(Eq, Debug, Clone)
+/** @derive(Eq, Debug, Clone) */
 interface User {
   id: number;
   name: string;

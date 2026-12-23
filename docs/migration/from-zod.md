@@ -171,9 +171,17 @@ const keys = fieldNames<User>(); // ["name", "age"]
 const PositiveNumber = z.number().positive();
 
 // typesugar
-import type { Positive } from "@typesugar/type-system";
-type PositiveNumber = Positive; // = Refined<number, "Positive">
+import { Positive } from "@typesugar/type-system";
+const quantity = Positive.refine(5); // type Positive; throws for -1
+const result = Positive.safe(-1); // { ok: false, error: ... }
 ```
+
+::: warning `is<T>()` doesn't check refinements
+`is<Positive>(-1)` returns `true`. `is`, `assert` and `validate` from `@typesugar/validate`
+check only the base type of a refined field, here `number`. Where Zod checked
+`.positive()` on incoming data, call `Positive.refine` or `Positive.safe` on that field
+yourself.
+:::
 
 ### Branded Types
 

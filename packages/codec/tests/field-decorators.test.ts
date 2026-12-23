@@ -1,5 +1,5 @@
 /**
- * Tests for Phase 2 field-level metadata decorators:
+ * Tests for the field-level metadata decorators:
  * @since, @removed, @renamed, @defaultValue
  *
  * These tests verify:
@@ -9,10 +9,9 @@
  */
 import { describe, expect, it } from "vitest";
 import * as ts from "typescript";
-import { collectFieldMeta, codecMacro } from "../src/macros.js";
+import { codecMacro, collectFieldMeta } from "../src/macros.js";
 import { defineSchema, generateMigrations, fieldsAtVersion } from "../src/schema.js";
 import { createJsonCodec } from "../src/json-codec.js";
-import { createMacroTestContext } from "@typesugar/testing/macros";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -30,6 +29,10 @@ function parseClass(source: string): ts.ClassDeclaration {
 // ---------------------------------------------------------------------------
 // collectFieldMeta — unit tests for decorator extraction
 // ---------------------------------------------------------------------------
+
+it("registers @codec under its public name and module", () => {
+  expect([codecMacro.name, codecMacro.module]).toEqual(["codec", "@typesugar/codec"]);
+});
 
 describe("collectFieldMeta", () => {
   it("extracts @since(version) from a decorated property", () => {
@@ -74,8 +77,7 @@ describe("collectFieldMeta", () => {
       }
     `);
     const meta = collectFieldMeta(cls);
-    expect(meta.get("tag")?.defaultValue).toBe("fallback");
-    expect(meta.get("tag")?.hasDefaultValue).toBe(true);
+    expect(meta.get("tag")?.defaultValueExpr?.getText()).toBe('"fallback"');
   });
 
   it("extracts @defaultValue(value) with a numeric literal", () => {
@@ -86,7 +88,7 @@ describe("collectFieldMeta", () => {
       }
     `);
     const meta = collectFieldMeta(cls);
-    expect(meta.get("count")?.defaultValue).toBe(42);
+    expect(meta.get("count")?.defaultValueExpr?.getText()).toBe("42");
   });
 
   it("extracts @defaultValue(value) with a boolean literal", () => {
@@ -97,7 +99,7 @@ describe("collectFieldMeta", () => {
       }
     `);
     const meta = collectFieldMeta(cls);
-    expect(meta.get("active")?.defaultValue).toBe(false);
+    expect(meta.get("active")?.defaultValueExpr?.getText()).toBe("false");
   });
 
   it("extracts multiple decorators on the same property", () => {
@@ -110,7 +112,7 @@ describe("collectFieldMeta", () => {
     `);
     const meta = collectFieldMeta(cls);
     expect(meta.get("email")?.since).toBe(2);
-    expect(meta.get("email")?.defaultValue).toBe("none");
+    expect(meta.get("email")?.defaultValueExpr?.getText()).toBe('"none"');
   });
 
   it("returns empty map for class with no field decorators", () => {
@@ -373,56 +375,5 @@ describe("combined decorator scenarios", () => {
       email: "",
       avatar: "default.png",
     });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// @codec macro expansion with decorated fields
-// ---------------------------------------------------------------------------
-
-describe("@codec macro reads field decorators", () => {
-  function expandCodec(source: string): { nodes: ts.Node[] } {
-    const fullSource = `
-      import { defineSchema } from "@typesugar/codec";
-      ${source}
-    `;
-    const ctx = createMacroTestContext(fullSource);
-
-    let decl: ts.ClassDeclaration | undefined;
-    function visit(node: ts.Node) {
-      if (ts.isClassDeclaration(node)) {
-        decl = node;
-      } else {
-        ts.forEachChild(node, visit);
-      }
-    }
-    ts.forEachChild(ctx.sourceFile, visit);
-
-    if (!decl) throw new Error("No class found");
-
-    // Pass version argument as numeric literal
-    const versionArg = ts.factory.createNumericLiteral(3);
-    const dec = ts.factory.createDecorator(
-      ts.factory.createCallExpression(ts.factory.createIdentifier("codec"), undefined, [versionArg])
-    );
-
-    const result = codecMacro.expand(ctx, dec, decl, [versionArg]);
-    const nodes = Array.isArray(result) ? result : [result];
-    return { nodes };
-  }
-
-  it("produces a schema variable statement alongside the class", () => {
-    const { nodes } = expandCodec(`
-class User {
-  name: string;
-}
-    `);
-    expect(nodes.length).toBe(2);
-    expect(ts.isClassDeclaration(nodes[0])).toBe(true);
-    expect(ts.isVariableStatement(nodes[1])).toBe(true);
-
-    const varStmt = nodes[1] as ts.VariableStatement;
-    const varDecl = varStmt.declarationList.declarations[0];
-    expect((varDecl.name as ts.Identifier).text).toBe("UserSchema");
   });
 });

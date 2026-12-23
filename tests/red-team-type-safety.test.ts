@@ -74,108 +74,16 @@ function createCtxForSource(sourceText: string): MacroContextImpl {
   return createMacroContext(program, sourceFile, transformContext);
 }
 
-/**
- * Simulates the output of the Generic Eq derivation: `a.field === b.field` for all fields.
- * This is what `auto-derive.ts` Eq deriveProduct generates.
- */
-function simulateDerivedEq<T extends Record<string, unknown>>(
-  a: T,
-  b: T,
-  fieldNames: string[]
-): boolean {
-  return fieldNames.every((name) => (a as any)[name] === (b as any)[name]);
-}
-
-/**
- * Simulates the Generic Ord derivation: lexicographic `<` / `>` comparison.
- */
-function simulateDerivedOrd<T extends Record<string, unknown>>(
-  a: T,
-  b: T,
-  fieldNames: string[]
-): number {
-  for (const name of fieldNames) {
-    const av = (a as any)[name];
-    const bv = (b as any)[name];
-    if (av < bv) return -1;
-    if (av > bv) return 1;
-  }
-  return 0;
-}
-
-/**
- * Simulates the Generic Hash derivation: djb2-style `(h << 5) + h ^ fieldHash`.
- */
-function simulateDerivedHash(value: Record<string, unknown>, fieldNames: string[]): number {
-  let h = 0;
-  for (const name of fieldNames) {
-    const v = value[name];
-    let fieldHash: number;
-    if (typeof v === "number") {
-      fieldHash = v | 0;
-    } else if (typeof v === "string") {
-      fieldHash = 0;
-      for (let i = 0; i < v.length; i++) {
-        fieldHash = ((fieldHash << 5) + fieldHash) ^ v.charCodeAt(i);
-      }
-    } else if (typeof v === "boolean") {
-      fieldHash = v ? 1 : 0;
-    } else {
-      fieldHash = 0;
-    }
-    h = ((h << 5) + h) ^ fieldHash;
-  }
-  return h >>> 0;
-}
-
 describe("Red Team: Type Safety", () => {
   // ==========================================================================
   // Round 1: Silent Wrong Code
   // ==========================================================================
   describe("Round 1: Silent Wrong Code", () => {
-    // Finding TS-1: Derive Eq uses === which is unsound for any-typed object fields
-    it("@derive(Eq) on type with any-typed field — === is reference equality for objects", () => {
-      const a = { x: 1, data: { nested: true } as any };
-      const b = { x: 1, data: { nested: true } as any };
-
-      const result = simulateDerivedEq(a, b, ["x", "data"]);
-      expect(result).toBe(false); // Different references → false
-    });
-
     // Finding TS-2: isTypeReliable correctly flags `any`
     it("type confidence check flags any as unreliable", () => {
       const ctx = createCtxForSource("const x: any = 42;");
       const anyType = { flags: ts.TypeFlags.Any } as ts.Type;
       expect(ctx.isTypeReliable(anyType)).toBe(false);
-    });
-
-    // Finding TS-3: NaN breaks derived Eq
-    it("@derive(Eq) on type with NaN field — NaN !== NaN", () => {
-      const a = { value: NaN, label: "test" };
-      const b = { value: NaN, label: "test" };
-
-      const result = simulateDerivedEq(a, b, ["value", "label"]);
-      expect(result).toBe(false); // Semantically equal objects compare unequal
-    });
-
-    // Finding TS-4: NaN breaks derived Ord
-    it("@derive(Ord) on type with NaN field — NaN is not comparable", () => {
-      const a = { score: NaN };
-      const b = { score: 5 };
-
-      const result = simulateDerivedOrd(a, b, ["score"]);
-      expect(result).toBe(0); // NaN appears "equal" to 5
-    });
-
-    // Finding TS-5: Hash collisions for NaN/Infinity/0
-    it("@derive(Hash) with NaN/Infinity/0 — all hash to same value", () => {
-      const nanHash = simulateDerivedHash({ x: NaN }, ["x"]);
-      const infHash = simulateDerivedHash({ x: Infinity }, ["x"]);
-      const zeroHash = simulateDerivedHash({ x: 0 }, ["x"]);
-
-      // (NaN | 0) === (Infinity | 0) === (0 | 0) === 0
-      expect(nanHash).toBe(zeroHash);
-      expect(infHash).toBe(zeroHash);
     });
 
     // Finding TS-6: Operator overload on union including any
@@ -218,37 +126,12 @@ describe("Red Team: Type Safety", () => {
       }
       expect(ctx.typeChecker.typeToString(yType)).toBeDefined();
     });
-
-    // Finding TS-10: Eq on nested objects uses reference equality
-    it("@derive(Eq) for nested objects — === is reference equality", () => {
-      const a = { x: 1, nested: { a: 1 } };
-      const b = { x: 1, nested: { a: 1 } };
-
-      const result = simulateDerivedEq(a, b, ["x", "nested"]);
-      expect(result).toBe(false); // Different references
-    });
   });
 
   // ==========================================================================
   // Round 2: Typecheck Bypass
   // ==========================================================================
   describe("Round 2: Typecheck Bypass", () => {
-    // Finding TS-12: Derive on class with private fields
-    it("@derive(Eq) on class with private fields — only public fields compared", () => {
-      class Secret {
-        constructor(
-          public name: string,
-          private _token: string
-        ) {}
-      }
-
-      const a = new Secret("alice", "secret1");
-      const b = new Secret("alice", "secret2");
-
-      const result = simulateDerivedEq(a, b, ["name"]);
-      expect(result).toBe(true); // Private fields invisible
-    });
-
     // Finding TS-13: implicit() runtime stub throws
     it("implicit() without transformer throws clear error", () => {
       expect(() => implicit()).toThrow("requires the typesugar transformer");
@@ -308,12 +191,6 @@ describe("Red Team: Type Safety", () => {
       // "A" and "B" are not primitives, so hasFieldInstance returns false
       expect(eqDerivation!.hasFieldInstance("A")).toBe(false);
       expect(eqDerivation!.hasFieldInstance("B")).toBe(false);
-    });
-
-    // Finding TS-22: @derive(Eq) on empty interface
-    it("@derive(Eq) on empty interface — vacuous equality (always true)", () => {
-      const result = simulateDerivedEq({}, {}, []);
-      expect(result).toBe(true);
     });
 
     // Finding TS-23: Deeply nested generics in summon

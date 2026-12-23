@@ -16,7 +16,6 @@ Cursor rules handle active enforcement. Refer to these for details:
 | Rule             | Purpose                                                                    | File                                       |
 | ---------------- | -------------------------------------------------------------------------- | ------------------------------------------ |
 | Test workflow    | Targeted test runs, `pnpm test:failed`, always use `tee`                   | `.cursor/rules/test-workflow.mdc`          |
-| Collections      | Typeclass hierarchy, MapLike `undefined` handling (never `!== undefined`)  | `.cursor/rules/collections-patterns.mdc`   |
 | HKT conventions  | Use `F<_>` not `F[_]`, type-level functions must use `this["__kind__"]`    | `.cursor/rules/hkt-conventions.mdc`        |
 | Zero-cost        | `summon()` must be compile-time; instances come from `@derive`/`derived()` | `.cursor/rules/zero-cost-guidelines.mdc`   |
 | Code quality     | No `as unknown as`, mid-file imports, double iteration                     | `.cursor/rules/code-quality-checklist.mdc` |
@@ -71,7 +70,7 @@ packages/
 ### When creating packages
 
 - Follow `packages/math/README.md` and `packages/math/examples/showcase.ts` templates
-- Add red team tests at `tests/red-team-<name>.test.ts`
+- Put edge-case tests in the package's own `tests/`, not the root `tests/`
 - Update all 4 doc locations: `README.md`, `docs/guides/index.md`, `docs/reference/packages.md`, `AGENTS.md`
 - Declare all `devDependencies` — don't rely on hoisting
 
