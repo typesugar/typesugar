@@ -750,7 +750,7 @@ function keepsLiteral(checker: ts.TypeChecker, template: ts.TemplateExpression):
   if (wanted && unionMembers(wanted).some((t) => t.flags & (StringLiteral | TemplateLiteral))) {
     return true;
   }
-  // `T extends string` and `const T` keep it, also from inside an object or a callback.
+  // `T extends string` and `const T` keep it, also from inside an object or a function.
   const isNarrow = (t: ts.TypeParameter) =>
     t.getConstraint() !== undefined ||
     t.symbol.declarations?.some((d) => ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Const) ===
@@ -761,7 +761,13 @@ function keepsLiteral(checker: ts.TypeChecker, template: ts.TemplateExpression):
     if (ts.isCallOrNewExpression(n)) {
       return signaturesOf(checker, n).some((s) => s.typeParameters?.some(isNarrow));
     }
-    return ts.isFunctionDeclaration(n) || ts.isClassElement(n) ? "quit" : false;
+    // From here, the value goes no further out. A method can be an object's, and an argument.
+    const isEnd =
+      ts.isExpressionStatement(n) ||
+      ts.isVariableStatement(n) ||
+      ts.isFunctionDeclaration(n) ||
+      ts.isClassLike(n);
+    return isEnd ? "quit" : false;
   });
   return place !== undefined;
 }

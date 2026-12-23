@@ -561,6 +561,7 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
       `export const n = \`\${${M}}\`;`,
       `declare function put(x: string): void; declare function put(x: number): void; put(\`\${${M}}\`);`,
       `export const n = [shape].map((s) => \`\${${M}}\`);`,
+      `declare const once: <F extends (...a: any[]) => any>(f: F) => F; once(() => { log(\`\${${M}}\`); });`,
       `log(${M});`,
       `class K { constructor(x: number) {} } new K(${M});`,
       // A new variable that only goes to such places.
@@ -607,9 +608,11 @@ match(shape, { square: () => 0, _: (None) => None.kind });`)
         `keep({ a: LABEL })`,
         `keep({ a: [shape].map(() => LABEL)[0] })`,
         `exact([LABEL])`,
+        `made({ a() { return LABEL; } })`,
+        `made({ a: () => { return LABEL; } })`,
       ].map(
         (place) =>
-          `declare const keep: <T extends string>(o: { a: T }) => T; declare const exact: <const T>(x: T) => T; export const n = ${place.replace("LABEL", `\`\${match(shape, ${L})}\``)};`
+          `declare const keep: <T extends string>(o: { a: T }) => T; declare const made: <T extends string>(o: { a: () => T }) => T; declare const exact: <const T>(x: T) => T; export const n = ${place.replace("LABEL", `\`\${match(shape, ${L})}\``)};`
       ),
       `export const n: "x" | "y" = \`\${match(shape, { circle: () => "x" as const, square: () => "y" as const })}\`;`,
       `declare const many: (...xs: unknown[]) => void; many(...${M});`,
