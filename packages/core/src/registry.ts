@@ -410,6 +410,20 @@ class MacroRegistryImpl implements MacroRegistry {
       throw new Error(`Unknown macro kind: ${(macro as MacroDefinition).kind}`);
     }
 
+    if (macro.kind === "labeled-block") {
+      if (!macro.expand && !macro.expandExpression) {
+        throw new Error(
+          `Labeled block macro '${macro.name}' defines neither \`expand\` nor \`expandExpression\``
+        );
+      }
+      if (macro.expandExpression && macro.statement === "switch") {
+        throw new Error(
+          `Labeled block macro '${macro.name}' defines \`expandExpression\`, which works only for ` +
+            `labels on a block, not \`statement: "switch"\``
+        );
+      }
+    }
+
     // Label identities (package of the syntax module, label), for both kinds
     // that have labels. Checked before anything is recorded, so a conflict
     // leaves the registry unchanged.

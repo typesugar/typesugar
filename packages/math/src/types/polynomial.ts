@@ -363,6 +363,9 @@ export function divPoly<F>(
 /**
  * Compute GCD of two polynomials (Euclidean algorithm).
  * Returns a monic polynomial.
+ *
+ * Use exact coefficients such as Rational. With `number`, rounding leaves a tiny
+ * remainder where the exact one is zero, and the result is then usually 1.
  */
 export function gcdPoly<F>(
   a: Polynomial<F>,

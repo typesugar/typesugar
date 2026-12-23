@@ -30,7 +30,7 @@ det(matrix(2, 2, [1, 2, 3, 4])); // -2
 ## Documentation
 
 - [Math guide](https://typesugar.org/guides/math) — full reference
-- [Units guide](https://typesugar.org/guides/units) — `@typesugar/math` re-exports `@typesugar/units`
+- [Units guide](https://typesugar.org/guides/units) — `@typesugar/math` re-exports the common units
 
 ## License
 

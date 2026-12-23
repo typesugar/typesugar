@@ -61,7 +61,7 @@ export interface SerializedDiagnostic {
   blindSpot?: boolean;
   /**
    * The comprehension layer couldn't place it in the text as written: the
-   * CLI drops it (its own `__letyield_` tag) or reports it at offset 0.
+   * CLI drops it (its own `__labelvalue_` tag) or reports it at offset 0.
    * `line`/`column` are then in the rewritten text.
    */
   mappingFailure?: boolean;

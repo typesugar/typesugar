@@ -9,6 +9,7 @@ export default defineConfig({
     webpack: "src/webpack.ts",
     esbuild: "src/esbuild.ts",
     rollup: "src/rollup.ts",
+    rolldown: "src/rolldown.ts",
     tsup: "src/tsup.ts",
     cli: "src/cli.ts",
     register: "src/register.ts",

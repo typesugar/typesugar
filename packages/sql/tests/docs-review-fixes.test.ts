@@ -41,6 +41,10 @@ function mockConn(rows: Record<string, unknown>[] = [], affected = 0) {
   };
 }
 
+// Shared by every typecheck() call, so library files are parsed and bound once.
+let lastProgram: ts.Program | undefined;
+const sources = new Map<string, ts.SourceFile | undefined>();
+
 /**
  * Type-check `code` as a module in this tests directory and return the
  * diagnostics for that file only (as "TSxxxx: message" strings).
@@ -59,12 +63,15 @@ function typecheck(code: string): string[] {
   const host = ts.createCompilerHost(options);
   const origGet = host.getSourceFile.bind(host);
   host.getSourceFile = (f, lang, ...rest) =>
-    f === file ? ts.createSourceFile(f, code, lang, true) : origGet(f, lang, ...rest);
+    f === file
+      ? ts.createSourceFile(f, code, lang, true)
+      : (sources.get(f) ?? sources.set(f, origGet(f, lang, ...rest)).get(f));
   const origExists = host.fileExists.bind(host);
   host.fileExists = (f) => f === file || origExists(f);
   const origRead = host.readFile.bind(host);
   host.readFile = (f) => (f === file ? code : origRead(f));
-  const program = ts.createProgram([file], options, host);
+  const program = ts.createProgram([file], options, host, lastProgram);
+  lastProgram = program;
   const sf = program.getSourceFile(file)!;
   return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
     (d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`

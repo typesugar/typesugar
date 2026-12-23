@@ -112,6 +112,16 @@
         "default": "./dist/rollup.cjs"
       }
     },
+    "./rolldown": {
+      "import": {
+        "types": "./dist/rolldown.d.ts",
+        "default": "./dist/rolldown.js"
+      },
+      "require": {
+        "types": "./dist/rolldown.d.cts",
+        "default": "./dist/rolldown.cjs"
+      }
+    },
     "./register": {
       "import": {
         "types": "./dist/register.d.ts",

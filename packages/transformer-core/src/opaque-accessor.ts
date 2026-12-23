@@ -14,7 +14,7 @@
  * (TS9228): `delete b.value`, which would delete `b`, is one.
  *
  * Which accessor a name means is decided by the declaration the receiver's
- * type resolves to (`getTypeRewriteForType`), never by its name.
+ * type resolves to (`getMemberRewrites`), never by its name.
  */
 
 import * as ts from "typescript";
@@ -26,6 +26,8 @@ import {
   eraseTo,
   erasedValueOf,
   exponentBase,
+  forEachTypeWithin,
+  getMemberRewrites,
   getTypeRewriteForType,
   isErased,
   parenthesizedErasure,
@@ -44,6 +46,8 @@ import { isInDefiningModule, isProgramNode, programTypeRewrites } from "./rewrit
 interface AccessorErasure {
   readonly entry: TypeRewriteEntry;
   readonly accessor: AccessorRewrite;
+  /** Is the receiver's type, or a part of it, an intersection: a brand, or what a guard narrowed it to? */
+  readonly isNarrowed: boolean;
 }
 
 /**
@@ -63,11 +67,7 @@ function accessorErasureOf(ctx: MacroContextImpl, node: ts.Node): AccessorErasur
   // Cheap pre-filter: no checker call unless some entry has this accessor.
   if (!rewrites.some((e) => e.accessors?.has(node.name.text))) return undefined;
   if (!isProgramNode(node.expression)) return undefined;
-  // Whether `b?.value` is `undefined` or the value's own `null` depends on what
-  // `b` is, and the checker's `b` is another variable. Left, it is a TS9228.
-  if (node.flags & ts.NodeFlags.OptionalChain && isOfMacroBoundName(ctx, node.expression)) {
-    return undefined;
-  }
+  if (node.expression.kind === ts.SyntaxKind.SuperKeyword) return undefined;
   let cache = decisions.get(ctx.program);
   if (!cache || cache.rewrites !== rewrites) {
     cache = { rewrites, byNode: new WeakMap() };
@@ -78,7 +78,15 @@ function accessorErasureOf(ctx: MacroContextImpl, node: ts.Node): AccessorErasur
     found = decide(ctx, node) ?? null;
     cache.byNode.set(node, found);
   }
-  return found ?? undefined;
+  if (!found) return undefined;
+  // Where a macro binds the name too, the checker's `b` is another variable, and
+  // this one needn't have its brand, or its `null`. Left, it is a TS9228 if it is
+  // erased. Any other `b.value` is erased all the same, and a TS9228 if it isn't.
+  if (found.isNarrowed && generatedScopesOf(ctx).hidesVariable(ctx.typeChecker)) return undefined;
+  if (node.flags & ts.NodeFlags.OptionalChain && isOfMacroBoundName(ctx, node.expression)) {
+    return undefined;
+  }
+  return found;
 }
 
 function decide(
@@ -95,7 +103,7 @@ function decide(
     if (node.questionDotToken) type = checker.getNonNullableType(type);
     else if (node.flags & ts.NodeFlags.OptionalChain) type = withoutShortCircuit(checker, type);
     if (!ctx.isTypeReliable(type)) return undefined;
-    const found = erasureOfType(ctx, type, name, 0);
+    const found = erasureOfType(ctx, type, name);
     if (!found) return undefined;
     // A custom accessor doesn't read its receiver, so a chain can't go on
     // from it: `a?.zero.k`.
@@ -127,34 +135,34 @@ function decide(
   }
 }
 
-/** The erasure of `.name` on a value of `type`; for a union, one every member agrees on. */
+/** The erasure of `.name` on a value of `type`. */
 function erasureOfType(
   ctx: MacroContextImpl,
   type: ts.Type,
-  name: string,
-  depth: number
+  name: string
 ): AccessorErasure | undefined {
-  const resolved = getTypeRewriteForType(ctx.program, type);
-  if (resolved) {
-    const { entry } = resolved;
-    const accessor = entry.accessors?.get(name);
-    if (!accessor) return undefined;
+  const entries = getMemberRewrites(
+    ctx.program,
+    type,
+    name,
     // Transparent scope: not inside the type's own module.
-    if (entry.transparent && isInDefiningModule(ctx, entry)) return undefined;
-    return { entry, accessor };
-  }
-  if (depth > 8) return undefined;
-  if (type.isUnion()) {
-    const all = type.types.map((t) => erasureOfType(ctx, t, name, depth + 1));
-    return all.every((e) => e?.accessor.kind === "identity") ? all[0] : undefined;
-  }
-  if (type.flags & ts.TypeFlags.Instantiable) {
-    const constraint = ctx.typeChecker.getBaseConstraintOfType(type);
-    return constraint && constraint !== type
-      ? erasureOfType(ctx, constraint, name, depth + 1)
-      : undefined;
-  }
-  return undefined;
+    (entry) =>
+      entry.accessors?.has(name) === true && !(entry.transparent && isInDefiningModule(ctx, entry))
+  );
+  let isNarrowed = false;
+  forEachTypeWithin(ctx.typeChecker, type, (t) => {
+    isNarrowed ||= t.isIntersection();
+    return isNarrowed || getTypeRewriteForType(ctx.program, t) !== undefined;
+  });
+  const erasures = entries.map((entry) => ({
+    entry,
+    accessor: entry.accessors!.get(name)!,
+    isNarrowed,
+  }));
+  // Several identity accessors all read the value itself.
+  return erasures.length === 1 || erasures.every((e) => e.accessor.kind === "identity")
+    ? erasures[0]
+    : undefined;
 }
 
 /** `x`, `a.b`, `a[b]`, casts aside: something the source can assign to. */
@@ -290,6 +298,10 @@ export function tryEraseOpaqueAccessor(
     console.log(`[typesugar] Accessor erasure: ${entry.typeName}.${node.name.text} -> ${to}`);
   }
   enterLink(ctx, node);
+  // What a macro made of such code has its type outside it too:
+  // `const z = match(l).case({ b }).then(b)`.
+  const isUnsure = erasure.isNarrowed || generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);
+  const asRead = { isRead: true, isUnsure };
   const receiver = ts.visitNode(node.expression, visit) as ts.Expression;
   if (isJsxTagName(node)) {
     const name = skipErasures(receiver) as ts.Identifier | ts.PropertyAccessExpression;
@@ -298,11 +310,10 @@ export function tryEraseOpaqueAccessor(
   let erased: ts.Expression;
   if (accessor.kind === "custom") {
     const custom = f.createIdentifier(accessor.value!);
-    erased = eraseTo(f, custom, () => read(receiver), { isRead: true });
+    erased = eraseTo(f, custom, () => read(receiver), asRead);
   } else if (isWriteTarget(node)) {
-    erased = eraseTo(f, receiver, (r) => read(keptWriteTarget(ctx, node.expression, r)), {
-      isRead: true,
-    });
+    const written = (r: ts.Expression) => read(keptWriteTarget(ctx, node.expression, r));
+    erased = eraseTo(f, receiver, written, asRead);
   } else if (!continuesInPlace(ctx, node) && shortCircuitsOnNull(ctx, node)) {
     // `b?.value` is `undefined` for a `null` b.
     erased = eraseTo(
@@ -313,7 +324,7 @@ export function tryEraseOpaqueAccessor(
         f.createIdentifier("undefined")
       ),
       (value) => read((value as ts.BinaryExpression).left),
-      { isRead: true }
+      asRead
     );
   } else if (isCallee(node) && isAccess(skipErasures(receiver))) {
     // `w.b.value()` calls the function with no `this`, as `b.value()` does:
@@ -322,10 +333,10 @@ export function tryEraseOpaqueAccessor(
       f,
       f.createComma(f.createNumericLiteral(0), receiver),
       (value) => read((value as ts.BinaryExpression).right),
-      { isRead: true }
+      asRead
     );
   } else {
-    erased = eraseTo(f, receiver, read, { isRead: true });
+    erased = eraseTo(f, receiver, read, asRead);
   }
   return preserveSourceMap(erased, node);
 }
