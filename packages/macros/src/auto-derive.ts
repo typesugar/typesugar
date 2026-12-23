@@ -1888,20 +1888,20 @@ function isOneType(
 }
 
 /**
- * Are `a` and `b` one type by name: a type itself, or one generic with
- * arguments that are one type each? The checker makes a type for each
- * `Box<{ n: number }>` that is written.
+ * Is an instance for `b` one for a field that is written as `a`? For the type
+ * itself, or for one generic with arguments that are one type each: the checker
+ * makes a type for each `Box<{ n: number }>` that is written.
  */
 function isSameReference(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
   if (a === b) return true;
-  const argumentsOf = (t: ts.Type): readonly ts.Type[] =>
-    (t.aliasSymbol
-      ? t.aliasTypeArguments
-      : hasObjectFlag(t, ts.ObjectFlags.Reference) &&
-        checker.getTypeArguments(t as ts.TypeReference)) || [];
-  const [args, others] = [argumentsOf(a), argumentsOf(b)];
+  // `b` may have another name for `a`, as in `type UserPage = Page<User>`.
+  if (!a.aliasSymbol) {
+    const isReference = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Reference);
+    return isReference(a) && isReference(b) && isOneType(checker, a, b);
+  }
+  const [args, others] = [a.aliasTypeArguments ?? [], b.aliasTypeArguments ?? []];
   return (
-    (a.aliasSymbol ?? a.symbol) === (b.aliasSymbol ?? b.symbol) &&
+    a.aliasSymbol === b.aliasSymbol &&
     args.length > 0 &&
     args.length === others.length &&
     args.every((t, i) => isOneType(checker, t, others[i]))

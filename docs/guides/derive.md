@@ -381,7 +381,7 @@ class Point {
 type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; height: number };
 ```
 
-That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. So is one for a union with `null` or `undefined` as a member, also in a project without `strictNullChecks`. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
+That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. So is one for a union with `null` or `undefined` as a member. Without `strictNullChecks`, the derive sees a `null` that the union, or an alias it names, is written with. It doesn't see one that comes from `Exclude`, `Api["item"]` or `typeof x`, and that instance fails on `null`. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
 
 Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members. `Clone` checks the union it is derived for, but not one inside a field.
 

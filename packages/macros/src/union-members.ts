@@ -269,7 +269,8 @@ function entityText(name: ts.EntityName): string {
 
 /** What to do about a union that {@link unionDiscriminant} finds nothing for. */
 export const DISCRIMINANT_HELP =
-  "Give every member a required field with a string-literal type, and a different value in each.";
+  "Give every member a required field with a string-literal type, and a different value in each. " +
+  "Leave `null` and `undefined` out of the union.";
 
 /** The field that tells a union's members apart, with each member's value of it. */
 export interface Discriminant {

@@ -583,6 +583,22 @@ const result = [Same.Eq.equals({ box: a, pair: a }, { box: b, pair: b }), Other.
     expect(outcome("box-above", `${boxes.join("\n")}\n${uses}${result}`)).toEqual([false, false]);
   });
 
+  it("a hand-written instance for an alias of one form of a generic type is for that form", () => {
+    const source = `type UserPage = Page<User>;
+type Users = UserPage;
+interface User { id: number }
+${eq("UserPage", "a.ids.join() === b.ids.join()")}
+/** @derive(Eq) */ interface State { page: Page<User>; users: Users }
+/** @derive(Eq) */ interface Other { page: Page<string> }
+/** @derive(Eq) */ interface Page<T> { ids: number[]; loadedAt: number }
+const [a, b] = [{ ids: [1], loadedAt: 1 }, { ids: [1], loadedAt: 2 }];
+const result = [
+  State.Eq.equals({ page: a, users: a }, { page: b, users: b }),
+  Other.Eq.equals({ page: a }, { page: b }),
+];`;
+    expect(outcome("page-alias", source)).toEqual([true, false]);
+  });
+
   it("a type's own derive isn't that of another type with the same name", () => {
     const files: Record<string, string> = {
       "id.ts": `/** @derive(Eq) */ export interface User { id: number }`,
@@ -1302,6 +1318,9 @@ ${tag} Without = NonNullable<In> | B;`;
     for (const e of two) expect(e).toContain(hidden("undefined"));
     const strict = errorsOf(source);
     expect(strict).toHaveLength(12);
+    for (const e of [...errors, ...strict]) {
+      expect(e).toContain("Leave `null` and `undefined` out of the union.");
+    }
     for (const e of strict) expect(e).not.toContain("strictNullChecks");
   });
 
