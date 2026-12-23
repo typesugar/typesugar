@@ -669,28 +669,56 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      of the module in A too, next to conversions that the same file writes by hand (W6's
      PHILOSOPHY rewrite).
 
-     _Before 1.0 (M): an `@opaque` value used as a structural type is not reported._ The checked
-     text has the declared type, whose interface has the member that the run-time value lacks, so
-     TypeScript accepts it and the code that receives it reads `undefined` or throws. The
-     JavaScript was as wrong before W2, but the expanded check reported it (TS2322, TS2344,
-     TS2698), and so did the default check inside `match` and `let:`. Seven shapes, with `Cents`
-     as `@opaque number`:
+     _An `@opaque` value used as a structural type (TS9230)._ The checked text has the declared
+     type, whose interface has members the run-time value lacks, so TypeScript accepts a `Cents`
+     (`@opaque number`) for `{ value: number }`, and the code that receives it reads `undefined`
+     or throws. The expanded check reports it, at the value or the type argument:
 
-     | Shape                | Example                                                     |
-     | -------------------- | ----------------------------------------------------------- |
-     | A generic function   | `<T extends { value: number }>(x: T) => x.value`, `f(c)`    |
-     | A class constraint   | `class Repo<Id extends { value: string }>`, `Repo<Slug, …>` |
-     | An array parameter   | `total(xs: { value: number }[])`, `total([c])`              |
-     | A `Comparable` bound | `max<T extends Comparable<T>>`, which calls `a.lt(b)`       |
-     | A `Mappable` bound   | a bound with `map`, given an `Option`                       |
-     | An object field      | `const o: { price: { value: number } } = { price: c }`      |
-     | An assignment        | `const v: { value: number } = c`                            |
+     | Shape                | Example                                                        |
+     | -------------------- | -------------------------------------------------------------- |
+     | A generic function   | `<T extends { value: number }>(x: T) => x.value`, `f(c)`       |
+     | A class constraint   | `class Repo<Id extends { value: string }>`, `new Repo<Slug>()` |
+     | An array parameter   | `total(xs: { value: number }[])`, `total([c])`                 |
+     | A `Comparable` bound | `max<T extends Comparable<T>>`, which calls `a.lt(b)`          |
+     | A `Mappable` bound   | a bound with `map`, given an `Option`                          |
+     | An object field      | `const o: { price: { value: number } } = { price: c }`         |
+     | An assignment        | `const v: { value: number } = c`                               |
+     | A copy               | `{ ...c }`, `const { ...rest } = c`                            |
 
-     A spread (`{ ...c }`) and a rest are the same. The check to add: where an `@opaque` type is
-     assigned, passed or given as a type argument to a type that isn't opaque and needs a member
-     the representation lacks, report TS9228. The unknown is false errors on wide targets
-     (`object`, types whose members are all optional). Until then the changeset, the TS9228 page
-     and the authoring guide say what to write instead.
+     TypeScript finds these itself, but for the copies. `structural-uses.ts` makes the checked
+     program (B) once more (C), and marks each member that typesugar rewrites and the
+     representation lacks as optional there. Every place where TypeScript compares two types then
+     rejects the value for a type that requires the member (TS2327, "optional in type … but
+     required in type …"). So the check has no case for each kind of syntax, and no rule of its
+     own for `object`, optional members, unconstrained type parameters or an `Option<A>` given as
+     an `Option<B>`: TypeScript accepts those in C as in B. Which members the representation lacks
+     comes from `askMember`. A spread and a rest compare no types, so `surviving-members.ts` looks
+     for those two.
+
+     C's types are not always B's: a `Cents` with optional members accepts more, so an overload or
+     a conditional type can go another way there. So an error of C's is reported only if B's own
+     types confirm it: the erased type is in the value's type, or in the type the value is given
+     to, and comparing the two finds a place where one is erased and the other requires the
+     member. In a generic call (`amount(c)` for `T extends Amount`) the requirement is the
+     parameter's constraint. Where the two can't be compared to the end, the first is enough.
+
+     A member with no rewrite entry is not marked. It can be a brand (`readonly __currency: "USD"`),
+     which code asks for and never reads. A direct read of one is TS9228.
+
+     Not reported: a cast; a type argument that is only in a type (`const r: Repo<Slug>`); a
+     member the interface inherits (`interface Cents extends HasValue<number>`, where the member
+     is the other type's own); a member under a symbol key; a copy that keeps some of the
+     members; `Object.assign({}, c)`; a value that another overload takes once the member is
+     optional; and a second value in one call, until the first is fixed, as TypeScript reports one
+     argument at a time.
+
+     _A `value` that only part of the representation has._ With `value: string` on
+     `@opaque { value: string } | string`, `x.value` can be left as it is or become `x`, and
+     neither is right for both. It is an error at the declaration, in every build. So is
+     `value: A` on `@opaque { value: A } | null`. Code that tests first (`r.ok ? r.value : -1`)
+     breaks with it. A `value` declared with `undefined` (`value: number | undefined` on
+     `{ ok: true; value: number } | { ok: false }`) says what the read gives, so it is accepted,
+     and its reads are not TS9228.
 
      _Bug to fix before 1.0 (M): a method call after `?.` is not erased._ `o?.total.plus(m)`
      throws, and the expanded check reports it (TS9228). With `strictNullChecks` off it becomes
@@ -707,9 +735,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
      _Known limitations._
      - TS9228 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
-       give it. It looks at members the code names: a `Box` passed where a structural
-       `{ value: number }` is expected, spread, taken with a rest (`const { ...r } = b`), or read
-       through a computed key is not reported (see "Before 1.0" above).
+       give it, nor TS9230. A member read through a computed key is not reported.
        A mapped view (`Partial<Box<number>>`) is reported even where the value is a real object,
        since the type doesn't say which it is.
      - In the second program an `@opaque` interface has one more property, so a conditional type

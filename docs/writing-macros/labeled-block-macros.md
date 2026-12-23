@@ -101,6 +101,62 @@ module has nothing else to run, set `erasableSyntaxModule: true`: the side-effec
 import is then removed from the output of every file the transformer changes, so the
 label syntax costs no runtime import.
 
+## Returning a value
+
+`expand` returns statements, so the label works only as a statement. To let users write
+`const r = myLabel: { ... }`, define `expandExpression` instead and return a `ts.Expression`:
+
+```typescript
+// sum: { a; b; }  →  a + b
+globalRegistry.register(
+  defineLabeledBlockMacro({
+    name: "sum",
+    label: "sum",
+    syntaxModule: "my-pkg/syntax",
+    expandExpression(ctx, mainBlock) {
+      const terms = ts.isBlock(mainBlock.statement)
+        ? mainBlock.statement.statements.filter(ts.isExpressionStatement).map((s) => s.expression)
+        : [];
+      if (terms.length === 0) {
+        ctx.reportError(mainBlock, "sum: needs at least one expression");
+        return undefined;
+      }
+      return terms.reduce((a, b) =>
+        ctx.factory.createBinaryExpression(a, ts.SyntaxKind.PlusToken, b)
+      );
+    },
+  })
+);
+```
+
+The transformer puts the expression where the block was. The macro needs no code for positions:
+
+| Position               | Written                          | Output                  |
+| ---------------------- | -------------------------------- | ----------------------- |
+| `const` / `let`        | `const r = sum: { a; b; }`       | `const r = a + b;`      |
+| `return`               | `return sum: { a; b; }`          | `return a + b;`         |
+| Arrow body             | `const f = () => sum: { a; b; }` | `() => a + b`           |
+| `export default`       | `export default sum: { a; b; }`  | `export default a + b;` |
+| Inside an expression   | `f(x(), 2 * sum: { a; b; })`     | `f(x(), 2 * (a + b))`   |
+| A statement on its own | `sum: { a; b; }`                 | `a + b;` and TS9222     |
+
+- On failure, report an error and return `undefined`. Throw only for bugs.
+- With both `expand` and `expandExpression`, `expand` handles the block as a statement on its
+  own and `expandExpression` handles it as a value.
+- "Inside an expression" covers arguments, array elements, operands, property values,
+  parentheses, template spans, JSX expressions and conditions. The order of evaluation is kept.
+  A block there can't contain a `return`, `break`, `continue` or `yield` that leaves the block
+  (TS9229): assign it to a `const` first.
+- Where `name: {` is ordinary TypeScript, it stays that: a branch of a conditional, a `case`, an
+  object key. Parentheses make it a block: `c ? (sum: { a; }) : d`. Default values of parameters
+  and destructured names, and class property initializers, take a block only in parentheses too.
+- While your macro runs, a block inside an expression sits in an arrow function that is gone from
+  the output. To ask which function the block is in, call `enclosingFunction(node)` from
+  `@typesugar/core`, which skips it.
+- The rewrite happens before parsing, so `tsc` with ts-patch can't do it: use `typesugar build`
+  or a bundler plugin.
+- `expandExpression` is for labels on a block, not `statement: "switch"`.
+
 ### Labels on a `switch`
 
 A macro applies to a label on a block by default. Set `statement: "switch"` for a

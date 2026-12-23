@@ -264,7 +264,10 @@ export function resolveGraph(
  * all outputs, so transitive dependencies are wired (A gets a B that already
  * has its C) and the result provides every service in the graph. The
  * expression is linear in the number of layers, and Effect memoizes each
- * layer value, so a shared dependency is built once.
+ * layer value, so a shared dependency is built once. That memoization is by
+ * reference, so a layer that provides several of the services is emitted once,
+ * at the first of them: every entry of the layer lists all its requirements,
+ * so they are already built there.
  *
  * (Previously this emitted `Layer.merge(l1, l2, l3, ...)`, but Effect 3's
  * `Layer.merge` takes exactly two layers — the rest were silently dropped —
@@ -280,9 +283,11 @@ export function generateLayerComposition(
   const layerId = (): ts.Identifier => ctx.ensureImport("Layer", "effect");
 
   let acc: ts.Expression | undefined;
+  const emitted = new Set<string>();
   for (const service of sorted) {
     const entry = graph.get(service);
-    if (!entry) continue;
+    if (!entry || emitted.has(entry.layer.name)) continue;
+    emitted.add(entry.layer.name);
     const baseExpr = layerExpressions.get(entry.layer.name);
     if (!baseExpr) continue;
 

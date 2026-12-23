@@ -20,6 +20,11 @@ export interface PreparedFixture {
   dir: string;
   /** Absolute path to the tsserver.js the tests run */
   tsserverPath: string;
+  /**
+   * tsserver runs from the project's own `node_modules/typescript`, so it finds
+   * the project's plugins without being told where to look.
+   */
+  ownTypeScript: boolean;
   /** Clean up the temp directory */
   cleanup: () => void;
 }
@@ -32,8 +37,15 @@ export interface PreparedFixture {
  * `node_modules`, and runs the monorepo's TypeScript.
  *
  * "released" mode: runs `npm install` in the fixture and uses its TypeScript.
+ *
+ * `ownTypeScript` copies TypeScript into the fixture in "local" mode too. A
+ * link isn't enough: Node resolves it, and tsserver then looks for plugins in
+ * the monorepo's `node_modules`.
  */
-export async function prepareFixture(fixtureName: string): Promise<PreparedFixture> {
+export async function prepareFixture(
+  fixtureName: string,
+  options: { ownTypeScript?: boolean } = {}
+): Promise<PreparedFixture> {
   const fixtureSource = path.join(FIXTURES_DIR, fixtureName);
   if (!fs.existsSync(fixtureSource)) {
     throw new Error(`Fixture "${fixtureName}" not found at ${fixtureSource}`);
@@ -47,6 +59,8 @@ export async function prepareFixture(fixtureName: string): Promise<PreparedFixtu
   fs.cpSync(fixtureSource, tmpDir, { recursive: true });
 
   const mode = process.env.TYPESUGAR_TEST_MODE || "local";
+  const ownTypeScript = options.ownTypeScript === true || mode !== "local";
+  const ownTsserver = path.join(tmpDir, "node_modules/typescript/lib/tsserver.js");
   let tsserverPath: string;
 
   if (mode === "local") {
@@ -57,7 +71,16 @@ export async function prepareFixture(fixtureName: string): Promise<PreparedFixtu
           `Run: pnpm build --filter typesugar... --filter @typesugar/std...`
       );
     }
-    tsserverPath = path.join(REPO_ROOT, "node_modules/typescript/lib/tsserver.js");
+    if (ownTypeScript) {
+      fs.cpSync(
+        fs.realpathSync(path.join(REPO_ROOT, "node_modules/typescript")),
+        path.join(tmpDir, "node_modules/typescript"),
+        { recursive: true, mode: fs.constants.COPYFILE_FICLONE }
+      );
+    }
+    tsserverPath = ownTypeScript
+      ? ownTsserver
+      : path.join(REPO_ROOT, "node_modules/typescript/lib/tsserver.js");
     symlinkMonorepoPackages(tmpDir);
   } else {
     execSync("npm install --ignore-scripts", {
@@ -65,7 +88,7 @@ export async function prepareFixture(fixtureName: string): Promise<PreparedFixtu
       stdio: "pipe",
       timeout: 120000,
     });
-    tsserverPath = path.join(tmpDir, "node_modules/typescript/lib/tsserver.js");
+    tsserverPath = ownTsserver;
   }
 
   if (!fs.existsSync(tsserverPath)) {
@@ -75,6 +98,7 @@ export async function prepareFixture(fixtureName: string): Promise<PreparedFixtu
   return {
     dir: tmpDir,
     tsserverPath,
+    ownTypeScript,
     cleanup: () => {
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });

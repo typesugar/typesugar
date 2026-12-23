@@ -15,11 +15,12 @@
  */
 
 import {
-  Monoid,
-  combineAll as combineAllMonoid,
+  type Monoid,
+  monoidArray,
   monoidSum as SumWriterMonoid,
   monoidProduct as ProductWriterMonoid,
 } from "../typeclasses/semigroup.js";
+import { combineMany } from "../internal/combine-many.js";
 
 // ============================================================================
 // Writer Type Definition
@@ -308,19 +309,14 @@ export function traverse<W, A, B>(
   f: (a: A) => Writer<W, B>,
   W: Monoid<W>
 ): Writer<W, B[]> {
-  return arr.reduce(
-    // `bs` is this call's own accumulator (Writer is eager), so push in place.
-    (acc: Writer<W, B[]>, a: A) =>
-      acc.flatMap(
-        (bs) =>
-          f(a).map((b) => {
-            bs.push(b);
-            return bs;
-          }),
-        W
-      ),
-    Writer.pure([], W)
-  );
+  const values: B[] = [];
+  const logs: W[] = [W.empty()];
+  arr.forEach((a) => {
+    const [b, log] = f(a).run();
+    values.push(b);
+    logs.push(log);
+  });
+  return new Writer(values, combineMany(W, logs));
 }
 
 /**
@@ -345,14 +341,7 @@ export function combineAll<W, A>(
   W: Monoid<W>,
   A: Monoid<A>
 ): Writer<W, A> {
-  if (writers.length === 0) {
-    return Writer.pure(A.empty(), W);
-  }
-
-  return writers.reduce(
-    (acc, w) => acc.flatMap((a) => w.map((b) => A.combine(a, b)), W),
-    Writer.pure(A.empty(), W)
-  );
+  return sequence(writers, W).map((values) => combineMany(A, [A.empty(), ...values]));
 }
 
 // ============================================================================
@@ -400,10 +389,7 @@ export function let_<N extends string, W, A extends object, B>(
  */
 export type LogWriter<A> = Writer<string[], A>;
 
-export const LogWriterMonoid: Monoid<string[]> = {
-  empty: () => [],
-  combine: (a, b) => [...a, ...b],
-};
+export const LogWriterMonoid: Monoid<string[]> = monoidArray<string>();
 
 export namespace LogWriter {
   /**
