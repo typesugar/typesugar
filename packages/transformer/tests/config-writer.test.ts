@@ -143,6 +143,92 @@ describe("writeApprovedMacroPackages", () => {
     expect(fs.readFileSync(configPath, "utf-8")).toBe(original);
   });
 
+  it.each([
+    [
+      "a shorthand security",
+      `const security = { allowedMacroPackages: ["old"] };\nexport default { security };\n`,
+    ],
+    ["a spread that may set security", `export default { ...base };\n`],
+    ["a spread after security", `export default { security: {}, ...base };\n`],
+    ["a spread inside security", `export default { security: { ...shared } };\n`],
+    ["a computed name", `export default { [key]: { allowedMacroPackages: ["old"] } };\n`],
+    [
+      "a list held in a variable",
+      `export default { security: { allowedMacroPackages: approved } };\n`,
+    ],
+  ])("leaves the file alone and prints a snippet for %s", (_, original) => {
+    const configPath = path.join(tmpDir, "typesugar.config.ts");
+    fs.writeFileSync(configPath, original);
+
+    const result = writeApprovedMacroPackages({
+      projectRoot: tmpDir,
+      existingConfigPath: configPath,
+      newPackages: ["new-pkg"],
+    });
+
+    expect(result.kind).toBe("manual");
+    expect(fs.readFileSync(configPath, "utf-8")).toBe(original);
+  });
+
+  it.each([
+    [
+      "with a trailing comma",
+      `    allowedMacroPackages: [
+      // Our own.
+      "old", // reviewed by Ann
+    ],`,
+      `    allowedMacroPackages: [
+      // Our own.
+      "old", // reviewed by Ann
+      "new-pkg",
+    ],`,
+    ],
+    [
+      "without a trailing comma",
+      `    allowedMacroPackages: [
+      "old" // reviewed by Ann
+    ],`,
+      `    allowedMacroPackages: [
+      "old", // reviewed by Ann
+      "new-pkg"
+    ],`,
+    ],
+    [
+      "on one line, with a spread",
+      `    allowedMacroPackages: [...shared, "old" /* Ann */],`,
+      `    allowedMacroPackages: [...shared, "old", "new-pkg" /* Ann */],`,
+    ],
+    ["that is empty", `    allowedMacroPackages: [],`, `    allowedMacroPackages: ["new-pkg"],`],
+  ])("appends to a list %s and keeps its comments", (_, before, after) => {
+    const configPath = path.join(tmpDir, "typesugar.config.ts");
+    const wrap = (list: string) => `export default {\n  security: {\n${list}\n  },\n};\n`;
+    fs.writeFileSync(configPath, wrap(before));
+
+    const result = writeApprovedMacroPackages({
+      projectRoot: tmpDir,
+      existingConfigPath: configPath,
+      newPackages: ["new-pkg"],
+    });
+
+    expect(result.kind).toBe("patched");
+    expect(fs.readFileSync(configPath, "utf-8")).toBe(wrap(after));
+  });
+
+  it("adds security below the last property's comment", () => {
+    const configPath = path.join(tmpDir, "typesugar.config.ts");
+    fs.writeFileSync(configPath, `export default {\n  debug: true, // while we migrate\n};\n`);
+
+    writeApprovedMacroPackages({
+      projectRoot: tmpDir,
+      existingConfigPath: configPath,
+      newPackages: ["new-pkg"],
+    });
+
+    expect(fs.readFileSync(configPath, "utf-8")).toMatch(
+      /debug: true, \/\/ while we migrate\n  security: \{/
+    );
+  });
+
   it("bails with a manual snippet for a non-TS/JS config file (e.g. YAML)", () => {
     const configPath = path.join(tmpDir, ".typesugarrc.yaml");
     const original = "debug: true\n";

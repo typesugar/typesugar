@@ -13,7 +13,7 @@ import { describe, it, expect } from "vitest";
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 
-import { transformCode } from "@typesugar/transformer";
+import { transformShared } from "./shared-pipeline.js";
 
 const RESULT = `
 import "@typesugar/std/syntax/do";
@@ -40,8 +40,8 @@ declare function err<E>(e: E): Err<never, E>;
 declare const flatMapResult: unknown;
 `;
 
-function expand(body: string, fileName: string) {
-  const result = transformCode(RESULT + body, { fileName });
+function expand(body: string) {
+  const result = transformShared(RESULT + body);
   return {
     errors: result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
     code: result.code,
@@ -52,27 +52,20 @@ describe("do-notation resolves a FlatMap instance by the bind's type", () => {
   it("a bind typed as the instance's own type (control)", () => {
     const { errors, code } = expand(
       `declare const r: Result<number, string>;
-const a = let: { x << r; } yield: x + 1;`,
-      "do-by-type-control.ts"
+const a = let: { x << r; } yield: x + 1;`
     );
     expect(errors).toEqual([]);
     expect(code).toContain("r.map(");
   });
 
   it("a bind typed as one member of the union (Ok<…>)", () => {
-    const { errors, code } = expand(
-      `const a = let: { x << ok(1); y << ok(x + 1); } yield: x + y;`,
-      "do-by-type-ok.ts"
-    );
+    const { errors, code } = expand(`const a = let: { x << ok(1); y << ok(x + 1); } yield: x + y;`);
     expect(errors).toEqual([]);
     expect(code).toContain("ok(1).andThen(");
   });
 
   it("a bind typed as the other member (Err<…>)", () => {
-    const { errors, code } = expand(
-      `const b = let: { x << err("no"); } yield: x;`,
-      "do-by-type-err.ts"
-    );
+    const { errors, code } = expand(`const b = let: { x << err("no"); } yield: x;`);
     expect(errors).toEqual([]);
     expect(code).toContain('err("no").map(');
   });
@@ -81,8 +74,7 @@ const a = let: { x << r; } yield: x + 1;`,
     const { errors, code } = expand(
       `type R<T> = Result<T, string>;
 declare const r: R<number>;
-const d = let: { x << r; } yield: x * 2;`,
-      "do-by-type-alias.ts"
+const d = let: { x << r; } yield: x * 2;`
     );
     expect(errors).toEqual([]);
     expect(code).toContain("r.map(");
@@ -92,8 +84,7 @@ const d = let: { x << r; } yield: x * 2;`,
     const { errors } = expand(
       `declare class Other<T> { andThen(f: (t: T) => Other<T>): Other<T>; map<U>(f: (t: T) => U): Other<U>; }
 declare const o: Other<number>;
-const e = let: { x << o; } yield: x;`,
-      "do-by-type-unrelated.ts"
+const e = let: { x << o; } yield: x;`
     );
     expect(errors.join("\n")).toContain("No FlatMap instance for 'Other'");
   });

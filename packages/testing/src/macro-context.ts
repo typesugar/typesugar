@@ -9,6 +9,7 @@ import {
   FileBindingCache,
   DiagnosticBuilder,
   richToLegacyDiagnostic,
+  globalResolutionScope,
 } from "@typesugar/core";
 import type { DiagnosticDescriptor } from "@typesugar/core";
 
@@ -242,6 +243,10 @@ export function createMacroTestContext(source: string): TestMacroContext {
       return bindings.referenceModuleBinding(typeChecker, sourceFile, name, at, (node, m) =>
         ctx.reportWarning(node, m)
       );
+    },
+
+    labelBinding(label: string) {
+      return globalResolutionScope.getLabelBinding(sourceFile.fileName, label);
     },
   };
 
