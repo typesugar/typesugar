@@ -329,6 +329,59 @@ export function checkTransformerPlugin(cwd: string): DiagnosticCheck {
   }
 }
 
+/** `<package>` or `@scope/<package>` of a module name. */
+function packageOf(moduleName: string): string {
+  return moduleName
+    .split("/")
+    .slice(0, moduleName.startsWith("@") ? 2 : 1)
+    .join("/");
+}
+
+/**
+ * When an editor running the project's own TypeScript can't find `plugin`: how
+ * to fix it. tsserver looks in the `node_modules` holding
+ * the real TypeScript and in those above it, never from the project. pnpm keeps
+ * the real one in the workspace root's store, or in a store shared by every
+ * project. Undefined when the plugin is found, or when the project's
+ * TypeScript isn't.
+ */
+function fixForUnfindableEditorPlugin(cwd: string, plugin: string): string | undefined {
+  // Yarn Plug'n'Play has no node_modules to look in.
+  if (process.versions.pnp) return undefined;
+  let typescriptDir: string;
+  try {
+    const manifest = createRequire(path.join(cwd, "package.json")).resolve(
+      "typescript/package.json"
+    );
+    typescriptDir = path.dirname(fs.realpathSync(manifest));
+  } catch {
+    return undefined;
+  }
+  const name = packageOf(plugin);
+  let installDir = cwd;
+  for (let dir = path.dirname(typescriptDir); ; dir = path.dirname(dir)) {
+    if (path.basename(dir) === "node_modules") {
+      if (fs.existsSync(path.join(dir, name, "package.json"))) return undefined;
+      installDir = path.dirname(dir);
+    } else if (fs.existsSync(path.join(dir, "node_modules", name, "package.json"))) {
+      return undefined;
+    }
+    if (dir === path.dirname(dir)) break;
+  }
+  const fromInstallDir = path.relative(installDir, fs.realpathSync(cwd));
+  const inProject = !path.isAbsolute(fromInstallDir) && fromInstallDir.split(path.sep)[0] !== "..";
+  if (inProject) return `Install ${name} as a devDependency in ${installDir}`;
+
+  const location = `the plugin's location, ${cwd}: https://typesugar.org/getting-started/editor-setup#other-editors`;
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, "node_modules", name, "package.json"))) {
+      return `Give the editor ${location}`;
+    }
+    if (dir === path.dirname(dir)) break;
+  }
+  return `Install ${name} as a devDependency in ${cwd}, then give the editor ${location}`;
+}
+
 export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
   const tsconfigPath = path.join(cwd, "tsconfig.json");
 
@@ -361,16 +414,26 @@ export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
       };
     }
 
-    const hasLSPlugin = read.plugins.some(
-      (p) => p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name)
+    const listed = read.plugins.flatMap((p) =>
+      p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name) ? [p.name] : []
     );
 
-    if (!hasLSPlugin) {
+    if (listed.length === 0) {
       return {
         name: "Language service plugin configured",
         status: "warn",
         message: "Language service plugin not found (optional but recommended)",
         fix: `Add { "name": "${LANGUAGE_SERVICE_PLUGIN_NAME}" } to compilerOptions.plugins for IDE support`,
+      };
+    }
+
+    const fixes = listed.map((plugin) => fixForUnfindableEditorPlugin(cwd, plugin));
+    if (fixes.every((fix) => fix !== undefined)) {
+      return {
+        name: "Language service plugin configured",
+        status: "warn",
+        message: `tsconfig.json lists "${listed[0]}", but editors that run the project's TypeScript won't find it (the VS Code extension has its own copy)`,
+        fix: fixes[0],
       };
     }
 
