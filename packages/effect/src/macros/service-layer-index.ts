@@ -691,12 +691,14 @@ export function parseLayerDecoratorArgs(
   }
   const requires: ts.Expression[] = [];
   const unreadable: ts.Node[] = [];
-  const isNothing = (e: ts.Expression) => ts.isIdentifier(e) && e.text === "undefined";
+  const isNothing = (e: ts.Expression) =>
+    e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined");
   const options = args[1] && unwrapExpression(args[1]);
   if (!options || isNothing(options)) return { service, requires, unreadable };
   if (!ts.isObjectLiteralExpression(options)) return { service, requires, unreadable: [options] };
   for (const prop of options.properties) {
-    if (ts.isSpreadAssignment(prop)) unreadable.push(prop);
+    const isUnnamed = !prop.name || ts.isComputedPropertyName(prop.name);
+    if (isUnnamed) unreadable.push(prop);
     if (!prop.name || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
     if (prop.name.text !== "requires") continue;
     const list = ts.isPropertyAssignment(prop) ? unwrapExpression(prop.initializer) : undefined;
@@ -705,6 +707,7 @@ export function parseLayerDecoratorArgs(
       continue;
     }
     for (const el of list.elements.map(unwrapExpression)) {
+      if (ts.isOmittedExpression(el)) continue;
       const isName =
         ts.isIdentifier(el) || ts.isStringLiteral(el) || ts.isPropertyAccessExpression(el);
       (isName ? requires : unreadable).push(el);
