@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
@@ -13,10 +13,11 @@ import {
   booleanLiteralValue,
   isComputedReadonly,
   isErrorType,
+  isMissingMarker,
   isShortCircuitUndefined,
   mappedTypeConstraint,
   mappedTypeKeys,
-  typeArgumentsOfCall,
+  symbolOfPrintedName,
 } from "@typesugar/core";
 
 const SOURCE = `
@@ -32,16 +33,17 @@ const SOURCE = `
   const constant = { a: 1 } as const;
   declare const maybe: { inner: { value: undefined } } | undefined;
   const chain = maybe?.inner.value;
+  type Marker = intrinsic;
+  declare const marker: Marker;
+  declare const optional: { gone?: string };
   function generic<T>(partial: Partial<T>, renamed: { [K in keyof T as "a"]: T[K] }) {}
-  declare function pair<A, B>(a: A, b: B): [A, B];
-  const called = pair(1, "x");
 `;
 
 const file = ts.createSourceFile("/t.ts", SOURCE, ts.ScriptTarget.ES2022, true);
 const base = ts.createCompilerHost({});
 const program = ts.createProgram(
   ["/t.ts"],
-  { strict: true, target: ts.ScriptTarget.ES2022 },
+  { strict: true, exactOptionalPropertyTypes: true, target: ts.ScriptTarget.ES2022 },
   {
     ...base,
     getSourceFile: (name, options) => (name === "/t.ts" ? file : base.getSourceFile(name, options)),
@@ -65,6 +67,7 @@ const field = (name: string, of: string): ts.Symbol => typeOf(of).getProperty(na
 describe("what the checker's public API doesn't tell", () => {
   it("tells an unresolved type from a written any", () => {
     expect(isErrorType(typeOf("missing"))).toBe(true);
+    expect(isErrorType(typeOf("marker"))).toBe(true);
     expect(isErrorType(typeOf("written"))).toBe(false);
     expect(isErrorType(typeOf("yes"))).toBe(false);
   });
@@ -93,6 +96,16 @@ describe("what the checker's public API doesn't tell", () => {
     expect(isShortCircuitUndefined(checker, typeOf("written"))).toBe(false);
   });
 
+  it("tells an absent property from one that is undefined", () => {
+    const gone = checker.getTypeOfSymbol(field("gone", "optional"));
+    const markers = (gone.isUnion() ? gone.types : [gone]).filter((t) =>
+      isMissingMarker(checker, t)
+    );
+    expect(markers).toHaveLength(1);
+    expect(isShortCircuitUndefined(checker, markers[0])).toBe(false);
+    expect(isMissingMarker(checker, checker.getUndefinedType())).toBe(false);
+  });
+
   it("gives a mapped type's keys, without and with its as clause", () => {
     const [partial, renamed] = ["partial", "renamed"].map(typeOf);
     const text = (type: ts.Type | undefined) => type && checker.typeToString(type);
@@ -104,18 +117,30 @@ describe("what the checker's public API doesn't tell", () => {
     expect(mappedTypeKeys(checker, typeOf("plain"))).toBeUndefined();
   });
 
-  it("gives the type arguments a call inferred, and makes array types", () => {
-    const signature = checker.getResolvedSignature(find(ts.isCallExpression, 'pair(1, "x")'))!;
-    const given = typeArgumentsOfCall(checker, signature)!;
-    expect(given.map((t) => checker.typeToString(t))).toEqual(["number", "string"]);
-    expect(checker.typeToString(arrayTypeOf(checker, given[0])!)).toBe("number[]");
+  it("makes array types", () => {
+    expect(checker.typeToString(arrayTypeOf(checker, checker.getNumberType())!)).toBe("number[]");
+  });
+
+  it("knows what a printed name stands for, and nothing of a written one", () => {
+    const printed = checker.typeToTypeNode(typeOf("plain"), undefined, undefined)!;
+    const name = (printed as ts.TypeReferenceNode).typeName as ts.Identifier;
+    expect(symbolOfPrintedName(name)).toBe(typeOf("plain").getSymbol());
+    expect(symbolOfPrintedName(ts.factory.createIdentifier("User"))).toBeUndefined();
   });
 });
 
 describe("where checker internals are read", () => {
-  // The names of the internals above, and near ones of the same kind.
-  const INTERNAL =
-    /\b(intrinsicName|debugIntrinsicName|checkFlags|getCheckFlags|constraintType|createArrayType|getIndexType|getTypeArgumentsForResolvedSignature|getSymbolLinks|getUnionType|instantiateType)\b/;
+  // The internals above, and near ones of the same kind. Not a proof: an internal
+  // that isn't listed, or is read through an `any`-typed string key, gets past.
+  const INTERNAL = new Set(
+    (
+      "intrinsicName debugIntrinsicName checkFlags getCheckFlags getSymbolLinks " +
+      "constraintType nameType templateType getIndexType createArrayType getUnionType " +
+      "getIntersectionType instantiateType resolvedTypeArguments immediateBaseConstraint"
+    ).split(" ")
+  );
+  // Ordinary names, internal only where a cast declares them on a type or a node.
+  const INTERNAL_IN_CAST = new Set(["symbol", "id", "links", "mapper"]);
   const packages = fileURLToPath(new URL("../..", import.meta.url));
 
   function* sources(dir: string): Generator<string> {
@@ -126,18 +151,56 @@ describe("where checker internals are read", () => {
     }
   }
 
-  it("is checker-internals.ts only", () => {
-    const readers = readdirSync(packages).flatMap((name) => {
-      try {
-        return [...sources(join(packages, name, "src"))];
-      } catch {
-        return []; // a package without sources
+  /** The internals `text` reads: `x.name`, `x["name"]`, `{ name } = x`, or a type that declares it. */
+  function internalsIn(text: string): string[] {
+    const found: string[] = [];
+    const source = ts.createSourceFile("f.tsx", text, ts.ScriptTarget.Latest, true);
+    const named = (name: ts.Node | undefined): string =>
+      name && (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) ? name.text : "";
+    const visit = (n: ts.Node): void => {
+      let name = "";
+      if (ts.isPropertyAccessExpression(n)) name = named(n.name);
+      else if (ts.isElementAccessExpression(n)) name = named(n.argumentExpression);
+      else if (ts.isBindingElement(n) && ts.isObjectBindingPattern(n.parent))
+        name = named(n.propertyName ?? n.name);
+      else if (ts.isPropertySignature(n) || ts.isMethodSignature(n)) {
+        name = named(n.name);
+        const cast = ts.findAncestor(n, (a) => !ts.isTypeNode(a) && !ts.isTypeElement(a))!;
+        if (ts.isAsExpression(cast) && INTERNAL_IN_CAST.has(name)) found.push(name);
       }
+      if (INTERNAL.has(name)) found.push(name);
+      ts.forEachChild(n, visit);
+    };
+    visit(source);
+    return found;
+  }
+
+  it("sees each way of reading one, and not a mention", () => {
+    expect(internalsIn("t.intrinsicName")).toEqual(["intrinsicName"]);
+    expect(internalsIn('t["checkFlags"]')).toEqual(["checkFlags"]);
+    expect(internalsIn("const { constraintType: c } = t")).toEqual(["constraintType"]);
+    expect(internalsIn("(t as { id?: number }).id")).toEqual(["id"]);
+    expect(internalsIn("(t as ts.Type & { symbol?: S }).symbol")).toEqual(["symbol"]);
+    expect(internalsIn('// links\nconst links = "mapper"; t.id; t.symbol;')).toEqual([]);
+  });
+
+  it("is checker-internals.ts only", () => {
+    const files = readdirSync(packages)
+      .map((name) => join(packages, name, "src"))
+      .filter((src) => existsSync(src))
+      .flatMap((src) => [...sources(src)]);
+    expect(files.length).toBeGreaterThan(300);
+    // Parsing every file is slow; most don't have any of the names.
+    const mention = new RegExp(
+      `\\b(${[...INTERNAL].join("|")})\\b|\\{[^}]*\\b(${[...INTERNAL_IN_CAST].join("|")})\\?`
+    );
+    const reading = files.flatMap((path) => {
+      const text = readFileSync(path, "utf8");
+      const found = mention.test(text) ? internalsIn(text) : [];
+      const file = relative(packages, path).split(sep).join("/");
+      return found.length ? [`${file}: ${[...new Set(found)].join(", ")}`] : [];
     });
-    expect(readers.length).toBeGreaterThan(300);
-    const reading = readers
-      .filter((path) => INTERNAL.test(readFileSync(path, "utf8")))
-      .map((path) => relative(packages, path).split(sep).join("/"));
-    expect(reading).toEqual(["core/src/checker-internals.ts"]);
+    expect(reading.filter((r) => !r.startsWith("core/src/checker-internals.ts:"))).toEqual([]);
+    expect(reading).toHaveLength(1);
   });
 });

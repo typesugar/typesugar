@@ -1,6 +1,7 @@
 ---
 "@typesugar/core": patch
 "@typesugar/contracts": patch
+"@typesugar/fusion": patch
 "@typesugar/macros": patch
 "@typesugar/mapper": patch
 "@typesugar/std": patch

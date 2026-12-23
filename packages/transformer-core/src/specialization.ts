@@ -46,7 +46,6 @@ import {
   MacroContextImpl,
   globalResolutionScope,
   isInOptedOutScope,
-  typeArgumentsOfCall,
   isSyntheticNode,
   preserveSourceMap,
   cloneWithoutComments,
@@ -657,7 +656,9 @@ function instantiatedTypeParameters(
         declaration === fn ||
         (declaration as ts.SignatureDeclaration).typeParameters?.length ===
           fn.typeParameters.length);
-    if (signature && sameParameters) typeArgs = typeArgumentsOfCall(checker, signature);
+    if (signature && sameParameters) {
+      typeArgs = checker.getTypeArgumentsForResolvedSignature(signature);
+    }
   }
   fn.typeParameters.forEach((tp, i) => {
     const instantiated = typeArgs?.[i];

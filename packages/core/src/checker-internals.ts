@@ -1,9 +1,9 @@
 /**
- * What macros ask of a type, a symbol or a signature that TypeScript's public
- * API has no question for. Every read of a checker internal goes through here,
- * so that there is one list of what a checker other than TypeScript 6's own has
- * to answer (PEP-072). Internals of the syntax tree and of `ts.Program` are not
- * in it.
+ * What macros ask of a type or a symbol that TypeScript's public API has no
+ * question for. Every read of a checker internal goes through here, so that
+ * there is one list of what a checker other than TypeScript 6's own has to
+ * answer (PEP-072). Internals of the syntax tree, of `ts.Program` and of the
+ * emitter (its resolver, in the transformer's `keep-imports.ts`) are not in it.
  */
 
 import * as ts from "typescript";
@@ -18,7 +18,7 @@ const intrinsicNameOf = (type: ts.Type): string | undefined =>
 export function isErrorType(type: ts.Type): boolean {
   if (!(type.flags & ts.TypeFlags.Any)) return false;
   const name = intrinsicNameOf(type);
-  return name === "error" || name === "unresolved";
+  return name !== undefined && name !== "any";
 }
 
 /** The value of the type `true` or `false`; undefined for any other type, `boolean` too. */
@@ -31,15 +31,28 @@ export function booleanLiteralValue(type: ts.Type): boolean | undefined {
  * chain ends? The checker keeps it apart from the one that is declared.
  */
 export function isShortCircuitUndefined(checker: ts.TypeChecker, type: ts.Type): boolean {
+  return isOtherUndefined(checker, type, "optional");
+}
+
+/**
+ * Is `type` the `undefined` that stands for "absent" in the type of an optional
+ * property or tuple element under `exactOptionalPropertyTypes`? The checker
+ * keeps it apart from the one that is declared.
+ */
+export function isMissingMarker(checker: ts.TypeChecker, type: ts.Type): boolean {
+  return isOtherUndefined(checker, type, "missing");
+}
+
+function isOtherUndefined(checker: ts.TypeChecker, type: ts.Type, which: string): boolean {
   if (!(type.flags & ts.TypeFlags.Undefined)) return false;
   const { debugIntrinsicName: name } = type as { debugIntrinsicName?: string };
   // Without the name, any other `undefined` than the declared one counts.
-  return name !== undefined ? name === "optional" : type !== checker.getUndefinedType();
+  return name !== undefined ? name === which : type !== checker.getUndefinedType();
 }
 
 /**
  * Is `property` readonly because the checker computed it so: a member of a
- * mapped, intersected or spread type, of a tuple or of an `as const` value? Its
+ * mapped, union, intersected or spread type, of a tuple or of an `as const` value? Its
  * declaration, if it has one, need not say so. False for a property that isn't
  * computed, whatever its declaration says.
  */
@@ -64,28 +77,24 @@ export function mappedTypeConstraint(type: ts.Type): ts.Type | undefined {
  */
 export function mappedTypeKeys(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
   if (!isMappedType(type)) return undefined;
-  const { getIndexType } = checker as { getIndexType?(type: ts.Type): ts.Type };
-  return getIndexType ? getIndexType(type) : mappedTypeConstraint(type);
+  const internal = checker as { getIndexType?(type: ts.Type): ts.Type };
+  return internal.getIndexType ? internal.getIndexType(type) : mappedTypeConstraint(type);
 }
 
 const isMappedType = (type: ts.Type): boolean =>
   (type.flags & ts.TypeFlags.Object) !== 0 &&
   ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0;
 
-/** The type arguments a call gave the signature it resolved to, written or inferred. */
-export function typeArgumentsOfCall(
-  checker: ts.TypeChecker,
-  resolved: ts.Signature
-): readonly ts.Type[] | undefined {
-  // Public in TypeScript 6, internal in 5.9.
-  const { getTypeArgumentsForResolvedSignature: get } = checker as {
-    getTypeArgumentsForResolvedSignature?(s: ts.Signature): readonly ts.Type[] | undefined;
-  };
-  return get?.(resolved);
-}
-
 /** `element[]`; undefined when the checker can't make one. */
 export function arrayTypeOf(checker: ts.TypeChecker, element: ts.Type): ts.Type | undefined {
-  const { createArrayType } = checker as { createArrayType?(element: ts.Type): ts.Type };
-  return createArrayType?.(element);
+  return (checker as { createArrayType?(element: ts.Type): ts.Type }).createArrayType?.(element);
+}
+
+/**
+ * The symbol a name stands for in a node the checker printed (`typeToTypeNode`
+ * and its like): the declaration it means, whatever that name means where the
+ * node goes. Undefined for a name the checker didn't print.
+ */
+export function symbolOfPrintedName(name: ts.Identifier): ts.Symbol | undefined {
+  return (name as { symbol?: ts.Symbol }).symbol;
 }

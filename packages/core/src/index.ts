@@ -216,10 +216,11 @@ export {
   booleanLiteralValue,
   isComputedReadonly,
   isErrorType,
+  isMissingMarker,
   isShortCircuitUndefined,
   mappedTypeConstraint,
   mappedTypeKeys,
-  typeArgumentsOfCall,
+  symbolOfPrintedName,
 } from "./checker-internals.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)

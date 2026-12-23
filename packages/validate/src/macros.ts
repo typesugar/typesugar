@@ -35,6 +35,7 @@ import {
   defineExpressionMacro,
   globalRegistry,
   isErrorType,
+  isMissingMarker,
   mappedTypeKeys,
   isSyntheticNode,
   MacroContext,
@@ -206,11 +207,7 @@ function classify(g: Gen, type: ts.Type, optional = false): Kind {
   const flags = type.flags;
   // With exactOptionalPropertyTypes, an optional property's type carries a
   // marker for "absent": an `undefined` that isn't the written `undefined`.
-  const isAbsentMarker = (t: ts.Type) =>
-    optional &&
-    g.exactOptional &&
-    (t.flags & ts.TypeFlags.Undefined) !== 0 &&
-    t !== checker.getUndefinedType();
+  const isAbsentMarker = (t: ts.Type) => optional && g.exactOptional && isMissingMarker(checker, t);
   if (isAbsentMarker(type)) return { k: "never" };
 
   if (isErrorType(type)) {
