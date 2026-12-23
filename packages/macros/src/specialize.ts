@@ -902,7 +902,7 @@ interface WalkState {
   nestedFn: boolean;
   /** Inside a nested non-arrow function or class: `this`/`arguments` rebound. */
   nonArrow: boolean;
-  /** Possibly not evaluated (short-circuit RHS, ?: branch, optional chain, after an `if`). */
+  /** Possibly not evaluated (short-circuit RHS, ?: branch, optional chain, after a statement that can leave). */
   cond: boolean;
   /** The reference is what a call calls: `f` in `f(x)`. */
   callee?: boolean;
@@ -1158,10 +1158,14 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     let s = st;
     for (const stmt of node.statements) {
       go(stmt, s);
-      if (ts.isIfStatement(stmt)) s = { ...s, cond: true };
+      if (!ts.isVariableStatement(stmt) && !ts.isExpressionStatement(stmt)) s = condSt;
     }
     // Leaving the block disposes of what it holds.
     if (node.statements.some(isUsingStatement)) h.effect?.(st, node);
+    return;
+  }
+  if (ts.isCaseBlock(node)) {
+    for (const clause of node.clauses) go(clause, condSt);
     return;
   }
   if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
@@ -2958,21 +2962,8 @@ export function classifyInlineFailureDetailed(body: ts.Block): InlineClassificat
   for (let i = 0; i < statements.length; i++) {
     const stmt = statements[i];
 
-    // Check for try/catch/finally
-    if (ts.isTryStatement(stmt)) {
-      return { reason: "try/catch", canFlatten: false };
-    }
-
-    // Check for loops
-    if (
-      ts.isForStatement(stmt) ||
-      ts.isWhileStatement(stmt) ||
-      ts.isDoStatement(stmt) ||
-      ts.isForOfStatement(stmt) ||
-      ts.isForInStatement(stmt)
-    ) {
-      return { reason: "loop", canFlatten: false };
-    }
+    const jump = loopOrTryIn(stmt);
+    if (jump) return { reason: jump, canFlatten: false };
 
     // Check for throw statements
     if (ts.isThrowStatement(stmt)) {
@@ -3044,23 +3035,25 @@ export function classifyInlineFailure(body: ts.Block): InlineFailureReason {
 }
 
 /**
+ * The loop or `try` that `stmt` is or has in it, at any depth: code that runs
+ * again, or goes on after a `throw`, so not in the order it is written.
+ */
+function loopOrTryIn(stmt: ts.Node): "loop" | "try/catch" | undefined {
+  if (ts.isTryStatement(stmt)) return "try/catch";
+  if (ts.isIterationStatement(stmt, false)) return "loop";
+  if (ts.isExpression(stmt) || ts.isFunctionLike(stmt) || ts.isClassLike(stmt)) return undefined;
+  return ts.forEachChild(stmt, loopOrTryIn);
+}
+
+/**
  * Recursively check nested statements (in if/else) for non-inlineable patterns.
- * Note: This does NOT check for returns - that's handled by the main function.
+ * Note: This does NOT check for returns, loops or `try` - that's handled by
+ * the main function.
  */
 function checkNestedStatements(node: ts.IfStatement): InlineFailureReason {
   const checkBlock = (block: ts.Statement): InlineFailureReason => {
     if (ts.isBlock(block)) {
       for (const stmt of block.statements) {
-        if (ts.isTryStatement(stmt)) return "try/catch";
-        if (
-          ts.isForStatement(stmt) ||
-          ts.isWhileStatement(stmt) ||
-          ts.isDoStatement(stmt) ||
-          ts.isForOfStatement(stmt) ||
-          ts.isForInStatement(stmt)
-        ) {
-          return "loop";
-        }
         if (ts.isThrowStatement(stmt)) return "throw statement";
         if (ts.isVariableStatement(stmt)) {
           const declList = stmt.declarationList;
@@ -3075,16 +3068,6 @@ function checkNestedStatements(node: ts.IfStatement): InlineFailureReason {
       }
     } else {
       // Single statement (not a block)
-      if (ts.isTryStatement(block)) return "try/catch";
-      if (
-        ts.isForStatement(block) ||
-        ts.isWhileStatement(block) ||
-        ts.isDoStatement(block) ||
-        ts.isForOfStatement(block) ||
-        ts.isForInStatement(block)
-      ) {
-        return "loop";
-      }
       if (ts.isThrowStatement(block)) return "throw statement";
       if (ts.isIfStatement(block)) {
         return checkNestedStatements(block);

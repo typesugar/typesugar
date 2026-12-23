@@ -207,6 +207,36 @@ const readLate: Record<string, Case> = {
       export const result = has.f({ p: from }, b.v);`,
     result: [1, 1],
   },
+  "a loop in a block": {
+    source: `${BOX}${instance("(x: number, o: Box): number[]", "(x, o) => { const r: number[] = []; { while (r.length < 2) { r[r.length] = x; o.v++; } } return r; }")}
+      export const result = [has.f(b.v, b), has.f(bump(b), b)];`,
+    result: [
+      [1, 1],
+      [4, 4],
+    ],
+  },
+  "a loop with a label, and one in a switch": {
+    source: `${BOX}${instance("(x: number, o: Box): number[]", "(x, o) => { const r: number[] = []; all: while (r.length < 2) { r[r.length] = x; o.v++; } return r; }")}
+      /** @impl Has<string> */
+      const other: Has = { f: (x, o) => { const r: number[] = []; switch (o.v) { default: while (r.length < 2) { r[r.length] = x; o.v++; } } return r; } };
+      export const result = [has.f(b.v, b), other.f(b.v, b)];`,
+    result: [
+      [1, 1],
+      [3, 3],
+    ],
+  },
+  "written before a throw that a block catches": {
+    source: `${BOX}${instance("(x: number, o: Box): number", "(x, o) => { { try { if (o.v > 0) { o.v = 9; throw 0; } } catch {} } return x; }")}
+      export const result = has.f(b.v, b);`,
+    result: 1,
+  },
+  "an argument with an effect, in a switch and after it": {
+    source: `${BOX}${instance("(x: number, n: number): number", "(x, n) => { switch (n) { case 1: return 0; } return x; }")}
+      /** @impl Has<string> */
+      const other: Has = { f: (x, n) => { switch (n) { case 1: return x; } return 0; } };
+      export const result = [has.f(bump(b), 1), b.v, other.f(bump(b), 2), b.v];`,
+    result: [0, 2, 0, 3],
+  },
   "written in one branch, read after both": {
     source: `${BOX}${instance("(c: boolean, x: number, o: Box): number", "(c, x, o) => { if (c) { if (++o.v > 100) return 5; } else return 7; return x; }")}
       export const result = [has.f(true, b.v, b), has.f(false, b.v, b)];`,
