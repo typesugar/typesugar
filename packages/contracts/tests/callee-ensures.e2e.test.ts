@@ -458,10 +458,11 @@ const KEPT: Record<string, Case> = {
 };
 
 /**
- * `[parameter, argument]` of calls that the transformer replaces by a copy of the
- * callee, because it can read the argument as an instance. The parameter's type says nothing about it.
+ * `[parameter, argument]` of calls that the transformer would replace by a copy of
+ * the callee, whose contract is not expanded, if the callee had no contract: it can
+ * read the argument as an instance, whatever the parameter's type.
  */
-const COPIED: ReadonlyArray<readonly [parameter: string, argument: string]> = [
+const GIVEN_INSTANCE: ReadonlyArray<readonly [parameter: string, argument: string]> = [
   ["S: Scale<number>", "scaleNumber"],
   ["S: Readonly<Scale<number>>", "scaleNumber"],
   ["S: Scale<number> & { x?: 1 }", "scaleNumber"],
@@ -478,7 +479,7 @@ const files: Record<string, string> = {
   "scale.ts": `/** @typeclass */ export interface Scale<A> { scale(a: A): number }
 /** @impl Scale<number> */ export const scaleNumber: Scale<number> = { scale: (a) => a };
 `,
-  "copied.ts": `import "@typesugar/contracts/syntax";
+  "instance.ts": `import "@typesugar/contracts/syntax";
 import { implicit } from "@typesugar/macros";
 import { type Scale, scaleNumber } from "./scale.js";
 function scaled<A>(a: A, n: number, S: Scale<A> = implicit()): number { ensures: (r) => { r >= n; }; return S.scale(a); }
@@ -490,8 +491,8 @@ export const other: Plain<number> = { scale: (a) => a };
 `,
   "plain.ts": `export interface Plain<A> { scale(a: A): number }`,
   ...Object.fromEntries(
-    COPIED.map(([parameter, argument], i) => [
-      `copied${i}.ts`,
+    GIVEN_INSTANCE.map(([parameter, argument], i) => [
+      `instance${i}.ts`,
       `import "@typesugar/contracts/syntax";
 import { type Scale, scaleNumber } from "./scale.js";
 import { type Plain } from "./plain.js";
@@ -556,13 +557,26 @@ describe("a check stays where the callee's ensures does not say it", () => {
   });
 });
 
-describe("a call that a specialized copy of the function may replace", () => {
-  it("leaves one of the two checks", () => {
-    expect(project.transform("copied.ts").errors).toEqual([]);
-    const { f, g } = project.load("copied.ts");
-    expect(() => f(5)).toThrow(contracts.ContractError);
-    expect(() => g(5)).toThrow(contracts.ContractError);
+describe("a function that is given an instance", () => {
+  /** The callee's check runs and the caller's, which it proves, is gone. */
+  const expectProven = (file: string, names: string[]): void => {
+    expect(project.transform(file).errors).toEqual([]);
+    const { conditions } = contractsReportFor(project.program);
+    const own = conditions.filter((c) => c.file.fileName.endsWith(`/${file}`));
+    for (const name of names) {
+      expect(own.filter((c) => c.owner === name).map((c) => c.outcome)).toEqual(["removed"]);
+      expect(() => project.load(file)[name](5)).toThrow(contracts.PostconditionError);
+    }
+  };
+
+  it("keeps its promise, also one found by implicit()", () => {
+    expectProven("instance.ts", ["f", "g"]);
+    const { f, g } = project.load("instance.ts");
     expect([f(1), g(1)]).toEqual([1, 1]);
+  });
+
+  it.each(GIVEN_INSTANCE.map((c, i) => [...c, i] as const))("(%s) given %s", (_, __, i) => {
+    expectProven(`instance${i}.ts`, ["f"]);
   });
 });
 
@@ -603,12 +617,5 @@ describe("the report names the callee", () => {
     expect(callees("a promise that rests on another function's")).toEqual([
       { name: "twice", status: "proven", assumes: ["callee-ensures"] },
     ]);
-  });
-});
-
-describe("a call that becomes a copy of the callee without its checks", () => {
-  it.each(COPIED.map((c, i) => [...c, i] as const))("(%s) given %s", (_, __, i) => {
-    expect(project.transform(`copied${i}.ts`).errors).toEqual([]);
-    expect(() => project.load(`copied${i}.ts`).f(5)).toThrow(contracts.ContractError);
   });
 });
