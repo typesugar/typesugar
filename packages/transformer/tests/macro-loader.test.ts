@@ -385,6 +385,64 @@ describe("a facade's macros are found from the facade", () => {
   });
 });
 
+describe("@typesugar/std's macros, which every program gets", () => {
+  let dir: string;
+  const store = "node_modules/.pnpm/typesugar/node_modules";
+  const registered = (macro: string) =>
+    globalRegistry.getByModuleExport("@typesugar/fixture-std", macro, "expression") !== undefined;
+  const provideStd = (nodeModules: string, macro: string) =>
+    writeFixturePackage(
+      path.join(dir, nodeModules),
+      "@typesugar/std",
+      {},
+      {
+        "macros.js":
+          `exports.__typesugar_macros__ = [{ kind: "expression", name: "${macro}", ` +
+          `module: "@typesugar/fixture-std", description: "", expand: (_c, call) => call }];`,
+      }
+    );
+  const load = (text: string) => {
+    const file = path.join(dir, "main.ts");
+    fs.writeFileSync(file, text);
+    const options = { noLib: true, types: [], noResolve: true };
+    const host = { ...ts.createCompilerHost(options), getCurrentDirectory: () => dir };
+    loadMacroPackages(ts.createProgram([file], options, host));
+  };
+
+  beforeEach(() => {
+    resetLoadedPackages();
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-std-")));
+    // As pnpm does it without hoisting: the project sees `typesugar`, and only that sees the rest.
+    writeFixturePackage(path.join(dir, store), "typesugar", {
+      typesugar: { macros: "@typesugar/macros" },
+    });
+    writeFixturePackage(path.join(dir, store), "@typesugar/macros", {}, { "index.js": "" });
+    fs.symlinkSync(path.join(dir, store, "typesugar"), path.join(dir, "node_modules/typesugar"));
+  });
+  afterEach(() => {
+    resetLoadedPackages();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each(["export {};\n", 'import "typesugar";\n'])(
+    "are found when only `typesugar` depends on it: %j",
+    (text) => {
+      const macro = `onlyFacade${text.length}`;
+      provideStd(store, macro);
+      load(text);
+      expect(registered(macro)).toBe(true);
+    }
+  );
+
+  it("come from the project's own copy when it has one", () => {
+    provideStd(store, "facadesStd");
+    provideStd("node_modules", "projectsStd");
+    load('import "typesugar";\n');
+    expect(registered("projectsStd")).toBe(true);
+    expect(registered("facadesStd")).toBe(false);
+  });
+});
+
 describe("a macro package imported by a relative path (its own examples, a workspace sibling)", () => {
   // `packages/mapper/examples/showcase.ts` imports transformInto from
   // "../src/index.js": the loader only looked at bare specifiers, so

@@ -791,16 +791,30 @@ function checkSkipLibCheck(cwd: string): DiagnosticCheck {
   }
 }
 
+/**
+ * A `require` that finds `pkg`: the project's, or that of the typesugar package it has. The
+ * project may not see what that one depends on (pnpm without hoisting, Plug'n'Play).
+ */
+function requireThatSees(cwd: string, pkg: string): NodeRequire | undefined {
+  const project = nodeModule.createRequire(path.join(cwd, "package.json"));
+  for (const via of [undefined, "typesugar", "@typesugar/transformer"]) {
+    try {
+      const req = via === undefined ? project : nodeModule.createRequire(project.resolve(via));
+      req.resolve(pkg);
+      return req;
+    } catch {
+      // Not from here.
+    }
+  }
+  return undefined;
+}
+
 export function checkMacroRegistration(cwd: string): DiagnosticCheck {
   // Load the PROJECT's own @typesugar/macros and read the registry from the
-  // PROJECT's own @typesugar/core (both resolved from `cwd`, through one CJS
-  // require so they share an instance). The old check used a bare `require`,
-  // which doesn't exist in this ESM bin, so it was always skipped.
-  let projectRequire: NodeRequire;
-  try {
-    projectRequire = nodeModule.createRequire(path.join(cwd, "package.json"));
-    projectRequire.resolve("@typesugar/core");
-  } catch {
+  // PROJECT's own @typesugar/core (both through one CJS require, so they
+  // share an instance).
+  const projectRequire = requireThatSees(cwd, "@typesugar/core");
+  if (!projectRequire) {
     return {
       name: "Macro registration",
       status: "skip",

@@ -148,6 +148,16 @@ describe("typesugar doctor", () => {
     expect(check.status, check.message).toBe("pass");
   });
 
+  it("macro registration check finds the macros when the project sees only `typesugar`", () => {
+    // As pnpm does it without hoisting.
+    fs.mkdirSync(path.join(dir, "node_modules"));
+    const typesugar = path.join(repoRoot, "packages", "typesugar");
+    fs.symlinkSync(typesugar, path.join(dir, "node_modules", "typesugar"));
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x" }));
+    const check = checkMacroRegistration(dir);
+    expect(check.status, check.message).toBe("pass");
+  });
+
   it("macro expansion test really runs the transformer", () => {
     linkWorkspaceModules();
     fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x" }));

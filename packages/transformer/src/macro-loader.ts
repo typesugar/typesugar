@@ -588,11 +588,7 @@ function loadDiscoveredPackages(
 
   const typesugarImporter = candidates.find(({ pkg }) => expectsMacros(pkg));
   if (typesugarImporter) {
-    loadPackage(
-      "@typesugar/std",
-      verbose,
-      typesugarImporter.importerDir ? [typesugarImporter.importerDir] : []
-    );
+    loadStd(verbose, typesugarImporter.importerDir ? [typesugarImporter.importerDir] : []);
   }
 
   const loaded = new Set<string>();
@@ -624,15 +620,10 @@ function loadDiscoveredPackages(
  * Must be called before the visitor pass begins.
  */
 export function loadMacroPackages(program: ts.Program, verbose?: boolean): void {
-  // @typesugar/std's macros are part of the built-in set (the derive macro
-  // behind `@derive(Destructure)`): `@derive` is a built-in tag, so a file
-  // names that derive without importing anything, and a program that imports
-  // no typesugar package at all got "Unknown derive: 'Destructure'". A
-  // program that imports one loads std anyway (loadDiscoveredPackages), so
-  // this is the same set either way. Resolved from the project's
-  // directories, then from typesugar's install; when neither has it, the
-  // derive is reported as unknown, as before.
-  loadPackage("@typesugar/std", verbose, programDirs(program));
+  // Every program gets @typesugar/std's macros, also one that imports no typesugar package: an
+  // error about a macro that a file uses and doesn't import (`let:`, `@derive(Destructure)`)
+  // can say what to import only when that macro is registered.
+  loadStd(verbose, programDirs(program));
 
   // Load warnings are reported per importing file, as diagnostics, by
   // `loadMacroPackagesFromFile` (the factory calls it for every file).
@@ -676,7 +667,7 @@ export function scanMacroPackages(program: ts.Program): {
  * Useful for programmatic use or testing.
  */
 export function loadMacroPackage(packageName: string, verbose?: boolean): boolean {
-  return loadPackage(packageName, verbose, [process.cwd()]);
+  return loadPackage(packageName, verbose, requireChain([process.cwd()]));
 }
 
 /** An import or re-export declaration with a string module specifier. */
@@ -817,14 +808,18 @@ export function resetLoadedPackages(): void {
   projectPackageCache.clear();
 }
 
-function loadPackage(pkg: string, verbose: boolean | undefined, dirs: readonly string[]): boolean {
+function loadPackage(
+  pkg: string,
+  verbose: boolean | undefined,
+  requires: readonly NodeRequire[]
+): boolean {
   if (loadedPackageNames.has(pkg)) return true;
 
   // Prefer the dedicated `./macros` entry (PEP-050 Case-1 isolation): macro
   // definitions import `typescript` and must NOT live in the `.` runtime entry.
   // Packages that haven't split yet have no `./macros` subpath, so we fall back
   // to the package root (the original behavior).
-  for (const req of requireChain(dirs)) {
+  for (const req of requires) {
     for (const target of [`${pkg}/macros`, pkg]) {
       if (tryLoadModule(pkg, target, verbose, req) === undefined) return true;
     }
@@ -833,6 +828,19 @@ function loadPackage(pkg: string, verbose: boolean | undefined, dirs: readonly s
     console.log(`[typesugar] Could not load macro package: ${pkg}`);
   }
   return false;
+}
+
+/**
+ * Load @typesugar/std's macros: the copy that the project sees, else the one that `typesugar`
+ * depends on. A project that installs only `typesugar` may not see its dependencies (pnpm
+ * without hoisting, Plug'n'Play). Typesugar's own install comes last.
+ */
+function loadStd(verbose: boolean | undefined, dirs: readonly string[]): void {
+  if (loadedPackageNames.has("@typesugar/std")) return;
+  const chain = requireChain(dirs);
+  const facade = discoverPackage("typesugar", dirs);
+  if (facade.kind === "manifest") chain.splice(-1, 0, facade.req);
+  loadPackage("@typesugar/std", verbose, chain);
 }
 
 /** Prefix of a load error where only some `__typesugar_macros__` entries conflicted. */
