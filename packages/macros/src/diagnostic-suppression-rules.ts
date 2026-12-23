@@ -58,6 +58,7 @@ import {
   findImportedExtensionMatches,
   importClauseBindings,
   findLocalExtensionMatches,
+  localExtensionDeclarations,
   isImportExtensionInScopeAt,
   type ExtensionImportEnv,
   type ExtensionImportUses,
@@ -1489,6 +1490,10 @@ export function createLabelImportRule(): DiagnosticSuppressionRule {
  * (`extensionImportUses` → `findImportedExtensionMatches`), or is a name a
  * JSDoc macro tag uses (the JSDocDeriveImport case, so a declaration whose
  * bindings are split between the two is covered).
+ *
+ * A file's own `@extension` function, object or namespace is the same case:
+ * 6133 on its name (on each signature's, for overloads), or 6199 on a
+ * statement whose variables are all unused.
  */
 export function createExtensionImportRule(): DiagnosticSuppressionRule {
   // Per checker, then per file: a watch rebuild can reuse a SourceFile in a
@@ -1496,7 +1501,7 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
   const usesByChecker = new WeakMap<ts.TypeChecker, WeakMap<ts.SourceFile, ExtensionImportUses>>();
   return {
     name: "ExtensionImport",
-    errorCodes: UNUSED_IMPORT_CODES,
+    errorCodes: [...UNUSED_IMPORT_CODES, ALL_VARIABLES_UNUSED],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -1507,26 +1512,36 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       if (diagnostic.start === undefined) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       const reported = node ? reportedImportBindings(node) : [];
-      if (reported.length === 0) return false;
+      const program = context?.program;
+      const env: ExtensionImportEnv = {
+        checker,
+        program,
+        sourceFile,
+        warn: (_node, message) => reportCheckerFailure("ExtensionImport", message),
+      };
+      const ownNames =
+        node && reported.length === 0 && localExtensionDeclarations(sourceFile).length > 0
+          ? reportedNames(node, diagnostic.code)
+          : [];
+      if (reported.length === 0 && ownNames.length === 0) return false;
       let perFile = usesByChecker.get(checker);
       if (!perFile) usesByChecker.set(checker, (perFile = new WeakMap()));
       let uses = perFile.get(sourceFile);
       if (!uses) {
-        const program = context?.program;
+        // The rewrite skips calls in a scope opted out of extensions.
         const tracker = extensionScopeTracker(sourceFile, program);
-        uses = extensionImportUses(
-          {
-            checker,
-            program,
-            sourceFile,
-            warn: (_node, message) => reportCheckerFailure("ExtensionImport", message),
-          },
-          // The rewrite skips calls in a scope opted out of extensions.
-          (call) => isInOptedOutScope(sourceFile, call, tracker, "extensions")
+        uses = extensionImportUses(env, (call) =>
+          isInOptedOutScope(sourceFile, call, tracker, "extensions")
         );
         perFile.set(sourceFile, uses);
       }
       const used = uses;
+      if (ownNames.length > 0) {
+        return ownNames.every((name) => {
+          const symbol = checker.getSymbolAtLocation(name);
+          return symbol !== undefined && used.own.has(symbol);
+        });
+      }
       // A binding a JSDoc macro tag uses counts too: TypeScript reports one
       // TS6192 over `import { Eq, clamp }` when `Eq` serves only a tag and
       // `clamp` only an extension call, and neither rule alone covers both.
@@ -1535,6 +1550,18 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
       );
     },
   };
+}
+
+/** "All variables are unused": one report for `const A = …, B = …;`. */
+const ALL_VARIABLES_UNUSED = 6199;
+
+/** The names an unused report at `node` is about, when it isn't on an import. */
+function reportedNames(node: ts.Node, code: number): ts.Node[] {
+  if (code !== ALL_VARIABLES_UNUSED) return ts.isIdentifier(node) ? [node] : [];
+  const list = ts.isVariableStatement(node)
+    ? node.declarationList
+    : ts.findAncestor(node, ts.isVariableDeclarationList);
+  return list ? list.declarations.map((d) => d.name) : [];
 }
 
 /**

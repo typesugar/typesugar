@@ -68,6 +68,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `match-switch.ts`        | MatchSwitch                                                | `check-build-agreement.test.ts`         |
 | `contract-block.ts`      | ContractBlock                                              | `check-build-agreement.test.ts`         |
 | `extension-methods.ts`   | ExtensionMethodCall (helper module `logger.ts`)            | `check-build-agreement.test.ts`         |
+| `extension-objects.ts`   | ExtensionMethodCall, ExtensionImport                       | new (PEP-070)                           |
 | `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
 | `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
