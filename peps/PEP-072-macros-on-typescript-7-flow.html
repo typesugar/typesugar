@@ -1,0 +1,762 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-072: macros on 7.1's type checker, flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b6470;
+        --line: #9aa3ad;
+        --panel: #ffffff;
+        --border: #d7dbe0;
+        --shared: #eef1f5;
+        --today: #fdecea;
+        --todayb: #c0504d;
+        --prop: #e6f4ea;
+        --propb: #2f7d4a;
+        --out: #eaf1fb;
+        --outb: #2f5f9e;
+        --focus: #1f6feb;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #15181c;
+          --fg: #e6e8eb;
+          --muted: #9aa4ae;
+          --line: #6b7480;
+          --panel: #1d2126;
+          --border: #333a42;
+          --shared: #252b32;
+          --today: #3a2423;
+          --todayb: #e0786f;
+          --prop: #1f3326;
+          --propb: #6cc38a;
+          --out: #1f2a3a;
+          --outb: #7fa8e0;
+          --focus: #58a6ff;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          15px/1.45 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+        background: var(--bg);
+        color: var(--fg);
+      }
+      header {
+        padding: 16px 20px 8px;
+      }
+      h1 {
+        font-size: 19px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+        max-width: 980px;
+      }
+      .bar {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+        padding: 8px 20px;
+      }
+      .toggle {
+        display: inline-flex;
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      .toggle button {
+        border: 0;
+        background: var(--panel);
+        color: var(--fg);
+        padding: 7px 14px;
+        font: inherit;
+        cursor: pointer;
+      }
+      .toggle button[aria-pressed="true"] {
+        background: var(--fg);
+        color: var(--bg);
+      }
+      .legend {
+        display: flex;
+        gap: 14px;
+        flex-wrap: wrap;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .legend span::before {
+        content: "";
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 3px;
+        margin-right: 5px;
+        vertical-align: -1px;
+        border: 1.5px solid;
+      }
+      .lg-shared::before {
+        background: var(--shared);
+        border-color: var(--line) !important;
+      }
+      .lg-today::before {
+        background: var(--today);
+        border-color: var(--todayb) !important;
+      }
+      .lg-prop::before {
+        background: var(--prop);
+        border-color: var(--propb) !important;
+      }
+      .lg-out::before {
+        background: var(--out);
+        border-color: var(--outb) !important;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 0;
+        min-height: 660px;
+      }
+      @media (max-width: 1000px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      .canvas {
+        padding: 6px 12px 20px 20px;
+        overflow: auto;
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        min-width: 900px;
+        display: block;
+      }
+      .node rect {
+        stroke-width: 1.5;
+        rx: 8;
+      }
+      .node text {
+        font-size: 13px;
+        fill: var(--fg);
+        pointer-events: none;
+      }
+      .node text.sub {
+        font-size: 11px;
+        fill: var(--muted);
+      }
+      .node {
+        cursor: pointer;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .node:focus rect,
+      .node.sel rect {
+        stroke: var(--focus);
+        stroke-width: 3;
+      }
+      .k-shared rect {
+        fill: var(--shared);
+        stroke: var(--line);
+      }
+      .k-today rect {
+        fill: var(--today);
+        stroke: var(--todayb);
+      }
+      .k-prop rect {
+        fill: var(--prop);
+        stroke: var(--propb);
+      }
+      .k-out rect {
+        fill: var(--out);
+        stroke: var(--outb);
+      }
+      .edge {
+        fill: none;
+        stroke: var(--line);
+        stroke-width: 1.6;
+      }
+      .edge-label {
+        font-size: 11px;
+        fill: var(--muted);
+      }
+      .lane {
+        font-size: 12px;
+        fill: var(--muted);
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      aside {
+        border-left: 1px solid var(--border);
+        background: var(--panel);
+        padding: 16px 18px 28px;
+        overflow: auto;
+        max-height: 900px;
+        position: sticky;
+        top: 0;
+      }
+      @media (max-width: 1000px) {
+        aside {
+          border-left: 0;
+          border-top: 1px solid var(--border);
+          max-height: none;
+          position: static;
+        }
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .kind {
+        color: var(--muted);
+        font-size: 12px;
+        margin-bottom: 10px;
+      }
+      aside h3 {
+        font-size: 13px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 14px 0 4px;
+      }
+      aside p,
+      aside li {
+        margin: 0 0 6px;
+      }
+      aside ul {
+        padding-left: 18px;
+        margin: 0;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols > div {
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 8px 10px;
+      }
+      .cols > div.t {
+        border-color: var(--todayb);
+      }
+      .cols > div.p {
+        border-color: var(--propb);
+      }
+      .cols h3 {
+        margin-top: 0;
+      }
+      code {
+        font:
+          12.5px ui-monospace,
+          SFMono-Regular,
+          Menlo,
+          monospace;
+      }
+      .hint {
+        color: var(--muted);
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-072: macros on TypeScript 7.1's type checker</h1>
+      <p>
+        From the source to the expanded text and its errors. "Today" is macros on TypeScript 6 with
+        PEP-071 Wave 2's check. Click a step (or focus it and press Enter) to compare it with the
+        proposal and see its inputs, outputs, decisions and checks.
+      </p>
+    </header>
+    <div class="bar">
+      <div class="toggle" role="group" aria-label="View">
+        <button type="button" id="btn-today" aria-pressed="false">Today</button>
+        <button type="button" id="btn-prop" aria-pressed="true">Proposed</button>
+      </div>
+      <div class="legend">
+        <span class="lg-shared">in both</span>
+        <span class="lg-today">today only</span>
+        <span class="lg-prop">proposed only</span>
+        <span class="lg-out">output</span>
+      </div>
+    </div>
+    <main>
+      <div class="canvas">
+        <svg id="flow" viewBox="0 90 1240 500" role="img" aria-label="Flow diagram"></svg>
+      </div>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      "use strict";
+      const W = 158,
+        H = 58;
+      // kind: shared | today | prop | out. views: which view shows it.
+      const nodes = [
+        {
+          id: "src",
+          label: "Source files",
+          sub: "with macros",
+          x: 20,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "decl",
+          label: "Declaration files",
+          sub: "libraries, node_modules",
+          x: 20,
+          y: 410,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "pre",
+          label: "Rewrite the text",
+          sub: "comprehensions, HKT",
+          x: 230,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "snap",
+          label: "7.1 snapshot",
+          sub: "one tsc process",
+          x: 440,
+          y: 410,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "a",
+          label: "Program A",
+          sub: "TypeScript 6 program",
+          subProp: "files from 7.1, lazy",
+          x: 440,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "checker6",
+          label: "TypeScript 6 checker",
+          sub: "answers in process",
+          x: 650,
+          y: 410,
+          kind: "today",
+          views: ["today"],
+        },
+        {
+          id: "layer",
+          label: "Checker layer",
+          sub: "TypeScript 6's shape",
+          x: 650,
+          y: 410,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "memo",
+          label: "Answers so far",
+          sub: "for one snapshot",
+          x: 860,
+          y: 510,
+          kind: "prop",
+          views: ["prop"],
+        },
+        {
+          id: "macros",
+          label: "Macros",
+          sub: "unchanged",
+          x: 650,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "print",
+          label: "Build and print",
+          sub: "TypeScript 6 factory",
+          x: 860,
+          y: 250,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "text",
+          label: "Expanded text",
+          sub: "and source map",
+          x: 1062,
+          y: 250,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        {
+          id: "check7",
+          label: "Check with 7.1",
+          sub: "a new tsc process",
+          subProp: "same tsc, updated",
+          x: 860,
+          y: 110,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+        {
+          id: "errors",
+          label: "Errors",
+          sub: "at source positions",
+          x: 1062,
+          y: 110,
+          kind: "out",
+          views: ["today", "prop"],
+        },
+        {
+          id: "edit",
+          label: "An edit",
+          sub: "watch, editor",
+          x: 20,
+          y: 110,
+          kind: "shared",
+          views: ["today", "prop"],
+        },
+      ];
+      const edges = [
+        ["src", "pre", "both"],
+        ["pre", "a", "both"],
+        ["decl", "a", "today", "all parsed"],
+        ["pre", "snap", "prop", "laid over disk"],
+        ["decl", "snap", "prop", "read once"],
+        ["snap", "a", "prop", "file list"],
+        ["a", "macros", "both"],
+        ["macros", "checker6", "today", "questions"],
+        ["macros", "layer", "prop", "questions"],
+        ["layer", "snap", "prop"],
+        ["layer", "memo", "prop"],
+        ["macros", "print", "both"],
+        ["print", "text", "both"],
+        ["text", "check7", "both"],
+        ["check7", "errors", "both"],
+        ["edit", "src", "both"],
+      ];
+      const panels = {
+        src: {
+          title: "Source files",
+          kind: "Input",
+          today: "<p>TypeScript 6 parses them, because macros rewrite and print their nodes.</p>",
+          prop: "<p>The same. A file with macros still can't use syntax newer than 6.0.</p>",
+          inputs: [],
+          outputs: ["Text"],
+          decisions: ["D1: TypeScript 6 keeps parsing, building nodes and printing"],
+          checks: [],
+        },
+        decl: {
+          title: "Declaration files",
+          kind: "Input",
+          today:
+            "<p>TypeScript 6 parses and binds all of them for program A. Then 7.1 reads them again for the check.</p>",
+          prop: "<p>7.1 reads them once. TypeScript 6 parses one only when something reads its syntax.</p>",
+          inputs: [],
+          outputs: ["Declarations"],
+          decisions: ["Wave 1: whole-program scans ask for facts about a file, not its syntax"],
+          checks: [
+            "16 files: making program A took 2.2–2.5 s of CPU, and 0.2 s this way",
+            "The prototype still parsed 256 of 469, nearly all for those scans",
+          ],
+        },
+        pre: {
+          title: "Rewrite the text",
+          kind: "Transformer",
+          today:
+            "<p>Comprehensions and higher-kinded types become plain TypeScript before anything is parsed.</p>",
+          prop: "<p>The same. The rewritten text also goes to 7.1, as files laid over the ones on disk. Nothing is written to the source folder.</p>",
+          inputs: ["Source text"],
+          outputs: ["Text that TypeScript can parse"],
+          decisions: [],
+          checks: [],
+        },
+        snap: {
+          title: "7.1 snapshot",
+          kind: "TypeScript 7.1, in its own process",
+          today:
+            "<p>Doesn't exist during expansion. PEP-071 Wave 2 starts <code>tsc</code> only for the check.</p>",
+          prop: "<p>One fixed state of the files and the program over them. It answers the layer's questions, then takes the expanded text as an update and checks it.</p>",
+          inputs: [
+            "The project's <code>tsconfig.json</code>",
+            "Rewritten text",
+            "Declaration files",
+          ],
+          outputs: ["File list, module resolution and file facts", "Symbols, types and signatures"],
+          decisions: ["D3: start <code>tsc</code> with <code>GOGC=200</code>"],
+          checks: [
+            "Peak memory of <code>tsc</code>, 16 files: 301 MB against 154 MB. Node: 502 MB against 589 MB",
+            "If <code>tsc</code> stops, expansion fails with that message",
+          ],
+        },
+        a: {
+          title: "Program A",
+          kind: "The program macros query",
+          today: "<p>A TypeScript 6 program over every file.</p>",
+          prop: "<p>An object with the same shape. Its file list, module resolution and file facts come from 7.1. The project's own files are real TypeScript 6 trees.</p>",
+          inputs: ["Parsed source files", "7.1's file list"],
+          outputs: ["<code>ctx.program</code>"],
+          decisions: [
+            "Wave 3 builds this. Until then the layer works with a full TypeScript 6 program",
+          ],
+          checks: [
+            "Same output on 21 of 22 projects",
+            "The corpus gets four extra warnings until the <code>@opaque</code> probe asks 7.1 too (Wave 2)",
+          ],
+        },
+        checker6: {
+          title: "TypeScript 6 checker",
+          kind: "Type checker",
+          today:
+            "<p>Answers in the same process, so a question costs almost nothing to send. It can disagree with 7.1, which does the final check.</p>",
+          prop: "<p>Stays the default. The option replaces it with the checker layer.</p>",
+          inputs: ["Questions from macros"],
+          outputs: ["Symbols, types and signatures"],
+          decisions: ["D2: the default until Wave 5's results are in"],
+          checks: [],
+        },
+        layer: {
+          title: "Checker layer",
+          kind: "New module",
+          today: "<p>Doesn't exist. Macros hold TypeScript 6's checker.</p>",
+          prop: "<p>For a question about a TypeScript 6 node, it finds 7.1's node with the same position and kind and asks about that. Answers come back with TypeScript 6's fields and flag numbers. One 7.1 object always gives the same object, so <code>===</code> works.</p>",
+          inputs: ["Questions from macros, through <code>ctx.typeChecker</code>"],
+          outputs: ["Objects with TypeScript 6's shape"],
+          decisions: [
+            "D2: off by default, an option in <code>typesugar.config.ts</code>",
+            "A method it lacks is an error that names it",
+          ],
+          checks: [
+            "A test expands the corpus and the examples with both checkers and compares code and errors",
+            "CPU of a whole check against PEP-071 Wave 2: at or below it on 17 of 22 projects, 8–18% above on five",
+          ],
+        },
+        memo: {
+          title: "Answers so far",
+          kind: "Part of the layer",
+          today: "<p>TypeScript 6's checker remembers its own answers.</p>",
+          prop: "<p>Each answer is kept until the next snapshot. One message asks the usual questions about a file before it is expanded. Names in scope and a type's properties are fetched as lists.</p>",
+          inputs: ["Answers from 7.1"],
+          outputs: ["The same answer, without a message"],
+          decisions: ["Wave 4: carry answers over an edit, if that can be shown to be safe"],
+          checks: [
+            "Messages on 16 files: 129,428 with nothing remembered, 24,459 remembered, 8,930 with every step",
+          ],
+        },
+        macros: {
+          title: "Macros",
+          kind: "typesugar's and third-party",
+          today: "<p>Ask <code>ctx.typeChecker</code> and <code>ctx.program</code>.</p>",
+          prop: "<p>The same code. Only macros that read compiler internals change.</p>",
+          inputs: ["Program A", "A checker"],
+          outputs: ["New nodes", "Warnings and errors"],
+          decisions: [
+            "Wave 1: internals move into one module",
+            "Wave 4: the refined-types check asks only where a refined type can be the target",
+          ],
+          checks: [
+            "With that check off in both engines: <code>contracts</code> 0.88 and <code>fp</code> 0.91 of PEP-071 Wave 2's CPU, instead of 1.08 and 1.18",
+          ],
+        },
+        print: {
+          title: "Build and print",
+          kind: "TypeScript 6",
+          today: "<p>TypeScript 6's factory builds the nodes and its printer writes them.</p>",
+          prop: "<p>The same.</p>",
+          inputs: ["Nodes from macros"],
+          outputs: ["Text and a source map"],
+          decisions: [
+            "D1: not moved to 7.1. There, 40 factory functions take different parameters, 26 are missing, and printing has no source maps",
+          ],
+          checks: [],
+        },
+        text: {
+          title: "Expanded text",
+          kind: "Output",
+          today: "<p>Plain TypeScript, with a map back to the source.</p>",
+          prop: "<p>The same text.</p>",
+          inputs: ["Printed nodes"],
+          outputs: ["Goes to the check, and to whatever writes JavaScript"],
+          decisions: [],
+          checks: ["Identical on all 22 projects, apart from build timestamps"],
+        },
+        check7: {
+          title: "Check with 7.1",
+          kind: "PEP-071 Wave 2",
+          today:
+            "<p>PEP-071 Wave 2: a new <code>tsc</code> process opens the project, reads every declaration file and checks the expanded text.</p>",
+          prop: "<p>The snapshot that answered the macros is updated with the expanded text, in the same process.</p>",
+          inputs: ["Expanded text"],
+          outputs: ["7.1's errors"],
+          decisions: ["Wave 4 joins the two"],
+          checks: ["16 files: 0.5 billion instructions against 3.2"],
+        },
+        errors: {
+          title: "Errors",
+          kind: "Output",
+          today: "<p>Mapped back to the source and filtered by the command line.</p>",
+          prop: "<p>The same.</p>",
+          inputs: ["7.1's errors", "The source map"],
+          outputs: ["What the user sees"],
+          decisions: [],
+          checks: ["The measurements count 7.1's errors before this step"],
+        },
+        edit: {
+          title: "An edit",
+          kind: "watch and the editor",
+          today:
+            "<p>The changed file is expanded and checked again. TypeScript 6 reuses its other files.</p>",
+          prop: "<p>The same, on a new snapshot. Nothing is remembered from the last one yet, so the questions are asked again.</p>",
+          inputs: ["The changed file"],
+          outputs: ["A new snapshot"],
+          decisions: ["Wave 4: one <code>tsc</code> for <code>watch</code>"],
+          checks: ["Wall time is higher on 15 of 22 projects. 16 files: 0.8 s against 0.5 s"],
+        },
+      };
+
+      let view = "prop";
+      let selected = "layer";
+      const svg = document.getElementById("flow");
+      const NS = "http://www.w3.org/2000/svg";
+      const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+
+      function el(name, attrs, parent) {
+        const e = document.createElementNS(NS, name);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        if (parent) parent.appendChild(e);
+        return e;
+      }
+
+      function anchor(a, b) {
+        // Connect from the side of a facing b to the side of b facing a.
+        const ac = { x: a.x + W / 2, y: a.y + H / 2 },
+          bc = { x: b.x + W / 2, y: b.y + H / 2 };
+        const dx = bc.x - ac.x,
+          dy = bc.y - ac.y;
+        if (Math.abs(dx) * H > Math.abs(dy) * W) {
+          const s = Math.sign(dx);
+          return [{ x: ac.x + (s * W) / 2, y: ac.y }, { x: bc.x - (s * W) / 2, y: bc.y }, "h"];
+        }
+        const s = Math.sign(dy);
+        return [{ x: ac.x, y: ac.y + (s * H) / 2 }, { x: bc.x, y: bc.y - (s * H) / 2 }, "v"];
+      }
+
+      function render() {
+        svg.textContent = "";
+        const defs = el("defs", {}, svg);
+        const m = el(
+          "marker",
+          {
+            id: "arrow",
+            viewBox: "0 0 10 10",
+            refX: "9",
+            refY: "5",
+            markerWidth: "7",
+            markerHeight: "7",
+            orient: "auto-start-reverse",
+          },
+          defs
+        );
+        el("path", { d: "M0,0 L10,5 L0,10 z", fill: "var(--line)" }, m);
+
+        for (const [from, to, v, label] of edges) {
+          if (v !== "both" && v !== view) continue;
+          const a = byId[from],
+            b = byId[to];
+          if (!a.views.includes(view) || !b.views.includes(view)) continue;
+          const [p, q, dir] = anchor(a, b);
+          const d =
+            dir === "h"
+              ? `M${p.x},${p.y} C${(p.x + q.x) / 2},${p.y} ${(p.x + q.x) / 2},${q.y} ${q.x},${q.y}`
+              : `M${p.x},${p.y} C${p.x},${(p.y + q.y) / 2} ${q.x},${(p.y + q.y) / 2} ${q.x},${q.y}`;
+          el("path", { d, class: "edge", "marker-end": "url(#arrow)" }, svg);
+          if (label) {
+            const t = el(
+              "text",
+              { x: (p.x + q.x) / 2 + 4, y: (p.y + q.y) / 2 - 5, class: "edge-label" },
+              svg
+            );
+            t.textContent = label;
+          }
+        }
+        for (const n of nodes) {
+          if (!n.views.includes(view)) continue;
+          const g = el(
+            "g",
+            {
+              class: `node k-${n.kind}${n.id === selected ? " sel" : ""}`,
+              tabindex: "0",
+              role: "button",
+              "aria-label": `${n.label}: open details`,
+            },
+            svg
+          );
+          el("rect", { x: n.x, y: n.y, width: W, height: H, rx: 8 }, g);
+          const t = el("text", { x: n.x + 10, y: n.y + (n.sub ? 24 : 34) }, g);
+          t.textContent = n.label;
+          if (n.sub) {
+            const s = el("text", { x: n.x + 10, y: n.y + 42, class: "sub" }, g);
+            s.textContent = (view === "prop" && n.subProp) || n.sub;
+          }
+          const open = () => {
+            selected = n.id;
+            render();
+            showPanel(n.id);
+          };
+          g.addEventListener("click", open);
+          g.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              open();
+            }
+          });
+        }
+      }
+
+      function list(items) {
+        return items && items.length
+          ? `<ul>${items.map((i) => `<li>${i}</li>`).join("")}</ul>`
+          : '<p class="hint">None.</p>';
+      }
+
+      function showPanel(id) {
+        const p = panels[id];
+        document.getElementById("panel").innerHTML = `
+    <h2>${p.title}</h2><div class="kind">${p.kind}</div>
+    <div class="cols"><div class="t"><h3>Today</h3>${p.today}</div><div class="p"><h3>Proposed</h3>${p.prop}</div></div>
+    <h3>Inputs</h3>${list(p.inputs)}
+    <h3>Outputs</h3>${list(p.outputs)}
+    <h3>Decisions</h3>${list(p.decisions)}
+    <h3>Checks</h3>${list(p.checks)}`;
+      }
+
+      function setView(v) {
+        view = v;
+        document.getElementById("btn-today").setAttribute("aria-pressed", String(v === "today"));
+        document.getElementById("btn-prop").setAttribute("aria-pressed", String(v === "prop"));
+        if (!byId[selected].views.includes(v)) selected = v === "today" ? "checker6" : "layer";
+        render();
+        showPanel(selected);
+      }
+      document.getElementById("btn-today").addEventListener("click", () => setView("today"));
+      document.getElementById("btn-prop").addEventListener("click", () => setView("prop"));
+      const start = new URLSearchParams(location.search).get("view");
+      setView(start === "today" ? "today" : "prop");
+    </script>
+  </body>
+</html>
