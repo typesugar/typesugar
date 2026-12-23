@@ -247,12 +247,21 @@ const readLate: Record<string, Case> = {
       export const result = has.f(b.v, b, 77);`,
     result: 1,
   },
-  "written when a switch disposes of what it holds": {
+  "written when a block in a switch disposes of what it holds": {
     source: `const b = { v: 1, [Symbol.dispose]() { this.v++; } };
-      ${instance("(x: number, o: typeof b, k: number): number", "(x, o, k) => { switch (k) { case 1: using _held = o; } return x; }")}
+      ${instance("(x: number, o: typeof b, k: number): number", "(x, o, k) => { switch (k) { case 1: { using _held = o; } } return x; }")}
       export const result = has.f(b.v, b, 1);`,
     result: 1,
   },
+  // TypeScript 6 allows `using` in a `case` only inside a block (TS1547).
+  ...(ts.versionMajorMinor.startsWith("5.") && {
+    "written when a switch disposes of what it holds": {
+      source: `const b = { v: 1, [Symbol.dispose]() { this.v++; } };
+        ${instance("(x: number, o: typeof b, k: number): number", "(x, o, k) => { switch (k) { case 1: using _held = o; } return x; }")}
+        export const result = has.f(b.v, b, 1);`,
+      result: 1,
+    },
+  }),
   "written in one branch, read after both": {
     source: `${BOX}${instance("(c: boolean, x: number, o: Box): number", "(c, x, o) => { if (c) { if (++o.v > 100) return 5; } else return 7; return x; }")}
       export const result = [has.f(true, b.v, b), has.f(false, b.v, b)];`,
