@@ -422,21 +422,18 @@ export class BodyFacts {
         this.add(facts, { fact, variables: new Set([symbol]), untilEffect: false });
       }
     }
-    // A parameter's default runs after the arguments were given: `(xs: Positive[], n = drain(xs))`.
-    const isEntered = this.fn.parameters.every((p) => !this.effects.of(p).effect);
-    for (const refined of isEntered ? extractElementRefinements(this.ctx, this.fn) : []) {
+    for (const refined of extractElementRefinements(this.ctx, this.fn)) {
       const fact = this.elementsOf(refined);
       if (fact) this.add(facts, fact);
     }
     return facts;
   }
 
-  /** `xs: readonly Positive[]` as a fact about every element of `xs`. */
-  private elementsOf({ parameter, refinement, facts }: ElementRefinement): Fact | undefined {
+  /** `v: Vec<Positive, 3>` as a fact about every element of `v`. */
+  private elementsOf({ parameter, type, facts }: ElementRefinement): Fact | undefined {
     const array = this.terms.read(parameter.name as ts.Identifier);
     if (!array) return undefined;
     const variable = parameter.name.getText();
-    const type = parameter.type?.getText() ?? `${refinement}[]`;
     const shown = facts("element");
     const of: ElementFacts["of"] = ({ expr, variables, untilEffect }) => {
       if (expr.kind !== "id") return [];
@@ -457,7 +454,8 @@ export class BodyFacts {
       // As a predicate it says nothing: `each` is a name that no condition has.
       fact: { variable, predicate: this.terms.unused("each"), trusts: [] },
       variables: array.variables,
-      untilEffect: true,
+      // The array is frozen, and its elements are primitives.
+      untilEffect: false,
       forEach: { array, of },
     };
   }

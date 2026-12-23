@@ -111,20 +111,20 @@ export function extractParameterRefinements(
   return out;
 }
 
-/** A parameter that is an array of refined values, and the facts about each. */
+/** A parameter that is a frozen array of refined values, and the facts about each. */
 export interface ElementRefinement {
   readonly parameter: ts.ParameterDeclaration;
-  /** The refined type, as facts name it. */
-  readonly refinement: string;
+  /** The type of the array, as it is written. */
+  readonly type: string;
   /** The facts about an element that has the name `element` in them. */
   facts(element: string): readonly TypeFact[];
 }
 
 /**
- * The parameters whose type is an array (or a tuple) of refined primitives:
- * `xs: readonly Positive[]`. What this says is true of the elements when the
- * function is entered; an array can change, so it lasts until the next effect
- * (`body-facts.ts`).
+ * The parameters whose type is a `@frozen` array of refined primitives, such as
+ * `Vec<Positive, 3>`. Any other array says nothing of its elements, not even when
+ * the function is entered: with no cast, a caller can write
+ * `const ns: number[] = positives; ns[0] = -5` and then pass `positives`.
  */
 export function extractElementRefinements(
   ctx: MacroContext,
@@ -133,6 +133,10 @@ export function extractElementRefinements(
   const { program, typeChecker: checker } = ctx;
   const out: ElementRefinement[] = [];
   for (const { param, type } of trustedParameters(ctx, fn)) {
+    // The brand says that a constructor made the array. It may be of any length,
+    // as in `Vec<Positive, number>`.
+    if (!refinedBrandOf(type)) continue;
+    if (!resolveRefinement(program, type, param.type)?.refinement.frozen) continue;
     const element = elementTypeOf(checker, type);
     if (!element || !isRefinedType(checker, element, param) || !isImmutablePrimitive(element)) {
       continue;
@@ -143,7 +147,7 @@ export function extractElementRefinements(
     reportProblems(ctx, use, param);
     out.push({
       parameter: param,
-      refinement: use.refinement.name,
+      type: param.type?.getText() ?? checker.typeToString(type),
       facts: (name) =>
         refinementFacts(program, use, name, { scope: scopeOf(param), type: element }),
     });

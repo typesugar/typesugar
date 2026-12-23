@@ -81,12 +81,29 @@ export function rangeCall(
 }
 
 /**
- * The type of an element of `type` when it is an array or a tuple, and not a
- * class of the user's that extends one.
+ * The type of an element of `type` when it is an array or a tuple, or one that
+ * a type adds properties to (`Vec<T, 3>`). Not a class of the user's that extends
+ * an array, whose own members may do anything.
  */
 export function elementTypeOf(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
-  return checker.isArrayType(type) || checker.isTupleType(type)
-    ? checker.getIndexTypeOfType(type, ts.IndexKind.Number)
+  const array = arrayIn(checker, type);
+  return array && checker.getIndexTypeOfType(array, ts.IndexKind.Number);
+}
+
+function arrayIn(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
+  const isArray = (t: ts.Type): boolean => checker.isArrayType(t) || checker.isTupleType(t);
+  if (isArray(type)) return type;
+  const array = type.isIntersection() ? type.types.find(isArray) : undefined;
+  if (!array) return undefined;
+  // `T & number[]`, with a type parameter, may be of a class.
+  const onlyAdds = (t: ts.Type): boolean =>
+    (t.flags & ts.TypeFlags.Object) !== 0 &&
+    checker.getIndexInfosOfType(t).length === 0 &&
+    checker
+      .getPropertiesOfType(t)
+      .every((p) => p.name === "length" || !checker.getPropertyOfType(array, p.name));
+  return (type as ts.IntersectionType).types.every((t) => t === array || onlyAdds(t))
+    ? array
     : undefined;
 }
 

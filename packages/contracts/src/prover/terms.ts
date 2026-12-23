@@ -473,8 +473,7 @@ export class Terms {
     const type = this.checker.getNonNullableType(object.type);
     const isPlain =
       isString ||
-      this.checker.isArrayType(type) ||
-      this.checker.isTupleType(type) ||
+      elementTypeOf(this.checker, type) !== undefined ||
       (index.expr.kind === "str" && isField(type, index.expr.value));
     if (!isPlain || this.checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) return undefined;
     return this.elementAt(object, index, place);

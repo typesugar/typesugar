@@ -13,7 +13,7 @@ import { ContractProject } from "./helpers/contract-project.js";
 const HEADER = `import "@typesugar/contracts/syntax";
 import { exists, forall, invariant, old, range } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
-import type { Finite, Int, Negative, NonNegative, Positive } from "@typesugar/type-system";
+import type { Finite, Int, Negative, NonNegative, Positive, Refined, Vec, Vec as Row } from "@typesugar/type-system";
 interface Box { n: number }
 interface Item { n: number; name: string; tags: number[] }
 interface Bag { list: number[] }
@@ -26,7 +26,16 @@ function drop(b: Box): number { b.n = -1; return 1; }
 class Loud { get n(): number { return shared; } }
 class List extends Array<number> {}
 interface Convertible { valueOf(): number }
-class Sizes { all(xs: readonly number[]): number { return xs.length; } }
+class Counts { all(xs: Vec<number, 2>): number { return xs.length; } }
+/**
+ * @refinement $.length > 0
+ * @frozen
+ */
+type Scores = Refined<readonly Positive[], "Scores">;
+/** @refinement $.length > 0 */
+type Loose = Refined<readonly Positive[], "Loose">;
+/** @frozen */
+type Plain = readonly Positive[];
 `;
 
 /** Every check but the \`requires:\` is proven. */
@@ -77,11 +86,17 @@ const REMOVED: Record<string, string> = {
   "a forall about the index alone": `(xs: number[]): number { assert: { forall(xs, (x, i) => i >= 0 && i < xs.length); } return 1; }`,
   "a forall of the result": `(xs: number[]): number[] { requires: { forall(xs, (x) => x > 0); } ensures: { forall(result, (r) => r > 0); } return xs; }`,
   "a predicate whose parameter is called result": `(xs: number[]): number[] { requires: { forall(xs, (x) => x > 0); } ensures: { forall(result, (result) => result > 0); } return xs; }`,
-  "the elements' refined type": `(xs: readonly Positive[]): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
-  "what the elements' refined type widens to": `(xs: Positive[]): number { assert: { forall(xs, (x) => x >= 0 && Number.isFinite(x)); } return 1; }`,
-  "an element of a refined type": `(xs: readonly Positive[]): number { ensures: { result >= 0; } for (const x of xs) { assert: { x > 0; } if (x > 5) return x; } return 0; }`,
-  "xs[0] of a refined type": `(xs: readonly Positive[]): number { if (!(xs.length > 0)) return 0; assert: { xs[0] > 0; } return 1; }`,
-  "a tuple of a refined type": `(xs: [Positive, Positive]): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+  "the elements' refined type, in a Vec": `(v: Vec<Positive, 3>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
+  "what the elements' refined type widens to": `(v: Vec<Positive, number>): number { assert: { forall(v, (x) => x >= 0 && Number.isFinite(x)); } return 1; }`,
+  "an element of a Vec": `(v: Vec<Positive, number>): number { ensures: { result >= 0; } for (const x of v) { assert: { x > 0; } if (x > 5) return x; } return 0; }`,
+  "v[0] and v[2] of a Vec of three": `(v: Vec<Positive, 3>): number { assert: { v[0] > 0; v[2] > 0; } return 1; }`,
+  "v[0] of a Vec that is not empty": `(v: Vec<Positive, number>): number { if (!(v.length > 0)) return 0; assert: { v[0] > 0; } return 1; }`,
+  "a Vec under another name": `(v: Row<Positive, 2>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
+  "a Vec in an inline import": `(v: import("@typesugar/type-system").Vec<Positive, 2>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
+  "a frozen array type of the user's": `(xs: Scores): number { assert: { forall(xs, (x) => x > 0); xs[0] > 0; } return 1; }`,
+  "elements of a frozen array, once something has run": `(v: Vec<Positive, 3>, b: Box, n: number = drop(b)): number { drop(b); assert: { forall(v, (x) => x > 0); v[1] > 0; } for (const x of v) { drop(b); assert: { x > 0; } } return 1; }`,
+  "a forall over a Vec that ran": `(v: Vec<number, 3>): number { requires: { forall(v, (x) => x > 0); } assert: { v[2] > 0; } for (const x of v) { assert: { x > 0; } } return 1; }`,
+  "a forall over a refined array type that can change": `(xs: Loose): number { requires: { forall(xs, (x) => x > 1); } assert: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 1; } } return 1; }`,
   "the same exists again": `(xs: number[]): number { requires: { exists(xs, (x) => x > 0); } assert: { exists(xs, (y) => y > 0); } return 1; }`,
   "the same range again": `(xs: number[]): number { requires: { forall(range(1, xs.length), (i) => xs[i] > 0); } assert: { forall(range(1, xs.length), (j) => xs[j] > 0); } return 1; }`,
   "a forall or something else": `(xs: number[], n: number): number { requires: { n < 0 || forall(xs, (x) => x > 0); } assert: { n < 0 || forall(xs, (x) => x > 0); } return 1; }`,
@@ -363,12 +378,61 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
   "a forall of an async result": [
     `async (xs: number[]): Promise<number[]> { requires: { forall(xs, (x) => x > 0); } ensures: { forall(result, (r) => r > 0); } return xs; }`,
   ],
+  // Not frozen, so it may have been written through a wider type before the call.
+  "the elements' refined type": [
+    `(xs: readonly Positive[]): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "the elements' refined type, in a precondition": [
+    `(xs: Positive[]): number { requires: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "an element of a refined type": [
+    `(xs: readonly Positive[]): number { for (const x of xs) { assert: { x > 0; } } return 1; }`,
+    () => [[-1]],
+  ],
+  "xs[0] of a refined type": [
+    `(xs: readonly Positive[]): number { if (!(xs.length > 0)) return 0; assert: { xs[0] > 0; } return 1; }`,
+    () => [[-1]],
+  ],
+  "a tuple of a refined type": [
+    `(xs: [Positive, Positive]): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1, 1]],
+  ],
+  "a readonly tuple of a refined type": [
+    `(xs: readonly [Positive, Positive]): number { assert: { xs[0] > 0; } return 1; }`,
+    () => [[-1, 1]],
+  ],
+  "a refined array type that is not frozen": [
+    `(xs: Loose): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "a frozen type that no refinement makes": [
+    `(xs: Plain): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "elements of a Vec that say less": [
+    `(v: Vec<number, 1>): number { assert: { forall(v, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "a frozen array or another": [
+    `(xs: Vec<Positive, 1> | readonly Positive[]): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
+  ],
+  "arrays in a Vec": [
+    `(v: Vec<readonly Positive[], 1>): number { assert: { forall(v, (xs) => forall(xs, (x) => x > 0)); } return 1; }`,
+    () => [[[-1]]],
+  ],
   "elements of a refined type once they may have changed": [
     `(xs: Positive[]): number { const ns: number[] = xs; ns[0] = -5; assert: { forall(xs, (x) => x > 0); } return 1; }`,
     () => [[1]],
   ],
   "elements of a refined type, of an array the body has": [
     `(b: { xs: Positive[] }): number { const { xs } = b; assert: { forall(xs, (x) => x > 0); } return 1; }`,
+  ],
+  "elements of a Vec that may be undefined": [
+    `(v: Vec<Positive | undefined, 1>): number { assert: { forall(v, (x) => x! > 0); } return 1; }`,
+    () => [[undefined]],
   ],
   "elements that may be undefined": [
     `(xs: (Positive | undefined)[]): number { assert: { forall(xs, (x) => x! > 0); } return 1; }`,
@@ -519,7 +583,18 @@ export function some(xs: number[]): number { requires: { (exists(xs, (x) => x > 
 export function mapped(m: Map<string, number>): Map<string, number> { ensures: { forall(result, (r) => r > 0); } return m; }
 export function typed(xs: Float64Array): number { requires: { forall(xs, (x) => x > 0); } return 1; }
 export function early(xs: Item[]): Item | undefined { if (exists(xs, (x) => { shared++; return x.n > 0; })) return xs[0]; return undefined; }
-export class Scales extends Sizes { override all(xs: readonly Positive[]): number { assert: { forall(xs, (x) => x > 0); } return 1; } }
+export class Scales extends Counts { override all(xs: Vec<Positive, 2>): number { assert: { forall(xs, (x) => x > 0); } return 1; } }
+`;
+files["aliases.ts"] = `import "@typesugar/contracts/syntax";
+import { forall } from "@typesugar/contracts";
+import { Positive, Vec } from "@typesugar/type-system";
+export function total(xs: readonly Positive[]): number { requires: { (forall(xs, (x) => x > 0), "not all positive"); } return xs.reduce((sum, x) => sum + x, 0); }
+export function totalOf(xs: Vec<Positive, number>): number { requires: { (forall(xs, (x) => x > 0), "not all positive"); } return xs.reduce((sum, x) => sum + x, 0); }
+export function right(): number[] { const ps = [Positive.refine(1), Positive.refine(2)]; return [total(ps), totalOf(Vec.from(ps, 2))]; }
+export function written(): number { const ps = [Positive.refine(1), Positive.refine(2)]; const ns: number[] = ps; ns[0] = -5; return total(ps); }
+export function copied(): number { const ps = [Positive.refine(1), Positive.refine(2)]; const v = Vec.from(ps, 2); const ns: number[] = ps; ns[0] = -5; return totalOf(v); }
+export function guarded(): number { const ns = [1, 2]; if (!ns.every((n) => Positive.is(n))) return 0; const ps: readonly Positive[] = ns; ns[0] = -5; return total(ps); }
+export function frozen(): void { const v: readonly number[] = Vec.from([Positive.refine(1)], 1); (v as number[])[0] = -5; }
 `;
 files["errors.ts"] = `${HEADER}
 declare function next(): number;
@@ -620,12 +695,28 @@ describe("what a removed check trusts", () => {
   });
 
   it("is the refined type of the elements", () => {
-    const [condition] = conditionsOf(fileOf.get("the elements' refined type")!);
+    const [condition] = conditionsOf(fileOf.get("the elements' refined type, in a Vec")!);
     const predicate = "element > 0 && Number.isFinite(element)";
     expect(condition.trusts).toEqual([
-      { source: "refined-element", variable: "xs", type: "readonly Positive[]", predicate },
+      { source: "refined-element", variable: "v", type: "Vec<Positive, 3>", predicate },
       { source: "object-state", predicate },
     ]);
+  });
+});
+
+describe("an array written through a wider type", () => {
+  it("is checked where it is passed, and a frozen copy is not", () => {
+    const conditions = conditionsOf("aliases.ts");
+    expect(conditions.map((c) => [c.owner, c.outcome])).toEqual([
+      ["total", "kept"],
+      ["totalOf", "removed"],
+    ]);
+    const { right, written, copied, guarded, frozen } = project.load("aliases.ts");
+    expect(right()).toEqual([3, 3]);
+    expect(written).toThrow("not all positive");
+    expect(guarded).toThrow("not all positive");
+    expect(copied()).toBe(3);
+    expect(frozen).toThrow(TypeError);
   });
 });
 
@@ -647,8 +738,8 @@ describe("forall in other places", () => {
     expect(() => mapped(new Map([["a", 1]]))).toThrow(TypeError);
     expect(() => typed(new Float64Array([-1]))).toThrow(contracts.PreconditionError);
     expect(early([{ n: 1 }])).toEqual({ n: 1 }); // outside a contract, any predicate will do
-    // A `Sizes` may be given any numbers, and TypeScript lets a `Scales` be one.
-    expect(() => new Scales().all([-1])).toThrow(contracts.AssertionError);
+    // A `Counts` may be given any two numbers, and TypeScript lets a `Scales` be one.
+    expect(() => new Scales().all([-1, 1])).toThrow(contracts.AssertionError);
   });
 
   it("takes what has a length and indexes, or a range, and nothing else", () => {
