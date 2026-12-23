@@ -381,7 +381,7 @@ class Point {
 type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; height: number };
 ```
 
-That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
+That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. So is one for a union with `null` or `undefined` as a member, also in a project without `strictNullChecks`. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
 
 Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members. `Clone` checks the union it is derived for, but not one inside a field.
 
@@ -418,7 +418,7 @@ Methods and classes count too:
 
 With an `Eq` for `Note` and one for `Memo` in scope, a field declared as `Memo` uses its own, but `Readonly<Memo>` matches both and the derive is an error. Declare the field as `Memo`, or write an instance for `Readonly<Memo>`.
 
-`Clone` doesn't follow this rule. It copies a field through any instance whose type values can pass to and from, so with a `Clone` for `Note` the copy of a `Memo` can lose `by`. Derive `Clone` for `Memo`, or write one.
+`Clone` doesn't follow this rule. It copies a field through any instance whose type values can pass to and from, so with a `Clone` for `Note` the copy of a `Memo` can lose `by`. Derive `Clone` for `Memo` above the type that uses it or in another file, or write one.
 
 ## Types a Derive Refuses
 
