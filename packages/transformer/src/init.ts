@@ -718,7 +718,7 @@ export function createExampleFile(cwd: string): void {
 // file built without the transformer fails to bundle or load.
 import "typesugar/required";
 
-import { comptime, derive, Eq, Clone, Debug, Json } from "typesugar";
+import { comptime, Eq, Clone, Debug, Json } from "typesugar";
 
 // Method syntax (.equals(), .clone(), ...) is opt-in per file (PEP-052):
 // each side-effect import below activates one family of derived methods.

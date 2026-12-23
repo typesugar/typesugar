@@ -1,5 +1,5 @@
 //! Design by Contract
-//! @contract transforms requires:/ensures:/assert: blocks into runtime checks
+//! requires:, ensures: and assert: blocks become runtime checks
 
 import "typesugar/required";
 import "@typesugar/contracts";
@@ -9,9 +9,8 @@ import "@typesugar/contracts/syntax";
 
 const MAX_BALANCE = comptime(() => 1_000_000);
 
-// @contract parses requires:/ensures:/assert: labeled blocks and generates checks
+// requires: is checked on entry, ensures: on return
 // 👀 Check JS Output: label blocks become if-throw statements
-/** @contract */
 function transfer(from: number, to: number, amount: number): [number, number] {
   requires: { amount > 0; amount <= from; }
   ensures: { from - amount >= 0; }

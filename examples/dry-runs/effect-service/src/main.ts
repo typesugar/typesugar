@@ -2,7 +2,7 @@
 // Tests: comptime, pipe, @derive, implicit, typeInfo, Effect service layers
 
 import "typesugar/required";
-import { comptime, pipe, derive, Eq, Clone, Debug, implicit, typeInfo, type Show } from "typesugar";
+import { comptime, pipe, Eq, Clone, Debug, implicit, typeInfo, type Show } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 import { Effect, Context, Layer } from "effect";
 
@@ -19,17 +19,17 @@ console.log(`App v${APP_VERSION} built at ${BUILD_TIME}`);
 // 2. @derive — Auto-generate Eq, Clone, Debug
 // ============================================================================
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class UserId {
   constructor(public value: string) {}
 }
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Email {
   constructor(public value: string) {}
 }
 
-@derive(Eq, Debug)
+/** @derive(Eq, Debug) */
 class User {
   constructor(
     public id: UserId,

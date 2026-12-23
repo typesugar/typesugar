@@ -162,9 +162,9 @@ npx typesugar expand src/file.ts
 ### Root entry (`typesugar`)
 
 - Placeholders for the built-in macros: `comptime`, `derive`, `pipe`, `compose`, `flow`,
-  `typeclass`, `impl`, `instance`, `summon`, `summonAll`, `derived`, `extend`, `implicit`,
+  `typeclass`, `impl`, `summon`, `summonAll`, `derived`, `extend`, `implicit`,
   `extension`, `reflect`, `typeInfo`, `fieldNames`, `validator`, `cfg`, `cfgAttr`, `forward`,
-  `includeStr`, `includeText`, `includeBytes`, `includeJson`, `staticAssert`,
+  `includeStr`, `includeBytes`, `includeJson`, `staticAssert`,
   `compileError`, `compileWarning`, `tailrec`, `hkt`. These are runtime stubs the
   transformer replaces; they are functions, not namespaces.
 - `derived<TC<T>>()` declares an instance derived from a type's structure, for a type you

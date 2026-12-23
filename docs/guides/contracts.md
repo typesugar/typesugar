@@ -22,18 +22,15 @@ function divide(a: number, b: number): number {
 ### Activation
 
 The bare block form is import-scoped (PEP-052): `requires:`/`ensures:`/`assert:` blocks
-only apply `@contract` in files that import the activation marker,
+only work in files that import the activation marker,
 `import "@typesugar/contracts/syntax";`. Without it the labels are left as
 ordinary JavaScript and the compiler warns (TS9224) with a hint naming the
-import. The explicit `@contract` decorator needs no marker — importing the
-`contract` symbol is the opt-in.
+import.
 
 ### Block form vs. inline form
 
-A function containing `requires:`/`ensures:`/`assert:` labeled blocks is treated as if it
-were decorated with [`@contract`](#block-style) — no decorator is required
-(in files that import `@typesugar/contracts/syntax`). The
-block form is the recommended way to write postconditions:
+A function's contract is its `requires:`/`ensures:`/`assert:` labeled blocks; it needs no tag or
+decorator. The block form is the recommended way to write postconditions:
 
 ```typescript
 import "@typesugar/contracts/syntax";
@@ -64,7 +61,7 @@ Rules for the block form:
 - Blocks are supported in function declarations and methods (including
   `async` ones — postconditions see the awaited value). In arrow functions,
   function expressions, constructors and accessors the labels are a compile
-  error, and `@contract` on a generator function is an error.
+  error, and so are `requires:` and `ensures:` in a generator function.
 - A failed check throws `PreconditionError`, `PostconditionError` or `AssertionError` (all
   extend `ContractError`); `@invariant` throws `InvariantError`. The
   transformer adds the import from `@typesugar/contracts`.
@@ -98,8 +95,7 @@ call included:
 - `await`, `yield`, `using` and tagged templates;
 - using up an iterator: looping over it, spreading it, destructuring it, or passing it to `Array.from`;
 - a call to anything but:
-  - a function or method marked `@pure`: the decorator from
-    [`@typesugar/type-system`](/guides/type-system#effect-system-annotations), or the JSDoc tag. For a
+  - a function or method with a [`@pure`](/guides/type-system#effect-system-annotations) tag. For a
     method of a union, every member's must be marked;
   - a built-in that only computes a result: `Math` (not `random`), the readers of arrays, strings,
     dates, `Map` and `Set` (`every`, `toSorted`, `match`, `getTime`, `has`, ...), `Number.isFinite` and
@@ -117,8 +113,8 @@ function isSorted(xs: readonly number[]): boolean {
 }
 ```
 
-`@pure` is your promise. In a file that imports `@typesugar/type-system`, the function is checked, with
-the decorator or the tag, on a function, a method, a getter, or a function held in a `const`, class field or
+`@pure` is your promise. In a file that imports `@typesugar/type-system`, the function is checked, be it
+a function, a method, a getter, or a function held in a `const`, class field or
 object property. The check reports a write to anything but the function's own variables and the
 [objects it creates](/guides/type-system#effect-system-annotations), and a call to a function marked
 `@effect(...)`. A call to a function marked neither way is allowed, so it is up to you that the function has
@@ -243,13 +239,12 @@ ensures: {
 
 ### Block Style
 
-The `@contract` decorator is an optional explicit marker for `requires:`/`ensures:`
-blocks (functions containing those blocks are auto-detected even without it, in
-files that import `@typesugar/contracts/syntax` — see [Activation](#activation)).
 The `ensures:` block may also be written as an arrow taking the result:
 
 ```typescript
-@contract
+import "@typesugar/contracts/syntax";
+import { old } from "@typesugar/contracts";
+
 function withdraw(account: Account, amount: Positive): Balance {
   requires: {
     account.balance >= amount;
@@ -257,7 +252,7 @@ function withdraw(account: Account, amount: Positive): Balance {
   }
   ensures: (result) => {
     result === old(account.balance) - amount;
-  }
+  };
 
   account.balance -= amount;
   return Balance.refine(account.balance);
@@ -378,8 +373,7 @@ The invariant is checked:
 It is not checked for static members, getters, `private`/`protected`/`#private`
 members, or when the method throws (the original exception propagates).
 
-A method of an `@invariant` class can have its own `requires:`/`ensures:` blocks
-(with or without `@contract`): its preconditions are checked first, then the body
+A method of an `@invariant` class can have its own `requires:`/`ensures:` blocks: its preconditions are checked first, then the body
 runs and the invariant is checked, then its postconditions.
 
 Another example, guarding a balance:
@@ -495,7 +489,7 @@ The body gives no facts at all, and every check in it stays unless the parameter
 - the function is a public method of an `@invariant` class, whose body the invariant's check wraps;
 - the file activates or declares a typeclass with operators, because `a === b` may then call an instance.
 
-A body that contains another macro which could expand to a `return`, such as a `let:` block or `match()`, keeps
+A body that contains another macro which could expand to a `return`, such as a `seq:` block or `match()`, keeps
 its postconditions' checks.
 
 ### What a `forall` says of an element
@@ -964,14 +958,6 @@ type Literal42 = Refined<number, "Literal42">;
 `@decidable("compile-time", "constant")` in the comment says the same. In a file that imports
 `@typesugar/contracts`, a wrong level or strategy in that form is an error at the tag.
 
-The decorator form, `@decidable("compile-time", "constant")` on the alias with
-`decidable` imported from `@typesugar/contracts` (directly, renamed, through a
-namespace or through your own re-export), says the same. The macro replaces it
-with the JSDoc tag, merged into the alias's own JSDoc block, so the expanded
-file and its `.d.ts` keep it. A decorator on a `type` alias is not valid
-TypeScript, so plain `tsc` and editors report TS1206 on that line; the JSDoc
-tag has no such problem.
-
 | Level            | Meaning                           |
 | ---------------- | --------------------------------- |
 | `"compile-time"` | Always provable at compile time   |
@@ -1172,10 +1158,6 @@ The call throws when there is nothing to test with: no `describe` or `it`, no la
 `laws` through another name (`const check = laws`); without the transformer, nothing does. Call `laws` at the top level or in a `describe`, not in a test or a hook: vitest ignores a
 `describe` there.
 
-`@laws(semigroupLaws, { mode: "property-test", … })` on the declaration of the instance generates the same tests, but
-TypeScript doesn't allow a decorator on a `const`, so plain `tsc` reports TS1206 for it. Without a `mode`, the decorator
-leaves no code.
-
 ## Refinement Types
 
 Combine with refinement types for stronger guarantees:
@@ -1339,14 +1321,13 @@ Zero runtime overhead.
 
 ### Construct Reference
 
-| Construct                       | Description                                                                                                      |
-| ------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `requires:` / `ensures:` block  | Pre/postcondition blocks — auto-detected, no decorator needed (requires `import "@typesugar/contracts/syntax";`) |
-| `requires(condition, msg?)`     | Inline precondition shorthand — checked at function entry                                                        |
-| `old(expr)`                     | Capture pre-call value (inside an `ensures:` block)                                                              |
-| `@contract`                     | Optional explicit marker for `requires:`/`ensures:` blocks (no activation import needed)                         |
-| `laws(instance, laws, options)` | [Law tests](#testing-laws-of-an-instance) for a value                                                            |
-| `@invariant(predicate)`         | Class invariant — checked after public methods                                                                   |
+| Construct                       | Description                                                                 |
+| ------------------------------- | --------------------------------------------------------------------------- |
+| `requires:` / `ensures:` block  | Pre/postcondition blocks (requires `import "@typesugar/contracts/syntax";`) |
+| `requires(condition, msg?)`     | Inline precondition shorthand — checked at function entry                   |
+| `old(expr)`                     | Capture pre-call value (inside an `ensures:` block)                         |
+| `laws(instance, laws, options)` | [Law tests](#testing-laws-of-an-instance) for a value                       |
+| `@invariant(predicate)`         | Class invariant — checked after public methods                              |
 
 ### Prover API
 
@@ -1388,7 +1369,7 @@ packages/contracts/src/
     requires.ts         # requires() expression macro
     ensures.ts          # ensures() expression macro
     old.ts              # old() capture + hoisting
-    contract.ts         # @contract attribute macro
+    contract.ts         # requires:/ensures:/assert: blocks
     invariant.ts        # @invariant attribute macro
     decidable.ts        # @decidable annotation macro
   prover/
