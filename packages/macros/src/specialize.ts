@@ -874,6 +874,10 @@ loadPrimitiveIntrinsicsFromReflection();
 //   is taken for a plain read, so its effect can move, repeat or not happen.
 // - What a value's type hides is not seen: an array whose
 //   iterator writes.
+// - A function argument that a nested function of the body passes on
+//   (`xs.map((ys) => ys.map(g))`) is made each time that runs. A callee that
+//   compares or keeps functions can tell; binding `g` first would lose the
+//   types of its parameters.
 // - An effectful argument is evaluated after what the body reads before its
 //   parameter: `(o, x) => [o.v, x]` called with `(b, ++b.v)` reads `b.v`
 //   first. Evaluating every such argument first would put a `const` or a
@@ -904,8 +908,8 @@ interface WalkState {
   nonArrow: boolean;
   /** Possibly not evaluated (short-circuit RHS, ?: branch, optional chain, after a statement that can leave). */
   cond: boolean;
-  /** The reference is what a call calls: `f` in `f(x)`. */
-  callee?: boolean;
+  /** The reference is what a call calls, or is given: `f` and `x` in `f(x)`. */
+  inCall?: boolean;
 }
 
 interface Alternative {
@@ -984,7 +988,11 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
   const either = (...branches: [ts.Node, ts.Node | undefined]): void => {
     const [first, second] = branches.map((n) => ({
       walk: () => go(n, condSt),
-      leaves: !!n && ts.isStatement(n) && !canCompleteNormally([n]),
+      leaves:
+        !!n &&
+        ts.isStatement(n) &&
+        !canCompleteNormally([n]) &&
+        !findStatement(n, ts.isBreakStatement),
     }));
     if (h.either) h.either(first, second);
     else for (const branch of [first, second]) branch.walk();
@@ -1126,9 +1134,11 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     return;
   }
   if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-    go(node.expression, ts.isIdentifier(node.expression) ? { ...st, callee: true } : st);
+    const part = (e: ts.Expression, s: WalkState): void =>
+      go(e, ts.isIdentifier(skipErasures(e)) ? { ...s, inCall: true } : s);
+    part(node.expression, st);
     const argSt = ts.isOptionalChain(node) ? condSt : st;
-    for (const a of node.arguments ?? []) go(a, argSt);
+    for (const a of node.arguments ?? []) part(a, argSt);
     h.effect?.(st, node);
     return;
   }
@@ -1165,7 +1175,10 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     return;
   }
   if (ts.isCaseBlock(node)) {
-    for (const clause of node.clauses) go(clause, condSt);
+    // `default` runs after every `case` was compared, wherever it is written.
+    for (const c of node.clauses) if (ts.isCaseClause(c)) go(c.expression, condSt);
+    for (const c of node.clauses) for (const stmt of c.statements) go(stmt, condSt);
+    if (node.clauses.some((c) => c.statements.some(isUsingStatement))) h.effect?.(st, node);
     return;
   }
   if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
@@ -1179,6 +1192,13 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
   ts.forEachChild(node, (child) => {
     walkNode(child, st, h);
   });
+}
+
+/** The first statement in `node`, itself included, that `is` accepts; none of a nested function's. */
+function findStatement(node: ts.Node, is: (n: ts.Node) => boolean): ts.Node | undefined {
+  if (is(node)) return node;
+  if (ts.isExpression(node) || ts.isFunctionLike(node) || ts.isClassLike(node)) return undefined;
+  return ts.forEachChild(node, (child) => findStatement(child, is));
 }
 
 function isUsingStatement(s: ts.Statement): boolean {
@@ -1401,7 +1421,7 @@ interface RefEvent {
   param: number;
   nested: boolean;
   nonArrow: boolean;
-  callee: boolean;
+  inCall: boolean;
   cond: boolean;
 }
 interface EffectEvent {
@@ -1564,8 +1584,8 @@ function checkInlineSafety(
       const i = paramIndex.get(id.text);
       if (i === undefined) return;
       if (isWrite) unsafe = true;
-      const { nestedFn: nested, nonArrow, callee = false, cond } = st;
-      events.push({ kind: "ref", param: i, nested, nonArrow, callee, cond });
+      const { nestedFn: nested, nonArrow, inCall = false, cond } = st;
+      events.push({ kind: "ref", param: i, nested, nonArrow, inCall, cond });
     },
     effect: (st, node) => {
       if (st.nestedFn) return;
@@ -1602,9 +1622,10 @@ function checkInlineSafety(
     if (cls === "literal") continue;
     if (cls === "pure") {
       if (refs.length > 1) return undefined;
-      // In a nested function: made again each time that runs, and bound to
-      // that function's own `this` and `arguments`.
-      if (refs.some((r) => r.nested && !r.callee)) return undefined;
+      // In a nested function: made again each time that runs, which shows
+      // when the body returns or stores it, and bound to that function's own
+      // `this` and `arguments`.
+      if (refs.some((r) => r.nested && !r.inCall)) return undefined;
       if (refs.some((r) => r.nonArrow) && usesReceiver(callArgs[i])) return undefined;
       continue;
     }
@@ -1678,7 +1699,7 @@ function checkInlineSafety(
 
 /**
  * The values that projection gave a parameter of their own only because the
- * body reads them too late.
+ * body reads them too late, not because it reads them more than once.
  */
 const boundBecauseLate = new WeakSet<ts.Expression>();
 
@@ -2010,9 +2031,11 @@ function projectObjectLiteralArguments(
   const freshIndex = new Map(fresh.map((id, i) => [id.text, i] as const));
   const temps: { name: ts.Identifier; init: ts.Expression }[] = [];
   const tempOf = new Map<string, ts.Identifier>();
+  const canCopy = (i: number, prop: string): boolean =>
+    (reads[i].get(prop) ?? 0) <= 1 || isRereadableInitializer(literalProps[i]!.get(prop)!);
   const replacementFor = (i: number, prop: string): ts.Expression => {
     const init = literalProps[i]!.get(prop)!;
-    if (!late.has(init) && ((reads[i].get(prop) ?? 0) <= 1 || isRereadableInitializer(init))) {
+    if (!late.has(init) && canCopy(i, prop)) {
       const copy = cloneNodeDeep(withoutParens(init));
       return needsParens(copy) ? f.createParenthesizedExpression(copy) : copy;
     }
@@ -2025,7 +2048,7 @@ function projectObjectLiteralArguments(
       if (options?.hoistConst) options.hoistConst(temp, value);
       else {
         temps.push({ name: temp, init: value });
-        if (late.has(init)) boundBecauseLate.add(value);
+        if (canCopy(i, prop)) boundBecauseLate.add(value);
       }
     }
     return f.createIdentifier(temp.text);
@@ -3038,11 +3061,12 @@ export function classifyInlineFailure(body: ts.Block): InlineFailureReason {
  * The loop or `try` that `stmt` is or has in it, at any depth: code that runs
  * again, or goes on after a `throw`, so not in the order it is written.
  */
-function loopOrTryIn(stmt: ts.Node): "loop" | "try/catch" | undefined {
-  if (ts.isTryStatement(stmt)) return "try/catch";
-  if (ts.isIterationStatement(stmt, false)) return "loop";
-  if (ts.isExpression(stmt) || ts.isFunctionLike(stmt) || ts.isClassLike(stmt)) return undefined;
-  return ts.forEachChild(stmt, loopOrTryIn);
+function loopOrTryIn(stmt: ts.Statement): "loop" | "try/catch" | undefined {
+  const found = findStatement(
+    stmt,
+    (n) => ts.isTryStatement(n) || ts.isIterationStatement(n, false)
+  );
+  return found && (ts.isTryStatement(found) ? "try/catch" : "loop");
 }
 
 /**

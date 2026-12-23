@@ -237,6 +237,22 @@ const readLate: Record<string, Case> = {
       export const result = [has.f(bump(b), 1), b.v, other.f(bump(b), 2), b.v];`,
     result: [0, 2, 0, 3],
   },
+  "written before a break that leaves only the switch": {
+    source: `${BOX}${instance("(x: number, o: Box, k: number): number[]", "(x, o, k) => { switch (k) { case 1: if (o.v > 0) { o.v += 10; if (o.v > 5) break; return [0]; } } return [x, o.v]; }")}
+      export const result = has.f(b.v, b, 1);`,
+    result: [1, 11],
+  },
+  "written by a case that is compared before the default runs": {
+    source: `${BOX}${instance("(x: number, o: Box, k: number): number", "(x, o, k) => { const r = [0]; switch (k) { default: r[0] = x; break; case bump(o): r[0] = 0; } return r[0]; }")}
+      export const result = has.f(b.v, b, 77);`,
+    result: 1,
+  },
+  "written when a switch disposes of what it holds": {
+    source: `const b = { v: 1, [Symbol.dispose]() { this.v++; } };
+      ${instance("(x: number, o: typeof b, k: number): number", "(x, o, k) => { switch (k) { case 1: using _held = o; } return x; }")}
+      export const result = has.f(b.v, b, 1);`,
+    result: 1,
+  },
   "written in one branch, read after both": {
     source: `${BOX}${instance("(c: boolean, x: number, o: Box): number", "(c, x, o) => { if (c) { if (++o.v > 100) return 5; } else return 7; return x; }")}
       export const result = [has.f(true, b.v, b), has.f(false, b.v, b)];`,
@@ -433,6 +449,14 @@ const keptDirect: Record<string, Case> = {
     result: true,
     has: ["one.at.x === two.at.x && one.at.y === two.at.y"],
   },
+  "a literal beside a value that is read twice": {
+    source: `${BOX}interface Has { f(p: { n: number }, m: "a" | "b", o: Box): unknown[] }
+      /** @impl Has<number> */
+      const has: Has = { f: (p, m, o) => [++o.v, p.n, p.n, m === "a"] };
+      export const result = [has.f({ n: b.v * 2 }, "b", b)];`,
+    result: [[2, 2, 2, false]],
+    typed: true,
+  },
   "a read in one branch, and a call in the other": {
     source: `type Opt = { some: true; value: number } | { some: false };
       interface Has { fold(o: Opt, f: () => string, g: (n: number) => string): string; or(o: Opt, d: () => number): number }
@@ -473,6 +497,15 @@ const functionArgument: Record<string, Case> = {
       function go(..._all: number[]) { return has.f((n) => arguments.length + n); }
       export const result = go(1, 2, 3, 4, 5);`,
     result: [6],
+  },
+  "keeps its parameter's type where a nested function passes it on": {
+    source: `interface Has { map<A, B>(xs: A[][], g: (a: A) => B): B[][]; late<A>(xs: A[], g: (a: A) => boolean): () => A[] }
+      /** @impl Has<number> */
+      const has: Has = { map: (xs, g) => xs.map((ys) => ys.map(g)), late: (xs, g) => () => xs.filter(g) };
+      const all = [[1, 2], [3]];
+      export const result = [has.map(all, (n) => n + 1), has.late(all, (ns) => ns.length > 1)()];`,
+    result: [[[2, 3], [4]], [[1, 2]]],
+    typed: true,
   },
   "is one function, however often the body gives it": {
     source: `${instance("(g: () => number): (() => number)[]", "(g) => [1, 2].map(() => g)")}
