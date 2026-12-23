@@ -37,7 +37,10 @@ We want an optional strict mode where the transformer guarantees its output is v
 > positions (a parameter passed `Some(2)`, a library type's variable) failed `strictOutput`, and it
 > changed the declarations emitted from the expanded program. Annotations are now kept as written
 > everywhere, and expanded code is checked against the runtime view of opaque types
-> (`opaqueTypesAsUnderlying` in `@typesugar/core`). The text below is the original design.
+> (`opaqueTypesAsUnderlying` in `@typesugar/core`). Since PEP-060 item 3 W2 (2026-12) there is no
+> runtime view: only the JavaScript erases `Some(x)` to `x`, and the text that is type-checked still
+> has the call, checked against the types as declared. The text below is the original
+> design.
 
 **Problem:** When `Some(x)` erases to `x`, the `Option<T>` type annotation becomes a lie.
 
