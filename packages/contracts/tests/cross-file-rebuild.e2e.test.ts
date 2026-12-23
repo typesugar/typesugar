@@ -432,6 +432,7 @@ describe("typesugar watch looks at a call again", () => {
   const REQUIRES = "  requires: { lo <= hi; }\n";
   const BODY = "  return Math.min";
   const CALL = `import { clamp } from "./lib";\nexport const level = (x: number): number => clamp(x, 100, 0);\n`;
+  const STRICT = CLAMP.replace(BODY, REQUIRES + BODY);
   const begin = (files: Record<string, string>, options = OPTIONS): WatchProgram => {
     write(files);
     const watch = new WatchProgram(Object.keys(files).map(at), options);
@@ -463,6 +464,23 @@ describe("typesugar watch looks at a call again", () => {
     expect(watch.reported).toEqual([]);
   });
 
+  it("when a function called before it returns after all", () => {
+    const watch = begin({
+      "src/app.ts": `${STRICT}import { fail } from "./lib";
+export function level(x: number): number {
+  fail();
+  return clamp(x, 100, 0);
+}
+`,
+      "src/lib.ts": `export * from "./more";\n`,
+      "src/more.ts": `export * from "./fail";\n`,
+      "src/fail.ts": `export const fail = (): never => {\n  throw new Error();\n};\n`,
+    });
+    edit("src/fail.ts", "never", "void");
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+
   it("when a re-export leads to another function", () => {
     const watch = begin({
       "src/app.ts": CALL,
@@ -476,7 +494,6 @@ describe("typesugar watch looks at a call again", () => {
     expect(watch.reported).toEqual(["app: TS9901"]);
   });
 
-  const STRICT = CLAMP.replace(BODY, REQUIRES + BODY);
   const FAR = {
     "src/app.ts": CALL,
     "src/lib.ts": `export * from "./far";\n`,

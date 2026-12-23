@@ -482,7 +482,7 @@ A condition whose text a comment can't carry (a backtick, `@`, `*/`, a line brea
 _Rebuilds._ While a file expands, the macros record which other files they read (`cross-file-facts.ts` in
 `@typesugar/core`): a function's `ensures:`, `requires:` or `@pure`, and the tags of a refined type. A file is
 _used_ when the output or an error rests on what it says, and _seen_ when something declared there was looked at and
-says nothing yet, such as a called function without a `requires:`. The record is a log. Each fact still comes from its declaration.
+says nothing yet, such as a called function without a `requires:`, or that a function never returns. The record is a log. Each fact still comes from its declaration.
 
 - The pipeline (bundler plugins, the editor) depends on the project files a file imports, directly or not. For a
   fact from a package it adds the declaration files on the way to the fact and those that they import. A cached result, in

@@ -29,7 +29,10 @@ import { sharedAcrossBuilds } from "./shared-state.js";
 export interface CrossFileReads {
   /** They say something the output, or an error, rests on. */
   readonly used: ReadonlySet<string>;
-  /** They declare something that was looked at, and said nothing so far: a call's function. */
+  /**
+   * They declare something that was looked at, and only another declaration there
+   * could matter: a called function without a `requires:`, or one that never returns.
+   */
   readonly seen: ReadonlySet<string>;
 }
 
