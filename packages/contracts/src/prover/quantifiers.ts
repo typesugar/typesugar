@@ -86,25 +86,23 @@ export function rangeCall(
  * an array, whose own members may do anything.
  */
 export function elementTypeOf(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
-  const array = arrayIn(checker, type);
-  return array && checker.getIndexTypeOfType(array, ts.IndexKind.Number);
+  return isPlainArray(checker, type)
+    ? checker.getIndexTypeOfType(type, ts.IndexKind.Number)
+    : undefined;
 }
 
-function arrayIn(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
+function isPlainArray(checker: ts.TypeChecker, type: ts.Type): boolean {
   const isArray = (t: ts.Type): boolean => checker.isArrayType(t) || checker.isTupleType(t);
-  if (isArray(type)) return type;
+  if (isArray(type)) return true;
   const array = type.isIntersection() ? type.types.find(isArray) : undefined;
-  if (!array) return undefined;
+  if (!array) return false;
   // By escapedName: `getPropertyOfType` doesn't find a symbol's (`[Symbol.iterator]`).
   const own = new Set(checker.getPropertiesOfType(array).map((p) => p.escapedName));
   // `T & number[]`, with a type parameter, may be of a class.
   const onlyAdds = (t: ts.Type): boolean =>
     (t.flags & ts.TypeFlags.Object) !== 0 &&
-    checker.getIndexInfosOfType(t).length === 0 &&
     checker.getPropertiesOfType(t).every((p) => p.name === "length" || !own.has(p.escapedName));
-  return (type as ts.IntersectionType).types.every((t) => t === array || onlyAdds(t))
-    ? array
-    : undefined;
+  return (type as ts.IntersectionType).types.every((t) => t === array || onlyAdds(t));
 }
 
 /**
