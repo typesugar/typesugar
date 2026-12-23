@@ -14,3 +14,4 @@ console.log("a"./*!TS2339*/double());
 
 /** @extension */
 const /*!TS6133*/Unused = { triple: (n: number) => n * 3 };
+export {};

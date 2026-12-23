@@ -487,7 +487,7 @@ describe("localExtensionDeclarations: a marked const that is not a function", ()
       `/** @extension */ let d = { x: (n: number) => n };`,
       `/** @extension */ let e = Object.assign((n: number) => n);`,
     ].join("\n");
-    withChecker(src, ({ checker }, sf) => {
+    withChecker(src, (env, sf) => {
       const decls = localExtensionDeclarations(sf);
       expect(decls.map((d) => [d.name.text, d.isObject, d.members && [...d.members]])).toEqual([
         ["a", true, ["x", "y", "z"]],
@@ -496,10 +496,10 @@ describe("localExtensionDeclarations: a marked const that is not a function", ()
         // Not `d`: a `let` object may be another one by the time of the call.
         ["e", false, undefined],
       ]);
-      expect(mayHaveLocalExtension(sf, "x", checker)).toBe(true);
+      expect(mayHaveLocalExtension(sf, "x", env)).toBe(true);
       // Only a value whose members aren't written out has its type asked.
-      expect(mayHaveLocalExtension(sf, "nope", checker)).toBe(false);
-      expect(mayHaveLocalExtension(sf, "toString", checker)).toBe(false);
+      expect(mayHaveLocalExtension(sf, "nope", env)).toBe(false);
+      expect(mayHaveLocalExtension(sf, "toString", env)).toBe(false);
     });
   });
 });

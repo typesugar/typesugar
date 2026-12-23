@@ -310,7 +310,10 @@ export function tryRewriteExtensionMethod(
   }
 
   if (!ctx.isTypeReliable(receiverType)) {
-    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName, ctx.typeChecker);
+    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName, {
+      checker: ctx.typeChecker,
+      program: ctx.program,
+    });
     if (couldBeExtension) {
       ctx.reportWarning(
         node,
@@ -648,7 +651,13 @@ function resolveLocalExtension(
   /** Where the declaration must be in scope; by default the call. */
   scopeAt?: ts.Node
 ): StandaloneExtensionInfo | undefined {
-  if (!mayHaveLocalExtension(ctx.sourceFile, methodName, ctx.typeChecker)) return undefined;
+  if (
+    !mayHaveLocalExtension(ctx.sourceFile, methodName, {
+      checker: ctx.typeChecker,
+      program: ctx.program,
+    })
+  )
+    return undefined;
   // The scope is the call's own: a call rebuilt by `factory.update*`
   // (`extend(x).m()`'s fallback) is asked at the parse-tree call it came
   // from, so a parameter or local of the extension's name there shadows it,

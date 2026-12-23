@@ -921,14 +921,14 @@ function hasExportModifierFlag(node: ts.Node): boolean {
 export function mayHaveLocalExtension(
   sf: ts.SourceFile,
   methodName: string,
-  checker: ts.TypeChecker
+  { checker, program }: Pick<ExtensionImportEnv, "checker" | "program">
 ): boolean {
   return localExtensionDeclarations(sf).some((d) => {
     if (!localCandidateFor(d, methodName)) return false;
     if (d.isObject === false || d.members || d.name.text === methodName) return true;
     try {
       const member = checker.getTypeAtLocation(d.name).getProperty(methodName);
-      return member !== undefined && !isDefaultLibMember(member);
+      return member !== undefined && !isDefaultLibMember(member, program);
     } catch {
       // "Maybe": findLocalExtensionMatches asks again, and warns if it fails.
       return true;
@@ -1046,7 +1046,7 @@ export function isLocalExtensionUsed(
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
-      mayHaveLocalExtension(sourceFile, node.expression.name.text, checker) &&
+      mayHaveLocalExtension(sourceFile, node.expression.name.text, env) &&
       !isOptedOut(node)
     ) {
       const { expression: receiver, name } = node.expression;

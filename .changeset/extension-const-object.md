@@ -15,4 +15,4 @@ const NumberOps = { double: (n: number) => n * 2 };
 
 A `let` object, a destructuring pattern, and a call that runs before the object is initialized are errors. Another file still needs the tag on its import.
 
-`mayHaveLocalExtension` takes the type checker as a third argument.
+`mayHaveLocalExtension` takes the type checker and the program as a third argument.
