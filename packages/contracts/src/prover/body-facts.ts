@@ -621,7 +621,7 @@ export class BodyFacts {
     const { program } = this.ctx;
     const callee = resolveCallee(program, unwrap(call.expression));
     const summary =
-      callee && usableSummary(program, callee, call, () => this.hooks.areEnsuresChecked());
+      callee && usableSummary(program, callee, sourceFile, () => this.hooks.areEnsuresChecked());
     if (!summary || summary.isAwaited !== isAwaited) return [];
     if (this.fn && callsBack(program, summary.declaration, this.fn)) return [];
 
