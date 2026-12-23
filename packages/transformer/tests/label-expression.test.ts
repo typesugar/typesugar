@@ -225,6 +225,15 @@ describe("ordinary JavaScript that looks like a label is left alone", () => {
       "declare const v: unknown, sum: number;\nswitch (v) { case () => sum: { v; } }",
     ],
     ["object key", "const r = { sum: { x: 1 } };"],
+    [
+      "arrow parameter",
+      "const g = (sum: { a: number }): number => sum.a;\nconst h = (sum: { a: number }, b: number) => b;",
+    ],
+    ["method parameter", "class C {\n    m(sum: { a: number }) { return sum.a; }\n}"],
+    [
+      "ternary false-branch then object key",
+      "declare const c: boolean, sum: number;\nconst r = { a: c ? 1 : sum, sum: { b: 1 } };",
+    ],
     ["case label", "declare const v: number, sum: number;\nswitch (v) { case sum: { break; } }"],
     ["parameter type", "const f = (sum: { x: number }) => sum.x;"],
     ["variable type", "let sum: { x: number } = { x: 1 };"],
@@ -338,11 +347,6 @@ describe("where the value ends", () => {
     expect(code).toMatch(/;\s*\(?later\)?\(f\);\s*$/);
   });
 
-  it("a block in the pattern another block is assigned to is TS9229", () => {
-    const r = run("const { a = () => sum: { 1; } } = sum: { 2; };");
-    expect(r.diagnostics.map((d) => d.code)).toContain(9229);
-  });
-
   it("two blocks far apart in one large file, and one longer than the first parse", () => {
     const long = Array.from({ length: 800 }, (_, i) => `${i};`).join(" ");
     const code = ok(`const a = sum: { ${long} } scaled: { 2 }\nconst b = sum: { 1; 2; }`);
@@ -405,34 +409,245 @@ describe("where the value ends", () => {
       expect(r.source).toContain(`${value}; return __labelvalue_0; }`);
     }
   );
+});
 
-  it.each(["+ 1", "\n  + 1", "in o", "* 2", ".x", "as number", "? 1 : 2", "(1)"])(
-    "an operand (`sum: { … } %s`) is TS9229, so nothing is dropped silently",
-    (rest) => {
-      const text = `const r = sum: { 1; } ${rest};`;
+describe("inside an expression", () => {
+  const D = "declare const f: any, a: any, b: any, c: boolean, is: number[];\n";
+  const flat = (body: string, imports?: string) => ok(D + body, imports).replace(/\s+/g, " ");
+
+  it.each([
+    ["argument", "f(a, sum: { 1; 2; }, b);", "f(a, 1 + 2, b);"],
+    ["several arguments", "f(sum: { 1; }, sum: { 2; } scaled: { 3 }, 4);", "f(1, (2) * 3, 4);"],
+    ["new", "new f(sum: { 1; 2; });", "new f(1 + 2);"],
+    ["array and spread", "f([sum: { 1; }, ...sum: { a; }]);", "f([1, ...a]);"],
+    ["property value", "f({ k: sum: { 1; 2; }, sum: { x: 1 } });", "{ k: 1 + 2, sum: { x: 1 } }"],
+    ["right operand", "f(a * sum: { 1; 2; });", "f(a * (1 + 2));"],
+    ["left operand", "const r = sum: { 1; 2; } * a;", "const r = (1 + 2) * a;"],
+    ["operator on the next line", "const r = sum: { 1; 2; }\n  + a;", "const r = (1 + 2) + a;"],
+    ["both operands", "const r = sum: { a; } ?? sum: { b; };", "const r = a ?? b;"],
+    ["member of it", "const r = sum: { 1; 2; }.x;", "const r = (1 + 2).x;"],
+    ["type assertion", "const r = sum: { 1; 2; } as number;", "const r = (1 + 2) as number;"],
+    ["unary", "f(!sum: { 1; 2; });", "f(!(1 + 2));"],
+    ["assignment", "let r; r = sum: { 1; 2; };", "r = 1 + 2;"],
+    ["element access", "f(a[sum: { 1; 2; }]);", "f(a[1 + 2]);"],
+    ["template", "f(`<${sum: { 1; 2; }}>`);", "f(`<${1 + 2}>`);"],
+    ["parentheses", "f((sum: { 1; 2; }));", "f((1 + 2));"],
+    ["parentheses in a conditional", "f(c ? (sum: { 1; }) : (sum: { 2; }));", "f(c ? (1) : (2));"],
+    ["throw", "function g() { throw sum: { 1; }; }", "throw 1;"],
+    ["for...of", "for (const x of sum: { is; }) f(x);", "for (const x of is) f(x);"],
+    ["if", "if (sum: { a; }) f();", "if (a) f();"],
+    ["for initializer", "for (let i = sum: { 1; 2; }; i < 5; i++) f(i);", "let i = (1 + 2); i < 5"],
+    ["body of an unbraced if", "if (c) var r = sum: { 1; 2; };", "if (c) var r = 1 + 2;"],
+    ["directly in a case", "switch (a) { case 1: const r = sum: { 1; }; f(r); }", "const r = 1;"],
+    ["nested in another block", "f(sum: { f(sum: { 1; }); 2; });", "f(f(1) + 2);"],
+    [
+      "for initializer with `in`",
+      'for (let i = sum: { "x" in a; }; i;) f();',
+      'let i = ("x" in a); i;',
+    ],
+    ["computed key", "f({ [sum: { a; }]: 1 });", "f({ [a]: 1 });"],
+    ["extends", "class A extends f(sum: { 1; }) {}", "class A extends f(1) { }"],
+    [
+      "parentheses, then an arrow as the other branch",
+      "f(c ? (sum: { 1; }) : (x: number) => x);",
+      "f(c ? (1) : (x: number) => x);",
+    ],
+    [
+      "parentheses in both branches, then an arrow",
+      "f(c ? (sum: { 1; }) : c ? (sum: { 2; }) : (x: number) => x);",
+      "f(c ? (1) : c ? (2) : (x: number) => x);",
+    ],
+    [
+      "parentheses around an arrow with a return type",
+      "f((sum: { f((x: number): number => x); }));",
+      "f((f((x: number): number => x)));",
+    ],
+    [
+      "a pattern with a block of its own",
+      "const { x = () => sum: { 1; } } = sum: { a; };",
+      "const { x = () => 1 } = a;",
+    ],
+  ])("%s", (_name, body, expected) => {
+    expect(flat(body)).toContain(expected);
+  });
+
+  it("keeps the order of evaluation, and `this`", () => {
+    const code = ok(
+      `const log: string[] = [];
+const t = (s: string) => (log.push(s), s);
+const o = {
+  v: "this",
+  run(...args: unknown[]) {
+    return [t("a"), sum: { t("b"); this.v; }, t("c")].concat(sum: { t("d"); }).join();
+  },
+};
+const out = o.run();`
+    );
+    const js = ts.transpile(code.replace(/^import.*$/gm, ""));
+    const [out, log] = new Function(`${js}; return [out, log];`)();
+    expect(out).toBe("a,bthis,c,d");
+    expect(log).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("a comma expression and an optional chain are parenthesised", () => {
+    expect(flat("f(sum: { (a, b); });")).toContain("f((a, b));");
+    expect(flat("f(sum: { a?.b; }.c);")).toContain("f((a?.b).c);");
+  });
+
+  it("do-notation as an argument, awaited, and with an `await` inside", () => {
+    const DO = `import "@typesugar/std/syntax/do";`;
+    expect(flat("f(let: { x << [1]; } yield: { x + 1 }, 2);", DO)).toMatch(
+      /f\(\[1\]\.map\(.*x \+ 1\), 2\);/
+    );
+    const awaited = flat(
+      "async function g() { return f(await let: { x << Promise.resolve(1); } yield: x); }",
+      DO
+    );
+    expect(awaited).toMatch(/f\(await Promise\.resolve\(1\)\.then\(/);
+    const inside = flat("async function g() { f(sum: { await a; 2; }); }");
+    expect(inside).toContain("f(await a + 2);");
+    expect(inside).not.toContain("=>");
+  });
+
+  it("leaves an arrow the user calls as it is", () => {
+    expect(flat("f((() => sum: { 1; 2; })());")).toContain("f((() => 1 + 2)());");
+  });
+
+  it.each([
+    ["continue", "for (const i of is) f(sum: { if (i) { continue; } 1; });"],
+    ["return", "function g() { f(sum: { if (a) { return; } 1; }); }"],
+    ["break to an outer label", "out: for (;;) { f(sum: { for (;;) { break out; } }); }"],
+    ["yield", "function* g() { f(sum: { yield 1; }); }"],
+  ])("a %s that leaves the block is TS9229 at the label", (_name, body) => {
+    const r = run(D + body);
+    const found = r.diagnostics.filter((d) => d.code === 9229);
+    expect(found.map((d) => d.start)).toEqual([r.source.indexOf("sum: {")]);
+  });
+
+  it("jumps that stay in the block, or in a function in it, are fine", () => {
+    const text = "f(sum: { for (;;) { break; } a.map(() => { return 1; }); });";
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.diagnostics).toEqual([]);
+    expect(r.source).toContain("__labelvalue_w0");
+  });
+
+  it.each(["(foo)();", "[1].map(f);", "`x`;"])(
+    "without semicolons, `%s` on the next line is a new statement",
+    (next) => {
+      const text = `const r = sum: { 1; }\n${next}`;
       const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
-      expect(r.source).toBe(text);
-      expect(r.diagnostics.map((d) => [d.code, d.start])).toEqual([[9229, 10]]);
+      expect(r.source).toBe(`sum: { 1; } const r = __labelvalue_0;\n${next}`);
     }
   );
 
   it.each([
-    ["if", "declare const c: boolean;\nif (c) var r = sum: { 1; };"],
-    ["for", "for (const i of [1]) var r = sum: { i; };"],
-    [
-      "if, with a continuation",
-      "declare const c: boolean;\nif (c) var r = sum: { 1; } scaled: { 2 }",
-    ],
-  ])("as the unbraced body of %s is an error at the label", (_name, body) => {
-    const r = run(body);
-    expect(r.errors.map((d) => d.message)).toEqual([
-      expect.stringMatching(/^(?=.*'sum:' is used as a value)(?=.*Put braces around)/s),
+    ["r = sum: { 1; }\n(foo)();", "})();\n(foo)();"],
+    ["const r = 2 * sum: { 1; }\n[1].map(f);", "})();\n[1].map(f);"],
+    ["r = sum: { 1; }\n/x/.test(s);", "})();\n/x/.test(s);"],
+    ["f(\n  sum: { 1; }\n  [0]\n);", "})()\n  [0]\n);"],
+  ])("the same where the block is not moved: %j", (text, expected) => {
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.source).toContain(expected);
+  });
+
+  it.each(["return", "throw", "const z = yield"])(
+    "a comment at the start of the block doesn't end `%s`",
+    (keyword) => {
+      expect(flat(`function* g() { ${keyword} sum: {\n// why\na; }; }`)).toMatch(
+        new RegExp(`${keyword} \\( ?// why a\\);`)
+      );
+    }
+  );
+
+  it("object keys, other blocks and a returned block mixed in one file", () => {
+    const text = [
+      "const o = { sum: { a: 1 }, k: sum: { 1; }, sum: { b: 2 } };",
+      "function g() {\n  return\n  sum: { 2; }\n}",
+      "type T = { sum: { a: 1 } };",
+      "sum: { 3; }",
+      "f(c ? sum : { a: 1 }, sum: { 4; });",
+    ].join("\n");
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.source.split("\n")).toEqual([
+      "const o = { sum: { a: 1 }, k: (() => { sum: { 1; } return __labelvalue_w0; })(), sum: { b: 2 } };",
+      "function g() {",
+      "  { sum: { 2; } return __labelvalue_1; }",
+      "}",
+      "type T = { sum: { a: 1 } };",
+      "sum: { 3; }",
+      "f(c ? sum : { a: 1 }, (() => { sum: { 4; } return __labelvalue_w2; })());",
     ]);
   });
 
-  it("directly in a `case`, says how to write it", () => {
-    const r = run("switch (1 as number) { case 1: const r = sum: { 1; }; r; }");
-    expect(r.errors.map((d) => d.message)).toEqual([expect.stringContaining("put braces around")]);
+  it("a long block with a parenthesised one in it", () => {
+    const many = Array.from({ length: 400 }, (_, i) => `g(${i});`).join(" ");
+    const text = `f(sum: { g((sum: { if (a) { b(); } ${many} })); 1; });`;
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.source).toBe(
+      `f((() => { sum: { g(((() => { sum: { if (a) { b(); } ${many} } return __labelvalue_w1; })())); 1; } return __labelvalue_w0; })());`
+    );
+  });
+
+  it.each([
+    ["a sibling key", "f({ k: sum: { 1; }, scaled: { x: 1 } });", "f({ k: 1, scaled: { x: 1 } });"],
+    ["a statement after the call", "f(sum: { 1; })\nscaled: { f(); }", "f(1); scaled: {"],
+  ])("does not take %s for the block's continuation", (_name, body, expected) => {
+    expect(flat(body)).toContain(expected);
+  });
+
+  it("a conditional in a `case`, before a labeled statement, is left alone", () => {
+    const text = "switch (v) { case c ? -sum : { a: 1 }: foo: for (;;) {} }";
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.changed).toBe(false);
+  });
+
+  it("a block that is an error has only that error", () => {
+    const r = run(
+      `${D}f(sum: { switch (a) { case 1: { const t = sum: { if (a) { continue; } 1; }; } } 1; });`
+    );
+    expect(r.diagnostics.filter((d) => d.severity === "error").map((d) => d.code)).toEqual([9229]);
+  });
+
+  it("labels in comments don't hide the blocks after them", () => {
+    const text = `// see sum: { ...\nconst u = "http://x", r = sum: { 1; };\n/**\n * sum: {\n */\nf(sum: { 2; });`;
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.sites?.map((site) => site.start)).toEqual([
+      text.indexOf("sum: { 1"),
+      text.indexOf("sum: { 2"),
+    ]);
+  });
+
+  it("a block after `return;` is not returned", () => {
+    const r = preprocessLabelExpressions(
+      "function g() { return;\n sum: { f(); } }",
+      "a.ts",
+      new Map([["sum", new Set()]])
+    );
+    expect(r.changed).toBe(false);
+  });
+
+  it("a jump out of an inner block that stays in the outer one is fine", () => {
+    const text =
+      "f(sum: { for (const i of is) { const t = sum: { if (!i) continue; i; }; f(t); } 1; });";
+    const r = preprocessLabelExpressions(text, "a.ts", new Map([["sum", new Set()]]));
+    expect(r.diagnostics).toEqual([]);
+  });
+
+  it("many blocks in one class cost about their number, not its square", () => {
+    const text = (n: number) =>
+      `class C {\n${Array.from({ length: n }, (_, i) => `  m${i}() { return f(${i}, sum: { ${i}; this.a; }); }`).join("\n")}\n}`;
+    const r = preprocessLabelExpressions(text(400), "a.ts", new Map([["sum", new Set()]]));
+    expect(r.source.match(/return __labelvalue_w\d+/g)).toHaveLength(400);
+    // Square cost took 5 s here; the limit leaves room for a loaded machine.
+    const start = process.cpuUsage().user;
+    preprocessLabelExpressions(text(400), "a.ts", new Map([["sum", new Set()]]));
+    expect((process.cpuUsage().user - start) / 1000).toBeLessThan(2_500);
+  });
+
+  it("an error inside the block is reported on the user's line", () => {
+    const r = run(`${D}f(a,\n  sum: { },\n  b);`);
+    expect(r.errors).toHaveLength(1);
+    expect(r.source.slice(r.errors[0].start)).toMatch(/^sum: \{ \}/);
   });
 });
 
@@ -534,12 +749,20 @@ describe("the text pre-filter", () => {
     "return a /* b */ :\n{",
     "export default été: {",
     "yield: {",
+    "f(x, a: {",
   ])("accepts %j", (text) => expect(mayContainLabelExpression(text)).toBe(true));
 
-  it.each(["a: {}", "{ a: { b: 1 } }", "c ? a : { b }", "const r = a;", "f(a: {"])(
+  it.each(["a: 1", "{ a, b: [] }", "c ? 1 : { b }", "const r = a;", "f({ a })"])(
     "rejects %j",
     (text) => expect(mayContainLabelExpression(text)).toBe(false)
   );
+
+  it("stays fast on a long run of letters", () => {
+    const text = `const s = "${"a1".repeat(100_000)}";`;
+    const start = performance.now();
+    mayContainLabelExpression(text);
+    expect(performance.now() - start).toBeLessThan(2_000);
+  });
 
   it("stays fast on long comment runs", () => {
     const text = "= " + "/* * */ ".repeat(20_000) + "x";

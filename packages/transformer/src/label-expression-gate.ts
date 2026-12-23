@@ -41,12 +41,12 @@ export type { LabelExpressionSyntax } from "./arrow-comprehension-preprocess.js"
 const TRIVIA = String.raw`(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
 
 /**
- * A label on a block where the rewrite looks for one: after `=>`, `=`,
- * `return` or `default`. Any name counts, since a file may import a label
- * under any name; the file's imports then decide (labelExpressionSyntaxOf).
+ * A name on a block, or on an object literal or type: a file may import a
+ * label under any name, so its imports decide (labelExpressionSyntaxOf).
  */
-const LABEL_IN_EXPRESSION = new RegExp(
-  String.raw`(?:=>?|\breturn\b|\bdefault\b)${TRIVIA}[\p{ID_Start}$_][\p{ID_Continue}$]*${TRIVIA}:${TRIVIA}\{`,
+const LABEL_ON_BLOCK = new RegExp(
+  // From a name's start only: else a long run of letters is tried from each of them.
+  String.raw`(?<![\p{ID_Continue}$])[\p{ID_Start}$_][\p{ID_Continue}$]*${TRIVIA}:${TRIVIA}\{`,
   "u"
 );
 
@@ -55,7 +55,7 @@ const YIELD_LABEL = /\byield\s*:/;
 
 /** Can `code` contain what the rewrite handles at all (a cheap text pre-filter)? */
 export function mayContainLabelExpression(code: string): boolean {
-  return YIELD_LABEL.test(code) || LABEL_IN_EXPRESSION.test(code);
+  return YIELD_LABEL.test(code) || LABEL_ON_BLOCK.test(code);
 }
 
 const NO_LABELS: LabelExpressionSyntax = new Map();

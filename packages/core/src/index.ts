@@ -107,6 +107,8 @@ export {
   isLabelValueTag,
   mayContainLabelValueTag,
   startsWithLabelValueTag,
+  isLabelValueWrapper,
+  enclosingFunction,
 } from "./label-value.js";
 
 // Syntax Marker Fallback (PEP-052 Wave 6)

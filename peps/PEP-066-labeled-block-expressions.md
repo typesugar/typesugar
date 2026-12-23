@@ -1,6 +1,6 @@
 # PEP-066: Labeled-Block Macros in Expression Position
 
-**Status:** Accepted (D1–D4 decided); Waves 0–1 implemented
+**Status:** Accepted (D1–D4 decided); Waves 0–3 implemented
 **Date:** 2026-11-15
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-052](PEP-052-import-scoped-macro-activation.md) (`@syntax-labels` activation),
@@ -298,14 +298,39 @@ The design:
 - **Valid TypeScript stays as it is:** `c ? () => sum : { a: 1 }` and `case () => sum: { … }`
   are not blocks. After a conditional's `?`, a block is one only if the `:` the conditional
   needs comes after it.
-- **Operands** (`sum: { … } + 1`) are an error (TS9229): rewriting them dropped the rest of the
-  expression.
 - **Fixed on the way:** `later(() => let: {…} yield: f(x), 1000)` lost `1000` (`yield: <expr>`
   now ends at a top-level comma in an arrow body, an initializer and `export default`); a block
   on a later declarator (`const a = f(), r = let: {…}`), or on two of them, was a syntax error, and so was a block in
   the arrow a `yield:` returns; TS9223 fired on
   `yield:` in comments, strings, properties and nested functions, and suggested `return:`, which
   is a reserved word and never parses as a label.
+
+#### Wave 2 as built (2026-12-23)
+
+- **Finding blocks:** the recovered parse is right only up to the first block. So every label
+  on a `{` is taken for a block and masked by a name of the same length, and those whose name
+  is then not where a value is (an object key, a parameter, a label) are dropped, until the
+  rest hold in a clean parse. A search one block at a time then confirms nothing was missed.
+  Where a block stands is read from the clean parse, which is what makes several blocks in one
+  call, array or declaration work. It replaces the per-pattern code, and costs a few parses a
+  file, not one per block.
+- **Positions:** the table in §3, plus element-access arguments, JSX expressions, `throw`,
+  `typeof`, `void`, `yield` operands, `for…of`/`if`/`while`/`switch` heads, a declaration that is
+  an unbraced `if` or loop body or directly in a `case`, and a block followed by an operator
+  (`sum: {…} + 1`).
+- **Parentheses:** `(sum: {…})` parses as the parameters of an arrow function without `=>`,
+  which is how it is recognised.
+- **`await` (D2):** the wrapper is `(await (async () => …)())`, not a bare `async` arrow, whose
+  value would be a promise in the intermediate program.
+- **Collapse:** the wrapper's tag is `__labelvalue_wN`, so an arrow the user called themselves
+  (`(() => sum: {…})()`) is left as it is. The value gets parentheses only where its place
+  needs them.
+- **Errors:** TS9229 for a `yield`, or a `return`/`break`/`continue` that leaves the block.
+- **Enclosing function:** no labeled-block macro asks for it today; the diagnostic suppression
+  rules did, and skip the wrapper now.
+- **Next-line rule:** in code without semicolons, a `(`, `[`, template, `/` or `<` on the line
+  after a block starts a new statement, except inside brackets; `+` and `-` continue the
+  expression, as in JavaScript.
 
 ### 7. Docs
 
