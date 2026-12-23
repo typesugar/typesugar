@@ -30,7 +30,7 @@ import type { CurrencyDef } from "./currencies.js";
 
 import { currencyScaleFactor } from "./currencies.js";
 import { roundBigInt, roundDiv, type RoundingMode, DEFAULT_ROUNDING_MODE } from "./rounding.js";
-import { parseDecimalString } from "./decimal-string.js";
+import { decimalOfNumber, formattable, parseDecimalString } from "./decimal-string.js";
 
 /**
  * Money type branded by currency.
@@ -57,7 +57,7 @@ export type Money<C extends CurrencyDef> = bigint & { readonly __currency: C };
 /**
  * Create Money from minor units (cents, pence, etc.).
  *
- * @param minorUnits - Amount in smallest currency unit
+ * @param minorUnits - Amount in smallest currency unit; a number must be an integer
  * @param currency - Currency definition
  * @returns Branded Money value
  *
@@ -68,12 +68,17 @@ export type Money<C extends CurrencyDef> = bigint & { readonly __currency: C };
  * ```
  */
 export function money<C extends CurrencyDef>(minorUnits: bigint | number, _currency: C): Money<C> {
-  const value = typeof minorUnits === "number" ? BigInt(Math.round(minorUnits)) : minorUnits;
-  return value as Money<C>;
+  if (typeof minorUnits === "number" && !Number.isInteger(minorUnits)) {
+    throw new RangeError(
+      `Money: minor units must be an integer, got ${minorUnits} (use moneyFromMajor to round)`
+    );
+  }
+  return BigInt(minorUnits) as Money<C>;
 }
 
 /**
- * Create Money from a major unit amount (dollars, euros, etc.).
+ * Create Money from a major unit amount (dollars, euros, etc.). A number is
+ * read as the decimal it prints as, then rounded once.
  *
  * @param majorUnits - Amount in major currency unit (e.g., dollars)
  * @param currency - Currency definition
@@ -91,21 +96,11 @@ export function moneyFromMajor<C extends CurrencyDef>(
   currency: C,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): Money<C> {
-  const scaleFactor = currencyScaleFactor(currency);
-
   if (typeof majorUnits === "string") {
     return moneyFromString(majorUnits, currency, mode);
   }
-
-  if (!Number.isFinite(majorUnits)) {
-    throw new RangeError("Money: cannot convert non-finite number");
-  }
-
-  // Scale and round
-  const scaled = majorUnits * Number(scaleFactor);
-  const rounded = roundBigInt(BigInt(Math.trunc(scaled * 1e10)), 0, 10, mode);
-
-  return rounded as Money<C>;
+  const { unscaled, scale } = decimalOfNumber(majorUnits, "Money");
+  return roundBigInt(unscaled, currency.minorUnits, scale, mode) as Money<C>;
 }
 
 /**
@@ -221,7 +216,6 @@ export function moneyFormat<C extends CurrencyDef>(
   locale?: string,
   options?: Intl.NumberFormatOptions
 ): string {
-  const majorUnits = moneyToMajor(m, currency);
   const opts: Intl.NumberFormatOptions = {
     style: "currency",
     currency: currency.code,
@@ -229,7 +223,7 @@ export function moneyFormat<C extends CurrencyDef>(
     maximumFractionDigits: currency.minorUnits,
     ...options,
   };
-  return new Intl.NumberFormat(locale, opts).format(majorUnits);
+  return new Intl.NumberFormat(locale, opts).format(formattable(moneyToString(m, currency)));
 }
 
 /**
@@ -288,7 +282,9 @@ export function moneyAbs<C extends CurrencyDef>(m: Money<C>): Money<C> {
 }
 
 /**
- * Scale Money by a number (useful for quantities, percentages).
+ * Scale Money by a number (useful for quantities, percentages). The factor is
+ * read as the decimal it prints as, so for a third use `moneyDivide(m, 3, …)`,
+ * not `moneyScale(m, 1 / 3, …)`.
  *
  * @example
  * ```typescript
@@ -307,10 +303,8 @@ export function moneyScale<C extends CurrencyDef>(
     return ((m as bigint) * factor) as Money<C>;
   }
 
-  // For fractional factors, use high-precision intermediate
-  const scaled = Number(m) * factor;
-  const rounded = roundBigInt(BigInt(Math.trunc(scaled * 1e10)), 0, 10, mode);
-  return rounded as Money<C>;
+  const { unscaled, scale } = decimalOfNumber(factor, "moneyScale");
+  return roundBigInt((m as bigint) * unscaled, 0, scale, mode) as Money<C>;
 }
 
 /**
@@ -333,10 +327,13 @@ export function moneyDivide<C extends CurrencyDef>(
     return roundDiv(m as bigint, divisor, mode) as Money<C>;
   }
 
-  // Fractional divisor
-  const scaled = Number(m) / divisor;
-  const rounded = roundBigInt(BigInt(Math.trunc(scaled * 1e10)), 0, 10, mode);
-  return rounded as Money<C>;
+  // m / (unscaled · 10^-scale)
+  const { unscaled, scale } = decimalOfNumber(divisor, "moneyDivide");
+  return (
+    scale >= 0
+      ? roundDiv((m as bigint) * 10n ** BigInt(scale), unscaled, mode)
+      : roundDiv(m as bigint, unscaled * 10n ** BigInt(-scale), mode)
+  ) as Money<C>;
 }
 
 /**
@@ -501,10 +498,14 @@ export function moneyConvert<From extends CurrencyDef, To extends CurrencyDef>(
   toCurrency: To,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): Money<To> {
-  // Convert to major units, apply rate, convert back to minor units
-  const fromMajor = moneyToMajor(m, fromCurrency);
-  const toMajor = fromMajor * rate;
-  return moneyFromMajor(toMajor, toCurrency, mode);
+  // m · 10^-from · rate, rounded once to the target's minor units
+  const { unscaled, scale } = decimalOfNumber(rate, "moneyConvert");
+  return roundBigInt(
+    (m as bigint) * unscaled,
+    toCurrency.minorUnits,
+    fromCurrency.minorUnits + scale,
+    mode
+  ) as Money<To>;
 }
 
 /**
@@ -514,25 +515,26 @@ export function moneyConvert<From extends CurrencyDef, To extends CurrencyDef>(
  * Use moneyScale for scaling by quantities.
  *
  * The mul operation is included for typeclass compatibility but represents
- * scaling by the minor unit value (treating the right operand as a scalar).
+ * treating the right operand's major units as a scalar. `mul` and `div` round
+ * half to even.
  */
 export function moneyNumeric<C extends CurrencyDef>(currency: C): Numeric<Money<C>> {
   return {
     add: (a, b) => moneyAdd(a, b),
     sub: (a, b) => moneySub(a, b),
     mul: (a, b) => {
-      return (((a as bigint) * (b as bigint)) / currencyScaleFactor(currency)) as Money<C>;
+      return roundDiv((a as bigint) * (b as bigint), currencyScaleFactor(currency)) as Money<C>;
     },
     div: (a, b) => {
       if ((b as bigint) === 0n) throw new RangeError("Money division by zero");
-      return (((a as bigint) * currencyScaleFactor(currency)) / (b as bigint)) as Money<C>;
+      return roundDiv((a as bigint) * currencyScaleFactor(currency), b as bigint) as Money<C>;
     },
     pow: (_a, _b) => {
       throw new RangeError("Exponentiation is not meaningful for monetary values");
     },
     negate: moneyNegate,
     abs: moneyAbs,
-    signum: (m) => money(m < 0n ? -1n : m > 0n ? 1n : 0n, currency),
+    signum: (m) => moneyFromMajor(moneyCompare(m, moneyZero(currency)), currency),
     fromNumber: (n) => moneyFromMajor(n, currency),
     toNumber: (m) => moneyToMajor(m, currency),
     zero: () => money(0n, currency),
@@ -590,10 +592,11 @@ export function moneyZero<C extends CurrencyDef>(currency: C): Money<C> {
 export function moneyPercentage<C extends CurrencyDef>(
   m: Money<C>,
   percent: number,
-  currency: C,
+  _currency: C,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): Money<C> {
-  return moneyScale(m, percent / 100, currency, mode);
+  const { unscaled, scale } = decimalOfNumber(percent, "moneyPercentage");
+  return roundBigInt((m as bigint) * unscaled, 0, scale + 2, mode) as Money<C>;
 }
 
 /**

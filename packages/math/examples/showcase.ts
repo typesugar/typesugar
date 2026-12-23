@@ -228,7 +228,7 @@ typeAssert<Extends<typeof a, Mod<61>>>();
 
 // Modulus safety: Mod<61> and Mod<97> are incompatible
 typeAssert<Not<Equal<Mod<61>, Mod<97>>>>();
-// Mixing them throws a RangeError: modAdd(mod(5, 61), mod(5, 97))
+// So this is a compile error: modAdd(mod(5, 61), mod(5, 97))
 
 // Modular operations
 const modSum = mod((a.value + b.value) % 61, 61);   // (17 + 44) mod 61 = 0

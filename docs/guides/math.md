@@ -94,6 +94,7 @@ console.log(rationalToString(sum)); // "5/6"
 console.log(rationalToNumber(sum)); // 0.8333333...
 rationalFromNumber(0.1); // 1/10 — denominators up to 1,000,000 by default
 rationalFromNumber(1e-7, 10n ** 9n); // 1/10000000 — a smaller number needs a larger limit
+numericRational.fromNumber(0.375); // 3/8 — no limit: always converts back to the same number
 
 // Operations
 const r = rational(7n, 3n);
@@ -227,17 +228,14 @@ N2.add(price, rate); // 1242n
 // N2.add(price, fixed("1", 4)); // Type error: FixedDecimal<4> is not FixedDecimal<2>
 ```
 
-Only the instance methods reject a second scale. `fixedAdd(fixed("1", 2), fixed("1", 4))` compiles, and adds 100
-to 10000.
-
-Pass amounts as strings: `fixed("0.07", 2)` is read exactly. A `bigint` is taken as already scaled, so
-`fixed(1234n, 2)` is 12.34.
+A `number` is read as the decimal it prints as, so `fixed(0.29, 2, "FLOOR")` is 0.29. A `bigint` is taken as already
+scaled, so `fixed(1234n, 2)` is 12.34. `fixedScale(price, 0.0825, 2)` multiplies by a number with any number of places
+and rounds once. `fixedIntegral(n)` gives whole-number division and remainder.
 
 ### Rounding Modes
 
 The `fixed*` and `money*` functions that round, and the conversions to those types, take a mode as their last argument.
-The default is `HALF_EVEN`. Two don't: `money(2.5, USD)` rounds half up, and `moneyNumeric(USD)` truncates in `mul` and
-`div`.
+The default is `HALF_EVEN`.
 
 | Mode         | 2.5 | 3.5 | −2.5 | 2.1 | −2.1 |
 | ------------ | --- | --- | ---- | --- | ---- |
@@ -262,6 +260,7 @@ import {
   moneySplit,
   moneyAllocate,
   moneyConvert,
+  moneyDivide,
   moneyFormat,
   moneyToString,
   USD,
@@ -281,10 +280,14 @@ moneySplit(moneyFromMajor("100.00", USD), 3, USD); // 33.34, 33.33, 33.33
 moneyAllocate(moneyFromMajor("10.00", USD), [70, 20, 10], USD); // 7.00, 2.00, 1.00
 
 moneyToString(moneyConvert(price, 0.92, USD, EUR), EUR); // "18.39"
+moneyDivide(price, 3, USD); // 666n, which is $6.66
 ```
 
 Use the functions rather than operators. `price + euros` compiles, because both are `bigint` to TypeScript, and
 `price + shipping` gives a plain `bigint` rather than `Money`.
+
+Factors, percentages and rates are read as the decimal they print as, and the exact result is rounded once. To take a
+third, use `moneyDivide(m, 3, USD)`: `1 / 3` prints as 0.3333333333333333, which `FLOOR` rounds down.
 
 `moneyFromMajor` also accepts a currency symbol or code and thousands separators (`"$1,234.56"`), and throws a
 `RangeError` for anything it can't parse, such as `"1.234,56"`. The package defines 46 currencies, including
@@ -399,8 +402,8 @@ const total = numericInterval.mul(measurement, count);
 
 ### `Mod<N>` — Modular Arithmetic
 
-Integers modulo N with the modulus tracked in the type. Mixing different moduli throws a
-`RangeError` at runtime (it is not a type error: `N` is inferred as `7 | 11`).
+Integers modulo N with the modulus tracked in the type. Mixing different moduli is a type error. When the moduli are
+known only at run time, it throws a `RangeError`.
 
 ```typescript
 import {
@@ -426,9 +429,8 @@ modAdd(a, b); // 1 mod 7
 modMul(a, b); // 1 mod 7
 modPow(a, 3); // 6 mod 7 (5³ mod 7)
 
-// Mixing moduli throws (modAdd, modSub, modMul, modDiv and numericMod's methods)
 const c = mod(2, 11);
-// modAdd(a, c);   // RangeError: modAdd: moduli differ (5 mod 7 and 2 mod 11)
+// modAdd(a, c); // Type error: Mod<11> is not Mod<7>
 
 // Modular inverse (when coprime)
 modInverse(a); // 3 mod 7 (because 5 × 3 = 15 ≡ 1 mod 7)
@@ -464,6 +466,9 @@ import {
   divPoly,
   rationalRoots,
   polyToString,
+  rational,
+  rationalToString,
+  numericRational,
 } from "@typesugar/math";
 import { numericNumber, fractionalNumber } from "@typesugar/std";
 
@@ -490,9 +495,13 @@ const [quot, rem] = divPoly(p, q, N, F);
 
 // Root finding (rational roots of integer polynomials)
 const cubic = polynomial([-6, 11, -6, 1]); // x³ - 6x² + 11x - 6
-rationalRoots(cubic); // [1, 2, 3]
+rationalRoots(cubic); // [1, 2, 3] (distinct, ascending; coefficients must be integers)
 
 polyToString(p, N); // "3x^2 + 2x + 1"
+
+// Other coefficient types: pass their Numeric instance, and a printer to keep them exact
+const r = polynomial([rational(0n), rational(1n, 3n)]);
+polyToString(r, numericRational, rationalToString); // "(1/3)x"
 ```
 
 ## Typeclasses
