@@ -79,7 +79,6 @@ export const doubled = let: { v << values } yield: { v * 2 };
     ]) {
       fs.writeFileSync(values, text);
       if (isReported) pipeline.invalidate(values);
-      else pipeline.transform(values);
       expect(doubled(pipeline)).toBe(expected);
       expect(errors(pipeline)).toEqual([]);
     }
@@ -142,7 +141,7 @@ export const total: number[] = doubled;
   });
 });
 
-describe("a labeled block that no other file has to know about", () => {
+describe("a labeled block that needs its own file's types or project", () => {
   const install = (project: string, name: string, files: Record<string, string>) => {
     for (const [file, text] of Object.entries(files)) {
       const target = path.join(project, "node_modules", name, file);
@@ -183,8 +182,12 @@ describe("a labeled block that no other file has to know about", () => {
     expect(code).toContain("return xs.map(a => a + 1)");
   });
 
-  it("has the types of its file in the source of a linked package", () => {
-    const project = projectOf("linked", { "entry.ts": `export { values } from "lib";\n` });
+  it("has the types of its file, and gives its own, in the source of a linked package", () => {
+    const project = projectOf("linked", {
+      "entry.ts": `${HEADER}import { values } from "lib";
+export const doubled = let: { v << values } yield: { v * 2 };
+`,
+    });
     const lib = path.join(dir, "lib");
     fs.mkdirSync(lib);
     fs.writeFileSync(
@@ -195,10 +198,14 @@ describe("a labeled block that no other file has to know about", () => {
     fs.writeFileSync(path.join(lib, "index.ts"), HEADER + base + LIST.replace("[1, 2]", "base"));
     fs.symlinkSync(lib, path.join(project, "node_modules", "lib"));
     const pipeline = createPipeline(path.join(project, "tsconfig.json"));
-    pipeline.transform(path.join(project, "entry.ts"));
-    const { code, diagnostics } = pipeline.transform(path.join(lib, "index.ts"));
-    expect(diagnostics).toEqual([]);
-    expect(code).toContain("values = base.map(a => a + 1)");
+    for (const [file, expected] of [
+      [path.join(project, "entry.ts"), "doubled = values.map(v => v * 2)"],
+      [path.join(lib, "index.ts"), "values = base.map(a => a + 1)"],
+    ]) {
+      const { code, diagnostics } = pipeline.transform(file);
+      expect(diagnostics).toEqual([]);
+      expect(code).toContain(expected);
+    }
   });
 
   it("is looked up with its own project's approved macro packages", () => {

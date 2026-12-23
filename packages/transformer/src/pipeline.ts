@@ -2280,7 +2280,7 @@ export class TransformationPipeline {
       try {
         syntax = this.labelExpressionSyntax(fileName, text);
       } catch (error) {
-        // Not for `getProgram` to report: expanding a file does.
+        // Expanding a file reports it; `getProgram` and the disk cache go on without.
         if (error instanceof UnapprovedMacroPackagesError) return false;
         throw error;
       }
