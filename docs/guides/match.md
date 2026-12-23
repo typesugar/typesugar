@@ -1,5 +1,8 @@
 # Pattern Matching (object form)
 
+> **Retired.** Write the chain, `match(value).case(…).then(…)`, in new code. `typesugar fix --code TS9232` rewrites
+> the calls it can: see [TS9232](../errors/TS9232.md).
+
 Dispatch on a discriminated union with `match(value, handlers)`. For guards and
 structural patterns, use the fluent `match().case()` API, or its statement
 form `match: switch`, in [Pattern Matching](./pattern-matching.md).

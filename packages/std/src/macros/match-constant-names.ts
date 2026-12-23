@@ -235,9 +235,18 @@ function constantNamed(
 ): { symbol: ts.Symbol; type: ts.Type } | undefined {
   if (isSyntheticNode(id)) return undefined;
   const symbol = resolved(checker, id);
-  const declaration = symbol?.valueDeclaration;
+  return symbol && constantOf(checker, symbol, id);
+}
+
+/** {@link constantNamed}, for the variable `symbol` as `at` sees it. */
+export function constantOf(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  at: ts.Node
+): { symbol: ts.Symbol; type: ts.Type } | undefined {
+  if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  const declaration = symbol.valueDeclaration;
   if (
-    !symbol ||
     !declaration ||
     !(ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) ||
     (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const
@@ -247,7 +256,7 @@ function constantNamed(
   const variable = ts.isBindingElement(declaration)
     ? ts.walkUpBindingElementsAndPatterns(declaration)
     : declaration;
-  if (ts.findAncestor(id, (n) => n === variable)) return undefined;
+  if (ts.findAncestor(at, (n) => n === variable)) return undefined;
   const type = checker.getTypeOfSymbol(symbol);
   if (type.flags & ONE_VALUE) return { symbol, type };
   if (declaration !== variable || !variable.initializer) return undefined;

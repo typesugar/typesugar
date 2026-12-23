@@ -80,10 +80,18 @@ export function importSpecifierOf(
 
 /** The identifiers bound by the import `specifier`, but for the specifier's own. */
 export function usesOfImport(
-  { sourceFile, typeChecker }: Pick<MacroContext, "sourceFile" | "typeChecker">,
+  ctx: Pick<MacroContext, "sourceFile" | "typeChecker">,
   specifier: ts.ImportSpecifier
 ): ts.Identifier[] {
-  const symbol = typeChecker.getSymbolAtLocation(specifier.name);
+  return usesOf(ctx, specifier);
+}
+
+/** The identifiers in the file bound by `declaration`, but for those inside it. */
+export function usesOf(
+  { sourceFile, typeChecker }: Pick<MacroContext, "sourceFile" | "typeChecker">,
+  declaration: ts.Declaration & { readonly name: ts.Identifier }
+): ts.Identifier[] {
+  const symbol = typeChecker.getSymbolAtLocation(declaration.name);
   const symbolOf = (id: ts.Identifier): ts.Symbol | undefined => {
     // `{ summon }` and `export { summon }` name a property and an export too.
     if (ts.isShorthandPropertyAssignment(id.parent)) {
@@ -96,8 +104,8 @@ export function usesOfImport(
   };
   const uses: ts.Identifier[] = [];
   forEachDescendant(sourceFile, (n) => {
-    if (n === specifier) return false;
-    if (ts.isIdentifier(n) && n.text === specifier.name.text && symbolOf(n) === symbol) {
+    if (n === declaration) return false;
+    if (ts.isIdentifier(n) && n.text === declaration.name.text && symbolOf(n) === symbol) {
       uses.push(n);
     }
   });

@@ -676,6 +676,51 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(output).toBe("[ 11, 22 ] [ 8 ] hi\n");
   });
 
+  it("writes the handlers of a match as a chain (TS9232)", async () => {
+    const lines = (...texts: string[]) => texts.map((t) => `${t}\n`).join("");
+    const main = (area: string, name: string) =>
+      `${GUARD}import { match } from "@typesugar/std";\n\n` +
+      lines(
+        `type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };`,
+        `const shapes: Shape[] = [{ kind: "circle", r: 1 }, { kind: "square", side: 2 }];`,
+        `export const area = (s: Shape): number =>`
+      ) +
+      area +
+      lines(`export const name = (s: Shape) =>`) +
+      name +
+      lines(
+        `const first = (s: Shape): string => match(s, { circle: () => { return "c"; }, _: () => "s" });`,
+        `for (const s of shapes) console.log(area(s), name(s), first(s));`
+      );
+    const name = lines(`  match(s, { circle: () => "round", square: () => "flat" });`);
+    const before = lines(
+      `  match(s, {`,
+      `    // Not exact.`,
+      `    circle: ({ r }) => 3 * r ** 2,`,
+      `    square: ({ side }) => side ** 2,`,
+      `  });`
+    );
+    const after = lines(
+      `  match(s)`,
+      `    // Not exact.`,
+      `    .case({ kind: "circle", r }).then(3 * r ** 2)`,
+      `    .case({ kind: "square", side }).then(side ** 2);`
+    );
+    const dir = makeProject({ "src/main.ts": main(before, name) });
+    const old = await cli(dir, "run", "src/main.ts");
+    const { document } = await cliJson<FixDocument>(dir, "fix", "--code", "TS9232");
+    // The second gives an exported type, and the third has statements.
+    expect(read(dir, "src/main.ts")).toBe(main(after, name));
+    expect(document.applied).toHaveLength(1);
+    expect(document.rolledBack).toEqual([]);
+    const now = await cli(dir, "run", "src/main.ts");
+    expect(now.stdout).toBe(old.stdout);
+    expect(now.stdout).toBe("3 round c\n4 flat s\n");
+    const again = await cliJson<FixDocument>(dir, "fix", "--code", "TS9232");
+    expect(again.document.applied).toEqual([]);
+    expect(read(dir, "src/main.ts")).toBe(main(after, name));
+  });
+
   const usesOfEq =
     `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
     `export type O = Ord<number>;\n` +
