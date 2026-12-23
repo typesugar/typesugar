@@ -47,11 +47,21 @@ ts-loader: it runs on typesugar's TypeScript.
 `resolutions` entry for `typescript` in your `package.json` also replaces typesugar's copy.
 Remove it, or limit it to the package it is for.
 
-With another version, `tsc` can also find errors that `typesugar check` doesn't, or the reverse,
-and macro packages from outside typesugar don't load on TypeScript 7 yet. So use TypeScript 6 as
-the project's `typescript`. To run TypeScript 7 as well, install it under another name, such as
-`"typescript-7": "npm:typescript@^7"`. It reports errors on typesugar's operators and extension
-methods: `npx typesugar check` is the check that knows them.
+With another version, `tsc` can also find errors that `typesugar check` doesn't, or the reverse.
+So use TypeScript 6 as the project's `typescript`. To run TypeScript 7 as well, install it under
+another name, such as `"typescript-7": "npm:typescript@^7"`. It reports errors on typesugar's
+operators and extension methods: `npx typesugar check` is the check that knows them.
+
+**"Macro expansion failed: TypeError: Cannot read properties of undefined", or "The requested module
+'typescript' does not provide an export named …", in a project on TypeScript 7:** the macro package found the project's TypeScript, which has no compiler API.
+typesugar gives macro packages its own TypeScript 6, except:
+
+- before Node.js 22.15, and in 23.0 to 23.4: update Node.js;
+- in the VS Code extension: use TypeScript 6 as the project's `typescript`;
+- for a library that the macro package loads: its author has to bundle one that uses `typescript`;
+- for a file of the macro package that something else loaded first, such as your bundler's
+  configuration, and for the CommonJS files in the same folder: there, import only files that don't
+  load `typescript`.
 
 ### "Cannot find module '@typesugar/transformer'"
 
