@@ -252,6 +252,12 @@ describe("codec's annotations as JSDoc tags", () => {
       /^new Date\(\)$/,
     ],
     ["no parentheses", "/** @since 2 */\na?: string;", /Write @since\(2\)/, /^@since 2/],
+    [
+      "no parentheses, before a description",
+      "/**\n * @since 2\n * The address.\n */\na?: string;",
+      /Write @since\(2\)/,
+      /^@since 2/,
+    ],
     ["a string version", '/** @since("2") */\na?: string;', /numeric literal version/, /^@since/],
     ["half a rename", "/** @renamed(2) */\na?: string;", /string literal old name/, /^@renamed/],
     ["a version not reached", "/** @since(5) */\na?: string;", /@codec: field 'a'/, /a\?: string/],
@@ -316,6 +322,8 @@ describe("the version of @codec", () => {
     ["/** @codec: 3 */", /Write @codec\(3\)/],
     ["/** @codec version 3 */", /Write @codec\(3\)/],
     ["/** @codec 3 - the user */", /Write @codec\(3\)/],
+    ["/** @codec 1.5 */", /Write the version in parentheses/],
+    ["/**\n * @codec 3\n * The user.\n */", /Write @codec\(3\)/],
     ["/** @codec (V) */", /Write the version in parentheses, .* such as @codec\(1\)/],
     [`/** @codec {format: "json"} */`, /Write the version in parentheses, .* such as @codec\(1\)/],
     ["/** @codec {version: 3} */", /Write @codec\(3\)/],
@@ -344,6 +352,9 @@ describe("the version of @codec", () => {
     "via v2",
     "- the user",
     "{@link User}",
+    "\n * 3 fields only.\n",
+    "\n *\n * (see wire.md)\n",
+    "\r\n * [spec](wire.md)\r\n",
   ])("is 1 where the tag has only words: @codec %s", (text) => {
     const { code, errors } = expand(`${IMPORT}/** @codec ${text} */\nclass A { a: string }`);
     expect(errors).toEqual([]);

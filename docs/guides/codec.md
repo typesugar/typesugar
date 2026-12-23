@@ -265,8 +265,8 @@ class UserProfile {
 `@since`, `@removed` and `@renamed` need literal arguments. In a tag, so does
 `@defaultValue`; the decorator accepts any expression and emits it as written.
 Without parentheses, a field's `@since 1.4` or `@defaultValue the light theme` is
-documentation and changes nothing. `@since 2`, a whole number alone, is an error, because
-it reads as a forgotten `@since(2)`. For `@codec`, words alone mean version 1; text that starts with a
+documentation and changes nothing. `@since 2`, a whole number alone on the line, is an error, because
+it reads as a forgotten `@since(2)`. For `@codec`, words alone mean version 1; text on its line that starts with a
 version or a bracket, such as `@codec v2` or `@codec {version: 2}`, is an error.
 
 In a package's `.d.ts`, only annotations with a valid list count, and nothing else in its comments is

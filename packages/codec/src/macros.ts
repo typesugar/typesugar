@@ -315,12 +315,16 @@ const FORGOTTEN_NUMBER = /^\d+$/;
  */
 const FORGOTTEN_VERSION = /^(v?\d|[:([]|\{(?!@)|version\W*\d)/i;
 
-/** The error for a tag without a list whose text reads as one. */
+/** The error for a tag without a list, when the rest of its line reads as one. */
 function forgottenList({ tag, list }: CodecTag, forgotten: RegExp): string | undefined {
-  const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
+  const [line] = tag
+    .getSourceFile()
+    .text.slice(tag.tagName.end, tag.end)
+    .split(/\r?\n|\*\//);
+  const text = line.trim();
   if (list.written || !forgotten.test(text)) return undefined;
-  const version = /\d+/.exec(text)?.[0];
-  const how = version
+  const version = Number(/[\d.]+/.exec(text)?.[0]);
+  const how = Number.isInteger(version)
     ? `Write @${tag.tagName.text}(${version}).`
     : `Write the version in parentheses, with no space before them, such as @${tag.tagName.text}(1).`;
   return `${how} Without parentheses it is documentation.`;
