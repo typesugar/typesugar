@@ -1464,42 +1464,6 @@ function filterMatches(
 }
 
 /**
- * Name-based lookup for code that will EMIT a reference to the instance
- * (implicits' fallback when no concrete `ts.Type` is available). Unlike
- * {@link findInstanceInScopeByName}, an imported module's NON-exported
- * declarations are never returned — a bare reference to one from another
- * file is a ReferenceError at runtime — and the module specifier is returned
- * so the caller can import a module-scan hit.
- *
- * Registry shape (CLAUDE.md "Resolving things a macro just generated"): this
- * goes through {@link findScannedInScope}, which reads the live same-pass
- * `getSynthesized` side-table for the local file in addition to the
- * pass-start scan, so a `@derive` companion generated earlier in the same
- * pass is visible.
- */
-export function findEmittableInstanceByName(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  typeName: string,
-  scanner: InstanceScanner = defaultScanner,
-  /** Where to report two in-scope instances as ambiguous (then none is returned). */
-  at?: ts.Node
-): { exportName: string; modulePath?: string; specifier?: string } | undefined {
-  const ref = typeclassRefOf(tc);
-  const tcName = ref.name;
-  const match = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
-  const hit = findScannedInScope(ctx, match, scanner, /* includeNonExportedImports */ false);
-  if (isAmbiguous(hit)) {
-    reportAmbiguousScopeHits(ctx, at, tcName, typeName, hit.ambiguous);
-    return undefined;
-  }
-  return hit
-    ? { exportName: hit.instance.exportName, modulePath: hit.modulePath, specifier: hit.specifier }
-    : undefined;
-}
-
-/**
  * Build the expression a macro should emit to reference a resolved instance
  * from `ctx.sourceFile`:
  *
@@ -1631,33 +1595,29 @@ function baseTypeName(s: string): string {
 /**
  * Shared scope walk for the name-based lookups: local file (incl.
  * non-exported `@impl` values) first, then every imported module (re-exports
- * followed by the scanner), then — unless `includeNonExportedImports` is
- * false — the non-exported top-level declarations of imported modules that
- * export no match. Returns the one instance satisfying `match` at the first
- * stage that has any, or `{ ambiguous }` when that stage has two distinct
+ * followed by the scanner), then the non-exported top-level declarations of
+ * imported modules that export no match. Returns the one instance satisfying
+ * `match` at the first stage that has any, or `{ ambiguous }` when that stage has two distinct
  * ones: the same rule as `resolveInstance` (local beats imported; two
  * imports are ambiguous, never "first import wins").
  *
  * Non-exported visibility: a value need not be exported for a reference to
  * it to be ordinary, valid TypeScript — `export const Point = { Numeric:
  * numericPoint }` makes `Point.Numeric` reachable from any importer whether
- * or not `numericPoint` itself is exported (PEP-053 Wave 2 gap 6). Code that
- * will emit a bare reference to the instance (findEmittableInstanceByName)
- * turns that off, since another module's non-exported member is not
- * referenceable from here.
+ * or not `numericPoint` itself is exported (PEP-053 Wave 2 gap 6). A bare
+ * reference to one from here would not be bound, so a caller never emits it.
  */
 function findScannedInScope(
   ctx: MacroContext,
   match: (inst: ScannedInstance) => boolean,
-  scanner: InstanceScanner = defaultScanner,
-  includeNonExportedImports = true
+  scanner: InstanceScanner = defaultScanner
 ): ScopeHit | { ambiguous: ScopeHit[] } | undefined {
   // A `derived<TC<T>>()` const whose derivation failed is the un-expanded
   // stub, not an instance: dropped here exactly as resolveInstance drops it
   // (dropFailedDerivations, which reads the live per-program outcome
   // registry the `derived` macro writes), so every consumer of this walk
-  // (implicit()'s by-name fallback, companion-path extraction, do-notation)
-  // agrees with the type-based resolver.
+  // (companion-path extraction, do-notation) agrees with the type-based
+  // resolver.
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
     dropFailedDerivations(ctx, scanned.filter(match));
   // Local file (includes non-exported @impl/@instance values). Also check
@@ -1702,7 +1662,7 @@ function findScannedInScope(
       )
     );
     for (const instance of exported) exportedHits.push({ instance, ...at, exported: true });
-    if (exported.length === 0 && includeNonExportedImports) {
+    if (exported.length === 0) {
       const own = live(
         scanner.scanLocalFile(ctx.typeChecker, moduleSourceFile, ctx.program, scanWarnings(ctx))
       );

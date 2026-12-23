@@ -5,15 +5,85 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  isSyntheticNode,
+  packageNameOfSourceFile,
+  packageNameOfSpecifier,
+  type MacroContext,
+} from "@typesugar/core";
 
 /**
- * Check if an initializer expression is a call to `implicit()`.
+ * Is an initializer a call to typesugar's `implicit()`?
+ *
+ * With a checker, by what the callee resolves to at the parameter: a renamed
+ * or namespace import is `implicit`, and a function of the file's own that is
+ * called `implicit` is not. Without one, by the file's imports as written: the
+ * callers that have no checker only decide whether to look closer.
  */
-export function isImplicitDefault(init: ts.Expression | undefined): boolean {
+export function isImplicitDefault(
+  init: ts.Expression | undefined,
+  checker?: ts.TypeChecker
+): boolean {
   if (!init || !ts.isCallExpression(init)) return false;
-  const expr = init.expression;
-  return ts.isIdentifier(expr) && expr.text === "implicit";
+  const callee = init.expression;
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+  if (!ts.isIdentifier(name)) return false;
+  if (!checker || isSyntheticNode(name)) return isWrittenImplicit(name);
+  const symbol = checker.getSymbolAtLocation(name);
+  // A name nothing declares: the file needs an import, which is reported.
+  return symbol ? isImplicitSymbol(checker, symbol) : isWrittenImplicit(name);
+}
+
+/** The packages that export `implicit`. */
+const IMPLICIT_PACKAGES: ReadonlySet<string | undefined> = new Set([
+  "typesugar",
+  "@typesugar/macros",
+  "@typesugar/typeclass",
+]);
+
+function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
+  const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  const decls = target.declarations ?? [];
+  if (decls.length === 0) {
+    // The host can't resolve the module (the playground): the import names it.
+    const spec = symbol.declarations?.[0];
+    if (!spec || !ts.isImportSpecifier(spec)) return false;
+    const from = spec.parent.parent.parent.moduleSpecifier;
+    return (
+      (spec.propertyName ?? spec.name).text === "implicit" &&
+      ts.isStringLiteral(from) &&
+      IMPLICIT_PACKAGES.has(packageNameOfSpecifier(from.text))
+    );
+  }
+  if (target.name !== "implicit") return false;
+  const file = decls[0].getSourceFile();
+  // `declare function implicit<T>(): T;` in a source file has no code of its
+  // own to run, so it can only stand for typesugar's.
+  if (!file.isDeclarationFile && decls.every((d) => ts.isFunctionDeclaration(d) && !d.body)) {
+    return true;
+  }
+  return IMPLICIT_PACKAGES.has(packageNameOfSourceFile(file));
+}
+
+const implicitNames = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
+
+/** Is `name` spelled `implicit`, or the local name of an `import { implicit as … }`? */
+function isWrittenImplicit(name: ts.Identifier): boolean {
+  if (name.text === "implicit") return true;
+  const file = name.getSourceFile() as ts.SourceFile | undefined;
+  if (!file) return false;
+  return getOrCreateWeak(implicitNames, file, () => {
+    const names = new Set<string>();
+    for (const stmt of file.statements) {
+      const bindings = ts.isImportDeclaration(stmt) && stmt.importClause?.namedBindings;
+      if (!bindings || !ts.isNamedImports(bindings)) continue;
+      for (const el of bindings.elements) {
+        if (el.propertyName?.text === "implicit") names.add(el.name.text);
+      }
+    }
+    return names;
+  }).has(name.text);
 }
 
 /**
@@ -47,7 +117,8 @@ export function implicitCallTarget(
   const signatures = typeChecker.getTypeAtLocation(callee.expression).getCallSignatures();
   if (signatures.length !== 1) return undefined;
   const target = signatures[0].getDeclaration() as ts.SignatureDeclaration | undefined;
-  if (!target?.parameters?.some((p) => isImplicitDefault(p.initializer))) return undefined;
+  if (!target?.parameters?.some((p) => isImplicitDefault(p.initializer, typeChecker)))
+    return undefined;
   const call = typeChecker.getSymbolAtLocation(callee.name)?.declarations?.[0];
   if (!call || !program.isSourceFileDefaultLibrary(call.getSourceFile())) return undefined;
   return target;
@@ -68,10 +139,10 @@ export function unfilledImplicitCallee(
     through ??
     (checker.getResolvedSignature(call)?.getDeclaration() as ts.SignatureDeclaration | undefined);
   if (!decl?.parameters) return undefined;
-  const filled = filledArgumentCount(checker, call);
+  const { count: filled } = filledArguments(checker, call.arguments);
   // `f.call(thisArg, x)` fills f's first parameter with its second argument.
   const missing = valueParameters(decl).slice(through ? Math.max(filled - 1, 0) : filled);
-  if (!missing.some((p) => isImplicitDefault(p.initializer))) return undefined;
+  if (!missing.some((p) => isImplicitDefault(p.initializer, checker))) return undefined;
   const callee = through
     ? (call.expression as ts.PropertyAccessExpression).expression
     : call.expression;
@@ -83,25 +154,32 @@ export function unfilledImplicitCallee(
 }
 
 /**
- * How many leading parameters `call`'s arguments are sure to fill. A spread
- * argument (`f(...args)`) fills as many as its tuple type's required
- * elements, not one: TypeScript only accepts a spread into non-rest
- * parameters when it is a tuple. A spread of anything else (an array into a
- * rest parameter) ends the count, so later parameters count as unfilled: the
- * cautious answer, which keeps dictionary passing.
+ * How many leading parameters a call's arguments are sure to fill, and
+ * whether they fill no more than that. A spread argument (`f(...args)`) fills
+ * as many as its tuple type's required elements, not one: TypeScript only
+ * accepts a spread into non-rest parameters when it is a tuple. A spread of
+ * anything else (an array into a rest parameter) ends the count, so later
+ * parameters count as unfilled: the cautious answer, which keeps dictionary
+ * passing.
  */
-function filledArgumentCount(checker: ts.TypeChecker, call: ts.CallExpression): number {
+export function filledArguments(
+  checker: ts.TypeChecker,
+  args: readonly ts.Expression[]
+): { count: number; exact: boolean } {
   let count = 0;
-  for (const arg of call.arguments) {
+  for (const arg of args) {
     if (!ts.isSpreadElement(arg)) {
       count++;
       continue;
     }
+    if (isSyntheticNode(arg.expression)) return { count, exact: false };
     const type = checker.getTypeAtLocation(arg.expression);
-    if (!checker.isTupleType(type)) return count;
+    if (!checker.isTupleType(type)) return { count, exact: false };
     const tuple = (type as ts.TypeReference).target as ts.TupleType;
     count += tuple.minLength;
-    if (tuple.hasRestElement || tuple.minLength < tuple.fixedLength) return count;
+    if (tuple.hasRestElement || tuple.minLength < tuple.fixedLength) {
+      return { count, exact: false };
+    }
   }
-  return count;
+  return { count, exact: true };
 }

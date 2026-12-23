@@ -152,7 +152,11 @@ The typeclass and the type are compared through the checker, as for any instance
 a local of the same name shadows the parameter (`const S = ...` in a nested callback),
 the parameter is not passed: the instance is resolved from scope instead, with a warning.
 
+The type is the one TypeScript infers for the call, wherever it comes from: an argument, a property of one (`f<A>(o: { v: A }, S: Show<A> = implicit())`), a callback's return type, or the type the result is assigned to. `S` can also ask for a type built from the parameter, such as `Show<A[]>`.
+
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
+
+`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself.
 
 ## Deriving Instances
 
