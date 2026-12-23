@@ -289,9 +289,10 @@ JSDoc tags matched by bare name, for a stated reason:
 - `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
   the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
   decorator form is resolved to `@typesugar/type-system`'s export.
-- `OWN_TEXT_TAGS` (`transformer-core/src/macro-helpers.ts`), the tags whose macro reads the
-  tag's own text (`@opaque`, `@impl`, `@adt`, …): only how the text after a tag is parsed, once
-  the dispatcher has decided which macro the tag names.
+- `@effect("io")` on a function or method (`type-system/src/macros.ts`, `readEffectAnnotation`),
+  for the reason above. In a source file it counts only when the file imports
+  `@typesugar/type-system`; a `.d.ts` may have lost that import, so there it counts by name, only
+  with a list of strings, and only to report a call of a marked `@pure` or `@effect` function.
 
 ## Calling the type checker on macro-generated nodes
 

@@ -689,16 +689,25 @@ export function getRemoveComment(node: ts.Node): string | undefined {
  * A tag with no real source position (synthetic) is accepted, as before.
  */
 export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
-  if (tag.pos < 0) return true;
+  return jsDocTagPosition(tag) === "line start";
+}
+
+/**
+ * Where a tag stands: at the start of a comment line, after something else on
+ * its line, or in an example (a fence, or a comment in a comment). Only the
+ * first is a real tag ({@link isJSDocTagAtLineStart}).
+ */
+export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | "example" {
+  if (tag.pos < 0) return "line start";
   let jsDoc: ts.Node | undefined = tag.parent;
   while (jsDoc && jsDoc.kind !== ts.SyntaxKind.JSDoc) jsDoc = jsDoc.parent;
   let root: ts.Node | undefined = jsDoc;
   while (root && root.kind !== ts.SyntaxKind.SourceFile) root = root.parent;
-  if (!jsDoc || !root || jsDoc.pos < 0) return true;
+  if (!jsDoc || !root || jsDoc.pos < 0) return "line start";
   const text = (root as ts.SourceFile).text;
   const commentStart = jsDoc.pos;
   const tagPos = tag.pos;
-  if (text.charCodeAt(tagPos) !== 64 /* @ */) return true;
+  if (text.charCodeAt(tagPos) !== 64 /* @ */) return "line start";
 
   // Prefix of the tag's own line.
   const lineStart = text.lastIndexOf("\n", tagPos - 1) + 1;
@@ -706,8 +715,6 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
     lineStart <= commentStart
       ? text.slice(commentStart, tagPos).replace(/^\/\*\*/, "")
       : text.slice(lineStart, tagPos).replace(/^[ \t]*\*/, "");
-  if (!/^[ \t]*$/.test(prefix)) return false;
-
   // Code-fence state over the comment lines BEFORE the tag's line.
   let inFence = false;
   const before = text.slice(commentStart, lineStart);
@@ -724,7 +731,8 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   // line-start `@derive` example code. Treating every tag after `@example`
   // as code silently dropped a real `@derive`/`@impl`/`@typeclass` written
   // below an example.
-  return !inFence;
+  if (inFence || prefix.includes("/**")) return "example";
+  return /^[ \t]*$/.test(prefix) ? "line start" : "mid-line";
 }
 
 // =============================================================================

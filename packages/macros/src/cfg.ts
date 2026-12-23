@@ -290,6 +290,7 @@ export const cfgAttrMacro = defineAttributeMacro({
   description: "Conditionally include a declaration based on a compile-time condition.",
   validTargets: ["class", "method", "property", "function"] as AttributeTarget[],
   expandsTaggedMembers: true,
+  takesTagArguments: true,
 
   expand(
     ctx: MacroContext,
@@ -303,6 +304,15 @@ export const cfgAttrMacro = defineAttributeMacro({
         decorator,
         "@cfgAttr can't remove a variable. Use cfg(condition, value) for its value."
       );
+      return target;
+    }
+    if (
+      ts.isClassElement(target) &&
+      !ts.isMethodDeclaration(target) &&
+      !ts.isAccessor(target) &&
+      !ts.isPropertyDeclaration(target)
+    ) {
+      ctx.reportError(decorator, "@cfgAttr goes on a method, an accessor or a field of a class.");
       return target;
     }
     // Only this signature or body would go: the others would stay.

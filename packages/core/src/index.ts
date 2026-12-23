@@ -236,6 +236,7 @@ export {
   isRemoveExpression,
   getRemoveComment,
   isJSDocTagAtLineStart,
+  jsDocTagPosition,
   deriveTagNames,
   parseDeriveList,
   type JsValueContext,
@@ -249,6 +250,7 @@ export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-import
 
 // The literal arguments of a JSDoc macro tag
 export {
+  isJSDocTagWithoutList,
   isJSDocTagDecorator,
   readJSDocTagArguments,
   type JSDocTagArguments,

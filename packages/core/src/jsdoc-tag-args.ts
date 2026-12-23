@@ -19,6 +19,8 @@ export interface JSDocTagArguments {
   readonly args: readonly ts.Expression[];
   /** Was an argument list written, `@effect(...)` rather than `@effect` or prose? */
   readonly written: boolean;
+  /** Where the list ends in the file, after its `)`. */
+  readonly end?: number;
   /** What a tag can't hold, and a node at its place in the file to report it at. */
   readonly problem?: { readonly message: string; readonly at: ts.Node };
 }
@@ -30,6 +32,18 @@ export interface JSDocTagArguments {
  */
 export function isJSDocTagDecorator(decorator: ts.Decorator): boolean {
   return !isSyntheticNode(decorator) && isSyntheticNode(decorator.expression);
+}
+
+/**
+ * Is `decorator` made from a JSDoc tag with no list directly after its name,
+ * `@effect Clears the cache.`? For a macro whose name is also a word people
+ * write in documentation.
+ */
+export function isJSDocTagWithoutList(decorator: ts.Decorator, file: ts.SourceFile): boolean {
+  return (
+    isJSDocTagDecorator(decorator) &&
+    !/^@[^\s(]+\(/.test(file.text.slice(decorator.pos, decorator.end))
+  );
 }
 
 const NONE: JSDocTagArguments = { args: [], written: false };
@@ -55,7 +69,8 @@ export function readJSDocTagArguments(tag: ts.JSDocTag): JSDocTagArguments {
   if (!reader.at(ts.SyntaxKind.OpenParenToken)) return NONE;
   const spaced = text[start] !== "(";
   try {
-    return { args: reader.list(ts.SyntaxKind.CloseParenToken), written: true };
+    const args = reader.list(ts.SyntaxKind.CloseParenToken);
+    return { args, written: true, end: reader.tokenEnd };
   } catch (error) {
     if (!(error instanceof NotLiteral)) throw error;
     if (spaced) return NONE;
@@ -98,6 +113,10 @@ class ArgumentReader {
 
   at(kind: ts.SyntaxKind): boolean {
     return this.scanner.getToken() === kind;
+  }
+
+  get tokenEnd(): number {
+    return this.scanner.getTokenEnd();
   }
 
   private next(): void {
@@ -248,9 +267,11 @@ class ArgumentReader {
     const problem = !written
       ? "an argument is missing"
       : `\`${written.replace(/\s*\n\s*\*?\s*/g, " ")}\` isn't one`;
-    const quote = /^[A-Za-z_$][\w$.-]*$/.test(written)
-      ? ` If it is text, quote it: "${written}".`
-      : "";
+    const isName = /^[A-Za-z_$][\w$.-]*$/.test(written);
+    const quote =
+      isName && written !== "null" && written !== "undefined"
+        ? ` If it is text, quote it: "${written}".`
+        : "";
     throw new NotLiteral(
       `A JSDoc tag can pass only string, number and boolean literals, and objects and lists of them, ` +
         `and ${problem}.${quote} For any other expression, write @${tagName} as a decorator on a class ` +

@@ -65,7 +65,7 @@ decorator form.
 
 ### A JSDoc tag must start its own comment line
 
-A tag only triggers a macro when it begins a line of the comment:
+A tag only triggers a macro when it begins a line of the comment directly above the declaration:
 `/** @derive(Eq) */` or ` * @derive(Eq)` on its own line. A tag mentioned
 mid-sentence (`/** Derives @derive(Eq) for you */`) or inside a fenced code
 example in the comment is treated as prose and does nothing, so documentation
@@ -74,6 +74,14 @@ fence ends at the next line-start tag, as in any JSDoc: a ` * @derive(Eq)` line
 after an example's code is a real tag, so fence example code that shows one. On a declaration `@derive` can't apply to (the `const` of a derive macro
 you are writing), a `@derive(X)` line followed by more text,
 `@derive(Read) — derives a Read instance`, is documentation too.
+
+Three positions run nothing. The first two give a warning when the tag has its arguments
+in parentheses and its macro takes them ([below](#arguments-in-a-tag)):
+
+- after text on the same line: `/** Dev only. @cfgAttr("debug") */`;
+- after another tag on the same line: `/** @pure @effect("io") */`;
+- in a comment that TypeScript doesn't attach to the declaration, such as one on the line of the
+  `{` before it: `class A { /** @cfgAttr("debug") */ f() {} }`. Start a new line after the `{`.
 
 A `@derive` tag's list is the parenthesized names, or the comma-separated names that start the
 tag (`@derive Eq, Clone`). Text after the list, on the same line or the lines below it, is
@@ -105,7 +113,9 @@ method or property runs no macro (`@op`, which `@typeclass` reads, is not one).
 
 ### Arguments in a tag
 
-A tag passes string, number and boolean literals to its macro, and objects and lists of them:
+Some macros take arguments in their tag: `@cfgAttr`, `@effect`, `@decidable`, and any macro that
+[says so](/writing-macros/attribute-macros#arguments-in-a-jsdoc-tag). They can be string, number and boolean
+literals, and objects and lists of them:
 
 ```typescript
 import "typesugar";
@@ -125,7 +135,8 @@ a name, a call, a function, a template with `${…}`, `null` or `undefined`. Pas
 class or class member, or use a function call such as `cfg(condition, value)`. The macro doesn't run
 until the error is fixed.
 
-These tags have a syntax of their own: `@derive`, `@typeclass`, `@impl`, `@opaque` and `@adt`.
+For any other macro, the text after the tag is documentation: `/** @tailrec(see below) */` is
+`/** @tailrec */`. `@derive`, `@typeclass`, `@impl`, `@opaque` and `@adt` each read their own text.
 
 ## Why TS1206 happens
 

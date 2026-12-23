@@ -179,6 +179,12 @@ function dump() {}`,
     });
   });
 
+  it("reports a tag without parentheses on a class member too", () => {
+    for (const member of ["f() {}", "constructor() {}"]) {
+      expect(errors(`class C {\n/** @cfgAttr debug */\n${member}\n}`, true)).toHaveLength(1);
+    }
+  });
+
   it("leaves the tag of a macro that isn't loaded alone, whatever is in it", () => {
     expect(errors(`/** @schema(DB) */\ninterface Db {}`, true)).toEqual([]);
   });
