@@ -22,7 +22,10 @@
  *   a promise doesn't hold in a function that the promising one calls;
  * - a name in it may lead elsewhere: a file is gone, or the options are others;
  * - a macro reported something in it, and a file it imports, directly or not, has
- *   changed in any way: the cause may be gone.
+ *   changed in any way: the cause may be gone;
+ * - it imports, directly or not, a file that has changed in any way and that an
+ *   `@opaque` type's module is or imports: whether `Num(5)` is erased depends on the
+ *   body of `Num`, and `Five` on its value, and a file where neither was leaves no trace.
  *
  * What a file declares is its text without the bodies of functions that say what
  * they return, but with those bodies' contract blocks ({@link declaredText}). So
@@ -203,11 +206,16 @@ export class CrossFileEmitter {
       if (!found) behind.set(name, (found = new Set(builder.getAllDependencies(files.get(name)!))));
       return found;
     };
+    const erased = new Set(
+      [...files.values()]
+        .filter((f) => !f.isDeclarationFile && f.text.includes("@opaque"))
+        .flatMap((f) => [...filesBehind(f.fileName)].filter((name) => text.has(name)))
+    );
     return ({ fileName }) => {
       const expansion = this.expansions.get(fileName);
       if (!expansion) return isAlone;
       if (isAnywhere || (isAlone && text.has(fileName))) return true;
-      if (some(typed, filesBehind(fileName))) return true;
+      if (some(typed, filesBehind(fileName)) || some(erased, filesBehind(fileName))) return true;
       const { reads, hasErrors } = expansion;
       if (hasErrors && some(text, filesBehind(fileName))) return true;
       if (!reads) return false;

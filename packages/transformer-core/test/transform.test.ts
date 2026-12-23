@@ -274,6 +274,26 @@ describe("transformCode", () => {
     });
   });
 
+  describe("strictOutput", () => {
+    // Nothing in the module that declares the type is erased, so the file comes
+    // out as it went in, and `Num(3).value` reads undefined.
+    it("checks a file that nothing changed", () => {
+      const code = `import "typesugar";
+/** @opaque number */
+export interface Num { readonly value: number }
+export function Num(n: number): Num { return n as unknown as Num; }
+export const three = Num(3).value;
+`;
+      const codes = (strictOutput: boolean) => {
+        const result = transformCode(code, { fileName: "/x/own.ts", strictOutput });
+        expect(result.changed).toBe(false);
+        return result.diagnostics.map((d) => d.code).filter((c) => c === 9228);
+      };
+      expect(codes(false)).toEqual([]);
+      expect(codes(true)).toEqual([9228]);
+    });
+  });
+
   describe("custom compiler options", () => {
     it("should accept custom compiler options", () => {
       const code = `const x: number = 1;`;
