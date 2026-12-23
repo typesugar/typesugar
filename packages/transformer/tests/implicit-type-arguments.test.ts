@@ -23,7 +23,7 @@ export const showString: Show<string> = { show: (a) => "str:" + a };
 `;
 
 /** Transform every file in one program; errors per file, and the emitted code. */
-function transform(files: Files) {
+function transform(files: Files, { strict = true } = {}) {
   const sources: Files = { "show.ts": SHOW, ...files };
   const text: Files = {};
   for (const [name, code] of Object.entries(sources)) text[`${ROOT}/${name}`] = code;
@@ -31,7 +31,7 @@ function transform(files: Files) {
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
+    strict,
     noEmit: true,
     skipLibCheck: true,
   };
@@ -733,6 +733,35 @@ export const r = put(1, { some: true, value: 2 } as Opt<unknown>);
     expect(errors[0]).toContain("Sink<number, unknown>");
   });
 
+  it("two type parameters: an unknown in a declared type fixes the type too", () => {
+    const { errors } = transform({
+      "main.ts": `import { implicit } from "typesugar";
+interface Row { v: unknown }
+interface Sink<A, B> { put(a: A, b: B): string }
+/** @impl Sink<number, string> */
+export const sink: Sink<number, string> = { put: (a, b) => a + b.trim() };
+function put<A, B>(a: A, w: { v: B }, C: Sink<A, B> = implicit()): string { return C.put(a, w.v); }
+const row: Row = { v: 5 };
+export const r = put(1, row);
+`,
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain("Sink<number, unknown>");
+  });
+
+  it("two type parameters: an instance without an annotation that gives a record", () => {
+    const r = results(`import { implicit } from "typesugar";
+interface Group<A, B> { by(a: A): Record<string, B> }
+/** @impl Group<number, string> */
+export const group = { by: (a: number): Record<string, string> => ({ k: "g" + a }) };
+function by<A, B>(a: A, G: Group<A, B> = implicit()): Record<string, B> { return G.by(a); }
+const one: number = 1;
+const all: Record<string, string> = by(one);
+export const r = all.k;
+`);
+    expect(r).toBe("g1");
+  });
+
   it("two type parameters: a member that isn't followed counts beside one that is", () => {
     const { errors } = transform({
       "main.ts": `import { implicit } from "typesugar";
@@ -888,6 +917,9 @@ export const r = outer("a", "b", { show: () => "S" }, { show: () => "T" });
     ["any", "item({ v: JSON.parse(JSON.stringify(a)) })"],
     ["a list of any", "list(JSON.parse(JSON.stringify([a])) as any[])", "Show<A[]>"],
     ["any, for a parameter that is a list", "first(JSON.parse(JSON.stringify([a])))"],
+    ["any, for a list before an a?: A that is left out", "most(JSON.parse(JSON.stringify([a])))"],
+    ["any in a record", "last({ k: a } as Record<string, any>)"],
+    ["any in a readonly object", "ro({ v: a as any })"],
   ])("a value inside another of type %s, with a warning", (_what, call, wanted = "Show<A>") => {
     const t = transform({
       "main.ts": `${HEAD}
@@ -895,6 +927,9 @@ function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
 function item<A>(o: { v: A }, S: Show<A> = implicit()): string { return S.show(o.v); }
 function first<A>(xs: readonly A[], S: Show<A> = implicit()): string { return S.show(xs[0]); }
 function list<A>(xs: A[], S: Show<A[]> = implicit()): string { return S.show(xs); }
+function most<A>(xs: A[], a?: A, S: Show<A> = implicit()): string { return S.show(xs[0]); }
+function last<A>(o: Record<string, A>, S: Show<A> = implicit()): string { return S.show(o.k); }
+function ro<A>(o: Readonly<{ v: A }>, S: Show<A> = implicit()): string { return S.show(o.v); }
 function outer<A>(a: A, S: ${wanted}): string;
 function outer<A>(a: A, S: ${wanted} = implicit()): string { return ${call}; }
 export const r = outer("x", { show: (a: unknown) => "mine:" + a });
@@ -903,6 +938,32 @@ export const r = outer("x", { show: (a: unknown) => "mine:" + a });
     expect(t.errors).toEqual([]);
     expect(t.messages).toContain("without knowing that it is the right one");
     expect(run(t.code).r).toBe("mine:x");
+  });
+
+  it.each([
+    ["a constant without one", "opt(none)", true],
+    ["an object literal without one", "opt({ some: false })", true],
+    ["an empty set", "set(new Set<never>())", true],
+    ["an empty list, without strictNullChecks", "list([])", false],
+  ])("a value that has no A in it: %s", (_what, call, strict) => {
+    const t = transform(
+      {
+        "main.ts": `${HEAD}
+type Opt<T> = { some: true; v: T } | { some: false };
+const none: Opt<never> = { some: false };
+function opt<A>(x: Opt<A>, S: Show<A> = implicit()): string { return S.show(null as any); }
+function set<A>(x: Set<A>, S: Show<A> = implicit()): string { return S.show(null as any); }
+function list<A>(x: A[], S: Show<A> = implicit()): string { return S.show(null as any); }
+function outer<A>(a: A, S: Show<A>): string;
+function outer<A>(a: A, S: Show<A> = implicit()): string { return ${call}; }
+export const r = outer("x", { show: () => "mine" });
+`,
+      },
+      { strict }
+    );
+    expect(t.errors).toEqual([]);
+    expect(t.messages).not.toContain("without knowing");
+    expect(run(t.code).r).toBe("mine");
   });
 
   it("a value of type any inside another is an error when an instance for any is in scope too", () => {
@@ -1131,6 +1192,8 @@ export const r = ${call};
     ["Box<Note>", "a: A, E: Eq<Box<A>>", "g(memo)", "Box<Memo>"],
     ["Note", "o: { v: A }, E: Eq<A>", "g({ v: memo })", "Memo"],
     ["Note", "xs: A[], E: Eq<A>", "g([memo])", "Memo"],
+    ["Note", "xs: A[], a?: A, E: Eq<A>", "g([memo])", "Memo"],
+    ["Note", "a?: A, E: Eq<A>", "g(memo)", "Memo"],
     ["Note", "get: () => A, E: Eq<A>", "g(() => memo)", "Memo"],
     ["Note", "a: Memo, E: Eq<Memo>", "g(memo)", "Memo"],
   ])("%s isn't used by f<A>(%s)", (type, parameter, call, wanted) => {

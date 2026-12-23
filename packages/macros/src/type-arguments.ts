@@ -170,8 +170,9 @@ type Actual = ts.Type | null | undefined;
 /**
  * Walk `declared` and `actual` in step (`{ v: A }` and `{ v: number }`), and
  * report each type parameter `declared` has with the type in its place in
- * `actual`. `taken` is true for what goes in: a parameter's type. For what a
- * mapped or conditional type has (`Partial<A>`), only `notFollowed` is called.
+ * `actual`. `taken` is true for what goes in: a parameter's type. For a
+ * conditional type, and a mapped type that has no known members (`Partial<A>`,
+ * unlike `Record<string, A>`), only `notFollowed` is called.
  */
 export function matchTypeParameters(
   checker: ts.TypeChecker,
@@ -188,17 +189,19 @@ export function matchTypeParameters(
     return report(declared, actual, taken);
   }
   if (hasNoTypeParameters(declared)) return;
-  if (depth > 5 || declared.flags & ts.TypeFlags.Instantiable || isMapped(declared)) {
-    return notFollowed?.();
-  }
+  if (depth > 5 || declared.flags & ts.TypeFlags.Instantiable) return notFollowed?.();
   // A type that holds itself (`then<C>(…): Q<A, C>` in `Q<A, B>`) has the same
   // members again, and one with many methods has them that many times over.
   const { symbol } = declared;
   const within = symbol && isTypeReference(declared) ? new Set([...inside, symbol]) : inside;
   const any = actual && actual.flags & ts.TypeFlags.Any ? actual : undefined;
+  let reported = false;
+  const say: typeof report = (...said) => {
+    reported = true;
+    report(...said);
+  };
   const walk = (d: ts.Type | undefined, a: Actual, inwards = taken): void => {
-    if (d)
-      matchTypeParameters(checker, d, any ?? a, report, inwards, depth + 1, within, notFollowed);
+    if (d) matchTypeParameters(checker, d, any ?? a, say, inwards, depth + 1, within, notFollowed);
   };
   if (declared.isUnionOrIntersection()) {
     const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
@@ -226,6 +229,7 @@ export function matchTypeParameters(
     if (symbol && inside.has(symbol)) return;
   }
   matchMembers(checker, declared, actual, walk, taken);
+  if (isMapped(declared) && !reported) notFollowed?.();
 }
 
 function isMapped(type: ts.Type): boolean {
@@ -358,6 +362,8 @@ export interface WantedArgument {
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
    */
   readonly by: "call" | "any" | "nothing";
+  /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
+  readonly empty?: boolean;
 }
 
 /**

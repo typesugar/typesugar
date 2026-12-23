@@ -94,6 +94,31 @@ function outer<A>(xs: { json(): any }[], S: Show<A> = implicit()) {
     expect(errorsOf(code)).toEqual([expect.stringContaining("No instance found for `Show<any>`")]);
   });
 
+  it.each([
+    ["one of two type arguments", "r: Two<A, E>", "b << r"],
+    ["a value with a fallback of another type", "p: Promise<A>, q: Promise<string>", "b << p || q"],
+    ["an alias of a list in a promise", "p: Many<A>", "b << p"],
+    [
+      "a variable that is assigned again",
+      "p: Promise<A>, x: any",
+      "b << p",
+      "let v = b; v = x;",
+      "v",
+    ],
+  ])("a binding from %s isn't taken for A or E", (_what, params, bind, first = "", value = "b") => {
+    const { code } = transformShared(`${HEAD}
+import type { FlatMap } from "@typesugar/std";
+type Many<A> = Promise<A[]>;
+declare class Two<A, E> { ok: A; error: E; map<B>(f: (a: A) => B): Two<B, E>; flatMap<B>(f: (a: A) => Two<B, E>): Two<B, E> }
+/** @impl FlatMap<Two> */
+const flatMapTwo = { map: (fa: any, f: any) => fa.map(f), flatMap: (fa: any, f: any) => fa.flatMap(f) };
+function outer<A, E>(${params}, S: Show<A> = implicit(), T: Show<E> = implicit()) {
+  return let: { ${bind}; } yield: { (() => { ${first} return one(${value}); })() }
+}
+`);
+    expect(code).toContain(`_any_0__(${value})`);
+  });
+
   it("a variable of type any beside a binding, inside an object", () => {
     const outer = outerOf("A[]", "item({ v: other, w: b })");
     expect(errorsOf(HEAD + outer)).toEqual([
@@ -112,6 +137,28 @@ function outer<A extends string>(xs: string[], a: A, S: Show<A> = implicit()) {
 `;
     expect(transformShared(HEAD + outer).code).not.toContain("item({ v: b }, S)");
     expect(errorsOf(NO_ANY + outer)).toHaveLength(1);
+  });
+
+  it("a binding of a type that extends another gets the instance for its own", () => {
+    const { code, diagnostics } = transformShared(`${NO_ANY}
+function outer<A, B extends A>(bs: B[], S: Show<A> = implicit(), T: Show<B> = implicit()) {
+  return let: { b << bs; } yield: { item({ v: b }) }
+}
+`);
+    expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(code).toContain("item({ v: b }, T)");
+  });
+
+  it("a call that is specialized in the block keeps its parameter's type", () => {
+    const { code, diagnostics } = transformShared(`${NO_ANY}
+/** @impl Show<string> */
+const showString: Show<string> = { show: (a) => "str:" + a };
+function outer(xs: string[]) {
+  return let: { b << xs; } yield: { item({ v: b + "!" }) }
+}
+`);
+    expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(code).toMatch(/\(o: \{\s*v: string;\s*\}\) =>/);
   });
 
   it("bindings of two type parameters each get their own instance", () => {

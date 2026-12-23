@@ -1378,9 +1378,10 @@ export interface InstantiatedAnnotations {
  * declared type against its type at the call ({@link bindTypeParameters}),
  * and substituted into the annotations.
  *
- * An annotation that names a type parameter whose type isn't known (or can't
- * be written as a type node at the call) is left out of the result, and the
- * copy drops it, as it always did. Undefined when there is nothing to
+ * A parameter whose annotation names a type parameter in a place that isn't
+ * read (`o: { v: A }`) gets the type it has at the call. An annotation that
+ * can't be written as a type node there is left out of the result, and the copy
+ * drops it. Undefined when there is nothing to
  * instantiate, or no real call to read the types at.
  */
 function instantiatedAnnotations(
@@ -1455,6 +1456,13 @@ function instantiatedAnnotations(
     for (const { p, i } of named) {
       const node = substitute(p.type!);
       if (node) out.params.set(i, node);
+      else if (sig.parameters[i]) {
+        const t = checker.getTypeOfSymbolAtLocation(sig.parameters[i], call);
+        const whole = typeNodeAt(checker, ctx.factory, t, call);
+        if (!whole) continue;
+        out.params.set(i, whole);
+        key.push(`${i}:${checker.typeToString(t, undefined, ts.TypeFormatFlags.NoTruncation)}`);
+      }
     }
     if (returnNamed) out.returnType = substitute(fn.type!);
     return out;

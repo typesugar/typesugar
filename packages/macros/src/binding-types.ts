@@ -106,9 +106,9 @@ export class BindingTypes {
     this.names.set(from, undefined);
     const type = ts.isBinaryExpression(from)
       ? this.typeOfBinding(from)
-      : ts.isVariableDeclaration(from) && !from.type && from.initializer
+      : ts.isVariableDeclaration(from) && !from.type && from.initializer && isConst(from)
         ? this.typeOf(from.initializer)
-        : ts.isParameter(from) && !from.type
+        : ts.isParameter(from) && !from.type && !from.initializer && !from.dotDotDotToken
           ? this.typeOfCallbackParameter(from)
           : undefined;
     this.names.set(from, type);
@@ -116,13 +116,17 @@ export class BindingTypes {
   }
 
   /** `b` in `b << value`, one of what `value` holds, and in `b = value`. */
-  private typeOfBinding({ operatorToken, right }: ts.BinaryExpression): ts.Type | undefined {
-    const type = this.typeOf(right);
-    if (!type || operatorToken.kind === ts.SyntaxKind.EqualsToken) return type;
-    const args =
-      type.aliasTypeArguments ??
-      (isTypeReference(type) ? this.checker.getTypeArguments(type) : undefined);
-    return type.getNumberIndexType() ?? args?.[args.length - 1];
+  private typeOfBinding(binding: ts.BinaryExpression): ts.Type | undefined {
+    const type = this.typeOf(binding.right);
+    if (!type || binding.operatorToken.kind === ts.SyntaxKind.EqualsToken) return type;
+    if (hasFallback(binding)) return undefined;
+    // Which of two type arguments a value holds (`Result<A, E>`, `Either<E, A>`) isn't known here.
+    const args = isTypeReference(type)
+      ? this.checker.getTypeArguments(type)
+      : isOwnAlias(type.aliasSymbol)
+        ? type.aliasTypeArguments
+        : undefined;
+    return type.getNumberIndexType() ?? (args?.length === 1 ? args[0] : undefined);
   }
 
   /** `x` in `b.map((x) => f(x))`. */
@@ -143,6 +147,28 @@ export class BindingTypes {
       return own && checker.getTypeOfSymbol(own);
     });
   }
+}
+
+function isConst({ parent }: ts.VariableDeclaration): boolean {
+  return (parent.flags & ts.NodeFlags.Const) !== 0;
+}
+
+/** Is `binding` the left of `b << value ?? other`, whose `other` may hold another type? */
+function hasFallback(binding: ts.BinaryExpression): boolean {
+  const { BarBarToken, QuestionQuestionToken } = ts.SyntaxKind;
+  let { parent } = binding;
+  while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  return (
+    ts.isBinaryExpression(parent) &&
+    (parent.operatorToken.kind === BarBarToken ||
+      parent.operatorToken.kind === QuestionQuestionToken)
+  );
+}
+
+/** Not for `type Many<A> = Option<A[]>`: a value of it holds an `A[]`, not an `A`. */
+function isOwnAlias(alias: ts.Symbol | undefined): boolean {
+  const declaration = alias?.declarations?.find(ts.isTypeAliasDeclaration);
+  return declaration !== undefined && !ts.isTypeReferenceNode(declaration.type);
 }
 
 /**
