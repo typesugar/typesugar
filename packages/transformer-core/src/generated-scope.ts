@@ -13,7 +13,7 @@
  */
 
 import * as ts from "typescript";
-import type { MacroContextImpl } from "@typesugar/core";
+import { type MacroContextImpl, isSyntheticNode } from "@typesugar/core";
 
 interface Frame {
   /** Names declared here in generated code, each with the nodes that spell it. */
@@ -103,6 +103,21 @@ export class GeneratedScopes {
       if (source && symbol?.declarations?.some((d) => isWithin(d, source))) return false;
     }
     return false;
+  }
+
+  /** {@link binds} for the name that `receiver` starts with: `price` in `price.a[0]!`. */
+  bindsRootOf(receiver: ts.Expression, checker: ts.TypeChecker): boolean {
+    let e = receiver;
+    while (
+      ts.isPropertyAccessExpression(e) ||
+      ts.isElementAccessExpression(e) ||
+      ts.isNonNullExpression(e) ||
+      ts.isParenthesizedExpression(e)
+    ) {
+      e = e.expression;
+    }
+    if (!ts.isIdentifier(e) || isSyntheticNode(e)) return false;
+    return this.binds(e, checker.getSymbolAtLocation(e));
   }
 }
 

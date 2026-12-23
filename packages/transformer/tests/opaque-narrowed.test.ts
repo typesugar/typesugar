@@ -274,6 +274,71 @@ export const r = (o: Opt<number>) => (isSome(o) ? o.map((x) => x + 1) : null);\n
     expect(pipeline.strictTypecheck().map((d) => d.code)).toEqual([]);
   });
 
+  // The checker's `a` is the outer variable, the expansion's the one `let:` binds.
+  describe("a name that a macro binds as well", () => {
+    const bound = (outer: string, rows: string, body: string, args: string): string =>
+      `import "@typesugar/std/syntax/do";
+const out: unknown[] = [];
+const f = (rows: ${rows}, a: ${outer}) => { let: { a << rows; } yield: { out.push(${body}) } };
+f(${args});
+export const r = out;`;
+
+    it.each([
+      [
+        "a branded receiver's method",
+        bound(
+          "Opt<number> & Brand",
+          "number[][]",
+          "a.map((x: number) => x + 1)",
+          "[[1, 2]], 5 as any"
+        ),
+        [[2, 3]],
+        [],
+      ],
+      [
+        "a narrowed receiver's method",
+        `import "@typesugar/std/syntax/do";
+const out: unknown[] = [];
+const f = (rows: number[][], a: Opt<number>) => {
+  if (!isSome(a)) return;
+  let: { a << rows; } yield: { out.push(a.map((x) => x + 1)) }
+};
+f([[1, 2]], some(5));
+export const r = out;`,
+        [[2, 3]],
+        [],
+      ],
+      [
+        "a branded receiver's accessor",
+        bound("Box<number> & Brand", "{ value: number }[]", "a.value", "[{ value: 7 }], 5 as any"),
+        [7],
+        [],
+      ],
+      [
+        "an accessor of the same type",
+        bound("Box<number>", "Box<number>[]", "a.value", "[box(7)], box(5)"),
+        [7],
+        [],
+      ],
+      [
+        "a method of the same type",
+        bound("Box<number>", "Box<number>[]", "a.twice()", "[box(7)], box(5)"),
+        ["boxes 7"],
+        [],
+      ],
+      [
+        "an accessor another type has too",
+        bound("Box<number>", "{ value: number }[]", "a.value", "[{ value: 7 }], box(5)"),
+        [{ value: 7 }],
+        ["TS9228"],
+      ],
+    ])("%s", (_name, body, value, errors) => {
+      const { code, expanded } = compile(body);
+      expect(run(code), code).toEqual(value);
+      expect(expanded, code).toEqual(errors);
+    });
+  });
+
   it.each([
     ["a value it doesn't take", `(n: Num<string> & Brand) => n.sum()`, /sum\(n\)/, ["TS2345"]],
     [

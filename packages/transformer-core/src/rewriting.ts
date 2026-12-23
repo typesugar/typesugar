@@ -70,6 +70,7 @@ import {
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
+import { generatedScopesOf } from "./generated-scope.js";
 // Circular with method-sugar.ts (which imports buildInstanceReferenceExpression
 // from here); both bindings are only used at call time.
 import { inferMethodSugarCallType } from "./method-sugar.js";
@@ -1920,6 +1921,7 @@ export function tryRewriteOpaqueMethodCall(
   if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
     // The companion function takes no `undefined` for a short circuit.
     if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
+    if (generatedScopesOf(ctx).bindsRootOf(receiver, ctx.typeChecker)) return undefined;
     if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
   }
 

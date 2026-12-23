@@ -27,6 +27,7 @@ import {
   erasedValueOf,
   exponentBase,
   getMemberRewrites,
+  getTypeRewriteForType,
   isErased,
   parenthesizedErasure,
   preserveSourceMap,
@@ -44,6 +45,8 @@ import { isInDefiningModule, isProgramNode, programTypeRewrites } from "./rewrit
 interface AccessorErasure {
   readonly entry: TypeRewriteEntry;
   readonly accessor: AccessorRewrite;
+  /** The receiver's type is a branded or constrained one or a union, not the erased type itself. */
+  readonly isDerived: boolean;
 }
 
 /**
@@ -64,11 +67,6 @@ function accessorErasureOf(ctx: MacroContextImpl, node: ts.Node): AccessorErasur
   if (!rewrites.some((e) => e.accessors?.has(node.name.text))) return undefined;
   if (!isProgramNode(node.expression)) return undefined;
   if (node.expression.kind === ts.SyntaxKind.SuperKeyword) return undefined;
-  // Whether `b?.value` is `undefined` or the value's own `null` depends on what
-  // `b` is, and the checker's `b` is another variable. Left, it is a TS9228.
-  if (node.flags & ts.NodeFlags.OptionalChain && isOfMacroBoundName(ctx, node.expression)) {
-    return undefined;
-  }
   let cache = decisions.get(ctx.program);
   if (!cache || cache.rewrites !== rewrites) {
     cache = { rewrites, byNode: new WeakMap() };
@@ -79,7 +77,17 @@ function accessorErasureOf(ctx: MacroContextImpl, node: ts.Node): AccessorErasur
     found = decide(ctx, node) ?? null;
     cache.byNode.set(node, found);
   }
-  return found ?? undefined;
+  if (!found) return undefined;
+  // Where a macro binds the name too, the checker's `b` is another variable, and
+  // this one needn't have its brand, or its `null`. Left, it is a TS9228 if it is
+  // erased. A plain `b.value` is erased all the same, and a TS9228 if it isn't.
+  if (
+    (found.isDerived || node.flags & ts.NodeFlags.OptionalChain) &&
+    generatedScopesOf(ctx).bindsRootOf(node.expression, ctx.typeChecker)
+  ) {
+    return undefined;
+  }
+  return found;
 }
 
 function decide(
@@ -143,7 +151,12 @@ function erasureOfType(
       entry.accessors?.has(name) === true && !(entry.transparent && isInDefiningModule(ctx, entry))
   );
   // Several identity accessors all read the value itself.
-  const erasures = entries.map((entry) => ({ entry, accessor: entry.accessors!.get(name)! }));
+  const isDerived = getTypeRewriteForType(ctx.program, type) === undefined;
+  const erasures = entries.map((entry) => ({
+    entry,
+    accessor: entry.accessors!.get(name)!,
+    isDerived,
+  }));
   return erasures.length === 1 || erasures.every((e) => e.accessor.kind === "identity")
     ? erasures[0]
     : undefined;
@@ -339,24 +352,6 @@ function isCallee(node: ts.Expression): boolean {
     (ts.isCallExpression(parent) && parent.expression === child) ||
     (ts.isTaggedTemplateExpression(parent) && parent.tag === child)
   );
-}
-
-/**
- * Does generated code bind the name `price` in `price.value`, `price.a[0].value`,
- * where the source's checker takes it for another variable?
- */
-function isOfMacroBoundName(ctx: MacroContextImpl, receiver: ts.Expression): boolean {
-  let e = receiver;
-  while (
-    ts.isPropertyAccessExpression(e) ||
-    ts.isElementAccessExpression(e) ||
-    ts.isNonNullExpression(e) ||
-    ts.isParenthesizedExpression(e)
-  ) {
-    e = e.expression;
-  }
-  if (!ts.isIdentifier(e) || !isProgramNode(e)) return false;
-  return generatedScopesOf(ctx).binds(e, ctx.typeChecker.getSymbolAtLocation(e));
 }
 
 /** `b?.value` where `b` can be `null` and the value can't: `b` alone would give `null`. */

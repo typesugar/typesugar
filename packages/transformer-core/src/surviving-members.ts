@@ -13,6 +13,9 @@
  * checker to its declaration, and that declaration to the one of the program
  * the macros saw (A), whose type-rewrite index says which types are erased.
  * B's own index can't: an `@adt` alias is already expanded there.
+ *
+ * The opposite is reported too: an accessor erased by the type of another
+ * variable, where the value is no erased one and has the member (`isLost`).
  */
 
 import * as ts from "typescript";
@@ -204,11 +207,34 @@ export function survivingMemberDiagnostics(
         return;
       }
       if (suppressedInPlace(sf, start)) return;
-      out.push(diagnosticAt(sf, nameNode, name, found));
+      out.push(diagnosticAt(sf, nameNode, survivorMessage(name, found)));
+    };
+
+    /**
+     * Was `n` erased from a value that has the member at run time? A macro can
+     * bind a name that the checker of A takes for another variable.
+     */
+    const isLost = (n: ts.PropertyAccessExpression): boolean => {
+      const name = n.name.text;
+      if (!gone.has(n) || !erased.accessors.has(name)) return false;
+      const type = checker.getNonNullableType(checker.getTypeAtLocation(n.expression));
+      if (!checker.getPropertyOfType(type, name)) return false;
+      return (type.isUnion() ? type.types : [type]).some((part) => {
+        let isErased = false;
+        forEachTypeWithin(checker, part, (t) => {
+          isErased ||= erasedTypeOf(t)?.entry.accessors?.has(name) === true;
+          return isErased;
+        });
+        return !isErased;
+      });
     };
 
     const visit = (n: ts.Node): void => {
-      if (ts.isPropertyAccessExpression(n)) {
+      if (ts.isPropertyAccessExpression(n) && isLost(n)) {
+        if (!suppressedInPlace(sf, n.name.getStart(sf))) {
+          out.push(diagnosticAt(sf, n.name, lostMessage(n.name.text)));
+        }
+      } else if (ts.isPropertyAccessExpression(n)) {
         check(n, n.name.text, () => checker.getTypeAtLocation(n.expression));
       } else if (ts.isElementAccessExpression(n) && ts.isStringLiteralLike(n.argumentExpression)) {
         check(n, n.argumentExpression.text, () => checker.getTypeAtLocation(n.expression));
@@ -271,9 +297,11 @@ function isAssignmentPattern(n: ts.Node): boolean {
 function erasedTypesOf(A: ts.Program): {
   byDeclaration: ReadonlyMap<ts.Node, ErasedType>;
   names: ReadonlySet<string>;
+  accessors: ReadonlySet<string>;
 } {
   const byDeclaration = new Map<ts.Node, ErasedType>();
   const names = new Set<string>();
+  const accessors = new Set<string>();
   const checker = A.getTypeChecker();
   const add = (declarations: readonly ts.Node[], type: ErasedType): void => {
     for (const name of type.members.keys()) names.add(name);
@@ -298,7 +326,10 @@ function erasedTypesOf(A: ts.Program): {
     const members = new Map<string, Member>();
     if (ts.isInterfaceDeclaration(declaration)) {
       if (symbol) for (const name of memberNames(symbol)) members.set(name, "unmapped");
-      for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
+      for (const name of entry.accessors?.keys() ?? []) {
+        members.set(name, "rewritten");
+        accessors.add(name);
+      }
       for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
       add(declarations, { entry, declaration, kind: "@opaque", members });
       continue;
@@ -324,7 +355,7 @@ function erasedTypesOf(A: ts.Program): {
       }
     }
   }
-  return { byDeclaration, names };
+  return { byDeclaration, names, accessors };
 }
 
 /**
@@ -420,18 +451,24 @@ function isUnchecked(file: ts.SourceFile): boolean {
 // The diagnostic
 // ---------------------------------------------------------------------------
 
-function diagnosticAt(
-  file: ts.SourceFile,
-  node: ts.Node,
-  member: string,
-  type: ErasedType
-): ts.Diagnostic {
-  const start = node.getStart(file);
+function survivorMessage(member: string, type: ErasedType): string {
   const values: Record<string, string> = {
     member,
     kind: type.kind,
     type: type.entry.typeName,
   };
+  return TS9228.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]);
+}
+
+function lostMessage(member: string): string {
+  return (
+    `'${member}' was erased as a member of an @opaque type, and the value it is read from has a ` +
+    `'${member}' of its own: a macro binds a name that another variable in scope has. Rename one`
+  );
+}
+
+function diagnosticAt(file: ts.SourceFile, node: ts.Node, messageText: string): ts.Diagnostic {
+  const start = node.getStart(file);
   return {
     file,
     start,
@@ -439,7 +476,7 @@ function diagnosticAt(
     category: ts.DiagnosticCategory.Error,
     code: TS9228.code,
     source: "typesugar",
-    messageText: TS9228.messageTemplate.replace(/\{(\w+)\}/g, (_, key: string) => values[key]),
+    messageText,
   };
 }
 
