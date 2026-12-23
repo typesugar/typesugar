@@ -536,7 +536,9 @@ typesugar init [options]
 3. Configures tsconfig.json
 4. Patches build configs
 5. Installs ts-patch and adds a `prepare` script for it (only needed if you build with a
-   patched `tsc`; `typesugar build` and the bundler plugins don't use it)
+   patched `tsc`; `typesugar build` and the bundler plugins don't use it). In a project on
+   TypeScript 7 or 5, where ts-patch and the editor plugin can't run typesugar, it sets up neither. On
+   7, where ts-patch fails every install, it takes an earlier `init`'s out of the `prepare` script
 6. Writes an example file (`src/typesugar-example.ts`)
 
 **Examples:**
@@ -608,7 +610,12 @@ typesugar doctor [options]
 **Checks performed:**
 
 - package.json exists
-- TypeScript installed and in the supported range `>=5.9.0 <7.0.0` (fails on TypeScript 7, warns below 5.9)
+- TypeScript version: warns if the project's own is older than 6, or is 7 and something in the
+  project needs 6 (the editor plugin in `tsconfig.json`, ts-patch, ts-loader)
+- On TypeScript 7, scripts that run ts-patch, which crashes there: the project's, and its
+  workspace root's if the TypeScript is installed there
+- Macro packages from outside typesugar: warns if this Node.js can't run them next to
+  TypeScript 7
 - tsconfig.json exists
 - Language service plugin configured
 - Transformer plugin configured, ts-patch installed, ts-patch active (TypeScript patched) and
@@ -638,7 +645,7 @@ typesugar doctor --verbose
 
 ```
 ✓ package.json exists
-✓ TypeScript installed
+✓ TypeScript version
 ✓ tsconfig.json exists
 ✓ Transformer plugin configured
 ✓ Language service plugin configured
@@ -677,6 +684,10 @@ resolves it. Macro packages reached by a relative path outside `node_modules` (a
 directory, a workspace sibling imported by path) are project code: they load without
 approval and are never listed (see
 [What typesugar trusts](../SECURITY.md#what-typesugar-trusts)).
+
+A package that names another package's macros is listed with that package:
+`acme-ui (runs the macros of acme-engine)`. Approving `acme-ui` runs the macros of
+`acme-engine`.
 
 **Options:**
 

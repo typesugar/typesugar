@@ -29,6 +29,7 @@ import {
   TypeclassRefSet,
   getTypeRewriteForType,
   isDiagnosticSuppressionAuditEnabled,
+  isErrorType,
   isSyntheticNode,
   rewrittenArgumentCount,
   globalResolutionScope,
@@ -2675,7 +2676,7 @@ function alwaysTakesACase(sw: ts.SwitchStatement, checker: ts.TypeChecker): bool
   const type = checker.getTypeAtLocation(sw.expression);
   const { String, Number, BigInt } = ts.TypeFlags;
   if (type.isUnion() || type.flags & (String | Number | BigInt)) return true;
-  if ((type as { intrinsicName?: string }).intrinsicName === "error") return true;
+  if (isErrorType(type)) return true;
   if (type.flags & ts.TypeFlags.Any && !isDeclaredAny(sw.expression, checker)) return true;
   const isOpen = (t: ts.Type): boolean =>
     t.isUnionOrIntersection() ? t.types.some(isOpen) : (t.flags & OPEN_TYPES) !== 0;

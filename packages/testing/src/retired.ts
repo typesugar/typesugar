@@ -7,6 +7,7 @@ import * as ts from "typescript";
 import {
   addStatementAfterEdit,
   decoratorCallee,
+  isDecoratorCallable,
   isJSDocTagDecorator,
   isProgramFile,
   isSyntheticNode,
@@ -40,7 +41,7 @@ export function reportMockDecorator(
     form: "`@mock`",
     instead: `write \`${written}\``,
     help: `Delete \`@mock\`, and write \`${written}\` where the mock is used.`,
-    fix: callAfterFix(ctx.sourceFile, decorator, statement, !typeArguments),
+    fix: callAfterFix(ctx, decorator, statement, !typeArguments),
   });
 }
 
@@ -86,10 +87,11 @@ function testCasesFix(
     isProgramFile(ctx) &&
     !isSyntheticNode(test) &&
     returnsNothing(ctx.typeChecker, test) &&
+    !isOverloaded(ctx.typeChecker, test) &&
     // The titles list the values in the order of the parameters.
     elements.every((c, i) => isInOrder(c as ts.ObjectLiteralExpression, cases[i])) &&
     cases.every((c) => c.every((value, i) => isSameThere(ctx, value, test.parameters[i])));
-  return callAfterFix(ctx.sourceFile, decorator, statement, isSafe);
+  return callAfterFix(ctx, decorator, statement, isSafe);
 }
 
 /** The values of a case, `{ a: 1, b }`, for the parameters `names`; undefined unless it has just those. */
@@ -124,6 +126,8 @@ function isSameThere(
 ): boolean {
   return (
     isLiteral(value) &&
+    // A call that passes `undefined` gets the default.
+    !(parameter.initializer && value.getText(sourceFile) === "undefined") &&
     // A title shows the value as it is written.
     printFixNode(value, sourceFile) === value.getText(sourceFile) &&
     typeChecker.isTypeAssignableTo(
@@ -158,12 +162,18 @@ function returnsNothing(checker: ts.TypeChecker, test: ts.FunctionDeclaration): 
   return returned !== undefined && (returned.flags & ts.TypeFlags.Void) !== 0;
 }
 
+/** Has `test` signatures without a body? The call checks the cases against one of them. */
+function isOverloaded(checker: ts.TypeChecker, test: ts.FunctionDeclaration): boolean {
+  const symbol = checker.getSymbolAtLocation(test.name!);
+  return (symbol?.declarations ?? []).filter(ts.isFunctionDeclaration).length > 1;
+}
+
 /** Deletes `decorator`, and adds `statement` after what it is on. None for a tag. */
 function callAfterFix(
-  sf: ts.SourceFile,
+  { sourceFile: sf, typeChecker }: MacroContext,
   decorator: ts.Decorator,
   statement: ts.Statement,
-  safe: boolean
+  isSafe: boolean
 ): DiagnosticFix | undefined {
   const removal = isJSDocTagDecorator(decorator) ? undefined : removeDecoratorEdit(sf, decorator);
   if (!removal) return undefined;
@@ -171,7 +181,7 @@ function callAfterFix(
     id: "decorator-to-call",
     description: `Write ${printFixNode(decoratorCallee(decorator), sf)}(…) after the declaration`,
     preferred: true,
-    safe,
+    safe: isSafe && isDecoratorCallable(typeChecker, decorator),
     edits: [removal, addStatementAfterEdit(sf, decorator.parent, statement)],
   };
 }

@@ -7,6 +7,7 @@
 import * as ts from "typescript";
 import {
   decoratorCallee,
+  isDecoratorCallable,
   isSyntheticNode,
   printFixNode,
   removeDecoratorEdit,
@@ -16,6 +17,7 @@ import {
 } from "@typesugar/core";
 import {
   resolveServiceExpression,
+  serviceShape,
   serviceTagForm,
   type parseLayerDecoratorArgs,
 } from "./service-layer-index.js";
@@ -38,7 +40,7 @@ export function reportLayerDecorator(
     help:
       "Put the implementation in the call. The type arguments are the service, a list of the " +
       "services it requires, and the error it can fail with. A Context.Tag is `typeof Tag`.",
-    fix: callee ? layerFix(ctx.sourceFile, decorator, live, callee, layerType) : undefined,
+    fix: callee ? layerFix(ctx, decorator, live, callee, args, layerType) : undefined,
   });
 }
 
@@ -82,17 +84,36 @@ function entityName(e: ts.Expression): ts.EntityName | undefined {
   return left && ts.factory.createQualifiedName(left, e.name.text);
 }
 
+/**
+ * Does the call take `impl`, which the decorator doesn't check? An object literal
+ * is compared by its names: the call gives a type to its values.
+ */
+function fits(checker: ts.TypeChecker, service: ts.Expression, impl: ts.Expression): boolean {
+  const symbol = resolveServiceExpression(checker, service);
+  const shape = symbol && serviceShape(checker, symbol);
+  if (!shape) return false;
+  let value = impl;
+  while (ts.isParenthesizedExpression(value)) value = value.expression;
+  if (!ts.isObjectLiteralExpression(value)) {
+    return checker.isTypeAssignableTo(checker.getTypeAtLocation(value), shape);
+  }
+  const known = new Set(checker.getPropertiesOfType(shape).map((p) => p.name));
+  return checker
+    .getPropertiesOfType(checker.getTypeAtLocation(value))
+    .every((p) => known.has(p.name));
+}
+
 function layerFix(
-  sf: ts.SourceFile,
+  { sourceFile: sf, typeChecker }: MacroContext,
   decorator: ts.Decorator,
   live: ts.VariableDeclaration,
   callee: string,
+  { service }: LayerArgs,
   layerType: "succeed" | "effect" | "scoped"
 ): DiagnosticFix | undefined {
   const removal = removeDecoratorEdit(sf, decorator);
-  const { initializer: impl, parent: list } = live;
-  const isAlone = ts.isVariableDeclarationList(list) && list.declarations.length === 1;
-  if (!removal || !impl || isSyntheticNode(impl) || !isAlone) return undefined;
+  const { initializer: impl } = live;
+  if (!removal || !impl || isSyntheticNode(impl)) return undefined;
   const { fileName: file } = sf;
   const start = impl.getStart(sf);
   const { end } = impl;
@@ -102,7 +123,11 @@ function layerFix(
     preferred: true,
     // An Effect can require services that the decorator doesn't list, and can
     // fail: the call has to say so. An annotation may be the implementation's type.
-    safe: layerType === "succeed" && !live.type,
+    safe:
+      layerType === "succeed" &&
+      !live.type &&
+      isDecoratorCallable(typeChecker, decorator) &&
+      fits(typeChecker, service, impl),
     edits: [
       removal,
       { file, start, end: start, newText: `${callee}(` },

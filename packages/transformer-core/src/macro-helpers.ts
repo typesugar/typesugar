@@ -23,6 +23,7 @@ import {
   expandAttributeSources,
   sortSourcesByDependency,
   type AttributeDispatchHooks,
+  type AttributeExpansion,
   type AttributeSource,
 } from "./attribute-dispatch.js";
 import {
@@ -265,13 +266,11 @@ export function applyMemberTags(
       if (macro.checkMember || macro.expandsTaggedMembers) appliedTagNames.add(name);
       if (!macro.expandsTaggedMembers || !ts.isClassElement(member)) continue;
       const args = literalTagArgs(ctx, tag, name);
-      if (args) sources.push(tagSource(ctx, tag, name, args, member));
+      if (args) sources.push({ ...tagSource(ctx, tag, name, args, member), macro });
     }
   }
   if (sources.length === 0) return undefined;
   const { target } = expandAttributeSources(ctx, verbose, node, node, sources, {
-    resolve: ({ macroName }) =>
-      lookupMacroByName(ctx.sourceFile, macroName, "attribute") as AttributeMacro | undefined,
     recordExpansion,
   });
   return target === node ? undefined : target;
@@ -299,21 +298,30 @@ export interface JSDocExpansionOut {
   visitExtras?: ReadonlySet<ts.Statement>;
   /** File-local names the applied tags spelled, for cleanupMacroImports. */
   appliedTagNames?: readonly string[];
+  /** Did the macro of the contract block run? */
+  ranBlock?: boolean;
 }
 
-export function tryExpandJSDocMacros(
+/** The macros a declaration's JSDoc tags run, as sources for the shared dispatcher. */
+export interface JSDocSources extends Required<Pick<AttributeDispatchHooks, "accepts">> {
+  sources: AttributeSource[];
+  /** What the tags are applied to: of a `const`, its (first) declaration. */
+  target: ts.Declaration;
+  /** File-local names the tags that ran spelled, for cleanupMacroImports. */
+  appliedTagNames(expansion: AttributeExpansion): readonly string[];
+}
+
+/**
+ * Reports the tags that run nothing, so call it once for each node.
+ *
+ * What one of `decorators` runs, a tag doesn't run again: `/** @reflect so that
+ * the form can list its fields *\/` above `@reflect` documents it.
+ */
+export function jsDocSources(
   ctx: MacroContextImpl,
-  verbose: boolean,
   node: ts.Node,
-  /** The transformer's expansion tracker, when it keeps one. */
-  recordExpansion?: AttributeDispatchHooks["recordExpansion"],
-  /**
-   * Receives the extra statements macros returned (not derive output), which
-   * the caller visits so macros inside them expand, as for a decorator, and
-   * the names the applied tags spelled (`jsDocTagSpelledNames`).
-   */
-  out?: JSDocExpansionOut
-): ts.Node | ts.Node[] | undefined {
+  decorators: readonly AttributeSource[] = []
+): JSDocSources | undefined {
   if (isInOptedOutScope(ctx.sourceFile, node, globalResolutionScope, "macros")) {
     return undefined;
   }
@@ -336,11 +344,13 @@ export function tryExpandJSDocMacros(
     ts.isClassDeclaration(targetDecl) ||
     ts.isTypeAliasDeclaration(targetDecl);
 
-  // The tags, as sources for the shared dispatcher (attribute-dispatch.ts).
   const sources: AttributeSource[] = [];
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
   // A derive that did not apply used no import.
   const inactiveDerives = new Set<string>();
+  const derived = new Set(
+    decorators.flatMap((d) => (d.isDerive ? d.args.filter(ts.isIdentifier) : [])).map((a) => a.text)
+  );
   for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
@@ -349,6 +359,7 @@ export function tryExpandJSDocMacros(
     if (!isJSDocTagAtLineStart(tag)) continue;
 
     let args: ts.Expression[];
+    let macro: AttributeMacro | undefined;
     let prose: boolean | undefined;
     const isDerive = isDeriveName(macroName);
     if (isDerive) {
@@ -373,7 +384,9 @@ export function tryExpandJSDocMacros(
         // Documentation of a derive (prose after the list, on a const) too.
         reportInactiveJSDocDerive(ctx, tag, inactive);
       }
+      args = args.filter((a) => !ts.isIdentifier(a) || !derived.has(a.text));
       if (args.length === 0) continue;
+      for (const a of args) if (ts.isIdentifier(a)) derived.add(a.text);
     } else {
       // An enum carries no other macro tag.
       if (ts.isEnumDeclaration(targetDecl)) {
@@ -386,42 +399,79 @@ export function tryExpandJSDocMacros(
       const literals = literalTagArgs(ctx, tag, macroName);
       if (!literals) continue;
       args = literals;
-    }
-    const source = { ...tagSource(ctx, tag, macroName, args, node), prose };
-    sources.push(source);
-    tagOf.set(source, tag);
-  }
-  if (sources.length === 0) return undefined;
-
-  const expansion = expandAttributeSources(ctx, verbose, targetDecl, targetDecl, sources, {
-    resolve: (source) => {
-      const macro = lookupMacroByName(ctx.sourceFile, source.macroName, "attribute") as
+      macro = lookupMacroByName(ctx.sourceFile, macroName, "attribute") as
         | AttributeMacro
         | undefined;
       if (
         !macro &&
         !(
-          OPTIONAL_PACKAGE_JSDOC_TAGS.has(source.macroName) &&
-          !isMacroNameRegistered(source.macroName, "attribute")
+          OPTIONAL_PACKAGE_JSDOC_TAGS.has(macroName) &&
+          !isMacroNameRegistered(macroName, "attribute")
         )
       ) {
-        ctx.reportWarning(
-          source.reportAt,
-          `Unknown JSDoc macro tag @${tagOf.get(source)!.tagName.text}`
-        );
+        ctx.reportWarning(tag, `Unknown JSDoc macro tag @${tag.tagName.text}`);
       }
-      return macro;
-    },
+      if (macro && decorators.some((d) => d.macro === macro)) {
+        if (args.length > 0) {
+          const name = `@${tag.tagName.text}`;
+          ctx.reportWarning(
+            tag,
+            `${name}(...) is ignored here: the declaration has a ${name} decorator too, and only ` +
+              `that runs. Write both as tags, or both as decorators.`
+          );
+        }
+        continue;
+      }
+    }
+    const source = { ...tagSource(ctx, tag, macroName, args, node), macro, prose };
+    sources.push(source);
+    tagOf.set(source, tag);
+  }
+  if (sources.length === 0) return undefined;
+
+  return {
+    sources,
+    target: targetDecl,
     // A function declaration only dispatches attribute macros that declare
     // "function" as a valid target (@extension, @tailrec); anything else
     // (`/** @typeclass */ function f`) is reported, not silently dropped.
     accepts: (source, macro, target) => {
-      if (ts.isFunctionDeclaration(target) && !macro.validTargets.includes("function")) {
-        reportUnsupportedOnFunction(ctx, tagOf.get(source)!);
+      const tag = tagOf.get(source);
+      if (tag && ts.isFunctionDeclaration(target) && !macro.validTargets.includes("function")) {
+        reportUnsupportedOnFunction(ctx, tag);
         return false;
       }
       return true;
     },
+    appliedTagNames: ({ unhandled }) =>
+      sources
+        .filter((source) => !unhandled.includes(source))
+        .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
+        .filter((name) => !inactiveDerives.has(name)),
+  };
+}
+
+export function tryExpandJSDocMacros(
+  ctx: MacroContextImpl,
+  verbose: boolean,
+  node: ts.Node,
+  /** The transformer's expansion tracker, when it keeps one. */
+  recordExpansion?: AttributeDispatchHooks["recordExpansion"],
+  /**
+   * Receives the extra statements macros returned (not derive output), which
+   * the caller visits so macros inside them expand, as for a decorator, and
+   * the names the applied tags spelled (`jsDocTagSpelledNames`).
+   */
+  out?: JSDocExpansionOut,
+  /** The macro of a function's contract block, to run with those of the tags. */
+  block?: AttributeSource
+): ts.Node | ts.Node[] | undefined {
+  const tags = jsDocSources(ctx, node);
+  if (!tags) return undefined;
+  const { sources, target, accepts } = tags;
+  const expansion = expandAttributeSources(ctx, verbose, target, target, sources, {
+    block,
+    accepts,
     recordExpansion,
   });
 
@@ -429,12 +479,10 @@ export function tryExpandJSDocMacros(
   const results = expansion.extras;
   if (out) {
     out.visitExtras = expansion.visitExtras;
-    out.appliedTagNames = sources
-      .filter((source) => !expansion.unhandled.includes(source))
-      .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
-      .filter((name) => !inactiveDerives.has(name));
+    out.appliedTagNames = tags.appliedTagNames(expansion);
+    out.ranBlock = expansion.ranBlock;
   }
-  const wasExpanded = currentNode !== targetDecl || results.length > 0;
+  const wasExpanded = currentNode !== target || results.length > 0;
   if (!wasExpanded) {
     return undefined;
   }

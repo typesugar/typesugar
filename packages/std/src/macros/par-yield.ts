@@ -1,7 +1,7 @@
 /**
  * par:/yield: Labeled Block Macro
  *
- * Applicative (parallel) comprehension syntax. Unlike monadic `seq:/yield:`,
+ * Applicative (parallel) comprehension syntax. Unlike monadic `let:/yield:`,
  * all bindings in `par:` must be independent — no binding may reference a
  * previous binding's value.
  *
@@ -16,13 +16,13 @@
  * yield: { f(a, b, c) }
  * ```
  *
- * ## Why use par: instead of seq:?
+ * ## Why use par: instead of let:?
  *
  * 1. **Parallel execution**: For Promises, `par:` emits `Promise.all([...])`,
- *    executing all effects concurrently. `seq:` chains them sequentially.
+ *    executing all effects concurrently. `let:` chains them sequentially.
  *
  * 2. **Error accumulation**: For Validation types, `par:` accumulates ALL errors
- *    from all bindings. `seq:` short-circuits on the first error.
+ *    from all bindings. `let:` short-circuits on the first error.
  *
  * 3. **Static independence check**: The macro validates at compile time that
  *    no binding depends on a previous binding, catching bugs early.
@@ -64,7 +64,7 @@
  *
  * - **No guards**: `if (cond) {}` is not allowed — applicative context
  *   doesn't support short-circuiting.
- * - **No orElse**: `<< expr || alt` is not allowed — use `seq:` for fallbacks.
+ * - **No orElse**: `<< expr || alt` is not allowed — use `let:` for fallbacks.
  * - **Independence required**: Bindings cannot reference previous bindings.
  *
  * ## How it works
@@ -111,6 +111,7 @@ import {
   importSelfReceiver,
   bindTypeOf,
 } from "./comprehension-utils.js";
+import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
 // ============================================================================
 // par:/yield: Labeled Block Macro
@@ -182,6 +183,17 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       return undefined;
     }
 
+    const checked = (built: ts.Expression, doMeta?: DoNotationMeta): ts.Expression | undefined =>
+      reportSuspensionsInCallbacks(ctx, built, {
+        label,
+        sequentialLabel: sequentialLabelFor(ctx, label),
+        steps,
+        result: returnExpr,
+        doMeta,
+      })
+        ? undefined
+        : built;
+
     // Infer the type constructor from the first bind step
     const firstBind = steps.find((s): s is BindStep => s.kind === "bind")!;
     // A bind of a stored comprehension is typed as that comprehension's own bind.
@@ -239,12 +251,10 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
         const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
-        const result = buildFlatMapParCombine(ctx, steps, returnExpr, meta);
-        return result;
+        return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);
       }
       // Otherwise the generic applicative chain (types with .map/.ap methods).
-      const result = buildApplicativeChain(ctx, steps, returnExpr);
-      return result;
+      return checked(buildApplicativeChain(ctx, steps, returnExpr));
     }
     if (scoped.doMeta?.unrecognized?.length) {
       ctx.reportWarning(
@@ -263,21 +273,29 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // 3. The generic applicative chain.
     if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName);
-      const result = buildStaticAllParCombine(ctx, steps, returnExpr, meta);
-      return result;
+      return checked(buildStaticAllParCombine(ctx, steps, returnExpr, meta), meta);
     }
     const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
     const result = parCombineBuilder
       ? parCombineBuilder(ctx, steps, returnExpr)
       : buildApplicativeChain(ctx, steps, returnExpr);
 
-    return result;
+    return checked(result, scoped.doMeta);
   },
 });
 
 // ============================================================================
 // Step Extraction (par:-specific)
 // ============================================================================
+
+/**
+ * The sequential label paired with a parallel one, to suggest in an error. By
+ * the label's own name: a file may import `all` as something else.
+ */
+function sequentialLabelFor(ctx: MacroContext, label: string): string {
+  const ownName = ctx.labelBinding(label)?.exportName ?? label;
+  return ownName === "all" ? "let" : "seq";
+}
 
 /**
  * Extract only bind and map steps from a `par:` block.
@@ -290,10 +308,7 @@ export function extractParSteps(
   block: ts.Block,
   label: string = "par"
 ): (BindStep | MapStep)[] | undefined {
-  // Suggest the sequential label paired with this one's own name (a file
-  // may import `all` as something else, PEP-066 §6).
-  const ownName = ctx.labelBinding(label)?.exportName ?? label;
-  const seqLabel = ownName === "all" ? "let" : "seq";
+  const seqLabel = sequentialLabelFor(ctx, label);
   const steps: (BindStep | MapStep)[] = [];
 
   for (const stmt of block.statements) {
@@ -340,7 +355,7 @@ export function extractParSteps(
       continue;
     }
 
-    // Reject orElse (||, ??) in par: blocks
+    // Reject orElse (||, ??) in par:/all: blocks
     if (opKind === ts.SyntaxKind.BarBarToken || opKind === ts.SyntaxKind.QuestionQuestionToken) {
       const lhs = expr.left;
       if (
@@ -383,7 +398,7 @@ export function extractParSteps(
 // ============================================================================
 
 /**
- * Validate that no step in a par: block references a previous step's binding.
+ * Validate that no step in a par:/all: block references a previous step's binding.
  * Returns true if all steps are independent; reports errors and returns false otherwise.
  *
  * Exported so `let-yield.ts` can reuse it for nested parallel groups.
@@ -393,10 +408,7 @@ export function validateIndependence(
   steps: (BindStep | MapStep)[],
   label: string = "par"
 ): boolean {
-  // Suggest the sequential label paired with this one's own name (a file
-  // may import `all` as something else, PEP-066 §6).
-  const ownName = ctx.labelBinding(label)?.exportName ?? label;
-  const seqLabel = ownName === "all" ? "let" : "seq";
+  const seqLabel = sequentialLabelFor(ctx, label);
   const boundNames = new Set<string>();
   let valid = true;
 
@@ -435,7 +447,7 @@ export function validateIndependence(
  * Metadata-driven parallel join (PEP-052 Wave 3): emit
  * `Receiver.<all>([e1, e2, ...])` + a style-aware mapping continuation from a
  * scoped instance's `@do-methods all=… receiver=…` metadata, via the shared
- * createMetadataJoin (also used by nested parallel groups in seq:).
+ * createMetadataJoin (also used by nested parallel groups in let:/seq:).
  * Single-bind comprehensions skip the join; pure map steps wrap the yield in
  * IIFEs — mirroring the hand-written Promise builder, which survives in
  * par-combine.ts only as the safety net when metadata is unavailable.

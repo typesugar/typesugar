@@ -68,7 +68,7 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [058](PEP-058-production-release-readiness.md)          | Production Release Readiness — Pipeline, AI, Onboarding       | In Progress (Wave 1)                                                         |
 | [059](PEP-059-1.0-readiness.md)                         | 1.0 Readiness — Deep Review Outcome and the Road to 1.0       | Draft (review fixes on `deep-review-1.0`)                                    |
 | [060](PEP-060-architecture-for-1.0.md)                  | Architecture for 1.0 — What to Settle Before the Freeze       | Draft (decisions pending)                                                    |
-| [061](PEP-061-wasm-and-rust-backed-libraries.md)        | WebAssembly Interop and Rust-Backed Libraries                 | Draft (backlog, exploration; not a 1.0 item)                                 |
+| [061](PEP-061-wasm-and-rust-backed-libraries.md)        | WebAssembly Interop and Rust-Backed Libraries                 | Draft (backlog, exploration; use cases 2026-12-06; not a 1.0 item)           |
 | [062](PEP-062-typeclass-dispatch-everywhere.md)         | Typeclass Dispatch Everywhere                                 | Draft (audit + plan; `match()` part in PEP-008 Waves 10–11)                  |
 | [063](PEP-063-typed-wrappers-from-interfaces.md)        | Typed Wrappers from Interfaces (around-advice, `forward`)     | Implemented                                                                  |
 | [064](PEP-064-extension-import-opt-in.md)               | Extension Objects Need an Import-Site `@extension` Opt-In     | Implemented (#97, #98)                                                       |
@@ -77,3 +77,5 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [067](PEP-067-schema-providers.md)                      | Schema Providers — Compile-Time Types from Schemas            | In Progress (steps 1–4 implemented; packages private; not a 1.0 item)        |
 | [068](PEP-068-compiled-pipes.md)                        | Compiling a Library's `pipe` into One Loop                    | Implemented (Waves 1-2; Wave 3 = remeda case study Stage 2)                  |
 | [069](PEP-069-contract-facts.md)                        | Contract Facts Beyond Parameter Types                         | All six waves implemented                                                    |
+| [070](PEP-070-one-form-per-feature.md)                  | One Form per Feature                                          | Accepted (D1–D8 decided)                                                     |
+| [072](PEP-072-macros-on-typescript-7.md)                | Macros on TypeScript 7.1's Type Checker                       | Wave 1 done; D1, D2 accepted, D3 pending                                     |

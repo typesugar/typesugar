@@ -28,4 +28,5 @@ A macro of your own says how it is written with `form`: `"tag"`, `"decorator"` o
 Also fixed:
 
 - An import that only a JSDoc tag uses under another name (`import { derive as d }`) is no longer reported as unused.
+- `@typesugar/macros` and `@typesugar/transformer-core` no longer export `hasExtensionDecorator`. `decoratorMacro` of `@typesugar/core` tells what a decorator's name means.
 - `@phantom` and the effect annotations of `@typesugar/type-system` find a decorator by the file's imports, not by its name.

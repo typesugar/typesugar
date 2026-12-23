@@ -10,6 +10,7 @@
 
 import * as ts from "typescript";
 import {
+  booleanLiteralValue,
   declaredExportOf,
   globalRegistry,
   isFrozenType,
@@ -1081,9 +1082,8 @@ const LITERAL_KINDS: Partial<Record<Expr["kind"], Kind>> = {
 function literalOf(type: ts.Type): Expr | undefined {
   if (type.isStringLiteral()) return { kind: "str", value: type.value };
   if (type.isNumberLiteral()) return { kind: "num", value: type.value };
-  if (type.flags & ts.TypeFlags.BooleanLiteral) {
-    return { kind: "bool", value: (type as { intrinsicName?: string }).intrinsicName === "true" };
-  }
+  const truth = booleanLiteralValue(type);
+  if (truth !== undefined) return { kind: "bool", value: truth };
   if (type.flags & ts.TypeFlags.Undefined) return { kind: "nullish", value: "undefined" };
   return type.flags & ts.TypeFlags.Null ? { kind: "nullish", value: "null" } : undefined;
 }

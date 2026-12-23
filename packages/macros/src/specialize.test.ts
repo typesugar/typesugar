@@ -389,8 +389,8 @@ describe("classifyInlineFailure", () => {
   /**
    * Helper to create a Block AST node from TypeScript source.
    */
-  function parseBlock(body: string): ts.Block {
-    const source = `function f() ${body}`;
+  function parseBlock(body: string, modifier = ""): ts.Block {
+    const source = `${modifier}function f() ${body}`;
     const sf = ts.createSourceFile("test.ts", source, ts.ScriptTarget.Latest, true);
     const fn = sf.statements[0] as ts.FunctionDeclaration;
     return fn.body!;
@@ -447,6 +447,14 @@ describe("classifyInlineFailure", () => {
     expect(classifyInlineFailure(block)).toBe("mutable variable");
   });
 
+  it.each(["using r = open();", "if (x) { using r = open(); }", "await using r = open();"])(
+    "allows %s",
+    (statement) => {
+      const block = parseBlock(`{ ${statement} return x; }`, "async ");
+      expect(classifyInlineFailure(block)).toBeNull();
+    }
+  );
+
   it("detects throw statement", () => {
     const block = parseBlock(`{ throw new Error("oops"); }`);
     expect(classifyInlineFailure(block)).toBe("throw statement");
@@ -475,6 +483,16 @@ describe("classifyInlineFailure", () => {
   it("detects nested loop in if statement", () => {
     const block = parseBlock(`{ if (x) { for (const a of b) {} } return 0; }`);
     expect(classifyInlineFailure(block)).toBe("loop");
+  });
+
+  it.each([
+    ["{ { while (x) f(); } return 0; }", "loop"],
+    ["{ all: for (const a of b) f(); return 0; }", "loop"],
+    ["{ if (x) { { do f(); while (x); } } return 0; }", "loop"],
+    ["{ switch (x) { default: try { f(); } finally { g(); } } return 0; }", "try/catch"],
+    ["{ const g = () => { while (x) f(); }; return g; }", null],
+  ])("looks inside every statement, not inside a function: %s", (source, reason) => {
+    expect(classifyInlineFailure(parseBlock(source))).toBe(reason);
   });
 });
 

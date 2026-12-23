@@ -19,7 +19,7 @@ expand macros, with the caveats listed there.
 ## Installation
 
 ```bash
-npm install --save-dev @typesugar/transformer typescript
+npm install --save-dev @typesugar/transformer typescript@6
 ```
 
 (The `typesugar` umbrella package also provides the `typesugar` command.)
@@ -36,6 +36,8 @@ npm install --save-dev @typesugar/transformer typescript
 ```
 
 ## Step 2: Configure tsconfig.json
+
+On TypeScript 7, leave `plugins` out: [it can't run them](../troubleshooting.md#typescript-7).
 
 ```json
 {
@@ -226,7 +228,7 @@ that `tsc` runs the `transform` plugins in `tsconfig.json`. Use it only if you n
 unexpanded source.
 
 ```bash
-npm install --save-dev ts-patch
+npm install --save-dev ts-patch typescript@6   # it can't patch TypeScript 7
 npx ts-patch install
 ```
 

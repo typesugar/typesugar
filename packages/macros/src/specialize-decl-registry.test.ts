@@ -1,7 +1,8 @@
 /**
  * `@impl` registers instance methods for specialization keyed by the
  * DECLARATION (there is no lookup by name), so two unrelated same-named
- * instances (different files) stay distinguishable.
+ * instances (different files) stay distinguishable. It registers none of an
+ * instance that may be another one by the time a method is called.
  */
 
 import { describe, it, expect } from "vitest";
@@ -93,6 +94,32 @@ describe("registerInstanceMethodsFromAST — declaration identity", () => {
       const entry = getInstanceMethodsForDeclaration(program, firstVarDecl(sf));
       expect(entry?.brand).toBe("Thing");
       expect(bodyText(entry?.methods.get("equals")?.node)).toContain("a.n === b.n");
+    });
+  });
+
+  it.each([
+    [false, "is a variable given another", "let", "eqThing = { equals: () => false };"],
+    [false, "has a method replaced", "const", "eqThing.equals = () => false;"],
+    [false, "has a method replaced by a pattern", "const", "[eqThing.equals] = [() => false];"],
+    [false, "has a method deleted", "const", "delete (eqThing as any).equals;"],
+    [false, "is given to `Object.assign`", "const", "Object.assign(eqThing, {});"],
+    [true, "shares its name with a changed one", "const", "{ let eqThing = 1; eqThing = 2; }"],
+  ])("@impl: registers (%s) an instance that %s", (registered, _, keyword, change) => {
+    const code =
+      `interface Eq<A> { equals(a: A, b: A): boolean }\n` +
+      `interface Thing { n: number }\n` +
+      `${keyword} eqThing: Eq<Thing> = { equals: (a, b) => a.n === b.n };\n${change}\n`;
+    withProgram({ "changed.ts": code }, (program) => {
+      const sf = program.getSourceFiles().find((s) => s.fileName.endsWith("/changed.ts"))!;
+      const stmt = sf.statements.find(ts.isVariableStatement)!;
+      inContext(program, sf, (ctx) => {
+        const dec = ctx.factory.createDecorator(ctx.factory.createIdentifier("impl"));
+        implAttribute.expand(ctx, dec, stmt as unknown as ts.Declaration, [
+          ctx.factory.createStringLiteral("Eq<Thing>"),
+        ]);
+      });
+      const entry = getInstanceMethodsForDeclaration(program, firstVarDecl(sf));
+      expect(entry !== undefined).toBe(registered);
     });
   });
 });
