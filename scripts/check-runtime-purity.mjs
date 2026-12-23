@@ -8,8 +8,10 @@
  * loads at build time and bundlers tree-shake out of the app.
  *
  * This check inspects each package's built `.` entry (dist/index.js[.cjs]) and
- * fails if it imports/requires `typescript`. Build-time/infra packages (compiler,
- * transformer, plugins, macro provider) are exempt via ALLOWLIST.
+ * fails if it imports/requires `typescript`. It also loads every CommonJS entry
+ * the package exports: each has to load, and only those in BUILD_ENTRIES may load
+ * TypeScript, themselves or through a dependency. Build-time/infra packages
+ * (compiler, transformer, plugins, macro provider) are exempt via ALLOWLIST.
  *
  * Run: node scripts/check-runtime-purity.mjs   (exits 1 on any leak)
  * Requires packages to be built first (CI builds before checking).
@@ -83,37 +85,66 @@ if (unbuilt.length > 0) {
   process.exit(1);
 }
 
-/**
- * A dependency can load TypeScript too, such as `@typesugar/core`. So load each
- * built CJS entry in a fresh node, and see whether `typescript` ends up in
- * `require.cache`.
- */
-const loaded = [];
-/** Its entry exports its diagnostics, which read an enum of `@typesugar/core`. To be fixed. */
-const KNOWN_LOADER = "effect";
-for (const name of readdirSync(PKGS_DIR)) {
-  if (ALLOWLIST.has(name) || name === KNOWN_LOADER) continue;
-  const entry = join(PKGS_DIR, name, "dist/index.cjs");
-  if (!existsSync(entry)) continue;
-  const probe =
-    `require(${JSON.stringify(entry)});` +
-    `const hit = Object.keys(require.cache).find((k) => /[\\\\/]node_modules[\\\\/]typescript[\\\\/]/.test(k));` +
-    `if (hit) { console.log(hit); process.exit(3); }`;
-  const r = spawnSync(process.execPath, ["-e", probe], { encoding: "utf8" });
-  if (r.status !== 0) {
-    loaded.push({
-      name,
-      detail:
-        r.status === 3
-          ? `loads ${r.stdout.trim()}`
-          : `failed to load: ${r.stderr.trim().split("\n")[0]}`,
-    });
-  }
+/** Entries that only a build imports. */
+const BUILD_ENTRIES = new Set([
+  "./macros",
+  // Of the `typesugar` package:
+  "./core",
+  "./transformer",
+  ...["./vite", "./webpack", "./esbuild", "./tsup", "./rollup", "./rolldown"],
+]);
+
+/** The CommonJS file of each entry in `exports`, with the build entries last. */
+function commonJsEntries(pkgDir) {
+  const { exports = {} } = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+  return Object.entries(exports)
+    .map(([entry, target]) => {
+      const file =
+        typeof target === "string" ? target : (target.require?.default ?? target.require);
+      return { entry, file, build: BUILD_ENTRIES.has(entry) };
+    })
+    .filter(({ entry, file }) => typeof file === "string" && !entry.includes("*"))
+    .filter(({ file }) => /\.c?js$/.test(file))
+    .map((e) => ({ ...e, file: join(pkgDir, e.file) }))
+    .sort((a, b) => Number(a.build) - Number(b.build));
 }
-if (loaded.length > 0) {
-  console.error("✗ Runtime-purity check failed: the `.` entry of these packages loads TypeScript:");
-  for (const l of loaded) console.error(`  - ${l.name}: ${l.detail}`);
-  console.error("\nImport what needs it from the `./macros` entry instead.");
+
+/** Runs in a fresh node: loads the entries in turn, and prints what is wrong with them. */
+function loadEntries(entries) {
+  const loaded = () =>
+    Object.keys(require.cache).find((k) => /[\\/]node_modules[\\/]typescript[\\/]/.test(k));
+  const problems = [];
+  let reported = false;
+  for (const { entry, file, build } of entries) {
+    try {
+      require(file);
+    } catch (e) {
+      problems.push(`${entry} fails to load: ${e}`);
+    }
+    if (!build && !reported && loaded()) {
+      reported = true;
+      problems.push(`${entry} loads ${loaded()}`);
+    }
+  }
+  console.log(JSON.stringify(problems));
+}
+
+const broken = [];
+for (const name of readdirSync(PKGS_DIR)) {
+  if (ALLOWLIST.has(name) || !existsSync(join(PKGS_DIR, name, "package.json"))) continue;
+  const entries = commonJsEntries(join(PKGS_DIR, name));
+  const r = spawnSync(process.execPath, ["-e", `(${loadEntries})(${JSON.stringify(entries)})`], {
+    encoding: "utf8",
+  });
+  // An entry may print something, or end the process.
+  const last = r.stdout.trim().split("\n").at(-1);
+  const problems = r.status === 0 && last ? JSON.parse(last) : [`node failed: ${r.stderr.trim()}`];
+  broken.push(...problems.map((problem) => `${name}: ${problem}`));
+}
+if (broken.length > 0) {
+  console.error("✗ Runtime-purity check failed: these packages' CommonJS entries are wrong:");
+  for (const line of broken) console.error(`  - ${line}`);
+  console.error("\nWhat needs TypeScript belongs in the `./macros` entry.");
   process.exit(1);
 }
 
@@ -133,5 +164,5 @@ if (leaks.length > 0) {
 }
 
 console.log(
-  `✓ Runtime-purity check passed: no runtime library's \`.\` entry loads TypeScript, except ${KNOWN_LOADER}'s.`
+  "✓ Runtime-purity check passed: every entry loads, and no runtime entry loads TypeScript."
 );
