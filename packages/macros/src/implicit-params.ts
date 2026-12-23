@@ -264,10 +264,9 @@ export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.Para
 }
 
 /**
- * For `f.call(thisArg, ...args)`, the declaration of `f` when it has
- * `= implicit()` parameters. The checker resolves such a call to
- * `Function.prototype.call`, whose declaration has none, so without this
- * the implicits stay unfilled and are `undefined` at run time. Only an `f`
+ * For `f.call(thisArg, ...args)`, the declaration of `f`. The checker resolves
+ * such a call to `Function.prototype.call`, whose declaration has no
+ * `= implicit()` parameters, so without this `f`'s stay unfilled. Only an `f`
  * with one call signature, called through the standard library's `call` (not
  * an object's own `call` method), and with no spread arguments. Throws where
  * the checker does.
@@ -282,8 +281,7 @@ export function implicitCallTarget(
   const signatures = typeChecker.getTypeAtLocation(callee.expression).getCallSignatures();
   if (signatures.length !== 1) return undefined;
   const target = signatures[0].getDeclaration() as ts.SignatureDeclaration | undefined;
-  if (!target?.parameters?.some((p) => isImplicitDefault(p.initializer, typeChecker)))
-    return undefined;
+  if (!target?.parameters) return undefined;
   const call = typeChecker.getSymbolAtLocation(callee.name)?.declarations?.[0];
   if (!call || !program.isSourceFileDefaultLibrary(call.getSourceFile())) return undefined;
   return target;

@@ -41,9 +41,11 @@ export function isTypeReference(type: ts.Type): type is ts.TypeReference {
  * references (`Array<T>`) and unions are compared member by member, in case
  * the checker built an equal one twice. Assignability both ways would equate
  * an enum with `number` and two interfaces of one shape (`Point`, `Vec2`),
- * passing one type's instance where another's was asked for. It is what two
- * types written out (`{ s: string }`, `(n: number) => string`) are compared
- * by: they have no declaration in common.
+ * passing one type's instance where another's was asked for. Two types written
+ * out (`{ s: string }`, `(n: number) => string`) have no declaration in common:
+ * they are the same when all their members are. An instance for `{ n: number }`
+ * would ignore the `by` of `{ n: number; by?: string }`, though either type can
+ * be assigned to the other.
  */
 export function sameTypeArgument(
   checker: ts.TypeChecker,
@@ -69,7 +71,37 @@ export function sameTypeArgument(
   }
   if (!isWrittenOut(a) || !isWrittenOut(b)) return false;
   if (a.aliasSymbol && b.aliasSymbol && a.aliasSymbol !== b.aliasSymbol) return false;
-  return checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a);
+  // Also decides what isn't compared below: type parameters and construct signatures.
+  if (!checker.isTypeAssignableTo(a, b) || !checker.isTypeAssignableTo(b, a)) return false;
+  const same = (x: ts.Type | undefined, y: ts.Type | undefined) =>
+    x === y || (!!x && !!y && sameTypeArgument(checker, x, y, depth + 1));
+  const members = (t: ts.Type) => ({
+    properties: t.getProperties(),
+    indexes: checker.getIndexInfosOfType(t),
+    parameters: t.getCallSignatures().map((s) => s.getParameters()),
+    returned: t.getCallSignatures().map((s) => s.getReturnType()),
+  });
+  const [ma, mb] = [members(a), members(b)];
+  const sameSymbols = (xs: readonly ts.Symbol[], ys: readonly ts.Symbol[]) =>
+    xs.length === ys.length &&
+    xs.every(
+      (x, i) =>
+        (x.flags & ts.SymbolFlags.Optional) === (ys[i].flags & ts.SymbolFlags.Optional) &&
+        same(checker.getTypeOfSymbol(x), checker.getTypeOfSymbol(ys[i]))
+    );
+  const inOrderOf = ma.properties.map(({ name }) => b.getProperty(name));
+  return (
+    ma.properties.length === mb.properties.length &&
+    inOrderOf.every((p) => p !== undefined) &&
+    sameSymbols(ma.properties, inOrderOf) &&
+    ma.indexes.length === mb.indexes.length &&
+    ma.indexes.every((x) =>
+      mb.indexes.some((y) => same(x.keyType, y.keyType) && same(x.type, y.type))
+    ) &&
+    ma.parameters.length === mb.parameters.length &&
+    ma.parameters.every((x, i) => sameSymbols(x, mb.parameters[i])) &&
+    ma.returned.every((x, i) => same(x, mb.returned[i]))
+  );
 }
 
 /** An object or function type with no declared name. */
@@ -103,17 +135,20 @@ export function mentionsTypeParameter(checker: ts.TypeChecker, type: ts.Type): b
 /** The generic declarations a {@link matchTypeParameters} walk is inside. */
 type Inside = ReadonlySet<ts.Symbol>;
 
+/** The type in a type parameter's place: undefined when it isn't known, null when nothing is there. */
+type Actual = ts.Type | null | undefined;
+
 /**
  * Walk `declared` and `actual` in step (`{ v: A }` and `{ v: number }`), and
  * report each type parameter `declared` has with the type in its place in
- * `actual`, or without one where `actual` has none. `taken` is true for what
- * goes in: a parameter's type.
+ * `actual`. `taken` is true for what goes in: a parameter's type. What a
+ * mapped or conditional type has (`Partial<A>`) is not reported.
  */
 export function matchTypeParameters(
   checker: ts.TypeChecker,
   declared: ts.Type,
-  actual: ts.Type | undefined,
-  report: (parameter: ts.Type, actual: ts.Type | undefined, taken: boolean) => void,
+  actual: Actual,
+  report: (parameter: ts.Type, actual: Actual, taken: boolean) => void,
   taken = false,
   depth = 0,
   inside: Inside = new Set()
@@ -125,14 +160,16 @@ export function matchTypeParameters(
   // members again, and one with many methods has them that many times over.
   const { symbol } = declared;
   const within = symbol && isTypeReference(declared) ? new Set([...inside, symbol]) : inside;
-  const walk = (d: ts.Type | undefined, a: ts.Type | undefined, inwards = taken): void => {
-    if (d) matchTypeParameters(checker, d, a, report, inwards, depth + 1, within);
+  const any = actual && actual.flags & ts.TypeFlags.Any ? actual : undefined;
+  const walk = (d: ts.Type | undefined, a: Actual, inwards = taken): void => {
+    if (d) matchTypeParameters(checker, d, any ?? a, report, inwards, depth + 1, within);
   };
   if (declared.isUnionOrIntersection()) {
     const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
     const members = declared.types.filter((t) => !(t.flags & nullish));
     // Of `A | string` against `number | string`, which member is `A`'s isn't known.
-    const own = members.length === 1 && actual ? checker.getNonNullableType(actual) : undefined;
+    const own =
+      members.length === 1 && actual ? checker.getNonNullableType(actual) : actual && undefined;
     for (const member of members) walk(member, own);
     return;
   }
@@ -141,8 +178,10 @@ export function matchTypeParameters(
     const own = actual && isTypeReference(actual) ? actual : undefined;
     if (!own || declared.target === own.target) {
       const args = own ? checker.getTypeArguments(own) : [];
-      checker.getTypeArguments(declared).forEach((d, i) => walk(d, args[i]));
-      if (!actual || own) return;
+      checker
+        .getTypeArguments(declared)
+        .forEach((d, i) => walk(d, own ? args[i] : actual && undefined));
+      if (!actual || own || any) return;
     } else if (list(declared) && list(own)) {
       // `readonly A[]` takes a `number[]`: two targets, one element type.
       walk(declared.getNumberIndexType(), own.getNumberIndexType());
@@ -168,27 +207,30 @@ function hasNoTypeParameters(type: ts.Type): boolean {
 function matchMembers(
   checker: ts.TypeChecker,
   declared: ts.Type,
-  actual: ts.Type | undefined,
-  walk: (declared: ts.Type, actual: ts.Type | undefined, taken?: boolean) => void,
+  actual: Actual,
+  walk: (declared: ts.Type, actual: Actual, taken?: boolean) => void,
   taken: boolean
 ): void {
-  const [d] = declared.getCallSignatures();
-  if (d) {
-    const a = actual?.getCallSignatures()[0];
+  const missing = actual === undefined ? undefined : null;
+  const signatures = declared.getCallSignatures();
+  signatures.forEach((d, n) => {
+    const a = actual?.getCallSignatures()[n];
     walk(d.getReturnType(), a?.getReturnType());
     d.getParameters().forEach((p, i) => {
       const own = a?.getParameters()[i];
       walk(checker.getTypeOfSymbol(p), own && checker.getTypeOfSymbol(own), !taken);
     });
-    return;
-  }
+  });
+  if (signatures.length > 0) return;
   for (const property of declared.getProperties()) {
     const own = actual?.getProperty(property.name);
-    walk(checker.getTypeOfSymbol(property), own && checker.getTypeOfSymbol(own));
+    walk(checker.getTypeOfSymbol(property), own ? checker.getTypeOfSymbol(own) : missing);
   }
   for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
     const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
-    walk(type, own?.type);
+    // An object literal's type has no index signature, only its properties.
+    const [first] = own || !actual ? [] : actual.getProperties();
+    walk(type, own?.type ?? (first ? checker.getTypeOfSymbol(first) : missing));
   }
 }
 
@@ -200,33 +242,64 @@ export interface TypeParameterUse {
   readonly type?: ts.Type;
 }
 
+/** How the members of a typeclass use one of its type parameters. */
+export interface TypeParameterUses {
+  readonly seen: readonly TypeParameterUse[];
+  /**
+   * When `seen` has none, but a member names the type parameter in a way that
+   * isn't followed (`Partial<A>`, `keyof A`): whether TypeScript itself takes
+   * the instance where the call needs one.
+   */
+  readonly assignable?: boolean;
+}
+
 /**
  * How the members of `typeclass` use each of its type parameters, and the
- * types that `instance`, a value's own type, has there. None for a typeclass
- * the host can't resolve.
+ * types that `instance`, a value's own type, has there. `target` is the type
+ * of the parameter that the call fills. None for a typeclass the host can't
+ * resolve.
  */
 export function typeParameterUses(
   checker: ts.TypeChecker,
   typeclass: TypeclassRef,
-  instance?: ts.Type
-): readonly (readonly TypeParameterUse[])[] {
-  if (!typeclass.symbol) return [];
-  const declared = checker.getDeclaredTypeOfSymbol(typeclass.symbol);
+  instance: ts.Type | undefined,
+  target: ts.Type | undefined
+): readonly TypeParameterUses[] {
+  const { symbol } = typeclass;
+  if (!symbol) return [];
+  const declared = checker.getDeclaredTypeOfSymbol(symbol);
   const parameters = typeclassArguments(checker, declared, typeclass);
   const uses = parameters.map((): TypeParameterUse[] => []);
-  const walk = (d: ts.Type, a: ts.Type | undefined, taken = false): void =>
+  const inside: Inside = new Set([symbol]);
+  const walk = (d: ts.Type, a: Actual, taken = false): void =>
     matchTypeParameters(
       checker,
       d,
       a,
       (parameter, type, inwards) =>
-        uses[parameters.indexOf(parameter)]?.push({ taken: inwards, type }),
+        uses[parameters.indexOf(parameter)]?.push({ taken: inwards, type: type ?? undefined }),
       taken,
       0,
-      new Set([typeclass.symbol!])
+      inside
     );
   matchMembers(checker, declared, instance, walk, false);
-  return uses;
+  return uses.map((seen, i) => {
+    const members = (d: ts.Declaration): boolean =>
+      ts.forEachChild(
+        d,
+        (n) =>
+          (!ts.isTypeParameterDeclaration(n) && namesType(checker, n, parameters[i])) || undefined
+      ) === true;
+    return seen.length > 0 || !instance || !target || !symbol.declarations?.some(members)
+      ? { seen }
+      : { seen, assignable: checker.isTypeAssignableTo(instance, target) };
+  });
+}
+
+/** Is the type parameter `type` named anywhere in `node`, as it is written? */
+export function namesType(checker: ts.TypeChecker, node: ts.Node, type: ts.Type): boolean {
+  if (ts.isIdentifier(node)) return checker.getSymbolAtLocation(node) === type.symbol;
+  return ts.forEachChild(node, (n) => namesType(checker, n, type) || undefined) === true;
 }
 
 /** A typeclass argument that a call asks for. */
@@ -234,10 +307,11 @@ export interface WantedArgument {
   /** Undefined when the call doesn't say, and the checker has no signature for it. */
   readonly type?: ts.Type;
   /**
-   * Neither a written type argument nor an argument of the call fixes the
-   * type: it comes from where the result goes, or is `unknown`.
+   * What fixes the type. `"nothing"`: neither a written type argument nor an
+   * argument of the call, so it comes from where the result goes, or is empty
+   * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
    */
-  readonly open: boolean;
+  readonly by: "call" | "any" | "nothing";
 }
 
 /**
@@ -256,7 +330,7 @@ function fitsUse(checker: ts.TypeChecker, own: ts.Type, type: ts.Type, taken: bo
 }
 
 /** The type of `null`, `undefined`, `[]`, or an object literal that holds one of them. */
-function isEmptyValue(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolean {
+export function isEmptyValue(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolean {
   const value = checker.getNonNullableType(type);
   if (value.flags & ts.TypeFlags.Never) return true;
   if (depth > 5) return false;
@@ -279,14 +353,19 @@ function isEmptyValue(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolea
 export function servesFor(
   checker: ts.TypeChecker,
   own: ts.Type,
-  { type, open }: WantedArgument,
-  uses: readonly TypeParameterUse[] | undefined
+  { type, by }: WantedArgument,
+  uses: TypeParameterUses | undefined
 ): boolean {
   if (!type) return true;
-  // No uses are known of a typeclass the host can't resolve.
-  if (open || !uses)
-    return open ? checker.isTypeAssignableTo(own, type) : fitsUse(checker, own, type, false);
-  return uses.length > 0 && uses.every(({ taken }) => fitsUse(checker, own, type, taken));
+  if (by === "nothing") return checker.isTypeAssignableTo(own, type);
+  // A typeclass the host can't resolve.
+  if (!uses) return fitsUse(checker, own, type, false);
+  const { seen, assignable } = uses;
+  if (seen.length > 0) return seen.every(({ taken }) => fitsUse(checker, own, type, taken));
+  // Types with only optional members, such as `Partial<A>`, take nearly any other.
+  const related = () =>
+    checker.isTypeAssignableTo(own, type) || checker.isTypeAssignableTo(type, own);
+  return assignable === true && related();
 }
 
 /**
@@ -302,7 +381,7 @@ export function servesFor(
 export function instanceArgumentFits(
   checker: ts.TypeChecker,
   read: readonly ts.Type[],
-  usesOf: () => readonly TypeParameterUse[] | undefined,
+  usesOf: () => TypeParameterUses | undefined,
   wanted: WantedArgument,
   { exact, first }: { exact: boolean; first: boolean }
 ): boolean {
@@ -317,10 +396,11 @@ export function instanceArgumentFits(
   if (read.length > 0 && !exact && !first) return true;
   const uses = usesOf();
   if (!uses) return !exact && !first;
-  const own = uses.flatMap(({ taken, type }) => (type ? [{ taken, type }] : []));
+  const own = uses.seen.flatMap(({ taken, type }) => (type ? [{ taken, type }] : []));
   if (own.length === 0) return false;
   if (!exact && !first) {
-    if (wanted.open) return own.every((use) => checker.isTypeAssignableTo(use.type, type));
+    if (wanted.by === "nothing")
+      return own.every((use) => checker.isTypeAssignableTo(use.type, type));
     // Members that only take a value may take more than the tag says.
     if (own.some((use) => !use.taken)) {
       return own.every((use) => fitsUse(checker, use.type, type, use.taken));

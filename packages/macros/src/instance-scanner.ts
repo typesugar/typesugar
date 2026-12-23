@@ -987,7 +987,9 @@ export class InstanceScanner {
     // the typeclass other arguments than the one that is written.
     let all: readonly ts.Type[] = [];
     try {
-      all = typeclassArguments(typeChecker, typeChecker.getTypeFromTypeNode(typeNode), tc);
+      if (resolvedType) {
+        all = typeclassArguments(typeChecker, typeChecker.getTypeFromTypeNode(typeNode), tc);
+      }
     } catch (error) {
       this.checkerFailed(typeNode, error, `the type arguments of the instance '${exportName}'`);
     }

@@ -65,7 +65,7 @@ import {
   withDefaultArguments,
   typeclassArguments,
   typeParameterUses,
-  type TypeParameterUse,
+  type TypeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
 
@@ -1479,7 +1479,8 @@ function filterMatches(
  *
  * One whose arguments are the wanted types is preferred to one that only
  * serves for them ({@link instanceArgumentFits}). `unread` are the instances
- * that would need a type annotation to be compared.
+ * that would need a type annotation to be compared. `target` is the type of
+ * the parameter to fill.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): through
  * {@link findScannedInScope}, which reads the live same-pass table too.
@@ -1488,7 +1489,8 @@ export function findInstanceForArguments(
   ctx: MacroContext,
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
-  at: ts.Node
+  at: ts.Node,
+  target?: ts.Type
 ): {
   found?: { readonly name: string; reference(): ts.Expression };
   ambiguous?: true;
@@ -1499,7 +1501,7 @@ export function findInstanceForArguments(
   const readers = new Map<ScannedInstance, InstanceArguments | undefined>();
   const argumentsOf = (inst: ScannedInstance): InstanceArguments | undefined => {
     if (!readers.has(inst)) {
-      readers.set(inst, instanceArguments(checker, tc, inst, wanted.length));
+      readers.set(inst, instanceArguments(checker, tc, inst, wanted.length, target));
     }
     return readers.get(inst);
   };
@@ -1517,7 +1519,7 @@ export function findInstanceForArguments(
       // Its members could be this type's, but only its tag says whether they are.
       const maybe = (i: number) =>
         own.read[i].length === 0 &&
-        own.uses()[i]?.every(({ type: use }) => {
+        own.uses()[i]?.seen.every(({ type: use }) => {
           const { type } = types[i];
           return (
             !use ||
@@ -1535,9 +1537,9 @@ export function findInstanceForArguments(
   };
   // A literal argument infers a literal type, which instances rarely name. An
   // open type is not widened: an instance for "b" doesn't give an "a".
-  const widened = wanted.map(({ type, open }) => ({
-    type: type && !open ? checker.getBaseTypeOfLiteralType(type) : type,
-    open,
+  const widened = wanted.map(({ type, by }) => ({
+    type: type && by !== "nothing" ? checker.getBaseTypeOfLiteralType(type) : type,
+    by,
   }));
   const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);
   if (!hit) return { unread: [...unread] };
@@ -1559,7 +1561,7 @@ interface InstanceArguments {
   /** For each argument, the types that the tag and the annotation give. */
   readonly read: readonly (readonly ts.Type[])[];
   /** For each argument, how the instance's members use it ({@link typeParameterUses}). */
-  uses(): readonly (readonly TypeParameterUse[])[];
+  uses(): readonly TypeParameterUses[];
 }
 
 /** Undefined for an instance of a typeclass with another number of type parameters. */
@@ -1567,7 +1569,8 @@ function instanceArguments(
   checker: ts.TypeChecker,
   tc: TypeclassRef,
   { forType, tagArguments, origin }: ScannedInstance,
-  count: number
+  count: number,
+  target: ts.Type | undefined
 ): InstanceArguments | undefined {
   const value = origin && !isSyntheticNode(origin) ? checker.getTypeAtLocation(origin) : undefined;
   const annotated = value ? typeclassArguments(checker, value, tc) : [];
@@ -1578,12 +1581,12 @@ function instanceArguments(
       ? written
       : withDefaultArguments(checker, tc, written, count);
   if (!all) return undefined;
-  let uses: readonly (readonly TypeParameterUse[])[] | undefined;
+  let uses: readonly TypeParameterUses[] | undefined;
   return {
     read: Array.from({ length: count }, (_, i) =>
       [all[i], annotated[i]].filter((t): t is ts.Type => t !== undefined)
     ),
-    uses: () => (uses ??= typeParameterUses(checker, tc, value)),
+    uses: () => (uses ??= typeParameterUses(checker, tc, value, target)),
   };
 }
 
@@ -1595,13 +1598,14 @@ export function restArgumentsFit(
   ctx: Pick<MacroContext, "typeChecker">,
   tc: TypeclassRef,
   { origin }: ResolvedInstance,
-  rest: readonly WantedArgument[]
+  rest: readonly WantedArgument[],
+  target: ts.Type | undefined
 ): boolean {
   const checker = ctx.typeChecker;
   if (rest.length === 0 || !origin || isSyntheticNode(origin)) return true;
   const value = checker.getTypeAtLocation(origin);
   const [, ...own] = typeclassArguments(checker, value, tc);
-  const uses = () => typeParameterUses(checker, tc, value);
+  const uses = () => typeParameterUses(checker, tc, value, target);
   return own.every(
     (type, i) =>
       !rest[i] ||
