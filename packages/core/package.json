@@ -39,7 +39,7 @@
         "types": "./required.d.cts"
       }
     },
-    "./typescript": {
+    "./typescript.cjs": {
       "types": "./typescript.d.cts",
       "default": "./typescript.cjs"
     }
