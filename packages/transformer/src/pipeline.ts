@@ -762,10 +762,11 @@ export interface TransformResult {
    */
   expectedErrors?: readonly number[];
   /**
-   * The file couldn't be expanded: `diagnostics` says why. The cause can be in a file that isn't one
-   * of its `dependencies`, so ask the pipeline again before using this after any other change.
+   * Why the file couldn't be expanded, if it couldn't (`diagnostics` has it too). The cause can be in a
+   * file that isn't one of its `dependencies`, so ask the pipeline again before using this after any
+   * other change.
    */
-  failed?: boolean;
+  failed?: string;
 }
 
 /**
@@ -1767,7 +1768,7 @@ export class TransformationPipeline {
       readFiles: macroReadFiles,
       expansions,
       ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
-      ...(failed ? { failed } : {}),
+      ...(failed !== undefined ? { failed } : {}),
     };
 
     // Transpile to JS if requested
@@ -1777,14 +1778,14 @@ export class TransformationPipeline {
 
     // Cache the result with dependencies. The cause of a failure can be in a file
     // that isn't one of them: an import of an unapproved package stops every file.
-    if (failed && this.program) this.failedIn.set(result, new WeakRef(this.program));
+    if (failed !== undefined && this.program) this.failedIn.set(result, new WeakRef(this.program));
     this.cacheResult(
       normalizedFileName,
       result,
       contentHash,
       dependencies,
       imports,
-      !failed,
+      failed === undefined,
       readHashes
     );
 
@@ -2327,8 +2328,8 @@ export class TransformationPipeline {
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
-    /** The macros didn't run: `diagnostics` says why. */
-    failed?: boolean;
+    /** Why the macros didn't run, if they didn't. */
+    failed?: string;
   } {
     return this.runTypescriptTransformer(sourceFile, originalCode);
   }
@@ -2349,8 +2350,8 @@ export class TransformationPipeline {
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
-    /** The macros didn't run: `diagnostics` says why. */
-    failed?: boolean;
+    /** Why the macros didn't run, if they didn't. */
+    failed?: string;
   } {
     // Clear expansion tracker before transformation
     globalExpansionTracker.clear();
@@ -2498,6 +2499,7 @@ export class TransformationPipeline {
       if (this.verbose) {
         console.error(`[typesugar] Transform error for ${sourceFile.fileName}:\n${stack}`);
       }
+      const failed = `Transform failed: ${error}${stackOverflowHint(error)}`;
       return {
         code: originalCode,
         map: null,
@@ -2506,12 +2508,12 @@ export class TransformationPipeline {
             file: sourceFile.fileName,
             start: 0,
             length: 0,
-            message: `Transform failed: ${error}${stackOverflowHint(error)}`,
+            message: failed,
             severity: "error",
           },
         ],
         printMs: 0,
-        failed: true,
+        failed,
       };
     }
   }
@@ -2545,7 +2547,8 @@ export class TransformationPipeline {
     }
 
     const result = this.cache.getTransformed(fileName)?.result;
-    if (result?.failed && this.failedIn.get(result)?.deref() !== this.program) return null;
+    if (result?.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
+      return null;
     return result ?? null;
   }
 
