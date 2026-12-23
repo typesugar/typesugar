@@ -1,16 +1,17 @@
 /**
  * Matrix<R, C> - Type-safe matrices with dimension tracking
  *
- * Matrices are branded Float64Arrays that track their dimensions at the type level.
- * This ensures dimension-mismatched operations are caught at compile time.
+ * Matrices are branded Float64Arrays that carry their dimensions in the type and
+ * at run time. Mismatched dimensions throw a RangeError; they still compile,
+ * because TypeScript infers a union such as `2 | 3` for the shared dimension.
  *
  * @example
  * ```typescript
  * const a = matrix(2, 3, [1, 2, 3, 4, 5, 6]);  // 2x3 matrix
  * const b = matrix(3, 2, [1, 2, 3, 4, 5, 6]);  // 3x2 matrix
- * const c = matMul(a, b);  // 2x2 matrix - types match!
- * // matMul(b, a) would be 3x3 - also valid
- * // matMul(a, a) would fail to compile - dimension mismatch
+ * const c = matMul(a, b);  // 2x2 matrix
+ * // matMul(b, a) is 3x3
+ * // matMul(a, a) throws a RangeError: 2x3 * 2x3
  * ```
  */
 
@@ -228,7 +229,6 @@ export function matMul<R extends number, K extends number, C extends number>(
   const k = cols(a);
   const c = cols(b);
 
-  // Runtime dimension check (type system handles static check)
   if (k !== rows(b)) {
     throw new RangeError(`Matrix multiplication dimension mismatch: ${r}x${k} * ${rows(b)}x${c}`);
   }

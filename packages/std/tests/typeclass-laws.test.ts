@@ -12,6 +12,22 @@ import {
   eqString,
   eqBoolean,
   eqArray,
+  eqBy,
+  eqDate,
+  eqSet,
+  eqMap,
+  eqRecord,
+  // Hash
+  hashArray,
+  hashBy,
+  hashDate,
+  hashNumber,
+  hashString,
+  hashSet,
+  hashMap,
+  hashRecord,
+  type Eq,
+  type Hash,
   // Ord
   ordNumber,
   ordString,
@@ -408,5 +424,157 @@ describe("Monoid laws", () => {
       expect(e1).not.toBe(e2);
       expect(e1).toEqual([]);
     });
+  });
+});
+
+describe("Eq and Hash for collections", () => {
+  /** Equal pairs hash alike both ways round; unequal ones are unequal both ways round. */
+  function check<A>(E: Eq<A>, H: Hash<A>, same: [A, A][], different: [A, A][]): void {
+    for (const [a, b] of same) {
+      expect(E.equals(a, b)).toBe(true);
+      expect(E.equals(b, a)).toBe(true);
+      expect(E.notEquals(a, b)).toBe(false);
+      expect(H.hash(a)).toBe(H.hash(b));
+    }
+    for (const [a, b] of different) {
+      expect(E.equals(a, b)).toBe(false);
+      expect(E.equals(b, a)).toBe(false);
+      expect(E.notEquals(a, b)).toBe(true);
+    }
+  }
+  /** Coarser than Set's own rule: "a" and "A" are two elements, and equal. */
+  const lower = (s: string) => s.toLowerCase();
+  const eqCaseless = eqBy(lower, eqString);
+  const hashCaseless = hashBy(lower, hashString);
+
+  it("Set: the same elements in any order", () => {
+    check(
+      eqSet(eqNumber),
+      hashSet(hashNumber),
+      [
+        [new Set(), new Set()],
+        [new Set([1, 2, 3]), new Set([3, 1, 2])],
+        [new Set([0]), new Set([-0])],
+      ],
+      [
+        [new Set([1, 2]), new Set([1, 2, 3])],
+        [new Set([1, 2]), new Set([1, 3])],
+        [new Set([NaN]), new Set([NaN])], // as eqNumber, and [NaN] under eqArray
+      ]
+    );
+  });
+
+  it("Set: elements are compared with the given Eq, one to one", () => {
+    check(
+      eqSet(eqDate),
+      hashSet(hashDate),
+      [[new Set([new Date(1), new Date(2)]), new Set([new Date(2), new Date(1)])]],
+      [[new Set([new Date(1), new Date(1)]), new Set([new Date(1), new Date(2)])]]
+    );
+    check(
+      eqSet(eqCaseless),
+      hashSet(hashCaseless),
+      [
+        [new Set(["a", "A", "b"]), new Set(["B", "A", "a"])],
+        [new Set(["a", "B"]), new Set(["b", "a"])],
+      ],
+      [
+        [new Set(["a", "A", "b"]), new Set(["a", "b", "B"])],
+        [new Set(["a", "A"]), new Set(["a"])],
+      ]
+    );
+    check(
+      eqSet(eqSet(eqNumber)),
+      hashSet(hashSet(hashNumber)),
+      [[new Set([new Set([1, 2]), new Set([3])]), new Set([new Set([3]), new Set([2, 1])])]],
+      []
+    );
+  });
+
+  it("Map: the same entries in any order", () => {
+    check(
+      eqMap(eqString, eqArray(eqNumber)),
+      hashMap(hashString, hashArray(hashNumber)),
+      [
+        [
+          new Map([
+            ["a", [1]],
+            ["b", [2]],
+          ]),
+          new Map([
+            ["b", [2]],
+            ["a", [1]],
+          ]),
+        ],
+      ],
+      [
+        [new Map([["a", [1]]]), new Map([["a", [2]]])],
+        [new Map([["a", [1]]]), new Map([["b", [1]]])],
+        [new Map([["a", [1]]]), new Map()],
+      ]
+    );
+    check(
+      eqMap(eqCaseless, eqNumber),
+      hashMap(hashCaseless, hashNumber),
+      [
+        [
+          new Map([
+            ["a", 1],
+            ["A", 2],
+          ]),
+          new Map([
+            ["A", 1],
+            ["a", 2],
+          ]),
+        ],
+      ],
+      []
+    );
+  });
+
+  it("Record: the same own keys in any order, whatever the prototype", () => {
+    const bare = Object.assign(Object.create(null) as Record<string, number>, { a: 1, b: 2 });
+    check(
+      eqRecord(eqNumber),
+      hashRecord(hashNumber),
+      [
+        [
+          { a: 1, b: 2 },
+          { b: 2, a: 1 },
+        ],
+        [bare, { a: 1, b: 2 }],
+      ],
+      [
+        [{ a: 1 }, { a: 2 }],
+        [{ a: 1 }, { b: 1 }],
+      ]
+    );
+    check<Record<string, unknown>>(
+      eqRecord({ equals: (a, b) => a === b, notEquals: (a, b) => a !== b }),
+      hashRecord({ hash: () => 0 }),
+      [],
+      [
+        [{ a: undefined }, { b: undefined }],
+        [{ toString: Object.prototype.toString }, { a: 1 }],
+      ]
+    );
+  });
+
+  it("hashes tell small collections apart", () => {
+    const { hash } = hashSet(hashNumber);
+    expect(hash(new Set([1, 4]))).not.toBe(hash(new Set([2, 3])));
+    const map = hashMap(hashNumber, hashNumber);
+    expect(map.hash(new Map([[1, 2]]))).not.toBe(map.hash(new Map([[2, 1]])));
+  });
+
+  it("a set of 20,000 primitives compares in linear time", () => {
+    const xs = Array.from({ length: 20_000 }, (_, i) => i);
+    let calls = 0;
+    const counting: Eq<number> = {
+      equals: (a, b) => (calls++, a === b),
+      notEquals: (a, b) => a !== b,
+    };
+    expect(eqSet(counting).equals(new Set(xs), new Set(xs.slice().reverse()))).toBe(true);
+    expect(calls).toBeLessThan(100_000);
   });
 });

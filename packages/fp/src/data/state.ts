@@ -15,9 +15,9 @@
  * State monad - a stateful computation
  *
  * Stack safety: `traverse`, `sequence`, `replicateA`, `whileM` and `untilM`
- * run as loops and are stack-safe. A long chain of `flatMap`s you build
- * yourself is NOT (each step adds a JS stack frame when run); for loops of
- * many thousands of steps, use those combinators instead of recursion.
+ * run as loops and are stack-safe. A chain of `map`s and `flatMap`s you build
+ * yourself is NOT: each step adds JS stack frames when run, and a chain of a
+ * few thousand steps can overflow. For long loops, use those combinators.
  */
 export class State<S, A> {
   constructor(private readonly _run: (s: S) => [A, S]) {}
@@ -356,7 +356,8 @@ export function let_<N extends string, S, A extends object, B>(
 // ============================================================================
 
 /**
- * IndexedState allows the state type to change
+ * IndexedState allows the state type to change. Not stack-safe: a chain of a
+ * few thousand steps can overflow.
  */
 export class IndexedState<S1, S2, A> {
   constructor(private readonly _run: (s: S1) => [A, S2]) {}

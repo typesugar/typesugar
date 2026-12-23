@@ -1,65 +1,27 @@
 /**
- * typesugar - TypeScript Compile-Time Macros
+ * The runtime entry of typesugar: what application code imports.
  *
- * Scala 3-style metaprogramming for TypeScript. Write macros that transform
- * code at compile time, eliminating runtime overhead while maintaining
- * type safety.
- *
- * ## Quick Start
+ * It ends up in application bundles, so it only re-exports the TypeScript-free
+ * stubs of `@typesugar/macros/runtime` and must not load the TypeScript
+ * compiler, the macro definitions or Node built-ins. The transformer replaces
+ * the calls, and loads the macro packages itself.
  *
  * ```ts
- * // Use built-in macros
- * import { derive, pipe, compose } from "typesugar";
+ * import "typesugar/required";
+ * import { comptime, derive, Eq } from "typesugar";
  *
- * // Derive pattern implementations at compile time
- * @derive(Eq, Debug, Clone)
+ * const size = comptime(() => 2 ** 10); // const size = 1024;
+ *
+ * @derive(Eq)
  * class User {
  *   constructor(public id: number, public name: string) {}
  * }
- *
- * // Operator overloading via @op JSDoc on typeclasses
- * /** @typeclass *\/
- * interface Addable<A> {
- *   /** @op + *\/
- *   add(a: A, b: A): A;
- * }
- * // a + b compiles to: addableA.add(a, b)
- *
- * // Function composition
- * const process = pipe(
- *   data,
- *   parse,
- *   validate,
- *   transform
- * ); // Compiles to: transform(validate(parse(data)))
+ * // User.Eq.equals(a, b)
  * ```
  *
- * ## Bundler Integration
- *
- * ```ts
- * // vite.config.ts
- * import typesugar from "unplugin-typesugar/vite";
- *
- * export default {
- *   plugins: [typesugar()],
- * };
- * ```
- *
- * ## What this entry point contains (runtime-safe)
- *
- * This module is what APPLICATION code imports, so it ends up in app
- * bundles. It therefore only re-exports the TypeScript-free runtime stubs
- * (`@typesugar/macros/runtime`) -- it does not import the TypeScript
- * compiler, the macro definitions, or Node built-ins (review finding #16:
- * it used to `import "@typesugar/macros"` for its side effects and
- * `export *` from `@typesugar/core`, pulling ~10 MB including `typescript`
- * into every browser bundle).
- *
- * Macro-AUTHORING APIs (`defineExpressionMacro`, `globalRegistry`,
- * `defineCustomDerive`, `defineSyntaxMacro`, `globalExpansionTracker`, ...)
- * live at `typesugar/core` (or `@typesugar/core` / `@typesugar/macros`).
- * Their types are still re-exported here as types only. Macro definitions
- * are registered by the transformer, which loads macro packages itself.
+ * Macro authors: `defineExpressionMacro`, `globalRegistry` and the rest of
+ * `@typesugar/core` are at `typesugar/core`; here they are types only.
+ * `defineCustomDerive` and `defineSyntaxMacro` are in `@typesugar/macros`.
  *
  * @module
  */
@@ -133,6 +95,7 @@ export {
   // Conditional compilation
   cfg,
   cfgAttr,
+  type CfgBranch,
   // Typed forwarding (PEP-063)
   forward,
   type Advice,
@@ -152,6 +115,9 @@ export {
   // HKT
   hkt,
 } from "@typesugar/macros/runtime";
+
+// What typeInfo<T>() returns
+export type { TypeInfo, FieldInfo, MethodInfo, ParameterInfo } from "@typesugar/macros";
 
 // Derive name markers (@derive(Eq, Ord, ...)). These are runtime values
 // that survive in user code after expansion (`import { derive, Eq }` is

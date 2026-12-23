@@ -30,63 +30,18 @@
 import ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
-import { hasExportModifier } from "@typesugar/core";
+import { hasExportModifier, isJSDocTagAtLineStart, typeInTag } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
 // Core transform
 // ---------------------------------------------------------------------------
 
-/**
- * Extract the `@opaque` tag value from a node's JSDoc comments.
- */
-function extractOpaqueTag(node: ts.Node, sourceFile: ts.SourceFile): string | undefined {
-  // Try TS JSDoc API first
-  const tags = ts.getJSDocTags(node);
-  for (const tag of tags) {
-    if (tag.tagName.text === "opaque") {
-      const comment =
-        typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-      if (comment) return comment.trim();
-    }
-  }
-
-  // Fallback: manual extraction from comment text
-  // (needed when TS doesn't parse @opaque as a known tag)
-  const fullText = sourceFile.getFullText();
-  const commentRanges = ts.getLeadingCommentRanges(fullText, node.getFullStart());
-  if (!commentRanges) return undefined;
-
-  for (const range of commentRanges) {
-    const comment = fullText.slice(range.pos, range.end);
-    // Extract everything after @opaque until next tag or end of comment
-    const opaqueIdx = comment.indexOf("@opaque");
-    if (opaqueIdx === -1) continue;
-
-    const afterOpaque = comment.slice(opaqueIdx + "@opaque".length);
-    // Find the end: next @tag, or end of comment block
-    const nextTagMatch = afterOpaque.match(/\n\s*\*\s*@/);
-    const endOfComment = afterOpaque.indexOf("*/");
-
-    let endIdx: number;
-    if (
-      nextTagMatch?.index !== undefined &&
-      (endOfComment === -1 || nextTagMatch.index < endOfComment)
-    ) {
-      endIdx = nextTagMatch.index;
-    } else if (endOfComment !== -1) {
-      endIdx = endOfComment;
-    } else {
-      endIdx = afterOpaque.length;
-    }
-
-    const value = afterOpaque
-      .slice(0, endIdx)
-      .replace(/\n\s*\*\s*/g, " ") // join continuation lines
-      .trim();
-    if (value) return value;
-  }
-
-  return undefined;
+/** The text of a declaration's `@opaque` tag, as every other reader finds it. */
+function opaqueTagText(node: ts.Node): string | undefined {
+  const tag = ts
+    .getJSDocTags(node)
+    .find((t) => t.tagName.text === "opaque" && isJSDocTagAtLineStart(t));
+  return tag && (ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "");
 }
 
 /**
@@ -163,10 +118,20 @@ export function transformDtsContent(fileName: string, content: string): DtsTrans
   for (const stmt of sourceFile.statements) {
     if (!ts.isInterfaceDeclaration(stmt)) continue;
 
-    const underlyingType = extractOpaqueTag(stmt, sourceFile);
-    if (!underlyingType) continue;
+    const tag = opaqueTagText(stmt);
+    if (tag === undefined) continue;
 
     const name = stmt.name.text;
+    // The type only: a description may follow it.
+    const underlyingType = typeInTag(tag)?.text;
+    if (!underlyingType) {
+      console.warn(
+        `[typesugar] ${fileName}: '${name}' stays an interface, because its @opaque tag ` +
+          `doesn't start with a type: '${tag}'.`
+      );
+      continue;
+    }
+
     const typeParams = stmt.typeParameters
       ? `<${stmt.typeParameters.map((p) => p.getText(sourceFile)).join(", ")}>`
       : "";

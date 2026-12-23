@@ -6,6 +6,7 @@
  */
 import * as assert from "assert";
 import * as vscode from "vscode";
+import { waitFor } from "./wait-for";
 
 async function openFixture(name: string): Promise<vscode.TextEditor> {
   await vscode.commands.executeCommand("workbench.action.closeAllEditors");
@@ -18,10 +19,10 @@ async function openFixture(name: string): Promise<vscode.TextEditor> {
 /**
  * Runs a command until a tab with a document of `scheme` opens, and returns that document's
  * URI. The commands report a failure only as a message, and the plugin has no answer until
- * tsserver has loaded the project, so one call proves nothing. Mocha's timeout ends the wait.
+ * tsserver has loaded the project, so one call proves nothing.
  */
-async function runUntilOpen(command: string, scheme: string): Promise<vscode.Uri> {
-  for (;;) {
+function runUntilOpen(command: string, scheme: string): Promise<vscode.Uri> {
+  return waitFor(`${command} opening a ${scheme}: tab`, async () => {
     await vscode.commands.executeCommand(command);
     for (const { input } of vscode.window.tabGroups.all.flatMap((group) => group.tabs)) {
       const uri =
@@ -32,8 +33,8 @@ async function runUntilOpen(command: string, scheme: string): Promise<vscode.Uri
             : undefined;
       if (uri?.scheme === scheme) return uri;
     }
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  }
+    return undefined;
+  });
 }
 
 suite("Command Execution", () => {
@@ -51,7 +52,6 @@ suite("Command Execution", () => {
 
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
 
-    // Should show a warning, not throw
     await assert.doesNotReject(
       Promise.resolve(vscode.commands.executeCommand("typesugar.expandMacro")),
       "expandMacro should not throw without editor"
@@ -71,13 +71,16 @@ suite("Command Execution", () => {
 
   test("typesugar.expandMacro opens the expansion at the cursor", async () => {
     const editor = await openFixture("expands.ts");
-    const call = editor.document.getText().indexOf("pipe(");
+    // The plugin answers with the nearest call when the cursor isn't in one, so the first
+    // call would come back whatever position the command sent.
+    const call = editor.document.getText().lastIndexOf("pipe(");
     const cursor = editor.document.positionAt(call);
     editor.selection = new vscode.Selection(cursor, cursor);
 
     const uri = await runUntilOpen("typesugar.expandMacro", "typesugar-expansion");
     const expansion = await vscode.workspace.openTextDocument(uri);
-    assert.match(expansion.getText(), /41/);
+    assert.match(expansion.getText(), /90/);
+    assert.doesNotMatch(expansion.getText(), /41/);
     assert.doesNotMatch(expansion.getText(), /pipe\(/);
   });
 
@@ -90,20 +93,17 @@ suite("Command Execution", () => {
     assert.doesNotMatch(transformed.getText(), /pipe\(/);
   });
 
-  test("typesugar.showTransformed rejects non-TypeScript files", async function () {
+  test("typesugar.showTransformed opens nothing for an unsaved document", async function () {
     this.timeout(10000);
 
-    // Open a non-TS file
+    await vscode.commands.executeCommand("workbench.action.closeAllEditors");
     const doc = await vscode.workspace.openTextDocument({
-      content: "# README",
-      language: "markdown",
+      content: "export {};",
+      language: "typescript",
     });
     await vscode.window.showTextDocument(doc);
 
-    // Should show warning, not throw
-    await assert.doesNotReject(
-      Promise.resolve(vscode.commands.executeCommand("typesugar.showTransformed")),
-      "showTransformed should handle non-TS files gracefully"
-    );
+    await vscode.commands.executeCommand("typesugar.showTransformed");
+    assert.strictEqual(vscode.window.tabGroups.all.flatMap((group) => group.tabs).length, 1);
   });
 });

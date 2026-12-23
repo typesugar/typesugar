@@ -10,7 +10,7 @@ import * as path from "path";
 import { spawnSync } from "child_process";
 import ts from "typescript";
 import { transformCode } from "@typesugar/transformer/pipeline";
-import { createExampleFile } from "../src/init.js";
+import { createExampleFile, getPackagesForPersona } from "../src/init.js";
 
 const REPO = path.resolve(__dirname, "../../..");
 
@@ -27,6 +27,23 @@ describe("typesugar init example", () => {
 
       const result = transformCode(source, { fileName: file });
       expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+
+      // Every package the example needs, before and after expansion, is one init
+      // installs: pnpm doesn't make a dependency's own dependencies importable.
+      const imported = [source, result.code].flatMap((text) =>
+        ts.preProcessFile(text).importedFiles.map(({ fileName }) =>
+          fileName
+            .split("/")
+            .slice(0, fileName.startsWith("@") ? 2 : 1)
+            .join("/")
+        )
+      );
+      expect([...new Set(imported)].sort()).toEqual(
+        [...getPackagesForPersona("app-developer", "none").runtime].sort()
+      );
+      expect(getPackagesForPersona("extension-author", "none").runtime).toEqual(
+        expect.arrayContaining(imported)
+      );
 
       const js = ts.transpileModule(result.code, {
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
