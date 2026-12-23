@@ -50,9 +50,10 @@ export function check(code: string, messages: string[], expected: string, ignore
   expect(compiled(after)).toBe(compiled(before));
 }
 
-/** Without what stays of a retired form in the code: comments, the directive, and `void 0;` for a call. */
+/** Without what stays of a retired form in the code (comments, the directive, `void 0;` for a call), and the file's name. */
 const squeeze = (code: string) =>
   code
+    .replace(/retired-\d+\.virtual/g, "")
     .replace(/\/\*\*.*?\*\/|^"use extension";|void 0;/gs, "")
     .replace(/\s+/g, " ")
     .trim();

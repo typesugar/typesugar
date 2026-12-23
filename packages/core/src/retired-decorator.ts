@@ -4,11 +4,12 @@
  */
 
 import * as ts from "typescript";
+import { cloneWithoutComments } from "./ast-utils.js";
 import {
-  hasCommentInside,
   joinTouchingEdits,
   jsDocTagEdit,
   printFixNode,
+  removeDecoratorEdit,
   type DiagnosticFix,
   type FixEdit,
 } from "./diagnostic-data.js";
@@ -60,24 +61,22 @@ export function reportRetiredDecorators(
   }
 }
 
+/** A copy of what `decorator` calls, or is: `mock` for `@mock` and `@mock("users")`. */
+export function decoratorCallee({ expression }: ts.Decorator): ts.Expression {
+  return cloneWithoutComments(ts.isCallExpression(expression) ? expression.expression : expression);
+}
+
 /** Replaces `decorators` of `node` with their tags; undefined when a comment would be lost or move. */
 function tagsFix(
   sf: ts.SourceFile,
   node: ts.Node,
   decorators: readonly RetiredDecorator[]
 ): DiagnosticFix | undefined {
-  const { text, fileName: file } = sf;
-  // It would apply to the line after the tag.
-  if (/@ts-(ignore|expect-error)\b/.test(text.slice(node.getFullStart(), node.getStart(sf)))) {
-    return undefined;
-  }
   const edits: FixEdit[] = [];
   for (const { decorator } of decorators) {
-    const end = decorator.end + /^\s*/.exec(text.slice(decorator.end))![0].length;
-    if (/^\/[/*]/.test(text.slice(end, end + 2)) || hasCommentInside(sf, decorator)) {
-      return undefined;
-    }
-    edits.push({ file, start: decorator.getStart(sf), end, newText: "" });
+    const edit = removeDecoratorEdit(sf, decorator);
+    if (!edit) return undefined;
+    edits.push(edit);
   }
   // Before a decorator that stays, too: after it, TypeScript attaches no JSDoc.
   const tags = decorators.map((d) => d.tag!);

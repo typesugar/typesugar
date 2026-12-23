@@ -47,6 +47,7 @@ import {
   globalRegistry,
   isStrayDecoratorCall,
   ownTestFunctionInScope,
+  reportRetiredForm,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import type { VerificationMode, UndecidableAction, LawsDecoratorOptions } from "../laws/types.js";
@@ -72,6 +73,15 @@ export const lawsAttribute = defineAttributeMacro({
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
     const config = getLawsConfig();
+    const targetName = extractTargetName(ctx, target);
+    const laws = args[0] && safeText(args[0]);
+    reportRetiredForm(ctx, decorator, {
+      form: "`@laws`",
+      instead: `write \`laws(${targetName ?? "instance"}, ${laws ?? "myLaws"}, { arbitrary })\` in a test file`,
+      help:
+        "The call is one test per law. The decorator tests nothing unless its mode is " +
+        '"property-test", in its options or in the config.',
+    });
 
     // Get effective mode (decorator arg overrides global config)
     const options = parseOptions(ctx, args);
@@ -93,8 +103,6 @@ export const lawsAttribute = defineAttributeMacro({
       return stripDecorator(ctx, target, decorator);
     }
 
-    // Get the target name for diagnostics and generated code
-    const targetName = extractTargetName(ctx, target);
     if (!targetName) {
       ctx.reportError(decorator, "@laws must be applied to a named declaration.");
       return stripDecorator(ctx, target, decorator);

@@ -1,0 +1,117 @@
+/**
+ * `@layer(Service, { requires: [A] })` on a `const` is retired (TS9232, PEP-070
+ * D3): `layer<Service, [A]>(impl)` makes the same layer. The fix wraps the
+ * implementation in the call.
+ */
+
+import * as ts from "typescript";
+import {
+  decoratorCallee,
+  isSyntheticNode,
+  printFixNode,
+  removeDecoratorEdit,
+  reportRetiredForm,
+  type DiagnosticFix,
+  type MacroContext,
+} from "@typesugar/core";
+import {
+  resolveServiceExpression,
+  serviceTagForm,
+  type parseLayerDecoratorArgs,
+} from "./service-layer-index.js";
+
+type LayerArgs = NonNullable<ReturnType<typeof parseLayerDecoratorArgs>>;
+
+/** Report `decorator`, with `args`, on the const `live`. */
+export function reportLayerDecorator(
+  ctx: MacroContext,
+  decorator: ts.Decorator,
+  live: ts.VariableDeclaration,
+  args: LayerArgs,
+  layerType: "succeed" | "effect" | "scoped"
+): void {
+  if (isSyntheticNode(decorator)) return;
+  const callee = layerOf(ctx, decorator, args);
+  reportRetiredForm(ctx, decorator, {
+    form: "`@layer`",
+    instead: `write \`${callee ?? "layer<Service, [Requires]>"}(…)\``,
+    help:
+      "Put the implementation in the call. The type arguments are the service, a list of the " +
+      "services it requires, and the error it can fail with. A Context.Tag is `typeof Tag`.",
+    fix: callee ? layerFix(ctx.sourceFile, decorator, live, callee, layerType) : undefined,
+  });
+}
+
+/** `layer<Service, [Requires]>`; undefined when one is no name of a service. */
+function layerOf(
+  { typeChecker, sourceFile }: MacroContext,
+  decorator: ts.Decorator,
+  { service, requires, unreadable }: LayerArgs
+): string | undefined {
+  const [provided, ...required] = [service, ...requires].map((s) => serviceType(typeChecker, s));
+  if (!provided || !required.every((r) => r !== undefined) || unreadable.length > 0) {
+    return undefined;
+  }
+  const f = ts.factory;
+  const list = required.length > 0 ? [f.createTupleTypeNode(required)] : [];
+  list.forEach((l) => ts.setEmitFlags(l, ts.EmitFlags.SingleLine));
+  const call = f.createExpressionWithTypeArguments(decoratorCallee(decorator), [provided, ...list]);
+  return printFixNode(call, sourceFile);
+}
+
+/** The type that names `service` in `layer<…>`: an `@service` interface, or `typeof` a tag. */
+function serviceType(checker: ts.TypeChecker, service: ts.Expression): ts.TypeNode | undefined {
+  const name = entityName(service);
+  const symbol = name && resolveServiceExpression(checker, service);
+  if (!symbol) return undefined;
+  switch (serviceTagForm(checker, symbol)) {
+    case "value":
+      return ts.factory.createTypeQueryNode(name);
+    case "namespace-tag":
+      return ts.factory.createTypeReferenceNode(name);
+    case "unknown":
+      return undefined;
+  }
+}
+
+/** `Services.Clock`, without comments. */
+function entityName(e: ts.Expression): ts.EntityName | undefined {
+  if (ts.isIdentifier(e)) return ts.factory.createIdentifier(e.text);
+  if (!ts.isPropertyAccessExpression(e)) return undefined;
+  const left = entityName(e.expression);
+  return left && ts.factory.createQualifiedName(left, e.name.text);
+}
+
+function layerFix(
+  sf: ts.SourceFile,
+  decorator: ts.Decorator,
+  live: ts.VariableDeclaration,
+  callee: string,
+  layerType: "succeed" | "effect" | "scoped"
+): DiagnosticFix | undefined {
+  const removal = removeDecoratorEdit(sf, decorator);
+  const list = live.parent;
+  if (
+    !removal ||
+    !live.initializer ||
+    (list as ts.VariableDeclarationList).declarations.length > 1
+  ) {
+    return undefined;
+  }
+  const { fileName: file } = sf;
+  const start = live.initializer.getStart(sf);
+  const { end } = live.initializer;
+  return {
+    id: "decorator-to-call",
+    description: `Write ${callee}(…) around the implementation`,
+    preferred: true,
+    // An Effect can require services that the decorator doesn't list, and can
+    // fail: the call has to say so. An annotation may be the implementation's type.
+    safe: layerType === "succeed" && !live.type,
+    edits: [
+      removal,
+      { file, start, end: start, newText: `${callee}(` },
+      { file, start: end, end, newText: ")" },
+    ],
+  };
+}

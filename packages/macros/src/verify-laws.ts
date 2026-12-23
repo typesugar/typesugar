@@ -53,7 +53,7 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry, reportRetiredForm } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { config } from "@typesugar/core";
 import { stripDecorator, isSyntheticNode, type TypeclassRef } from "@typesugar/core";
@@ -108,6 +108,17 @@ export const verifyLawsAttribute = defineAttributeMacro({
 
     // Parse macro arguments for law generator and options
     const macroArgs = parseVerifyLawsArgs(ctx, args);
+    const instanceInfo = extractInstanceInfo(ctx, target);
+    const lawGenName =
+      macroArgs.lawGenerator ?? (instanceInfo && inferLawGenerator(instanceInfo.typeclass));
+    const instanceName = instanceInfo?.instanceName ?? "instance";
+    reportRetiredForm(ctx, decorator, {
+      form: "`@verifyLaws`",
+      instead: `write \`laws(${instanceName}, ${lawGenName ?? "myLaws"}, { arbitrary })\` in a test file`,
+      help:
+        "`@verifyLaws` has never verified anything, in any mode. `laws`, from " +
+        '"@typesugar/contracts", is one test per law.',
+    });
     // A per-decorator `{ mode }` overrides the project-wide config.
     const mode = macroArgs.mode !== undefined ? macroArgs.mode : cfg.mode;
 
@@ -117,8 +128,6 @@ export const verifyLawsAttribute = defineAttributeMacro({
       return stripDecorator(ctx, target, decorator);
     }
 
-    // Get the instance name and type information
-    const instanceInfo = extractInstanceInfo(ctx, target);
     if (!instanceInfo) {
       ctx.reportError(
         decorator,
@@ -131,8 +140,6 @@ export const verifyLawsAttribute = defineAttributeMacro({
     const { typeclass, forType } = instanceInfo;
     const typeclassName = typeclass.name;
 
-    // Determine which law generator to use
-    const lawGenName = macroArgs.lawGenerator ?? inferLawGenerator(typeclass);
     if (!lawGenName) {
       ctx.reportError(
         decorator,

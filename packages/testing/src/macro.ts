@@ -33,6 +33,7 @@ import {
 
 import { constStatement, dataToExpression, iife, propertyName, runtimeRef } from "./codegen.js";
 import { ArbitraryDerive } from "./arbitrary.js";
+import { reportMockDecorator, reportTestCasesDecorator } from "./retired.js";
 
 export { ArbitraryDerive };
 
@@ -457,7 +458,7 @@ export const testCasesAttribute = defineAttributeMacro({
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
@@ -468,7 +469,7 @@ export const testCasesAttribute = defineAttributeMacro({
 
     if (args.length !== 1 || !ts.isArrayLiteralExpression(args[0])) {
       ctx.reportError(
-        _decorator,
+        decorator,
         "@testCases expects a single array argument of test case objects"
       );
       return target;
@@ -484,6 +485,7 @@ export const testCasesAttribute = defineAttributeMacro({
       ctx.reportError(target, "@testCases: function must have a body");
       return target;
     }
+    reportTestCasesDecorator(ctx, decorator, target, casesArray);
 
     // The generated code reuses the original AST nodes, so macros inside the
     // body or the case values are still expanded.
@@ -1055,7 +1057,7 @@ export const mockAttribute = defineAttributeMacro({
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
@@ -1086,6 +1088,7 @@ export const mockAttribute = defineAttributeMacro({
     if (args.length > 0 && ts.isStringLiteral(args[0])) {
       mockVarName = args[0].text;
     }
+    reportMockDecorator(ctx, decorator, target, mockVarName);
 
     return [
       target,

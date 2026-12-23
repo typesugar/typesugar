@@ -86,6 +86,7 @@ import {
   tagIdentifier,
   type ServiceTagForm,
 } from "./service-layer-index.js";
+import { reportLayerDecorator } from "./retired-layer.js";
 
 /**
  * A layer as the dependency-graph code sees it (`layer-graph.ts`). Service
@@ -544,7 +545,7 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
@@ -587,6 +588,7 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
     const layerType = layerTypeOf(ctx, target.initializer, () =>
       resolveServiceExpression(ctx.typeChecker, parsedArgs.service)
     );
+    reportLayerDecorator(ctx, decorator, target, parsedArgs, layerType);
 
     return factory.createVariableDeclaration(
       target.name,

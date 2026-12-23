@@ -341,9 +341,9 @@ export function importEdit(
   return { file, start: at, end: at, newText: printed + gap };
 }
 
-/** The end of `stmt`, with the comments that follow it on its line. */
-function endWithTrailingComments(sourceFile: ts.SourceFile, stmt: ts.Statement): number {
-  return ts.getTrailingCommentRanges(sourceFile.text, stmt.end)?.at(-1)?.end ?? stmt.end;
+/** The end of a node, with the comments that follow it on its line. */
+function endWithTrailingComments(sourceFile: ts.SourceFile, { end }: ts.Node): number {
+  return ts.getTrailingCommentRanges(sourceFile.text, end)?.at(-1)?.end ?? end;
 }
 
 /** `"use strict"`, `"use client"`: a string alone in a statement. */
@@ -511,7 +511,7 @@ function makesModule(stmt: ts.Statement): boolean {
 }
 
 /** Is there a comment in `node`, after its first token? */
-export function hasCommentInside(sf: ts.SourceFile, node: ts.Node): boolean {
+function hasCommentInside(sf: ts.SourceFile, node: ts.Node): boolean {
   let found = false;
   const visit = (n: ts.Node): void => {
     if (found) return;
@@ -614,6 +614,37 @@ export function removeJsDocTagEdit(sf: ts.SourceFile, tag: ts.JSDocTag): FixEdit
   }
   // `/** @contract @pure */`, or the last tag of a comment that closes on its line.
   return { file, start: tag.pos, end: tag.tagName.end + rest[0].length, newText: "" };
+}
+
+/**
+ * Remove `decorator`, with the white space after it. Undefined when a comment
+ * would go with it, or would apply to the next line instead (`// @ts-ignore`).
+ */
+export function removeDecoratorEdit(
+  sf: ts.SourceFile,
+  decorator: ts.Decorator
+): FixEdit | undefined {
+  const { text, fileName: file } = sf;
+  const { parent } = decorator;
+  const above = text.slice(parent.getFullStart(), parent.getStart(sf));
+  if (/@ts-(ignore|expect-error)\b/.test(above)) return undefined;
+  const end = decorator.end + /^\s*/.exec(text.slice(decorator.end))![0].length;
+  if (/^\/[/*]/.test(text.slice(end, end + 2)) || hasCommentInside(sf, decorator)) return undefined;
+  return { file, start: decorator.getStart(sf), end, newText: "" };
+}
+
+/** Add `statement` on a line of its own after `node`. */
+export function addStatementAfterEdit(
+  sf: ts.SourceFile,
+  node: ts.Node,
+  statement: ts.Statement
+): FixEdit {
+  const at = endWithTrailingComments(sf, node);
+  const line = newLineOf(sf) + indentAt(sf, node.getStart(sf));
+  const text = printFixNode(statement, sf);
+  // Not inside a template literal, where it would be part of the text.
+  const newText = line + (text.includes("`") ? text : text.replace(/\r?\n/g, line));
+  return { file: sf.fileName, start: at, end: at, newText };
 }
 
 /** The names a file binds at its top level: imports and declarations. */
