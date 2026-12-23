@@ -227,9 +227,12 @@ export type VecBrand<N extends number> = `Vec<${N}>`;
 const VEC_BRAND = Symbol.for("@typesugar/type-system/Vec");
 
 /**
- * Check if a value is a Vec.
+ * Check if a value is a Vec. It looks at no elements, so it says of them only
+ * what the value's own type says: nothing, for one of type `unknown`.
  */
-export function isVec<T>(value: unknown): value is Vec<T, number> {
+export function isVec<T>(value: readonly T[]): value is Vec<T, number>;
+export function isVec(value: unknown): value is Vec<unknown, number>;
+export function isVec(value: unknown): value is Vec<unknown, number> {
   return Array.isArray(value) && (value as any)[VEC_BRAND] === true;
 }
 

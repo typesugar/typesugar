@@ -571,6 +571,7 @@ _Which quantifiers give facts._
 - The predicate is an arrow function or a function expression written in the call, that only returns an expression. It has at
   most two plain parameters, and is not `async` or a generator (their results are always truthy).
 - The array is declared an array or a tuple, or one that a type only adds properties to, such as `NonEmptyArray` or `Vec`.
+  A type that declares an iterator or an element of its own (`number[] & { get 0(): number }`) gives nothing.
   One of a class that extends `Array` gives nothing. An array of `any` given to a predicate that says `(x: number)` gives nothing.
 - A `forall` over a `range` proves only the same condition again, and so does an `exists`. The opposite of a `forall` gives nothing.
 - A `forall` whose predicate has a part the prover can't read (`x.toFixed(2) !== "1.00"`) still gives the other parts.
@@ -595,7 +596,7 @@ check removed, such a program would do something else than with proving off. Tra
 can't see through a call, and an error for the widening because it would refuse ordinary code.
 What the type of a frozen array says of its elements lasts for the whole function. The removal has a source of its own,
 `refined-element`, since freezing the array didn't check them: `Vec.from(ps, 2)` copies a wrong element, or a hole
-(`new Array<Positive>(3)`).
+(`new Array<Positive>(3)`). A copy that isn't frozen may have the type too (`structuredClone(v)`); the guide lists both.
 
 _Two additions to Wave 3._ A goal `a || b` is proven when either side is: a search promises `result === -1 || result >= 0`. And a
 `requires:` is tried against the facts of the parameters' element types.
