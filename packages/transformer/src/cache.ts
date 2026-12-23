@@ -7,6 +7,7 @@
  * - L3: ts.Program instance (expensive, invalidate on tsconfig or file add/remove)
  */
 
+import type * as ts from "typescript";
 import type { ErasedReads, RawSourceMap } from "@typesugar/core";
 import type { TransformResult } from "./pipeline.js";
 import xxhashInit, { type XXHashAPI } from "xxhash-wasm";
@@ -68,15 +69,23 @@ export interface PreprocessedCacheEntry {
   contentHash: string;
 }
 
-/** An import: the file it is in, its specifier, and the file it leads to, if any. */
-export type ResolvedImport = readonly [file: string, specifier: string, leadsTo: string | null];
+/** An import: the file it is in, its specifier, the file it leads to, if any, and its module format. */
+export type ResolvedImport = readonly [
+  file: string,
+  specifier: string,
+  leadsTo: string | null,
+  mode: ts.ResolutionMode,
+];
 
 /** The file an import leads to now, or null. */
-export type LeadsTo = (file: string, specifier: string) => string | null;
+export type LeadsTo = (file: string, specifier: string, mode: ts.ResolutionMode) => string | null;
 
 /** A file added or a package moved leaves every dependency as it was, but not what is imported. */
-function leadToTheSame(imports: readonly ResolvedImport[], leadsTo: LeadsTo): boolean {
-  return imports.every(([file, specifier, to]) => leadsTo(file, specifier) === to);
+export function leadToTheSame(imports: readonly ResolvedImport[], leadsTo: LeadsTo): boolean {
+  // No format is null once it has been through the disk cache's JSON.
+  return imports.every(
+    ([file, specifier, to, mode]) => leadsTo(file, specifier, mode ?? undefined) === to
+  );
 }
 
 /**

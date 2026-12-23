@@ -64,6 +64,10 @@ describe("vec — vector operations", () => {
     expect(magnitude(vec([1, 0, 0]))).toBe(1);
   });
 
+  it("magnitude with a NaN element is NaN", () => {
+    expect(magnitude(vec([1, NaN, 3]))).toBeNaN();
+  });
+
   it("magnitude of [3, 4] is 5", () => {
     expect(magnitude(vec([3, 4]))).toBe(5);
   });
@@ -131,8 +135,28 @@ describe("vec — edge cases", () => {
     expect(result.length).toBe(2);
   });
 
+  it("dot product of mismatched lengths uses the shorter", () => {
+    expect(dot(vec([1, 2, 3]), vec([4, 5]))).toBe(14);
+  });
+
   it("dot product of empty vectors is 0", () => {
     expect(dot(vec([]), vec([]))).toBe(0);
+  });
+
+  it("follows the array it wraps when that grows or shrinks", () => {
+    const xs = [1, 2, 3];
+    const v = vec(xs);
+    xs.pop();
+    expect(v.length).toBe(2);
+    expect(toArray(scale(v, 2))).toEqual([2, 4]);
+    xs.push(5, 6);
+    expect(dot(v, vec([1, 1, 1, 1]))).toBe(14);
+  });
+
+  it("magnitude doesn't overflow while the result fits", () => {
+    expect(magnitude(vec([3e200, -4e200]))).toBeCloseTo(5e200, -190);
+    expect(magnitude(vec([Infinity, 1]))).toBe(Infinity);
+    expect(magnitude(vec([Number.NaN, 1e200]))).toBeNaN();
   });
 
   it("magnitude of empty vector is 0", () => {

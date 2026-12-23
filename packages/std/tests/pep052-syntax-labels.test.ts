@@ -78,7 +78,7 @@ for (const ys of xs) {
   it("leaves an unactivated expression-position comprehension unmangled (preprocessor gated)", () => {
     // Without the marker import the text preprocessor must not rewrite the
     // arrow-body comprehension — the gated merge would refuse to repair it,
-    // leaking `__letyield_` synthetic fragments into the output.
+    // leaking `__labelvalue_` synthetic fragments into the output.
     const code = `
 const f = (n: number) =>
 let: {
@@ -87,7 +87,7 @@ let: {
 yield: { a * 2 }
 `;
     const result = transformCode(code, { fileName: "expr-pos-off.ts" });
-    expect(result.code).not.toContain("__letyield_");
+    expect(result.code).not.toContain("__labelvalue_");
   });
 
   it("activates via the syntaxModule text fallback in a host that cannot resolve modules", () => {

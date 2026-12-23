@@ -62,6 +62,7 @@ function makeProject(compilerOptions: Record<string, unknown>, files: Record<str
         strict: true,
         skipLibCheck: true,
         types: [],
+        rootDir: "src",
         ...compilerOptions,
       },
       include: ["src"],

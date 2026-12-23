@@ -141,7 +141,7 @@ describe("let:/yield: in expression position", () => {
 
       // The value-slot temp is collapsed back into the export.
       expect(out).toMatch(/export default Effect\.flatMap\(/);
-      expect(out).not.toMatch(/__letyield_/);
+      expect(out).not.toMatch(/__labelvalue_/);
       expect(out).not.toContain("let: {");
       expect(out).not.toContain("yield: {");
 
@@ -165,9 +165,9 @@ describe("let:/yield: in expression position", () => {
       const out = result.code;
 
       // The preprocessor hoists every expression-position comprehension
-      // (docs review 2026-10): `const __letyield_N = <chain>; const prog = __letyield_N;`.
+      // (docs review 2026-10): `const __labelvalue_N = <chain>; const prog = __labelvalue_N;`.
       expect(out).toMatch(
-        /const prog\s*=\s*Effect\.flatMap\(|const (__letyield_\d+)\s*=\s*Effect\.flatMap\([\s\S]*const prog\s*=\s*\1;/
+        /const prog\s*=\s*Effect\.flatMap\(|const (__labelvalue_\d+)\s*=\s*Effect\.flatMap\([\s\S]*const prog\s*=\s*\1;/
       );
       expect(out).not.toContain("let: {");
       expect(out).not.toContain("yield: {");

@@ -342,6 +342,18 @@ describe("Rational", () => {
     });
   });
 
+  describe("numericRational.div and equals", () => {
+    it("divides, and throws on a zero divisor", () => {
+      expect(numericRational.div(rational(1n, 2n), rational(3n, 4n))).toEqual(rational(2n, 3n));
+      expect(() => numericRational.div(rational(1n, 2n), rational(0n))).toThrow("by zero");
+    });
+
+    it("compares denominators too", () => {
+      expect(equals(rational(1n, 2n), rational(2n, 4n))).toBe(true);
+      expect(equals(rational(1n, 2n), rational(1n, 3n))).toBe(false);
+    });
+  });
+
   describe("typeclass laws", () => {
     const N = numericRational;
     const a = rational(1n, 2n);

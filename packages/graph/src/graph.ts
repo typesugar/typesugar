@@ -89,17 +89,22 @@ export function outDegree(graph: Graph, nodeId: string): number {
   return degree(graph, nodeId);
 }
 
-/** Build an adjacency list `Map<nodeId, neighborIds[]>` for efficient traversal. */
+/**
+ * Build an adjacency list `Map<nodeId, neighborIds[]>` for efficient traversal.
+ * A node that only an edge names gets an entry too.
+ */
 export function adjacencyList(graph: Graph): Map<string, string[]> {
   const adj = new Map<string, string[]>();
-  for (const n of graph.nodes) {
-    adj.set(n.id, []);
-  }
+  const entry = (id: string): string[] => {
+    let list = adj.get(id);
+    if (!list) adj.set(id, (list = []));
+    return list;
+  };
+  for (const n of graph.nodes) entry(n.id);
   for (const e of graph.edges) {
-    adj.get(e.from)?.push(e.to);
-    if (!graph.directed) {
-      adj.get(e.to)?.push(e.from);
-    }
+    entry(e.from).push(e.to);
+    const back = entry(e.to);
+    if (!graph.directed) back.push(e.from);
   }
   return adj;
 }

@@ -39,7 +39,7 @@ export function eraseTo(
   factory: ts.NodeFactory,
   value: ts.Expression,
   keep: Erasure["keep"],
-  options?: Pick<Erasure, "isRead" | "imports">
+  options?: Pick<Erasure, "isRead" | "isUnsure" | "imports">
 ): ts.PartiallyEmittedExpression {
   const { operand, parenthesized } = operandOf(factory, value);
   const erased = around(factory, operand);
@@ -146,7 +146,7 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
   const { kept, above, imports } = findKept(file);
   if (kept.size === 0) return undefined;
   // Local to this call: a kept node can be one the program owns.
-  const reads = new Set<ts.Node>();
+  const reads = new Map<ts.Node, Pick<Erasure, "isUnsure">>();
   // Only the way down to an erased expression is rebuilt, and from the bottom
   // up: a generated `Box(0).value + Box(1).value + …` can be thousands of levels
   // deep, too many for a function that calls itself.
@@ -175,7 +175,9 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
       continue;
     }
     const form = madeOf(found.form) as ts.Expression;
-    if (found.isRead) reads.add(ts.isCallExpression(form) ? form.expression : form);
+    if (found.erasure.isRead) {
+      reads.set(ts.isCallExpression(form) ? form.expression : form, found.erasure);
+    }
     made.set(node, form);
   }
   let out = madeOf(file) as ts.SourceFile;
@@ -189,11 +191,11 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
  * with one below it; and what those need imported.
  */
 function findKept(file: ts.SourceFile): {
-  kept: ReadonlyMap<ts.Node, { form: ts.Expression; isRead: boolean }>;
+  kept: ReadonlyMap<ts.Node, { form: ts.Expression; erasure: Erasure }>;
   above: ReadonlySet<ts.Node>;
   imports: readonly KeptImport[];
 } {
-  const kept = new Map<ts.Node, { form: ts.Expression; isRead: boolean }>();
+  const kept = new Map<ts.Node, { form: ts.Expression; erasure: Erasure }>();
   const imports = new Map<string, KeptImport>();
   // A macro can use one node in two places.
   const parents = new Map<ts.Node, ts.Node[]>();
@@ -216,7 +218,7 @@ function findKept(file: ts.SourceFile): {
     const { value, erasure } = erased;
     const form = erasure.keep(value);
     const placed = erasure.detached ? cloneNodeDeep(form) : form;
-    kept.set(node, { form: placed, isRead: erasure.isRead === true });
+    kept.set(node, { form: placed, erasure });
     for (const i of erasure.imports ?? []) imports.set(i.as, i);
     push(placed);
   }
@@ -271,9 +273,12 @@ function withImports(file: ts.SourceFile, imports: readonly KeptImport[]): ts.So
  * For each member name, which of a file's reads of it (`x.name`, counted in
  * document order) the JavaScript doesn't have. The checked text has them all,
  * so a check of it can't tell them from the ones no erasure was made for
- * (TS9228). Plain data: it is cached with the text.
+ * (TS9228). `unsure` are the ones in `at` that {@link Erasure.isUnsure} is
+ * true of. Plain data: it is cached with the text.
  */
-export type ErasedReads = Readonly<Record<string, { readonly of: number; readonly at: number[] }>>;
+export type ErasedReads = Readonly<
+  Record<string, { readonly of: number; readonly at: number[]; readonly unsure?: number[] }>
+>;
 
 /** Every `x.name` in `file`, in document order. Iterative: a chain can be thousands of levels deep. */
 function forEachMemberRead(
@@ -291,16 +296,22 @@ function forEachMemberRead(
   }
 }
 
-function erasedReadsIn(file: ts.SourceFile, erased: ReadonlySet<ts.Node>): ErasedReads {
+function erasedReadsIn(
+  file: ts.SourceFile,
+  erased: ReadonlyMap<ts.Node, Pick<Erasure, "isUnsure">>
+): ErasedReads {
   const names = new Set<string>();
-  for (const n of erased) if (ts.isPropertyAccessExpression(n)) names.add(n.name.text);
-  const reads: Record<string, { of: number; at: number[] }> = Object.create(null);
+  for (const n of erased.keys()) if (ts.isPropertyAccessExpression(n)) names.add(n.name.text);
+  const reads: Record<string, { of: number; at: number[]; unsure?: number[] }> =
+    Object.create(null);
   if (names.size === 0) return reads;
   forEachMemberRead(file, (n) => {
     const name = n.name.text;
     if (!names.has(name)) return;
     const entry = (reads[name] ??= { of: 0, at: [] });
-    if (erased.has(n)) entry.at.push(entry.of);
+    const erasure = erased.get(n);
+    if (erasure) entry.at.push(entry.of);
+    if (erasure?.isUnsure) (entry.unsure ??= []).push(entry.of);
     entry.of++;
   });
   return reads;
@@ -308,23 +319,32 @@ function erasedReadsIn(file: ts.SourceFile, erased: ReadonlySet<ts.Node>): Erase
 
 /**
  * The nodes of `file`, a parse of the text those `reads` are for, that the
- * JavaScript doesn't have. `unknown`: the names whose reads don't match up, of
- * which nothing can be said.
+ * JavaScript doesn't have, and the `unsure` ones of them. `unknown`: the names
+ * whose reads don't match up, of which nothing can be said.
  */
 export function findErasedReads(
   file: ts.SourceFile,
   reads: ErasedReads
-): { nodes: ReadonlySet<ts.Node>; unknown: ReadonlySet<string> } {
+): {
+  nodes: ReadonlySet<ts.Node>;
+  unsure: ReadonlySet<ts.Node>;
+  unknown: ReadonlySet<string>;
+} {
   const seen = new Map<string, ts.Node[]>();
   for (const name of Object.keys(reads)) seen.set(name, []);
   if (seen.size > 0) forEachMemberRead(file, (n) => void seen.get(n.name.text)?.push(n));
   const nodes = new Set<ts.Node>();
+  const unsure = new Set<ts.Node>();
   const unknown = new Set<string>();
   for (const [name, all] of seen) {
-    if (all.length !== reads[name].of) unknown.add(name);
-    else for (const i of reads[name].at) nodes.add(all[i]);
+    if (all.length !== reads[name].of) {
+      unknown.add(name);
+      continue;
+    }
+    for (const i of reads[name].at) nodes.add(all[i]);
+    for (const i of reads[name].unsure ?? []) unsure.add(all[i]);
   }
-  return { nodes, unknown };
+  return { nodes, unsure, unknown };
 }
 
 // ---------------------------------------------------------------------------

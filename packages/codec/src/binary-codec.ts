@@ -1,5 +1,5 @@
 import type { Codec, Schema } from "./types.js";
-import { generateMigrations } from "./schema.js";
+import { assertNotNewer, generateMigrations, migrateToCurrent } from "./schema.js";
 
 /** Binary format magic bytes: 'T' 'S' (0x54 0x53). */
 const MAGIC_BYTE_0 = 0x54;
@@ -75,12 +75,8 @@ export function createBinaryCodec<T>(
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const version = view.getUint16(2, true);
 
-      if (version > schema.version) {
-        throw new Error(
-          `Cannot decode v${version} data with a v${schema.version} codec. ` +
-            `Upgrade the codec schema to v${version} or later.`
-        );
-      }
+      // A newer version's layout is unknown, so report the version first.
+      assertNotNewer(schema, version);
       const dataLayout = version === schema.version ? layout : previousLayouts[version];
       if (!dataLayout) {
         throw new Error(
@@ -90,17 +86,7 @@ export function createBinaryCodec<T>(
       }
       checkLength(bytes, dataLayout, version);
 
-      let record = decodeBinary(dataLayout, view);
-
-      if (version < schema.version) {
-        for (const step of history.migrations) {
-          if (step.from >= version && step.to <= schema.version) {
-            record = step.migrate(record);
-          }
-        }
-      }
-
-      return record as T;
+      return migrateToCurrent(schema, history, decodeBinary(dataLayout, view), version) as T;
     },
   };
 }
@@ -255,7 +241,7 @@ function decodeBinary(layout: FieldLayout[], view: DataView): Record<string, unk
           );
         }
         const bytes = new Uint8Array(view.buffer, view.byteOffset + abs + 2, len);
-        result[field.name] = new TextDecoder().decode(bytes);
+        result[field.name] = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
         break;
       }
       case "bytes": {

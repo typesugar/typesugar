@@ -87,6 +87,7 @@ import {
   globalRegistry,
 } from "@typesugar/core";
 import {
+  comprehensionBindSource,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -107,7 +108,6 @@ import {
   createMetadataJoin,
   createSequentialBinds,
   resolveStdDoFallback,
-  emitComprehensionResult,
   importSelfReceiver,
   bindTypeOf,
 } from "./comprehension-utils.js";
@@ -126,30 +126,29 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
   name: "parYield",
   label: ["par", "all"],
   continuationLabels: ["yield", "pure"],
-  valueProducing: true,
   syntaxModule: "@typesugar/std/syntax/do",
   // Std's do instances are plain values; the expansion imports by name any it
   // calls (neverthrow case study F9: the side-effect import made
   // @typesugar/std a runtime dependency of every do-notation user).
   erasableSyntaxModule: true,
-  expand(
+  expandExpression(
     ctx: MacroContext,
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
-  ): ts.Statement | ts.Statement[] {
-    const { factory, typeChecker } = ctx;
+  ): ts.Expression | undefined {
+    const { typeChecker } = ctx;
     const label = mainBlock.label.text;
 
     if (!ts.isBlock(mainBlock.statement)) {
       ctx.reportError(mainBlock, `${label}: must be followed by a block { ... }`);
-      return mainBlock;
+      return undefined;
     }
 
     // Extract steps (only bind and map — no guards or orElse)
     const steps = extractParSteps(ctx, mainBlock.statement, label);
     if (!steps || steps.length === 0) {
       ctx.reportError(mainBlock, `${label}: block must contain at least one binding`);
-      return mainBlock;
+      return undefined;
     }
 
     // Must have at least one bind step
@@ -159,12 +158,12 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         mainBlock,
         `${label}: block must contain at least one \`name << expression\` binding`
       );
-      return mainBlock;
+      return undefined;
     }
 
     // Validate independence — no step may reference a previous step's binding
     if (!validateIndependence(ctx, steps, label)) {
-      return mainBlock;
+      return undefined;
     }
 
     // Extract return expression from continuation
@@ -173,23 +172,24 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         mainBlock,
         `${label}: requires a yield: or pure: block (applicative must have an explicit combining expression)`
       );
-      return mainBlock;
+      return undefined;
     }
 
     // `yield: { expr }` or `yield: expr` (e.g. `yield: ({ a, b })`).
     const returnExpr = extractReturnExpr(ctx, continuation.statement);
     if (!returnExpr) {
-      return mainBlock;
+      return undefined;
     }
 
     // Infer the type constructor from the first bind step
     const firstBind = steps.find((s): s is BindStep => s.kind === "bind")!;
-    let typeConstructorName = inferTypeConstructor(
-      firstBind.effect,
-      typeChecker,
-      ctx.sourceFile,
-      ctx
-    );
+    // A bind of a stored comprehension is typed as that comprehension's own bind.
+    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
+    if (problem) {
+      ctx.reportError(firstBind.effect, problem);
+      return undefined;
+    }
+    let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
 
     if (!typeConstructorName) {
       ctx.reportError(
@@ -197,7 +197,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         "Could not infer type constructor from expression. " +
           "Make sure the expression has a known type (Array, Promise, Option, etc.)"
       );
-      return mainBlock;
+      return undefined;
     }
 
     // PEP-052 Wave 3: instance resolution is scope-based — an instance
@@ -206,7 +206,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     // global registry; the static fallback serves the std builtins in hosts
     // that cannot resolve modules. A brand with no ParCombine instance falls
     // through to the generic applicative chain (same as before the flip).
-    const bindType = bindTypeOf(firstBind.effect, typeChecker);
+    const bindType = bindTypeOf(bindSource, typeChecker);
     const found = resolveDoNotationInstance(
       ctx,
       STD_PAR_COMBINE,
@@ -216,7 +216,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       bindType
     );
     // Two instances in scope: reported there; no fallback, no further error.
-    if (isAmbiguousDoNotationInstance(found)) return mainBlock;
+    if (isAmbiguousDoNotationInstance(found)) return undefined;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
@@ -233,17 +233,17 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         mainBlock,
         bindType
       );
-      if (isAmbiguousDoNotationInstance(flatMapFound)) return mainBlock;
+      if (isAmbiguousDoNotationInstance(flatMapFound)) return undefined;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
         const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
         const result = buildFlatMapParCombine(ctx, steps, returnExpr, meta);
-        return emitComprehensionResult(factory, mainBlock, continuation, result);
+        return result;
       }
       // Otherwise the generic applicative chain (types with .map/.ap methods).
       const result = buildApplicativeChain(ctx, steps, returnExpr);
-      return emitComprehensionResult(factory, mainBlock, continuation, result);
+      return result;
     }
     if (scoped.doMeta?.unrecognized?.length) {
       ctx.reportWarning(
@@ -263,14 +263,14 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     if (scoped?.doMeta?.all && scoped.doMeta.receiver) {
       const meta = importSelfReceiver(ctx, scoped, scoped.doMeta, typeConstructorName);
       const result = buildStaticAllParCombine(ctx, steps, returnExpr, meta);
-      return emitComprehensionResult(factory, mainBlock, continuation, result);
+      return result;
     }
     const parCombineBuilder = getStdParCombineBuilder(typeConstructorName);
     const result = parCombineBuilder
       ? parCombineBuilder(ctx, steps, returnExpr)
       : buildApplicativeChain(ctx, steps, returnExpr);
 
-    return emitComprehensionResult(factory, mainBlock, continuation, result);
+    return result;
   },
 });
 

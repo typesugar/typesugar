@@ -42,7 +42,15 @@ M.comptime(() => ...);
 // Via renamed import
 import { comptime as ct } from "typesugar";
 ct(() => ...);
+
+// Via a file of your own that says: export { comptime } from "typesugar";
+import { comptime } from "./prelude";
+comptime(() => 1 + 2);
 ```
+
+The namespace form is for expression macros called as `M.name(...)`. A tagged template (`` M.regex`a+` ``), a decorator (`@M.derive(Eq)`) or a namespace inside a namespace (`P.M.comptime(...)`) is left as written, so import those by name.
+
+A file of your own that re-exports macros still runs: `import { comptime } from "./prelude"` becomes `import "./prelude"` once every use has expanded.
 
 **Registration:**
 
@@ -271,7 +279,7 @@ import { requires as pre } from "@typesugar/contracts/syntax";
 - Two packages may offer the same label. They conflict only in a file that imports both under one name, or where one's label is the other's continuation; that is an error in that file (TS9227), and the label is left unexpanded.
 - Without an import the label is plain JavaScript, and the transformer warns (TS9224) naming the import to add. Ordinary loop labels never warn: a label is a candidate only on the statement its macro expects (a block, or a switch for `match:`).
 - The transformer removes label-only named imports from its output, and TypeScript's "declared but never read" (TS6133) on them is suppressed. A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the side-effect import is removed too (`syntax/match` does; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
-- Expression position (`const f = (x) => let: { ... } yield: { ... }`) still matches the label text, so it needs the labels under their own names; PEP-066 Wave 1 lifts this.
+- The same holds in expression position (`const f = (x) => go: { ... } yield: { ... }` with `let` imported as `go`).
 
 **Registration:**
 
@@ -506,7 +514,9 @@ defineLabeledBlockMacro({
 });
 ```
 
-**Transformer Location:** `visitStatementContainer()` in `packages/transformer-core/src/transformer.ts`
+**Values:** a macro that defines `expandExpression` (returning an expression) instead of `expand` also works as a value: `const r = let: { ... }`, `return let: { ... }`, an arrow body and `export default`. See [Labeled Block Macros → Returning a value](./writing-macros/labeled-block-macros.md#returning-a-value).
+
+**Transformer Location:** `visitStatementContainer()` in `packages/transformer-core/src/transformer.ts`; values: `packages/transformer/src/label-expression-gate.ts` and `packages/transformer-core/src/label-value.ts`
 
 ---
 

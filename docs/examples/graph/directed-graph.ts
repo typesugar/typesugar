@@ -1,40 +1,35 @@
-//! Directed Graphs
-//! Tagged template DSL with shortest-path algorithms
+//! Build Order
+//! Order a monorepo's packages, and name the loop when there is one
 
 import "typesugar/required";
-import { digraph, shortestPath, topoSort, hasCycles, dijkstra } from "@typesugar/graph";
-import { comptime } from "typesugar";
+import { createDigraph, detectCycles, reverseGraph, topoSort } from "@typesugar/graph";
 
-// digraph`...` parses the adjacency DSL into a typed Graph at runtime
-// 👀 Check JS Output: comptime() becomes an inlined literal
-const buildTime = comptime(() => new Date().toISOString().slice(0, 10));
+// The "dependencies" of each package.json
+const packages: Record<string, string[]> = {
+  app: ["ui", "api"],
+  ui: ["core"],
+  api: ["core", "db"],
+  db: ["core"],
+  core: [],
+};
 
-const deps = digraph`
-  app -> ui, api
-  ui -> core
-  api -> core
-  core -> utils, types
-  utils -> types
-`;
+const deps = createDigraph(
+  Object.keys(packages),
+  Object.entries(packages).flatMap(([pkg, needs]) =>
+    needs.map((dep): [string, string] => [pkg, dep])
+  )
+);
 
-// Topological sort — safe build order for a monorepo
-const buildOrder = topoSort(deps);
-console.log("Build order:", buildOrder);
-console.log("Has cycles?", hasCycles(deps));
+// 👀 Check JS Output: method calls on the graph become plain function calls
+const cycles = deps.detectCycles();
+if (cycles.length > 0) {
+  const loops = cycles.map((c) => [...c, c[0]].join(" -> "));
+  throw new Error("Circular dependency: " + loops.join("; "));
+}
 
-// Shortest path (unweighted BFS)
-const path = shortestPath(deps, "app", "types");
-console.log("app → types:", path);
+// Edges point from a package to what it needs, so sort the reversed graph
+const build = deps.reverseGraph().topoSort();
+if (build.ok) console.log("Build order:", build.order.join(", "));
+// Build order: core, ui, db, api, app
 
-// Dijkstra with weighted edges (default weight = 1)
-const network = digraph`
-  A -> B, C
-  B -> D
-  C -> D
-  D -> E
-`;
-const result = dijkstra(network, "A", "E");
-console.log("\nDijkstra A→E:", result);
-console.log("Built:", buildTime);
-
-// Try: add a cycle (types -> app) and watch hasCycles() change
+// Try: make core depend on "app"

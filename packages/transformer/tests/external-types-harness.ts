@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { transformCode } from "@typesugar/transformer-core";
 // Registers the built-in macros (summon, implicit, @derive, ...).
 import "@typesugar/macros";
+import { createSharedSourceFile } from "../src/virtual-host.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.join(here, "__external_types_virtual__");
@@ -82,9 +83,12 @@ function createProgram(files: Files, options: ts.CompilerOptions = compilerOptio
   };
   for (const [k, v] of Object.entries(files)) byAbs[path.join(ROOT, k)] = v;
   const host = ts.createCompilerHost(options);
-  const orig = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lv, ...r) =>
-    byAbs[f] !== undefined ? ts.createSourceFile(f, byAbs[f], lv, true) : orig(f, lv, ...r);
+  host.getSourceFile = (f, languageVersion) => {
+    const text = byAbs[f] ?? ts.sys.readFile(f);
+    return text === undefined
+      ? undefined
+      : createSharedSourceFile(f, text, languageVersion, options);
+  };
   host.fileExists = (f) => byAbs[f] !== undefined || ts.sys.fileExists(f);
   host.readFile = (f) => byAbs[f] ?? ts.sys.readFile(f);
   host.directoryExists = (d) =>
@@ -99,10 +103,14 @@ function createProgram(files: Files, options: ts.CompilerOptions = compilerOptio
 /**
  * Build ONE program over all files and transform each of them (or only the
  * files named in `only`: a `.d.ts` stands for a published package and is not
- * transformed).
+ * transformed). `options` are added to the harness's compiler options.
  */
-export function transformAll(files: Files, only?: string[]): Transformed {
-  const program = createProgram(files);
+export function transformAll(
+  files: Files,
+  only?: string[],
+  options: ts.CompilerOptions = {}
+): Transformed {
+  const program = createProgram(files, { ...compilerOptions, ...options });
   const out: Transformed = { code: {}, diagnostics: {}, located: {} };
   for (const f of only ?? Object.keys(files)) {
     const r = transformCode(files[f], { fileName: path.join(ROOT, f), program });
