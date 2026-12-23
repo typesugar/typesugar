@@ -3022,12 +3022,15 @@ registerBuiltinDerivation("Default", {
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
+    const types = mirrorTypes.get(meta)?.fieldTypes;
     const defaults = meta.fieldNames
       .map((name, i) => {
         const ft = meta.fieldTypes![i];
         const stripped = stripNullableText(ft);
+        const split = types && splitNullable(ctx, types[i]);
         let val: string;
-        if (stripped !== ft.trim()) val = "undefined";
+        if (split ? split.nullable : stripped !== ft.trim()) val = "undefined";
+        else if (split && arrayElementType(ctx, split.base)) val = "[]";
         else if (ft === "number") val = "0";
         else if (ft === "string") val = '""';
         else if (ft === "boolean") val = "false";
@@ -3319,9 +3322,12 @@ function runtimeTypeCheck(ft: string, v: string): string {
 /** {@link runtimeTypeCheck}, by the type for a value that can be a function. */
 function guardExpr(ctx: MacroContext, t: ts.Type | undefined, ft: string, v: string): string {
   const members = t?.isUnion() ? t.types : t ? [t] : [];
-  if (!members.some(isFunctionType)) return runtimeTypeCheck(ft, v);
+  // The lib's `Function` has no signature.
+  const isFunction = (m: ts.Type): boolean =>
+    isFunctionType(m) || (m.symbol?.name === "Function" && isLibType(ctx, m));
+  if (!members.some(isFunction)) return runtimeTypeCheck(ft, v);
   const checks = members.map((m) =>
-    isFunctionType(m)
+    isFunction(m)
       ? `typeof ${v} === "function"`
       : runtimeTypeCheck(ctx.typeChecker.typeToString(m), v)
   );

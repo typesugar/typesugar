@@ -581,14 +581,15 @@ const result = [Person.Eq.equals(p("a"), p("b")), Person.Json.toJson(p("a")), Pe
       outcome(
         "guard-function",
         `/** @derive(TypeGuard) */
-interface Job { id: number; run: () => void; done?: (() => void) | string; Ctor?: new () => Date }
+interface Job { id: number; run: () => void; done?: (() => void) | string; Ctor?: new () => Date; any?: Function }
 const run = () => {};
 const result = [
   { id: 1, run }, { id: 1, run, done: run, Ctor: Date }, { id: 1, run, done: "x" },
-  { id: 1 }, { id: 1, run: {} }, { id: 1, run, done: {} }, { id: 1, run, Ctor: {} },
+  { id: 1, run, any: run }, { id: 1 }, { id: 1, run: {} }, { id: 1, run, done: {} }, { id: 1, run, Ctor: {} },
+  { id: 1, run, any: {} },
 ].map(Job.TypeGuard.is);`
       )
-    ).toEqual([true, true, true, false, false, false, false]);
+    ).toEqual([true, true, true, true, false, false, false, false, false]);
   });
 
   it("Default, Semigroup and Monoid refuse a function field that they would leave out", () => {
@@ -609,7 +610,9 @@ export const semigroupF: Semigroup<F> = { combine: (f, g) => (n) => g(f(n)) };
 /** @impl Monoid<F> */
 export const monoidF: Monoid<F> = { empty: () => (n) => n, combine: (f, g) => (n) => g(f(n)) };
 /** @derive(Semigroup, Monoid) */ interface Job { n: number; run: F }
-/** @derive(Default) */ interface Hooks { n: number; run?: F; all: F[] }
+type Many = F[];
+type Maybe = F | null;
+/** @derive(Default) */ interface Hooks { n: number; run?: F; all: F[]; many: Many; maybe: Maybe }
 const job: Job = { n: 1, run: (n) => n + 1 };
 const result = [
   Job.Semigroup.combine(job, job).run(0),
@@ -617,7 +620,7 @@ const result = [
   Hooks.Default.default(),
 ];`
       )
-    ).toEqual([2, 1, { n: 0, all: [] }]);
+    ).toEqual([2, 1, { n: 0, all: [], many: [] }]);
   });
 
   it("Ord puts undefined first, then null, then the values", () => {
