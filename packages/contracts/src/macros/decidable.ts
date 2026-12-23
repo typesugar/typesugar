@@ -32,12 +32,7 @@
  */
 
 import * as ts from "typescript";
-import {
-  defineAttributeMacro,
-  globalRegistry,
-  isSyntheticNode,
-  MacroContext,
-} from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry, MacroContext, withJsDocTag } from "@typesugar/core";
 import type { Decidability, ProofStrategy } from "../prover/type-facts.js";
 
 /**
@@ -116,7 +111,7 @@ export const decidableAttribute = defineAttributeMacro({
       ctx.reportError(decorator, "@decidable applies to a refined type alias");
       return stripDecorator(ctx, target, decorator);
     }
-    return withDecidableTag(
+    return withJsDocTag(
       stripDecoratorFromTypeAlias(ctx, target, decorator),
       target,
       `@decidable ${decidability}${strategyGiven ? ` ${strategy}` : ""}`
@@ -192,55 +187,6 @@ function stripDecoratorFromTypeAlias(
     target.typeParameters,
     target.type
   );
-}
-
-/**
- * `stripped` with `tag` added to the declaration's JSDoc. TypeScript reads
- * only the LAST JSDoc block before a declaration, so the tag is merged into
- * the alias's own block (which holds its `@refinement`), not added as a
- * second one. The leading comments are re-emitted as synthetic comments:
- * the others unchanged, then the merged block last.
- */
-function withDecidableTag(
-  stripped: ts.TypeAliasDeclaration,
-  original: ts.TypeAliasDeclaration,
-  tag: string
-): ts.TypeAliasDeclaration {
-  const text = isSyntheticNode(original) ? undefined : original.getSourceFile().text;
-  const ranges = (text !== undefined && ts.getLeadingCommentRanges(text, original.pos)) || [];
-  let jsDocIndex = -1;
-  ranges.forEach((r, i) => {
-    if (r.kind === ts.SyntaxKind.MultiLineCommentTrivia && text!.startsWith("/**", r.pos)) {
-      jsDocIndex = i;
-    }
-  });
-  const lines: string[] = [];
-  if (jsDocIndex >= 0) {
-    const r = ranges[jsDocIndex];
-    // The block's lines, without the `/**`, `*/` and leading ` * `.
-    for (const line of text!.slice(r.pos + 3, r.end - 2).split(/\r?\n/)) {
-      lines.push(line.replace(/^\s*\*? ?/, "").trimEnd());
-    }
-    while (lines.length > 0 && lines[0].trim() === "") lines.shift();
-    while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
-  }
-  lines.push(tag);
-
-  ts.setEmitFlags(stripped, ts.EmitFlags.NoLeadingComments);
-  for (const r of ranges.filter((_, i) => i !== jsDocIndex)) {
-    const body =
-      r.kind === ts.SyntaxKind.SingleLineCommentTrivia
-        ? text!.slice(r.pos + 2, r.end)
-        : text!.slice(r.pos + 2, r.end - 2);
-    ts.addSyntheticLeadingComment(stripped, r.kind, body, true);
-  }
-  ts.addSyntheticLeadingComment(
-    stripped,
-    ts.SyntaxKind.MultiLineCommentTrivia,
-    `*\n${lines.map((l) => (l ? ` * ${l}` : " *")).join("\n")}\n `,
-    true
-  );
-  return stripped;
 }
 
 // Register the macro

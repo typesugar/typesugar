@@ -388,7 +388,6 @@ export function forAll<T>(
   countOrProperty: number | ((value: T) => void),
   property?: (value: T) => void
 ): void {
-  // Runtime fallback
   const count = typeof countOrProperty === "number" ? countOrProperty : 100;
   const prop = typeof countOrProperty === "function" ? countOrProperty : property!;
 

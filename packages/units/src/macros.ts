@@ -96,9 +96,7 @@ export const unitsMacro = defineExpressionMacro({
         }
 
         // Generate: unitFn(value)
-        const ref = constructorRef(ctx, fnName, callExpr);
-        if (!ref) return callExpr;
-        return factory.createCallExpression(ref, undefined, [valueArg]);
+        return factory.createCallExpression(constructorRef(ctx, fnName), undefined, [valueArg]);
       }
     }
 
@@ -109,6 +107,15 @@ export const unitsMacro = defineExpressionMacro({
     return callExpr;
   },
 });
+
+/**
+ * The runtime constructor `fnName`. The user usually imports only `units`, which
+ * the transformer strips, so the import is added here; `ensureImport` aliases it
+ * when the file binds the name anywhere, locals included.
+ */
+function constructorRef(ctx: MacroContext, fnName: string): ts.Identifier {
+  return ctx.ensureImport(fnName, UNITS_MODULE);
+}
 
 /**
  * Helper to parse a unit string and create the appropriate function call
@@ -136,9 +143,9 @@ function parseAndCreateUnit(ctx: MacroContext, text: string, errorNode: ts.Node)
     return errorNode as ts.Expression;
   }
 
-  const ref = constructorRef(ctx, fnName, errorNode);
-  if (!ref) return errorNode as ts.Expression;
-  return factory.createCallExpression(ref, undefined, [numberLiteral(factory, value)]);
+  return factory.createCallExpression(constructorRef(ctx, fnName), undefined, [
+    numberLiteral(factory, value),
+  ]);
 }
 
 /**
@@ -154,96 +161,6 @@ function numberLiteral(factory: ts.NodeFactory, value: number): ts.Expression {
     );
   }
   return factory.createNumericLiteral(value);
-}
-
-/**
- * A reference to the runtime unit constructor `fnName` that is guaranteed to
- * be bound at the expansion site (MU-3).
- *
- * The user typically imports only `units`, and the transformer strips that
- * specifier because it resolved to a macro, so a bare `meters` identifier would
- * be unbound (ReferenceError) — or would capture an unrelated user binding.
- * `ctx.ensureImport` registers the import and aliases it when a TOP-LEVEL
- * import/declaration already uses the name. It does not see function-local
- * bindings, so those are checked here by walking the enclosing scopes; on a
- * local collision we report an error rather than emit a call the local would
- * capture (there is no MacroContext API to force an aliased import).
- */
-function constructorRef(
-  ctx: MacroContext,
-  fnName: string,
-  site: ts.Node
-): ts.Identifier | undefined {
-  const local = findLocalBinding(fnName, site);
-  if (local) {
-    ctx.reportError(
-      site,
-      `units: the expansion calls the unit constructor \`${fnName}\` from ${UNITS_MODULE}, ` +
-        `but a local binding named \`${fnName}\` shadows it here. Rename the local binding, ` +
-        `or call ${fnName}(...) from an import instead of using the units macro.`
-    );
-    return undefined;
-  }
-  return ctx.ensureImport(fnName, UNITS_MODULE);
-}
-
-/**
- * Whether `name` is declared in a scope enclosing `site` below the source-file
- * level (top level is handled by `ctx.ensureImport`). Works on the original
- * (parented) node; a synthetic node with no parent chain yields `false`.
- */
-function findLocalBinding(name: string, site: ts.Node): boolean {
-  const bindsName = (b: ts.BindingName): boolean => {
-    if (ts.isIdentifier(b)) return b.text === name;
-    for (const el of b.elements) {
-      if (ts.isBindingElement(el) && bindsName(el.name)) return true;
-    }
-    return false;
-  };
-  const declaresInStatements = (stmts: readonly ts.Statement[]): boolean => {
-    for (const st of stmts) {
-      if (ts.isVariableStatement(st)) {
-        if (st.declarationList.declarations.some((d) => bindsName(d.name))) return true;
-      } else if (
-        (ts.isFunctionDeclaration(st) || ts.isClassDeclaration(st) || ts.isEnumDeclaration(st)) &&
-        st.name?.text === name
-      ) {
-        return true;
-      }
-    }
-    return false;
-  };
-
-  let node: ts.Node | undefined = ts.getOriginalNode(site);
-  let prev: ts.Node | undefined;
-  while (node && !ts.isSourceFile(node)) {
-    if (
-      ts.isBlock(node) ||
-      ts.isModuleBlock(node) ||
-      ts.isCaseClause(node) ||
-      ts.isDefaultClause(node)
-    ) {
-      if (declaresInStatements(node.statements)) return true;
-    } else if (ts.isFunctionLike(node)) {
-      if (node.parameters.some((p) => bindsName(p.name))) return true;
-      // A named function expression binds its own name inside its body.
-      if (ts.isFunctionExpression(node) && node.name?.text === name) return true;
-    } else if (ts.isClassExpression(node)) {
-      if (node.name?.text === name) return true;
-    } else if (ts.isCatchClause(node)) {
-      if (node.variableDeclaration && bindsName(node.variableDeclaration.name)) return true;
-    } else if (
-      (ts.isForStatement(node) || ts.isForInStatement(node) || ts.isForOfStatement(node)) &&
-      node.initializer &&
-      ts.isVariableDeclarationList(node.initializer) &&
-      prev !== node.initializer
-    ) {
-      if (node.initializer.declarations.some((d) => bindsName(d.name))) return true;
-    }
-    prev = node;
-    node = node.parent;
-  }
-  return false;
 }
 
 // ============================================================================

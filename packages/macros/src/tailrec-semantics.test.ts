@@ -16,7 +16,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import * as vm from "vm";
-import { createMacroContext } from "@typesugar/core";
+import { createMacroContext, globalRegistry } from "@typesugar/core";
 import { tailrecAttribute } from "./tailrec.js";
 
 interface Compiled {
@@ -135,6 +135,12 @@ function expectDeclined(source: string, name: string, messageMatch: RegExp): voi
   expect(c.transformed, c.printed).toBeUndefined();
   expect(c.errors.join("\n")).toMatch(messageMatch);
 }
+
+describe("@tailrec registration", () => {
+  it("resolves from the typesugar module", () => {
+    expect(globalRegistry.getByModuleExport("typesugar", "tailrec")).toBe(tailrecAttribute);
+  });
+});
 
 describe("@tailrec #5: functions that fall off the end", () => {
   it("countdown(0) terminates and matches the original", () => {
@@ -514,6 +520,69 @@ describe("@tailrec #8: every accepted tail shape is really rewritten", () => {
       }`,
       "fac",
       /not in tail position/
+    );
+  });
+
+  it("declines a function with one tail call and one that isn't", () => {
+    expectDeclined(
+      `function f(n: number): number {
+        if (n <= 0) return 0;
+        if (n === 1) return 1 + f(0);
+        return f(n - 1);
+      }`,
+      "f",
+      /not in tail position/
+    );
+  });
+
+  it("declines a call that `&&` evaluates first", () => {
+    expectDeclined(
+      `function f(n: number): boolean {
+        if (n <= 0) return true;
+        return f(n - 1) && true;
+      }`,
+      "f",
+      /not in tail position/
+    );
+  });
+
+  it("declines a call in a ternary's condition", () => {
+    expectDeclined(
+      `function f(n: number): number {
+        if (n <= 0) return 0;
+        return f(n - 1) > 0 ? 1 : 0;
+      }`,
+      "f",
+      /not in tail position/
+    );
+  });
+
+  it("declines a call inside a catch block", () => {
+    expectDeclined(
+      `function f(n: number): number {
+        try {
+          throw new Error();
+        } catch (e) {
+          if (n <= 0) return 0;
+          return f(n - 1);
+        }
+      }`,
+      "f",
+      /try\/catch/
+    );
+  });
+
+  it("declines a call inside a finally block", () => {
+    expectDeclined(
+      `function f(n: number): number {
+        try {
+          return 0;
+        } finally {
+          return f(n - 1);
+        }
+      }`,
+      "f",
+      /try\/catch/
     );
   });
 

@@ -37,6 +37,7 @@ function makeProject(files: Record<string, string>): string {
         skipLibCheck: true,
         types: [],
         outDir: "out",
+        rootDir: "src",
       },
       include: ["src"],
     })

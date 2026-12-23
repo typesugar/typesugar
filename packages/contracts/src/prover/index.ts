@@ -33,8 +33,9 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import { isSyntheticNode, type MacroContext, type TrustedFact } from "@typesugar/core";
 import type { ContractCondition } from "../parser/predicate.js";
+import { constantCondition } from "./constant.js";
 import type { TypeFact } from "./type-facts.js";
 import {
   extractTypeFacts,
@@ -74,6 +75,12 @@ export interface ProofResult {
   method?: ProofMethod;
   /** Human-readable explanation */
   reason?: string;
+  /**
+   * What the proof relies on: the facts it needs, and the custom rule or
+   * plugin that made it. Set for conditions proven in a program, where the
+   * check is removed.
+   */
+  trusts?: readonly TrustedFact[];
 }
 
 /**
@@ -159,25 +166,17 @@ export function tryProve(
  */
 function tryProveRuntime(goal: string, facts: TypeFact[]): ProofResult {
   // Layer 1: Constant evaluation (simple cases)
-  const trimmed = goal.trim().toLowerCase();
+  const trimmed = goal.trim(); // `TRUE` is an identifier, not `true`
   if (trimmed === "true") {
-    return { proven: true, method: "constant", reason: "statically true" };
+    return { proven: true, method: "constant", reason: "statically true", trusts: [] };
   }
   if (trimmed === "false") {
     return { proven: false, reason: "statically false" };
   }
 
-  // Layer 2: Type-based deduction
-  const typeProof = tryTypeDeduction(goal, facts);
-  if (typeProof.proven) return typeProof;
-
-  // Layer 3: Algebraic rules
-  const algebraProof = tryAlgebraicProof(goal, facts);
-  if (algebraProof.proven) return algebraProof;
-
-  // Layer 4: Linear arithmetic
-  const linearProof = tryLinearArithmetic(goal, facts);
-  if (linearProof.proven) return linearProof;
+  // Layers 2-4
+  const proof = proveFromFacts(goal, facts);
+  if (proof.proven) return proof;
 
   // Layer 5: Prover plugins (sync only)
   const config = getContractConfig();
@@ -209,31 +208,16 @@ function tryProveCompileTime(
   const config = getContractConfig();
 
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      return { proven: true, method: "constant", reason: "statically true" };
-    }
+  if (constantCondition(ctx, condition.expression, { outside: fn, bound: options?.exclude })) {
+    return { proven: true, method: "constant", reason: "statically true", trusts: [] };
   }
 
-  // Layer 2: Type-based deduction
+  // Layers 2-4: type deduction, algebraic rules, linear arithmetic
   const parameters = extractParameterRefinements(ctx, fn, options);
   const facts = parameters.flatMap((p) => p.facts);
   if (facts.length > 0) {
-    const typeProof = tryTypeDeduction(condition.normalized, facts);
-    if (typeProof.proven) return typeProof;
-  }
-
-  // Layer 3: Algebraic rules
-  if (facts.length > 0) {
-    const algebraProof = tryAlgebraicProof(condition.normalized, facts);
-    if (algebraProof.proven) return algebraProof;
-  }
-
-  // Layer 4: Linear arithmetic (Fourier-Motzkin)
-  if (facts.length > 0) {
-    const linearProof = tryLinearArithmetic(condition.normalized, facts);
-    if (linearProof.proven) return linearProof;
+    const proof = proveWithTrust(condition.normalized, facts);
+    if (proof.proven) return proof;
   }
 
   // Layer 5: Prover plugins (sync only)
@@ -246,6 +230,8 @@ function tryProveCompileTime(
           proven: true,
           method: "plugin",
           reason: `${plugin.name}: ${pluginResult.reason ?? "proven"}`,
+          // It doesn't say which facts it used, so all of them.
+          trusts: [{ source: `plugin:${plugin.name}` }, ...facts.flatMap(trustOf)],
         };
       }
     }
@@ -342,30 +328,15 @@ export async function tryProveAsync(
   fn: ts.FunctionDeclaration | ts.MethodDeclaration
 ): Promise<ProofResult> {
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      return { proven: true, method: "constant", reason: "statically true" };
-    }
+  if (constantCondition(ctx, condition.expression, { outside: fn })) {
+    return { proven: true, method: "constant", reason: "statically true", trusts: [] };
   }
 
-  // Layer 2: Type-based deduction
+  // Layers 2-4: type deduction, algebraic rules, linear arithmetic
   const facts = extractTypeFacts(ctx, fn);
   if (facts.length > 0) {
-    const typeProof = tryTypeDeduction(condition.normalized, facts);
-    if (typeProof.proven) return typeProof;
-  }
-
-  // Layer 3: Algebraic rules
-  if (facts.length > 0) {
-    const algebraProof = tryAlgebraicProof(condition.normalized, facts);
-    if (algebraProof.proven) return algebraProof;
-  }
-
-  // Layer 4: Linear arithmetic (Fourier-Motzkin)
-  if (facts.length > 0) {
-    const linearProof = tryLinearArithmetic(condition.normalized, facts);
-    if (linearProof.proven) return linearProof;
+    const proof = proveWithTrust(condition.normalized, facts);
+    if (proof.proven) return proof;
   }
 
   // Layer 5: Prover plugins (async supported)
@@ -378,6 +349,7 @@ export async function tryProveAsync(
           proven: true,
           method: "plugin",
           reason: `${plugin.name}: ${pluginResult.reason ?? "proven"}`,
+          trusts: [{ source: `plugin:${plugin.name}` }, ...facts.flatMap(trustOf)],
         };
       }
     } catch {
@@ -419,6 +391,65 @@ export async function proveGoalWithPlugins(goal: string, facts: TypeFact[]): Pro
   }
 
   return { proven: false };
+}
+
+// ============================================================================
+// Proving from facts, and what that relies on
+// ============================================================================
+
+/** The layers that need only the facts: type deduction, algebraic rules, linear arithmetic. */
+function proveFromFacts(
+  goal: string,
+  facts: TypeFact[]
+): ProofResult & { step?: ProofStep; customRule?: string } {
+  const typeProof = tryTypeDeduction(goal, facts);
+  if (typeProof.proven) return typeProof;
+  const algebraProof = tryAlgebraicProof(goal, facts);
+  if (algebraProof.proven) return algebraProof;
+  return tryLinearArithmetic(goal, facts);
+}
+
+/**
+ * {@link proveFromFacts}, with what the proof relies on.
+ *
+ * The facts are cut down to a set that still proves the goal and from which
+ * none can be left out, so the answer names what the removed check depends on
+ * and nothing else. (A layer's own `usedFacts` can include every fact it
+ * looked at.) The proof returned is the one from that set.
+ *
+ * Only the layers that need nothing but the facts: `body-facts.ts` calls this
+ * for a point inside a function, where prover plugins are not asked.
+ */
+export function proveWithTrust(goal: string, facts: TypeFact[]): ProofResult {
+  let proof = proveFromFacts(goal, facts);
+  if (!proof.proven) return proof;
+  let needed = facts;
+  for (const fact of facts) {
+    const rest = needed.filter((f) => f !== fact);
+    const without = proveFromFacts(goal, rest);
+    if (without.proven) [needed, proof] = [rest, without];
+  }
+  return {
+    ...proof,
+    trusts: [
+      ...(proof.customRule === undefined ? [] : [{ source: `custom-rule:${proof.customRule}` }]),
+      ...needed.flatMap(trustOf),
+    ],
+  };
+}
+
+/** What believing `fact` relies on. */
+export function trustOf(fact: TypeFact): readonly TrustedFact[] {
+  return (
+    fact.trusts ?? [
+      {
+        source: fact.source ?? "given",
+        variable: fact.variable,
+        type: fact.refinement,
+        predicate: fact.predicate,
+      },
+    ]
+  );
 }
 
 // ============================================================================
@@ -480,21 +511,18 @@ export function tryProveWithCertificate(
   let cert = createCertificate(condition.normalized, facts);
 
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      cert = succeedCertificate(
-        cert,
-        "constant",
-        createStep(
-          "constant_eval",
-          "Evaluated at compile time",
-          "Expression statically evaluates to true"
-        )
-      );
-      cert.timeMs = performance.now() - startTime;
-      return cert;
-    }
+  if (constantCondition(ctx, condition.expression, { outside: fn })) {
+    cert = succeedCertificate(
+      cert,
+      "constant",
+      createStep(
+        "constant_eval",
+        "Evaluated at compile time",
+        "Expression statically evaluates to true"
+      )
+    );
+    cert.timeMs = performance.now() - startTime;
+    return cert;
   }
 
   // Layer 2: Type-based deduction
@@ -567,21 +595,18 @@ export async function tryProveWithCertificateAsync(
   let cert = createCertificate(condition.normalized, facts);
 
   // Layer 1: Constant evaluation
-  if (ctx.isComptime(condition.expression)) {
-    const result = ctx.evaluate(condition.expression);
-    if (result.kind === "boolean" && result.value === true) {
-      cert = succeedCertificate(
-        cert,
-        "constant",
-        createStep(
-          "constant_eval",
-          "Evaluated at compile time",
-          "Expression statically evaluates to true"
-        )
-      );
-      cert.timeMs = performance.now() - startTime;
-      return cert;
-    }
+  if (constantCondition(ctx, condition.expression, { outside: fn })) {
+    cert = succeedCertificate(
+      cert,
+      "constant",
+      createStep(
+        "constant_eval",
+        "Evaluated at compile time",
+        "Expression statically evaluates to true"
+      )
+    );
+    cert.timeMs = performance.now() - startTime;
+    return cert;
   }
 
   // Layer 2: Type-based deduction

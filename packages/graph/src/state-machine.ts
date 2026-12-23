@@ -109,6 +109,71 @@ export function toGraph(sm: StateMachineDefinition): Graph {
   );
 }
 
+/** Words a Mermaid state diagram reads as syntax, in any letter case, and the IDs it uses itself. */
+const MERMAID_WORDS = new Set(
+  "accdescr acctitle as class classdef click default direction end hide href note root root_end root_start scale state style".split(
+    " "
+  )
+);
+
+/**
+ * Draw a state machine as a Mermaid state diagram, for a README, a pull request
+ * or any other page that renders Mermaid.
+ *
+ * @example
+ * ```ts
+ * toMermaid(parseStateMachine(`
+ *   @initial Draft
+ *   @terminal Published
+ *   Draft --publish--> Published
+ * `));
+ * // stateDiagram-v2
+ * //   [*] --> Draft
+ * //   Draft --> Published: publish
+ * //   Published --> [*]
+ * ```
+ */
+export function toMermaid(sm: StateMachineDefinition): string {
+  // Mermaid IDs are plain words. Any other name gets a generated ID and keeps
+  // its text as the label.
+  const isPlain = (name: string): boolean =>
+    /^[A-Za-z]\w*$/.test(name) &&
+    !/direction$/i.test(name) &&
+    !MERMAID_WORDS.has(name.toLowerCase());
+  const escape = (text: string): string =>
+    text
+      .replace(/[^\p{L}\p{N} _.,-]/gu, (c) => `#${c.codePointAt(0)};`)
+      // Mermaid reads "direction TB" as a statement wherever it is in a line,
+      // even with the line break between the two words.
+      .replace(/d(?=irection(?:\s|$))/gi, (c) => `#${c.codePointAt(0)};`);
+
+  const names = new Set([
+    sm.initial,
+    ...sm.states,
+    ...sm.transitions.flatMap((t) => [t.from, t.to]),
+    ...(sm.terminal ?? []),
+  ]);
+  const ids = new Map<string, string>();
+  const lines = ["stateDiagram-v2"];
+  let next = 1;
+  for (const name of names) {
+    if (isPlain(name)) {
+      ids.set(name, name);
+      continue;
+    }
+    while (names.has(`s${next}`)) next++;
+    ids.set(name, `s${next}`);
+    lines.push(`  state "${escape(name)}" as s${next++}`);
+  }
+
+  lines.push(`  [*] --> ${ids.get(sm.initial)}`);
+  for (const t of sm.transitions) {
+    lines.push(`  ${ids.get(t.from)} --> ${ids.get(t.to)}: ${escape(t.event)}`);
+  }
+  for (const name of new Set(sm.terminal ?? [])) lines.push(`  ${ids.get(name)} --> [*]`);
+  return lines.join("\n");
+}
+
 /** Find all states reachable from the initial state. */
 export function reachableStates(sm: StateMachineDefinition): Set<string> {
   const graph = toGraph(sm);
