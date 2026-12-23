@@ -18,8 +18,6 @@
   "packages/effect/tests/generated-code.e2e.test.ts": 57,
   "packages/effect/tests/schema-specialize.test.ts": 1,
   "packages/effect/tests/service-layer-identity.test.ts": 33,
-  "packages/erased/tests/erased.test.ts": 1,
-  "packages/erased/tests/macro-execution.test.ts": 6,
   "packages/eslint-plugin/tests/full-processor-buffer.test.ts": 1,
   "packages/eslint-plugin/tests/full-processor.test.ts": 12,
   "packages/fp/src/do-notation.e2e.test.ts": 11,

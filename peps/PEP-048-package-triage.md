@@ -198,3 +198,5 @@ All waves landed:
   `units`, `parser`, `codec`).
 - **Wave 3 — Keep-conditions:** tracked above with a 2026-12-10 re-triage date.
 - **Open Questions:** both resolved (effect Keep + pinned; facades deferred).
+- **Later (December 2026):** `erased` moved from Freeze to Remove. A function with an
+  `= implicit()` parameter does the same job.
