@@ -19,7 +19,7 @@ import { ContractProject } from "./helpers/contract-project.js";
 const HEADER = `import "@typesugar/contracts/syntax";
 import { requires, ensures } from "@typesugar/contracts";
 import { unsafeRefine } from "@typesugar/type-system";
-import type { Refined, Positive, Port, Finite, NonEmpty, NonEmptyArray, MinLength, Vec } from "@typesugar/type-system";
+import type { Frozen, Refined, Positive, Port, Finite, NonEmpty, NonEmptyArray, MinLength, Vec } from "@typesugar/type-system";
 `;
 
 const project = new ContractProject({
@@ -86,18 +86,12 @@ export function popped() { const xs = NEA<number>().refine([1]); xs.pop(); retur
 export function poppedInline() { const xs = NEA<number>().refine([1]); xs.pop(); return firstInline(xs); }
 export function shrunk() { const xs = Min<number, 2>(2).refine([1, 2]); xs.length = 0; return two(xs); }
 `,
-  // @frozen promises the value's own properties, not what they hold.
+  // Freezing fixes the value's own properties, not what they hold.
   "frozen.ts": `${HEADER}
-/**
- * @refinement $.size > 0
- * @frozen
- */
-export type Sized = Refined<{ readonly size: number }, "Sized">;
-/**
- * @refinement $.items.length > 0
- * @frozen
- */
-export type Deep = Refined<{ readonly items: number[] }, "Deep">;
+/** @refinement $.size > 0 */
+export type Sized = Frozen<Refined<{ readonly size: number }, "Sized">>;
+/** @refinement $.items.length > 0 */
+export type Deep = Frozen<Refined<{ readonly items: number[] }, "Deep">>;
 /**
  * A box whose size, unlike a @frozen type's, can change.
  * @refinement $.size > 0
@@ -200,15 +194,15 @@ describe("a mutable value may have changed since it was refined", () => {
     expect(() => m.counter({ n: 0 })).toThrow(PreconditionError);
   });
 
-  it("@frozen gives facts about the value's own properties only", () => {
+  it("a frozen type gives facts about the value's own properties only", () => {
     const m = project.load("frozen.ts");
-    expect(m.sized({ size: 0 })).toBe(0); // proven from the tag's promise
+    expect(m.sized({ size: 0 })).toBe(0); // proven from the type
     expect(() => m.deep({ items: [] })).toThrow(PreconditionError);
-    // The word in a sentence is not the tag.
     expect(() => m.prose({ size: 0 })).toThrow(PreconditionError);
+    // The word in a sentence is not the tag.
     const { warnings } = project.transform("frozen.ts");
-    expect(warnings.some((w) => /Deep/.test(w) && /@frozen/.test(w))).toBe(true);
-    expect(warnings.some((w) => /Sized/.test(w))).toBe(false);
+    expect(warnings.some((w) => /Deep.*more than the value's own properties/.test(w))).toBe(true);
+    expect(warnings.some((w) => /Sized|Prose/.test(w))).toBe(false);
   });
 });
 

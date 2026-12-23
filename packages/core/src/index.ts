@@ -210,6 +210,12 @@ export {
 
 export { getOrCreateWeak } from "./weak-cache.js";
 
+// Files macros read during expansion (PEP-067 Wave 1)
+export { tagParts, type TagParts } from "./member-tag.js";
+export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
+export { hashFileOnDisk, settledFileStamp } from "./file-hash.js";
+export { isWithinDirectory, projectRoots } from "./project-roots.js";
+
 // AST Utilities
 export {
   hasExportModifier,
@@ -278,7 +284,7 @@ export {
 export { ImportedUses } from "./imported-uses.js";
 
 // Is a type a `Refined` type (@typesugar/type-system)?
-export { refinedBrandOf } from "./refined-brand.js";
+export { excludesRefined, isFrozenType, refinedBrandOf } from "./refined-brand.js";
 
 // What the contracts prover did, for `typesugar check --contracts-report`
 export {

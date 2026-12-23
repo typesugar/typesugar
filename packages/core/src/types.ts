@@ -120,6 +120,20 @@ export interface MacroContext {
   getDiagnostics(): MacroDiagnostic[];
 
   // -------------------------------------------------------------------------
+  // File dependencies
+  // -------------------------------------------------------------------------
+
+  /**
+   * Record that this expansion read `absolutePath` (a schema, a data file).
+   * The host re-expands this source file when that file changes: the
+   * pipeline cache, the bundler's watch list and the language service all
+   * track it. Call it before the read. TypeScript files the source imports are
+   * tracked already; for one whose source the macro looks into, record that
+   * with `recordCrossFileRead` instead.
+   */
+  addDependency(absolutePath: string): void;
+
+  // -------------------------------------------------------------------------
   // Compile-Time Evaluation
   // -------------------------------------------------------------------------
 
@@ -564,6 +578,12 @@ export interface DeriveFieldInfo {
 /** Tagged template macro - transforms tagged template literals */
 export interface TaggedTemplateMacroDef extends MacroDefinitionBase {
   kind: "tagged-template";
+
+  /**
+   * The macro also handles a member of its tag: name.member`...` and
+   * name["member"]`...`. It reads the member with `tagParts(node.tag)`.
+   */
+  memberTags?: boolean;
 
   /**
    * Expand a tagged template literal

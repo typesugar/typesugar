@@ -376,7 +376,8 @@ npm install @typesugar/type-system
 (Newtype, wrap, unwrap, newtypeCtor);
 
 // Refinement (types; build values with the refinement helpers, not a `refine` macro)
-(Refined, unsafeRefine);
+(Refined, refinement, unsafeRefine);
+(Frozen, freeze, frozen, unsafeFrozenRefine); // objects and arrays that can't change
 (Positive, NonNegative, Int, Byte, Port);
 (NonEmpty, Email, Url, Uuid);
 
@@ -754,6 +755,33 @@ Transactor;
 **Inspired by:** Scala Doobie
 
 [Guide](/guides/sql)
+
+### @typesugar/graphql {#graphql}
+
+GraphQL queries checked and typed at compile time from a schema file. Experimental, and not on npm yet.
+
+**Exports:**
+
+```typescript
+gql`...`; // tagged template
+gql.billing`...`; // against the schema of the project "billing"
+(Scalars, TypedDocumentNode, GqlTag); // types
+```
+
+[Guide](/guides/graphql)
+
+### @typesugar/schema-provider {#schema-provider}
+
+The base for macros that take their types from a schema file, such as `gql`. For authors of provider packages. Experimental, and not on npm yet.
+
+**Exports:**
+
+```typescript
+defineSchemaProvider(provider);
+(SchemaSite, SchemaError, TemplateText);
+```
+
+[README](https://github.com/typesugar/typesugar/tree/main/packages/schema-provider)
 
 ---
 

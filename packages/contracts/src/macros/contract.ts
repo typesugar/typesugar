@@ -34,13 +34,14 @@ import {
 import { shouldEmitCheck, getContractConfig } from "../config.js";
 import { parseContractBlocks, contractLabelKindIn } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
-import { BodyFacts, type HeldCondition } from "../prover/body-facts.js";
+import { BodyFacts, type BodyProof, type HeldCondition } from "../prover/body-facts.js";
 import { countCallsOf } from "./call-check.js";
 import { summaryTags } from "./summary-tags.js";
 import { constantCondition } from "../prover/constant.js";
 import { tryProve, type ProofResult } from "../prover/index.js";
 import { assertBlocksIn, replaceAssertBlocks } from "./assert.js";
 import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.js";
+import { denotesGlobal } from "../prover/predicate-scope.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
 import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
 import type { ContractCondition } from "../parser/predicate.js";
@@ -142,7 +143,7 @@ export const contractAttribute = defineAttributeMacro({
     // --- Assertions, and what is known at each point of the body ---
     const checkAssertBlock = (
       block: ts.LabeledStatement,
-      proveHere?: (e: ts.Expression, held: readonly HeldCondition[]) => ProofResult | undefined
+      proveHere?: (e: ts.Expression, held: readonly HeldCondition[]) => BodyProof | undefined
     ): HeldCondition[] => {
       const checks: ts.Statement[] = [];
       const holding: HeldCondition[] = [];
@@ -343,7 +344,7 @@ const CHECKS = {
 
 /** A condition's check, and what is known once it has run. */
 interface CheckedCondition {
-  /** Undefined if the condition is proven or stripped. */
+  /** Undefined if the condition is proven with no guard, or stripped. */
   check?: ts.Statement;
   /** Undefined if it is stripped: nothing says that it holds. */
   held?: HeldCondition;
@@ -361,7 +362,7 @@ function generateConditionCheck(
     prove: boolean;
     exclude?: ReadonlySet<string>;
     /** Try to prove it from what is known where it runs (`prover/body-facts.ts`). */
-    proveInBody?: () => ProofResult | undefined;
+    proveInBody?: () => BodyProof | undefined;
     /** The condition as written, where `condition` holds a rewritten one. */
     written?: ts.Expression;
   }
@@ -376,10 +377,27 @@ function generateConditionCheck(
     // A published function says whether its `ensures` is proven, checked or not.
     if (kind !== "postcondition") return { outcome: "stripped" };
   }
-  const removed = (proof: ProofResult): CheckedCondition => {
+  const proven = (proof: ProofResult): CheckedCondition => {
     if (isStripped) return { outcome: proof };
     record(proof);
     return { held: { condition: written, trusts: proof.trusts ?? [] }, outcome: proof };
+  };
+  /** `if (!(condition)) throw`, or `if (!guard && !(condition)) throw`. */
+  const checkOf = (guard?: ts.Expression): ts.Statement => {
+    const { factory } = ctx;
+    const not = (e: ts.Expression): ts.Expression =>
+      factory.createPrefixUnaryExpression(ts.SyntaxKind.ExclamationToken, e);
+    const fails = not(factory.createParenthesizedExpression(condition.expression));
+    const message = condition.message ?? `${title} failed: ${condition.sourceText}`;
+    const errorClass = ctx.ensureImport(error, "@typesugar/contracts");
+    return factory.createIfStatement(
+      guard ? factory.createLogicalAnd(not(guard), fails) : fails,
+      factory.createBlock([
+        factory.createThrowStatement(
+          factory.createNewExpression(errorClass, undefined, [factory.createStringLiteral(message)])
+        ),
+      ])
+    );
   };
 
   // An `assert:` runs where it is written, so its names mean what they say.
@@ -391,41 +409,66 @@ function generateConditionCheck(
   // Try compile-time proof
   if (opts.prove) {
     const inBody = constant !== undefined ? undefined : opts.proveInBody?.();
-    if (inBody) return removed(inBody);
+    if (inBody && (isStripped || !inBody.guards?.length)) return proven(inBody);
+    const guard = inBody?.guards && areFrozen(ctx, inBody.guards, written);
+    // Either the check runs, or all that the proof took from a frozen type is
+    // frozen: a later proof can rely on it as if the check were removed.
+    if (inBody && guard) return { ...proven(inBody), check: checkOf(guard) };
     // The parameters' facts are text about their names, which a block of the
     // body can give to other variables: not for an `assert:`.
     // Nor for a check that is stripped: it would warn that the check stays.
     if (kind !== "assertion" && !isStripped) {
       const proof = tryProve(ctx, condition, fn, { exclude: opts.exclude });
-      if (proof.proven) return removed(proof);
+      if (proof.proven) return proven(proof);
     }
   }
 
   // Try constant evaluation
-  if (constant === true) return removed(STATICALLY_TRUE);
+  if (constant === true) return proven(STATICALLY_TRUE);
   if (isStripped) return { outcome: "stripped" };
   if (constant === false) {
     ctx.reportError(condition.expression, `${title} is statically false: ${condition.sourceText}`);
   }
 
   record("kept");
-  const message = condition.message ?? `${title} failed: ${condition.sourceText}`;
-  const errorClass = ctx.ensureImport(error, "@typesugar/contracts");
+  return { check: checkOf(), held: { condition: written, trusts: [] }, outcome: "kept" };
+}
 
-  // Generate: if (!(condition)) throw new PreconditionError(message);
-  const factory = ctx.factory;
-  const check = factory.createIfStatement(
-    factory.createPrefixUnaryExpression(
-      ts.SyntaxKind.ExclamationToken,
-      factory.createParenthesizedExpression(condition.expression)
-    ),
-    factory.createBlock([
-      factory.createThrowStatement(
-        factory.createNewExpression(errorClass, undefined, [factory.createStringLiteral(message)])
-      ),
-    ])
+/**
+ * `Object.isFrozen(a) && Object.isFrozen(b)` for `parameters`, of the global
+ * `Object` where `at` has another one in scope too. Undefined if a name there
+ * means something else: the binding of `ensures: (a) => ...`, or a local.
+ */
+function areFrozen(
+  { factory, typeChecker }: MacroContext,
+  parameters: readonly ts.ParameterDeclaration[],
+  at: ts.Node
+): ts.Expression | undefined {
+  const names = parameters.flatMap(({ name }) =>
+    ts.isIdentifier(name) &&
+    typeChecker.resolveName(name.text, at, ts.SymbolFlags.Value, false) ===
+      typeChecker.getSymbolAtLocation(name)
+      ? [name.text]
+      : []
   );
-  return { check, held: { condition: written, trusts: [] }, outcome: "kept" };
+  if (names.length < parameters.length) return undefined;
+  const isGlobal = (name: string): boolean => denotesGlobal(typeChecker, name, at);
+  const hasObject = isGlobal("Object");
+  if (!hasObject && !isGlobal("globalThis")) return undefined;
+  const object = (): ts.Expression =>
+    hasObject
+      ? factory.createIdentifier("Object")
+      : factory.createPropertyAccessExpression(factory.createIdentifier("globalThis"), "Object");
+  return names
+    .map(
+      (name): ts.Expression =>
+        factory.createCallExpression(
+          factory.createPropertyAccessExpression(object(), "isFrozen"),
+          undefined,
+          [factory.createIdentifier(name)]
+        )
+    )
+    .reduce((left, right) => factory.createLogicalAnd(left, right));
 }
 
 /**

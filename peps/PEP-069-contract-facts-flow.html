@@ -310,7 +310,7 @@
           wave: "Today, unchanged",
           today:
             "The only source. <code>extractTypeFacts</code> reads each parameter's refined type (<code>@refinement</code>, <code>@widens</code>) through the checker.",
-          prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted. A refinement of an object or array gives facts only if its type says <code>@frozen</code>, because <code>xs.pop()</code> is legal on a <code>NonEmptyArray</code>.",
+          prop: "Unchanged, but each fact is tagged <code>refined-parameter</code> so the report can say it was trusted. A refinement of an object or array gives facts only if it is <code>Frozen</code>, because <code>xs.pop()</code> is legal on a <code>NonEmptyArray</code>.",
           inputs: "Parameter type annotations.",
           outputs: "Facts at function entry.",
           decisions:
@@ -367,11 +367,12 @@
           tag: "Wave 5",
           wave: "Wave 5 (M)",
           today: "None; no quantifiers.",
-          prop: "<code>forall(xs, p)</code> gives <code>p(e)</code> for a <code>for…of</code> binding or <code>xs[i]</code> with <code>i</code> proven in bounds. The three are ordinary functions, recognised by symbol; a <code>forall</code> fact keeps what it says of an element.",
+          prop: "<code>forall(xs, p)</code> gives <code>p(e)</code> for a <code>for…of</code> binding or <code>xs[i]</code> with <code>i</code> proven in bounds. The three are ordinary functions, recognised by symbol; a <code>forall</code> fact keeps what it says of an element. A <code>forall</code> proven from the type of a frozen array is guarded, not removed: <code>if (!Object.isFrozen(xs) &amp;&amp; !forall(…)) throw …</code>.",
           inputs:
-            "Conditions using <code>forall</code> / <code>exists</code>; the refined element type of a <code>@frozen</code> array.",
+            "Conditions using <code>forall</code> / <code>exists</code>; the refined element type of a frozen array.",
           outputs: "Element facts; quantifier goals.",
-          decisions: "D6: wave order.",
+          decisions:
+            "D6: wave order. The guard (Dean, 23 Dec 2026): an array that isn't frozen still gets its full check.",
           checks:
             "Ends at the next effect, or when a variable its predicate names is assigned. Carries <code>object-state</code>; what the element type of a frozen array says carries <code>refined-element</code> and lasts for the whole function. <code>readonly Positive[]</code> proves nothing of its elements.",
         },
@@ -423,8 +424,9 @@
           wave: "Today, extended",
           today:
             "<code>if (!(c)) throw new PreconditionError(…)</code>; nothing downstream uses it.",
-          prop: "After an emitted <code>requires</code> or <code>assert:</code> check, its condition is a body fact. <code>assert:</code> throws <code>AssertionError</code>.",
-          inputs: "An unproven condition.",
+          prop: "After an emitted <code>requires</code> or <code>assert:</code> check, its condition is a body fact. <code>assert:</code> throws <code>AssertionError</code>. A <code>forall</code> proven from the type of a frozen array keeps its check behind a guard: it is skipped when <code>Object.isFrozen</code> is true of each array the proof used.",
+          inputs:
+            "An unproven condition, or a <code>forall</code> proven from the type of a frozen array.",
           outputs: "A check in the JavaScript, and a fact for later goals.",
           decisions: "D1.",
           checks: "A stripped check (<code>mode</code>) gives no fact.",
@@ -478,7 +480,7 @@
           tag: "CI and reviewers",
           wave: "Wave 2 (L)",
           today: "None.",
-          prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed check with its sources, plus <code>unsafeRefine</code> sites and <code>refinement()</code> definitions. Guide section "What a removed check trusts".',
+          prop: '<code>typesugar check --contracts-report</code> (text or JSON): each removed or guarded check with its sources, plus <code>unsafeRefine</code> and <code>unsafeFrozenRefine</code> sites and refinement definitions. Guide section "What a removed check trusts".',
           inputs: "Recorded assumptions.",
           outputs: "A list a reviewer or CI job can read.",
           decisions: "D4 and D5 (decided).",

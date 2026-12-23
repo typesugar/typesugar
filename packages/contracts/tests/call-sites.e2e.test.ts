@@ -9,8 +9,18 @@
 
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import * as contracts from "@typesugar/contracts";
-import { contractsReportFor, type CallSiteCounts } from "@typesugar/core";
+import {
+  contractsReportFor,
+  defineTaggedTemplateMacro,
+  globalRegistry,
+  type CallSiteCounts,
+} from "@typesugar/core";
 import { ContractProject } from "./helpers/contract-project.js";
+
+// By its name alone, a template of `lazily` may be this macro's.
+globalRegistry.register(
+  defineTaggedTemplateMacro({ name: "lazily", module: "lazily-pkg", expand: (_ctx, node) => node })
+);
 
 const HEADER = `import "@typesugar/contracts/syntax";
 import { contract } from "@typesugar/contracts";
@@ -289,6 +299,11 @@ const QUIET: Record<string, Case> = {
   "a function that a macro leaves out": {
     before: `import { cfgAttr } from "@typesugar/macros"; @cfgAttr("nope") function gone(): number { return percent(-1); }`,
     f: `(): number { return 1; }`,
+    args: [],
+  },
+  "a call in a template that a macro may rewrite": {
+    before: `type Tag = (s: TemplateStringsArray, ...of: unknown[]) => number; const one: Tag = () => 1; const lazily: Tag & { readonly one: Tag } = Object.assign((() => 1) as Tag, { one });`,
+    f: "(): number { return lazily`${() => percent(-1)}` + lazily.one`${() => percent(-1)}` + lazily.one!`${() => percent(-1)}`; }",
     args: [],
   },
   // --- the condition holds, or may ---------------------------------------------------

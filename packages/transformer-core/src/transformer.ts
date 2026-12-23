@@ -26,6 +26,7 @@ import {
 } from "@typesugar/macros";
 
 import {
+  tagParts,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -143,7 +144,10 @@ function invocationName(node: ts.Node): string {
     if (ts.isIdentifier(callee)) return callee.text;
     if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
   }
-  if (ts.isTaggedTemplateExpression(node) && ts.isIdentifier(node.tag)) return node.tag.text;
+  if (ts.isTaggedTemplateExpression(node)) {
+    const tag = tagParts(node.tag);
+    if (tag) return tag.base.text;
+  }
   if (ts.isBinaryExpression(node)) return ts.tokenToString(node.operatorToken.kind) ?? "operator";
   if (ts.isPrefixUnaryExpression(node)) return ts.tokenToString(node.operator) ?? "operator";
   if (ts.isPropertyAccessExpression(node)) return node.name.text;
@@ -1577,7 +1581,7 @@ class MacroTransformer {
       );
       if (result !== undefined) {
         if (this.expansionTracker && result !== (node as unknown as ts.Expression)) {
-          const tagName = ts.isIdentifier(node.tag) ? node.tag.text : "tagged-template";
+          const tagName = tagParts(node.tag)?.base.text ?? "tagged-template";
           this.expansionTracker.recordExpansion(
             tagName,
             node,

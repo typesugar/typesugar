@@ -13,6 +13,7 @@
  *   typesugar doctor [--verbose]
  *   typesugar create <template> [name]
  *   typesugar approve-macros [--project tsconfig.json] [--yes]
+ *   typesugar schema pull <provider> [options]
  *   typesugar fix [--project tsconfig.json] [--dry-run] [--code TS9xxx] [--json]
  *   typesugar explain [TS9xxx] [--json]
  */
@@ -90,6 +91,7 @@ import {
   profiler,
   PROFILING_ENABLED,
   config as typesugarConfig,
+  collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
 } from "@typesugar/core";
@@ -165,7 +167,7 @@ function parseArgs(args: string[]): CliOptions {
 
   if (!validCommands.includes(command)) {
     console.error(
-      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|fix|explain|expand|init|doctor|create|preprocess|approve-macros> [options]`
+      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|fix|explain|expand|init|doctor|create|preprocess|approve-macros|schema> [options]`
     );
     process.exit(1);
   }
@@ -379,6 +381,8 @@ COMMANDS:
   create [template]  Create a new project from a template
   preprocess <files|dirs>  Preprocess files (HKT syntax only, no macro expansion)
   approve-macros     Review and approve third-party macro packages (PEP-055)
+  schema pull <provider>  Save a server's schema to a file. Experimental: its one
+                     provider, @typesugar/graphql, isn't on npm yet
 
 OPTIONS:
   -p, --project <path>   Path to tsconfig.json (default: tsconfig.json)
@@ -393,8 +397,8 @@ OPTIONS:
   --emit-expanded <dir>  Also write every source file's expanded text under <dir>, as
                          type-checked: Some(x) and m.value on an @opaque type stay.
                          For the code that runs, see expand [build/check]
-  --contracts-report     List the contract checks the prover removed and what each
-                         removal trusts; =json for CI [check]
+  --contracts-report     List the contract checks the prover removed or guarded and
+                         what each one trusts; =json for CI [check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
   --json                 One JSON document on stdout, messages on stderr
                          [build/check]
@@ -1467,27 +1471,96 @@ function watch(options: CliOptions): void {
     }
   };
 
+  // Files the macros read (includeStr, comptime fs, schema providers) are
+  // dependencies the watch program can't see: it watches only the program's
+  // own files. Per emitted file, the files its macros read are recorded; each
+  // is watched, and a change to one fires the dependent source file's own
+  // watcher. TypeScript then re-reads the dependent, and `readFile` serves it
+  // with a trailing newline added or removed relative to the text TypeScript
+  // last read, so the text differs and the builder re-emits and re-checks it
+  // (PEP-067 Wave 1). Several changes before that read collapse into one
+  // flip, so two read files changing together can't cancel out. The newline
+  // moves no position and doesn't reach the emitted JavaScript.
+  const sourceWatchers = new Map<string, ts.FileWatcherCallback>();
+  const readFilesOf = new Map<string, Set<string>>();
+  const watchedReadFiles = new Set<string>();
+  const withNewline = new Set<string>();
+  const changedSinceRead = new Set<string>();
+  const onReadFileChanged = (readFile: string): void => {
+    for (const [dependent, reads] of readFilesOf) {
+      if (!reads.has(readFile)) continue;
+      changedSinceRead.add(dependent);
+      sourceWatchers.get(dependent)?.(dependent, ts.FileWatcherEventKind.Changed, new Date());
+    }
+  };
+  // Stop polling files that no source reads any more.
+  const unwatchUnreadFiles = (): void => {
+    for (const readFile of watchedReadFiles) {
+      if ([...readFilesOf.values()].some((r) => r.has(readFile))) continue;
+      fs.unwatchFile(readFile);
+      watchedReadFiles.delete(readFile);
+    }
+  };
+  const recordReads = (fileName: string, reads: Set<string>): void => {
+    const dependent = canonical(fileName);
+    if (reads.size === 0) readFilesOf.delete(dependent);
+    else readFilesOf.set(dependent, reads);
+    unwatchUnreadFiles();
+    for (const readFile of reads) {
+      if (watchedReadFiles.has(readFile)) continue;
+      watchedReadFiles.add(readFile);
+      // Stat polling, not ts.sys.watchFile: it takes its baseline when the
+      // watcher is created (here, right after the macro read the file), so a
+      // change made straight after isn't lost while an event-based watcher
+      // starts up. It also sees a missing file being created.
+      fs.watchFile(readFile, { interval: 250 }, (curr, prev) => {
+        if (curr.mtimeMs !== prev.mtimeMs || curr.size !== prev.size) onReadFileChanged(readFile);
+      });
+    }
+  };
+
   // Serve HKT-preprocessed text to the watch program, exactly as `build`
   // does — with the raw ts.sys, `F<A>` on a type parameter is TS2315 in watch.
   const watchSystem: ts.System = {
     ...ts.sys,
+    watchFile: (fileName, callback, pollingInterval, options) => {
+      sourceWatchers.set(canonical(fileName), callback);
+      const watcher = ts.sys.watchFile!(fileName, callback, pollingInterval, options);
+      return {
+        close: () => {
+          // The source left the program: its reads no longer count.
+          sourceWatchers.delete(canonical(fileName));
+          if (readFilesOf.delete(canonical(fileName))) unwatchUnreadFiles();
+          watcher.close();
+        },
+      };
+    },
     readFile: (fileName, encoding) => {
-      const source = ts.sys.readFile(fileName, encoding);
-      if (source === undefined) return undefined;
-      const hkt = preprocessForProgram(fileName, source) ?? source;
-      // Expression-position labeled blocks, as `build` rewrites them
-      // (label-expression-gate.ts).
-      comprehensionRewrites.delete(canonical(fileName));
-      if (!mayContainLabelExpression(hkt) || !/\.[jt]sx?$/.test(fileName)) return hkt;
-      const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
-      const syntax = labelExpressionSyntaxOf(scanFile, undefined, options.verbose);
-      if (syntax.size === 0) return hkt;
-      const rewrite = rewriteLabelExpressions(hkt, fileName, syntax);
-      if (!rewrite) return hkt;
-      comprehensionRewrites.set(canonical(fileName), rewrite);
-      return rewrite.source;
+      const text = readPreprocessed(fileName, encoding);
+      const key = canonical(fileName);
+      if (changedSinceRead.delete(key)) {
+        if (withNewline.has(key)) withNewline.delete(key);
+        else withNewline.add(key);
+      }
+      return text !== undefined && withNewline.has(key) ? text + "\n" : text;
     },
   };
+  function readPreprocessed(fileName: string, encoding?: string): string | undefined {
+    const source = ts.sys.readFile(fileName, encoding);
+    if (source === undefined) return undefined;
+    const hkt = preprocessForProgram(fileName, source) ?? source;
+    // Expression-position labeled blocks, as `build` rewrites them
+    // (label-expression-gate.ts).
+    comprehensionRewrites.delete(canonical(fileName));
+    if (!mayContainLabelExpression(hkt) || !/\.[jt]sx?$/.test(fileName)) return hkt;
+    const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
+    const syntax = labelExpressionSyntaxOf(scanFile, undefined, options.verbose);
+    if (syntax.size === 0) return hkt;
+    const rewrite = rewriteLabelExpressions(hkt, fileName, syntax);
+    if (!rewrite) return hkt;
+    comprehensionRewrites.set(canonical(fileName), rewrite);
+    return rewrite.source;
+  }
 
   const host = ts.createWatchCompilerHost(
     configPath,
@@ -1582,7 +1655,7 @@ function watch(options: CliOptions): void {
     const program = builderProgram.getProgram();
     currentProgram = program;
     // Reuse transformer state across rebuilds for efficiency
-    const transformerFactory = macroTransformerFactory(
+    const macroFactory = macroTransformerFactory(
       program,
       {
         verbose: options.verbose,
@@ -1590,6 +1663,15 @@ function watch(options: CliOptions): void {
       },
       transformerState
     );
+    // The macros, recording per file what they read (see recordReads).
+    const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (context) => {
+      const transform = macroFactory(context);
+      return (sourceFile) => {
+        const { result, files } = collectFileDependencies(() => transform(sourceFile));
+        recordReads(sourceFile.fileName, files);
+        return result;
+      };
+    };
     currentTransformerFactory = transformerFactory;
 
     const origEmit = builderProgram.emit;
@@ -2224,6 +2306,12 @@ async function main(): Promise<void> {
     process.exit(0);
   }
 
+  // Its options belong to the provider, so parseArgs doesn't see them.
+  if (args[0] === "schema") {
+    const { runSchemaCommand } = await import("./schema-command.js");
+    process.exitCode = await runSchemaCommand(args.slice(1));
+    return;
+  }
   // Before parseArgs: both have options of their own.
   if (args[0] === "fix") process.exit(runFix(args.slice(1)));
   if (args[0] === "explain") process.exit(runExplain(args.slice(1)));

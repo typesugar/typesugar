@@ -13,10 +13,9 @@
  *
  * A type describes a value when it was made; a fact must hold where it is
  * used. So a parameter gives facts only when nothing between the two can break
- * them: its base is an immutable primitive, or the refined type says its values
- * are `@frozen` (then only facts about the value's own properties, where those
- * hold primitives). A `NonEmptyArray` gives none, because `xs.pop()` is legal
- * on it. Nor does a parameter that can receive a value its type excludes with
+ * them: its base is an immutable primitive, or it is `Frozen`, and the fact is
+ * about its own properties that hold primitives. A `NonEmptyArray` gives none,
+ * because `xs.pop()` is legal on it. Nor does a parameter that can receive a value its type excludes with
  * no cast (`./receivers.ts`).
  *
  * This module imports `typescript` and is therefore part of the
@@ -24,7 +23,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, refinedBrandOf, type MacroContext } from "@typesugar/core";
+import { isFrozenType, isSyntheticNode, refinedBrandOf, type MacroContext } from "@typesugar/core";
 import { elementTypeOf } from "./quantifiers.js";
 import { trustOf, type TypeFact } from "./type-facts.js";
 import { checksFunctionParameters, mayReceiveWiderValue } from "./receivers.js";
@@ -85,13 +84,13 @@ export function extractParameterRefinements(
     if (!use) continue;
     if (!options.isQuiet) reportProblems(ctx, use, param);
     const immutable = isImmutablePrimitive(type);
-    if (!immutable && !use.refinement.frozen) continue;
+    if (!immutable && !isFrozenType(type)) continue;
     const fixedProperty = (name: string): ts.Type | undefined => {
       const held = fixedPropertyType(ctx.program, type, name, param);
       if (!held && !options.isQuiet && markPropertyReported(ctx.program, use.refinement, name)) {
         ctx.reportWarning(
           param,
-          `Refined type ${use.refinement.name}: @frozen: '${name}' can change in a frozen value ` +
+          `Refined type ${use.refinement.name}: '${name}' can change in a frozen value ` +
             `(it holds an object, or reads state outside the value's own properties), so a ` +
             `predicate that reads it gives no facts`
         );
@@ -133,7 +132,7 @@ export interface ElementRefinement {
 }
 
 /**
- * The parameters whose type is a `@frozen` array of refined primitives, such as
+ * The parameters whose type is a frozen array of refined primitives, such as
  * `Vec<Positive, 3>`. Any other array says nothing of its elements, not even when
  * the function is entered: with no cast, a caller can write
  * `const ns: number[] = positives; ns[0] = -5` and then pass `positives`.
@@ -146,10 +145,7 @@ export function extractElementRefinements(
   const { program, typeChecker: checker } = ctx;
   const out: ElementRefinement[] = [];
   for (const { param, type } of trustedParameters(ctx, fn)) {
-    // The brand says that a constructor made the array. It may be of any length,
-    // as in `Vec<Positive, number>`.
-    if (!refinedBrandOf(type)) continue;
-    if (!resolveRefinement(program, type, param.type)?.refinement.frozen) continue;
+    if (!isFrozenType(type)) continue;
     const element = elementTypeOf(checker, type);
     if (!element || !isRefinedType(checker, element, param) || !isImmutablePrimitive(element)) {
       continue;

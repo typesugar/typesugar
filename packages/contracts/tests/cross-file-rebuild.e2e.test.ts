@@ -398,7 +398,7 @@ export function app(xs: Vec<Level, number>): number {
     },
     edit: ["src/types.ts", "$ > 0", "$ > -1"],
   },
-  "a @frozen": {
+  "a frozen type": {
     files: {
       "src/app.ts": `${LABELS}import type { Box } from "./types";
 export function app(b: Box): number {
@@ -406,14 +406,13 @@ export function app(b: Box): number {
   return b.size;
 }
 `,
-      "src/types.ts": `${TYPES}/**
- * @refinement $.size > 0
- * @frozen
- */
-export type Box = Refined<{ readonly size: number }, "Box">;
+      "src/types.ts": `import type { Frozen, Refined } from "@typesugar/type-system";
+type Any<T> = T;
+/** @refinement $.size > 0 */
+export type Box = Frozen<Refined<{ readonly size: number }, "Box">>;
 `,
     },
-    edit: ["src/types.ts", " * @frozen\n", ""],
+    edit: ["src/types.ts", "= Frozen<", "= Any<"],
   },
 };
 const reads = Object.entries(READS).map(([name, read]) => ({ name, read }));
@@ -1388,6 +1387,20 @@ export function f${i}(x: number): number {
   });
 });
 
+it("typesugar watch emits one file when only a newline comes or goes at its end", () => {
+  // How the CLI has a file emitted again when a file its macros read has changed.
+  write({
+    "src/app.ts": `import { a } from "./a";\nimport "@typesugar/contracts/syntax";\nexport const b = a + 1;\n`,
+    "src/a.ts": `import "@typesugar/contracts/syntax";\nexport const a = 1;\n`,
+  });
+  const watch = new WatchProgram([APP()], OPTIONS);
+  watch.cycle();
+  fs.appendFileSync(at("src/a.ts"), "\n");
+  watch.cycle();
+  fs.appendFileSync(at("src/a.ts"), "\n");
+  expect(watch.cycle()).toEqual(["a"]);
+});
+
 describe("what a file declares", () => {
   const of = (text: string): string =>
     declaredText(ts.createSourceFile("a.ts", text, ts.ScriptTarget.Latest, true));
@@ -1398,6 +1411,11 @@ describe("what a file declares", () => {
     same("function f(): number { return 1; }", "function f(): number { return 2; }");
     same("class C { m(): number { return 1; } }", "class C { m(): number { return 2; } }");
     same("const f = (): number => { return 1; };", "const f = (): number => { return 2; };");
+  });
+
+  it("leaves out white space at the end", () => {
+    same("const a = 1;\n", "const a = 1;\n\n");
+    same("function f(): void {}", "function f(): void {}\n");
   });
 
   it("keeps everything else", () => {

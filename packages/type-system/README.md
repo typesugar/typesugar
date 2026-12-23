@@ -13,7 +13,7 @@ npm install @typesugar/type-system
 ## Quick Start
 
 ```typescript
-import { type Newtype, wrap, unwrap, Port } from "@typesugar/type-system";
+import { type Newtype, wrap, unwrap, Port, frozen, refinement } from "@typesugar/type-system";
 import type { Add, Lt } from "@typesugar/type-system";
 
 // Zero-cost branding
@@ -23,6 +23,10 @@ const id = wrap<UserId>(42);
 // Validated refinements
 const port = Port.refine(8080); // ✓  Refined<number, "Port">
 const bad = Port.refine(-1); // ✗ throws at runtime
+
+// Validated and frozen: what was tested stays true
+const Interval = frozen(refinement((i: { lo: number; hi: number }) => i.lo <= i.hi, "Interval"));
+const week = Interval.refine({ lo: 0, hi: 6 });
 
 // Type-level arithmetic (evaluated by the transformer)
 type Seven = Add<3, 4>; // 7
