@@ -22,6 +22,12 @@ export const showNumber: Show<number> = { show: (a) => "num:" + a };
 export const showString: Show<string> = { show: (a) => "str:" + a };
 `;
 
+/**
+ * The files every program shares (the standard library, `typesugar`'s
+ * declarations), parsed once. The tests only change their own files.
+ */
+const parsed = new Map<string, ts.SourceFile | undefined>();
+
 /** Transform every file in one program; errors per file, and the emitted code. */
 function transform(files: Files, { strict = true } = {}) {
   const sources: Files = { "show.ts": SHOW, ...files };
@@ -37,8 +43,11 @@ function transform(files: Files, { strict = true } = {}) {
   };
   const host = ts.createCompilerHost(options);
   const read = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lv, ...rest) =>
-    text[f] !== undefined ? ts.createSourceFile(f, text[f], lv, true) : read(f, lv, ...rest);
+  host.getSourceFile = (f, lv, ...rest) => {
+    if (text[f] !== undefined) return ts.createSourceFile(f, text[f], lv, true);
+    if (!parsed.has(f)) parsed.set(f, read(f, lv, ...rest));
+    return parsed.get(f);
+  };
   host.fileExists = (f) => text[f] !== undefined || ts.sys.fileExists(f);
   host.readFile = (f) => text[f] ?? ts.sys.readFile(f);
   host.directoryExists = (d) => d === ROOT || ts.sys.directoryExists(d);
