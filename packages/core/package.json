@@ -56,6 +56,9 @@
     "cosmiconfig": "^9.0.0",
     "magic-string": "^0.30.21"
   },
+  "devDependencies": {
+    "@typesugar/test-host": "workspace:*"
+  },
   "peerDependencies": {
     "typescript": ">=5.9.0 <7.0.0"
   },
