@@ -3033,7 +3033,7 @@ function recursivelyInlineInstanceCalls(
       : undefined;
     if (
       method &&
-      !callsItself(ctx, method, location) &&
+      !callsItself(ctx, method) &&
       methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
       const call = n as ts.CallExpression;
@@ -3061,66 +3061,155 @@ function instanceMethodNamed(
   return resolveDictForIdentifier(ctx, n.expression, location, true)?.methods.get(n.name.text);
 }
 
-/** {@link callsItself}'s answers, per file being transformed, by the method's source node. */
-const selfCallingMethods = new WeakMap<MacroContextImpl, Map<ts.Node, boolean>>();
-
 /**
- * Can `method` reach itself through the instance methods it calls, or names in
- * an argument to one? `foldList.fold(tail, showList.show)`, or passing all of
- * `showList`, is a call of it once `fold`'s parameter is replaced.
+ * Can `method` reach itself through the instance methods it refers to?
  * Inlining one inside another body has no end, and when several instances call
  * each other (the types of a syntax tree) it multiplies at every step. Methods
- * are compared by source node: extracting an instance twice gives two objects.
+ * are compared by declaration: extracting an instance twice gives two objects.
+ * One without a declaration is a primitive's, which refers to no instance.
  */
-function callsItself(
-  ctx: MacroContextImpl,
-  method: DictMethod,
-  location: ts.Node | undefined
-): boolean {
-  const sourceOf = (m: DictMethod) => ts.getOriginalNode(m.declaration ?? m.node);
-  const source = sourceOf(method);
-  if (!source) return false;
-  let known = selfCallingMethods.get(ctx);
-  if (!known) selfCallingMethods.set(ctx, (known = new Map()));
-  const cached = known.get(source);
-  if (cached !== undefined) return cached;
-
+function callsItself(ctx: MacroContextImpl, method: DictMethod): boolean {
   const seen = new Set<ts.Node>();
   const leadsBack = (m: DictMethod): boolean => {
-    const next = sourceOf(m);
-    if (next === source) return true;
-    if (!next || seen.has(next)) return false;
-    seen.add(next);
-    return bodyReaches(m);
+    for (const [declaration, next] of methodsReferredTo(ctx, m)) {
+      if (declaration === method.declaration) return true;
+      if (seen.has(declaration)) continue;
+      seen.add(declaration);
+      if (leadsBack(next)) return true;
+    }
+    return false;
   };
-  const reaches = (n: ts.Node): boolean => {
+  return leadsBack(method);
+}
+
+interface MethodReferences {
+  readonly found: Map<ts.Node, DictMethod>;
+  /** Names with no known methods so far: each returns true once it has them. */
+  unknown: (() => boolean)[];
+}
+
+/** {@link methodsReferredTo}'s answers, per file being transformed, by declaration. */
+const methodReferences = new WeakMap<MacroContextImpl, Map<ts.Node, MethodReferences>>();
+
+/**
+ * The instance methods that calls in `method`'s inlined body can name, by
+ * declaration: those it calls, and those an argument carries into a body that
+ * is inlined too. `foldList.fold(tail, showList.show)` is a call of
+ * `showList.show` once `fold`'s parameter is replaced, and so is
+ * `F.fold(tail, showList.show)` once the parameter `F` is. A plain function's
+ * parameters are never replaced, so its arguments don't count.
+ *
+ * Read from the method's declaration, where the checker says what each name
+ * is; the copy that is inlined has only their text. A `let` instance is known
+ * only once `@impl` has registered it, so names without methods are asked
+ * about again.
+ */
+function methodsReferredTo(
+  ctx: MacroContextImpl,
+  method: DictMethod
+): ReadonlyMap<ts.Node, DictMethod> {
+  const { declaration } = method;
+  if (!declaration) return new Map();
+  let known = methodReferences.get(ctx);
+  if (!known) methodReferences.set(ctx, (known = new Map()));
+  let references = known.get(declaration);
+  if (!references) {
+    known.set(declaration, (references = { found: new Map(), unknown: [] }));
+    collectMethodReferences(ctx, declaration, references);
+  } else if (references.unknown.length > 0) {
+    references.unknown = references.unknown.filter((isKnownNow) => !isKnownNow());
+  }
+  return references.found;
+}
+
+function collectMethodReferences(
+  ctx: MacroContextImpl,
+  declaration: ts.Node,
+  { found, unknown }: MethodReferences
+): void {
+  const add = (m: DictMethod | undefined): void => {
+    if (m?.declaration) found.set(m.declaration, m);
+  };
+  const withMethodsOf = (id: ts.Identifier, use: (methods: DictMethodMap["methods"]) => void) => {
+    const symbol = valueSymbolOf(ctx, id);
+    const declared = symbol?.declarations?.[0];
+    const name = declared && ts.getNameOfDeclaration(declared);
+    // Asked about the name that declares it: for `{ x }` the checker takes
+    // the name written there for the property's.
+    if (!symbol || !name || !ts.isIdentifier(name)) return;
+    const dict = resolveDictForIdentifier(ctx, name, undefined, true);
+    if (dict) use(dict.methods);
+    else if (!ts.isParameter(declared) && !ts.isBindingElement(declared)) {
+      unknown.push(() => {
+        const registered = methodsForResolvedDeclaration(ctx, symbol);
+        if (registered) use(registered.methods);
+        return registered !== undefined;
+      });
+    }
+  };
+  const addNamedIn = (n: ts.Node): void => {
+    // A call's own arguments are counted where that call is visited.
+    if (ts.isCallExpression(n) || ts.isTypeNode(n)) return;
+    if (ts.isIdentifier(n)) {
+      withMethodsOf(n, (methods) => {
+        for (const m of methods.values()) add(m);
+      });
+    } else if (ts.isPropertyAccessExpression(n)) {
+      const { expression, name } = n;
+      if (ts.isIdentifier(expression)) withMethodsOf(expression, (ms) => add(ms.get(name.text)));
+      else addNamedIn(expression);
+    } else ts.forEachChild(n, addNamedIn);
+  };
+  const visit = (n: ts.Node): void => {
     if (ts.isCallExpression(n)) {
-      const callee = instanceMethodNamed(ctx, n.expression, location);
-      if (callee && (leadsBack(callee) || n.arguments.some(namesOneThatLeadsBack))) return true;
+      const callee = n.expression;
+      if (isReadFromParameterOf(ctx, callee, declaration)) {
+        n.arguments.forEach((a) => addNamedIn(a));
+      } else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
+        withMethodsOf(callee.expression, (methods) => {
+          const called = methods.get(callee.name.text);
+          if (!called) return;
+          add(called);
+          n.arguments.forEach((a) => addNamedIn(a));
+        });
+      }
     }
-    return ts.forEachChild(n, reaches) ?? false;
+    ts.forEachChild(n, visit);
   };
-  const namesOneThatLeadsBack = (n: ts.Node): boolean => {
-    const named = instanceMethodNamed(ctx, n, location);
-    if (named) return leadsBack(named);
-    if (ts.isPropertyAssignment(n)) return namesOneThatLeadsBack(n.initializer);
-    // The checker's symbol for `{ showList }`'s name is the property's.
-    const instance = ts.isShorthandPropertyAssignment(n)
-      ? ctx.factory.createIdentifier(n.name.text)
-      : n;
-    if (ts.isIdentifier(instance)) {
-      const methods = resolveDictForIdentifier(ctx, instance, location, true)?.methods;
-      return methods !== undefined && [...methods.values()].some(leadsBack);
-    }
-    return ts.forEachChild(n, namesOneThatLeadsBack) ?? false;
-  };
-  // The text that gets inlined, and what it was made from: an operator already
-  // rewritten to a call is only in the first.
-  const bodyReaches = (m: DictMethod): boolean =>
-    [...new Set([m.node, m.declaration])].some((n) => n !== undefined && reaches(n));
-  const result = bodyReaches(method);
-  known.set(source, result);
-  return result;
+  visit(declaration);
+}
+
+/** Is `e` a parameter of `fn`, or something read from or returned by one (`V.via`, `V().via`)? */
+function isReadFromParameterOf(ctx: MacroContextImpl, e: ts.Expression, fn: ts.Node): boolean {
+  let root = e;
+  while (
+    ts.isPropertyAccessExpression(root) ||
+    ts.isElementAccessExpression(root) ||
+    ts.isCallExpression(root) ||
+    ts.isParenthesizedExpression(root) ||
+    ts.isNonNullExpression(root) ||
+    ts.isAsExpression(root)
+  ) {
+    root = root.expression;
+  }
+  if (!ts.isIdentifier(root)) return false;
+  let declared: ts.Node | undefined = valueSymbolOf(ctx, root)?.valueDeclaration;
+  while (declared && (ts.isBindingElement(declared) || ts.isBindingName(declared))) {
+    declared = declared.parent;
+  }
+  return !!declared && ts.isParameter(declared) && declared.parent === fn;
+}
+
+/** The symbol of the value a source identifier names; of `{ x }`'s, `x`'s and not the property's. */
+function valueSymbolOf(ctx: MacroContextImpl, id: ts.Identifier): ts.Symbol | undefined {
+  try {
+    return ts.isShorthandPropertyAssignment(id.parent)
+      ? ctx.typeChecker.getShorthandAssignmentValueSymbol(id.parent)
+      : ctx.typeChecker.getSymbolAtLocation(id);
+  } catch (error) {
+    warnCheckerFailure(ctx, id, `resolving '${id.text}' in an instance method`, error);
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------------------

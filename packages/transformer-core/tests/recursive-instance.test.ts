@@ -43,6 +43,30 @@ interface Case {
   growth?: number;
 }
 
+/** A tree whose four children are shown by a method that takes `viaQuad` in some form. */
+const showThrough = (type: string, walk: string, argument: string): Case => ({
+  source: `interface Quad { v: number; a?: Quad; b?: Quad; c?: Quad; d?: Quad }
+    interface Via<A> { via(o: A | undefined, S: Show<A>): string }
+    interface Walk<V, A> { walk(V: V, o: A | undefined, end?: string): string }
+    /** @impl Via<Quad> */
+    const viaQuad: Via<Quad> = { via: (o, S) => (o === undefined ? "." : S.show(o)) };
+    /** @impl Via<Quad> */
+    const passQuad: Via<Quad> = { via: (o, S) => viaQuad.via(o, S) };
+    /** @impl Walk<Via<Quad>, Quad> */
+    const nextQuad: Walk<Via<Quad>, Quad> = { walk: (W, o) => W.via(o, showQuad) };
+    /** @impl Walk<${type}, Quad> */
+    const walkQuad: Walk<${type}, Quad> = { walk: ${walk} };
+    /** @impl Show<Quad> */
+    const showQuad: Show<Quad> = {
+      show: (t) => t.v + ${["a", "b", "c", "d"]
+        .map((child) => `walkQuad.walk(${argument}, t.${child})`)
+        .join(" + ")},
+    };
+    export const result = showQuad.show({ v: 1, a: { v: 2 }, d: { v: 3, b: { v: 4 } } });`,
+  result: "12......3.4......",
+  growth: 2,
+});
+
 /** `showN0.show` calls `showN1.show`, and so on to the last: `length` of them. */
 const showChain = (length: number): string =>
   Array.from({ length }, (_, i) => {
@@ -174,6 +198,77 @@ const cases: Record<string, Case> = {
       export const result = showTree.show({ v: 1, l: { v: 2, l: null, r: null }, r: null });`,
     result: "12...",
     growth: 5,
+  },
+  "itself passed to a method of a parameter": showThrough(
+    "Via<Quad>",
+    "(V, o) => V.via(o, showQuad)",
+    "viaQuad"
+  ),
+  "itself passed to a parameter that is a method": showThrough(
+    'Via<Quad>["via"]',
+    "(V, o) => V(o, showQuad)",
+    "viaQuad.via"
+  ),
+  "itself passed to a method read from a destructured parameter": showThrough(
+    "Via<Quad>",
+    "({ via }, o) => via(o, showQuad)",
+    "viaQuad"
+  ),
+  "itself passed to a method of what a parameter returns": showThrough(
+    "() => Via<Quad>",
+    "(V, o) => V().via(o, showQuad)",
+    "() => viaQuad"
+  ),
+  "itself passed to a method of a parameter passed on to a third method": showThrough(
+    "Via<Quad>",
+    "(V, o) => nextQuad.walk(V, o)",
+    "viaQuad"
+  ),
+  "itself passed to a method of a parameter, beside a default parameter": showThrough(
+    "Via<Quad>",
+    '(V, o, end = "") => V.via(o, showQuad) + end',
+    "viaQuad"
+  ),
+  "itself passed to a method kept in a const": showThrough(
+    "Via<Quad>",
+    "(V, o) => { const m = V.via; return m(o, showQuad); }",
+    "viaQuad"
+  ),
+  // `S` in `viaNumber` is its parameter, not the instance that calls it back.
+  "a parameter named like an instance that leads back to the method": {
+    source: `interface Via<A> { via(o: A, S: Show<A>): string }
+      interface Use<A> { use(a: A): string }
+      /** @impl Show<number> */
+      const showNumber: Show<number> = { show: (n) => "n" + n };
+      /** @impl Via<number> */
+      const viaNumber: Via<number> = { via: (o, S) => "v" + S.show(o) };
+      /** @impl Show<string> */
+      const S: Show<string> = { show: (s) => viaNumber.via(s.length, showNumber) };
+      /** @impl Use<number> */
+      const useNumber: Use<number> = { use: (a) => viaNumber.via(a, showNumber) };
+      export const result = useNumber.use(3);`,
+    result: "vn3",
+    uses: { ".via(": 0 },
+  },
+  // `@impl` makes a `let` instance's methods known only when it is reached.
+  "a method known only after the ones that call it were inlined": {
+    source: `interface A { l?: B; r?: B }
+      interface B { l?: A; r?: A }
+      /** @impl Show<A> */
+      const showA: Show<A> = {
+        show: (x) => "a" + (x.l ? showB.show(x.l) : ".") + (x.r ? showB.show(x.r) : "."),
+      };
+      interface C { a: A }
+      /** @impl Show<C> */
+      const showC: Show<C> = { show: (x) => showA.show(x.a) };
+      const early = (c: C) => showC.show(c);
+      /** @impl Show<B> */
+      let showB: Show<B> = {
+        show: (x) => "b" + (x.l ? showA.show(x.l) : ".") + (x.r ? showA.show(x.r) : "."),
+      };
+      export const result = [early({ a: { l: {} } }), showB.show({ r: { l: {} } })];`,
+    result: ["ab...", "b.ab..."],
+    growth: 2,
   },
   "calls nested thirteen deep": {
     source: `${showChain(14)}
