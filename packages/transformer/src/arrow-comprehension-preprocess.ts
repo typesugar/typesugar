@@ -176,8 +176,8 @@ export function preprocessLabelExpressions(
         }
         break;
       case "hoist": {
-        // The text that the block is the value of goes after it; a comment
-        // between the two stays, so that one like `@ts-expect-error` keeps its line.
+        // The text that the block is the value of goes after it; a directive
+        // between the two (`@ts-expect-error`) stays, to keep its line.
         if (placement.comma !== undefined) {
           s.overwrite(placement.comma, placement.comma + 1, ";");
         }
@@ -370,7 +370,7 @@ type Placement =
   /**
    * `<prefix>COMP` → `COMP; <prefix>__tag` (`export default `, `const r = `).
    * The prefix is the text from `start` to `valueStart`, after which there can
-   * be a comment; `comma` ends the declarators before it, if there are any.
+   * be a directive; `comma` ends the declarators before it, if there are any.
    */
   | { kind: "hoist"; start: number; valueStart: number; prefix: string; comma?: number }
   /** `COMP` → `(() => { COMP; return __tag; })()`, in place. */
@@ -927,13 +927,15 @@ function placementOf(
   if (parent && ts.isReturnStatement(parent)) {
     return { kind: "block-return", start: parent.getStart(sf) };
   }
-  // From the `=` or the `default` before it. Without a comment there, the
-  // spaces go too.
-  const valueStart =
-    node && /\/[/*]/.test(sf.text.slice(node.pos, block.start)) ? node.pos : block.start;
+  // A directive before the block stays there, for the line below it. Another
+  // comment goes with the text before it (`= /* #__PURE__ */ let: …`).
+  const hasDirective =
+    node && /@ts-(expect-error|ignore)/.test(sf.text.slice(node.pos, block.start));
+  const valueStart = hasDirective ? node.pos : block.start;
+  const textFrom = (start: number) => sf.text.slice(start, valueStart) + (hasDirective ? " " : "");
   if (parent && ts.isExportAssignment(parent)) {
     const start = parent.getStart(sf);
-    return { kind: "hoist", start, valueStart, prefix: `${sf.text.slice(start, node!.pos)} ` };
+    return { kind: "hoist", start, valueStart, prefix: textFrom(start) };
   }
   // A later declarator (`const a = f(), r = let: {...}`) splits the statement
   // there, so `f()` still runs first.
@@ -944,7 +946,7 @@ function placementOf(
     const start = (index === 0 ? statement : decls[index]).getStart(sf);
     // Not when the text to move has a block itself (`const { a = () => sum: {…} } = sum: {…}`).
     if (!blocks.some((other) => other.start >= start && other.start < block.start)) {
-      const prefix = `${sf.text.slice(start, node!.pos)} `;
+      const prefix = textFrom(start);
       if (index === 0) return { kind: "hoist", start, valueStart, prefix };
       const { kind, start: comma } = tokenAt(sf.text, decls[index - 1].end);
       if (kind === ts.SyntaxKind.CommaToken) {

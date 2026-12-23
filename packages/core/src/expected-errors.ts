@@ -54,16 +54,18 @@ export function isUnchecked(file: ts.SourceFile): boolean {
  */
 export function parseAsWritten(file: ts.SourceFile, original: string): ts.SourceFile {
   const written = ts.createSourceFile(file.fileName, original, ts.ScriptTarget.Latest, false);
+  const { parseDiagnostics } = written as { parseDiagnostics?: readonly unknown[] };
+  if (parseDiagnostics?.length === 0) return written;
   /** For the text of a directive: where each copy of it is in `original`, by where it is in `file`. */
   const copies = new Map<string, Map<number, number>>();
   const copiesOf = (text: string): Map<number, number> => {
     const found = new Map<number, number>();
-    let here = file.text.indexOf(text);
-    let there = original.indexOf(text);
+    let here = nextCopy(file.text, text);
+    let there = nextCopy(original, text);
     while (here >= 0 && there >= 0) {
       found.set(here, there);
-      here = file.text.indexOf(text, here + 1);
-      there = original.indexOf(text, there + 1);
+      here = nextCopy(file.text, text, here + 1);
+      there = nextCopy(original, text, there + 1);
     }
     copies.set(text, found);
     return found;
@@ -75,6 +77,17 @@ export function parseAsWritten(file: ts.SourceFile, original: string): ts.Source
   });
   (written as { commentDirectives?: readonly CommentDirective[] }).commentDirectives = directives;
   return written;
+}
+
+/** Where `comment` is next in `text`, but not where it only begins a longer `//` comment. */
+function nextCopy(text: string, comment: string, from = 0): number {
+  let at = text.indexOf(comment, from);
+  while (at >= 0 && comment.startsWith("//")) {
+    const end = at + comment.length;
+    if (end === text.length || ts.isLineBreak(text.charCodeAt(end))) break;
+    at = text.indexOf(comment, at + 1);
+  }
+  return at;
 }
 
 /**
