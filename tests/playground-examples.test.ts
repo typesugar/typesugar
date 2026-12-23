@@ -96,7 +96,6 @@ provideTypeRewriteForFile({
     ["of", { kind: "identity" }],
     ["some", { kind: "identity" }],
     ["none", { kind: "constant", value: "null" }],
-    ["fromNullable", { kind: "identity" }],
   ]),
   transparent: true,
 });

@@ -19,6 +19,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as ts from "typescript";
 import { spawn, spawnSync } from "child_process";
 import { fileURLToPath } from "url";
 
@@ -250,6 +251,13 @@ const SOURCE_KNOWN_FAILURES: Record<string, string> = {
     "a macro decorator on an interface is not a use of its import in A (TS6192)",
   "match-switch.ts":
     "known macro bug: `match: switch` output declares pattern bindings its guards don't read (TS6198, TS6133)",
+  "opaque-erasures.ts":
+    "an imported @adt null variant has no value until its macro runs, so A reports TS2693 at each use (and TS6133 on the import)",
+  "opaque-operator-values.ts":
+    "A types `a * b` as `number`, so `Box(a * b)` is a `Box<number>` (TS2322, TS2345)",
+  "opaque-imported.ts": "the same, for operator results that another file exports (TS2322)",
+  "opaque-literals.ts":
+    'A widens a literal inside `match`\'s arguments, so `Box("low")` is a `Box<string>` (TS2322)',
 };
 
 describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
@@ -307,13 +315,10 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
 /**
  * The cases the expanded-program check does not pass yet, each with why. A
  * case listed here runs as `it.fails`, so it turns red the day it passes.
- * - Opacity (Q1 (a)'s gap): until W2, B reads `@opaque` types as their
- *   underlying type, so misusing one is not an error there.
  * - Known macro bugs (W0): errors B reports in code that is correct as
  *   written, fixed in their macros on the macro-fixes branch.
  */
 const EXPANDED_KNOWN_FAILURES: Record<string, string> = {
-  "opaque-violations.ts": "W2: B checks @opaque types in the underlying view until Q1 (b) lands",
   "match-switch.ts":
     "known macro bug: `match: switch` output lacks an ending return (TS2366) and declares bindings its guards don't read (TS6198, TS6133)",
 };
@@ -404,6 +409,94 @@ describe.skipIf(!hasBuild)("check corpus: the expanded-program check (--check=ex
     }, 180_000);
   });
 
+  // TypeScript's watch re-emits a file only when a declaration it uses changed.
+  it("watch emits the users of a constructor or a constant again when its body changes", async () => {
+    const types = (body: string, five: number) => `import "typesugar";
+/** @opaque number */
+export interface Num { readonly value: number }
+export function Num(n: number): Num { ${body} }
+export const Five = ${five} as unknown as Num;
+`;
+    const erased = "return n as unknown as Num;";
+    const d = makeProject({
+      "src/types.ts": types(erased, 5),
+      "src/barrel.ts": `export * from "./types.js";\n`,
+      "src/use.ts": `import { Num, Five } from "./barrel.js";\nexport const r = [Num(500).value, Five.value];\n`,
+    });
+    const child = spawn(process.execPath, [cliPath, "watch"], { cwd: d, stdio: "pipe" });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    child.stderr.on("data", (chunk: Buffer) => (output += chunk.toString()));
+    const emits = async (values: string) => {
+      const file = path.join(d, "out", "use.js");
+      for (let i = 0; i < 300; i++) {
+        if (fs.existsSync(file) && fs.readFileSync(file, "utf-8").includes(values)) return;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      const js = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "nothing";
+      throw new Error(`expected ${values} in:\n${js}\n${output}`);
+    };
+    const save = (text: string) => fs.writeFileSync(path.join(d, "src", "types.ts"), text);
+    try {
+      await emits("r = [500, 5]");
+      save(types(`if (n > 100) throw new RangeError(); ${erased}`, 5));
+      await emits("r = [Num(500), 5]");
+      save(types(erased, 6));
+      await emits("r = [500, 6]");
+    } finally {
+      child.kill();
+    }
+  }, 240_000);
+
+  it("reports the methods of a library's type that no import specifier reaches", () => {
+    const d = makeProject(
+      {
+        "src/main.ts": `import "typesugar";
+import { Num } from "deep";
+export const total = (a: Num, b: Num) => a.plus(b).value;
+export const four = Num(4).value;
+`,
+      },
+      {
+        deep: {
+          "package.json": JSON.stringify({
+            name: "deep",
+            type: "module",
+            exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+          }),
+          "index.d.ts": `export { Num } from "./num.js";\n`,
+          "index.js": `export { Num } from "./num.js";\n`,
+          "num.d.ts": `/** @opaque number */
+export interface Num { readonly value: number; plus(o: Num): Num }
+/** @opaque-identity */
+export declare function Num(n: number): Num;
+export declare function plus(a: Num, b: Num): Num;
+`,
+          "num.js": `export const Num = (n) => n, plus = (a, b) => a + b;\n`,
+        },
+      }
+    );
+    const r = cli(d, "build", "--check=expanded");
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS9228@3:44"]);
+    // Its `value` needs no import, so it is erased all the same.
+    expect(cli(d, "expand", "src/main.ts").output).toContain("four = Num(4);");
+  }, 180_000);
+
+  it("reports Option's methods where no subpath of @typesugar/fp resolves", () => {
+    const d = makeProject(
+      {
+        "src/main.ts": `import "typesugar";
+import { Some } from "@typesugar/fp";
+export const a = Some(3).map((x) => x + 1);
+`,
+      },
+      {},
+      { moduleResolution: "Node10", ignoreDeprecations: "5.0" }
+    );
+    const r = cli(d, "check", "--check=expanded");
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS9228@3:26"]);
+  }, 120_000);
+
   it("build --check=expanded reports what check --check=expanded reports", () => {
     const build = cli(dir, "build", "--check=expanded");
     const key = (d: SetsDiagnostic) => `${d.file}:TS${d.code}@${d.line}:${d.column}`;
@@ -414,6 +507,39 @@ describe.skipIf(!hasBuild)("check corpus: the expanded-program check (--check=ex
         .sort();
     expect(errors(build), build.output).toEqual(errors(run));
     expect(build.status).not.toBe(0);
+  }, 180_000);
+
+  // TS 7 readiness (W2): the expanded text is ordinary TypeScript, so a plain
+  // `tsc --noEmit` over it gives what B's check gives before the policies
+  // map or drop anything. Nothing in it depends on a view the checker is
+  // served (W1's runtime view of @opaque types needed one).
+  it("plain tsc over build --emit-expanded gives B's raw diagnostics", () => {
+    const build = cli(dir, "build", "--check=expanded", "--emit-expanded", ".expanded");
+    expect(build.status, build.output).not.toBe(0);
+    const sets = JSON.parse(fs.readFileSync(path.join(dir, "sets.json"), "utf-8"));
+    const key = (file: string, code: number, message: string) =>
+      `${path.basename(file)}:TS${code}:${message.split("\n")[0]}`;
+    const bRaw = (sets.bRaw as Array<SetsDiagnostic & { message: string }>)
+      .filter((d) => d.category === "error")
+      .map((d) => key(d.file ?? "", d.code, d.message))
+      .sort();
+
+    const expandedDir = path.join(dir, ".expanded", "src");
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "tsconfig.json"), "utf-8"));
+    const { options } = ts.convertCompilerOptionsFromJson(config.compilerOptions, dir);
+    const program = ts.createProgram(
+      fs.readdirSync(expandedDir).map((f) => path.join(expandedDir, f)),
+      { ...options, noEmit: true, rootDir: undefined, outDir: undefined }
+    );
+    const plain = ts
+      .getPreEmitDiagnostics(program)
+      .filter((d) => d.category === ts.DiagnosticCategory.Error)
+      .map((d) =>
+        key(d.file?.fileName ?? "", d.code, ts.flattenDiagnosticMessageText(d.messageText, "\n"))
+      )
+      .sort();
+    expect(plain.length).toBeGreaterThan(0);
+    expect(plain).toEqual(bRaw);
   }, 180_000);
 
   for (const f of caseFiles) {
@@ -501,11 +627,12 @@ export const o: Option<number> = half(4);
     );
   }, 60_000);
 
+  // The checked text's copy still returns `None` and `Some(n / 2)`.
   it("the expansion specialises the call to return the Option's representation", () => {
     const r = cli(dir, "expand", "src/main.ts");
     expect(r.status, r.output).toBe(0);
     expect(r.output).toMatch(
-      /export const o: Option<number> = __typesugar___half_Option_\d+__\(4\)/
+      /export const o: Option<number> = __typesugar___half_Option_\d+__\(4\);/
     );
     expect(r.output).toMatch(/\(n % 2 \? null : n \/ 2\)/);
   });
@@ -555,8 +682,59 @@ export const o: Option<number> = half(4);
     expect(cli(copyDir, "expand", "src/main.ts").output).toMatch(/const r = n \/ 2;[^]*r\.value/);
     const r = cli(copyDir, "check", "--check=expanded");
     // Line 9, column 34: `half(4)`.
-    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS2551@9:34"]);
-    expect(r.generated.map((d) => `TS${d.code}@${d.line}:${d.column}`)).toEqual(["TS2551@9:34"]);
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS2339@9:34"]);
+    expect(r.generated.map((d) => `TS${d.code}@${d.line}:${d.column}`)).toEqual(["TS2339@9:34"]);
+  });
+
+  // The checked text's copies import `Some` and `None` under names of their
+  // own: none the file has, and one for each module that exports a `Some`.
+  it("two copies, for types of two modules that both export Some", () => {
+    const twoDir = makeProject(
+      {
+        "src/main.ts": `import { type Option } from "@typesugar/fp";
+import { type Maybe } from "maybe";
+import { type Result, err, ok } from "class-result";
+
+const __Some_checked = 1, __None_checked = 2;
+const half = (n: number): Result<number, string> => (n % 2 ? err("odd") : ok(n / 2));
+const name = (n: number): Result<string, string> => (n % 2 ? err("odd") : ok("even"));
+export const o: Option<number> = half(4);
+export const m: Maybe<string> = name(4);
+export const wrong: Maybe<number> = name(4);
+export const sum = __Some_checked + __None_checked;
+`,
+        "package.json": fs.readFileSync(path.join(dir, "package.json"), "utf-8"),
+        ".typesugarrc.json": fs.readFileSync(path.join(dir, ".typesugarrc.json"), "utf-8"),
+      },
+      {
+        "class-result": {
+          ...readModule(dir, "class-result"),
+          "macros.cjs": `${MACROS_CJS}
+require("@typesugar/macros").registerResultAlgebra({
+  name: "Maybe",
+  targetTypes: [{ module: "maybe", name: "Maybe" }],
+  rewriteOk: (ctx, value) => value,
+  rewriteErr: (ctx) => ctx.factory.createIdentifier("undefined"),
+  preservesError: false,
+});
+`,
+        },
+        maybe: {
+          "package.json": JSON.stringify({ name: "maybe", type: "module", types: "index.d.ts" }),
+          "index.d.ts": `/** @opaque A | undefined */
+export interface Maybe<A> { readonly value: A | undefined }
+/** @opaque-identity */
+export declare function Some<A>(a: A): Maybe<A>;
+export declare const None: Maybe<never>;
+`,
+        },
+      }
+    );
+    const expanded = cli(twoDir, "expand", "src/main.ts").output;
+    expect(expanded).toMatch(/\(n % 2 \? null : n \/ 2\)/);
+    expect(expanded).toMatch(/\(n % 2 \? undefined : "even"\)/);
+    const r = cli(twoDir, "check", "--check=expanded");
+    expect(errorsIn(r.reported, "src/main.ts"), r.output).toEqual(["TS2322@10:14"]);
   });
 
   it("today's check reports the TS2322 that F21 describes (the reason the case above fails)", () => {
