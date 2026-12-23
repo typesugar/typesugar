@@ -182,7 +182,12 @@ export class UnapprovedMacroPackagesError extends Error {
  */
 export function describeMacroPackage(pkg: string, macrosIn: ReadonlyMap<string, string>): string {
   const other = macrosIn.get(pkg);
-  return other === undefined ? pkg : `${pkg} (runs the macros of ${other})`;
+  if (other === undefined) return pkg;
+  // `other` is text of the package to be judged: anything but a name could rewrite the prompt.
+  const isName = /^(?=.{1,214}$)(@[\w.~-]+\/)?[\w.~-]+$/.test(other);
+  return isName
+    ? `${pkg} (runs the macros of ${other})`
+    : `${pkg} (its "typesugar.macros" names no valid package)`;
 }
 
 // ============================================================================
@@ -532,7 +537,7 @@ function classifyCandidates(candidates: Iterable<BareCandidate>): {
     } else if (!blocked.includes(pkg)) {
       blocked.push(pkg);
       const other = getBasePackageName(found.target);
-      if (other !== pkg) macrosIn.set(pkg, other || found.target);
+      if (other !== pkg) macrosIn.set(pkg, other);
     }
   }
 

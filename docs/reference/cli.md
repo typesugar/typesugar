@@ -665,9 +665,6 @@ confirmation writes them into that list. It creates `typesugar.config.ts` if the
 none, and otherwise edits only the `allowedMacroPackages` value, leaving the rest of
 the file as you wrote it. Commit the file.
 
-A package that names another package's macros is listed with it:
-`acme-ui (runs the macros of acme-engine)`. Approving `acme-ui` runs both.
-
 It uses exactly the build's discovery, so it lists everything the build would refuse:
 dependencies (packages inside `node_modules`) that declare macros, reached by a bare import
 or by a relative path into `node_modules`, each resolved from the importing file as Node
@@ -675,6 +672,10 @@ resolves it. Macro packages reached by a relative path outside `node_modules` (a
 directory, a workspace sibling imported by path) are project code: they load without
 approval and are never listed (see
 [What typesugar trusts](../SECURITY.md#what-typesugar-trusts)).
+
+A package that names another package's macros is listed with that package:
+`acme-ui (runs the macros of acme-engine)`. Approving `acme-ui` runs the macros of
+`acme-engine`.
 
 **Options:**
 

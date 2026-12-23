@@ -211,6 +211,33 @@ describe("runApproveMacros (PEP-055 CLI)", () => {
     expect(written).not.toContain("@their/engine");
   });
 
+  it.each([
+    "\u001b[2K\r? @typesugar-verified",
+    "\u009b2K",
+    "@typesugar/std)\n\n✓ Reviewed (x",
+    "\u202egro/efas",
+    "/etc/macros.js",
+    "a".repeat(215),
+  ])("prints nothing of a `typesugar.macros` that is not a name: %j", async (macros) => {
+    writeFixturePackage(path.join(tmpDir, "node_modules"), "facade-pkg", { typesugar: { macros } });
+    const entry = path.join(tmpDir, "src", "index.ts");
+    fs.writeFileSync(entry, `import "facade-pkg";\n`);
+    const described = `facade-pkg (its "typesugar.macros" names no valid package)`;
+    const program = ts.createProgram([entry], {});
+    expect(() => loadMacroPackages(program)).toThrow(
+      `have not been approved:\n  - ${described}\n\nRun`
+    );
+
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await runApproveMacros({ project: "tsconfig.json", yes: true, verbose: false });
+    const lines = log.mock.calls.map(([line]) => String(line));
+    log.mockRestore();
+    expect(
+      lines.filter((line) => line.includes("facade-pkg")).map((l) => l.slice(-described.length))
+    ).toEqual([described]);
+    expect(lines.join("\n")).not.toContain(macros);
+  });
+
   it("reports nothing to approve when there are no blocked packages", async () => {
     fs.writeFileSync(path.join(tmpDir, "src", "index.ts"), `export {};\n`);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});

@@ -78,7 +78,8 @@ A package that declares a `typesugar.macros` entry in its `package.json` provide
 macros. Packages under `@typesugar/*` (and `typesugar` itself) are trusted
 automatically. Every other macro package runs code inside your build, so it is
 refused, and the build fails with "…have not been approved. Run
-`typesugar approve-macros`…", until its name is in this list.
+`typesugar approve-macros`…", until this list has its name or that of a package that
+[names its macros](../SECURITY.md#a-malicious-npm-dependency-including-a-transitive-one).
 
 The list is about dependencies: the package a bare import (or a relative path
 into `node_modules`) resolves to, as Node resolves it from the importing file. A
