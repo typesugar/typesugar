@@ -45,7 +45,6 @@ suite("Extension Activation", () => {
     // Close all editors
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
 
-    // These should not throw, just show warnings
     await assert.doesNotReject(
       Promise.resolve(vscode.commands.executeCommand("typesugar.expandMacro")),
       "expandMacro should not throw without editor"

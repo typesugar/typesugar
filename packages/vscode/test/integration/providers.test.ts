@@ -1,5 +1,5 @@
 /**
- * Integration tests: the tsserver plugin is the language engine (PEP-060 D5).
+ * Integration tests: the tsserver plugin is the language engine.
  *
  * These run in the Extension Development Host. They check that VS Code's
  * TypeScript server loaded `@typesugar/ts-plugin` (registered through
@@ -8,6 +8,7 @@
  */
 import * as assert from "assert";
 import * as vscode from "vscode";
+import { waitFor } from "./wait-for";
 
 suite("tsserver plugin", () => {
   const EXTENSION_ID = "typesugar.typesugar-vscode";
@@ -30,16 +31,12 @@ suite("tsserver plugin", () => {
     await vscode.window.showTextDocument(doc);
 
     // No body until tsserver has loaded the project and the plugin.
-    let body: { original: string; transformed: string; changed: boolean } | undefined;
-    while (!body) {
-      const response = await vscode.commands.executeCommand<{ body?: typeof body }>(
-        "typescript.tsserverRequest",
-        "_typesugar.showTransformed",
-        { file: doc.uri.fsPath }
-      );
-      body = response?.body;
-      if (!body) await new Promise((resolve) => setTimeout(resolve, 1000));
-    }
+    const body = await waitFor("_typesugar.showTransformed", async () => {
+      const response = await vscode.commands.executeCommand<{
+        body?: { original: string; transformed: string; changed: boolean };
+      }>("typescript.tsserverRequest", "_typesugar.showTransformed", { file: doc.uri.fsPath });
+      return response?.body;
+    });
 
     assert.strictEqual(body.original, doc.getText());
     assert.strictEqual(body.changed, true);
