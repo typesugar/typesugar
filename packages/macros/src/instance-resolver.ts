@@ -60,6 +60,13 @@ import {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
+import {
+  instanceArgumentFits,
+  typeclassArguments,
+  typeParameterUses,
+  type TypeParameterUse,
+  type WantedArgument,
+} from "./type-arguments.js";
 
 // ============================================================================
 // Types
@@ -1464,98 +1471,14 @@ function filterMatches(
 }
 
 /**
- * The types a typeclass is applied to in `type` (`number` in `Show<number>`,
- * `A[]` in `ShowList<A>` for `type ShowList<A> = Show<A[]>`). None when the
- * checker has no such type (`Show` is imported from a module the host can't
- * resolve).
- */
-export function typeclassArguments(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  typeclass: TypeclassRef
-): readonly ts.Type[] {
-  if (type.aliasSymbol && type.aliasSymbol === typeclass.symbol) {
-    return type.aliasTypeArguments ?? [];
-  }
-  return typeclass.symbol && type.symbol === typeclass.symbol && isTypeReference(type)
-    ? checker.getTypeArguments(type).slice(0, type.target.typeParameters?.length)
-    : [];
-}
-
-/** Is `type` an instantiation of a generic interface, class, array or tuple? */
-export function isTypeReference(type: ts.Type): type is ts.TypeReference {
-  return (
-    (type.flags & ts.TypeFlags.Object) !== 0 &&
-    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0
-  );
-}
-
-/**
- * Whether two typeclass arguments are the same type.
- * By identity, not assignability: the checker interns primitives, unions and
- * instantiations of one generic, so the same type is the same object. Type
- * references (`Array<T>`) and unions are compared member by member, in case
- * the checker built an equal one twice. Assignability both ways would equate
- * an enum with `number` and two interfaces of one shape (`Point`, `Vec2`),
- * passing one type's instance where another's was asked for.
- */
-export function sameTypeArgument(
-  checker: ts.TypeChecker,
-  a: ts.Type,
-  b: ts.Type,
-  depth = 0
-): boolean {
-  if (a === b) return true;
-  if (depth > 8) return false;
-  if (a.isUnion() && b.isUnion()) {
-    return (
-      a.types.length === b.types.length &&
-      a.types.every((m) => b.types.some((n) => sameTypeArgument(checker, m, n, depth + 1)))
-    );
-  }
-  if (isTypeReference(a) && isTypeReference(b)) {
-    if (a.target !== b.target) return false;
-    const xa = checker.getTypeArguments(a);
-    const xb = checker.getTypeArguments(b);
-    return (
-      xa.length === xb.length && xa.every((t, i) => sameTypeArgument(checker, t, xb[i], depth + 1))
-    );
-  }
-  return false;
-}
-
-/** A typeclass argument that a call asks for. */
-export interface WantedArgument {
-  /** Undefined when the call doesn't say, and the checker has no signature for it. */
-  readonly type?: ts.Type;
-  /**
-   * No argument of the call fixes the type: it comes from where the result
-   * goes (`const s: string | undefined = conv(1)`) or a written type argument,
-   * or is `unknown`. An instance for a narrower type fits too.
-   */
-  readonly open: boolean;
-}
-
-/** Whether an instance's argument `own` is what `wanted` asks for (`exact`: the same type). */
-export function fitsArgument(
-  checker: ts.TypeChecker,
-  own: ts.Type,
-  wanted: WantedArgument,
-  exact: boolean
-): boolean {
-  if (!wanted.type) return !exact;
-  if (sameTypeArgument(checker, own, wanted.type)) return true;
-  return !exact && wanted.open && checker.isTypeAssignableTo(own, wanted.type);
-}
-
-/**
- * The in-scope instance of `tc` applied to the `wanted` arguments, among the instances {@link resolveInstance} can't compare: the scanner has
- * no single type for `@impl Conv<number, string>`. Undefined when there is
- * none, `"ambiguous"` (reported) when there are two.
+ * The in-scope instance of `tc` applied to the `wanted` arguments, among the
+ * instances {@link resolveInstance} can't compare: the scanner has no single
+ * type for `@impl Conv<number, string>`, or for a tag that is more than a name.
+ * `ambiguous` (reported) when two fit equally well.
  *
- * An instance's arguments are the ones its tag names, or its annotation has
- * (a tag's `Box<number>` has no type the checker can give). One that fits
- * exactly is preferred to one that {@link fitsArgument} otherwise.
+ * One whose arguments are the wanted types is preferred to one that only
+ * serves for them ({@link instanceArgumentFits}). `unread` are the instances
+ * that would need a type annotation to be compared.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): through
  * {@link findScannedInScope}, which reads the live same-pass table too.
@@ -1565,23 +1488,38 @@ export function findInstanceForArguments(
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
   at: ts.Node
-): ts.Expression | "ambiguous" | undefined {
+): { found?: ts.Expression; ambiguous?: true; unread: readonly ScannedInstance[] } {
   const checker = ctx.typeChecker;
+  const unread = new Set<ScannedInstance>();
   const find = (types: readonly WantedArgument[], exact: boolean) =>
     findScannedInScope(ctx, (inst) => {
       const { forType, origin, tagArguments } = inst;
       if (forType || !isSameTypeclass(inst, tc) || tagArguments?.length !== types.length) {
         return false;
       }
-      const annotated =
-        origin && !isSyntheticNode(origin)
-          ? typeclassArguments(checker, checker.getTypeAtLocation(origin), tc)
-          : [];
-      return types.every((type, i) =>
-        [tagArguments[i], annotated[i]].some(
-          (own) => own && !(own.flags & ts.TypeFlags.Any) && fitsArgument(checker, own, type, exact)
-        )
+      const value =
+        origin && !isSyntheticNode(origin) ? checker.getTypeAtLocation(origin) : undefined;
+      const annotated = value ? typeclassArguments(checker, value, tc) : [];
+      const uses = typeParameterUses(checker, tc, value);
+      const read = tagArguments.map((own, i) =>
+        [own, annotated[i]].filter((t): t is ts.Type => t !== undefined)
       );
+      const fits = types.map((type, i) =>
+        instanceArgumentFits(checker, read[i], uses[i], type, { exact, first: i === 0 })
+      );
+      // Its members could be this type's, but only its tag says whether they are.
+      const maybe = ({ type: use }: TypeParameterUse, { type }: WantedArgument) =>
+        !use ||
+        !type ||
+        checker.isTypeAssignableTo(type, use) ||
+        checker.isTypeAssignableTo(use, type);
+      if (
+        fits.every(
+          (fit, i) => fit || (!read[i].length && uses[i]?.every((u) => maybe(u, types[i])))
+        )
+      )
+        unread.add(inst);
+      return fits.every((fit) => fit);
     });
   // A literal argument infers a literal type, which instances rarely name. An
   // open type is not widened: an instance for "b" doesn't give an "a".
@@ -1590,17 +1528,21 @@ export function findInstanceForArguments(
     open,
   }));
   const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);
+  // Another module's non-exported instances can't be named from here.
+  const usable = isAmbiguous(hit) ? hit.ambiguous[0] : hit;
+  if (!hit || usable?.exported === false) return { unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
     reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
-    return "ambiguous";
+    return { ambiguous: true, unread: [] };
   }
-  // Another module's non-exported instance can't be named from here.
-  if (!hit || hit.exported === false) return undefined;
   const { exportName } = hit.instance;
-  return hit.specifier
-    ? buildImportedReference(ctx, exportName, hit.specifier)
-    : buildModuleReferenceAt(ctx, exportName, at);
+  return {
+    found: hit.specifier
+      ? buildImportedReference(ctx, exportName, hit.specifier)
+      : buildModuleReferenceAt(ctx, exportName, at),
+    unread: [],
+  };
 }
 
 /**

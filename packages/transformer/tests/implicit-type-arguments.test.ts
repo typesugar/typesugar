@@ -225,7 +225,7 @@ const w: Wanted = { x: 1 };
 export const r = conv<Wanted, string>(w);
 `,
     });
-    expect(t.errors.join("\n")).toContain("No instance found for `Conv<Wanted>`");
+    expect(t.errors.join("\n")).toContain("No instance found for `Conv<Wanted, string>`");
   });
 
   it("two type parameters, for a typeclass the host can't resolve", () => {
@@ -241,7 +241,7 @@ export const length = { conv: (a: string) => a.length };
     expect(results(`${head}${text} = ${body}${call}`)).toBe("text:1");
     expect(results(`${head}${text}: Conv<number, string> = ${body}${call}`)).toBe("text:1");
     const t = transform({ "main.ts": head + call });
-    expect(t.errors.join("\n")).toContain("No instance found for `Conv<number>`");
+    expect(t.errors.join("\n")).toContain("No instance found for `Conv<number, string>`");
   });
 
   it("two type parameters, one of which the call doesn't fix", () => {
@@ -284,7 +284,7 @@ export const text: Conv<number, string> = { conv: (a) => "text" + a };
 export function outer<B>(n: number): B { return conv(n); }
 `,
     });
-    expect(t.errors.join("\n")).toContain("No instance found for `Conv<number>`");
+    expect(t.errors.join("\n")).toContain("No instance found for `Conv<number, B>`");
   });
 
   it("two type parameters: an instance for another literal type isn't used", () => {
@@ -298,7 +298,7 @@ export const r = [tagged<"b">(1), tagged<"a">(1)];
 `,
     });
     expect(t.errors).toHaveLength(1);
-    expect(t.errors[0]).toContain("No instance found for `Tagged<number>`");
+    expect(t.errors[0]).toContain('No instance found for `Tagged<number, "a">`');
   });
 
   it("two type parameters: the tag counts when the annotation says any", () => {
@@ -345,6 +345,199 @@ export const s: string = back(u);
 `,
     });
     expect(t.errors).toHaveLength(3);
+  });
+
+  it.each([
+    [
+      "a list, on a value with no annotation",
+      "string[]",
+      "{ conv: (s: string) => s.split(' ') }",
+      ["a", "b"],
+    ],
+    [
+      "a list, with satisfies",
+      "string[]",
+      "{ conv: (s) => s.split(' ') } satisfies Conv<string, string[]>",
+      ["a", "b"],
+    ],
+    ["a list, on a class's object", "string[]", "new Words()", ["a", "b"]],
+    [
+      "a list, on a sub-interface",
+      "string[]",
+      "{ conv: (s) => s.split(' '), back: (b) => b.join() }; codec",
+      ["a", "b"],
+    ],
+    ["a list, on an alias", "string[]", "{ conv: (s) => s.split(' ') }; alias", ["a", "b"]],
+    ["a type written out", "{ s: string }", "{ conv: (s: string) => ({ s }) }", { s: "a b" }],
+    ["any, on a value of that type", "any", "{ conv: (s) => [s] }; any", ["a b"]],
+  ])("two type parameters: a tag that names %s", (_what, type, value, expected) => {
+    const [code, annotation] = value.split("; ");
+    const annotated = {
+      codec: ": Codec<string, string[]>",
+      alias: ": FromString<string[]>",
+      any: ": Conv<string, any>",
+    };
+    const r = results(`${CONV}
+interface Codec<A, B> extends Conv<A, B> { back(b: B): A }
+type FromString<B> = Conv<string, B>;
+class Words implements Conv<string, string[]> { conv(s: string) { return s.split(" "); } }
+/** @impl Conv<string, ${type}> */
+export const text${annotation ? annotated[annotation as "any"] : ""} = ${code};
+const w: ${type === "any" ? "string[]" : type} = conv("a b");
+export const r = [w, conv<string, ${type}>("a b")];
+`);
+    expect(r).toEqual([expected, expected]);
+  });
+
+  it("a type written out, on a value with no annotation", () => {
+    const r = results(`${HEAD}
+/** @impl Show<[number, string]> */
+export const pair = { show: (p: [number, string]) => p.join("/") };
+/** @impl Show<(n: number) => string> */
+export const fn = { show: (f: (n: number) => string) => "fn" + f(1) };
+function f<A>(o: { v: A }, S: Show<A> = implicit()): string { return S.show(o.v); }
+const p: [number, string] = [1, "a"];
+export const r = [f({ v: p }), f({ v: (n: number) => "=" + n })];
+`);
+    expect(r).toEqual(["1/a", "fn=1"]);
+  });
+
+  it("an instance whose members take any type is used only when its tag can be read", () => {
+    const t = transform({
+      "main.ts": `${HEAD}
+interface Item { x: number }
+/** @impl Show<Item[]> */
+export const items = { show: (a: any) => "items" };
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export const r = f([true]);
+`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.errors[0]).toContain("No instance found for `Show<boolean[]>`");
+    expect(t.messages).toContain("const items: Show<Item[]>");
+  });
+
+  it("two type parameters: a literal in a tag tells instances apart", () => {
+    const r = results(`${HEAD}
+interface Unit<A, U> { to(n: A): string }
+/** @impl Unit<number, "km"> */
+export const km = { to: (n: number) => n + "km" };
+/** @impl Unit<number, 'mi'> */
+export const mi = { to: (n: number) => n + "mi" };
+/** @impl Unit<number, 1> */
+export const one = { to: (n: number) => n + "one" };
+/** @impl Unit<number, true> */
+export const yes = { to: (n: number) => n + "yes" };
+function fmt<U>(n: number, X: Unit<number, U> = implicit()): string { return X.to(n); }
+export const r = [fmt<"km">(1), fmt<"mi">(2), fmt<1>(3), fmt<true>(4)];
+`);
+    expect(r).toEqual(["1km", "2mi", "3one", "4yes"]);
+  });
+
+  const CONV_OR = `${CONV}
+interface Animal { name: string } interface Dog extends Animal { bark: string }
+interface Page { items: string[]; total: number }
+function convOr<A, B>(a: A, d: B, C: Conv<A, B> = implicit()): B { return a ? C.conv(a) : d; }
+/** @impl Conv<string, string[]> */
+export const words: Conv<string, string[]> = { conv: (s) => s.split(" ") };
+/** @impl Conv<number, string> */
+export const text: Conv<number, string> = { conv: (n) => "t" + n };
+/** @impl Conv<Date, Page> */
+export const page: Conv<Date, Page> = { conv: () => ({ items: ["a"], total: 1 }) };
+`;
+
+  it.each([
+    ["an empty list", `const w: string[] = convOr("a b", []);`, ["a", "b"]],
+    ["null", `const w: string | null = convOr(1, null);`, "t1"],
+    ["undefined", `const w: string | undefined = convOr(1, undefined);`, "t1"],
+    ["a wider union", `const w = convOr(1, null as string | null);`, "t1"],
+    ["any", `const w = convOr(1, JSON.parse("0"));`, "t1"],
+    [
+      "an object holding an empty list",
+      `const w: Page = convOr(new Date(0), { items: [], total: 0 });`,
+      { items: ["a"], total: 1 },
+    ],
+    [
+      "a supertype",
+      `/** @impl Conv<boolean, Dog> */
+export const dog: Conv<boolean, Dog> = { conv: () => ({ name: "Rex", bark: "w" }) };
+const w = convOr(true, { name: "" } as Animal).name;`,
+      "Rex",
+    ],
+  ])("two type parameters: an argument that is %s", (_what, use, expected) => {
+    expect(
+      results(`${CONV_OR}${use}
+export const r = w;
+`)
+    ).toEqual(expected);
+  });
+
+  it.each([
+    [
+      "gives less than the call's type",
+      `/** @impl Conv<boolean, Animal> */
+export const animal: Conv<boolean, Animal> = { conv: () => ({ name: "Rex" }) };
+export const r = convOr(true, { name: "", bark: "" } as Dog).bark;`,
+      "Conv<boolean, Dog>",
+    ],
+    [
+      "gives less than the call's type, which may be null",
+      `/** @impl Conv<boolean, Animal> */
+export const animal: Conv<boolean, Animal> = { conv: () => ({ name: "Rex" }) };
+export const r = convOr(true, null as Dog | null)?.bark;`,
+      "Conv<boolean, Dog | null>",
+    ],
+    [
+      "takes less than the call's type",
+      `interface Sink<A, B> { put(a: A, b: B): string }
+/** @impl Sink<number, string> */
+export const up: Sink<number, string> = { put: (a, b) => a + b.toUpperCase() };
+function sink<A, B>(a: A, X: Sink<A, B> = implicit()): (b: B) => string { return (b) => X.put(a, b); }
+export const r = sink<number, string | number>(1)(5);`,
+      "Sink<number, string | number>",
+    ],
+  ])("two type parameters: an instance that %s isn't used", (_what, use, asked) => {
+    const t = transform({ "main.ts": CONV_OR + use });
+    expect(t.errors).toHaveLength(1);
+    expect(t.errors[0]).toContain(`No instance found for \`${asked}\``);
+  });
+
+  it("two type parameters: an exact instance is preferred, and two others are ambiguous", () => {
+    const wide = `${CONV_OR}/** @impl Conv<number, string | null> */
+export const none: Conv<number, string | null> = { conv: () => null };
+`;
+    expect(
+      results(`${wide}const a: string | null = conv(1), b: string = conv(1);
+export const r = [a, b];
+`)
+    ).toEqual([null, "t1"]);
+    const t = transform({
+      "main.ts": `${wide}export const r: string | null | undefined = conv(1);\n`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.errors[0]).toContain(
+      "Ambiguous Conv instance for 'number, string | null | undefined'"
+    );
+  });
+
+  it("two type parameters: another module's instances that aren't exported aren't ambiguous", () => {
+    const t = transform({
+      "conv.ts": `export interface Conv<A, B> { conv(a: A): B }
+/** @impl Conv<number, string> */
+const a: Conv<number, string> = { conv: () => "a" };
+/** @impl Conv<number, string> */
+const b: Conv<number, string> = { conv: () => "b" };
+export const both = [a, b];
+`,
+      "main.ts": `import { implicit } from "typesugar";
+import type { Conv } from "./conv";
+import "./conv";
+function conv<A, B>(a: A, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+export const r = conv<number, string>(1);
+`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.errors[0]).toContain("No instance found for `Conv<number, string>`");
   });
 
   it("a typeclass over a generic type named without its arguments", () => {
@@ -408,6 +601,92 @@ function outer<A>(xs: A[], S: Show<A[]> = implicit()): string { return inner(xs)
 export const r = outer(["x"], count);
 `);
     expect(r).toBe("n:1");
+  });
+
+  const NARROWED = `${HEAD}
+const loud: Show<string> = { show: (a) => "LOUD:" + a };
+/** @impl Show<any> */
+export const showAny: Show<any> = { show: (a) => "any:" + a };
+function item<A>(o: { v: A }, S: Show<A> = implicit()): string { return S.show(o.v); }
+`;
+
+  it.each([
+    ["checked for undefined", "return a === undefined ? '' : item({ v: a });"],
+    ["checked for truth", "return a ? item({ v: a }) : '';"],
+    [
+      "found in a list",
+      "const h = [a].find(() => true); return h === undefined ? '' : item({ v: h });",
+    ],
+    [
+      "checked with typeof",
+      "return typeof a === 'string' || typeof a === 'number' ? item({ v: a }) : '';",
+    ],
+    ["read through any", "return item({ v: JSON.parse(JSON.stringify(a)) });"],
+  ])("a value that is %s", (_what, body) => {
+    const r = results(`${NARROWED}
+function outer<A>(a: A, S: Show<A> = implicit()): string { ${body} }
+export const r = [outer(1), outer("x", loud)];
+`);
+    expect(r).toEqual(["num:1", "LOUD:x"]);
+  });
+
+  it("an awaited value", async () => {
+    const r = results(`${NARROWED}
+async function outer<A>(load: () => Promise<A>, S: Show<A> = implicit()): Promise<string> {
+  return item({ v: await load() });
+}
+export const r = Promise.all([outer(async () => 1), outer(async () => "x", loud)]);
+`);
+    expect(await r).toEqual(["num:1", "LOUD:x"]);
+  });
+
+  it("a narrowed value whose type an outer function's parameter extends", () => {
+    const r = results(`${NARROWED}
+function outer<A, B extends A>(a: A, b: B, S: Show<A> = implicit(), T: Show<B> = implicit()): string {
+  return (a ? item({ v: a }) : "") + (b ? item({ v: b }) : "");
+}
+export const r = outer("a", "b", { show: () => "S" }, { show: () => "T" });
+`);
+    expect(r).toBe("ST");
+  });
+
+  it("a value read through any, which two of them could be for, is an error", () => {
+    const t = transform({
+      "main.ts": `${NARROWED}
+function outer<A, B>(a: A, b: B, S: Show<A> = implicit(), T: Show<B> = implicit()): string {
+  return item({ v: a as any });
+}
+export const r = outer(1, 2);
+`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.errors[0]).toContain("could both be the Show that 'S' needs");
+  });
+
+  it("not for a value of a concrete type, which has an instance of its own", () => {
+    const r = results(`${NARROWED}
+interface Animal { name: string } interface Dog extends Animal { bark: string }
+/** @impl Show<Dog> */
+export const dog: Show<Dog> = { show: () => "dog" };
+function outer(a: Animal, S: Show<Animal> = implicit()): string {
+  const d: Dog = { name: "", bark: "" };
+  return item({ v: d }) + item({ v: a as any });
+}
+export const r = outer({ name: "" }, { show: () => "animal" });
+`);
+    expect(r).toBe("dogany:[object Object]");
+  });
+
+  it("the second type argument of a narrowed value", () => {
+    const r = results(`${HEAD}
+interface Conv<A, B> { conv(a: A): B }
+/** @impl Conv<string, string[]> */
+export const words: Conv<string, string[]> = { conv: (s) => s.split(" ") };
+function convOr<A, B>(a: A, d: B, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+function outer<A, B>(a: A, d: B, C: Conv<A, B> = implicit()): B { return d ? convOr(a, d) : d; }
+export const r = outer("a b", ["z"]);
+`);
+    expect(r).toEqual(["a", "b"]);
   });
 });
 

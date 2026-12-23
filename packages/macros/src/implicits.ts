@@ -65,12 +65,18 @@ import {
   type TypeclassRef,
   buildInstanceReferenceAt,
   findInstanceForArguments,
-  isTypeReference,
-  fitsArgument,
-  sameTypeArgument,
-  typeclassArguments,
-  type WantedArgument,
 } from "./instance-resolver.js";
+import {
+  isTypeReference,
+  matchTypeParameters,
+  mentionsTypeParameter,
+  sameTypeArgument,
+  servesFor,
+  typeclassArguments,
+  typeParameterUses,
+  type WantedArgument,
+} from "./type-arguments.js";
+import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
 import {
@@ -259,81 +265,74 @@ function declaredArguments(
 }
 
 /**
- * The enclosing implicit parameter that provides `typeclass` for `type`
- * (innermost first): the same typeclass by declaration, and the same type by
- * identity ({@link sameImplicitType}). Text is compared only when the checker
- * gave no type for the parameter; the two are then written in one function.
+ * The enclosing implicit parameters that provide what a call asks for: one, or
+ * several that fit equally well (none is meant more than the other).
+ *
+ * The innermost one for the same typeclass and types, by identity, comes first.
+ * Otherwise one whose type the call's was narrowed from ({@link isNarrowed}).
+ * Text is compared only when the checker gave no type for the parameter; the
+ * two are then written in one function.
  */
 function findInImplicitScope(
   checker: ts.TypeChecker,
   scope: ImplicitScope,
   { typeclass, type, rest }: ImplicitRequest
-): ImplicitScopeEntry | undefined {
-  const innermostFirst = [...scope.entries].reverse();
-  const find = (exact: boolean) =>
-    innermostFirst.find((entry) => {
-      if (!sameTypeclassRef(entry.typeclass, typeclass)) return false;
-      const same = entry.type
-        ? sameTypeArgument(checker, entry.type, type)
-        : entry.typeText === checker.typeToString(type);
-      // The typeclass's other arguments: `Conv<A, B>` is no `Conv<A, C>`.
-      const fits = rest.every((wanted, n) => {
-        const own = entry.rest?.[n];
-        return !own || fitsArgument(checker, own, wanted, exact);
-      });
-      return same && fits;
+): readonly ImplicitScopeEntry[] {
+  const entries = [...scope.entries]
+    .reverse()
+    .filter((entry) => sameTypeclassRef(entry.typeclass, typeclass));
+  const same = (own: ts.Type, wanted: ts.Type | undefined) =>
+    wanted !== undefined && sameTypeArgument(checker, own, wanted);
+  const exact = entries.find(
+    (entry) =>
+      (entry.type ? same(entry.type, type) : entry.typeText === checker.typeToString(type)) &&
+      (entry.rest ?? []).every((own, n) => same(own, rest[n]?.type))
+  );
+  if (exact) return [exact];
+  const uses = typeParameterUses(checker, typeclass).slice(1);
+  const fits = (own: ts.Type, wanted: ts.Type) =>
+    same(own, wanted) || isNarrowed(checker, own, wanted);
+  const found: ImplicitScopeEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.type || !fits(entry.type, type)) continue;
+    const serves = (entry.rest ?? []).every((own, n) => {
+      const wanted = rest[n];
+      return !wanted?.type || fits(own, wanted.type) || servesFor(checker, own, wanted, uses[n]);
     });
-  return find(true) ?? (rest.some((wanted) => wanted.open) ? find(false) : undefined);
+    // An outer parameter for the same types is the same instance to the call.
+    const inner = found.some(
+      (f) =>
+        same(entry.type!, f.type) && (entry.rest ?? []).every((own, n) => same(own, f.rest?.[n]))
+    );
+    if (serves && !inner) found.push(entry);
+  }
+  if (type.flags & ts.TypeFlags.Any) return found;
+  // A narrowed `B` of `B extends A` is an `A` too: the nearer type is meant.
+  const nearer = (a: ImplicitScopeEntry, b: ImplicitScopeEntry) =>
+    checker.isTypeAssignableTo(a.type!, b.type!) && !checker.isTypeAssignableTo(b.type!, a.type!);
+  return found.filter((entry) => !found.some((other) => nearer(other, entry)));
+}
+
+/**
+ * Is `type` what the checker says of a value of type `own` that was narrowed
+ * (`A & string` after a `typeof` check, `NonNullable<A>`), awaited, or read
+ * through `any`? Only for a type with a type parameter in it, which no other
+ * instance can be for: a value of a concrete type may have an instance of its own.
+ */
+function isNarrowed(checker: ts.TypeChecker, own: ts.Type, type: ts.Type): boolean {
+  if (!mentionsTypeParameter(checker, own)) return false;
+  if (type.flags & ts.TypeFlags.Any) return true;
+  if (!mentionsTypeParameter(checker, type)) return false;
+  const awaited = checker.getAwaitedType(own);
+  return (
+    checker.isTypeAssignableTo(type, own) ||
+    (awaited !== undefined && checker.isTypeAssignableTo(type, awaited))
+  );
 }
 
 // ============================================================================
 // What a call asks for
 // ============================================================================
-
-/**
- * Bind the type parameters in `declared` to the types in their place in
- * `actual` (`{ v: A }` against `{ v: number }`), for the calls the checker has
- * no signature for. The first binding of a parameter wins.
- */
-function bindTypeParameters(
-  checker: ts.TypeChecker,
-  declared: ts.Type,
-  actual: ts.Type,
-  bound: Map<ts.Type, ts.Type>,
-  depth = 0
-): void {
-  if (declared === actual || depth > 5) return;
-  if (declared.flags & ts.TypeFlags.TypeParameter) {
-    if (!bound.has(declared)) bound.set(declared, actual);
-    return;
-  }
-  const bind = (d: ts.Type | undefined, a: ts.Type | undefined): void => {
-    if (d && a) bindTypeParameters(checker, d, a, bound, depth + 1);
-  };
-  if (isTypeReference(declared) && isTypeReference(actual)) {
-    // `readonly A[]` takes a `number[]`: two targets, one element type.
-    const list = (t: ts.Type) => checker.isArrayType(t) || checker.isTupleType(t);
-    if (declared.target === actual.target) {
-      const args = checker.getTypeArguments(actual);
-      checker.getTypeArguments(declared).forEach((d, i) => bind(d, args[i]));
-      return;
-    }
-    if (list(declared) && list(actual)) {
-      bind(declared.getNumberIndexType(), actual.getNumberIndexType());
-      return;
-    }
-  }
-  const [d] = declared.getCallSignatures();
-  const [a] = actual.getCallSignatures();
-  if (d && a) {
-    bind(d.getReturnType(), a.getReturnType());
-    return;
-  }
-  for (const property of declared.getProperties()) {
-    const own = actual.getProperty(property.name);
-    if (own) bind(checker.getTypeOfSymbol(property), checker.getTypeOfSymbol(own));
-  }
-}
 
 /** What an `= implicit()` parameter asks for at a call: an instance of `typeclass` for `type`. */
 interface ImplicitRequest {
@@ -379,8 +378,12 @@ function implicitRequests(
       const actual = resolved
         ? resolved[i] && typeAt(resolved[i])
         : args[i] && checker.getBaseTypeOfLiteralType(checker.getTypeAtLocation(args[i]));
+      // What a callback takes is up to the call; what it gives fixes the type.
+      const bind = (parameter: ts.Type, own: ts.Type | undefined, taken: boolean): void => {
+        if (own && !taken && !passed!.has(parameter)) passed!.set(parameter, own);
+      };
       if (actual)
-        bindTypeParameters(checker, checker.getTypeFromTypeNode(param.type), actual, passed!);
+        matchTypeParameters(checker, checker.getTypeFromTypeNode(param.type), actual, bind);
     });
     return passed;
   };
@@ -408,7 +411,7 @@ function implicitRequests(
         const parameter = declared[n + 1];
         return {
           type: actual === parameter && own.includes(parameter) ? undefined : actual,
-          open: own.includes(parameter) && !byArguments().has(parameter),
+          open: !callExpr.typeArguments && own.includes(parameter) && !byArguments().has(parameter),
         };
       }),
     };
@@ -617,22 +620,36 @@ export function transformImplicitsCall(
     const typeclassSymbol = typeclass.symbol;
     const typeclassName = typeclass.name;
     const concreteType = ctx.typeChecker.typeToString(concreteTsType);
-    const scopeKey = `${typeclassName}<${concreteType}>`;
+    // All the arguments, for a message: `string, string[]` in `Conv<string, string[]>`.
+    const askedType = [
+      concreteType,
+      ...rest.map((t) => (t.type ? ctx.typeChecker.typeToString(t.type) : "unknown")),
+    ].join(", ");
+    const asked = `${typeclassName}<${askedType}>`;
 
     // 1. Check enclosing scope (propagation): the enclosing function's own
     //    implicit parameter for this typeclass and type, named where the
     //    call is. A local that shadows the parameter's name there would
     //    capture the bare name, so then it is resolved as if not in scope.
-    const provided = enclosingScope
+    const [provided, other] = enclosingScope
       ? findInImplicitScope(ctx.typeChecker, enclosingScope, request)
-      : undefined;
+      : [];
+    if (other) {
+      ctx.reportError(
+        callExpr,
+        `implicit(): '${provided.name}' and '${other.name}' could both be the ${typeclassName} ` +
+          `that '${parameterName(param)}' needs, because the type here is '${concreteType}'. ` +
+          `Pass the instance explicitly.`
+      );
+      return undefined;
+    }
     if (provided) {
       const paramSymbol = implicitParamSymbol(ctx, provided, callExpr);
       if (paramSymbol === "shadowed") {
         ctx.reportWarning(
           callExpr,
           `implicit(): the enclosing implicit parameter '${provided.name}' ` +
-            `(${typeclassName}<${concreteType}>) is shadowed here, so it is not passed on; ` +
+            `(${asked}) is shadowed here, so it is not passed on; ` +
             `the instance is resolved from scope instead. Rename the shadowing binding to pass it.`
         );
       } else {
@@ -649,6 +666,7 @@ export function transformImplicitsCall(
     //    Registry shape (CLAUDE.md): resolveInstance reads the live same-pass
     //    `getSynthesized` table alongside the pass-start scan.
     let instanceExpr: ts.Expression | undefined;
+    let unread: readonly ScannedInstance[] = [];
     try {
       const lookUp = (t: ts.Type) => {
         let found = resolveInstance(ctx, typeclass, t, undefined, undefined, callExpr);
@@ -682,9 +700,10 @@ export function transformImplicitsCall(
       }
       if (!instanceExpr) {
         const wanted = [{ type: concreteTsType, open: false }, ...rest];
-        const found = findInstanceForArguments(ctx, typeclass, wanted, callExpr);
-        if (found === "ambiguous") return undefined;
-        instanceExpr = found;
+        const result = findInstanceForArguments(ctx, typeclass, wanted, callExpr);
+        if (result.ambiguous) return undefined;
+        instanceExpr = result.found;
+        unread = result.unread;
       }
     } catch (e) {
       ctx.reportWarning(
@@ -734,20 +753,20 @@ export function transformImplicitsCall(
       const attempts: ResolutionAttempt[] = [
         {
           step: "enclosing-scope",
-          target: scopeKey,
+          target: asked,
           result: "not-found",
           reason: "not available in current implicit scope",
         },
         {
           step: "explicit-instance",
-          target: `${typeclassName}<${concreteType}>`,
+          target: asked,
           result: "not-found",
           reason: "no @impl/@instance value for this type in scope",
         },
       ];
 
       const trace: ResolutionTrace = {
-        sought: `${typeclassName}<${concreteType}>`,
+        sought: asked,
         attempts,
         finalResult: "failed",
       };
@@ -760,12 +779,20 @@ export function transformImplicitsCall(
       const builder = ctx
         .diagnostic(TS9001)
         .at(callExpr)
-        .withArgs({ typeclass: typeclassName, type: concreteType });
+        .withArgs({ typeclass: typeclassName, type: askedType });
 
       for (const traceNote of traceNotes) {
         builder.note(traceNote);
       }
       builder.note(`implicit parameter: ${parameterName(param)}`);
+      for (const { exportName, forTypeString } of unread) {
+        const type = `${typeclassName}<${forTypeString}>`;
+        builder.note(
+          `'${exportName}' (@impl ${type}) could not be compared with this type: a tag's type ` +
+            `arguments are read only when they are names or literals. Annotate it: ` +
+            `const ${exportName}: ${type}`
+        );
+      }
 
       const tcSuggestions = getSuggestionsForTypeclass(typeclassName);
       const notOwned = notOwnedTypeHelp(ctx, concreteTsType, typeclassName, concreteType);

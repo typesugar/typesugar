@@ -65,7 +65,8 @@ export interface ScannedInstance {
   forType?: ts.Type;
   /**
    * The arguments an `@impl TC<A, B>` tag names, one by one: `forType` has
-   * only a tag's single argument. Undefined for one that is more than a name.
+   * only a tag's single argument. Undefined for one that is more than a name
+   * or a literal.
    */
   tagArguments?: readonly (ts.Type | undefined)[];
   /** Export name of the instance variable */
@@ -634,7 +635,10 @@ export class InstanceScanner {
       // even though the tag unambiguously names "Point".
       const sameTypeclass =
         !!typeResult && isSameTypeclass(typeResult, instanceTypeclassRef(implResult));
-      if (!implResult.forType && typeResult?.forType && sameTypeclass) {
+      // `Conv<string, number>` on `const c: FromString<number>` names two
+      // arguments: the alias's one is not the type the instance is for.
+      const oneArgument = implResult.tagArguments?.length === 1;
+      if (!implResult.forType && typeResult?.forType && sameTypeclass && oneArgument) {
         implResult.forType = typeResult.forType;
       }
       implResult.origin = varDecl ?? decl;
@@ -925,8 +929,8 @@ export class InstanceScanner {
         forType,
         tagArguments: forType
           ? undefined
-          : splitTopLevelTypeArgs(parsed.args).map((arg) =>
-              resolveTypeString(typeChecker, arg, node)
+          : splitTopLevelTypeArgs(parsed.args).map(
+              (arg) => literalType(typeChecker, arg) ?? resolveTypeString(typeChecker, arg, node)
             ),
         exportName,
         sourceModule: resolvedPath,
@@ -1229,6 +1233,16 @@ const KEYWORD_TYPES: Record<string, { kind: ts.SyntaxKind; getter: string }> = {
   unknown: { kind: ts.SyntaxKind.UnknownKeyword, getter: "getUnknownType" },
   object: { kind: ts.SyntaxKind.ObjectKeyword, getter: "getNonPrimitiveType" },
 };
+
+/** The type of a literal that an `@impl` tag names: `"km"`, `1`, `true`. */
+function literalType(checker: ts.TypeChecker, text: string): ts.Type | undefined {
+  const literal = text.trim();
+  if (literal === "true") return checker.getTrueType();
+  if (literal === "false") return checker.getFalseType();
+  if (/^-?\d+(\.\d+)?$/.test(literal)) return checker.getNumberLiteralType(Number(literal));
+  const quoted = /^(["'])([^"'\\]*)\1$/.exec(literal);
+  return quoted ? checker.getStringLiteralType(quoted[2]) : undefined;
+}
 
 /**
  * Resolve a type name string (e.g., "number", "Point") into a ts.Type.
