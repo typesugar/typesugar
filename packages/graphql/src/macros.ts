@@ -17,6 +17,7 @@ export const gqlMacro = defineSchemaProvider<GraphQLSchema, GraphQLInputs>({
   name: "gql",
   module: MODULE,
   description: "A GraphQL document, checked and typed against the project's schema",
+  memberTags: true,
   inputs: findProject,
   load: loadSchema,
   expand(schema, site, { project, configPath }) {

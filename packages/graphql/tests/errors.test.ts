@@ -67,6 +67,38 @@ describe("errors", () => {
   it.each(Object.keys(CASES))("%s", (name) => CASES[name][1](found.get(name)!));
 });
 
+describe("gql.<project>", () => {
+  let project: TestProject;
+  afterEach(() => project.dispose());
+
+  it("checks against that project's schema, with its fragments and scalars", () => {
+    const source = `${IMPORT}
+      declare module "@typesugar/graphql" { interface Scalars { billing: { Money: bigint } } }
+      const Total = gql.billing\`fragment Total on Invoice { total }\`;
+      const Q = gql["billing"]\`{ invoice { ...Total } } \${Total}\`;
+      declare const invoice: ReturnType<NonNullable<(typeof Q)["__apiType"]>>["invoice"];
+      export const total: bigint = invoice.total;
+      export const V = gql\`{ viewer { login } }\`;
+      gql.billing\`{ viewer { login } }\`;
+      gql.biling\`{ invoice { total } }\`;`;
+    project = new TestProject({
+      ".graphqlrc.yml": `projects:
+  github: { schema: schema.graphql, documents: "*.ts" }
+  billing: { schema: billing.graphql, documents: "billing/*.ts" }`,
+      "billing.graphql":
+        "scalar Money\ntype Query { invoice: Invoice! }\ntype Invoice { total: Money! }",
+      "a.ts": source,
+    });
+    const [result] = project.expand("a.ts");
+    const errors = reported(source, result);
+    expect(errors.map((error) => error.at)).toEqual(["viewer", "biling"]);
+    expect(errors[1].message).toContain("Its projects: github, billing.");
+    expect(result.code).not.toContain("gql.billing`{ invoice");
+    // Only the two that were reported are left as written, and they type-check as gql does.
+    expect(project.errorsByFile("a.ts").get("a.ts")).toHaveLength(2);
+  });
+});
+
 describe("the emitted document", () => {
   let project: TestProject;
   afterEach(() => project.dispose());

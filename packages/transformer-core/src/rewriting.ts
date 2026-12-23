@@ -38,6 +38,7 @@ import {
   cloneNodeDeep,
   MacroContextImpl,
   globalRegistry,
+  tagParts,
   type MacroDefinition,
   buildStandaloneExtensionCall,
   type StandaloneExtensionInfo,
@@ -117,13 +118,16 @@ export function tryExpandTaggedTemplate(
     return undefined;
   }
 
-  if (!ts.isIdentifier(node.tag)) return undefined;
+  const tag = tagParts(node.tag);
+  if (!tag) return undefined;
 
-  const tagName = node.tag.text;
+  const tagName = tag.base.text;
 
-  const taggedMacro = resolveMacroFromSymbol(node.tag, tagName, "tagged-template") as
+  const taggedMacro = resolveMacroFromSymbol(tag.base, tagName, "tagged-template") as
     | TaggedTemplateMacroDef
     | undefined;
+  // `sql.member` is not `sql`: only a macro that asks for its members gets them.
+  if (tag.member && !taggedMacro?.memberTags) return undefined;
   if (taggedMacro) {
     if (verbose) {
       console.log(`[typesugar] Expanding tagged template macro: ${tagName}`);

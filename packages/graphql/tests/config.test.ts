@@ -15,9 +15,14 @@ afterEach(() => project.dispose());
 const dependencies = new Set<string>();
 
 /** The project and schema files `name` is checked against, and the root fields of the schema. */
-function lookUp(name: string) {
+function lookUp(name: string, tag = "gql") {
   dependencies.clear();
-  const sourceFile = ts.createSourceFile(project.path(name), "gql``", ts.ScriptTarget.Latest, true);
+  const sourceFile = ts.createSourceFile(
+    project.path(name),
+    `${tag}\`\``,
+    ts.ScriptTarget.Latest,
+    true
+  );
   const [statement] = sourceFile.statements as unknown as [ts.ExpressionStatement];
   const ctx = {
     sourceFile,
@@ -65,6 +70,19 @@ describe("choosing a project", () => {
     project = new TestProject(files);
     expect(() => lookUp("src/other.ts")).toThrow(
       /src\/other\.ts belongs to no project in \.graphqlrc\.yml\..*github, billing/
+    );
+  });
+
+  it.each(["gql.billing", 'gql["billing"]'])("by name, whatever the path: %s", (tag) => {
+    project = new TestProject(files);
+    expect(lookUp("src/github/a.ts", tag).project).toBe("billing");
+    expect(lookUp("src/other.ts", tag).project).toBe("billing");
+  });
+
+  it("a name that no project has is an error naming the projects", () => {
+    project = new TestProject(files);
+    expect(() => lookUp("src/github/a.ts", "gql.biling")).toThrow(
+      '.graphqlrc.yml has no project "biling". Its projects: github, billing.'
     );
   });
 

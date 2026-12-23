@@ -580,6 +580,12 @@ export interface TaggedTemplateMacroDef extends MacroDefinitionBase {
   kind: "tagged-template";
 
   /**
+   * The macro also handles a member of its tag: name.member`...` and
+   * name["member"]`...`. It reads the member with `tagParts(node.tag)`.
+   */
+  memberTags?: boolean;
+
+  /**
    * Expand a tagged template literal
    * @param ctx - The macro context
    * @param node - The tagged template expression

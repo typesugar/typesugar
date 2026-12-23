@@ -6,6 +6,7 @@ import {
   hashFileOnDisk,
   isWithinDirectory,
   projectRoots,
+  tagParts,
   type MacroContext,
 } from "@typesugar/core";
 
@@ -52,6 +53,16 @@ export class SchemaSite {
   ) {
     const directory = path.dirname(path.resolve(ctx.sourceFile.fileName));
     this.root = repositoryRoot(directory) ?? enclosingProjectRoot(ctx.program, directory);
+  }
+
+  /** The tag's name, `gql` in gql.billing`...`. */
+  get tagName(): ts.Identifier {
+    return tagParts(this.node.tag)!.base;
+  }
+
+  /** The member the tag names, `billing` in gql.billing`...`. */
+  get member(): { readonly name: string; readonly node: ts.Node } | undefined {
+    return tagParts(this.node.tag)?.member;
   }
 
   get fileName(): string {

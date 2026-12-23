@@ -13,7 +13,7 @@ import {
   type GraphQLSchema,
 } from "graphql";
 import * as ts from "typescript";
-import { isSyntheticNode, recordCrossFileRead } from "@typesugar/core";
+import { isSyntheticNode, recordCrossFileRead, tagParts } from "@typesugar/core";
 import {
   SchemaError,
   TemplateText,
@@ -196,8 +196,10 @@ function gqlTemplateOf(
     value = value.expression;
   }
   if (!ts.isTaggedTemplateExpression(value)) return undefined;
-  const tag = resolvedSymbol(checker, site.node.tag);
-  return tag !== undefined && resolvedSymbol(checker, value.tag) === tag ? value : undefined;
+  const tag = resolvedSymbol(checker, site.tagName);
+  const declaredWith = tagParts(value.tag);
+  if (!tag || !declaredWith) return undefined;
+  return resolvedSymbol(checker, declaredWith.base) === tag ? value : undefined;
 }
 
 function resolvedSymbol(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | undefined {

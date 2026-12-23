@@ -20,6 +20,8 @@ export interface SchemaProvider<Schema, Inputs extends SchemaInputs = SchemaInpu
   /** The package that exports the tag. */
   readonly module: string;
   readonly description: string;
+  /** The tag can name a project: tag.project`...`, read from `SchemaSite.member`. */
+  readonly memberTags?: boolean;
 
   /** Find the project `site` belongs to. Throw `SchemaError` if there is none. */
   inputs(site: SchemaSite): Inputs;
@@ -81,6 +83,7 @@ export function defineSchemaProvider<Schema, Inputs extends SchemaInputs = Schem
     name: provider.name,
     module: provider.module,
     description: provider.description,
+    memberTags: provider.memberTags,
     expand(ctx: MacroContext, node: ts.TaggedTemplateExpression): ts.Expression {
       const site = new SchemaSite(ctx, node);
       try {

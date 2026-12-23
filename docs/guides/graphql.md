@@ -115,7 +115,28 @@ projects:
     documents: src/billing/**/*.ts
 ```
 
-A file that matches no project, or more than one, is an error. `Scalars` then has one key per project: `github: { ... }; billing: { ... }`.
+A file that matches no project, or more than one, is an error. To use another project's schema in a file, name it in the tag:
+
+```typescript
+const Invoices = gql.billing`
+  {
+    invoices {
+      total
+    }
+  }
+`;
+```
+
+Two tsconfig options change how to write the tag:
+
+| Option                               | Write                     |
+| ------------------------------------ | ------------------------- |
+| `noPropertyAccessFromIndexSignature` | `` gql["billing"]`...` `` |
+| `noUncheckedIndexedAccess`           | `` gql.billing!`...` ``   |
+
+A project named after a property every function has, such as `name`, `length` or `call`, can't be named in a tag. Rename the project.
+
+`Scalars` then has one key per project: `github: { ... }; billing: { ... }`.
 
 ## What the config can hold
 
