@@ -2385,11 +2385,17 @@ function enclosingMatchSwitch(
   labels: ReadonlySet<string>
 ): ts.LabeledStatement | undefined {
   for (let n: ts.Node | undefined = node; n; n = n.parent) {
-    if (ts.isLabeledStatement(n) && labels.has(n.label.text) && ts.isSwitchStatement(n.statement)) {
-      return n;
-    }
+    if (isMatchSwitch(n, labels)) return n;
   }
   return undefined;
+}
+
+function isMatchSwitch(node: ts.Node, labels: ReadonlySet<string>): node is ts.LabeledStatement {
+  return (
+    ts.isLabeledStatement(node) &&
+    labels.has(node.label.text) &&
+    ts.isSwitchStatement(node.statement)
+  );
 }
 
 /** "Type 'X' is not comparable to type 'Y'": a case label against the switch's subject. */
@@ -2443,13 +2449,33 @@ function isPatternLabel(label: ts.Expression): boolean {
   );
 }
 
-/** Is `id` a name the pattern of the `match:` case it is used in binds (guard included)? */
+/** Is `id` a name that the pattern of a `match:` case around it binds (guard included)? */
 function isBoundByEnclosingCase(id: ts.Identifier, labels: ReadonlySet<string>): boolean {
-  const clause = enclosingMatchCase(id, labels);
-  if (!clause || !isPatternLabel(clause.expression)) return false;
-  const bound = new Set<string>();
-  collectPatternBindings(labelPattern(clause.expression).pattern, bound);
-  return bound.has(id.text);
+  for (let n: ts.Node | undefined = id; n; n = n.parent) {
+    if (!ts.isCaseClause(n) || !isMatchSwitch(n.parent.parent.parent, labels)) continue;
+    if (!isPatternLabel(n.expression)) continue;
+    const bound = new Set<string>();
+    collectPatternBindings(labelPattern(n.expression).pattern, bound);
+    if (bound.has(id.text)) return true;
+  }
+  return false;
+}
+
+/** "Duplicate label 'match'." */
+const TS_DUPLICATE_LABEL = 1114;
+
+/**
+ * Is `label` a duplicate only of `match:` switches around it? The expansion
+ * drops their labels, or renames the ones that a `break` in them names.
+ */
+function duplicatesOnlyMatchSwitches(label: ts.Node, labels: ReadonlySet<string>): boolean {
+  if (!ts.isIdentifier(label) || !ts.isLabeledStatement(label.parent)) return false;
+  for (let n = label.parent.parent; n && !ts.isFunctionLike(n); n = n.parent) {
+    if (ts.isLabeledStatement(n) && n.label.text === label.text && !isMatchSwitch(n, labels)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -2500,6 +2526,8 @@ function isGuardedLabelArtifact(node: ts.Node, code: number, labels: ReadonlySet
  *   (`case Ok(v):`), which the expansion never calls (NOT_CALLABLE_CLASS).
  * - TS7028 ("Unused label", under `allowUnusedLabels: false`) on the `match`
  *   label itself, which the expansion removes.
+ * - TS1114 ("Duplicate label") on a label inside `match:` switches of the same
+ *   name.
  * - TS2366 ("Function lacks ending return statement") / TS7030 ("Not all
  *   code paths return a value") on a function whose body ends in a `match:`
  *   switch that cannot complete: its last case ends in `return` or `throw`
@@ -2520,6 +2548,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         7028,
         2366,
         7030,
+        TS_DUPLICATE_LABEL,
         NOT_CALLABLE_CLASS,
         TS_NOT_COMPARABLE,
         TS_ALWAYS_TRUTHY,
@@ -2548,21 +2577,15 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
         const fn = functionOfEndDiagnostic(node);
         const body = fn?.body;
         if (!body || !ts.isBlock(body)) return false;
-        const last = body.statements[body.statements.length - 1];
-        if (
-          !last ||
-          !ts.isLabeledStatement(last) ||
-          !labels.has(last.label.text) ||
-          !ts.isSwitchStatement(last.statement)
-        ) {
-          return false;
-        }
-        return !switchCanComplete(last.statement, last.label.text);
+        // TypeScript finds the end reachable. If it isn't, that is because of a
+        // `match: switch`, the one statement read differently here.
+        return endsAbruptly(body, labels);
       }
       if (diagnostic.code === 7028) {
         const labeled = ts.isIdentifier(node) ? enclosingMatchSwitch(node, labels) : undefined;
         return !!labeled && node === labeled.label;
       }
+      if (diagnostic.code === TS_DUPLICATE_LABEL) return duplicatesOnlyMatchSwitches(node, labels);
 
       if (
         [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, 2304].includes(diagnostic.code) &&
@@ -2626,45 +2649,64 @@ function functionOfEndDiagnostic(node: ts.Node): ts.FunctionLikeDeclaration | un
 }
 
 /**
- * Can control leave this switch normally (other than by no case matching,
- * which the match macro rules out)? Cases fall through in order, so only the
- * last case can fall off the end; any `break` that targets the switch (an
- * unlabelled one outside nested loops and switches, or `break <label>`)
- * leaves it. Conservative: a last statement it can't prove ends abruptly
- * counts as completing.
+ * Can control leave this switch normally, other than by no case matching?
+ * Cases fall through in order, so only the last case can fall off the end; any
+ * `break` that targets the switch (an unlabelled one outside nested loops and
+ * switches, or `break <label>`) leaves it. Conservative: a last statement it
+ * can't prove ends abruptly counts as completing.
  */
-function switchCanComplete(sw: ts.SwitchStatement, label: string): boolean {
+function switchCanComplete(
+  sw: ts.SwitchStatement,
+  label: string | undefined,
+  matchLabels: ReadonlySet<string>
+): boolean {
   const clauses = sw.caseBlock.clauses;
   const lastClause = clauses[clauses.length - 1];
   if (!lastClause) return true;
   const lastStatement = lastClause.statements[lastClause.statements.length - 1];
-  if (!lastStatement || !endsAbruptly(lastStatement)) return true;
-
-  const breaksOut = (node: ts.Node, nested: boolean, shadowed: boolean): boolean => {
-    if (ts.isBreakStatement(node)) {
-      return node.label ? !shadowed && node.label.text === label : !nested;
-    }
-    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
-    const nowNested = nested || ts.isIterationStatement(node, false) || ts.isSwitchStatement(node);
-    const nowShadowed = shadowed || (ts.isLabeledStatement(node) && node.label.text === label);
-    return ts.forEachChild(node, (c) => breaksOut(c, nowNested, nowShadowed)) === true;
-  };
-  return clauses.some((c) => c.statements.some((st) => breaksOut(st, false, false)));
+  if (!lastStatement || !endsAbruptly(lastStatement, matchLabels)) return true;
+  return clauses.some((c) => c.statements.some((st) => breaksOut(st, label, false)));
 }
 
-/** Does `statement` always end with `return` or `throw`? (Syntax only; conservative.) */
-function endsAbruptly(statement: ts.Statement): boolean {
+/** Is there a `break` in `node` to `label`, or to the statement around `node` when not `nested`? */
+function breaksOut(node: ts.Node, label: string | undefined, nested: boolean): boolean {
+  if (ts.isBreakStatement(node)) return node.label ? node.label.text === label : !nested;
+  if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+  const inner = nested || ts.isIterationStatement(node, false) || ts.isSwitchStatement(node);
+  // A `match:` in a `match:` has the same label, and takes the breaks to it.
+  const target = ts.isLabeledStatement(node) && node.label.text === label ? undefined : label;
+  return ts.forEachChild(node, (c) => breaksOut(c, target, inner)) === true;
+}
+
+/**
+ * Does `statement` always end with `return` or `throw`? (Syntax only;
+ * conservative.) One of a `match: switch`'s cases always runs: the macro
+ * reports a value that none handles.
+ */
+function endsAbruptly(statement: ts.Statement, matchLabels: ReadonlySet<string>): boolean {
   if (ts.isReturnStatement(statement) || ts.isThrowStatement(statement)) return true;
   if (ts.isBlock(statement)) {
     const last = statement.statements[statement.statements.length - 1];
-    return last !== undefined && endsAbruptly(last);
+    return last !== undefined && endsAbruptly(last, matchLabels);
   }
   if (ts.isIfStatement(statement)) {
     return (
       statement.elseStatement !== undefined &&
-      endsAbruptly(statement.thenStatement) &&
-      endsAbruptly(statement.elseStatement)
+      endsAbruptly(statement.thenStatement, matchLabels) &&
+      endsAbruptly(statement.elseStatement, matchLabels)
     );
+  }
+  if (ts.isSwitchStatement(statement)) {
+    return (
+      statement.caseBlock.clauses.some(ts.isDefaultClause) &&
+      !switchCanComplete(statement, undefined, matchLabels)
+    );
+  }
+  if (ts.isLabeledStatement(statement)) {
+    const { label, statement: inner } = statement;
+    return matchLabels.has(label.text) && ts.isSwitchStatement(inner)
+      ? !switchCanComplete(inner, label.text, matchLabels)
+      : endsAbruptly(inner, matchLabels) && !breaksOut(inner, label.text, true);
   }
   return false;
 }
