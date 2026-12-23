@@ -33,8 +33,8 @@ const folders = new Set<string>();
 
 /**
  * From now on, the macro package that `entry` (a real path) is a file of loads
- * the engine's TypeScript. Does nothing for one that already does, as
- * typesugar's own packages do. Throws when it would get a TypeScript without a
+ * the engine's TypeScript. Does nothing for one that already finds the same
+ * file, as typesugar's own packages mostly do. Throws when it would get a TypeScript without a
  * compiler API and this Node can't change that.
  */
 export function useEngineTypeScript(entry: string): void {
