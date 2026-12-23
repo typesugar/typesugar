@@ -35,6 +35,27 @@ export function commentDirectives(file: ts.SourceFile): readonly CommentDirectiv
 }
 
 /**
+ * The file as written, whose text `file` holds after a preprocessor changed it.
+ * What the preprocessor is for doesn't parse, and then TypeScript can miss the
+ * directives below it, so they are those of `file`: a preprocessor copies
+ * comments as they are, so the nth copy of one's text there is the nth here.
+ */
+export function parseAsWritten(file: ts.SourceFile, original: string): ts.SourceFile {
+  const written = ts.createSourceFile(file.fileName, original, ts.ScriptTarget.Latest, false);
+  const directives = commentDirectives(file).flatMap((directive) => {
+    const text = file.text.slice(directive.range.pos, directive.range.end);
+    let pos = original.indexOf(text);
+    for (let i = file.text.indexOf(text); i < directive.range.pos && pos >= 0; ) {
+      i = file.text.indexOf(text, i + 1);
+      pos = original.indexOf(text, pos + 1);
+    }
+    return pos < 0 ? [] : [{ ...directive, range: { pos, end: pos + text.length } }];
+  });
+  (written as { commentDirectives?: readonly CommentDirective[] }).commentDirectives = directives;
+  return written;
+}
+
+/**
  * The directive that applies to an error at `position`, by TypeScript's own
  * rule: the nearest one above its line, with only blank and `//` lines between.
  */

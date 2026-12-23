@@ -35,6 +35,7 @@ import {
   registerProgramHost,
   followCrossFileFacts,
   crossFileReadsOf,
+  parseAsWritten,
   recordExpanded,
   commentDirectives,
   usedDirectivesIn,
@@ -2990,9 +2991,7 @@ function mapDiagnosticToOriginal(
 function usedDirectivesAsWritten(file: ts.SourceFile, original: string): number[] {
   const used = usedDirectivesIn(file);
   if (used.size === 0 || file.text === original) return [...used];
-  const written = commentDirectives(
-    ts.createSourceFile(file.fileName, original, ts.ScriptTarget.Latest, false)
-  );
+  const written = commentDirectives(parseAsWritten(file, original));
   return commentDirectives(file).flatMap((d, i) =>
     used.has(d.range.pos) && written[i] ? [written[i].range.pos] : []
   );

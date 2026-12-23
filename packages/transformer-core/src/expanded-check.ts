@@ -47,6 +47,7 @@ import {
   isOwnSourceFile,
   isSyntheticNode,
   lineCoveredBy,
+  parseAsWritten,
   usedDirectivesIn,
   type RawSourceMap,
 } from "@typesugar/core";
@@ -402,10 +403,7 @@ export function checkExpandedProgram(
   const writtenFile = (aFile: ts.SourceFile): ts.SourceFile => {
     const w = writtenOf(key(aFile.fileName));
     if (!w.text) return aFile;
-    if (!w.sf) {
-      w.sf = ts.createSourceFile(aFile.fileName, w.text.text, ts.ScriptTarget.Latest, false);
-    }
-    return w.sf;
+    return (w.sf ??= parseAsWritten(aFile, w.text.text));
   };
   /** A's offset `pos` in `aFile` → the offset as written (the nearest mappable one before it). */
   const toWritten = (aFile: ts.SourceFile, pos: number): number => {
