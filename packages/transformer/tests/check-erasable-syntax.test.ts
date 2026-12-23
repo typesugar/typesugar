@@ -5,7 +5,7 @@
  * Build first: `pnpm --filter @typesugar/transformer build`.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -196,14 +196,22 @@ describe.skipIf(!fs.existsSync(cliPath))("erasableSyntaxOnly", () => {
   });
 
   it("the disk cache keeps them", () => {
-    const strictCheck = () =>
-      createPipeline(path.join(dir, "tsconfig.json"), {
-        strict: true,
-        diskCache: path.join(dir, "cache"),
-      }).strictTypecheck();
-    const first = placesOf(strictCheck());
-    expect(first).toEqual(expected);
-    expect(placesOf(strictCheck())).toEqual(first);
+    const cached = ["instances.ts", "casts.ts", "rewritten.ts"];
+    const config = path.join(dir, "tsconfig.cached.json");
+    fs.writeFileSync(config, JSON.stringify({ extends: "./tsconfig.json", files: cached }));
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const strictCheck = () => {
+      log.mockClear();
+      const diskCache = path.join(dir, "cache");
+      const pipeline = createPipeline(config, { strict: true, verbose: true, diskCache });
+      const places = placesOf(pipeline.strictTypecheck());
+      pipeline.cleanup();
+      return { places, hits: log.mock.calls.filter(([m]) => /Disk cache hit/.test(m)).length };
+    };
+    const places = cached.flatMap((name) => expectedIn(name, FILES[name])).sort();
+    expect(strictCheck()).toEqual({ places, hits: 0 });
+    expect(strictCheck()).toEqual({ places, hits: cached.length });
+    log.mockRestore();
   });
 
   it.skipIf(!hasPluginBuild)("the editor", async () => {

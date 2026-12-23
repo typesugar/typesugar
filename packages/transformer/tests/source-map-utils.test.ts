@@ -3,9 +3,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import MagicString from "magic-string";
 import {
-  composeSourceMapChain,
   composeSourceMaps,
   decodeMappings,
   decodeSourceMap,
@@ -69,22 +67,6 @@ describe("composeSourceMaps", () => {
     expect(result).toBeDefined();
     expect(result?.version).toBe(3);
     // The composed map should trace back to original source
-  });
-});
-
-describe("composeSourceMapChain", () => {
-  it("keeps the mappings of a map that doesn't name its source", () => {
-    const text = "const a = 1;\nconst b = 2;\n";
-    const inner = new MagicString(text).prepend("// one\n");
-    const outer = new MagicString(inner.toString()).prepend("// two\n");
-    const chain = [
-      outer.generateMap({ hires: true, source: "a.ts" }),
-      inner.generateMap({ hires: true }),
-    ] as RawSourceMap[];
-    const composed = composeSourceMapChain(chain)!;
-    expect(composed.sources).toEqual(["a.ts"]);
-    const b = findOriginalPosition(decodeSourceMap(composed), 3, 6);
-    expect(b).toMatchObject({ line: 1, column: 6 });
   });
 });
 

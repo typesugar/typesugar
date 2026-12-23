@@ -69,7 +69,12 @@ export function rewriteHKTTypeReferences(
     injectKindImport(s, sourceFile);
   }
 
-  const map = s.generateMap({ hires: true, includeContent: true }) as RawSourceMap;
+  // Named: a composed map leaves out what comes from a source without a name.
+  const map = s.generateMap({
+    hires: true,
+    source: fileName,
+    includeContent: true,
+  }) as RawSourceMap;
   return { code: s.toString(), changed: true, map };
 }
 

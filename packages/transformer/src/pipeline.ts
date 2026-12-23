@@ -69,7 +69,7 @@ import {
   importKey,
   type PreprocessedFile,
 } from "./virtual-host.js";
-import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { composeSourceMapChain } from "./source-map-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
@@ -1722,7 +1722,7 @@ export class TransformationPipeline {
     // and comprehension rewrites, which shift text: +6 chars per `F<A>`,
     // more for an injected import). Map them back to the ORIGINAL source
     // (review finding #12).
-    const preMap = compMap ? composeSourceMapChain([compMap, preprocessMap]) : preprocessMap;
+    const preMap = composeSourceMapChain([compMap, preprocessMap]);
     const preMapper =
       preMap && codeForTransform !== original
         ? createPositionMapper(preMap, original, codeForTransform)
@@ -1743,9 +1743,7 @@ export class TransformationPipeline {
     // Chain: original → (preprocess) → (expr-comp rewrite) → transform.
     // composeSourceMapChain expects outermost first (closest to final).
     const toWritten = (map: RawSourceMap | null): RawSourceMap | null =>
-      compMap
-        ? composeSourceMapChain([map, compMap, preprocessMap])
-        : composeSourceMaps(preprocessMap, map);
+      composeSourceMapChain([map, compMap, preprocessMap]);
     const composedMap = toWritten(transformMap);
     const checkedMap = checked ? toWritten(checked.map) : null;
 
