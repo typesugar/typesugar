@@ -119,7 +119,8 @@ function reportIn(output: string): Report {
 const checked = new Map<string, Promise<Report>>();
 /** What `typesugar check` finds in the files as they are; each state of a project is checked once. */
 function check(...args: string[]): Promise<Report> {
-  const files = fs.readdirSync(path.join(dir, "src")).sort();
+  const names = fs.readdirSync(path.join(dir, "src")).sort();
+  const files = names.filter((f) => f.endsWith(".ts"));
   const key = JSON.stringify([dir, args, files.map((f) => [f, fs.readFileSync(at(f), "utf8")])]);
   let report = checked.get(key);
   if (!report) {
@@ -211,6 +212,44 @@ const MODES: Array<[string, Record<string, unknown>, string[]]> = [
 ];
 
 describe.runIf(hasBuild)("typesugar watch reports what check would", () => {
+  it.each([[[]], [["--strict"]]])(
+    "in the source of a linked package: %j",
+    async (args: string[]) => {
+      begin({ noUnusedLocals: true });
+      for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+      const lib = path.join(dir, "lib");
+      fs.mkdirSync(lib);
+      fs.mkdirSync(at("node_modules"));
+      fs.symlinkSync(lib, at("node_modules/lib"), "dir");
+      const text = `${GUARD}import "@typesugar/std/syntax/do";
+import { summon } from "typesugar";
+import { Eq } from "@typesugar/std";
+/** @derive(Eq) */
+${POINT}export const origin: Point = { x: 0 };
+export const list = let: { a << [1, 2] } yield: { a + 1 };
+export const isSame = summon<Eq<Point>>().equals(origin, origin);
+`;
+      fs.writeFileSync(path.join(lib, "index.ts"), text);
+      write("app.ts", `export { isSame } from "lib";\n`);
+      watch = new Watch(...args);
+      const step = async (expected: string[]): Promise<void> => {
+        const [report, fresh] = await Promise.all([watch!.settled(), check(...args)]);
+        expect(codes(report)).toEqual(expected);
+        expect(report).toEqual(fresh);
+        checked.clear(); // it is kept for the files of `src`
+      };
+      await step([]);
+      const broken = `${text}export const wrong: string = 1;\nsummon<Eq<RegExp>>();\n`;
+      fs.writeFileSync(path.join(lib, "index.ts"), broken);
+      await step(["index.ts TS2322", "index.ts TS9001"]);
+      write("app.ts", `export { list } from "lib";\n`);
+      await step(["index.ts TS2322", "index.ts TS9001"]);
+      fs.writeFileSync(path.join(lib, "index.ts"), text);
+      await step([]);
+    },
+    60_000
+  );
+
   it.each(MODES)(
     "in a project %s",
     async (_, options, args) => {

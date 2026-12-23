@@ -20,14 +20,15 @@ import {
   type AttributeMacro,
   type MacroContextImpl,
 } from "@typesugar/core";
-import { lookupMacroByName } from "./import-resolution.js";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
 
 /** One attribute-macro use: a decorator, or a JSDoc tag. */
 export interface AttributeSource {
-  /** The macro name as written (`derive`, `reflect`, ...). */
+  /** The macro's name (`derive`, `reflect`, ...), whatever an import calls it. */
   macroName: string;
+  /** Is it typesugar's `@derive`? Another package can have a macro of that name. */
+  isDerive: boolean;
   args: ts.Expression[];
   /** The decorator `expand` receives: the real one, or one synthesized from the tag. */
   decorator: ts.Decorator;
@@ -40,7 +41,7 @@ export interface AttributeSource {
    */
   optOutAt: ts.Node;
   /** A real decorator's identifier, resolved through the checker; none for a tag. */
-  identNode?: ts.Node;
+  identNode?: ts.Identifier;
   /**
    * A `@derive` written as documentation (`@derive Eq, then ...`): applied to
    * a type declaration, but never reported (TS9102) on anything else.
@@ -98,20 +99,25 @@ export function expandAttributeSources(
   const unhandled: AttributeSource[] = [];
   let transformed = false;
 
-  for (const source of sortSourcesByDependency(ctx.sourceFile, sources)) {
+  // Resolved before they are sorted: the order is that of the macros that run.
+  const macros = new Map(sources.map((s) => [s, s.isDerive ? undefined : hooks.resolve(s)]));
+  for (const source of sortSourcesByDependency(sources, (s) => macros.get(s)?.expandAfter)) {
     const { macroName, args } = source;
 
-    if (macroName === "derive" || macroName === "deriving") {
+    if (source.isDerive) {
       // @derive(Eq, Clone, ...) is handled here: no attribute macro named
       // "derive" exists to look up (PEP-032 deleted it); individual derives
-      // are registered under globalRegistry.getDerive. `@deriving(...)` is the
-      // deprecated alias (expandDeriveDecorator warns).
+      // are registered under globalRegistry.getDerive.
       if (
         isInOptedOutScope(ctx.sourceFile, source.optOutAt, globalResolutionScope, "derive") ||
         (source.prose && !isTypeDeclaration(declaration))
       ) {
         unhandled.push(source);
         continue;
+      }
+      if (macroName === "deriving") {
+        const replacement = "use @derive(...) (identical behaviour)";
+        ctx.reportWarning(source.decorator, `@deriving is deprecated: ${replacement}`);
       }
       const derives = expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args);
       if (derives) {
@@ -129,7 +135,7 @@ export function expandAttributeSources(
       continue;
     }
 
-    const macro = hooks.resolve(source);
+    const macro = macros.get(source);
     if (
       !macro ||
       isMacroOptedOut(ctx.sourceFile, source.optOutAt, macro) ||
@@ -184,20 +190,13 @@ export function expandAttributeSources(
 
 /**
  * `sources` in `expandAfter` order (a stable topological sort; the written
- * order when there is no dependency or there is a cycle). Expand-order
- * metadata only: the file's imports pick among same-named macros of
- * different modules (PEP-060 item 8).
+ * order when there is no dependency or there is a cycle).
  */
 export function sortSourcesByDependency<S extends { macroName: string }>(
-  sourceFile: ts.SourceFile | undefined,
-  sources: readonly S[]
+  sources: readonly S[],
+  expandAfterOf: (source: S) => readonly string[] | undefined
 ): S[] {
-  const orderingMacro = (name: string) =>
-    lookupMacroByName(sourceFile, name, "attribute") ??
-    lookupMacroByName(sourceFile, name, "derive");
-  const deps = sources.map((s) =>
-    s.macroName ? orderingMacro(s.macroName)?.expandAfter : undefined
-  );
+  const deps = sources.map(expandAfterOf);
   if (!deps.some((d) => d && d.length > 0)) return [...sources];
 
   const nameToIndex = new Map<string, number>();

@@ -892,6 +892,7 @@ function expandTier2Companion(
  */
 export const hktAttribute = defineAttributeMacro({
   name: "hkt",
+  module: "typesugar",
   description:
     "Generate a TypeFunction interface from a type alias with _ placeholder, or enable F<_> syntax",
   validTargets: ["interface", "type"],
