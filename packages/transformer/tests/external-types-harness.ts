@@ -19,6 +19,7 @@ import { fileURLToPath } from "node:url";
 import { transformCode } from "@typesugar/transformer-core";
 // Registers the built-in macros (summon, implicit, @derive, ...).
 import "@typesugar/macros";
+import { createSharedSourceFile } from "../src/virtual-host.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT = path.join(here, "__external_types_virtual__");
@@ -82,9 +83,12 @@ function createProgram(files: Files, options: ts.CompilerOptions = compilerOptio
   };
   for (const [k, v] of Object.entries(files)) byAbs[path.join(ROOT, k)] = v;
   const host = ts.createCompilerHost(options);
-  const orig = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lv, ...r) =>
-    byAbs[f] !== undefined ? ts.createSourceFile(f, byAbs[f], lv, true) : orig(f, lv, ...r);
+  host.getSourceFile = (f, languageVersion) => {
+    const text = byAbs[f] ?? ts.sys.readFile(f);
+    return text === undefined
+      ? undefined
+      : createSharedSourceFile(f, text, languageVersion, options);
+  };
   host.fileExists = (f) => byAbs[f] !== undefined || ts.sys.fileExists(f);
   host.readFile = (f) => byAbs[f] ?? ts.sys.readFile(f);
   host.directoryExists = (d) =>
