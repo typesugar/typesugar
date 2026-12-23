@@ -283,10 +283,8 @@ function methodFreeNameMismatch(
   if (!method.node) return {};
   if (!location) return undefined;
   let locals: Set<string> | undefined;
-  const { node } = method;
-  const ownName =
-    ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node) ? node.name?.text : undefined;
-  for (const name of collectMethodFreeNames(node)) {
+  const ownName = ownNameOf(method);
+  for (const name of collectMethodFreeNames(method.node)) {
     const actual = resolveValueAt(ctx, name, location);
     if (actual === "error") return { name };
     // A function's own name (`function sh(t) { … sh(t.l) … }`) is bound by the
@@ -2728,7 +2726,14 @@ export function tryReturnTypeDrivenSpecialize(
 // Derived instance call inlining (Wave 4 — PEP-019)
 // ---------------------------------------------------------------------------
 
-const MAX_RECURSIVE_INLINE_DEPTH = 10;
+/**
+ * How far the instance calls in one inlined body are followed: this many
+ * bodies inside each other, and this many calls in all. {@link callsItself}
+ * ends what has no end; these are for bodies that call others so often that
+ * the output explodes (each of 20 methods calling the next one twice).
+ */
+const MAX_RECURSIVE_INLINE_DEPTH = 50;
+const MAX_NESTED_INLINED_CALLS = 500;
 
 /**
  * Try to inline a direct method call on a known typeclass instance.
@@ -3038,20 +3043,29 @@ function recursivelyInlineInstanceCalls(
   node: ts.Expression,
   depth: number,
   location: ts.Node | undefined,
-  outerBound: ReadonlySet<string> = new Set()
+  outerBound: ReadonlySet<string> = new Set(),
+  budget: { calls: number } = { calls: MAX_NESTED_INLINED_CALLS }
 ): ts.Expression {
   if (depth >= MAX_RECURSIVE_INLINE_DEPTH) return node;
   const bound = new Set(outerBound);
   collectBoundNames(node, bound);
 
+  /** The known instance `id` names, if `bound` doesn't hide it. */
+  const instanceNamed: InstanceOf = (id) =>
+    bound.has(id.text) ? undefined : resolveDictForIdentifier(ctx, id, location, true)?.methods;
+
   function visit(n: ts.Node): ts.Node {
-    const method = ts.isCallExpression(n)
-      ? instanceMethodNamed(ctx, n.expression, location, bound)
-      : undefined;
+    const method =
+      ts.isCallExpression(n) &&
+      ts.isPropertyAccessExpression(n.expression) &&
+      ts.isIdentifier(n.expression.expression) &&
+      budget.calls > 0
+        ? instanceNamed(n.expression.expression)?.get(n.expression.name.text)
+        : undefined;
     if (
       method &&
-      ![...bound].some((name) => method.freeSymbols?.has(name)) &&
-      !callsItself(ctx, method) &&
+      ![...bound].some((name) => method.freeSymbols?.has(name) || name === ownNameOf(method)) &&
+      !callsItself(ctx, method, n as ts.CallExpression, instanceNamed) &&
       methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
       const call = n as ts.CallExpression;
@@ -3059,7 +3073,8 @@ function recursivelyInlineInstanceCalls(
       const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, call);
       const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
       if (reexpressed) {
-        return recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location, bound);
+        budget.calls--;
+        return recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location, bound, budget);
       }
     }
 
@@ -3069,7 +3084,14 @@ function recursivelyInlineInstanceCalls(
   return ts.visitNode(node, visit) as ts.Expression;
 }
 
-/** Add every name a variable, parameter, function or class within `node` declares. */
+/** The name a method that is a named function calls itself by. */
+function ownNameOf({ node }: DictMethod): string | undefined {
+  return node && (ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node))
+    ? node.name?.text
+    : undefined;
+}
+
+/** Add every name a variable, parameter, function, class or enum within `node` declares. */
 function collectBoundNames(node: ts.Node, into: Set<string>): void {
   const visit = (n: ts.Node): void => {
     if (
@@ -3078,7 +3100,8 @@ function collectBoundNames(node: ts.Node, into: Set<string>): void {
         ts.isBindingElement(n) ||
         ts.isFunctionDeclaration(n) ||
         ts.isFunctionExpression(n) ||
-        ts.isClassLike(n)) &&
+        ts.isClassLike(n) ||
+        ts.isEnumDeclaration(n)) &&
       n.name &&
       ts.isIdentifier(n.name)
     ) {
@@ -3089,37 +3112,78 @@ function collectBoundNames(node: ts.Node, into: Set<string>): void {
   visit(node);
 }
 
-/** The known instance method `n` names as `instance.method`, if it does and `bound` doesn't hide it. */
-function instanceMethodNamed(
-  ctx: MacroContextImpl,
-  n: ts.Node,
-  location: ts.Node | undefined,
-  bound: ReadonlySet<string>
-): DictMethod | undefined {
-  if (!ts.isPropertyAccessExpression(n) || !ts.isIdentifier(n.expression)) return undefined;
-  if (bound.has(n.expression.text)) return undefined;
-  return resolveDictForIdentifier(ctx, n.expression, location, true)?.methods.get(n.name.text);
-}
+/** The methods of the known instance that a name stands for. */
+type InstanceOf = (id: ts.Identifier) => DictMethodMap["methods"] | undefined;
 
 /**
- * Can `method` reach itself through the instance methods it refers to?
+ * Can `call`, one of `method`, reach `method` again through the instance
+ * methods it refers to, or those the arguments carry into it
+ * (`S.run(S, x)` with `run: (self, x) => … self.run(self, x.next)`)?
  * Inlining one inside another body has no end, and when several instances call
  * each other (the types of a syntax tree) it multiplies at every step. Methods
  * are compared by declaration: extracting an instance twice gives two objects.
  * One without a declaration is a primitive's, which refers to no instance.
  */
-function callsItself(ctx: MacroContextImpl, method: DictMethod): boolean {
+function callsItself(
+  ctx: MacroContextImpl,
+  method: DictMethod,
+  call: ts.CallExpression,
+  instanceNamed: InstanceOf
+): boolean {
   const seen = new Set<ts.Node>();
-  const leadsBack = (m: DictMethod): boolean => {
-    for (const [declaration, next] of methodsReferredTo(ctx, m)) {
+  const leadsBack = (methods: ReadonlyMap<ts.Node, DictMethod>): boolean => {
+    for (const [declaration, next] of methods) {
       if (declaration === method.declaration) return true;
       if (seen.has(declaration)) continue;
       seen.add(declaration);
-      if (leadsBack(next)) return true;
+      if (leadsBack(methodsReferredTo(ctx, next))) return true;
     }
     return false;
   };
-  return leadsBack(method);
+  if (!method.declaration) return false;
+  if (leadsBack(methodsReferredTo(ctx, method))) return true;
+  const carried = new Map<ts.Node, DictMethod>();
+  call.arguments.forEach((a, i) =>
+    forEachMethodNamedIn(
+      a,
+      (id, use) => {
+        const methods = instanceNamed(id);
+        if (methods) use(methods);
+      },
+      (m) => m.declaration && carried.set(m.declaration, m),
+      () => methodsReadFrom(ctx, method, call, i)
+    )
+  );
+  return leadsBack(carried);
+}
+
+/**
+ * The instance methods that `n`, an argument, can carry into a body: all of an
+ * instance it names, or those `reads` says are called there, and one it names
+ * itself (`showList.show`).
+ */
+function forEachMethodNamedIn(
+  n: ts.Node,
+  withMethodsOf: (id: ts.Identifier, use: (methods: DictMethodMap["methods"]) => void) => void,
+  use: (method: DictMethod) => void,
+  reads?: () => ReadonlySet<string> | undefined
+): void {
+  // A call's own arguments are counted where that call is visited.
+  if (ts.isCallExpression(n) || ts.isTypeNode(n)) return;
+  if (ts.isIdentifier(n)) {
+    withMethodsOf(n, (methods) => {
+      const called = reads?.();
+      for (const [name, m] of methods) if (!called || called.has(name)) use(m);
+    });
+  } else if (ts.isPropertyAccessExpression(n)) {
+    const { expression, name } = n;
+    if (ts.isIdentifier(expression)) {
+      withMethodsOf(expression, (methods) => {
+        const named = methods.get(name.text);
+        if (named) use(named);
+      });
+    } else forEachMethodNamedIn(expression, withMethodsOf, use);
+  } else ts.forEachChild(n, (c) => forEachMethodNamedIn(c, withMethodsOf, use));
 }
 
 interface MethodReferences {
@@ -3167,19 +3231,15 @@ function collectMethodReferences(
   declaration: ts.Node,
   { found, unknown }: MethodReferences
 ): void {
-  const add = (m: DictMethod | undefined): void => {
-    if (m?.declaration) found.set(m.declaration, m);
+  const add = (m: DictMethod): void => {
+    if (m.declaration) found.set(m.declaration, m);
   };
   const withMethodsOf = (id: ts.Identifier, use: (methods: DictMethodMap["methods"]) => void) => {
+    const methods = methodsOfInstance(ctx, id);
+    if (methods) return use(methods);
     const symbol = valueSymbolOf(ctx, id);
     const declared = symbol?.declarations?.[0];
-    const name = declared && ts.getNameOfDeclaration(declared);
-    // Asked about the name that declares it: for `{ x }` the checker takes
-    // the name written there for the property's.
-    if (!symbol || !name || !ts.isIdentifier(name)) return;
-    const dict = resolveDictForIdentifier(ctx, name, undefined, true);
-    if (dict) use(dict.methods);
-    else if (!ts.isParameter(declared) && !ts.isBindingElement(declared)) {
+    if (symbol && declared && !ts.isParameter(declared) && !ts.isBindingElement(declared)) {
       unknown.push(() => {
         const registered = methodsForResolvedDeclaration(ctx, symbol);
         if (registered) use(registered.methods);
@@ -3187,37 +3247,39 @@ function collectMethodReferences(
       });
     }
   };
-  /** `reads`: the methods called on the parameter `n` is passed to, if known. */
-  const addNamedIn = (n: ts.Node, reads?: ReadonlySet<string>): void => {
-    // A call's own arguments are counted where that call is visited.
-    if (ts.isCallExpression(n) || ts.isTypeNode(n)) return;
-    if (ts.isIdentifier(n)) {
-      withMethodsOf(n, (methods) => {
-        for (const [name, m] of methods) if (!reads || reads.has(name)) add(m);
-      });
-    } else if (ts.isPropertyAccessExpression(n)) {
-      const { expression, name } = n;
-      if (ts.isIdentifier(expression)) withMethodsOf(expression, (ms) => add(ms.get(name.text)));
-      else addNamedIn(expression);
-    } else ts.forEachChild(n, (c) => addNamedIn(c));
-  };
   const visit = (n: ts.Node): void => {
     if (ts.isCallExpression(n)) {
       const callee = n.expression;
       if (isReadFromParameterOf(ctx, callee, declaration)) {
-        n.arguments.forEach((a) => addNamedIn(a));
+        n.arguments.forEach((a) => forEachMethodNamedIn(a, withMethodsOf, add));
       } else if (ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression)) {
         withMethodsOf(callee.expression, (methods) => {
           const called = methods.get(callee.name.text);
           if (!called) return;
           add(called);
-          n.arguments.forEach((a, i) => addNamedIn(a, methodsReadFrom(ctx, called, n, i)));
+          n.arguments.forEach((a, i) =>
+            forEachMethodNamedIn(a, withMethodsOf, add, () => methodsReadFrom(ctx, called, n, i))
+          );
         });
       }
     }
     ts.forEachChild(n, visit);
   };
   visit(declaration);
+}
+
+/** The methods of the instance that the source identifier `id` names, if it is a known one. */
+function methodsOfInstance(
+  ctx: MacroContextImpl,
+  id: ts.Identifier
+): DictMethodMap["methods"] | undefined {
+  // Asked about the name that declares it: for `{ x }` the checker takes
+  // the name written there for the property's.
+  const declared = valueSymbolOf(ctx, id)?.declarations?.[0];
+  const name = declared && ts.getNameOfDeclaration(declared);
+  return name && ts.isIdentifier(name)
+    ? resolveDictForIdentifier(ctx, name, undefined, true)?.methods
+    : undefined;
 }
 
 /** Is `e` a parameter of `fn`, or something read from or returned by one (`V.via`, `V().via`)? */
@@ -3243,15 +3305,17 @@ function isReadFromParameterOf(ctx: MacroContextImpl, e: ts.Expression, fn: ts.N
 
 /**
  * The members `callee` reads from the parameter that `call`'s argument at
- * `index` is for, when all it does with it is read members (`M.combine`).
- * Undefined when the parameter is used in any other way (passed on, stored,
- * destructured) or can't be told: any member may then be called.
+ * `index` is for, when all it does with it is read members (`M.combine`) or
+ * pass it to a known instance method that only does that. Undefined when the
+ * parameter is used in any other way (stored, destructured) or can't be told:
+ * any member may then be called.
  */
 function methodsReadFrom(
   ctx: MacroContextImpl,
   callee: DictMethod,
   call: ts.CallExpression,
-  index: number
+  index: number,
+  asked: Set<ts.Node> = new Set()
 ): ReadonlySet<string> | undefined {
   const fn = callee.declaration;
   if (!fn || !ts.isFunctionLike(fn) || call.arguments.some(ts.isSpreadElement)) return undefined;
@@ -3262,12 +3326,28 @@ function methodsReadFrom(
   const { name } = parameter;
   const symbol = valueSymbolOf(ctx, name);
   const read = new Set<string>();
+  // Passed round in a circle: what it reads is being collected already.
+  if (asked.has(parameter)) return read;
+  asked.add(parameter);
+  const isOnlyReadBy = (next: ts.Node, n: ts.Identifier): boolean => {
+    if (!ts.isCallExpression(next) || next.expression === n) return false;
+    const { expression } = next;
+    if (!ts.isPropertyAccessExpression(expression) || !ts.isIdentifier(expression.expression)) {
+      return false;
+    }
+    const called = methodsOfInstance(ctx, expression.expression)?.get(expression.name.text);
+    const there = called && methodsReadFrom(ctx, called, next, next.arguments.indexOf(n), asked);
+    there?.forEach((member) => read.add(member));
+    return there !== undefined;
+  };
   const onlyReads = (n: ts.Node): boolean => {
     if (ts.isTypeNode(n)) return true;
     if (ts.isIdentifier(n) && n !== name && n.text === name.text) {
       const other = valueSymbolOf(ctx, n);
       if (symbol && other && other !== symbol) return true;
-      if (!ts.isPropertyAccessExpression(n.parent) || n.parent.expression !== n) return false;
+      if (!ts.isPropertyAccessExpression(n.parent) || n.parent.expression !== n) {
+        return isOnlyReadBy(n.parent, n);
+      }
       read.add(n.parent.name.text);
       return true;
     }

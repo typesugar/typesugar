@@ -307,20 +307,70 @@ const cases: Record<string, Case> = {
       const n = (i: number): N0 => ({ v: i, n: i < 13 ? n(i + 1) : undefined }) as unknown as N0;
       export const result = showN0.show(n(0));`,
     result: "012345678910111213",
-    // The outermost and ten more are inlined; what is left in there is a call.
-    uses: { "showN10.show(": 0, "showN11.show(": 1, "showN12.show(": 0 },
+    uses: { ".show(": 0 },
   },
-  // No body names the instance, so only the depth limit ends this one.
+  "calls that take each other's results": {
+    source: `interface Cat<A> { cat(a: A, b: A): A }
+      /** @impl Cat<string> */
+      const C: Cat<string> = { cat: (a, b) => a + b };
+      /** @impl Show<number> */
+      const showNumber: Show<number> = { show: (n) => "n" + n };
+      interface Row { ${NAMES.concat(NAMES.map((n) => n + n))
+        .map((n) => `${n}: number`)
+        .join("; ")} }
+      /** @impl Show<Row> */
+      const showRow: Show<Row> = {
+        show: (r) => ${NAMES.concat(NAMES.map((n) => n + n)).reduceRight(
+          (rest, n) => `C.cat(showNumber.show(r.${n}), ${rest})`,
+          '"."'
+        )},
+      };
+      const row = { ${NAMES.concat(NAMES.map((n) => n + n))
+        .map((n, i) => `${n}: ${i}`)
+        .join(", ")} };
+      export const result = showRow.show(row);`,
+    result: "n0n1n2n3n4n5n6n7n8n9n10n11.",
+    uses: { ".show(": 0, "C.cat(": 0 },
+  },
+  // 2 ** 16 of the last one, if every call were inlined.
+  "methods that each call the next one twice": {
+    source: `interface Sum<A> { sum(a: A): number }
+      /** @impl Sum<number> */
+      const sum16: Sum<number> = { sum: (n) => n };
+      ${Array.from(
+        { length: 16 },
+        (_, i) => `/** @impl Sum<number> */
+      const sum${15 - i}: Sum<number> = { sum: (n) => sum${16 - i}.sum(n) + sum${16 - i}.sum(n) };`
+      ).join("\n")}
+      export const result = sum0.sum(1);`,
+    result: 2 ** 16,
+    growth: 12,
+  },
+  // No body names the instance: the call's argument does.
   "an instance passed to itself": {
     source: `interface Self<A> { run(self: Self<A>, a: A): string }
+      interface Quad { v: number; a?: Quad; b?: Quad; c?: Quad }
       /** @impl Self<List | null> */
       const selfList: Self<List | null> = {
         run: (self, l) => (l === null ? "." : l.v + self.run(self, l.next)),
       };
-      const l = list(...Array(12).fill(1));
-      export const result = selfList.run(selfList, l);`,
-    result: "1".repeat(12) + ".",
-    uses: { "selfList.run(": 1, "=== null": 11 },
+      /** @impl Self<Quad | undefined> */
+      const selfQuad: Self<Quad | undefined> = {
+        run: (self, q) =>
+          q === undefined ? "." : q.v + self.run(self, q.a) + self.run(self, q.b) + self.run(self, q.c),
+      };
+      /** @impl Self<Quad | undefined> */
+      const throughQuad: Self<Quad | undefined> = {
+        run: (self, q) => (q === undefined ? "-" : selfQuad.run(self, q.a) + selfQuad.run(self, q.b)),
+      };
+      export const result = [
+        selfList.run(selfList, list(1, 2, 3)),
+        selfQuad.run(selfQuad, { v: 1, a: { v: 2 }, c: { v: 3, b: { v: 4 } } }),
+        throughQuad.run(throughQuad, { v: 1, a: { v: 2, a: { v: 3, a: { v: 4 } } } }),
+      ];`,
+    result: ["123.", "12....3.4....", "24---.--."],
+    uses: { "=== null": 1, "self.run(": 10 },
+    growth: 2,
   },
   "a function expression that calls itself by its own name": {
     source: `/** @impl Show<List> */
@@ -366,6 +416,42 @@ const cases: Record<string, Case> = {
       };
       export const result = useNumber.use(3);`,
     result: "right35",
+  },
+  "a local named like something a method two calls down reads": {
+    source: `interface Use<A> { use(a: A): string }
+      const tag = "right";
+      /** @impl Show<number> */
+      const showNumber: Show<number> = { show: (n) => tag + n };
+      /** @impl Show<string> */
+      const showLength: Show<string> = { show: (s) => showNumber.show(s.length) };
+      /** @impl Use<string> */
+      const useString: Use<string> = {
+        use: (s) => { const tag = "wrong"; return showLength.show(s) + tag.length; },
+      };
+      export const result = useString.use("abc");`,
+    result: "right35",
+  },
+  "a local enum named like something a called method reads": {
+    source: `interface Use<A> { use(a: A): string }
+      const tag = "right";
+      /** @impl Show<number> */
+      const showNumber: Show<number> = { show: (n) => tag + n };
+      /** @impl Use<number> */
+      const useNumber: Use<number> = {
+        use: (a) => { enum tag { x = 7 } return showNumber.show(a) + tag.x; },
+      };
+      export const result = useNumber.use(3);`,
+    result: "right37",
+  },
+  "a parameter named like the function that a called method is": {
+    source: `interface Use<A> { use(a: A, render?: (s: string) => string): string }
+      function render(l: List): string { return l.v + (l.next ? render(l.next) : ""); }
+      /** @impl Show<List> */
+      const showList: Show<List> = { show: render };
+      /** @impl Use<List> */
+      const useList: Use<List> = { use: (l, render = (s) => "[" + s + "]") => render(showList.show(l)) };
+      export const result = useList.use(list(1, 2, 3)!);`,
+    result: "[123]",
   },
   "an instance of another file": {
     source: `import { showList } from "./list.js";
@@ -425,6 +511,27 @@ const cases: Record<string, Case> = {
       export const result = [clampNumber.atLeast(3), clampNumber.atLeast(7)];`,
     result: [5, 7],
     uses: { "cmpNumber.max(": 0, "clampNumber.atLeast(": 0 },
+  },
+  "itself passed to a method that passes it on and calls another of its methods": {
+    source: `interface Monoid<A> { empty(): A; combine(a: A, b: A): A; all(xs: A[]): A }
+      interface Fold<A> { fold(M: Monoid<A>, xs: A[]): A; via(M: Monoid<A>, xs: A[]): A }
+      interface Use<A> { use(xs: A[]): A }
+      /** @impl Fold<number> */
+      const foldNumber: Fold<number> = {
+        fold: (M, xs) => xs.reduce((a, b) => M.combine(a, b), M.empty()),
+        via: (M, xs) => foldNumber.fold(M, xs),
+      };
+      /** @impl Monoid<number> */
+      const sumNumber: Monoid<number> = {
+        empty: () => 0,
+        combine: (a, b) => a + b,
+        all: (xs) => foldNumber.via(sumNumber, xs),
+      };
+      /** @impl Use<number> */
+      const useNumber: Use<number> = { use: (xs) => sumNumber.all(xs) };
+      export const result = useNumber.use([1, 2, 3]);`,
+    result: 6,
+    uses: { "sumNumber.all(": 0, "foldNumber.via(": 0, "foldNumber.fold(": 0 },
   },
   "an argument read before an effect in the method it is passed to": {
     source: `interface Get<A> { get(a: A): number }
