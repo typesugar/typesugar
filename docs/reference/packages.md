@@ -616,7 +616,10 @@ schema();
 createJsonCodec();
 createBinaryCodec();
 generateMigrations();
+codecSchema<T>(); // schema of an interface or class, from its tags
 ```
+
+**JSDoc tags and decorators:** `@codec`, `@since`, `@removed`, `@renamed`, `@defaultValue`
 
 **Inspired by:** serde, Boost.Serialization, Protocol Buffers
 
