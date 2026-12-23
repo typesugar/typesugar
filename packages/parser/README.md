@@ -107,7 +107,9 @@ PEG grammar definitions support these constructs:
 
 The first rule defined is the start rule by default. A parse returns the matched text in nested arrays, typed `unknown`; the [guide](https://typesugar.org/guides/parser#what-a-parse-returns) lists the shapes.
 
-String literals accept the escapes `\n \r \t \b \f \v \0 \\ \" \' \xHH \uHHHH \u{H…}`; any other escape is a grammar error. A newline ends a rule's sequence, except inside a parenthesized group (which may span lines) or before a `|` continuation. Template interpolation (`${...}`) is not supported and is an error, both at build time and at runtime.
+String literals accept the escapes ``\n \r \t \b \f \v \0 \\ \" \' \` \$ \/ \xHH \uHHHH \u{H…}``; any other escape is a grammar error. Write each escape once in a template: `'\''` is a quote and `"\\"` is one backslash.
+
+A range has a literal of one character on each side of `..`. A rule may be defined only once. Its expression may start on the line after `=`; after that a newline ends it, except inside parentheses, or before or after a `|` or `/`. Template interpolation (`${...}`) is not supported and is an error, both at build time and at runtime.
 
 ## Combinator Reference
 
@@ -149,7 +151,7 @@ String literals accept the escapes `\n \r \t \b \f \v \0 \\ \" \' \xHH \uHHHH \u
 | `token(p)`       | Parse `p`, skip surrounding whitespace   |
 | `integer()`      | Integer with optional leading `-`        |
 | `float()`        | Floating-point number                    |
-| `quotedString()` | Double-quoted string with escape support |
+| `quotedString()` | Double-quoted string with JSON's escapes |
 
 ## PEG vs CFG
 
