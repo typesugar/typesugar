@@ -9,13 +9,17 @@ TypeScript 6 with it, and a project can use another version as its own `typescri
 name `typescript`, and it forwards to core's:
 
 ```json
-"dependencies": { "typescript": "npm:@typesugar/typescript@^1.0.0" }
+"dependencies": { "typescript": "npm:@typesugar/typescript@1.0.0" }
 ```
 
 So there is one compiler, however many typesugar packages a project has. If each of them depended on
 `typescript@^6` itself, npm would install a copy for each one next to a project's TypeScript 7.
 Microsoft's `@typescript/typescript6` avoids that too, but in npm its `tsc` command replaces the
 project's.
+
+Those packages ask for exactly this version, and it asks for exactly core's, as they do. With a range, a
+project that hasn't updated yet would get the next release of this package, and with it a second core
+and compiler for each package.
 
 This package's version must never be one that core's `typescript@^6` range accepts. npm compares only
 versions when it reuses an installed package, not names, so core would get this package, which

@@ -98,7 +98,7 @@
   "dependencies": {
     "@typesugar/core": "workspace:*",
     "@typesugar/type-system": "workspace:*",
-    "typescript": "workspace:@typesugar/typescript@^"
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "files": [
     "dist",

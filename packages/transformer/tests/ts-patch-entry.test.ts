@@ -22,6 +22,7 @@ import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import { fileURLToPath } from "url";
+import { transformCode } from "@typesugar/transformer-core";
 import tsPatchEntry, { macroTransformerFactory, TransformerState } from "../src/index.js";
 import { createPipeline } from "../src/pipeline.js";
 
@@ -91,10 +92,11 @@ describe("ts-patch entry point (default export)", () => {
     // TypeScript 5.9's `TypeFlags.String`.
     const checker = { getStringType: () => ({ flags: 4 }) } as ts.TypeChecker;
     const old = { ...program, getTypeChecker: () => checker };
-    expect(() => macroTransformerFactory(old)).toThrow(
+    const message =
       "(such as ts-loader) uses another TypeScript, and typesugar needs TypeScript 6 there: " +
-        "npm install --save-dev typescript@6"
-    );
+      "npm install --save-dev typescript@6";
+    expect(() => macroTransformerFactory(old)).toThrow(message);
+    expect(() => transformCode("", { fileName: mainPath, program: old })).toThrow(message);
   });
 
   it("onDiagnostic side channel receives macro errors that program.emit() drops", () => {

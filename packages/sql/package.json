@@ -63,7 +63,7 @@
   "dependencies": {
     "@typesugar/core": "workspace:*",
     "@typesugar/macros": "workspace:*",
-    "typescript": "workspace:@typesugar/typescript@^"
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "files": [
     "dist",

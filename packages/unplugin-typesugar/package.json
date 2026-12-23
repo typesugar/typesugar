@@ -138,7 +138,7 @@
     "@rollup/pluginutils": "^5.3.0",
     "@typesugar/core": "workspace:*",
     "@typesugar/transformer": "workspace:*",
-    "typescript": "workspace:@typesugar/typescript@^",
+    "typescript": "workspace:@typesugar/typescript@*",
     "unplugin": "^2.0.0"
   },
   "files": [
