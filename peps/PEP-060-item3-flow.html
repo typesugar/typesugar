@@ -584,7 +584,7 @@
           kind: "Transformer + printer",
           today:
             "<p>The macro transformer rewrites each file's AST using A's checker; the result is printed to text for the declaration program and the blind-spot check, and also fed to A's own emit as <code>before</code> transformers. <code>@opaque</code> constructors are erased (<code>Some(x)</code> → <code>x</code>), so the text holds underlying values.</p>",
-          prop: "<p>The same transformer, printed once. Under Q1 (b) it also writes an assertion wherever it erases or crosses an <code>@opaque</code>/<code>@adt</code> type, <code>(e satisfies U) as unknown as T</code>, so the text type-checks against the declared interfaces; user code converts explicitly (<code>fromNullable</code>/<code>toNullable</code>). It tags every output root with the invocation that produced it (policy 2), leaves <code>@ts-expect-error</code>-style directives out of the printed text (policy 4), and from W3 removes consumed macro imports by declaration.</p>",
+          prop: "<p>The same transformer, printed once. Under Q1 (b) the text keeps what the JavaScript erases (<code>Some(x)</code>, <code>None</code>, <code>m.value</code>), so it type-checks against the declared interfaces; user code converts explicitly (<code>fromNullable</code>/<code>toNullable</code>). It tags every output root with the invocation that produced it (policy 2), leaves <code>@ts-expect-error</code>-style directives out of the printed text (policy 4), and from W3 removes consumed macro imports by declaration.</p>",
           inputs: ["Program A and its checker", "Macro set from the file's imports"],
           outputs: [
             "Expanded text per changed file",
@@ -593,11 +593,12 @@
           ],
           decisions: [
             "Q1: declared view (recommended) vs underlying view",
+            "W2: a constructor call is erased only on proof (its body, or its author's @opaque-identity mark in a .d.ts); a read of value is erased unless the representation is known to have its own (TypeScript is asked, through a second program that has the tag's type as a property)",
             "Q1 (c) fallback: keep implicit conversions through a B-side rule",
           ],
           checks: [
-            "W2: the corpus's <code>@opaque</code> cases check with <code>TypeRewriteAssignment</code> unregistered; JS byte-identical",
-            "W2: plain <code>tsc --noEmit</code> over <code>typesugar expand</code> output reports what W1 reports (TS 7 readiness)",
+            "W2: the corpus's <code>@opaque</code> cases check with <code>TypeRewriteAssignment</code> unregistered; JS unchanged",
+            "W2: plain <code>tsc --noEmit</code> over <code>build --emit-expanded</code> output reports what W1 reports (TS 7 readiness)",
           ],
         },
         aCheck: {
