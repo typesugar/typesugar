@@ -46,7 +46,9 @@ import {
   type ErasedReads,
   isOwnSourceFile,
   isSyntheticNode,
+  isUnchecked,
   lineCoveredBy,
+  parseAsWritten,
   usedDirectivesIn,
   type RawSourceMap,
 } from "@typesugar/core";
@@ -419,10 +421,7 @@ export function checkExpandedProgram(
   const writtenFile = (aFile: ts.SourceFile): ts.SourceFile => {
     const w = writtenOf(key(aFile.fileName));
     if (!w.text) return aFile;
-    if (!w.sf) {
-      w.sf = ts.createSourceFile(aFile.fileName, w.text.text, ts.ScriptTarget.Latest, false);
-    }
-    return w.sf;
+    return (w.sf ??= parseAsWritten(aFile, w.text.text));
   };
   /** A's offset `pos` in `aFile` → the offset as written (the nearest mappable one before it). */
   const toWritten = (aFile: ts.SourceFile, pos: number): number => {
@@ -726,6 +725,7 @@ export function checkExpandedProgram(
   // Policy 4: unused @ts-expect-error, computed on the text as written.
   const unusedDirectives: ts.Diagnostic[] = [];
   for (const st of reportUnusedDirectives ? directiveFiles.values() : []) {
+    if (isUnchecked(st.file)) continue;
     for (const dir of st.directives) {
       if (dir.type !== EXPECT_ERROR || dir.used) continue;
       unusedDirectives.push({

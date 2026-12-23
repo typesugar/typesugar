@@ -39,6 +39,7 @@ import {
   UNUSED_EXPECT_ERROR,
   directiveAbove,
   lineCoveredBy,
+  parseAsWritten,
   type PositionMapFn,
   type DiagnosticFix,
 } from "@typesugar/core";
@@ -1166,11 +1167,9 @@ function init(modules: { typescript: typeof ts }) {
       const covered = lineCoveredBy(d.file.text, d.start + (d.length ?? 0));
       const at = covered === undefined ? null : result.mapper.toOriginal(covered);
       if (at === null) return false;
-      const written = tsModule.createSourceFile(
-        fileName,
-        result.original,
-        tsModule.ScriptTarget.Latest
-      );
+      const file = getPipeline().getProgram(fileName).getSourceFile(fileName);
+      if (!file) return false;
+      const written = parseAsWritten(file, result.original);
       return expected.includes(directiveAbove(written, at)?.range.pos ?? -1);
     }
 
