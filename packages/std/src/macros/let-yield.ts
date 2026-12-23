@@ -82,6 +82,7 @@ import {
   TS9225,
 } from "@typesugar/core";
 import {
+  comprehensionBindSource,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -201,12 +202,13 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       );
       return undefined;
     }
-    let typeConstructorName = inferTypeConstructor(
-      firstBind.effect,
-      typeChecker,
-      ctx.sourceFile,
-      ctx
-    );
+    // A bind of a stored comprehension is typed as that comprehension's own bind.
+    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
+    if (problem) {
+      ctx.reportError(firstBind.effect, problem);
+      return undefined;
+    }
+    let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
 
     if (!typeConstructorName) {
       ctx.reportError(
@@ -228,7 +230,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       typeConstructorName,
       undefined,
       firstBind.effect,
-      bindTypeOf(firstBind.effect, typeChecker)
+      bindTypeOf(bindSource, typeChecker)
     );
     // Two instances in scope: reported there; no fallback, no TS9225.
     if (isAmbiguousDoNotationInstance(found)) return undefined;

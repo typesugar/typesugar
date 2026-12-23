@@ -385,6 +385,9 @@ interface Rewrite {
  */
 const FIRST_WINDOW = 2_000;
 
+/** A comment or a quoted string, by text alone. */
+const COMMENT_OR_STRING =
+  /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g;
 /** Whitespace and comments, one way to match each (no backtracking through runs of them). */
 const TRIVIA = String.raw`(?:\s|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
 
@@ -453,13 +456,18 @@ class BlockFinder {
    * is (an object key, a parameter, a statement's own label), until none is.
    */
   private guessBlocks(source: string): { blocks: LabeledBlock[]; sf: ts.SourceFile } {
-    // Not in a comment, as far as its line shows: `// see sum: { …` would be a
-    // block up to the end of the file. If that is wrong, `completed` finds it.
+    // Not in a comment or a string: `// see sum: { …` would be a block up to
+    // the end of the file. Where COMMENT_OR_STRING misreads the text (a quote in
+    // a template or a regular expression), `completed` finds the block.
+    const skipped = [...source.matchAll(COMMENT_OR_STRING)];
+    let next = 0;
     const starts = [...source.matchAll(this.label)]
       .map((match) => match.index)
       .filter((start) => {
-        const line = source.slice(source.lastIndexOf("\n", start) + 1, start);
-        return !/\/\/|^\s*\*/.test(line);
+        while (next < skipped.length && skipped[next].index + skipped[next][0].length <= start) {
+          next++;
+        }
+        return next === skipped.length || start < skipped[next].index;
       });
     const parsed = new Map<number, LabeledBlock | undefined>();
     for (let round = 0; round < 8; round++) {

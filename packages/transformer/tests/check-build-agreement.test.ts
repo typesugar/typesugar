@@ -762,6 +762,178 @@ main();
   });
 });
 
+describe.skipIf(!hasBuild)("stored comprehensions in typesugar check / build", () => {
+  // Before expansion a variable that holds a comprehension is `any`: `check`
+  // and `build` reported TS7031 on `all.then(({ a }) => ...)`, and `got << all`
+  // was left unexpanded ("Could not infer type constructor", then TS1214).
+  let ok: string;
+  let bad: string;
+  let names: string;
+  let reassigned: string;
+  beforeAll(() => {
+    ok = makeProject({
+      "src/lib.ts": `import "@typesugar/std/syntax/do";
+const one = Promise.resolve(1);
+const items = Promise.resolve([{ n: 1 }, { n: 2 }]);
+
+export const shared = let: { a << one; } yield: ({ a });
+export const load = (id: number) => let: { a << Promise.resolve(id); } yield: ({ a });
+
+export async function callbacks(): Promise<number[]> {
+  const all = par: { a << items; b << one; } yield: ({ a, b });
+  const { a } = await all;
+  const fromName = a.map((x) => x.n);
+  const fromCall = await load(5).then(({ a }) => a + 1);
+  const fromBlock = await (let: { q << items; } yield: { q }).then((q) => q.map((y) => y.n));
+  return [...fromName, fromCall, ...fromBlock, await all.then(({ b }) => b)];
+}
+
+export async function chained(): Promise<number> {
+  const all = par: { a << one; b << one; } yield: a + b;
+  const again = all;
+  const more = let: { got << again; } yield: got + 1;
+  const both = par: { m << more; n << all; } yield: m * 10 + n;
+  return both;
+}
+
+const twice = let: { i << [1, 2]; } yield: i * 2;
+export const nested = let: { j << twice; k << [j, 0]; } yield: j + k;
+`,
+      // The comprehension is in another file; this one has no label syntax.
+      "src/uses.ts": `import { shared } from "./lib.js";
+export const plusOne = shared.then(({ a }) => a + 1);
+`,
+      "src/main.ts": `import "@typesugar/std/syntax/do";
+import { callbacks, chained, nested, shared } from "./lib.js";
+import { plusOne } from "./uses.js";
+const bound = let: { s << shared; } yield: s.a;
+console.log(
+  JSON.stringify([await callbacks(), await chained(), nested, await plusOne, await bound])
+);
+`,
+    });
+    bad = makeProject({
+      "src/bad.ts": `import "@typesugar/std/syntax/do";
+const one = Promise.resolve(1);
+declare const free: any;
+export async function f() {
+  const all = par: { a << one; b << one; } yield: ({ a, b });
+  await all.then(({ a, c }) => a + c);
+  await all.then(({ a }) => a.nope);
+  free.go((p) => p);
+  return (z) => z;
+}
+export const shared = let: { a << one; } yield: ({ a });
+export const n: Promise<string> = shared.then(({ a }) => a + 1);
+export function g(): Promise<string> { return shared.then(({ a }) => a + 1); }
+export const member = (await shared.then(({ a }) => ({ a }))).nope;
+let s = "x";
+s = await shared.then(({ a }) => a + 1);
+export const same = "x" === (await shared.then(({ a }) => a + 1));
+export const sat = (await shared.then(({ a }) => a + 1)) satisfies string;
+/** @extension */
+export const twice = (n: number): number => n * 2;
+shared.then(({ a }) => a.twice());
+`,
+      // No macros here: the file's own text is what is checked.
+      "src/plain.ts": `import { shared } from "./bad.js";
+export const wrong = shared.then(({ zzz }) => zzz);
+`,
+    });
+    // Where the instance does NOT come from a comprehension the name once held.
+    names = makeProject({
+      "src/names.ts": `import "@typesugar/std/syntax/do";
+export function pairs(v: number[] | Promise<number>) {
+  const c = v;
+  if (!Array.isArray(c)) return undefined;
+  return let: { x << c; y << [10]; } yield: x + y;
+}
+const xs = let: { p << Promise.resolve(1); } yield: p;
+export const inner = let: {
+  xs << [[1, 2], [3]];
+  n << (xs.length > 0 ? xs : []);
+} yield: n;
+// A local const with the name of a bound one is the local one.
+export const local = let: {
+  ys << [1, 2];
+  n << [ys].map((v) => {
+    const ys = let: { q << [v, v]; } yield: q;
+    return let: { y << ys; } yield: y;
+  });
+} yield: n;
+console.log(JSON.stringify([pairs([1, 2]), inner, local, await xs]));
+`,
+    });
+    reassigned = makeProject({
+      "src/re.ts": `import "@typesugar/std/syntax/do";
+let q = let: { a << Promise.resolve(1); } yield: a;
+q = [7, 8];
+export const r = let: { x << q; } yield: x * 2;
+`,
+      // The checker finds the Promise under the name the outer block binds.
+      "src/bound.ts": `import "@typesugar/std/syntax/do";
+const xs = Promise.resolve(1);
+export const r = let: { xs << [[1, 2], [3]]; n << (let: { y << xs; } yield: y); } yield: n;
+export const typed = let: {
+  ys << [[1, 2], [3]];
+  n << (let: { y << (ys as number[]); } yield: y);
+} yield: n;
+`,
+    });
+    dirs.push(ok, bad, names, reassigned);
+  });
+
+  it("check passes", () => {
+    const r = cli(ok, "check");
+    expect(r.output).not.toMatch(/error TS/);
+    expect(r.status, r.output).toBe(0);
+  });
+
+  it("build exits 0 and emits code that runs", () => {
+    const b = cli(ok, "build");
+    expect(b.status, b.output).toBe(0);
+    const r = run(ok, "main.js");
+    expect(r.status, r.output).toBe(0);
+    expect(r.output).toBe("[[1,2,6,1,2,1],32,[4,2,8,4],2,1]\n");
+  });
+
+  it("a wrong name in the callback, and any other implicit any, is reported", () => {
+    const r = cli(bad, "check");
+    expect(r.status, r.output).not.toBe(0);
+    const errors = [...r.output.matchAll(/(\w+)\.ts\((\d+),\d+\): error (TS\d+)/g)];
+    expect(errors.map((e) => `${e[1]}:${e[2]} ${e[3]}`).sort(), r.output).toEqual([
+      "bad:12 TS2322",
+      "bad:13 TS2322",
+      "bad:14 TS2339",
+      "bad:16 TS2322",
+      "bad:17 TS2367",
+      "bad:18 TS1360",
+      "bad:21 TS2339",
+      "bad:6 TS2339",
+      "bad:7 TS2339",
+      "bad:8 TS7006",
+      "bad:9 TS7006",
+      "plain:2 TS2339",
+    ]);
+  });
+
+  it("a narrowed alias and a bound name keep their own type's instance", () => {
+    const b = cli(names, "build");
+    expect(b.status, b.output).toBe(0);
+    const r = run(names, "names.js");
+    expect(r.output).toBe("[[11,12],[1,2,3],[[1,1],[2,2]],1]\n");
+  });
+
+  it("a reassigned variable is not taken to hold its first comprehension", () => {
+    const r = cli(reassigned, "check");
+    expect(r.status, r.output).not.toBe(0);
+    expect(r.output).toMatch(/re\.ts\(4,\d+\): .*'q' is not known here.*`const`/);
+    // Nor is a name an enclosing comprehension binds the outer variable.
+    expect(r.output).toMatch(/bound\.ts\(3,\d+\): .*'xs' is not known here/);
+    expect(r.output).not.toMatch(/bound\.ts\([4-9]/);
+  });
+});
+
 describe.skipIf(!hasBuild)("statement-position comprehensions in typesugar check / build", () => {
   // `typesugar check` reported TypeScript's view of every comprehension's
   // own syntax -- TS1214 on the `let`/`yield` labels, TS2304 on the bound

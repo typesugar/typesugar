@@ -38,7 +38,7 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
-import { expandedCheckRegions, inBlindSpot } from "./strict-check.js";
+import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -1099,9 +1099,9 @@ function build(options: CliOptions): void {
     // regions reported.
     let strictDiagnostics: ts.Diagnostic[] = [];
     const blindSpots = expandedCheckRegions(suppressed, program);
-    const expandedCheckFiles = new Set(
-      [...expandedSources.keys()].filter((f) => blindSpots.has(f))
-    );
+    // Changed by the macros or not: a file that only uses a value another
+    // file's comprehension makes has a blind spot too.
+    const expandedCheckFiles = new Set(blindSpots.keys());
     if (expandedCheckFiles.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
@@ -1115,7 +1115,11 @@ function build(options: CliOptions): void {
         written: (k) => writtenText(k, false),
         files: expandedCheckFiles,
         checkDiscarded: false,
-        filterRaw: rulesFilter,
+        filterRaw: (ds, p) => {
+          if (getDiagnosticSuppressionRules().length === 0) return ds;
+          ensureTypeRewriteProviders();
+          return filterExpandedDiagnostics(ds, p);
+        },
         keepAtProgramPosition: (d) => inBlindSpot(d, blindSpots),
       });
       strictDiagnostics = result.diagnostics;
@@ -1361,9 +1365,8 @@ function watch(options: CliOptions): void {
     }
     // Files no longer in the program have no expansion that counts.
     const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
-    const files = blindSpots
-      ? new Set([...input.keys()].filter((f) => blindSpots.has(f)))
-      : undefined;
+    // Changed by the macros or not, as in `build`.
+    const files = blindSpots ? new Set(blindSpots.keys()) : undefined;
     if (files && files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
@@ -1385,9 +1388,7 @@ function watch(options: CliOptions): void {
               filterRaw: (ds: readonly ts.Diagnostic[], p: ts.Program) =>
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
-                  : filterDiagnostics(ds, p.getTypeChecker(), (fn) => p.getSourceFile(fn), {
-                      program: p,
-                    }),
+                  : filterExpandedDiagnostics(ds, p),
               keepAtProgramPosition: (d: ts.Diagnostic) => inBlindSpot(d, blindSpots),
             }
           : {
