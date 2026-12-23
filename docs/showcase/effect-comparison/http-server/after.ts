@@ -297,6 +297,7 @@ const httpClientLive = layer<HttpClient>({
 
 // @compiled transforms Effect.gen into direct flatMap chains
 // This eliminates generator protocol overhead — important for hot paths
+// Each yield* is a statement of the generator itself: @compiled takes none inside an `if`
 class UserService {
   /** @compiled */
   static createUserWithPost(
@@ -306,17 +307,20 @@ class UserService {
     postContent: string
   ) {
     return Effect.gen(function* () {
-      const userRepo = yield* UserRepo;
-      const postRepo = yield* PostRepo;
-      const logger = yield* Logger;
+      const userRepo = yield* UserRepoTag;
+      const postRepo = yield* PostRepoTag;
+      const logger = yield* LoggerTag;
 
       yield* logger.info(`Creating user ${email} with initial post`);
 
       const existing = yield* userRepo.findByEmail(email);
-      if (existing) {
-        yield* logger.error(`User ${email} already exists`);
-        return yield* Effect.fail(new DbError(`User ${email} already exists`));
-      }
+      yield* Effect.when(
+        Effect.zipRight(
+          logger.error(`User ${email} already exists`),
+          Effect.fail(new DbError(`User ${email} already exists`))
+        ),
+        () => existing !== null
+      );
 
       const user = yield* userRepo.save({ name, email });
       yield* logger.info(`Created user ${user.id}`);
@@ -334,18 +338,20 @@ class UserService {
   }
   // Compiles to:
   //   static createUserWithPost(name, email, postTitle, postContent) {
-  //     return Effect.flatMap(UserRepo, (userRepo) =>
-  //       Effect.flatMap(PostRepo, (postRepo) =>
-  //         Effect.flatMap(Logger, (logger) =>
+  //     return Effect.flatMap(UserRepoTag, (userRepo) =>
+  //       Effect.flatMap(PostRepoTag, (postRepo) =>
+  //         Effect.flatMap(LoggerTag, (logger) =>
   //           Effect.flatMap(logger.info(...), () =>
   //             Effect.flatMap(userRepo.findByEmail(email), (existing) =>
-  //               existing
-  //                 ? Effect.flatMap(logger.error(...), () => Effect.fail(...))
-  //                 : Effect.flatMap(userRepo.save(...), (user) =>
-  //                     Effect.flatMap(logger.info(...), () =>
-  //                       Effect.map(postRepo.create(...), (post) => ({ user, post }))
+  //               Effect.flatMap(Effect.when(...), () =>
+  //                 Effect.flatMap(userRepo.save(...), (user) =>
+  //                   Effect.flatMap(logger.info(...), () =>
+  //                     Effect.flatMap(postRepo.create(...), (post) =>
+  //                       Effect.map(logger.info(...), () => ({ user, post }))
   //                     )
   //                   )
+  //                 )
+  //               )
   //             )
   //           )
   //         )
@@ -356,13 +362,14 @@ class UserService {
   /** @compiled */
   static getUserProfile(userId: string) {
     return Effect.gen(function* () {
-      const userRepo = yield* UserRepo;
-      const postRepo = yield* PostRepo;
+      const userRepo = yield* UserRepoTag;
+      const postRepo = yield* PostRepoTag;
 
-      const user = yield* userRepo.findById(userId);
-      if (!user) {
-        return yield* Effect.fail(new NotFoundError("User", userId));
-      }
+      const user = yield* Effect.filterOrFail(
+        userRepo.findById(userId),
+        (found) => found !== null,
+        () => new NotFoundError("User", userId)
+      );
 
       const posts = yield* postRepo.findByAuthor(userId);
 
