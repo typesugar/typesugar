@@ -79,7 +79,9 @@ import {
   resolveServiceExpression,
   resolveServiceName,
   serviceNameText,
+  serviceKey,
   serviceTagForm,
+  tagPropertyError,
   tagIdentifier,
   type ServiceTagForm,
 } from "./service-layer-index.js";
@@ -168,6 +170,10 @@ function reachableTagValue(
   const checker = ctx.typeChecker;
   const declaringFile = service.declarations?.[0]?.getSourceFile();
   if (!declaringFile) return undefined;
+  // Only a module's own export is found by its name: `Clock` in an exported
+  // namespace is not the module's `Clock`.
+  const exported = checker.getSymbolAtLocation(declaringFile)?.exports?.get(service.escapedName);
+  if (!exported || serviceKey(exported) !== serviceKey(service)) return undefined;
   const tagExport = form === "namespace-tag" ? `${service.name}Tag` : service.name;
 
   let directSpecifier: string | undefined;
@@ -293,6 +299,18 @@ function decoratorTagExpression(
   return ctx.factory.createIdentifier(`${text}Tag`);
 }
 
+/** Report the tags among a decorator's services that are a property. True when there are any. */
+function reportTagProperties(ctx: MacroContext, services: readonly ts.Expression[]): boolean {
+  let found = false;
+  for (const service of services) {
+    const error = tagPropertyError(ctx.typeChecker, service);
+    if (!error) continue;
+    ctx.reportError(service, `@layer: ${error}`);
+    found = true;
+  }
+  return found;
+}
+
 /**
  * Generate the Layer wrapper call.
  */
@@ -388,10 +406,13 @@ function callService(
     form = "unknown";
   }
   if (form === "unknown") {
+    const property = tagPropertyError(checker, node);
     ctx.reportError(
       node,
-      `layer<${node.getText()}>(…): '${text}' is not a service. Name an interface with ` +
-        `/** @service */ on it, or a Context.Tag as layer<typeof ${text}>(…).`
+      property
+        ? `layer<…>(…): ${property}`
+        : `layer<${node.getText()}>(…): '${text}' is not a service. Name an interface with ` +
+            `/** @service */ on it, or a Context.Tag as layer<typeof ${text}>(…).`
     );
     return undefined;
   }
@@ -454,8 +475,10 @@ export const layerExpression: ExpressionMacro = defineExpressionMacro({
       for (const node of unreadable) {
         ctx.reportError(
           node,
-          `layer<…>(…): '${node.getText()}' does not name the services this layer requires. ` +
-            `List them by name: layer<Service, [Database, typeof Clock]>(…).`
+          `layer<…>(…): ` +
+            (tagPropertyError(ctx.typeChecker, node) ??
+              `'${node.getText()}' does not name the services this layer requires. ` +
+                `List them by name: layer<Service, [Database, typeof Clock]>(…).`)
         );
       }
       if (!serviceNode) {
@@ -540,6 +563,7 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
       return target;
     }
 
+    if (reportTagProperties(ctx, [parsedArgs.service, ...parsedArgs.requires])) return target;
     const tag = decoratorTagExpression(ctx, parsedArgs.service);
     if (!tag) return target;
     const layerType = layerTypeOf(ctx, target.initializer, () =>

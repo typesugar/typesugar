@@ -222,7 +222,9 @@ What a layer provides and requires is read from its decorator or type arguments,
 
 Two tags are two services, even when they share a type: with `GenericTag<Pool>("Primary")` and
 `GenericTag<Pool>("Replica")`, name the tag: `[typeof Primary]`, `resolveLayer<typeof Primary>()`.
-`Pool` works too while only one tag has that type, and is an error when several do.
+`Pool` works too while only one tag has that type, and is an error when several do. A tag that is a
+property of an object (`Tags.Clock`) can't be named: give it a const of its own,
+`const Clock = Tags.Clock`, and name that.
 
 ### Layer Wiring — Two Approaches
 

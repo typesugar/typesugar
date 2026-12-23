@@ -293,9 +293,9 @@ function serviceReference(
     if (isTag || known) return { symbol, text, type: known, isTag };
     // A decorator argument has a name and no type (`requires: [Clock]`, where
     // `Clock` is only what `ClockTag` identifies as): the type of that name.
-    // A generic interface has none without its type arguments.
+    // A generic one has none without its type arguments.
     const declared = checker.getDeclaredTypeOfSymbol(symbol);
-    const isType = !isUnknownType(declared) && !(declared as ts.InterfaceType).typeParameters;
+    const isType = !isUnknownType(declared) && !isGeneric(symbol);
     return { symbol, text, type: isType ? declared : undefined, isTag };
   }
   const named = identifier.getSymbol();
@@ -311,13 +311,26 @@ function serviceReference(
   };
 }
 
+/** Is `symbol` an interface, class or type alias with type parameters? */
+function isGeneric(symbol: ts.Symbol): boolean {
+  return (symbol.declarations ?? []).some(
+    (d) =>
+      (ts.isInterfaceDeclaration(d) || ts.isClassLike(d) || ts.isTypeAliasDeclaration(d)) &&
+      d.typeParameters !== undefined
+  );
+}
+
 /** The identifier type of the effect tag that is `symbol`'s value; undefined if it is not a tag. */
 export function tagIdentifier(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Type | undefined {
   return tagMember(checker, symbol, "_Identifier");
 }
 
-/** What a tag can be: a class, a variable, or a member of an object (`Tags.Clock`). */
-const TAG_VALUE = ts.SymbolFlags.Class | ts.SymbolFlags.Variable | ts.SymbolFlags.Property;
+/**
+ * What a tag is declared as. Not a property (`Tags.Clock`): every object that a
+ * factory makes shares the declaration of its property, so the declaration does
+ * not say which tag is meant ({@link tagPropertyError}).
+ */
+const TAG_VALUE = ts.SymbolFlags.Class | ts.SymbolFlags.Variable;
 
 /** `Id` or `Value` of the `Context.Tag<Id, Value>` that is `symbol`'s value. */
 function tagMember(
@@ -328,11 +341,38 @@ function tagMember(
   const declaration = symbol.valueDeclaration;
   if (!declaration || !(symbol.flags & TAG_VALUE)) return undefined;
   // Every effect 3 has this member; the `Identifier` property came in 3.6.
-  const tag = effectSymbolMember(checker, checker.getTypeOfSymbol(symbol), "TagTypeId");
+  const tag = tagVariance(checker, symbol);
   const variance = tag?.getProperty(member);
   return (
     variance &&
     checker.getTypeOfSymbolAtLocation(variance, declaration).getCallSignatures()[0]?.getReturnType()
+  );
+}
+
+/** The type of effect's `[TagTypeId]` member, which every tag has, on the value of `symbol`. */
+function tagVariance(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Type | undefined {
+  return effectSymbolMember(checker, checker.getTypeOfSymbol(symbol), "TagTypeId");
+}
+
+/**
+ * The error for a reference to a tag that is a property (`Tags.Clock`, `typeof
+ * Tags.Clock`); undefined for any other. A member of a namespace, or of an
+ * `import * as Tags`, is an export and not a property.
+ */
+export function tagPropertyError(
+  checker: ts.TypeChecker,
+  node: ts.Expression | ts.TypeNode
+): string | undefined {
+  const reference = ts.isTypeNode(node) ? skipTypeParentheses(node) : node;
+  let symbol: ts.Symbol | undefined;
+  if (ts.isTypeQueryNode(reference)) symbol = resolveServiceName(checker, reference);
+  else if (!ts.isTypeNode(reference)) symbol = resolveServiceExpression(checker, reference);
+  if (!symbol || !(symbol.flags & (ts.SymbolFlags.Property | ts.SymbolFlags.Accessor))) return;
+  if (!tagVariance(checker, symbol)) return;
+  const path = (ts.isTypeQueryNode(reference) ? reference.exprName : reference).getText();
+  return (
+    `'${path}' is a property, which does not say which tag it is. Give the tag a const of ` +
+    `its own (const ${symbol.name} = …) and name that.`
   );
 }
 
@@ -397,7 +437,7 @@ export function isServiceInterface(
 
 /** How a layer's code refers to the Context.Tag of the service it provides. */
 export type ServiceTagForm =
-  /** The service IS a tag value (a `Context.Tag` class, a tag const or an object's member): use the reference itself. */
+  /** The service IS a tag value (a `Context.Tag` class, or a tag const): use the reference itself. */
   | "value"
   /** An `@service` interface: its generated namespace's `Tag` (`Database.Tag`). */
   | "namespace-tag"
@@ -441,15 +481,15 @@ export class ServiceIds {
   private readonly taken = new Set<string>();
   private readonly tags = new Map<ts.Type, Map<unknown, ServiceReference>>();
   private readonly several = new Map<string, readonly string[]>();
-  /** The types met of an interface. */
+  /** The types met of an interface or a type alias, by its symbol. */
   private readonly typesOf = new Map<ts.Symbol, Set<ts.Type>>();
 
   /** @param references every service the resolution may meet */
   constructor(references: Iterable<ServiceReference>) {
     for (const reference of references) {
-      const named = reference.type?.getSymbol();
-      if (named) {
-        this.typesOf.set(named, (this.typesOf.get(named) ?? new Set()).add(reference.type!));
+      const { type } = reference;
+      for (const named of [type?.getSymbol(), type?.aliasSymbol]) {
+        if (named) this.typesOf.set(named, (this.typesOf.get(named) ?? new Set()).add(type!));
       }
       if (!reference.isTag || !reference.type || !reference.symbol) continue;
       const tags = this.tags.get(reference.type) ?? new Map<unknown, ServiceReference>();
@@ -845,6 +885,9 @@ function deriveLayer(
   if (!ts.isCallExpression(decorator.expression)) return undefined;
   const parsed = parseLayerDecoratorArgs(decorator.expression.arguments);
   if (!parsed) return undefined;
+  // One that has its own error where the decorator expands is left out here.
+  if (tagPropertyError(checker, parsed.service)) return undefined;
+  const requires = parsed.requires.filter((expr) => !tagPropertyError(checker, expr));
   const serviceOf = (expr: ts.Expression): ServiceReference =>
     serviceReference(checker, resolveServiceExpression(checker, expr), referenceText(expr));
   const service = serviceOf(parsed.service);
@@ -852,7 +895,7 @@ function deriveLayer(
     declaration,
     name,
     service,
-    requires: parsed.requires.map(serviceOf).filter((r) => !isScope(r.symbol)),
+    requires: requires.map(serviceOf).filter((r) => !isScope(r.symbol)),
     layerType: detectLayerType(declaration.initializer, checker, service.symbol),
   };
 }

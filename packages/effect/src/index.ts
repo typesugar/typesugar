@@ -91,11 +91,14 @@ export function layer(): never {
 /**
  * Runtime placeholder for `resolveLayer<R>()`. Should be transformed at compile time.
  *
- * Before expansion its type is a layer that provides `R` and cannot fail. Only
- * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide and the errors they can fail with.
+ * Before expansion its type is a layer that provides `R` (for `typeof Clock`,
+ * what the tag identifies as) and cannot fail. Only the expanded code
+ * (`typesugar check --strict`) shows what else the layers provide and the
+ * errors they can fail with.
  */
-export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect").Layer.Layer<R> {
+export function resolveLayer<R>(_options?: {
+  debug?: boolean;
+}): import("effect").Layer.Layer<ServiceId<R>> {
   void _options;
   throw new Error(
     "resolveLayer<R>() was not transformed at compile time. " +
@@ -106,11 +109,12 @@ export function resolveLayer<R>(_options?: { debug?: boolean }): import("effect"
 /**
  * Runtime placeholder for `layerMake<R>(...)`. Should be transformed at compile time.
  *
- * Before expansion its type is a layer that provides `R` and cannot fail. Only
- * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide and the errors they can fail with.
+ * Before expansion its type is a layer that provides `R` (for `typeof Clock`,
+ * what the tag identifies as) and cannot fail. Only the expanded code
+ * (`typesugar check --strict`) shows what else the layers provide and the
+ * errors they can fail with.
  */
-export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<R> {
+export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<ServiceId<R>> {
   void args;
   throw new Error(
     "layerMake<R>() was not transformed at compile time. " +

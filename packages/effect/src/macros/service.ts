@@ -45,6 +45,7 @@ import {
   type MacroContext,
   cloneNodeDeep,
   defineAttributeMacro,
+  isSyntheticNode,
 } from "@typesugar/core";
 import { registerSynthesizedTypeConstructor } from "@typesugar/std/macros";
 
@@ -264,8 +265,10 @@ function generateTagClass(
   const extendsExpression = factory.createCallExpression(
     factory.createExpressionWithTypeArguments(tagCall, [
       identifier(),
-      // The literal has only the interface's own members, and can't use its type parameters.
-      iface.typeParameters || iface.heritageClauses ? identifier() : buildShapeType(ctx, iface),
+      // The literal has only this declaration's members, and can't use its type parameters.
+      iface.typeParameters || iface.heritageClauses || isMerged(ctx, iface)
+        ? identifier()
+        : buildShapeType(ctx, iface),
     ]),
     undefined,
     []
@@ -282,6 +285,13 @@ function generateTagClass(
     [heritageClause],
     []
   );
+}
+
+/** Is the interface declared in more than one place? */
+function isMerged(ctx: MacroContext, iface: ts.InterfaceDeclaration): boolean {
+  if (isSyntheticNode(iface.name)) return false;
+  const symbol = ctx.typeChecker.getSymbolAtLocation(iface.name);
+  return (symbol?.declarations ?? []).filter(ts.isInterfaceDeclaration).length > 1;
 }
 
 /** The name, in a service's namespace, of the key of its marker member. */

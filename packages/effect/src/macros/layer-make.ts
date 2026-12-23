@@ -61,6 +61,7 @@ import {
   reportUnreadableServices,
   type LayerServices,
 } from "./service-match.js";
+import type { ServiceId } from "../index.js";
 
 /**
  * What a `layerMake` argument provides and requires.
@@ -330,11 +331,12 @@ function emptyLayer(ctx: MacroContext): ts.Expression {
  * Runtime placeholder for layerMake macro.
  * The compiler plugin replaces this with the composed Layer expression.
  *
- * Before expansion its type is a layer that provides `R` and cannot fail. Only
- * the expanded code (`typesugar check --strict`) shows what else the layers
- * provide and the errors they can fail with.
+ * Before expansion its type is a layer that provides `R` (for `typeof Clock`,
+ * what the tag identifies as) and cannot fail. Only the expanded code
+ * (`typesugar check --strict`) shows what else the layers provide and the
+ * errors they can fail with.
  */
-export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<R> {
+export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<ServiceId<R>> {
   void args;
   throw new Error(
     "layerMake<R>() was not transformed at compile time. " +

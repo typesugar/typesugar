@@ -9,7 +9,7 @@ import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import type { LayerInfo } from "./layer.js";
 import type { GraphResolution } from "./layer-graph.js";
-import type { ServiceIds, ServiceReference } from "./service-layer-index.js";
+import { tagPropertyError, type ServiceIds, type ServiceReference } from "./service-layer-index.js";
 
 /** A layer with its services as references, before they have ids ({@link ServiceIds}). */
 export interface LayerServices extends Omit<LayerInfo, "provides" | "requires"> {
@@ -26,8 +26,10 @@ export function reportUnreadableServices(
   for (const node of unreadable) {
     ctx.reportError(
       node,
-      `${macro}<R>(…): '${node.getText()}' does not name a service. Name an @service interface, ` +
-        `or a Context.Tag as typeof Clock.`
+      `${macro}<R>(…): ` +
+        (tagPropertyError(ctx.typeChecker, node) ??
+          `'${node.getText()}' does not name a service. Name an @service interface, ` +
+            `or a Context.Tag as typeof Clock.`)
     );
   }
   return unreadable.length > 0;

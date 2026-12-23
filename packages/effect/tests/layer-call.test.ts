@@ -667,6 +667,13 @@ const TimeTag = Context.GenericTag<Time>("Time");
 export const app = resolveLayer<typeof Out>();`,
     ],
     [
+      "for an alias of the interface",
+      `type Watch = Clock;
+@layer(ClockTag) const clockLive = { now: () => 5 };
+@layer(Out, { requires: [Watch] }) const outLive = now;
+export const app = resolveLayer<typeof Out>();`,
+    ],
+    [
       "the call",
       `const clockLive = layer<typeof ClockTag>({ now: () => 5 });
 const outLive = layer<typeof Out, [Clock]>(now);
@@ -692,27 +699,134 @@ export const app = layerMake<typeof Out>(outLive, storeLive);
     expect(provided(run(e.code))).toBe("s");
   });
 
-  it("can be a member of an object", () => {
-    const tags = `${HEAD}
-interface Clock { now(): number }
-export const Tags = { Clock: Context.GenericTag<Clock>("Clock") };
-class Out extends Context.Tag("Out")<Out, number>() {}
-const now = Effect.map(Tags.Clock, (c) => c.now());
+  it.each([
+    [
+      "with a tag",
+      `@layer(BoxTag) const boxLive = { get: () => "b" };`,
+      "resolveLayer<typeof Out>()",
+    ],
+    [
+      "with a layer's type",
+      `const boxLive: Layer.Layer<Box<string>> = Layer.succeed(BoxTag, { get: () => "b" });`,
+      "layerMake<typeof Out>(outLive, boxLive)",
+    ],
+  ])("and by the name of a generic type alias, %s", (_name, live, wiring) => {
+    const e = expandOne(`${HEAD}
+type Box<T> = { get(): T };
+const BoxTag = Context.GenericTag<Box<string>>("Box");
+class Out extends Context.Tag("Out")<Out, string>() {}
+export const prog = Out;
+${live}
+@layer(Out, { requires: [Box] }) const outLive = Effect.map(BoxTag, (b) => b.get());
+export const app = ${wiring};
+`);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe("b");
+  });
+});
+
+describe("a tag that is a property", () => {
+  const POOLS = `${SERVICES}
+interface Pool { name(): string }
+const pools = (key: string) => ({ Pool: Context.GenericTag<Pool>(key) });
+const Primary = pools("primary"), Replica = pools("replica");
+class Holder { static readonly Pool = Context.GenericTag<Pool>("held"); }
+const impl = { name: () => "x" };
+const repo = Effect.succeed({ find: () => Effect.succeed("") });
+`;
+
+  it.each([
+    ["layer<S>", "Primary.Pool", `const live = layer<typeof Primary.Pool>(impl);`],
+    [
+      "layer<S, [R]>",
+      "Replica.Pool",
+      `const live = layer<UserRepo, [(typeof Replica.Pool)]>(repo);`,
+    ],
+    ["@layer", "Primary.Pool", `@layer(Primary.Pool) const live = impl;`],
+    [
+      "requires",
+      "Replica.Pool",
+      `@layer(UserRepo, { requires: [Replica.Pool] }) const live = repo;
+export const app = resolveLayer<UserRepo>();`,
+    ],
+    ["resolveLayer", "Replica.Pool", `export const app = resolveLayer<typeof Replica.Pool>();`],
+    [
+      "layerMake",
+      "Replica.Pool",
+      `export const app = layerMake<typeof Replica.Pool>(Layer.succeed(Primary.Pool, impl));`,
+    ],
+    ["a static member", "Holder.Pool", `const live = layer<typeof Holder.Pool>(impl);`],
+  ])("is refused in %s", (_name, path, source) => {
+    const e = expandOne(POOLS + source);
+    expect(e.errors).toHaveLength(1);
+    expect(e.errors[0]).toContain(`'${path}' is a property`);
+    expect(e.errors[0]).toContain("Give the tag a const of its own (const Pool = …)");
+  });
+
+  it("can be given a const, and two from one factory are two services", () => {
+    const e = expandOne(`${POOLS}
+const First = Primary.Pool, Second = Replica.Pool;
+const firstLive = layer<typeof First>({ name: () => "first" });
+@layer(Second) const secondLive = { name: () => "second" };
+export const prog = Effect.map(Replica.Pool, (p) => p.name());
+export const app = resolveLayer<typeof Second>();
+`);
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe("second");
+    expect(typeErrors(e.code)).toEqual([]);
+  });
+
+  it("another property is no service, with the ordinary message", () => {
+    const e = expandOne(`${HEAD}const config = { url: "x" };
+export const live = layer<typeof config.url>("y");`);
+    expect(e.errors).toHaveLength(1);
+    expect(e.errors[0]).toMatch(/'url' is not a service/);
+  });
+});
+
+describe("a tag that is a member of a namespace", () => {
+  const TAGS = `import { Context } from "effect";
+export interface Pool { name(): string }
+export const Pool = Context.GenericTag<Pool>("pool");
+export namespace Inner { export const Pool = Context.GenericTag<{ name(): string }>("inner"); }
+`;
+
+  it.each([
+    ["an import", `import * as Tags from "./tags.js";`, "Tags.Pool"],
+    ["a TypeScript namespace", `import { Inner } from "./tags.js";`, "Inner.Pool"],
+  ])("is a service: %s", (_name, imports, tag) => {
+    const head = `${HEAD}${imports}
+class Out extends Context.Tag("Out")<Out, string>() {}
+const make = Effect.map(${tag}, (p) => p.name());
 export const prog = Out;
 `;
-    const app = "\nexport const app = resolveLayer<typeof Out>();\n";
-    for (const source of [
-      `const clockLive = layer<typeof Tags.Clock>({ now: () => 5 });
-const outLive = layer<typeof Out, [typeof Tags.Clock]>(now);`,
-      `@layer(Tags.Clock) const clockLive = { now: () => 5 };
-@layer(Out, { requires: [Tags.Clock] }) const outLive = now;`,
+    for (const lives of [
+      `const poolLive = layer<typeof ${tag}>({ name: () => "p" });
+const outLive = layer<typeof Out, [typeof ${tag}]>(make);`,
+      `@layer(${tag}) const poolLive = { name: () => "p" };
+@layer(Out, { requires: [${tag}] }) const outLive = make;`,
     ]) {
-      const e = expandOne(tags + source + app);
+      const e = expand({
+        "tags.ts": TAGS,
+        "a.ts": `${head}${lives}\nexport const app = resolveLayer<typeof Out>();\n`,
+      });
       expect(e.errors).toEqual([]);
-      expect(e.code["a.ts"]).toContain("Layer.succeed(Tags.Clock, ");
-      expect(provided(run(e.code))).toBe(5);
+      expect(provided(run(e.code))).toBe("p");
       expect(typeErrors(e.code)).toEqual([]);
     }
+  });
+
+  it("is not the module's export of the same name, when its import is type-only", () => {
+    const e = expand({
+      "tags.ts": TAGS,
+      "a.ts": `${HEAD}import { Pool } from "./tags.js";
+import type { Inner } from "./tags.js";
+export const live = layer<typeof Inner.Pool>({ name: () => "p" });
+export const used = Pool;
+`,
+    });
+    expect(e.errors).toHaveLength(1);
+    expect(e.errors[0]).toMatch(/'Inner' is imported with 'import type'/);
   });
 });
 
@@ -1065,6 +1179,30 @@ export const done: Effect.Effect<string> = Effect.provide(Effect.flatMap(Databas
     ).toEqual([]);
   });
 
+  it("plain tsc takes what typeof a tag identifies as from the wired layer", () => {
+    const source = (wiring: string) => `${HEAD}
+interface Pool { name(): string }
+const Primary = Context.GenericTag<Pool>("Primary");
+class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
+const poolLive = layer<typeof Primary>({ name: () => "p" });
+const clockLive = layer<typeof Clock>({ now: () => 5 });
+const both = Effect.zipWith(Primary, Clock, (p, c) => p.name() + c.now());
+export const prog: Effect.Effect<string> = Effect.provide(both, ${wiring});
+`;
+    for (const wiring of [
+      "resolveLayer<typeof Primary | typeof Clock>()",
+      "layerMake<typeof Primary | typeof Clock>(poolLive, clockLive)",
+      "layerMake<Pool | Clock>(poolLive, clockLive)",
+    ]) {
+      expect(typeErrors({ "a.ts": source(wiring) })).toEqual([]);
+      const e = expandOne(source(wiring));
+      expect(e.errors).toEqual([]);
+      expect(Effect.runSync(run(e.code).prog)).toBe("p5");
+    }
+    const missing = typeErrors({ "a.ts": source("resolveLayer<typeof Primary>()") });
+    expect(missing).toEqual([expect.stringMatching(/Clock/)]);
+  });
+
   it.each([
     ["a missing requirement", "layer<UserRepo>(program)", /'Effect<.*Database>' is not assignable/],
     ["a wrong requirement", "layer<UserRepo, [typeof Clock]>(program)", /is not assignable/],
@@ -1222,6 +1360,20 @@ export const prog = Effect.flatMap(CacheTag, (c) => Effect.zip(c.read(), c.size(
       expect(e.errors).toEqual([]);
       expect(typeErrors(e.code)).toEqual([]);
       expect(provided(run(e.code))).toEqual(["c", 1]);
+    });
+
+    it("the implementation of one declared twice has the members of both", () => {
+      const e = expandOne(`${READER}
+/** @service */
+export interface Cache { size(): Effect.Effect<number> }
+export interface Cache { clear(): Effect.Effect<string> }
+export const app = layer<Cache>({ size: () => Effect.succeed(1), clear: () => Effect.succeed("c") });
+export const prog = Effect.flatMap(CacheTag, (c) => c.clear());
+`);
+      expect(e.errors).toEqual([]);
+      expect(typeErrors(e.code)).toEqual([]);
+      expect(provided(run(e.code))).toBe("c");
+      expect(e.code["a.ts"]).toMatch(/Reader"\)<Reader, \{/);
     });
 
     it("a published one can be extended, and its tag names it", () => {

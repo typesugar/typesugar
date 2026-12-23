@@ -14,7 +14,9 @@
   - `keyof UserRepo` includes its key, which is a symbol. Where you need the names, as in `Record<keyof UserRepo, …>`, `Required<UserRepo>` or `K extends keyof UserRepo` used as a string, write `keyof UserRepo & string` (and `Required<Pick<UserRepo, keyof UserRepo & string>>`).
   - `interface Both extends Database, Logger {}` is an error. Write `type Both = Database & Logger`, or put `@service` on `Both`.
   - Spreading one service into an object for another (`const audited: Audited = { ...db, audit }`) is an error. Name the members (`query: db.query`), or spread `db as Pick<Database, keyof Database & string>`.
+  - A service can't extend `Required<Database>`, or another type that makes optional members required. Extend `Required<Pick<Database, keyof Database & string>>`.
   - A service can't have a method named `ServiceKey`, or a `[key: symbol]` index signature.
+- With `interface ReadOnly extends Database {}`, both services, TypeScript accepts a program that uses `ReadOnly` with only the layer of `Database` provided by hand (`Effect.provide(program, databaseLive)`). It fails when it runs. Wire such programs with `resolveLayer` or `layerMake`, which report the missing layer.
 - A layer built from an Effect that needs a `Scope`, or whose requirements typesugar can't tell, such as one that uses a generated tag, is a `Layer.scoped`. A resource it acquires is released with the layer. It used to be a `Layer.effect`: that failed for want of a `Scope`, or, inside your own `Effect.scoped`, kept the resource open until that ended. If you relied on the second, provide the layer around all the code that uses the service.
 - Layers for one generic service with other type arguments than the ones required, such as a `layer<Store<number>>(…)` for `Store<string>`, are an error.
 
