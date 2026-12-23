@@ -447,6 +447,35 @@ describe("staticAssertMacro — sentinel comment (printConditionBrief)", () => {
     });
   });
 
+  // The transformer prints the comment as one `//` line, so a line terminator
+  // in it would turn the rest of the message into code.
+  for (const [name, args] of [
+    ["a newline in the message", String.raw`true, "first\nleaked()"`],
+    ["a carriage return in the message", String.raw`true, "first\rleaked()"`],
+    ["U+2028 in the message", String.raw`true, "first\u2028leaked()"`],
+    ["U+2029 in the message", String.raw`true, "first\u2029leaked()"`],
+    ["a newline in a failing assertion's message", String.raw`false, "first\nleaked()"`],
+    ["a newline in the condition", "`first\nleaked()` !== ''"],
+  ]) {
+    it(`keeps the comment on one line: ${name}`, () => {
+      withStaticAssert(args, ({ ctx, callExpr }) => {
+        const result = staticAssertMacro.expand(ctx, callExpr, callExpr.arguments);
+        const comment = getRemoveComment(result)!;
+        expect(comment).toContain("leaked()");
+        const empty = ts.addSyntheticLeadingComment(
+          ts.factory.createEmptyStatement(),
+          ts.SyntaxKind.SingleLineCommentTrivia,
+          comment
+        );
+        const printed = ts
+          .createPrinter()
+          .printNode(ts.EmitHint.Unspecified, empty, callExpr.getSourceFile());
+        const reparsed = ts.createSourceFile("out.ts", printed, ts.ScriptTarget.Latest);
+        expect(reparsed.statements.map((s) => ts.SyntaxKind[s.kind])).toEqual(["EmptyStatement"]);
+      });
+    });
+  }
+
   it("accepts a no-substitution template literal as the message", () => {
     withStaticAssert("false, `template message`", ({ ctx, callExpr, diagnostics }) => {
       staticAssertMacro.expand(ctx, callExpr, callExpr.arguments);

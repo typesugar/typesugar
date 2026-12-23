@@ -810,6 +810,9 @@ export interface MacroDiagnostic {
 
   /** Optional fix suggestion */
   suggestion?: string;
+
+  /** Notes, help and fixes, set by DiagnosticBuilder */
+  data?: import("./diagnostic-data.js").DiagnosticData;
 }
 
 // TaggedTemplateMacro is now TaggedTemplateMacroDef, defined above alongside other macro types

@@ -352,6 +352,24 @@ describe("recordMacroImport + cleanupMacroImports", () => {
     expect(cleaned.some((s) => ts.isImportDeclaration(s))).toBe(false);
   });
 
+  it("an import left without names stays for its file's statements when that file still runs", () => {
+    const { typeChecker, files } = buildProgram({
+      "/main.ts": `// header\nimport { Foo } from "./mod";\nFoo();\n`,
+      "/mod.ts": `export function Foo() {}\n`,
+    });
+    const main = files.get("/main.ts")!;
+    const tracked = new Map<
+      ts.ImportDeclaration,
+      Set<ts.ImportSpecifier | "namespace" | "default">
+    >();
+    recordMacroImport(tracked, typeChecker.getSymbolAtLocation(getIdentifier(main, "Foo"))!);
+    const expanded = main.statements.filter(ts.isImportDeclaration);
+    const cleaned = cleanupMacroImports(ts.factory, tracked, expanded, false, () => true);
+    expect(ts.createPrinter().printNode(ts.EmitHint.Unspecified, cleaned[0], main)).toBe(
+      `// header\nimport "./mod";`
+    );
+  });
+
   it("keeps a macro specifier whose name is still referenced (deep-review core #11)", () => {
     const { typeChecker, files } = buildProgram({
       "/main.ts": `import { Foo } from "./mod";\nFoo();\n`,

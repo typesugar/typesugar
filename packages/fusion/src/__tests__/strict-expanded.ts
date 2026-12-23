@@ -1,7 +1,7 @@
 /**
  * Expand a source file and type-check the expanded text under strict
- * options (PEP-060 item 3: the expanded program is what gets checked, so a
- * macro must not add errors to code that type-checks as written). The
+ * options: the expanded program is what gets checked, so a macro must not add
+ * errors to code that type-checks as written. The
  * transformer's own `strictOutput` check is deliberately lax (no `strict`),
  * so the tests that need `noImplicitAny`, strict null checks and
  * `allowUnusedLabels: false` use this.
@@ -20,7 +20,11 @@ export const STRICT_OPTIONS: ts.CompilerOptions = {
   types: [],
 };
 
-/** Errors as `TS<code>: <message>`, for the source as written and as expanded. */
+/**
+ * Errors as `<name>: TS<code>: <message>`, for the source as written and as
+ * expanded; `<name>` is the top-level function the error is in, so many cases
+ * can share one program.
+ */
 export function strictExpanded(
   fileName: string,
   source: string
@@ -37,8 +41,16 @@ function check(fileName: string, text: string): string[] {
   const fileExists = host.fileExists.bind(host);
   host.fileExists = (f) => f === fileName || fileExists(f);
   const program = ts.createProgram([fileName], STRICT_OPTIONS, host);
+  const file = program.getSourceFile(fileName)!;
+  const nameAt = (pos: number) =>
+    file.statements.find(
+      (s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.pos <= pos && pos < s.end
+    )?.name?.text ?? "file";
   return ts
-    .getPreEmitDiagnostics(program, program.getSourceFile(fileName))
+    .getPreEmitDiagnostics(program, file)
     .filter((d) => d.category === ts.DiagnosticCategory.Error)
-    .map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
+    .map(
+      (d) =>
+        `${nameAt(d.start ?? -1)}: TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`
+    );
 }

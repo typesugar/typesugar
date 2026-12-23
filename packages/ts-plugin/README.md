@@ -35,9 +35,9 @@ npm install --save-dev @typesugar/transformer
 ```
 
 `@typesugar/ts-plugin` is the wrapper the VS Code extension bundles and registers under that
-name. Listing `@typesugar/ts-plugin` in `tsconfig.json` (after installing it) loads the same
-engine; if a project ends up with both names, the plugin loads once and the second load does
-nothing. See [Editor Setup](https://typesugar.org/getting-started/editor-setup) for each editor.
+name. If a project ends up with both names, the plugin loads once and the second load does nothing.
+Listing `@typesugar/ts-plugin` itself in `tsconfig.json` works too, but with the VS Code extension
+installed it loads the extension's copy instead of the project's. See [Editor Setup](https://typesugar.org/getting-started/editor-setup) for each editor.
 
 The plugin runs the project's macro packages as you type. Editors other than VS Code load
 `tsconfig.json` plugins without asking whether you trust the project; in VS Code, the extension
@@ -67,9 +67,11 @@ The typesugar VS Code extension uses this plugin. It also provides commands for 
 
 If you encounter issues:
 
-1. Enable verbose logging to see plugin activity
-2. Use "Show Transformed Source" to see what TypeScript is actually processing
-3. Check the TypeScript server log for errors (VS Code: "TypeScript: Open TS Server Log")
+1. Look at a file that imports typesugar. If this package can't load the engine, it reports
+   "typesugar's editor plugin failed to load", with the reason, on that import
+2. Enable verbose logging to see plugin activity
+3. Use "Show Transformed Source" to see what TypeScript is actually processing
+4. Check the TypeScript server log for errors (VS Code: "TypeScript: Open TS Server Log")
 
 ## Architecture
 

@@ -81,23 +81,63 @@ export function validateSchema(schema: Schema): SchemaValidationError[] {
   return errors;
 }
 
-/** Return the fields that are active at a given schema version. */
+/**
+ * Return the fields that are active at a given schema version, under the names
+ * they had then: before its rename, a field has its old name.
+ */
 export function fieldsAtVersion(schema: Schema, version: number): FieldMeta[] {
-  return schema.fields.filter((f) => {
-    const addedAt = f.since ?? 1;
-    if (version < addedAt) return false;
-    if (f.removed !== undefined && version >= f.removed) return false;
-    return true;
-  });
+  const fields: FieldMeta[] = [];
+  for (const f of schema.fields) {
+    if (version < (f.since ?? 1)) continue;
+    if (f.removed !== undefined && version >= f.removed) continue;
+    const name = nameAtVersion(schema, f, version);
+    if (name === f.name) {
+      fields.push(f);
+      continue;
+    }
+    // A schema may also list the old name as a field removed by the rename.
+    const listed = schema.fields.some(
+      (other) =>
+        other.name === name && other.removed === f.renamed!.version && version >= (other.since ?? 1)
+    );
+    if (!listed) fields.push({ ...f, name });
+  }
+  return fields;
+}
+
+/**
+ * A field's name at a version. A rename later than the schema's version, or
+ * than the field's removal, never happens.
+ */
+function nameAtVersion(schema: Schema, field: FieldMeta, version: number): string {
+  const { renamed, removed } = field;
+  return renamed &&
+    version < renamed.version &&
+    renamed.version <= schema.version &&
+    (removed === undefined || renamed.version <= removed)
+    ? renamed.oldName
+    : field.name;
+}
+
+/**
+ * Whether a field added at `version` and renamed later can already be in the
+ * data under its final name: no other field has that name before the rename.
+ */
+function mayHaveFinalName(schema: Schema, field: FieldMeta, version: number): boolean {
+  for (let v = version; nameAtVersion(schema, field, v) !== field.name; v++) {
+    if (fieldsAtVersion(schema, v).some((f) => f.name === field.name)) return false;
+  }
+  return true;
 }
 
 /**
  * Generate the complete migration chain from version 1 to the current version.
  *
  * Each step migrates from version N to N+1 by:
- * - Adding fields introduced in N+1 (with their default values)
- * - Removing fields dropped in N+1
- * - Renaming fields whose rename version is N+1
+ * - Dropping fields removed in N+1, and the old names of fields renamed in N+1
+ * - Setting each renamed field to the value its old name had at version N
+ * - Adding fields introduced in N+1 (with their default values), under the
+ *   name they had then
  */
 export function generateMigrations(schema: Schema): VersionHistory {
   const versions: number[] = [];
@@ -116,27 +156,32 @@ export function generateMigrations(schema: Schema): VersionHistory {
     const migrate: Migration = (value) => {
       const result = { ...value };
 
+      // Every old name goes before any new one is set, and renamed values are
+      // read from `value`, so a step can reuse a name version N had.
+      for (const f of fieldsRemoved) delete result[f.name];
+      for (const f of fieldsRenamed) delete result[f.renamed!.oldName];
+
       for (const f of fieldsRenamed) {
-        if (f.renamed!.oldName in result) {
-          result[f.name] = result[f.renamed!.oldName];
-          delete result[f.renamed!.oldName];
+        if (f.removed !== to && Object.hasOwn(value, f.renamed!.oldName)) {
+          result[f.name] = value[f.renamed!.oldName];
         }
       }
 
       for (const f of fieldsAdded) {
-        if (!(f.name in result)) {
+        const name = nameAtVersion(schema, f, to);
+        // Data without a version tag counts as v1, but can have the current names.
+        const present =
+          Object.hasOwn(result, name) ||
+          (Object.hasOwn(result, f.name) && mayHaveFinalName(schema, f, to));
+        if (!present) {
           if (f.defaultValue !== undefined) {
-            result[f.name] = cloneDefault(f.defaultValue);
+            result[name] = cloneDefault(f.defaultValue);
           } else if (!f.optional) {
             // validateSchema() rejects this shape; keep the field present.
-            result[f.name] = null;
+            result[name] = null;
           }
           // optional without a default: leave it absent
         }
-      }
-
-      for (const f of fieldsRemoved) {
-        delete result[f.name];
       }
 
       return result;
@@ -149,11 +194,37 @@ export function generateMigrations(schema: Schema): VersionHistory {
 }
 
 /**
+ * Bring a decoded record from `version` to the schema's current version.
+ * Throws for a version newer than the schema.
+ */
+export function migrateToCurrent(
+  schema: Schema,
+  history: VersionHistory,
+  record: Record<string, unknown>,
+  version: number
+): Record<string, unknown> {
+  assertNotNewer(schema, version);
+  let current = record;
+  for (const step of history.migrations) {
+    if (step.from >= version) current = step.migrate(current);
+  }
+  return current;
+}
+
+/** Throw when data was written by a newer version of the schema. */
+export function assertNotNewer(schema: Schema, version: number): void {
+  if (version > schema.version) {
+    throw new Error(
+      `Cannot decode v${version} data with a v${schema.version} codec. ` +
+        `Upgrade the codec schema to v${version} or later.`
+    );
+  }
+}
+
+/**
  * Copy a default value so a mutable default (`[]`, `{}`) is never shared
  * between decoded records.
  */
 export function cloneDefault<T>(value: T): T {
-  if (value === null || typeof value !== "object") return value;
-  if (typeof structuredClone === "function") return structuredClone(value);
-  return JSON.parse(JSON.stringify(value)) as T;
+  return value === null || typeof value !== "object" ? value : structuredClone(value);
 }

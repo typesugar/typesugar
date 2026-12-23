@@ -6,6 +6,5 @@
     "lib": ["ES2022", "DOM"],
     "plugins": []
   },
-  "include": ["src/**/*"],
-  "exclude": ["src/worker-entry.ts"]
+  "include": ["src/**/*"]
 }

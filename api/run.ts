@@ -11,8 +11,7 @@
  * Executing untrusted code safely needs real isolation (a disposable microVM
  * such as Vercel Sandbox, or isolated-vm with no host objects), which this
  * function does not have. Until that exists, the endpoint never executes
- * anything and tells the caller so. The playground's in-browser runner is
- * unaffected.
+ * anything and tells the caller so.
  *
  * POST /api/run
  * { code: string }

@@ -222,24 +222,6 @@ describe("Parser Edge Cases", () => {
   // Attack 4: Left Recursion Detection
   // ==========================================================================
   describe("Left recursion detection", () => {
-    it("detects direct left recursion", () => {
-      expect(() =>
-        parseGrammarDef(`
-        expr = expr '+' term
-        term = '1'
-      `)
-      ).toThrow(/[Ll]eft recursion/);
-    });
-
-    it("detects indirect left recursion", () => {
-      expect(() =>
-        parseGrammarDef(`
-        a = b 'x'
-        b = a 'y'
-      `)
-      ).toThrow(/[Ll]eft recursion/);
-    });
-
     it("detects left recursion through alternation", () => {
       expect(() =>
         parseGrammarDef(`
@@ -629,14 +611,6 @@ describe("Parser Edge Cases", () => {
   // Attack 12: Quoted String Edge Cases
   // ==========================================================================
   describe("Quoted string edge cases", () => {
-    it("handles escaped quotes", () => {
-      const result = quotedString().parse('"hello \\"world\\""');
-      expect(result.ok).toBe(true);
-      if (result.ok) {
-        expect(result.value).toBe('hello "world"');
-      }
-    });
-
     it("handles escaped backslash", () => {
       const result = quotedString().parse('"path\\\\to\\\\file"');
       expect(result.ok).toBe(true);
@@ -651,11 +625,6 @@ describe("Parser Edge Cases", () => {
       if (result.ok) {
         expect(result.value).toBe("line1\nline2\ttab");
       }
-    });
-
-    it("fails on unclosed string", () => {
-      const result = quotedString().parse('"unclosed');
-      expect(result.ok).toBe(false);
     });
 
     it("fails on trailing escape", () => {

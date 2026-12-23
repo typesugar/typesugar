@@ -240,12 +240,17 @@ If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label,
 operator), either resolve it through the file's imports or add it here as a further
 exception with its reason.
 
-The label lookup keyed by bare name that remains, and its reason:
+Lookups keyed by a bare name that remain, each for a stated reason:
 
 - `MacroRegistry.findLabelMacros(label)`, and the label names
   `unimportedLabelExpressionHints` (`label-expression-gate.ts`) looks for: only to place and
   word the TS9224 hint for a label the file does NOT import (which packages offer it). It never decides what a label means;
   the file's label table (`@typesugar/core` `label-scope.ts`) does.
+- `modulesExporting(name)` (`@typesugar/core` `import-fixes.ts`): which typesugar
+  package to suggest for a name the file uses and nothing declares (TS2304, TS9060).
+  There is no declaration to resolve. It only words a suggested import, which
+  `typesugar fix` applies unasked only when the export index has the name, the file
+  already uses typesugar, and no other module the project uses exports the name.
 
 ## Calling the type checker on macro-generated nodes
 
