@@ -293,7 +293,7 @@ export class TransformCache {
   isTransformedValid(
     fileName: string,
     currentContentHash: string,
-    getContentHash: (dep: string) => string | undefined,
+    getContentHash: (dep: string, storedHash: string) => string | undefined,
     leadsTo: LeadsTo
   ): boolean {
     const entry = this.transformed.get(fileName);
@@ -302,7 +302,7 @@ export class TransformCache {
 
     // Check all dependency hashes
     for (const [dep, hash] of entry.dependencyHashes) {
-      const currentDepHash = getContentHash(dep);
+      const currentDepHash = getContentHash(dep, hash);
       if (currentDepHash !== hash) return false;
     }
 
@@ -477,9 +477,10 @@ interface ManifestEntry {
  * diagnostics (review findings #3/#15). "3": `code` has no type assertions
  * where it erased something, and `checked` is what to type-check. "4": entries
  * say which `// @ts-expect-error` comments accepted a macro's error. "5": entries
- * carry the imports that led to their dependencies.
+ * carry the imports that led to their dependencies. "6": the dependencies
+ * include the files that macros read.
  */
-const DISK_CACHE_VERSION = "5";
+const DISK_CACHE_VERSION = "6";
 
 let cachedTypesugarVersion: string | undefined;
 
@@ -606,14 +607,15 @@ export class DiskTransformCache {
    *
    * @param fileName - The source file path
    * @param contentHash - Hash of the source file content
-   * @param getDepHash - Function to get the current hash of a dependency
+   * @param getDepHash - Function to get the current hash of a dependency;
+   *   it is given the stored hash, whose form says how it was computed
    * @param leadsTo - Function to get the file an import leads to now
    * @returns The cached entry if valid, undefined otherwise
    */
   get(
     fileName: string,
     contentHash: string,
-    getDepHash: (dep: string) => string | undefined,
+    getDepHash: (dep: string, storedHash: string) => string | undefined,
     leadsTo: LeadsTo
   ): DiskCacheEntry | undefined {
     const manifestEntry = this.manifest.get(fileName);
@@ -647,7 +649,7 @@ export class DiskTransformCache {
       // Validate dependencies
       for (const dep of entry.dependencies) {
         const expectedHash = entry.dependencyHashes[dep];
-        const currentHash = getDepHash(dep);
+        const currentHash = getDepHash(dep, expectedHash);
         if (currentHash !== expectedHash) {
           this.stats.staleHits++;
           return undefined;

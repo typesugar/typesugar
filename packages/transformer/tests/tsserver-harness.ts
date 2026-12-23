@@ -55,7 +55,7 @@ export class TsServer {
   private child: ChildProcessWithoutNullStreams;
   private seq = 0;
   private buffer = Buffer.alloc(0);
-  private pending = new Map<number, (body: unknown) => void>();
+  private pending = new Map<number, (body: unknown, failure?: string) => void>();
   readonly logFile: string;
 
   constructor(root: string, probeDir: string) {
@@ -94,11 +94,15 @@ export class TsServer {
       const message = JSON.parse(this.buffer.subarray(start, start + length).toString()) as {
         type: string;
         request_seq?: number;
+        success?: boolean;
+        message?: string;
         body?: unknown;
       };
       this.buffer = this.buffer.subarray(start + length);
       if (message.type === "response" && message.request_seq !== undefined) {
-        this.pending.get(message.request_seq)?.(message.body);
+        // tsserver answers a request that threw with no body.
+        const failure = message.success === false ? (message.message ?? "failed") : undefined;
+        this.pending.get(message.request_seq)?.(message.body, failure);
         this.pending.delete(message.request_seq);
       }
     }
@@ -125,9 +129,10 @@ export class TsServer {
     const seq = this.send("semanticDiagnosticsSync", { file });
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no answer for ${file}`)), 60_000);
-      this.pending.set(seq, (body) => {
+      this.pending.set(seq, (body, failure) => {
         clearTimeout(timer);
-        resolve((body as ProtocolDiagnostic[]) ?? []);
+        if (failure !== undefined) reject(new Error(`tsserver failed: ${failure}`));
+        else resolve((body as ProtocolDiagnostic[]) ?? []);
       });
     });
   }

@@ -8,8 +8,10 @@
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
+import * as crypto from "crypto";
 import {
   globalExpansionTracker,
+  collectFileDependencies,
   globalRegistry,
   globalResolutionScope,
   scanImportsForScope,
@@ -99,6 +101,23 @@ import {
   resolveModuleFileName,
   type DiagnosticData,
 } from "@typesugar/core";
+
+/**
+ * Marks the stored hash of a file a macro read (PEP-067 Wave 1). Such a file
+ * is hashed from its bytes, not decoded text: `includeBytes` reads binary
+ * files, and decoding turns every invalid UTF-8 byte into the same U+FFFD.
+ */
+const READ_FILE_HASH_PREFIX = "read:";
+
+function readFileDependencyHash(fileName: string): string {
+  let bytes: Buffer;
+  try {
+    bytes = fs.readFileSync(fileName);
+  } catch {
+    return `${READ_FILE_HASH_PREFIX}<missing>`;
+  }
+  return READ_FILE_HASH_PREFIX + crypto.createHash("sha1").update(bytes).digest("hex");
+}
 
 // ---------------------------------------------------------------------------
 // Node-host macro transformer factory (PEP-056 Wave 4)
@@ -728,8 +747,18 @@ export interface TransformResult {
   changed: boolean;
   /** Macro expansion diagnostics */
   diagnostics: TransformDiagnostic[];
-  /** Dependencies (files this file imports) */
+  /**
+   * Dependencies: the project files this file imports (transitively), and
+   * the files its macros read while expanding (`ctx.addDependency`).
+   */
   dependencies?: Set<string>;
+  /**
+   * The subset of `dependencies` that macros read as files rather than
+   * import as modules. A host checks these on disk (by content or mtime)
+   * whatever their extension: tsserver never versions a file outside the
+   * program.
+   */
+  readFiles?: Set<string>;
   /** Individual expansion records (populated when trackExpansions is enabled) */
   expansions?: ExpansionRecord[];
   /**
@@ -1444,13 +1473,18 @@ export class TransformationPipeline {
       const diskCached = this.diskCache.get(
         normalizedFileName,
         contentHash,
-        (dep) => this.getContentHash(dep, true),
+        (dep, stored) => this.currentDependencyHash(dep, stored),
         this.leadsTo
       );
       if (diskCached) {
         // Restore dependencies from disk cache
         const dependencies = new Set(diskCached.dependencies);
         const { imports } = diskCached;
+        const readHashes = new Map(
+          Object.entries(diskCached.dependencyHashes).filter(([, hash]) =>
+            hash.startsWith(READ_FILE_HASH_PREFIX)
+          )
+        );
         // Parse source map from JSON string
         const sourceMap: RawSourceMap | null = diskCached.sourceMap
           ? (JSON.parse(diskCached.sourceMap) as RawSourceMap)
@@ -1476,6 +1510,7 @@ export class TransformationPipeline {
           // must not silently drop a macro error (review finding #15).
           diagnostics: (diskCached.diagnostics ?? []) as TransformDiagnostic[],
           dependencies,
+          readFiles: new Set(readHashes.keys()),
           ...(diskCached.expectedErrors ? { expectedErrors: diskCached.expectedErrors } : {}),
         };
 
@@ -1485,7 +1520,15 @@ export class TransformationPipeline {
         }
 
         // Populate in-memory cache (don't write back to disk)
-        this.cacheResult(normalizedFileName, result, contentHash, dependencies, imports, false);
+        this.cacheResult(
+          normalizedFileName,
+          result,
+          contentHash,
+          dependencies,
+          imports,
+          false,
+          readHashes
+        );
         if (this.verbose) {
           console.log(`[typesugar] Disk cache hit for ${normalizedFileName}`);
         }
@@ -1633,14 +1676,23 @@ export class TransformationPipeline {
 
     // Run macro transformer
     const transformerStart = PROFILING_ENABLED ? performance.now() : 0;
+    const readHashes = new Map<string, string>();
     const {
-      code: transformed,
-      map: transformMap,
-      checked,
-      diagnostics: rawMacroDiagnostics,
-      printMs,
-      expansions,
-    } = this.runMacroTransformer(sourceFile, codeForTransform);
+      result: {
+        code: transformed,
+        map: transformMap,
+        checked,
+        diagnostics: rawMacroDiagnostics,
+        printMs,
+        expansions,
+      },
+      files: macroReadFiles,
+    } = collectFileDependencies(
+      () => this.runMacroTransformer(sourceFile, codeForTransform),
+      // Hashed as the macro is about to read it: hashed any later, a save in
+      // between would store what the old contents gave as current.
+      (file) => readHashes.set(file, readFileDependencyHash(file))
+    );
 
     // Expanded with what other files say: their types, or what a function there
     // promises. An edit of one that nobody reported would leave a check out that
@@ -1655,6 +1707,11 @@ export class TransformationPipeline {
         this.isProgramOld(dependencies, reads.used.size > 0);
       if (isOutdated && !isRetry) return this.transformAfresh(fileName);
     }
+
+    // Files the macros read (includeStr, comptime fs, schema providers) are
+    // dependencies too: editing one re-expands this file (PEP-067 Wave 1).
+    // Added after the block above, which is about files of the Program.
+    for (const file of macroReadFiles) dependencies.add(file);
 
     // Macro diagnostics are positioned in `codeForTransform` (after the HKT
     // and comprehension rewrites, which shift text: +6 chars per `F<A>`,
@@ -1702,6 +1759,7 @@ export class TransformationPipeline {
       changed,
       diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
       dependencies,
+      readFiles: macroReadFiles,
       expansions,
       ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
     };
@@ -1712,7 +1770,15 @@ export class TransformationPipeline {
     }
 
     // Cache the result with dependencies
-    this.cacheResult(normalizedFileName, result, contentHash, dependencies, imports);
+    this.cacheResult(
+      normalizedFileName,
+      result,
+      contentHash,
+      dependencies,
+      imports,
+      true,
+      readHashes
+    );
 
     const totalMs = PROFILING_ENABLED ? performance.now() - transformStart : 0;
 
@@ -2446,7 +2512,7 @@ export class TransformationPipeline {
     const isValid = this.cache.isTransformedValid(
       fileName,
       contentHash,
-      (dep) => this.getContentHash(dep, true),
+      (dep, stored) => this.currentDependencyHash(dep, stored),
       this.leadsTo
     );
 
@@ -2458,7 +2524,7 @@ export class TransformationPipeline {
         this.resetProgram();
         // TypeScript would take over where the package's import led.
         const isUpgraded = [...old.dependencyHashes].some(
-          ([dep, hash]) => isManifest(dep) && this.getContentHash(dep, true) !== hash
+          ([dep, hash]) => isManifest(dep) && this.currentDependencyHash(dep, hash) !== hash
         );
         if (isUpgraded) this.oldProgram = null;
       }
@@ -2492,13 +2558,15 @@ export class TransformationPipeline {
     contentHash: string,
     dependencies: Set<string>,
     imports: readonly ResolvedImport[],
-    writeToDisk: boolean = true
+    writeToDisk: boolean = true,
+    /** Of the files that macros read: their hashes, taken no later than the read. */
+    readHashes: ReadonlyMap<string, string> = new Map()
   ): void {
     // Compute dependency hashes for validation
     const dependencyHashes = new Map<string, string>();
     for (const dep of dependencies) {
       // One that has gone since matches no hash, so the result isn't used again.
-      dependencyHashes.set(dep, this.getContentHash(dep) ?? "");
+      dependencyHashes.set(dep, readHashes.get(dep) ?? this.getContentHash(dep) ?? "");
     }
 
     this.cache.setTransformed(fileName, {
@@ -2535,6 +2603,19 @@ export class TransformationPipeline {
         imports
       );
     }
+  }
+
+  /**
+   * The current hash of a dependency, computed the same way as `stored` was:
+   * a file a macro read is hashed from its bytes on disk (the stored hash
+   * carries the `READ_FILE_HASH_PREFIX`), any other dependency through the
+   * reader. Checking the stored form, rather than keeping a set of read files,
+   * also works for a disk-cache entry written by an earlier process.
+   */
+  private currentDependencyHash(fileName: string, stored: string): string | undefined {
+    return stored.startsWith(READ_FILE_HASH_PREFIX)
+      ? readFileDependencyHash(fileName)
+      : this.getContentHash(fileName, true);
   }
 
   private getContentHash(fileName: string, fresh = false): string | undefined {
