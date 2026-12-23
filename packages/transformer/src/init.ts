@@ -9,6 +9,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
 import MagicString from "magic-string";
+import { TYPESCRIPT_SUPPORT_URL } from "@typesugar/core";
 import { findAiDir, scaffoldAiContext } from "./ai-context.js";
 import {
   findConfigProperty,
@@ -16,6 +17,7 @@ import {
   parseConfigFile,
   unwrapConfig,
 } from "./config-object.js";
+import { projectTypeScript, type ProjectTypeScript } from "./project-packages.js";
 
 interface PackageJson {
   name?: string;
@@ -27,7 +29,8 @@ interface PackageJson {
 interface DetectedStack {
   packageManager: "npm" | "pnpm" | "yarn" | "bun";
   bundler: "vite" | "webpack" | "esbuild" | "rollup" | "next" | "none";
-  hasTypeScript: boolean;
+  /** The project's TypeScript, if it has one. */
+  typescript?: ProjectTypeScript;
   hasTsConfig: boolean;
   hasTsPatch: boolean;
   configFile?: string;
@@ -233,7 +236,7 @@ export function detectStack(cwd: string): DetectedStack {
   return {
     packageManager,
     bundler,
-    hasTypeScript: "typescript" in allDeps,
+    typescript: projectTypeScript(cwd),
     hasTsConfig: fs.existsSync(path.join(cwd, "tsconfig.json")),
     hasTsPatch: "ts-patch" in allDeps,
     configFile: findBundlerConfig(cwd, bundler),
@@ -292,7 +295,17 @@ function getInstallCommand(
   }
 }
 
-export function patchTsConfig(cwd: string): boolean {
+/** The editor's plugin and ts-patch's. */
+const TSCONFIG_PLUGINS = [
+  { name: LANGUAGE_SERVICE_PLUGIN_NAME },
+  { transform: "@typesugar/transformer", type: "program" },
+];
+
+/**
+ * Write a tsconfig.json, or add typesugar's plugins to the one there. Without
+ * `withPlugins`, for a project whose TypeScript can't run them, neither gets any.
+ */
+export function patchTsConfig(cwd: string, withPlugins = true): boolean {
   const tsconfigPath = path.join(cwd, "tsconfig.json");
 
   if (!fs.existsSync(tsconfigPath)) {
@@ -307,10 +320,7 @@ export function patchTsConfig(cwd: string): boolean {
         declaration: true,
         outDir: "./dist",
         rootDir: "./src",
-        plugins: [
-          { name: LANGUAGE_SERVICE_PLUGIN_NAME },
-          { transform: "@typesugar/transformer", type: "program" },
-        ],
+        ...(withPlugins && { plugins: TSCONFIG_PLUGINS }),
       },
       include: ["src/**/*"],
     };
@@ -318,6 +328,8 @@ export function patchTsConfig(cwd: string): boolean {
     fs.writeFileSync(tsconfigPath, JSON.stringify(defaultTsConfig, null, 2));
     return true;
   }
+
+  if (!withPlugins) return true;
 
   try {
     const content = fs.readFileSync(tsconfigPath, "utf-8");
@@ -352,11 +364,11 @@ export function patchTsConfig(cwd: string): boolean {
     const hasTransformer = plugins.some((p) => p.transform === "@typesugar/transformer");
 
     if (!hasLanguageService) {
-      plugins.unshift({ name: LANGUAGE_SERVICE_PLUGIN_NAME });
+      plugins.unshift(TSCONFIG_PLUGINS[0]);
     }
 
     if (!hasTransformer) {
-      plugins.push({ transform: "@typesugar/transformer", type: "program" });
+      plugins.push(TSCONFIG_PLUGINS[1]);
     }
 
     fs.writeFileSync(tsconfigPath, JSON.stringify(tsconfig, null, 2));
@@ -722,15 +734,26 @@ console.log(\`JSON: \${JSON.stringify(user1.toJson())}\`);
 }
 
 /**
+ * Can the project's TypeScript run typesugar's editor plugin and ts-patch? Only
+ * 6 can. A version that isn't a number (`catalog:`) counts as one that can.
+ */
+function canRunPlugins(typescript: ProjectTypeScript | undefined): boolean {
+  return !typescript || !(typescript.major < 6 || typescript.major > 6);
+}
+
+/**
  * `runtime` lists every package `createExampleFile`'s file imports: a strict
  * package manager such as pnpm doesn't make a dependency's own dependencies
  * importable.
  */
 export function getPackagesForPersona(
   persona: Persona,
-  bundler: DetectedStack["bundler"]
+  bundler: DetectedStack["bundler"],
+  typescript?: ProjectTypeScript
 ): { runtime: string[]; dev: string[] } {
-  const dev: string[] = ["@typesugar/transformer", "ts-patch"];
+  const dev: string[] = ["@typesugar/transformer"];
+  if (canRunPlugins(typescript)) dev.push("ts-patch");
+  if (!typescript) dev.push("typescript@6");
 
   if (bundler !== "none") {
     dev.push("unplugin-typesugar");
@@ -818,9 +841,18 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
 
   info(`Package manager: ${COLORS.bright}${stack.packageManager}${COLORS.reset}`);
   info(`Bundler: ${COLORS.bright}${stack.bundler}${COLORS.reset}`);
-  info(`TypeScript: ${stack.hasTypeScript ? "yes" : "no"}`);
+  info(`TypeScript: ${stack.typescript?.version ?? "will be installed"}`);
   info(`tsconfig.json: ${stack.hasTsConfig ? "exists" : "will be created"}`);
-  info(`ts-patch: ${stack.hasTsPatch ? "installed" : "will be installed"}`);
+  const withPlugins = canRunPlugins(stack.typescript);
+  if (withPlugins) {
+    info(`ts-patch: ${stack.hasTsPatch ? "installed" : "will be installed"}`);
+  } else {
+    warn(
+      `Your editor and ts-patch can't run typesugar on TypeScript ${stack.typescript?.version}.`
+    );
+    log("  They need TypeScript 6, so init doesn't set them up. The typesugar commands and the");
+    log(`  bundler plugins work. See ${TYPESCRIPT_SUPPORT_URL}`);
+  }
 
   if (stack.configFile) {
     info(`Config file: ${stack.configFile}`);
@@ -850,7 +882,7 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
     options.persona ?? "app-developer"
   );
 
-  const packages = getPackagesForPersona(persona, stack.bundler);
+  const packages = getPackagesForPersona(persona, stack.bundler, stack.typescript);
 
   log("");
   header("Installation Plan");
@@ -887,13 +919,17 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
 
   header("Configuring project...");
 
-  if (patchTsConfig(cwd)) {
-    success("tsconfig.json configured with typesugar transformer");
+  if (patchTsConfig(cwd, withPlugins)) {
+    success(
+      withPlugins
+        ? "tsconfig.json configured with typesugar transformer"
+        : "tsconfig.json needs no changes"
+    );
   } else {
     warn("Could not patch tsconfig.json - please add the plugin manually");
   }
 
-  if (patchPackageJson(cwd)) {
+  if (withPlugins && patchPackageJson(cwd)) {
     success('Added "prepare" script for ts-patch');
   }
 
@@ -929,12 +965,14 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
   // a macro import.
   await scaffoldAiContextStep(cwd, aiMode);
 
-  header("Running ts-patch install...");
-  try {
-    execSync("npx ts-patch install -s", { cwd, stdio: "inherit" });
-    success("ts-patch installed");
-  } catch {
-    warn("ts-patch install failed - run manually: npx ts-patch install");
+  if (withPlugins) {
+    header("Running ts-patch install...");
+    try {
+      execSync("npx ts-patch install -s", { cwd, stdio: "inherit" });
+      success("ts-patch installed");
+    } catch {
+      warn("ts-patch install failed - run manually: npx ts-patch install");
+    }
   }
 
   header("✨ Setup complete!");

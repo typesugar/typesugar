@@ -46,10 +46,11 @@ their code (e.g. `regex\`...\``→`new RegExp("...")`). Macros import `typescrip
    Without this field your `./macros` entry exists but is never `require()`'d —
    nothing discovers it. See "Getting discovered" below for what happens next,
    which differs depending on whether you publish under the `@typesugar/` scope.
-4. **Keep `typescript` a peer dependency**, never a runtime dependency. `@typesugar/core`
-   is imported only by the `./macros` entry, so it can be a regular dependency (as in the
-   strings example below) or a peer dependency; either way, the `.` runtime entry must not
-   import it.
+4. **Keep `typescript` an optional peer dependency** (`">=6.0.0"`), never a runtime dependency:
+   typesugar gives your macros [its own TypeScript 6](../writing-macros/publishing-macros.md#your-macros-typescript).
+   `@typesugar/core` is imported only by the `./macros` entry, so it can be a regular
+   dependency (as in the strings example below) or a peer dependency; either way, the `.`
+   runtime entry must not import it.
 5. **Emit references to runtime symbols, don't inline them.** If your macro needs a
    helper at runtime, put the helper in the `.` runtime entry and have the macro emit
    an import to it (use `ctx.ensureImport(symbol, "your-pkg")`, or emit a bare
@@ -394,7 +395,7 @@ and document that dot-syntax requires the transformer.
       it, the compiler never discovers your macros at all (PEP-055).
 - [ ] If publishing outside the `@typesugar/` scope, your README mentions the
       one-time `typesugar approve-macros` step consumers will hit.
-- [ ] `typescript`/`@typesugar/core` are peer/dev deps, not runtime deps.
+- [ ] `typescript` (optional) and `@typesugar/core` are peer/dev deps, not runtime deps.
 - [ ] If you ship `@opaque` types: each type's companions are exported under the
       method names from the entry or subpath that declares the type (per-module output
       when two types' methods share a name).

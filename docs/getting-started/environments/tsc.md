@@ -226,7 +226,7 @@ that `tsc` runs the `transform` plugins in `tsconfig.json`. Use it only if you n
 unexpanded source.
 
 ```bash
-npm install --save-dev ts-patch
+npm install --save-dev ts-patch typescript@6   # it can't patch TypeScript 7
 npx ts-patch install
 ```
 

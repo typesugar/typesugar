@@ -120,6 +120,8 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
         true
       );
       expect(calls).toContain("npx ts-patch install -s");
+      // This project has no TypeScript, and its editor and ts-patch run one.
+      expect(calls.join("\n")).toMatch(/ typescript@6( |$)/m);
 
       // And it actually did the work.
       const tsconfig = fs.readFileSync(path.join(tmpDir, "tsconfig.json"), "utf-8");
@@ -127,6 +129,23 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
 
       // --no-ai was honored.
       expect(fs.existsSync(path.join(tmpDir, "AGENTS.md"))).toBe(false);
+    });
+
+    it("leaves out what can't run on TypeScript 7: ts-patch and the editor plugin", () => {
+      const manifest = path.join(tmpDir, "package.json");
+      const pkg = { name: "fixture", private: true, devDependencies: { typescript: "^7.1.2" } };
+      fs.writeFileSync(manifest, JSON.stringify(pkg));
+      const before = fs.readFileSync(path.join(tmpDir, "tsconfig.json"), "utf-8");
+
+      const { status, output } = runCli(["init", "--yes", "--no-ai"], tmpDir, pm.env);
+
+      expect(status, `init failed:\n${output}`).toBe(0);
+      expect(output).toContain("can't run typesugar on TypeScript ^7.1.2");
+      expect(pm.calls().some((c) => c.includes("@typesugar/transformer"))).toBe(true);
+      expect(pm.calls().filter((c) => /ts-patch|typescript@/.test(c))).toEqual([]);
+      // A `prepare` script that runs ts-patch would fail every `npm install`.
+      expect(JSON.parse(fs.readFileSync(manifest, "utf-8")).scripts).toBeUndefined();
+      expect(fs.readFileSync(path.join(tmpDir, "tsconfig.json"), "utf-8")).toBe(before);
     });
 
     it("fails, and configures nothing, when a package install fails", () => {

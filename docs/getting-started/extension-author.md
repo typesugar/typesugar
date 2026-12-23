@@ -342,10 +342,16 @@ my-macros/
   },
   "peerDependencies": {
     "@typesugar/core": ">=0.4.0",
-    "typescript": ">=6.0.0 <7.0.0"
+    "typescript": ">=6.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": { "optional": true }
   }
 }
 ```
+
+The project's `typescript` can be 7: typesugar gives your macros
+[its own TypeScript 6](../writing-macros/publishing-macros.md#your-macros-typescript).
 
 ### Key Points
 

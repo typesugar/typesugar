@@ -65,7 +65,10 @@ my-macro-package/
   "keywords": ["typesugar", "macro", "typescript"],
   "peerDependencies": {
     "@typesugar/core": ">=0.4.0",
-    "typescript": ">=6.0.0 <7.0.0"
+    "typescript": ">=6.0.0"
+  },
+  "peerDependenciesMeta": {
+    "typescript": { "optional": true }
   },
   "devDependencies": {
     "@typesugar/core": "^0.4.0",
@@ -80,6 +83,18 @@ my-macro-package/
 
 The `typesugar.macros` field is what makes the transformer load your `./macros` entry.
 See [Getting Discovered](#getting-discovered).
+
+### Your macros' TypeScript
+
+A user's project can be on TypeScript 7, which has no compiler API for macros. So typesugar gives
+your macros its own TypeScript 6: `import * as ts from "typescript"` in the macros entry, and in the
+files it loads, finds that one.
+
+- **Keep the peer dependency optional, and don't exclude 7.** With `<7.0.0`, npm refuses to install
+  your package in a project on 7. The peer is for the places where macros still load the project's
+  TypeScript: Node.js before 22.15, and typesugar's VS Code extension.
+- **Bundle any library that loads `typescript`,** such as a code printer. It isn't a macro package,
+  so it would find the project's.
 
 ### tsconfig.json
 
@@ -298,7 +313,7 @@ myMacro(x); // → (x) + (x)
 
 ## Requirements
 
-- TypeScript 6
+- TypeScript 6 or 7
 - @typesugar/core and the typesugar transformer
 ````
 
@@ -438,7 +453,10 @@ placeholders throw at runtime.
 // Good: peerDependency (the user's install provides it)
 "peerDependencies": {
   "@typesugar/core": ">=0.4.0",
-  "typescript": ">=6.0.0 <7.0.0"
+  "typescript": ">=6.0.0"
+},
+"peerDependenciesMeta": {
+  "typescript": { "optional": true }
 }
 ```
 

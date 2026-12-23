@@ -13,8 +13,8 @@ Write code, see transformed output, and run examples — all in your browser.
 You need:
 
 - **Node.js 22.12 or later.**
-- **TypeScript 6:** `npm install --save-dev typescript@6`. `typescript@latest` is 7.x, which
-  typesugar [doesn't fully support yet](./troubleshooting.md#typescript-7).
+- **TypeScript 6 or 7.** If you have neither, take 6 (`npm install --save-dev typescript@6`):
+  [most editors need it](./troubleshooting.md#typescript-7) to run typesugar.
 - **`"type": "module"` in `package.json`.** A project made with `npm init -y` and `tsc --init`
   lacks it and fails with TS1295 on every `import` and `export`; `npm pkg set type=module`
   fixes it.
@@ -28,7 +28,7 @@ npx typesugar init
 `init` detects your stack (package manager, bundler, TypeScript), installs the
 packages, configures `tsconfig.json` (the transformer **and** the editor plugin),
 patches your bundler config, and drops a runnable example at
-`src/typesugar-example.ts`. It also installs `ts-patch` and adds a
+`src/typesugar-example.ts`. In a project on TypeScript 6 it also installs `ts-patch` and adds a
 `"prepare": "ts-patch install -s"` script; you only need those if you build with a
 patched `tsc` (see [Build](#how-typesugar-works) below), and can remove them otherwise.
 

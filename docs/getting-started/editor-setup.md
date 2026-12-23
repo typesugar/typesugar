@@ -48,6 +48,10 @@ server's environment), which logs what it does to the TypeScript server log.
 TypeScript 7 (the native port) has no tsserver plugin API, so typesugar's editor support doesn't
 work with it yet. The editor has to run TypeScript 6: on another version, the plugin refuses to
 load and [says so](./troubleshooting.md#typescript-7).
+
+In a project whose `typescript` is 7, the editor has to run a TypeScript 6 of its own. In VS Code
+with typesugar's extension, choose VS Code's version with "TypeScript: Select TypeScript Version".
+vtsls can do it with a [global plugin](#neovim). For other editors, use TypeScript 6 in the project.
 :::
 
 ## VS Code / Cursor

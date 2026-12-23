@@ -6,9 +6,9 @@
 
 import * as fs from "fs";
 import * as path from "path";
-import { createRequire } from "module";
+import * as nodeModule from "module";
 import * as ts from "typescript";
-import { TYPESCRIPT_SUPPORT_URL } from "@typesugar/core";
+import { config, TYPESCRIPT_SUPPORT_URL } from "@typesugar/core";
 import { macroTransformerFactory } from "./pipeline.js";
 import {
   KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES,
@@ -19,6 +19,13 @@ import {
   findConfig,
   loadsTypesugarPlugin,
 } from "./init.js";
+import {
+  findInstalledPackage,
+  findProjectTypeScript,
+  projectTypeScript,
+  readPackageJson,
+  selfAndAncestors,
+} from "./project-packages.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
 import { parseTsConfig } from "./tsconfig-utils.js";
 
@@ -39,52 +46,6 @@ function readTsConfigPlugins(
   const plugins = (parseTsConfig(tsconfigPath).options.plugins ??
     []) as unknown as TsConfigPlugin[];
   return { plugins };
-}
-
-type PackageJson = {
-  name?: string;
-  version?: string;
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-  scripts?: Record<string, string>;
-};
-
-function readPackageJson(dir: string): PackageJson | undefined {
-  try {
-    return JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8"));
-  } catch {
-    return undefined;
-  }
-}
-
-/** `cwd` and every directory above it, nearest first. */
-function* selfAndAncestors(cwd: string): Generator<string> {
-  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
-    yield dir;
-    if (dir === path.dirname(dir)) return;
-  }
-}
-
-/**
- * The directory of package `name` as Node finds it from `cwd`. In a workspace
- * it is often in the root's `node_modules`, declared only by the root.
- */
-function findInstalledPackage(cwd: string, name: string): string | undefined {
-  for (const dir of selfAndAncestors(cwd)) {
-    const candidate = path.join(dir, "node_modules", name);
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  return undefined;
-}
-
-/**
- * The directory of the project's own TypeScript. In a project without one, npm can put the
- * package that typesugar's packages have under that name (`packages/typescript`) in its place;
- * that is not the project's.
- */
-function findProjectTypeScript(cwd: string): string | undefined {
-  const dir = findInstalledPackage(cwd, "typescript");
-  return dir && readPackageJson(dir)?.name === "@typesugar/typescript" ? undefined : dir;
 }
 
 /** Can the project use package `name`: declared in its package.json, or installed where Node finds it? */
@@ -216,61 +177,87 @@ function listsEditorPlugin(cwd: string): boolean {
   );
 }
 
+/** What runs typesugar inside the project's own TypeScript, which must then be 6. */
+function needsTypeScript6(cwd: string): string[] {
+  return [
+    ...(listsEditorPlugin(cwd) ? ["your editor"] : []),
+    ...(usesPatchedTsc(cwd) ? ["ts-patch"] : []),
+    ...(hasPackage(cwd, "ts-loader") ? ["ts-loader"] : []),
+  ];
+}
+
 /**
  * typesugar checks and builds with its own TypeScript 6, whatever the project
  * has. The project's version matters where typesugar runs inside it (the
- * editor, ts-patch), and because `tsc` should agree with `typesugar check`.
- * Prefers the installed version over the declared range, since `^6.0.0` and
- * `latest` say less.
+ * editor, ts-patch, ts-loader). Before 6, `tsc` also has other defaults than
+ * `typesugar check`, so their errors differ.
  */
 export function checkTypeScript(cwd: string): DiagnosticCheck {
   const name = "TypeScript version";
   const fix = "npm install --save-dev typescript@6";
-  const pkgPath = path.join(cwd, "package.json");
   // checkPackageJson reports a missing package.json.
-  if (!fs.existsSync(pkgPath)) return { name, status: "skip", message: "No package.json" };
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
+  if (!fs.existsSync(path.join(cwd, "package.json"))) {
+    return { name, status: "skip", message: "No package.json" };
+  }
+  if (!readPackageJson(cwd)) {
+    return { name, status: "fail", message: "Could not parse package.json" };
+  }
 
-    const installedDir = findProjectTypeScript(cwd);
-    const installed = installedDir && readPackageJson(installedDir)?.version;
-    // Not installed yet: judge the declared range.
-    const version = installed ?? allDeps.typescript;
-    if (!version) {
-      if (!listsEditorPlugin(cwd)) {
-        return { name, status: "pass", message: "none in the project; typesugar has its own" };
-      }
-      return {
-        name,
-        status: "warn",
-        message:
-          "None in the project. typesugar has its own, but the editor plugin in tsconfig.json " +
-          "runs in the project's (the VS Code extension has its own copy)",
-        fix,
-      };
+  const own = projectTypeScript(cwd);
+  if (!own) {
+    if (!listsEditorPlugin(cwd)) {
+      return { name, status: "pass", message: "none in the project; typesugar has its own" };
     }
-
-    // `latest` (and `next`) install TypeScript 7 since July 2026.
-    const match = /(\d+)/.exec(version);
-    const major = match ? parseInt(match[1], 10) : /^(latest|next)$/.test(version) ? 7 : NaN;
-    if (major === 6) return { name, status: "pass", message: `v${version}` };
     return {
       name,
       status: "warn",
       message:
-        `The project has TypeScript ${version}, and typesugar uses its own TypeScript 6: its ` +
-        `errors can differ from tsc's, and its editor plugin and ts-patch need TypeScript 6. ` +
-        `See ${TYPESCRIPT_SUPPORT_URL}`,
+        "None in the project. typesugar has its own, but the editor plugin in tsconfig.json " +
+        "runs in the project's (the VS Code extension has its own copy)",
       fix,
     };
-  } catch {
-    return {
-      name,
-      status: "fail",
-      message: "Could not parse package.json",
-    };
   }
+
+  const { version, major } = own;
+  if (major === 6) return { name, status: "pass", message: `v${version}` };
+  const needs = needsTypeScript6(cwd);
+  if (major > 6 && needs.length === 0) {
+    return { name, status: "pass", message: `${version}; typesugar runs on its own TypeScript 6` };
+  }
+  const reasons = [
+    ...(major < 6 ? ["its errors differ from tsc's"] : []),
+    ...(needs.length > 0 ? [`${needs.join(" and ")} can't run typesugar on ${version}`] : []),
+  ];
+  return {
+    name,
+    status: "warn",
+    message:
+      `The project has TypeScript ${version}, and typesugar uses its own TypeScript 6` +
+      `${reasons.length > 0 ? `: ${reasons.join(", and ")}` : ""}. See ${TYPESCRIPT_SUPPORT_URL}`,
+    fix,
+  };
+}
+
+/**
+ * Before Node.js 22.15 (and in 23.0 to 23.4), macro packages from outside
+ * typesugar load the project's TypeScript, and 7 has nothing for them
+ * (see macro-typescript.ts).
+ */
+export function checkMacroPackageTypeScript(
+  cwd: string,
+  hasHooks = "registerHooks" in nodeModule
+): DiagnosticCheck {
+  const name = "Macro packages from outside typesugar";
+  const approved = config.get<string[]>("security.allowedMacroPackages") ?? [];
+  if (approved.length === 0) return { name, status: "skip", message: "None approved" };
+  const own = projectTypeScript(cwd);
+  if (hasHooks || !own || own.major < 7) return { name, status: "pass", message: "" };
+  return {
+    name,
+    status: "warn",
+    message: `On Node.js ${process.version} they can't run in a project on TypeScript ${own.version}. See ${TYPESCRIPT_SUPPORT_URL}`,
+    fix: "Update Node.js to 22.15, 23.5 or later",
+  };
 }
 
 function checkTsConfig(cwd: string): DiagnosticCheck {
@@ -367,9 +354,9 @@ function fixForUnfindableEditorPlugin(cwd: string, plugin: string): string | und
   if (process.versions.pnp) return undefined;
   let typescriptDir: string;
   try {
-    const manifest = createRequire(path.join(cwd, "package.json")).resolve(
-      "typescript/package.json"
-    );
+    const manifest = nodeModule
+      .createRequire(path.join(cwd, "package.json"))
+      .resolve("typescript/package.json");
     typescriptDir = path.dirname(fs.realpathSync(manifest));
   } catch {
     return undefined;
@@ -436,6 +423,14 @@ export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
     );
 
     if (listed.length === 0) {
+      if ((projectTypeScript(cwd)?.major ?? 6) > 6) {
+        return {
+          name: "Language service plugin configured",
+          status: "skip",
+          message:
+            "It can't run on the project's TypeScript (the VS Code extension has its own copy)",
+        };
+      }
       return {
         name: "Language service plugin configured",
         status: "warn",
@@ -517,6 +512,15 @@ export function checkTsPatch(cwd: string): DiagnosticCheck {
 export function checkTsPatchActive(cwd: string): DiagnosticCheck {
   const tsDir = findProjectTypeScript(cwd);
   const tsPath = tsDir && path.join(tsDir, "lib", "typescript.js");
+  const own = projectTypeScript(cwd);
+  if (own && own.major > 6 && usesPatchedTsc(cwd)) {
+    return {
+      name: "ts-patch active",
+      status: "fail",
+      message: `ts-patch can't patch TypeScript ${own.version}`,
+      fix: "npm install --save-dev typescript@6, or build with `typesugar build`",
+    };
+  }
 
   if (!tsPath || !fs.existsSync(tsPath)) {
     return {
@@ -764,7 +768,7 @@ export function checkMacroRegistration(cwd: string): DiagnosticCheck {
   // which doesn't exist in this ESM bin, so it was always skipped.
   let projectRequire: NodeRequire;
   try {
-    projectRequire = createRequire(path.join(cwd, "package.json"));
+    projectRequire = nodeModule.createRequire(path.join(cwd, "package.json"));
     projectRequire.resolve("@typesugar/core");
   } catch {
     return {
@@ -826,7 +830,7 @@ export function tryMacroExpansion(cwd: string, verbose: boolean): DiagnosticChec
     }
 
     try {
-      createRequire(path.join(cwd, "package.json")).resolve("typesugar");
+      nodeModule.createRequire(path.join(cwd, "package.json")).resolve("typesugar");
     } catch {
       return { name, status: "skip", message: "typesugar is not installed in this project" };
     }
@@ -918,6 +922,7 @@ export async function runDoctor(verbose: boolean): Promise<void> {
   const checks: DiagnosticCheck[] = [
     checkPackageJson(cwd),
     checkTypeScript(cwd),
+    checkMacroPackageTypeScript(cwd),
     checkTsConfig(cwd),
     checkTransformerPackage(cwd),
     checkTransformerPlugin(cwd),

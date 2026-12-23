@@ -4,8 +4,8 @@ You want to use typesugar features directly in your application or library. This
 
 ## Quick Setup
 
-You need Node.js 22.12 or later and TypeScript 6. `typescript@latest` is 7.x, which typesugar
-[doesn't fully support yet](./troubleshooting.md#typescript-7):
+You need Node.js 22.12 or later, and TypeScript 6 or 7. If you have neither, take 6:
+[most editors need it](./troubleshooting.md#typescript-7) to run typesugar.
 
 ```bash
 npm install --save-dev typescript@6
