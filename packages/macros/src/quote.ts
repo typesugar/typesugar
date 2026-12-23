@@ -32,7 +32,12 @@
 import * as ts from "typescript";
 import { MacroContext } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
-import { cloneNodeDeep, getPrinter, getDummySourceFile } from "@typesugar/core";
+import {
+  cloneNodeDeep,
+  forEachDescendant,
+  getDummySourceFile,
+  isSyntheticNode,
+} from "@typesugar/core";
 import { needsParentheses } from "./syntax-macro.js";
 
 // =============================================================================
@@ -111,7 +116,7 @@ export function quote(
   ctx: MacroContext
 ): (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => ts.Expression {
   return (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => {
-    const code = assembleSpliceTemplate(strings, splices, ctx);
+    const code = assembleSpliceTemplate(strings, splices, ctx, "const __expr__ = ");
     try {
       return ctx.parseExpression(code);
     } catch (e) {
@@ -138,7 +143,7 @@ export function quoteStatements(
   ctx: MacroContext
 ): (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => ts.Statement[] {
   return (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => {
-    const code = assembleSpliceTemplate(strings, splices, ctx);
+    const code = assembleSpliceTemplate(strings, splices, ctx, "");
     try {
       return ctx.parseStatements(code);
     } catch (e) {
@@ -162,7 +167,7 @@ export function quoteType(
   ctx: MacroContext
 ): (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => ts.TypeNode {
   return (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => {
-    const code = assembleSpliceTemplate(strings, splices, ctx);
+    const code = assembleSpliceTemplate(strings, splices, ctx, "type __T__ = ");
     try {
       return parseTypeNode(code);
     } catch (e) {
@@ -192,7 +197,7 @@ export function quoteBlock(
   ctx: MacroContext
 ): (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => ts.Block {
   return (strings: TemplateStringsArray, ...splices: QuoteSplice[]) => {
-    const code = assembleSpliceTemplate(strings, splices, ctx);
+    const code = assembleSpliceTemplate(strings, splices, ctx, "");
     try {
       const stmts = ctx.parseStatements(code);
       return ts.factory.createBlock(stmts, true);
@@ -214,45 +219,129 @@ export function quoteBlock(
  * Each splice value is converted to its source text representation:
  * - ts.Node → printed via ts.Printer
  * - string → used as-is (treated as source code text)
- * - number/boolean → converted to literal text
+ * - number/boolean → converted to literal text; a negative number is
+ *   parenthesised where the template would split it
  * - ts.Expression → printed, parenthesised unless it is a primary expression
+ * - ts.TypeNode → printed; a union, function type or other compound type is
+ *   parenthesised where the template would split it
  * - IdentSplice / RawSplice → the name, verbatim (no hygiene for either)
  * - SpreadSplice → statements joined with newlines
+ *
+ * `prefix` is the text that puts the template in the position it is parsed in.
  */
 function assembleSpliceTemplate(
   strings: TemplateStringsArray,
   splices: QuoteSplice[],
-  ctx: MacroContext
+  ctx: MacroContext,
+  prefix: string
 ): string {
-  const printer = getPrinter();
   const sourceFile = ctx.sourceFile ?? getDummySourceFile();
-  const parts: string[] = [];
+  const texts = splices.slice(0, strings.length).map((s) => spliceToString(s, sourceFile));
+  const splittable = texts.flatMap((_, i) => (canBeSplit(splices[i]) ? [i] : []));
+  const wrapped = new Set<number>();
 
-  for (let i = 0; i < strings.length; i++) {
-    parts.push(strings[i]);
+  const assemble = (): { code: string; starts: number[] } => {
+    let code = "";
+    const starts: number[] = [];
+    strings.forEach((text, i) => {
+      code += text;
+      if (i >= texts.length) return;
+      starts.push(code.length);
+      code += wrapped.has(i) ? `(${texts[i]})` : texts[i];
+    });
+    return { code, starts };
+  };
+  const parse = (): { nodeAt: (i: number) => ts.Node | undefined } => {
+    const { code, starts } = assemble();
+    const file = parseProbe(`${prefix}${code};`);
+    return {
+      nodeAt: (i) => {
+        const start = prefix.length + starts[i];
+        const end = start + texts[i].length + (wrapped.has(i) ? 2 : 0);
+        return file && findWholeNode(file, start, end, splices[i]);
+      },
+    };
+  };
 
-    if (i < splices.length) {
-      const splice = splices[i];
-      parts.push(spliceToString(splice, printer, sourceFile));
+  if (splittable.length === 0) return assemble().code;
+  const plain = parse();
+  const split = splittable.filter((i) => !plain.nodeAt(i));
+  split.forEach((i) => wrapped.add(i));
+  for (const i of split) {
+    const group = parse().nodeAt(i);
+    wrapped.delete(i);
+    // Parentheses that don't group (text in a string, the arguments of a call)
+    // would change the template's meaning instead of keeping the splice's.
+    const canGroup =
+      group && (ts.isParenthesizedExpression(group) || ts.isParenthesizedTypeNode(group));
+    if (canGroup && !parse().nodeAt(i)) wrapped.add(i);
+  }
+  return assemble().code;
+}
+
+/** The template parsed, undefined when it has a syntax error. */
+function parseProbe(code: string): ts.SourceFile | undefined {
+  const file = ts.createSourceFile("__quote_probe__.ts", code, ts.ScriptTarget.Latest);
+  const { parseDiagnostics } = file as unknown as { parseDiagnostics?: unknown[] };
+  return parseDiagnostics && parseDiagnostics.length > 0 ? undefined : file;
+}
+
+/**
+ * The node that covers exactly `start`..`end` of `file`. Members of a union
+ * spliced among other members of a union (or an intersection's) count as whole.
+ */
+function findWholeNode(
+  file: ts.SourceFile,
+  start: number,
+  end: number,
+  splice: QuoteSplice
+): ts.Node | undefined {
+  const startsHere = (n: ts.Node): boolean => n.pos <= start && n.getStart(file) === start;
+
+  let node: ts.Node | undefined = file;
+  while (node) {
+    if (startsHere(node) && node.end === end) return node;
+    const parent: ts.Node = node;
+    node = ts.forEachChild(parent, (c) => (c.pos <= start && c.end >= end ? c : undefined));
+    if (!node && isNode(splice) && parent.kind === splice.kind) {
+      if (ts.isUnionTypeNode(parent) || ts.isIntersectionTypeNode(parent)) {
+        const whole = parent.types.some(startsHere) && parent.types.some((t) => t.end === end);
+        return whole ? parent : undefined;
+      }
     }
   }
+  return undefined;
+}
 
-  return parts.join("");
+/**
+ * Whether an operator beside `splice` could bind to part of its text:
+ * `string | number` before `[]`, `-1` after `-`. Expressions are not covered:
+ * spliceToString parenthesises them itself.
+ */
+function canBeSplit(splice: QuoteSplice): boolean {
+  if (typeof splice === "number") return splice < 0;
+  if (!isNode(splice)) return false;
+  return (
+    ts.isUnionTypeNode(splice) ||
+    ts.isIntersectionTypeNode(splice) ||
+    ts.isFunctionTypeNode(splice) ||
+    ts.isConstructorTypeNode(splice) ||
+    ts.isConditionalTypeNode(splice) ||
+    ts.isTypeOperatorNode(splice) ||
+    ts.isInferTypeNode(splice)
+  );
 }
 
 /**
  * Convert a splice value to its source text representation.
  */
-function spliceToString(
-  splice: QuoteSplice,
-  printer: ts.Printer,
-  sourceFile: ts.SourceFile
-): string {
+function spliceToString(splice: QuoteSplice, sourceFile: ts.SourceFile): string {
+  const print = (node: ts.Node, hint = ts.EmitHint.Unspecified): string =>
+    printSpliced(node, hint, sourceFile);
+
   // Handle our custom splice wrapper types
   if (splice instanceof SpreadSplice) {
-    return splice.nodes
-      .map((s) => printer.printNode(ts.EmitHint.Unspecified, s, sourceFile))
-      .join("\n");
+    return splice.nodes.map((s) => print(s)).join("\n");
   }
 
   if (splice instanceof IdentSplice) {
@@ -278,28 +367,46 @@ function spliceToString(
 
   // TypeScript AST nodes
   if (isNode(splice)) {
-    // Determine the appropriate emit hint
-    if (ts.isStatement(splice)) {
-      return printer.printNode(ts.EmitHint.Unspecified, splice, sourceFile);
-    }
-    if (ts.isExpression(splice)) {
-      const text = printer.printNode(ts.EmitHint.Expression, splice, sourceFile);
+    if (!ts.isStatement(splice) && ts.isExpression(splice)) {
+      const text = print(splice, ts.EmitHint.Expression);
       // A spliced expression is one operand: `${a + b} * 2` must not
       // become `a + b * 2` (deep review #12a).
       return needsParentheses(splice) ? `(${text})` : text;
     }
-    // Type nodes, identifiers, etc.
-    return printer.printNode(ts.EmitHint.Unspecified, splice, sourceFile);
+    return print(splice);
   }
 
   // Array of statements
   if (Array.isArray(splice)) {
-    return (splice as ts.Statement[])
-      .map((s) => printer.printNode(ts.EmitHint.Unspecified, s, sourceFile))
-      .join("\n");
+    return (splice as ts.Statement[]).map((s) => print(s)).join("\n");
   }
 
   return String(splice);
+}
+
+const splicePrinter = ts.createPrinter({ removeComments: true });
+
+/**
+ * Print `node` for a template of `sourceFile`. The printer reads literal text
+ * and comments at a node's offsets from the file it is given, so a tree that
+ * holds nodes of another file is printed from a copy without positions.
+ * Comments are left out: one before the node would end a `return` in front of it.
+ */
+function printSpliced(node: ts.Node, hint: ts.EmitHint, sourceFile: ts.SourceFile): string {
+  const own = ts.getOriginalNode(sourceFile);
+  let foreign = false;
+  forEachDescendant(node, (n) => {
+    foreign ||= !isSyntheticNode(n) && fileOf(n) !== own;
+    return !foreign;
+  });
+  return splicePrinter.printNode(hint, foreign ? cloneNodeDeep(node) : node, sourceFile);
+}
+
+/** The file `node`, or the node it is an updated copy of, was parsed from. */
+function fileOf(node: ts.Node): ts.SourceFile | undefined {
+  let n: ts.Node | undefined = ts.getOriginalNode(node);
+  while (n && !ts.isSourceFile(n)) n = n.parent;
+  return n;
 }
 
 /**

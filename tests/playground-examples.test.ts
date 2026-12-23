@@ -9,13 +9,12 @@
  * 1. Parse and transform without errors OR warnings
  * 2. Produce visibly different output (macros fire)
  * 3. Contain expected macro artifacts in the transformed code
- * 4. All expected macros are registered (no silent fallbacks)
- * 5. Transformed code EXECUTES without runtime errors (same as browser playground)
+ * 4. Transformed code EXECUTES without runtime errors (same as browser playground)
  */
 
 import { describe, it, expect, beforeAll } from "vitest";
 import { transformCode } from "@typesugar/transformer";
-import { globalRegistry, type MethodInlinePattern } from "@typesugar/core";
+import type { MethodInlinePattern } from "@typesugar/core";
 import { AMBIENT_DECLARATIONS } from "../api/playground-declarations.js";
 import * as ts from "typescript";
 import * as fs from "fs";
@@ -23,7 +22,7 @@ import * as path from "path";
 import * as vm from "vm";
 
 // Force-load ALL macro packages — same as api/compile.ts.
-// These side-effect imports register macros with globalRegistry.
+// These side-effect imports register their macros.
 import "@typesugar/macros";
 import "@typesugar/std";
 import "@typesugar/fp";
@@ -96,7 +95,6 @@ provideTypeRewriteForFile({
     ["of", { kind: "identity" }],
     ["some", { kind: "identity" }],
     ["none", { kind: "constant", value: "null" }],
-    ["fromNullable", { kind: "identity" }],
   ]),
   transparent: true,
 });
@@ -187,52 +185,6 @@ function stripComments(code: string): string {
     })
     .join("\n");
 }
-
-// ============================================================================
-// Tier 0: Macro registration (must pass before any transform tests)
-// ============================================================================
-
-const EXPECTED_MACROS: ReadonlyArray<{ name: string; from: string }> = [
-  { name: "assert", from: "@typesugar/testing" },
-  { name: "typeAssert", from: "@typesugar/testing" },
-  { name: "assertType", from: "@typesugar/testing" },
-  { name: "forAll", from: "@typesugar/testing" },
-  { name: "assertSnapshot", from: "@typesugar/testing" },
-  { name: "match", from: "@typesugar/std" },
-  { name: "letYield", from: "@typesugar/std" },
-  { name: "parYield", from: "@typesugar/std" },
-  { name: "comptime", from: "typesugar" },
-  { name: "staticAssert", from: "typesugar" },
-  { name: "typeclass", from: "typesugar" },
-  { name: "typeInfo", from: "typesugar" },
-  { name: "erased", from: "@typesugar/erased" },
-  { name: "grammar", from: "@typesugar/parser" },
-  { name: "transformInto", from: "@typesugar/mapper" },
-  { name: "lazy", from: "@typesugar/fusion" },
-  { name: "units", from: "@typesugar/units" },
-  { name: "sql", from: "@typesugar/sql" },
-];
-
-describe("macro registration", () => {
-  it("all expected macros are registered (no silent fallbacks)", () => {
-    const registered = new Set(globalRegistry.getAll().map((m) => m.name));
-    const missing = EXPECTED_MACROS.filter((m) => !registered.has(m.name));
-    if (missing.length > 0) {
-      const list = missing.map((m) => `  - ${m.name} (from ${m.from})`).join("\n");
-      // In vitest, side-effect imports may resolve @typesugar/core to a
-      // different singleton than the test's globalRegistry.  The macros still
-      // work at transform time (the transformer resolves them via its own
-      // module resolution), but we can't verify registration in the test
-      // process.  Log a warning instead of failing.
-      console.warn(
-        `[playground-test] ${missing.length} macros not in test globalRegistry ` +
-          `(OK if transform tests pass):\n${list}`
-      );
-    }
-    // At minimum, verify the registry itself is functional
-    expect(registered.size).toBeGreaterThan(0);
-  });
-});
 
 // ============================================================================
 // Tier 1: Discovery

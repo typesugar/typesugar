@@ -234,3 +234,86 @@ describe("future version rejection", () => {
     expect(codec.decodeAny(currentData)).toEqual({ name: "Bob" });
   });
 });
+
+describe("migration input", () => {
+  const codec = createJsonCodec<{ known: string; addedInV2: number }>(
+    defineSchema("Extra", {
+      version: 2,
+      fields: [
+        { name: "known", type: "string" },
+        { name: "addedInV2", type: "number", since: 2, defaultValue: 0 },
+      ],
+    })
+  );
+
+  it("reads data without __v as version 1", () => {
+    expect(codec.decodeAny('{"known":"hello"}')).toEqual({ known: "hello", addedInV2: 0 });
+  });
+
+  it("keeps fields the schema doesn't declare", () => {
+    expect(codec.decodeAny('{"known":"hello","unknownField":"mystery"}')).toEqual({
+      known: "hello",
+      addedInV2: 0,
+      unknownField: "mystery",
+    });
+  });
+});
+
+describe("values JSON can't represent", () => {
+  const codec = createJsonCodec<{ value: number }>(
+    defineSchema("N", { version: 1, fields: [{ name: "value", type: "number" }] })
+  );
+
+  it.each([NaN, Infinity, -Infinity])("decodes %s as null", (value) => {
+    expect(codec.decode(codec.encode({ value })).value).toBeNull();
+  });
+
+  it("decodes -0 as 0", () => {
+    expect(Object.is(codec.decode(codec.encode({ value: -0 })).value, 0)).toBe(true);
+  });
+});
+
+describe("hostile and malformed input", () => {
+  const codec = createJsonCodec<{ data: string }>(
+    defineSchema("T", { version: 1, fields: [{ name: "data", type: "string" }] })
+  );
+
+  it("does not let a __proto__ key change any prototype", () => {
+    const decoded = codec.decode('{"__v":1,"data":"safe","__proto__":{"polluted":true}}');
+    expect((decoded as any).polluted).toBeUndefined();
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+    expect(({} as any).polluted).toBeUndefined();
+  });
+
+  it("does not let a __proto__ key change any prototype during migration", () => {
+    const migrating = createJsonCodec<{ b: string }>(
+      defineSchema("T", {
+        version: 2,
+        fields: [{ name: "b", type: "string", renamed: { version: 2, oldName: "a" } }],
+      })
+    );
+    const decoded = migrating.decodeAny('{"a":"x","__proto__":{"polluted":true}}');
+    expect(decoded.b).toBe("x");
+    expect(Object.getPrototypeOf(decoded)).toBe(Object.prototype);
+    expect(({} as any).polluted).toBeUndefined();
+  });
+
+  it("does not let a constructor key reach Object.prototype", () => {
+    const decoded = codec.decode('{"__v":1,"data":"x","constructor":{"prototype":{"evil":true}}}');
+    expect(decoded.data).toBe("x");
+    expect(({} as any).evil).toBeUndefined();
+  });
+
+  it.each(["", "{incomplete", '{"__v":1,"data":"x"}extra'])("rejects %j", (input) => {
+    expect(() => codec.decode(input)).toThrow(SyntaxError);
+  });
+
+  it("names the field that holds a malformed bigint", () => {
+    const big = createJsonCodec<{ total: bigint }>(
+      defineSchema("B", { version: 1, fields: [{ name: "total", type: "bigint" }] })
+    );
+    expect(() => big.decode('{"__v":1,"total":"abc"}')).toThrow(
+      'Field "total": invalid bigint string "abc"'
+    );
+  });
+});

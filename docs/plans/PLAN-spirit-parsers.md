@@ -22,7 +22,7 @@ For how typesugar actually works today, see the [guides](/guides/).
 
 ## Status: PHASE 1 IMPLEMENTED
 
-Phase 1 (runtime combinators + grammar DSL + tagged template macro) is implemented in `packages/parser/`. Phase 2 (compile-time inlined parser generation) is future work.
+Phase 1 (runtime combinators + grammar DSL + tagged template macro) is implemented in `packages/parser/`. Phase 2 (compile-time inlined parser generation) has shipped too: the `grammar` macro emits an inline parser. Semantic actions and typed results are not built.
 
 ## Inspiration
 

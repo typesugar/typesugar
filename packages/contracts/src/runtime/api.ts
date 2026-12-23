@@ -43,6 +43,23 @@ export function old<T>(value: T): T {
 }
 
 /**
+ * Read an `old()` value when the function is entered, for generated code only.
+ *
+ * What `read` throws is kept, and thrown where the postcondition reads the
+ * value: `x === null || old(x.n) > 0` never reads it when `x` is null.
+ */
+export function captureOld<T>(read: () => T): () => T {
+  try {
+    const value = read();
+    return () => value;
+  } catch (error) {
+    return () => {
+      throw error;
+    };
+  }
+}
+
+/**
  * Runtime stub for the `@decidable(level, strategy?)` attribute.
  *
  * The decidability of a refined type is a fact about its declaration, read

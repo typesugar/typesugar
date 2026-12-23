@@ -118,14 +118,14 @@ The transformer processes TypeScript source files during compilation:
 
 ### Supported Macro Types
 
-| Type            | Trigger           | Example                        |
-| --------------- | ----------------- | ------------------------------ |
-| Expression      | Function call     | `comptime(() => 1 + 1)`        |
-| Attribute       | Decorator         | `@typeclass`, `@derive`        |
-| Derive          | `@derive()`       | `@derive(Eq, Clone)`           |
-| Tagged Template | Template literal  | `` sql`SELECT * FROM users` `` |
-| Type            | Type reference    | `type X = Add<1, 2>`           |
-| Labeled Block   | Labeled statement | `let: { x << expr }`           |
+| Type            | Trigger          | Example                        |
+| --------------- | ---------------- | ------------------------------ |
+| Expression      | Function call    | `comptime(() => 1 + 1)`        |
+| Attribute       | Decorator        | `@typeclass`, `@derive`        |
+| Derive          | `@derive()`      | `@derive(Eq, Clone)`           |
+| Tagged Template | Template literal | `` sql`SELECT * FROM users` `` |
+| Type            | Type reference   | `type X = Add<1, 2>`           |
+| Labeled Block   | Labeled block    | `let: { x << expr }`           |
 
 ## CLI Usage
 
@@ -168,7 +168,7 @@ npx typesugar run src/script.ts --cache
 | `--no-cache`            | Disable disk cache                                                                         |
 | `--check=expanded`      | Type-check the expanded program; errors reported where written [build/check/watch]         |
 | `--strict`              | Alias of `--check=expanded`                                                                |
-| `--emit-expanded <dir>` | Also write the expanded text of every source file [build/check]                            |
+| `--emit-expanded <dir>` | Also write every source file's expanded text, as type-checked [build/check]                |
 | `--verbose`, `-v`       | Enable verbose logging                                                                     |
 | `--project`, `-p`       | Path to tsconfig.json                                                                      |
 

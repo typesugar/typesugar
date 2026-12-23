@@ -1,5 +1,5 @@
 /**
- * Integration tests: the tsserver plugin is the language engine (PEP-060 D5).
+ * Integration tests: the tsserver plugin is the language engine.
  *
  * These run in the Extension Development Host. They check that VS Code's
  * TypeScript server loaded `@typesugar/ts-plugin` (registered through
@@ -8,10 +8,11 @@
  */
 import * as assert from "assert";
 import * as vscode from "vscode";
+import { waitFor } from "./wait-for";
 
 suite("tsserver plugin", () => {
   const EXTENSION_ID = "typesugar.typesugar-vscode";
-  let sampleDocUri: vscode.Uri | undefined;
+  let fixture: vscode.Uri | undefined;
 
   suiteSetup(async () => {
     const ext = vscode.extensions.getExtension(EXTENSION_ID);
@@ -20,29 +21,25 @@ suite("tsserver plugin", () => {
     }
     const workspaceFolders = vscode.workspace.workspaceFolders;
     if (workspaceFolders?.length) {
-      sampleDocUri = vscode.Uri.joinPath(workspaceFolders[0].uri, "sample.ts");
+      fixture = vscode.Uri.joinPath(workspaceFolders[0].uri, "expands.ts");
     }
   });
 
-  test("_typesugar.showTransformed returns the plugin's transformed text", async function () {
-    this.timeout(30000);
-    if (!sampleDocUri) {
-      this.skip();
-      return;
-    }
-
-    const doc = await vscode.workspace.openTextDocument(sampleDocUri);
+  test("_typesugar.showTransformed returns the plugin's transformed text", async () => {
+    assert.ok(fixture, "the fixture project should be open");
+    const doc = await vscode.workspace.openTextDocument(fixture);
     await vscode.window.showTextDocument(doc);
-    // Give tsserver time to load the project and the plugin.
-    await new Promise((resolve) => setTimeout(resolve, 5000));
 
-    const response = await vscode.commands.executeCommand<{
-      body?: { original: string; transformed: string; changed: boolean };
-    }>("typescript.tsserverRequest", "_typesugar.showTransformed", {
-      file: doc.uri.fsPath,
+    // No body until tsserver has loaded the project and the plugin.
+    const body = await waitFor("_typesugar.showTransformed", async () => {
+      const response = await vscode.commands.executeCommand<{
+        body?: { original: string; transformed: string; changed: boolean };
+      }>("typescript.tsserverRequest", "_typesugar.showTransformed", { file: doc.uri.fsPath });
+      return response?.body;
     });
 
-    assert.ok(response?.body, "the typesugar tsserver plugin should answer");
-    assert.strictEqual(response.body.original, doc.getText());
+    assert.strictEqual(body.original, doc.getText());
+    assert.strictEqual(body.changed, true);
+    assert.doesNotMatch(body.transformed, /pipe\(/);
   });
 });

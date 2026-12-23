@@ -102,7 +102,7 @@ describe("PositionMapper", () => {
 
   describe("createPositionMapper", () => {
     it("returns IdentityPositionMapper when source map is null", () => {
-      const mapper = createPositionMapper(null, "code", "code");
+      const mapper = createPositionMapper(null, "const x = 1;", "const y = 2;");
 
       expect(mapper).toBeInstanceOf(IdentityPositionMapper);
     });
