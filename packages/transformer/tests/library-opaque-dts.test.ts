@@ -4,11 +4,13 @@
  *
  * The JavaScript erases `Meters(3)` to `3` and `Some(x)` to `x`. The text the
  * declarations are emitted from still has the calls, so they say `Meters` and
- * `Option<Meters>`.
+ * `Option<Meters>`. `Meters` is marked `@opaque-identity`, so a consumer erases
+ * it too; `Km`, which converts, isn't.
  *
  * The declarations are compared byte for byte with golden files in
- * `fixtures/library-opaque/golden/`; a consumer then uses the type from the
- * published `.d.ts` and checks clean under `--check=expanded`. To update the
+ * `fixtures/library-opaque/golden/`; a consumer then installs the packed
+ * library, checks clean under `--check=expanded`, and is built and run, with
+ * the CLI and with tsup. To update the
  * goldens after an intended change, run with `UPDATE_GOLDEN=1`.
  *
  * Spawns the BUILT CLI and tsup (`pnpm build`).
@@ -43,14 +45,11 @@ function write(dir: string, files: Record<string, string>): void {
   }
 }
 
-function linkModules(dir: string, extra: Record<string, string> = {}): void {
+function linkModules(dir: string): void {
   const nm = path.join(dir, "node_modules");
   fs.mkdirSync(nm, { recursive: true });
   for (const name of ["typescript", "typesugar", "@typesugar", "tsup", "unplugin-typesugar"]) {
     fs.symlinkSync(path.join(repoRoot, "node_modules", name), path.join(nm, name), "dir");
-  }
-  for (const [name, target] of Object.entries(extra)) {
-    fs.symlinkSync(target, path.join(nm, name), "dir");
   }
 }
 
@@ -63,6 +62,7 @@ const TSCONFIG = (extra: Record<string, unknown>) =>
       strict: true,
       skipLibCheck: true,
       types: [],
+      rootDir: "src",
       ...extra,
     },
     include: ["src"],
@@ -76,6 +76,34 @@ function spawn(args: string[], cwd: string) {
     timeout: 180_000,
   });
   return { status: r.status, output: (r.stdout ?? "") + (r.stderr ?? "") };
+}
+
+function tsupConfig(entry: string, dts: boolean): string {
+  return `import { defineConfig } from "tsup";
+import { withTypesugar } from "unplugin-typesugar/tsup";
+export default defineConfig(
+  withTypesugar({ entry: ["${entry}"], format: ["esm"], dts: ${dts} })
+);
+`;
+}
+
+/** Pack the library and unpack the tarball where an install would put it. */
+function installPacked(library: string, name: string, app: string): void {
+  const packed = spawnSync("npm", ["pack", "--silent", "--pack-destination", app], {
+    cwd: library,
+    encoding: "utf-8",
+    timeout: 60_000,
+    shell: process.platform === "win32",
+  });
+  if (packed.status !== 0) throw new Error(`npm pack failed:\n${packed.stdout}${packed.stderr}`);
+  const target = path.join(app, "node_modules", name);
+  fs.mkdirSync(target, { recursive: true });
+  const tarball = fs.readdirSync(app).find((f) => f.endsWith(".tgz"))!;
+  const untar = spawnSync("tar", ["-xzf", tarball, "-C", target, "--strip-components=1"], {
+    cwd: app,
+    encoding: "utf-8",
+  });
+  if (untar.status !== 0) throw new Error(`tar failed:\n${untar.stderr}`);
 }
 
 type Builder = "typesugar-build" | "tsup";
@@ -93,17 +121,13 @@ function buildLibrary(builder: Builder): string {
       name: "units-lib",
       version: "1.0.0",
       type: "module",
+      files: ["dist"],
       exports: { ".": { types: "./dist/index.d.ts", default: "./dist/index.js" } },
     }),
     "tsconfig.json": TSCONFIG(
       builder === "typesugar-build" ? { declaration: true, outDir: "dist" } : {}
     ),
-    "tsup.config.ts": `import { defineConfig } from "tsup";
-import { withTypesugar } from "unplugin-typesugar/tsup";
-export default defineConfig(
-  withTypesugar({ entry: ["src/index.ts"], format: ["esm"], dts: true })
-);
-`,
+    "tsup.config.ts": tsupConfig("src/index.ts", true),
     ...sources,
   });
   const r = builder === "typesugar-build" ? spawn([cliPath, "build"], dir) : spawn([tsupCli], dir);
@@ -112,11 +136,12 @@ export default defineConfig(
 }
 
 const CONSUMER = `import { type Option } from "@typesugar/fp";
-import { Meters, marathon, halfMarathon, zero, parse, total, inKm, legs } from "units-lib";
+import { Km, Meters, marathon, halfMarathon, zero, parse, total, inKm, legs } from "units-lib";
 
 const lap: Meters = Meters(400);
 const sum = total([lap, lap, zero]);
 const longer = marathon.add(lap).scale(2);
+const trip = Km("5.5 km").plus(Km("2"));
 const parsed: Option<Meters> = parse("nope");
 console.log(
   JSON.stringify({
@@ -126,6 +151,8 @@ console.log(
     parsed,
     first: parse("5000"),
     legs,
+    trip: trip.value,
+    km: Km("7 km").value,
   })
 );
 `;
@@ -167,35 +194,47 @@ describe.skipIf(!hasBuild)("a library's own @opaque type, in its .d.ts", () => {
         expect(js).toMatch(/scale\(marathon, 0\.5\)/);
       });
 
-      it(
-        "a consumer uses the type from the .d.ts: it checks clean and runs",
-        { timeout: 180_000 },
-        () => {
-          const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-units-app-"));
-          dirs.push(dir);
-          linkModules(dir, { "units-lib": library() });
-          write(dir, {
-            "package.json": JSON.stringify({ name: "units-app", private: true, type: "module" }),
-            "tsconfig.json": TSCONFIG({ outDir: "dist" }),
-            "src/main.ts": CONSUMER,
-          });
-          const check = spawn([cliPath, "check", "--check=expanded"], dir);
-          expect(check.status, check.output).toBe(0);
-          const build = spawn([cliPath, "build", "--check=expanded"], dir);
-          expect(build.status, build.output).toBe(0);
-          const js = fs.readFileSync(path.join(dir, "dist", "main.js"), "utf-8");
-          const run = spawn([path.join(dir, "dist", "main.js")], dir);
-          expect(run.status, run.output).toBe(0);
-          expect(JSON.parse(run.output)).toEqual({
-            sum: 800,
-            longer: 85190,
-            half: 21.0975,
-            parsed: null,
-            first: 5000,
-            legs: [42195, null],
-          });
-        }
-      );
+      for (const app of ["typesugar build", "tsup"] as const) {
+        it(
+          `a consumer of the packed library, built with ${app}: it checks clean and runs`,
+          { timeout: 180_000 },
+          () => {
+            const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-units-app-"));
+            dirs.push(dir);
+            linkModules(dir);
+            installPacked(library(), "units-lib", dir);
+            write(dir, {
+              "package.json": JSON.stringify({ name: "units-app", private: true, type: "module" }),
+              "tsconfig.json": TSCONFIG({ outDir: "dist" }),
+              "tsup.config.ts": tsupConfig("src/main.ts", false),
+              "src/main.ts": CONSUMER,
+            });
+            const check = spawn([cliPath, "check", "--check=expanded"], dir);
+            expect(check.status, check.output).toBe(0);
+            const build =
+              app === "tsup"
+                ? spawn([tsupCli], dir)
+                : spawn([cliPath, "build", "--check=expanded"], dir);
+            expect(build.status, build.output).toBe(0);
+            const js = fs.readFileSync(path.join(dir, "dist", "main.js"), "utf-8");
+            // What a constructor does isn't in the .d.ts, unless it is marked.
+            expect(js).toMatch(/lap = 400;/);
+            expect(js).toMatch(/plus\(Km\("5\.5 km"\), Km\("2"\)\)/);
+            const run = spawn([path.join(dir, "dist", "main.js")], dir);
+            expect(run.status, run.output).toBe(0);
+            expect(JSON.parse(run.output)).toEqual({
+              sum: 800,
+              longer: 85190,
+              half: 21.0975,
+              parsed: null,
+              first: 5000,
+              legs: [42195, null],
+              trip: 7.5,
+              km: 7,
+            });
+          }
+        );
+      }
     });
   }
 });

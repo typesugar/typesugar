@@ -15,7 +15,7 @@
  *    file being AST-rebuilt and reprinted, because a full reprint would
  *    discard whatever comments/formatting the human who wrote this config
  *    file has elsewhere in it — the same reasoning `hkt-rewriter.ts` and
- *    `dts-transform.ts`'s `parseOpaqueTypeExpression` already use for the
+ *    `dts-transform.ts`'s `transformDtsContent` already use for the
  *    same "patch one small region of real, human-authored source" problem.
  *    See CLAUDE.md.
  * 3. Anything else (a data file cosmiconfig also recognizes, like

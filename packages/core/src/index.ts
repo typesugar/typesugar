@@ -90,6 +90,16 @@ export {
   type UnresolvedSyntaxMarker,
 } from "./resolution-scope.js";
 
+// Labels a file imports (PEP-066 §6)
+export {
+  computeFileLabelScope,
+  type LabelBinding,
+  type LabelScopeProblem,
+  type ImportSpan,
+  importSpanOf,
+  type FileLabelScope,
+} from "./label-scope.js";
+
 // Syntax Marker Fallback (PEP-052 Wave 6)
 // `clearSyntaxMarkerFallbackRegistry` is deliberately NOT re-exported here:
 // it is test-only (see its doc comment), and clearing it in a process that
@@ -233,6 +243,7 @@ export {
 } from "./extension-receiver.js";
 export {
   packageNameOfFile,
+  packageOfSpecifier,
   clearPackageIdentityCache,
   declaredExportOf,
 } from "./package-identity.js";
@@ -332,8 +343,25 @@ export {
 // Can a name in a type node be written at a place in a file?
 export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
 
-// The representation an @opaque type declares, as a type node
-export { underlyingTypeOf } from "./underlying-type.js";
+// The type a JSDoc tag names, without its description
+export { typeInTag, type TagType } from "./tag-type.js";
+
+// What an @opaque type's declarations say about its representation: its
+// members, what `value` reads, which constructors return their argument
+export {
+  OPAQUE_IDENTITY_TAG,
+  onlyValueOf,
+  returnsItsParameter,
+  valueAccessorOf,
+  withoutCasts,
+} from "./representation.js";
+export {
+  askMember,
+  hasMember,
+  isOwnSourceFile,
+  type HasMember,
+  type ValueAccessor,
+} from "./representation-probe.js";
 
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
 // text the type check and the declarations are made from (PEP-060 item 3 W2)
@@ -346,6 +374,7 @@ export {
   parenthesizedErasure,
   exponentBase,
   withKeptForms,
+  writtenFormOf,
   findErasedReads,
   type CheckedTree,
   type ErasedReads,

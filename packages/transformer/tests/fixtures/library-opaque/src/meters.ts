@@ -11,6 +11,11 @@ export interface Meters {
   scale(by: number): Meters;
 }
 
+/**
+ * A number is one already.
+ *
+ * @opaque-identity
+ */
 export function Meters(n: number): Meters {
   return n as unknown as Meters;
 }

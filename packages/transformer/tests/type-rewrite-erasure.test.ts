@@ -288,10 +288,6 @@ const result = Some(5);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toHaveLength(0);
     expect(result.code).toContain("const result = 5");
     expect(result.code).not.toContain("Some(");
-    // The expanded code keeps the declared type (PEP-060 item 3 W2). The
-    // entry's `T | null` names no parameter of `Option<A>`, so there is no
-    // `satisfies` half.
-    expect(result.code).toContain("const result = (5 as unknown as Option<number>)");
   });
 
   it("erases identity constructor with expression argument: Some(x + 1) → x + 1", () => {

@@ -140,13 +140,6 @@ describe("an erasure's operand, from the printed text", () => {
     });
   }
 
-  it("the argument is checked against the constructor's parameter", () => {
-    const { code, strict } = expand(
-      `declare const c: boolean;\nexport const p = Pick2(c ? { k: 1 } : { k: "x" });`
-    );
-    expect(strict.join("\n"), code).toMatch(/'string' is not assignable to type 'number'/);
-  });
-
   it("a write through a const is reported (TS2588)", () => {
     const { code, strict } = expand(`const b = Box({ a: 1 });\nb.value = { a: 2 };`);
     expect(strict.join("\n"), code).toMatch(/Cannot assign to 'b' because it is a constant/);

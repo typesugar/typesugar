@@ -135,3 +135,16 @@ function isExportOfItsFile(
     return s === symbol;
   });
 }
+
+/**
+ * The package an import specifier names: `@scope/name` for a scoped
+ * specifier, the first segment otherwise (`@typesugar/std/syntax/do` →
+ * `@typesugar/std`, `lodash/fp` → `lodash`). A relative or absolute specifier
+ * names no package and is returned unchanged.
+ */
+export function packageOfSpecifier(specifier: string): string {
+  if (specifier.startsWith(".") || specifier.startsWith("/")) return specifier;
+  const parts = specifier.split("/");
+  if (specifier.startsWith("@")) return parts.slice(0, 2).join("/");
+  return parts[0];
+}

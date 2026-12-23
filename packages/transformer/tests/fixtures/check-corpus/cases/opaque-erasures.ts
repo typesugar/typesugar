@@ -1,7 +1,7 @@
 // Every point where the expansion erases an @opaque or @adt type, used as
-// declared: none is an error. The expanded check reads the types as declared
-// and each erasure asserts its boundary (PEP-060 item 3 Q1 (b)), so B types
-// every site as the source does.
+// declared: none is an error. The text the expanded check reads still has what
+// the JavaScript erases (PEP-060 item 3 W2), so it types every site as the
+// source does.
 import "typesugar";
 import { type Option, Some, None } from "@typesugar/fp";
 import { Circle, Empty, area, type Shape } from "./shapes";

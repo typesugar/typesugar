@@ -545,10 +545,12 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - TypeScript infers, narrows and contextually types the kept forms, so the expansion
        writes no type. An unannotated declaration, and its `.d.ts`, has the type of the
        expanded code: `Box(half * half)` is a `Box<Rational>`.
-     - A write through an accessor is `(r = r).value = x` in the checked text, so TypeScript
-       reports a `const` or read-only `r` (TS2588, TS2540). The JavaScript is `r = x`.
+     - A write through an accessor of a `const` or read-only `r` is `(r = r).value = x` in the
+       checked text, so TypeScript reports it (TS2588, TS2540). The JavaScript is `r = x`. Where
+       `r` can be written, the checked text has the write as it is in the source, so what a
+       guard has shown about `r.value` still holds.
      - Return-type-driven specialisation (F21) calls a constructor the file may not import, so
-       the checked text imports it under its own alias (`__Some_checked`).
+       the checked text imports it under an alias the file doesn't use (`__Some_checked`).
      - `TransformResult.checked` holds the text and its map, for the hosts: `check`, `build`,
        the pipeline's strict check (the bundlers), `transformCode`'s `strictOutput`, the
        tsserver plugin, the ESLint processor and the playground.
@@ -563,22 +565,68 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      review and still gave false errors on valid code, in `build` as well, or wrote `any` and
      hid real ones. B's checker does all of it once the call is still there.
 
-     | Success item                                                               | Result | Evidence                                                                                                    |
-     | -------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------- |
-     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                        |
-     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                    |
-     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs        |
-     | JS unchanged                                                               | @@JS@@ |
-     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error |
-     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                            |
-     - **Cost.** @@COST@@
+     | Success item                                                               | Result | Evidence                                                                                                                            |
+     | -------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                                                |
+     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                                            |
+     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                |
+     | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 12 files differ, 3 of them fixes (listed below) |
+     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                         |
+     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                    |
+     - **Cost.** Within noise against the asserted-type build, on the docs examples (33 files, the
+       largest project here; five interleaved runs, median CPU seconds): `build` 8.2 against
+       8.3, `check` 6.4 against 6.2, `check --check=expanded` 6.7 against 6.7. Peak memory is
+       within 1%.
      - **Library `.d.ts` accessors.** The `.d.ts` provider derived no accessors, so a
        consumer's `m.value` on a library `@opaque` type was left as written and read
        `undefined` at run time. It now derives `value` as the source provider does.
-     - **Constructors that convert.** Every exported PascalCase function returning an
-       `@opaque` type was erased to its argument, so `Meters("5")` gave `"5"` where the body
-       is `return parseFloat(s) as unknown as Meters`. One whose body returns anything but its
-       parameter is now called.
+     - **What is erased.** The two kinds of erasure have opposite defaults. A constructor call
+       or a constant left as written is always right, so it is erased only on proof. A read of
+       `value` left as written is `undefined`, so it is erased unless the representation has a
+       `value` of its own. Before, every exported PascalCase function returning an `@opaque`
+       type was replaced by its argument, so `Meters("5")` gave `"5"` where the body is
+       `return parseFloat(s) as unknown as Meters`, and `Percent(200)` skipped the function's
+       check. `representation.ts` in core and `opaque.ts` decide:
+       - a constructor by its body: one `return` of its only parameter, casts aside, with no
+         default. Correctness comes before zero cost: a validating constructor is a call;
+       - a constructor with no body to read, as in a published `.d.ts`, by its author's mark,
+         `/** @opaque-identity */`, on every overload. A signature is no proof:
+         `NonNull<A>(a: A)` can throw, copy or record what it is given. Where typesugar expands
+         the declaring file, in every host, a mark its body doesn't bear out is an error, and so
+         is one that can't work (an arrow function in a `const`, a `let`). A library built by
+         plain `tsc` isn't checked: there the mark is the author's promise, like the `@opaque`
+         tag, and not proof;
+       - a constant by a literal initializer, or in a `.d.ts` by a type with one value
+         (`Option<never>` on `A | null`);
+       - a read of `value` by the tag as declared, not by the instance: `Box<{ value: number }>`
+         on `@opaque A` is still erased. Where the accessor's type is neither the tag's nor that
+         of the representation's own `value`, the declaration is an error. A read stays only
+         where the representation is known to have a `value`: where TypeScript has no type for
+         the tag, the read is erased and the declaration is an error.
+
+       _What a tag's type means is TypeScript's to say._ The tag is a comment, so the checker has
+       no node for its type. `representation-probe.ts` makes a second program from the first
+       one's SourceFiles, in which each `@opaque` interface has one more property, of the tag's
+       type, and asks its checker: does that type have a `value`, and is it, or that `value`,
+       assignable to the declared one? For an `@opaque` type over another, the property leads on
+       to the innermost representation. Only the answers are used: the second program is never
+       checked or emitted, and its types and text go nowhere else. It shares the first one's
+       SourceFiles only where the same copy of TypeScript made them. `tspc` runs `tsc.js` and the
+       editor its own copy, and two copies can't work on one SourceFile, so there each file is
+       parsed again, once. The second program is made when a tag first
+       needs it, once per program, so an edit in the editor or in `watch` makes a new one. A tag
+       that is a primitive, a literal, an unconstrained parameter of the type, or a union of
+       those doesn't need it.
+
+       `@typesugar/fp`'s `Some` and `None`, the only constructors of an `@opaque` type this
+       repo ships, are still erased in a consumer, which reads the packed `.d.ts` (`Some` is
+       marked). `erasure-proofs.test.ts` runs the
+       emitted JavaScript of each case; `library-opaque-dts.test.ts` packs a library and runs a
+       consumer built by the CLI and by tsup.
+
+     - **The JavaScript that changed.** 9 of the 12 files differ in redundant parentheses and
+       comments. In the others `delete b.value` is left (it was `delete b`), `u.f.value(2)` is
+       called without `u` as its `this`, and a `@tailrec` parameter's default is erased.
      - **The playground's ambient stub** for `@typesugar/fp/data/option` declared the
        companion functions on the representation (`map(self: A | null, …)`), a hand copy of
        fp's types. It is deleted; the real module resolves.
@@ -603,7 +651,10 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      Every host that emits JavaScript with TypeScript first bares the targets, by syntax alone
      (`write-targets.ts`).
 
-     _Q1 (b)'s break for user code._ @@BREAK@@
+     _Q1 (b)'s break for user code._ No new error under `--check=expanded` in the example apps,
+     the docs examples, the neverthrow, dinero and remeda consumers, or the two Turf packages
+     that use typesugar. fp-domain loses a false one (`'d' is possibly 'null'`). Their
+     JavaScript is identical but for build times and random IDs.
 
      That is narrow evidence. Apart from fp's `Option`, none of these projects declares an
      `@opaque` type with accessors, so they exercise no narrowing through `.value`, no write
@@ -617,6 +668,29 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      check reports both (TS9228); today's check does not. Erasing them needs the declared view
      of the module in A too, next to conversions that the same file writes by hand (W6's
      PHILOSOPHY rewrite).
+
+     _Before 1.0 (M): an `@opaque` value used as a structural type is not reported._ The checked
+     text has the declared type, whose interface has the member that the run-time value lacks, so
+     TypeScript accepts it and the code that receives it reads `undefined` or throws. The
+     JavaScript was as wrong before W2, but the expanded check reported it (TS2322, TS2344,
+     TS2698), and so did the default check inside `match` and `let:`. Seven shapes, with `Cents`
+     as `@opaque number`:
+
+     | Shape                | Example                                                     |
+     | -------------------- | ----------------------------------------------------------- |
+     | A generic function   | `<T extends { value: number }>(x: T) => x.value`, `f(c)`    |
+     | A class constraint   | `class Repo<Id extends { value: string }>`, `Repo<Slug, …>` |
+     | An array parameter   | `total(xs: { value: number }[])`, `total([c])`              |
+     | A `Comparable` bound | `max<T extends Comparable<T>>`, which calls `a.lt(b)`       |
+     | A `Mappable` bound   | a bound with `map`, given an `Option`                       |
+     | An object field      | `const o: { price: { value: number } } = { price: c }`      |
+     | An assignment        | `const v: { value: number } = c`                            |
+
+     A spread (`{ ...c }`) and a rest are the same. The check to add: where an `@opaque` type is
+     assigned, passed or given as a type argument to a type that isn't opaque and needs a member
+     the representation lacks, report TS9228. The unknown is false errors on wide targets
+     (`object`, types whose members are all optional). Until then the changeset, the TS9228 page
+     and the authoring guide say what to write instead.
 
      _Bug to fix before 1.0 (M): a method call after `?.` is not erased._ `o?.total.plus(m)`
      throws, and the expanded check reports it (TS9228). With `strictNullChecks` off it becomes
@@ -635,14 +709,23 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      - TS9228 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
        give it. It looks at members the code names: a `Box` passed where a structural
        `{ value: number }` is expected, spread, taken with a rest (`const { ...r } = b`), or read
-       through a computed key is not reported.
+       through a computed key is not reported (see "Before 1.0" above).
        A mapped view (`Partial<Box<number>>`) is reported even where the value is a real object,
        since the type doesn't say which it is.
+     - In the second program an `@opaque` interface has one more property, so a conditional type
+       that tests one (`T extends Meters`, `keyof Meters extends "value"`) can take its other branch.
      - A tag has no effect in a module that doesn't import `typesugar`, as with every macro. Its
        members then read `undefined` with nothing reported; the underlying view gave TS2551.
-     - A `.d.ts` doesn't show that a constructor converts its argument, so a consumer of a
-       published library gets the argument unconverted, with nothing reported. The library
-       authoring guide says to give such a function a lower-case name.
+     - CommonJS output from the CLI doesn't bind an import a macro adds: with
+       `module: "commonjs"`, or NodeNext in a package with `"type": "commonjs"`, `a.plus(b)`
+       becomes `plus(a, b)` with nothing in scope (`plus is not defined`). Not new in W2.
+     - A write through `value` replaces the variable (`b.value++` is `b++`). Another name for
+       the same `Box` keeps the old value, and so does a closure over the variable of a
+       `for (let b = Box(0); …; b.value++)` loop, which has a copy for each iteration. With a
+       real object all of them see the write.
+     - A write through a read-only property under a type-parameter key (`ro[k].value = 5` with
+       `K extends keyof typeof ro`) is not reported: TypeScript allows `ro[k] = ro[k]` there.
+       Under a union key it is (TS2540).
      - A literal returned through return-type-driven specialisation widens: where the function
        returns `Option<"a">`, the kept `__Some_checked("a")` can be an `Option<string>`, a
        false TS2322.
@@ -652,6 +735,13 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        `match: switch (a) { case { kind: "user" }: return a.name; … }` is TS2339 on `never`.
        Binding the property (`case { kind: "user", name }:`) is accepted. The expanded check
        accepts both. It goes with the source check (W6).
+     - `match: switch (this.s)` and `switch (s!)` don't narrow `this.s` or `s` inside an arm, as a
+       hand-written `switch (this.s.kind)` would: the expansion tests a copy of the value. An arm
+       that returns `Box({ w, s: this.s })` has the whole union for `s`, and reading a member of
+       one case from it is TS2339. A plain name (`switch (s)`) narrows.
+     - Where the source check saw a type the macro's signature gives, the expanded code can have a
+       narrower one: `match(k).case("a").then([]).else([k])` is a `("b" | "c")[]`, so assigning a
+       `K[]` to a variable initialised with it is TS2322. Annotate the variable.
      - An excess property in a constructor's argument (`return Box({ id, noet: 1 })`) is not reported,
        as plain TypeScript doesn't for a generic `Box`. W1 reported it.
      - A constructor whose parameter isn't its type parameter (`L<A>(a: readonly A[])`),
@@ -669,12 +759,22 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        (TS9602 says so).
      - With `strictNullChecks` off, `b?.value` on a null `b` gives `null`, not `undefined`, as
        before W2.
-     - An `@adt` entry's underlying text is joined from its variant names when the index
-       builds the entry, and parsed back into a type node per entry (CLAUDE.md's exception
-       list). Carrying a type node on `TypeRewriteEntry` is the cleaner contract.
      - `typesugar-dts-transform` still rewrites a library's `.d.ts` to the underlying view
        (`export type Option<A> = A | null`). It is an opt-in tool for plain TypeScript
-       consumers and no check path uses it.
+       consumers and no check path uses it. After it, a typesugar consumer's
+       `Has(3).map(f).getOrElse(g)` is a type error and throws, so the fp guide now says to run
+       it only when no consumer uses typesugar.
+     - `typesugar watch` emits a file again when a constructor's body, its mark or a constant
+       that the file may have erased changes (`module-graph.ts`): it emits every file that
+       reaches the changed one through imports, erased uses or not.
+
+     _Later work, the same on main._
+     - The unplugin's `strict` with esbuild's `context().rebuild()` misses an error added after the
+       first build. To see it: build a clean entry with `context()`, add `const n: number = Some(1)`
+       to it and call `rebuild()`; no error is reported, where a new `build()` reports TS2322.
+     - ts-loader with its own type check on (`transpileOnly: false`) after the unplugin reports
+       errors on the erased JavaScript, for example `Some(1)` erased to `1` where an
+       `Option<number>` is declared. `transpileOnly: true` with `typesugar check` avoids it.
 
      _Changes for the later waves._ W3 as written emits the JavaScript from B, whose text now
      has the forms the JavaScript must not have: it needs the erasure as an emit transformer

@@ -90,9 +90,7 @@ console.log(discount, greeting, empty, raw);
     );
     expect(r.errors).toEqual([]);
     expect(r.strict).toEqual([]);
-    expect(r.code).toContain(
-      'const discount: Option<Money> = (new Money(500, "USD") as unknown as Option<Money>);'
-    );
+    expect(r.code).toContain('const discount: Option<Money> = new Money(500, "USD");');
     expect(r.code).toContain('const discount: Option<Money> = new Money(500, "USD");');
     expect(r.code).toContain('let greeting: Option<string> = "hello";');
     expect(r.code).toContain("const empty: Option<number> = null;");

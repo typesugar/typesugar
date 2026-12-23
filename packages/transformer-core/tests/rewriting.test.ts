@@ -351,7 +351,7 @@ describe("tryEraseOpaqueConstructorCall", () => {
     expect(result).toBeUndefined();
   });
 
-  it("warns and skips when an identity constructor has wrong arity", () => {
+  it("leaves a call of an identity constructor with the wrong number of arguments", () => {
     registerOption();
     const { result, diagnostics } = withOpaqueModule(
       OPTION_DECLS,
@@ -363,10 +363,8 @@ describe("tryEraseOpaqueConstructorCall", () => {
       }
     );
     expect(result).toBeUndefined();
-    const diags = diagnostics as Array<{ severity: string; message: string }>;
-    expect(
-      diags.some((d) => d.severity === "warning" && /expects exactly 1 argument/.test(d.message))
-    ).toBe(true);
+    // It runs as written; TypeScript reports a missing or extra argument.
+    expect(diagnostics).toEqual([]);
   });
 
   it("skips erasure inside the defining transparent module", () => {

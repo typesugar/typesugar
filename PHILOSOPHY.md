@@ -672,6 +672,8 @@ TypeScript sees an interface with methods. Type inference works. IDE completions
 - `Some(5)` → `5` (constructor erasure)
 - `None` → `null` (constant erasure)
 
+A constructor that does more than return its argument is called, and a constant built by a call is imported. From a library's `.d.ts`, which has no bodies, a constructor call is erased only if its author marked it `@opaque-identity`.
+
 The runtime representation is `A | null`. The methods exist only at author-time.
 
 ### Transparent scope
@@ -693,12 +695,14 @@ Outside the defining file, `Option<A>` is opaque -- you interact through its met
 Only the JavaScript erases an opaque type: `Some(5)` runs as `5`, and is still `Some(5)` in the code that is type-checked, against the types as declared. Your own conversions between an opaque type and its representation are explicit too:
 
 ```typescript
+import { fromNullable, toNullable } from "@typesugar/fp/data/option";
+
 const nullable: number | null = fetchValue();
 const opt: Option<number> = fromNullable(nullable);
 const back: number | null = toNullable(opt);
 ```
 
-At runtime, all three variables hold the same value: `toNullable` returns its argument, and `fromNullable` maps only `undefined` to `null`. `typesugar check --check=expanded` (the default from 1.0) reports `const opt: Option<number> = nullable` as an error; today's default check still accepts it, through the TypeRewriteAssignment suppression rule, which is removed when the expanded check becomes the default.
+At runtime, all three variables hold the same value: `toNullable` returns its argument, and `fromNullable` maps only `undefined` to `null`. `typesugar check --check=expanded` (the default from 1.0) reports `const opt: Option<number> = nullable` as an error; today's default check still accepts it, through the TypeRewriteAssignment suppression rule, which is removed when the expanded check becomes the default. Inside `match`, `let:` and contracts the default check reads the expanded code, so it can report one there.
 
 ### Beyond Option
 
@@ -720,7 +724,7 @@ interface IO<A> {
 }
 ```
 
-Newtypes get methods. Effect types get fluent APIs. All zero-cost.
+Newtypes get methods. Effect types get fluent APIs. Methods compile to function calls, and a constructor that only returns its argument compiles away.
 
 ---
 

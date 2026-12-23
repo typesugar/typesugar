@@ -10,6 +10,9 @@
  * - a write: `b.value = 1` assigns `b`, so `b` has to be assignable
  *   (`keptWriteTarget`).
  *
+ * A read whose erasure would be another value stays as it is, and is reported
+ * (TS9228): `delete b.value`, which would delete `b`, is one.
+ *
  * Which accessor a name means is decided by the declaration the receiver's
  * type resolves to (`getTypeRewriteForType`), never by its name.
  */
@@ -31,6 +34,7 @@ import {
 } from "@typesugar/core";
 import type { VisitFn } from "./transformer-utils.js";
 import { generatedScopesOf } from "./generated-scope.js";
+import { isReadonlyTarget, isUncheckedModuleExport } from "./readonly-target.js";
 import { isInDefiningModule, isProgramNode, programTypeRewrites } from "./rewriting.js";
 
 // ---------------------------------------------------------------------------
@@ -106,7 +110,12 @@ function decide(
       }
     }
     // `Box(o.n).value = 1` writes to a value nothing else has, not to `o.n`.
-    if (isWriteTarget(node) && !isReference(node.expression)) return undefined;
+    if (isWriteTarget(node)) {
+      if (!isReference(node.expression)) return undefined;
+      // `ns.b = 1` throws, and TypeScript doesn't report it: this one is (TS9228).
+      if (isUncheckedModuleExport(checker, assignedBy(ctx, node.expression))) return undefined;
+    }
+    if (isDeleted(node)) return undefined;
     if (isJsxTagName(node) && !canBeJsxTagName(node.expression)) return undefined;
     return found;
   } catch (error) {
@@ -306,10 +315,38 @@ export function tryEraseOpaqueAccessor(
       (value) => read((value as ts.BinaryExpression).left),
       { isRead: true }
     );
+  } else if (isCallee(node) && isAccess(skipErasures(receiver))) {
+    // `w.b.value()` calls the function with no `this`, as `b.value()` does:
+    // `w.b()` would give it `w`.
+    erased = eraseTo(
+      f,
+      f.createComma(f.createNumericLiteral(0), receiver),
+      (value) => read((value as ts.BinaryExpression).right),
+      { isRead: true }
+    );
   } else {
     erased = eraseTo(f, receiver, read, { isRead: true });
   }
   return preserveSourceMap(erased, node);
+}
+
+function isDetachedValue(e: ts.Expression): boolean {
+  return ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.CommaToken;
+}
+
+function isAccess(e: ts.Node): boolean {
+  return ts.isPropertyAccessExpression(e) || ts.isElementAccessExpression(e);
+}
+
+/** Is the function called, or used as a tag, straight from the read `node`? */
+function isCallee(node: ts.Expression): boolean {
+  let child: ts.Node = node;
+  while (isCast(child.parent)) child = child.parent;
+  const { parent } = child;
+  return (
+    (ts.isCallExpression(parent) && parent.expression === child) ||
+    (ts.isTaggedTemplateExpression(parent) && parent.tag === child)
+  );
 }
 
 /**
@@ -384,7 +421,46 @@ export function finishErasure(ctx: MacroContextImpl, node: ts.Node, visited: ts.
   if (ts.isParenthesizedExpression(node) && ts.isParenthesizedExpression(visited)) {
     return parenthesizedErasure(ctx.factory, node, visited.expression) ?? visited;
   }
+  if (ts.isExpressionStatement(visited) && opensDeclaration(visited.expression)) {
+    const inner = ctx.factory.createParenthesizedExpression(visited.expression);
+    return ctx.factory.updateExpressionStatement(visited, inner);
+  }
+  if (ts.isExportAssignment(visited) && opensDeclaration(visited.expression)) {
+    const inner = ctx.factory.createParenthesizedExpression(visited.expression);
+    return ctx.factory.updateExportAssignment(visited, visited.modifiers, inner);
+  }
   return isLink(node) && isLink(visited) ? finishChainHead(ctx, node, visited) : visited;
+}
+
+/**
+ * With the constructor gone, does `e` start with `function`, `class` or `{`?
+ * At the start of a statement those open a declaration or a block.
+ */
+function opensDeclaration(e: ts.Expression): boolean {
+  let erased = false;
+  for (;;) {
+    if (ts.isPartiallyEmittedExpression(e)) {
+      erased = true;
+      e = e.expression;
+    } else if (
+      ts.isPropertyAccessExpression(e) ||
+      ts.isElementAccessExpression(e) ||
+      ts.isCallExpression(e) ||
+      ts.isAsExpression(e) ||
+      ts.isSatisfiesExpression(e) ||
+      ts.isNonNullExpression(e)
+    ) {
+      e = e.expression;
+    } else if (ts.isBinaryExpression(e)) e = e.left;
+    else if (ts.isConditionalExpression(e)) e = e.condition;
+    else if (ts.isPostfixUnaryExpression(e)) e = e.operand;
+    else if (ts.isTaggedTemplateExpression(e)) e = e.tag;
+    else break;
+  }
+  return (
+    erased &&
+    (ts.isFunctionExpression(e) || ts.isClassExpression(e) || ts.isObjectLiteralExpression(e))
+  );
 }
 
 /** A `**` whose left operand an erasure made unary: see core's `exponentBase`. */
@@ -405,13 +481,18 @@ export function finishExponent(
  */
 function finishChainHead(ctx: MacroContextImpl, node: Link, visited: Link): ts.Expression {
   if (!(node.flags & ts.NodeFlags.OptionalChain) || node.questionDotToken) return visited;
-  let e: ts.Expression = node.expression;
-  for (;;) {
-    e = skipNonNull(e);
+  let e: ts.Expression = skipNonNull(node.expression);
+  // `x?.w.b.value()`: the chain ends in `(0, x?.w.b)`, so the call needs one too.
+  const isDetached =
+    ts.isCallExpression(node) &&
+    ts.isPropertyAccessExpression(e) &&
+    accessorErasureOf(ctx, e)?.accessor.kind === "identity" &&
+    isDetachedValue(skipErasures(skipNonNull(visited.expression)));
+  while (!isDetached) {
     if (!ts.isPropertyAccessExpression(e)) return visited;
     if (accessorErasureOf(ctx, e)?.accessor.kind !== "identity") return visited;
     if (e.questionDotToken) break;
-    e = e.expression;
+    e = skipNonNull(e.expression);
   }
   const f = ctx.factory;
   const withQuestionDot = (link: Link, token: ts.QuestionDotToken | undefined): Link =>
@@ -449,21 +530,20 @@ function finishChainHead(ctx: MacroContextImpl, node: Link, visited: Link): ts.E
 
 /**
  * The receiver of a write (`c.value = 1`) in the checked text. The JavaScript
- * assigns the receiver itself, which TypeScript has to allow as well: written
- * `(c = c).value = 1`, it reports a `const`, an import or a `readonly`
- * property there. A plain variable can be assigned, so it stays as it is.
+ * assigns the receiver itself. Where TypeScript allows that, the write stays as
+ * written, and what is known of `c.value` with it. Where it doesn't (a `const`,
+ * an import, a `readonly` property), the text is `(c = c).value = 1`, for
+ * TypeScript to report the error at `c`: so the form is only in a text that has
+ * a real error there.
  */
 function keptWriteTarget(
   ctx: MacroContextImpl,
   source: ts.Expression,
   receiver: ts.Expression
 ): ts.Expression {
+  if (!isReadonlyTarget(ctx.typeChecker, assignedBy(ctx, source))) return receiver;
   const f = ctx.factory;
   const bare = withoutCasts(source);
-  if (bare === source && ts.isIdentifier(bare)) {
-    const symbol = ctx.typeChecker.getSymbolAtLocation(bare);
-    if (isVariable(symbol)) return receiver;
-  }
   let target = withoutCasts(receiver);
   if (ts.isPropertyAccessExpression(bare) && isErased(target)) {
     // `b.value.value = 1` assigns `b` too.
@@ -477,13 +557,20 @@ function keptWriteTarget(
   );
 }
 
-function isVariable(symbol: ts.Symbol | undefined): boolean {
-  const declaration = symbol?.valueDeclaration;
-  return (
-    !!declaration &&
-    (symbol.flags & ts.SymbolFlags.Variable) !== 0 &&
-    (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Constant) === 0
-  );
+/** What a write to `.value` of the source expression `receiver` assigns: `b` for `b.value`, too. */
+function assignedBy(ctx: MacroContextImpl, receiver: ts.Expression): ts.Expression {
+  let e = withoutCasts(receiver);
+  while (ts.isPropertyAccessExpression(e) && accessorErasureOf(ctx, e)) {
+    e = withoutCasts(e.expression);
+  }
+  return e;
+}
+
+/** `delete x`, casts around `x` aside. */
+function isDeleted(node: ts.Expression): boolean {
+  let child: ts.Node = node;
+  while (isCast(child.parent)) child = child.parent;
+  return ts.isDeleteExpression(child.parent);
 }
 
 /** Is the source expression `node` assigned to (`x = 1`, `x++`, `[x] = a`, `for (x of a)`)? */
