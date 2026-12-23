@@ -145,14 +145,13 @@ p1.midpoint(p2); // → midpoint(p1, p2)
 
 `@extension` makes a function (or a namespace's exported functions) an extension method in the
 file that declares it, with no import. Other files use it by importing it, like any other
-function. The decorator form is TS1206 under plain `tsc` (decorators aren't allowed on
-functions); the JSDoc form `/** @extension */` does the same and is `tsc`-clean (see
-[JSDoc vs Decorators](./jsdoc-vs-decorators.md)):
+function. Write it as a JSDoc tag: decorators aren't allowed on functions, so plain `tsc`
+reports TS1206 for `@extension` (see [JSDoc vs Decorators](./jsdoc-vs-decorators.md)):
 
 ```typescript
 import { extension } from "typesugar";
 
-@extension
+/** @extension */
 export function volume(box: Box): number {
   return box.width * box.height * box.depth;
 }

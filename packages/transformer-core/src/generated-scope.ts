@@ -13,13 +13,15 @@
  */
 
 import * as ts from "typescript";
-import type { MacroContextImpl } from "@typesugar/core";
+import { type MacroContextImpl, isDeclaredOnlyInDefaultLib } from "@typesugar/core";
 
 interface Frame {
   /** Names declared here in generated code, each with the nodes that spell it. */
   names?: ReadonlyMap<string, readonly ts.Identifier[]>;
   /** The user's code that starts here, inside generated code. */
   source?: ts.Node;
+  /** {@link GeneratedScopes.hidesVariable}'s answer for `names`, once asked. */
+  hides?: boolean;
   /** Was the node around this one generated? */
   readonly outerGenerated: boolean;
 }
@@ -94,16 +96,49 @@ export class GeneratedScopes {
     for (let i = this.frames.length - 1; i >= 0; i--) {
       const { names, source } = this.frames[i];
       const spelled = names?.get(name.text);
-      if (spelled) {
-        return !symbol?.declarations?.some((d) => {
-          const declared = ts.getNameOfDeclaration(d);
-          return spelled.some((s) => ts.getOriginalNode(s) === declared);
-        });
-      }
+      if (spelled) return !isSpelledBy(symbol?.declarations, spelled);
       if (source && symbol?.declarations?.some((d) => isWithin(d, source))) return false;
     }
     return false;
   }
+
+  /**
+   * Does a macro around the code being visited bind a name that means another
+   * variable where the macro is written? The source's checker then types that
+   * code by the wrong one, and not only where the name is: `z` in `const z = b`,
+   * `x` in `b.map((x) => x.value)`. A name of the standard library's (`name`,
+   * `event`) doesn't count: none of those has a type of the user's.
+   */
+  hidesVariable(checker: ts.TypeChecker): boolean {
+    return this.frames.some((frame, i) => {
+      const { names } = frame;
+      if (!names) return false;
+      if (frame.hides !== undefined) return frame.hides;
+      const given = this.frames.slice(i + 1).find((f) => f.source)?.source;
+      const at = given && ts.getOriginalNode(given).parent;
+      // Where the macro is written can't be told: say yes, which leaves more as written.
+      if (!at) return true;
+      return (frame.hides = [...names].some(([name, spelled]) => {
+        const symbol = checker.resolveName(name, at, ts.SymbolFlags.Value, false);
+        return (
+          symbol !== undefined &&
+          !isDeclaredOnlyInDefaultLib(symbol) &&
+          !isSpelledBy(symbol.declarations, spelled)
+        );
+      }));
+    });
+  }
+}
+
+/** Is one of `declarations` where the source has one of the names `spelled`? */
+function isSpelledBy(
+  declarations: readonly ts.Declaration[] | undefined,
+  spelled: readonly ts.Identifier[]
+): boolean {
+  return !!declarations?.some((d) => {
+    const declared = ts.getNameOfDeclaration(d);
+    return spelled.some((s) => ts.getOriginalNode(s) === declared);
+  });
 }
 
 function isWithin(d: ts.Node, source: ts.Node): boolean {

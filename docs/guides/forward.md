@@ -85,8 +85,10 @@ type); advice that returns a value of its own, like a cache, needs a cast.
   its `around`, checking at run time that it has one and that `only` (if any)
   lists the method. `when` can't be checked at run time, so it is an error on
   such an advice. The same call-through happens when an inline `around` can't
-  be copied safely (it reads a name that one of the generated parameters
-  would shadow). Either way there is no `Proxy`. A called-through advice can't
+  be copied safely: it reads a name that one of the generated parameters
+  would shadow, it uses syntax typesugar rewrites (a macro call, a
+  `requires:` block, an extension method, an operator that has an instance),
+  or it calls an `= implicit()` function without its instance. Either way there is no `Proxy`. A called-through advice can't
   be checked for `async` at compile time: give an async one an `only` list of
   promise-returning methods.
 - **Several advices**: pass a list, outermost first:

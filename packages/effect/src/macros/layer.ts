@@ -59,7 +59,11 @@ import {
  * (`ServiceIds` in service-layer-index.ts), never looked up by name.
  */
 export interface LayerInfo {
-  /** The expression name the composition refers to the layer by */
+  /**
+   * What the composition refers to the layer by. A layer that provides several
+   * services has one entry for each, all with its name; two different layers
+   * never share one.
+   */
   name: string;
   /** Service this layer provides */
   provides: string;

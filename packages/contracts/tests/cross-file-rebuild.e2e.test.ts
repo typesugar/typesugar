@@ -92,6 +92,16 @@ describe("a pipeline notices that an import leads to another file", () => {
   const tagged = (condition: string): string =>
     `/**\n * @contractEnsures ${condition}\n * @contractStatus checked\n */\n` +
     `export declare function floor(x: number): number;\n`;
+  /** The manifest of a package with one file for an `import` and another for a `require`. */
+  const exporting = (forImport: string, forRequire: string): string => {
+    const exports = { import: { types: forImport }, require: { types: forRequire } };
+    return JSON.stringify({ name: "lib", type: "module", exports });
+  };
+  const NODE_NEXT: ts.CompilerOptions = {
+    ...OPTIONS,
+    module: ts.ModuleKind.NodeNext,
+    moduleResolution: ts.ModuleResolutionKind.NodeNext,
+  };
   const link = (version: string): void => {
     fs.rmSync(at("src/node_modules/lib"), { force: true });
     fs.symlinkSync(at(`store/${version}`), at("src/node_modules/lib"), "dir");
@@ -117,17 +127,50 @@ describe("a pipeline notices that an import leads to another file", () => {
       },
       after: () => write({ "src/floor.ts": floor("result >= -1") }),
     },
-    "a declaration file beside the source, by a `.js` name": {
-      before: { "src/app.ts": appOf("./floor.js"), "src/floor.ts": floor("result >= 0") },
-      after: () => write({ "src/floor.d.ts": tagged("result >= -1") }),
+    "the source beside a declaration file, by a `.js` name": {
+      before: { "src/app.ts": appOf("./floor.js"), "src/floor.d.ts": tagged("result >= 0") },
+      after: () => write({ "src/floor.ts": floor("result >= -1") }),
     },
-    "the source where a declaration file was, by a `.js` name": {
+    "a declaration file where the source was, by a `.js` name": {
       before: {
         "src/app.ts": appOf("./floor.js"),
-        "src/floor.d.ts": tagged("result >= 0"),
-        "src/floor.ts": floor("result >= -1"),
+        "src/floor.ts": floor("result >= 0"),
+        "src/floor.d.ts": tagged("result >= -1"),
       },
-      after: () => fs.rmSync(at("src/floor.d.ts")),
+      after: () => fs.rmSync(at("src/floor.ts")),
+    },
+    "the source of an ES module, by an `.mjs` name": {
+      before: { "src/app.ts": appOf("./floor.mjs"), "src/floor.d.mts": tagged("result >= 0") },
+      after: () => write({ "src/floor.mts": floor("result >= -1") }),
+    },
+    "a file beside a folder, by a name that ends in a slash": {
+      before: {
+        "src/app.ts": appOf("./floor/"),
+        "src/floor.ts": floor("result >= 0"),
+        "src/floor/index.d.ts": tagged("result >= 0"),
+      },
+      after: () => write({ "src/floor/index.ts": floor("result >= -1") }),
+    },
+    "a file with a suffix": {
+      before: { "src/app.ts": appOf("./floor"), "src/floor.ts": floor("result >= 0") },
+      after: () => write({ "src/floor.web.ts": floor("result >= -1") }),
+      compiler: { ...OPTIONS, moduleSuffixes: [".web", ""] },
+    },
+    "a file beside a folder, by a name that only a bundler takes": {
+      before: { "src/app.ts": appOf("./floor"), "src/floor/index.ts": floor("result >= 0") },
+      after: () => write({ "src/floor.ts": floor("result >= -1") }),
+      compiler: NODE_NEXT,
+    },
+    "what a package has for an `import`, not for a `require`": {
+      before: {
+        "src/app.ts": appOf("lib"),
+        "src/node_modules/lib/package.json": exporting("./a.d.ts", "./b.d.ts"),
+        "src/node_modules/lib/a.d.ts": tagged("result >= 0"),
+        "src/node_modules/lib/b.d.ts": tagged("result >= -1"),
+      },
+      after: () =>
+        write({ "src/node_modules/lib/package.json": exporting("./b.d.ts", "./a.d.ts") }),
+      compiler: NODE_NEXT,
     },
     "a `paths` entry's first folder": {
       before: { "src/app.ts": appOf("@/floor"), "src/base/floor.ts": floor("result >= 0") },

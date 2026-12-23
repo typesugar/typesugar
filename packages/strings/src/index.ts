@@ -35,12 +35,15 @@ export function regex(_strings: TemplateStringsArray, ..._values: unknown[]): Re
 }
 
 /**
- * Create HTML with automatic XSS escaping for interpolated values.
+ * Create HTML, escaping each value for text and quoted attributes. It does not
+ * protect a value in a URL, an event handler, a script, a style, an unquoted
+ * attribute or a tag.
+ *
  * This is a runtime placeholder that throws if the transformer is not applied.
  *
  * @example
  * ```typescript
- * const safe = html`<div>${userInput}</div>`;
+ * const markup = html`<div>${userInput}</div>`;
  * ```
  */
 export function html(_strings: TemplateStringsArray, ..._values: unknown[]): string {
@@ -51,12 +54,14 @@ export function html(_strings: TemplateStringsArray, ..._values: unknown[]): str
 }
 
 /**
- * Printf-style string formatting with type checking.
+ * Printf-style string formatting. A specifier such as `%d` or `%.2f` directly
+ * before a value converts it; the value's type is not checked.
+ *
  * This is a runtime placeholder that throws if the transformer is not applied.
  *
  * @example
  * ```typescript
- * const message = fmt`Hello, ${name}! You are ${age} years old.`;
+ * const message = fmt`Hello, ${name}! You owe $%.2f${amount}.`;
  * ```
  */
 export function fmt(_strings: TemplateStringsArray, ..._values: unknown[]): string {

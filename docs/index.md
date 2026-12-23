@@ -57,7 +57,7 @@ features:
 ## Quick Example
 
 ```typescript
-import { derive, Eq, Ord, Clone, Json } from "typesugar";
+import type { Eq, Ord, Clone, Json } from "typesugar";
 // Opt the file into typeclass operator syntax (cats-style). Without these imports,
 // `===` / `<` stay the vanilla TypeScript operators — sugar is never ambient.
 import "@typesugar/std/syntax/eq/ops";
@@ -67,7 +67,7 @@ import "@typesugar/std/syntax/ord/ops";
 import "@typesugar/std/syntax/clone";
 import "@typesugar/std/syntax/json";
 
-@derive(Eq, Ord, Clone, Json)
+/** @derive(Eq, Ord, Clone, Json) */
 interface User {
   id: number;
   name: string;
@@ -307,7 +307,7 @@ import "@typesugar/std/syntax/do";
 import { Effect } from "effect";
 import { service, layer, resolveLayer } from "@typesugar/effect";
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<string>;
 }
@@ -334,8 +334,7 @@ Effect.runSync(program.pipe(Effect.provide(resolveLayer<UserRepo>()))); // 1
 Power assertions and property-based testing:
 
 ```typescript
-import { assert, forAll } from "@typesugar/testing";
-import { derive } from "typesugar";
+import { Arbitrary, assert, forAll } from "@typesugar/testing";
 
 // Power assertions show expression breakdown on failure
 assert(user.age > 18 && user.name.length > 0);
@@ -347,7 +346,7 @@ assert(user.age > 18 && user.name.length > 0);
 //          {"age":16,"name":""}
 
 // @derive(Arbitrary) generates arbitraryPoint from the field types
-@derive(Arbitrary)
+/** @derive(Arbitrary) */
 interface Point {
   x: number;
   y: number;

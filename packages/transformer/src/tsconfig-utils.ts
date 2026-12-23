@@ -7,11 +7,16 @@
 import * as ts from "typescript";
 import * as path from "path";
 
-export function readTsConfig(configPath: string): ts.ParsedCommandLine {
+/** Read a tsconfig, or print its errors and exit; `onErrors` sees them first. */
+export function readTsConfig(
+  configPath: string,
+  onErrors?: (errors: readonly ts.Diagnostic[]) => void
+): ts.ParsedCommandLine {
   const absolutePath = path.resolve(configPath);
   const configFile = ts.readConfigFile(absolutePath, ts.sys.readFile);
 
   if (configFile.error) {
+    onErrors?.([configFile.error]);
     const message = ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n");
     console.error(`Error reading ${configPath}: ${message}`);
     process.exit(1);
@@ -20,10 +25,15 @@ export function readTsConfig(configPath: string): ts.ParsedCommandLine {
   const parsed = ts.parseJsonConfigFileContent(
     configFile.config,
     ts.sys,
-    path.dirname(absolutePath)
+    path.dirname(absolutePath),
+    undefined,
+    // As tsc: `types` are looked up from the project, not the current directory,
+    // and TypeScript 6 takes the project's directory for a missing `rootDir` (TS5011).
+    absolutePath
   );
 
   if (parsed.errors.length > 0) {
+    onErrors?.(parsed.errors);
     const messages = parsed.errors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
     console.error(`Config errors:\n${messages.join("\n")}`);
     process.exit(1);

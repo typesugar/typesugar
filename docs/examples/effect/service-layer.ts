@@ -8,12 +8,12 @@ import "@typesugar/std/syntax/do";
 
 // --- @service turns an interface into a Context.Tag + namespace accessors ---
 
-@service
+/** @service */
 interface Logger {
   info(msg: string): Effect.Effect<void>;
 }
 
-@service
+/** @service */
 interface Greeter {
   greet(name: string): Effect.Effect<string>;
 }

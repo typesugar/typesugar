@@ -205,7 +205,7 @@ devDependency so the server can find it. Its only option is `"verbose": true` (o
 ## Bundler Plugins (unplugin-typesugar)
 
 The same options apply to every bundler entry point (`unplugin-typesugar/vite`,
-`/esbuild`, `/webpack`, `/rollup`):
+`/esbuild`, `/webpack`, `/rollup`, `/rolldown`, `/tsup`):
 
 ```typescript
 // vite.config.ts
@@ -249,7 +249,13 @@ export default defineConfig({
   `exclude`, unless an `include` pattern names `node_modules`.
 - Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are always skipped: they hold no
   code for a macro to expand.
+- Imports that ask for a file's text, URL or worker (`./user.ts?raw`, `?url`, `?worker`) are
+  always skipped.
 - `include: []` transforms nothing.
+
+In watch mode and in dev servers, an edit to the tsconfig, a config it extends or the
+typesugar config file takes effect on the next build. Restart after creating a typesugar config
+file. With `diskCache` on, also delete the cache directory after an edit to the typesugar config.
 
 **Webpack** (CommonJS config) needs `.default`:
 
@@ -286,6 +292,11 @@ export default {
   plugins: [typesugar()],
 };
 ```
+
+The plugin gives Rollup JavaScript for every TypeScript file it transforms, so don't add
+`@rollup/plugin-typescript`: it removes the types before a macro can read them. Rollup resolves
+imports as written, so name the extension (`./user.ts`, which needs `allowImportingTsExtensions` and
+`noEmit` in the tsconfig) or add `@rollup/plugin-node-resolve` with its `extensions` option. JSX is left as it is: set Rollup's `jsx` option.
 
 **Rolldown / tsdown:**
 
@@ -350,22 +361,24 @@ Flat config only (ESLint 9 or later):
 
 ```javascript
 // eslint.config.js
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
-  // Recommended: lightweight processor
+  // The TypeScript parser, which typesugar's configs don't set
+  ...tseslint.configs.recommended,
+
+  // Recommended: lints the source as written
   typesugar.configs.recommended,
 
-  // Or: full transformer (slower, more accurate)
+  // Or: lints the expanded code (slower, and reports generated code)
   // typesugar.configs.full,
-
-  // Or: strict mode
-  // typesugar.configs.strict,
 ];
 ```
 
-Each `configs.*` entry is a single config object, so it goes in the array as is (not
-spread with `...`).
+Each typesugar `configs.*` entry is a single config object, so it goes in the array as is
+(not spread with `...`). `recommended` applies to `.ts`, `.tsx`, `.mts` and `.cts` files, `full` to
+`.ts` and `.tsx`.
 
 ## VSCode Extension
 
