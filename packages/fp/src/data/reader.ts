@@ -20,8 +20,8 @@
  * Reader monad - a computation that reads from an environment
  *
  * Stack safety: `traverse`, `sequence` and `replicateA` are loops and are
- * stack-safe. A long hand-built chain of `flatMap`s is NOT (each step adds a
- * JS stack frame when run).
+ * stack-safe. A chain of `map`s and `flatMap`s you build yourself is NOT: each
+ * step adds JS stack frames when run, and a few thousand steps can overflow.
  */
 export class Reader<R, A> {
   constructor(private readonly _run: (r: R) => A) {}
@@ -290,40 +290,6 @@ export function let_<N extends string, R, A extends object, B>(
   f: (a: A) => B
 ): (reader: Reader<R, A>) => Reader<R, A & { readonly [K in N]: B }> {
   return (reader) => reader.map((a) => ({ ...a, [name]: f(a) }) as A & { readonly [K in N]: B });
-}
-
-// ============================================================================
-// ReaderT (Reader Transformer) - bonus
-// ============================================================================
-
-/**
- * ReaderT transformer - adds Reader capability to any monad
- * ReaderT<R, M, A> ≅ R => M<A>
- */
-export class ReaderT<R, M, A> {
-  constructor(private readonly _run: (r: R) => M) {}
-
-  run(r: R): M {
-    return this._run(r);
-  }
-}
-
-export namespace ReaderT {
-  /**
-   * Lift a value into ReaderT
-   */
-  export function pure<R, M, A>(ma: M): ReaderT<R, M, A> {
-    return new ReaderT(() => ma);
-  }
-
-  /**
-   * Ask for the environment in ReaderT
-   */
-  export function ask<R, MPure extends <T>(a: T) => unknown>(
-    pure: MPure
-  ): ReaderT<R, ReturnType<MPure>, R> {
-    return new ReaderT((r) => pure(r) as ReturnType<MPure>);
-  }
 }
 
 // ============================================================================

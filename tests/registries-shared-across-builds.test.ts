@@ -107,6 +107,14 @@ describe("registries a ./macros entry writes are shared by the CJS and ESM build
     expect(result.trace.some((t: { result: string }) => t.result === "rejected")).toBe(true);
   });
 
+  // The transformer (ESM) records the instances a `@derive` generates in this pass;
+  // a macro loaded from a `./macros` entry looks them up through the CJS build.
+  it("the instance scanner", async () => {
+    const { cjs, esm } = await bothBuilds("macros");
+    expect(esm.instanceScanner).toBeDefined();
+    expect(cjs.instanceScanner).toBe(esm.instanceScanner);
+  });
+
   it("result sources", async () => {
     const { cjs, esm } = await bothBuilds("macros");
     cjs.registerResultSource({

@@ -10,6 +10,15 @@ Write code, see transformed output, and run examples — all in your browser.
 
 ## Quickstart (5 minutes)
 
+You need:
+
+- **Node.js 22.12 or later.**
+- **TypeScript 5.9 or 6.x:** `npm install --save-dev typescript@6`. `typescript@latest` is 7.x,
+  which [typesugar doesn't support](./troubleshooting.md#typescript-7).
+- **`"type": "module"` in `package.json`.** A project made with `npm init -y` and `tsc --init`
+  lacks it and fails with TS1295 on every `import` and `export`; `npm pkg set type=module`
+  fixes it.
+
 From an existing TypeScript project, run the setup wizard:
 
 ```bash
@@ -39,6 +48,10 @@ That `--diff` is the "aha": `@derive(Eq, Clone, Debug, Json)` becomes plain
 generated functions (`User.Eq`, `User.Clone`, …), `user1.clone()` becomes a direct
 call `User.Clone.clone(user1)`, and `comptime(...)` becomes a constant. There is no
 runtime dictionary lookup.
+
+In your own files, make `import "typesugar/required";` the first import: a build that skips
+the transformer then fails, where it would otherwise ship unexpanded macros
+([Guard your files](./app-developer.md#step-4-guard-your-files)).
 
 > **Starting fresh?** `npx typesugar create app my-app` scaffolds a ready-to-run
 > Vite project (also `create library` and `create macro-plugin`).
@@ -143,9 +156,7 @@ This checks:
 - TypeScript and `@typesugar/transformer` installation
 - tsconfig.json transformer and language-service plugin configuration
 - `skipLibCheck` and macro registration
-- ts-patch and its `prepare` script (skipped when `unplugin-typesugar` is a
-  dependency; they only matter if you build with a patched `tsc`)
-- Package version consistency
+- ts-patch and its `prepare` script (only if you build with a patched `tsc`)
 - Bundler plugin setup
 
 ## What's Next?

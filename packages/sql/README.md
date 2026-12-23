@@ -46,9 +46,10 @@ Placeholders render Postgres-style (`$1, $2, …`) by default. For MySQL or SQLi
 dialect: `Transactor.fromConnection(conn, { dialect: "mysql" })` (renders `?`), or
 `fragment.render("sqlite")`.
 
-Identifiers (table/column names) can't be bound as parameters. APIs that take a name as a
-string (`Fragment.set`, `inList`, `select(...)`, …) only accept plain identifiers and throw
-otherwise; use `Fragment.ident(name)` to quote anything else.
+Identifiers (table and column names) can't be bound as parameters. APIs that take a name
+(`Fragment.set`, `inList`, `select(...)`, …) accept a plain identifier as a string and throw
+for any other string; for those, pass `Fragment.ident(name)`, which is quoted for the dialect
+the query is rendered with. `Fragment.set` takes it in a `[name, value]` pair.
 
 ## Documentation
 

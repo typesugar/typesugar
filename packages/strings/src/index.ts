@@ -35,12 +35,15 @@ export function regex(_strings: TemplateStringsArray, ..._values: unknown[]): Re
 }
 
 /**
- * Create HTML with automatic XSS escaping for interpolated values.
+ * Create HTML, escaping each value for where it lands: text, a plain-text quoted
+ * attribute, or a URL whose scheme is checked. A value anywhere else, or one that
+ * isn't a string, number or bigint, is a compile error.
+ *
  * This is a runtime placeholder that throws if the transformer is not applied.
  *
  * @example
  * ```typescript
- * const safe = html`<div>${userInput}</div>`;
+ * const markup = html`<div>${userInput}</div>`;
  * ```
  */
 export function html(_strings: TemplateStringsArray, ..._values: unknown[]): string {
@@ -51,12 +54,14 @@ export function html(_strings: TemplateStringsArray, ..._values: unknown[]): str
 }
 
 /**
- * Printf-style string formatting with type checking.
+ * Printf-style string formatting. A specifier such as `%d` or `%.2f` directly
+ * before a value converts it; the value's type is not checked.
+ *
  * This is a runtime placeholder that throws if the transformer is not applied.
  *
  * @example
  * ```typescript
- * const message = fmt`Hello, ${name}! You are ${age} years old.`;
+ * const message = fmt`Hello, ${name}! You owe $%.2f${amount}.`;
  * ```
  */
 export function fmt(_strings: TemplateStringsArray, ..._values: unknown[]): string {
@@ -97,4 +102,18 @@ export function __typesugar_escapeHtml(str: unknown): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#039;");
+}
+
+/**
+ * Escapes a value that is a whole URL, or the start of one, and replaces it when
+ * its scheme isn't http, https, mailto or tel. Referenced by code the `html`
+ * macro generates.
+ */
+export function __typesugar_escapeUrl(value: unknown): string {
+  const url = String(value);
+  // Browsers drop these characters before they read the scheme.
+  const read = url.replace(/^[\0-\x20]+|[\t\n\r]/g, "");
+  const scheme = /^([^/?#:]*):/.exec(read);
+  const allowed = !scheme || /^(?:https?|mailto|tel)$/i.test(scheme[1]);
+  return allowed ? __typesugar_escapeHtml(url) : "about:invalid#blocked";
 }

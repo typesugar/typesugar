@@ -10,7 +10,7 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { transformCode } from "@typesugar/transformer/pipeline";
+import { transformShared } from "./shared-pipeline.js";
 import { clearResolverCache, instanceScanner } from "@typesugar/macros";
 
 beforeEach(() => {
@@ -29,7 +29,7 @@ declare const d2: Date;
 export const r = d1 === d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-eq.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).not.toMatch(/d1 === d2/);
     expect(result.code).toContain("eqDate.equals(d1, d2)");
@@ -44,9 +44,24 @@ declare const d2: Date;
 export const r = d1 === d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-eq-native.ts" });
+    const result = transformShared(code);
     expect(result.code).toContain("d1 === d2");
     expect(result.code).not.toContain("eqDate.equals");
+  });
+
+  it("compares the bytes of two Uint8Arrays with `===`", () => {
+    const code = `
+import { eqUint8Array } from "@typesugar/std/typeclasses";
+import "@typesugar/std/syntax/eq/ops";
+
+declare const a: Uint8Array;
+declare const b: Uint8Array;
+export const r = a === b;
+`.trim();
+
+    const result = transformShared(code);
+    expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+    expect(result.code).toContain("eqUint8Array.equals(a, b)");
   });
 
   it("rewrites `d1 < d2` on Date when @typesugar/std/syntax/ord/ops is imported", () => {
@@ -59,7 +74,7 @@ declare const d2: Date;
 export const r = d1 < d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-ord.ts" });
+    const result = transformShared(code);
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).not.toMatch(/d1 < d2/);
     expect(result.code).toContain("ordDate.lessThan(d1, d2)");
@@ -75,7 +90,7 @@ declare const d2: Date;
 export const r = d1 < d2;
 `.trim();
 
-    const result = transformCode(code, { fileName: "consumer-cross.ts" });
+    const result = transformShared(code);
     expect(result.code).toContain("d1 < d2");
   });
 });

@@ -381,6 +381,12 @@ describe("evaluateCfgCondition", () => {
     expect(evaluateCfgCondition("debug && (test || prod)")).toBe(false);
   });
 
+  it("parentheses override the precedence of && over ||", () => {
+    setCfgConfig({ debug: true, test: false, prod: false });
+    expect(evaluateCfgCondition("(debug || test) && prod")).toBe(false);
+    expect(evaluateCfgCondition("debug || test && prod")).toBe(true);
+  });
+
   it("treats non-empty strings as truthy", () => {
     setCfgConfig({ target: { platform: "browser" } });
     expect(evaluateCfgCondition("target.platform")).toBe(true);

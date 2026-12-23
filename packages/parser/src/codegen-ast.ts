@@ -12,9 +12,10 @@
  *
  * Hygiene: every helper and rule function is declared inside the emitted IIFE's
  * own function scope, so nothing leaks into or captures from the user's scope.
- * The only free identifiers are the globals `Map` and `Error`, plus the
- * caller-supplied `ParseError` reference when one is given (the macro passes
- * `ctx.ensureImport("ParseError", "@typesugar/parser")`).
+ * The free identifiers are `undefined`, `globalThis` (for `Map`, which a file
+ * may well declare or import under that name) and either the caller-supplied
+ * `ParseError` reference (the macro passes
+ * `ctx.ensureImport("ParseError", "@typesugar/parser")`) or, without one, `Error`.
  *
  * @module
  */
@@ -409,8 +410,12 @@ class AstEmitter {
         )
       );
 
-    // var __rules = new Map(); __rules.set(name, <IR>); ...
-    body.push(this.varDecl([["__rules", f.createNewExpression(this.id("Map"), undefined, [])]]));
+    // var __rules = new globalThis.Map(); __rules.set(name, <IR>); ...
+    body.push(
+      this.varDecl([
+        ["__rules", f.createNewExpression(this.prop("globalThis", "Map"), undefined, [])],
+      ])
+    );
     for (const [name, rule] of rules) {
       body.push(
         f.createExpressionStatement(
@@ -692,9 +697,20 @@ class AstEmitter {
     }
     loop.push(this.varDecl([[rv, this.sub(this.rule(rule), this.id(cur))]]));
     loop.push(this.ifThen(this.not(this.prop(rv, "ok")), this.f.createBreakStatement()));
+    // An empty match counts towards `min` (`e+` is `e e*`), then ends the loop.
+    const empty = this.bin(
+      this.prop(rv, "pos"),
+      ts.SyntaxKind.EqualsEqualsEqualsToken,
+      this.id(cur)
+    );
+    const enough = this.bin(
+      this.prop(items, "length"),
+      ts.SyntaxKind.GreaterThanEqualsToken,
+      this.num(min)
+    );
     loop.push(
       this.ifThen(
-        this.bin(this.prop(rv, "pos"), ts.SyntaxKind.EqualsEqualsEqualsToken, this.id(cur)),
+        min > 0 ? this.bin(empty, ts.SyntaxKind.AmpersandAmpersandToken, enough) : empty,
         this.f.createBreakStatement()
       )
     );

@@ -1,0 +1,532 @@
+/**
+ * Small projects built, edited and rebuilt by the real bundlers.
+ *
+ * Rollup and Vite come from Vitest's own dependencies. webpack isn't installed
+ * in this repository, so its cases call the plugin's hooks.
+ */
+
+import { describe, it, expect, afterAll, beforeAll, vi } from "vitest";
+import * as fs from "fs";
+import * as path from "path";
+import { createRequire } from "module";
+import { pathToFileURL } from "url";
+import * as esbuild from "esbuild";
+import { unplugin, unpluginFactory, type TypesugarPluginOptions } from "../unplugin.js";
+
+// The package's own Vitest config keeps the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const TSCONFIG = {
+  compilerOptions: {
+    target: "ES2022",
+    module: "ESNext",
+    moduleResolution: "Bundler",
+    lib: ["ES2022"],
+    strict: true,
+    skipLibCheck: true,
+    types: [],
+    // The fixtures import "./user.ts": Rollup looks for the name as written.
+    allowImportingTsExtensions: true,
+    noEmit: true,
+  },
+  include: ["src"],
+};
+
+/** A project inside the repository, so that `typesugar` resolves. */
+function project(files: Record<string, string>) {
+  const dir = fs.mkdtempSync(path.join(__dirname, "__fixture_bundlers_"));
+  dirs.push(dir);
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  write("tsconfig.json", JSON.stringify(TSCONFIG));
+  for (const [rel, text] of Object.entries(files)) write(rel, text);
+  return { dir, write, file: (rel: string) => path.join(dir, rel) };
+}
+
+const user = (fields: string) => `export interface User { ${fields} }\nexport const version = 1;\n`;
+
+/** Imports a value and a type from user.ts, so user.ts is in the bundle too. */
+const NAMES = `import { fieldNames } from "typesugar";
+import { version, type User } from "./user.ts";
+export const names = fieldNames<User>();
+export { version };
+`;
+
+const TWO_ERRORS = `import { comptime } from "typesugar";
+export const x = comptime(() => { throw new Error("boom"); });
+export const y = comptime(() => { throw new Error("bang"); });
+`;
+
+/** The exports of a bundle, by running it. */
+async function run(code: string): Promise<Record<string, unknown>> {
+  return import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`);
+}
+
+describe("esbuild", () => {
+  async function context(dir: string, options: TypesugarPluginOptions = {}) {
+    const ctx = await esbuild.context({
+      absWorkingDir: dir,
+      entryPoints: ["src/index.ts"],
+      bundle: true,
+      write: false,
+      format: "esm",
+      logLevel: "silent",
+      plugins: [unplugin.esbuild({ tsconfig: path.join(dir, "tsconfig.json"), ...options })],
+    });
+    const build = async () => run((await ctx.rebuild()).outputFiles[0].text);
+    return { ctx, build };
+  }
+
+  it("a rebuild sees edits to a bundled file that a macro reads a type from", async () => {
+    const { dir, write } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": user("id: number"),
+    });
+    const { ctx, build } = await context(dir, { strict: true });
+    try {
+      expect((await build()).names).toEqual(["id"]);
+      write("src/user.ts", user("id: number; name: string"));
+      expect((await build()).names).toEqual(["id", "name"]);
+      write("src/user.ts", user("id: number; name: string; email: string"));
+      expect((await build()).names).toEqual(["id", "name", "email"]);
+
+      // `strict` checks the edited text as well.
+      write("src/user.ts", `${user("id: number")}export const n: number = "text";\n`);
+      await expect(build()).rejects.toThrow(/not assignable/);
+      write("src/user.ts", user("id: number"));
+      expect((await build()).names).toEqual(["id"]);
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
+  it("a rebuild reads the tsconfig again, after an error and after an edit", async () => {
+    const { dir, write, file } = project({
+      "src/index.ts": `import { cfg } from "typesugar";\nexport const mode = cfg("debug", () => "debug", () => "release");\n`,
+      "base.json": `{ "compilerOptions": { "target": "nope" } }`,
+    });
+    fs.rmSync(file("tsconfig.json"));
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { ctx, build } = await context(dir, { cfgConfig: { debug: true } });
+    try {
+      await expect(build()).rejects.toThrow(/Cannot read file/);
+      write("tsconfig.json", `{ "extends": "./base.json", "include": ["src"] }`);
+      await expect(build()).rejects.toThrow(/target/);
+      write("base.json", JSON.stringify({ compilerOptions: TSCONFIG.compilerOptions }));
+      expect((await build()).mode).toBe("debug");
+      write("base.json", `{ "compilerOptions": { "target": "nope" } }`);
+      await expect(build()).rejects.toThrow(/target/);
+    } finally {
+      vi.restoreAllMocks();
+      await ctx.dispose();
+    }
+  });
+
+  it("a rebuild reads the typesugar config file again after an edit", async () => {
+    const { dir, write } = project({
+      "src/index.ts": `import { comptime } from "typesugar";\nexport const x = comptime(() => 1);\n`,
+      ".typesugarrc.json": `{ "requiredGuard": "warn" }`,
+    });
+    const { ctx } = await context(dir);
+    const warnings = async () => (await ctx.rebuild()).warnings.map((w) => w.text);
+    try {
+      // TS9705: the file has no `import "typesugar/required"`.
+      expect(await warnings()).toEqual([expect.stringContaining("typesugar/required")]);
+      write(".typesugarrc.json", `{ "requiredGuard": "off" }`);
+      expect(await warnings()).toEqual([]);
+      // Not the defaults, which would build something else.
+      write(".typesugarrc.json", `{ "requiredGuard": "off"`);
+      await expect(ctx.rebuild()).rejects.toThrow(/typesugarrc\.json did not load/);
+      write(".typesugarrc.json", `{ "requiredGuard": "off" }`);
+      expect(await warnings()).toEqual([]);
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
+  it("a file that meets a broken config names the config files to watch", () => {
+    const { dir, file } = project({ "src/index.ts": NAMES, "tsconfig.json": "{" });
+    const hooks = unpluginFactory({ tsconfig: path.join(dir, "tsconfig.json") }, {
+      framework: "esbuild",
+    } as never) as Record<string, any>;
+    const ctx = { addWatchFile: vi.fn(), error: vi.fn() };
+    expect(hooks.transform.call(ctx, NAMES, file("src/index.ts"))).toBeNull();
+    expect(ctx.addWatchFile).toHaveBeenCalledWith(file("tsconfig.json"));
+    expect(ctx.error).toHaveBeenCalledWith(expect.stringContaining("failed to initialise"));
+  });
+
+  it("expands macros in .mts and .cts files, with the tsconfig of absWorkingDir", async () => {
+    const paths = { "@/*": ["./src/*"] };
+    const { dir } = project({
+      "tsconfig.json": JSON.stringify({
+        ...TSCONFIG,
+        compilerOptions: { ...TSCONFIG.compilerOptions, paths },
+      }),
+      "src/index.ts": `export { names } from "./names.mts";\nexport { answer } from "./answer.cts";\n`,
+      "src/names.mts": `import { fieldNames } from "typesugar";\nimport type { User } from "@/user.ts";\nexport const names = fieldNames<User>();\n`,
+      "src/answer.cts": `import { comptime } from "typesugar";\nexport const answer = comptime(() => 6 * 7);\n`,
+      "src/user.ts": user("id: number"),
+    });
+    const { ctx, build } = await context(dir, { tsconfig: undefined });
+    try {
+      expect(await build()).toMatchObject({ names: ["id"], answer: 42 });
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
+  it("matches relative globs under a symlinked absWorkingDir", async () => {
+    const { dir } = project({
+      "src/index.ts": `${NAMES}export { raw } from "./skipped.ts";\n`,
+      "src/user.ts": user("id: number"),
+      "src/skipped.ts": `export const raw: number = 1;\n`,
+    });
+    const link = `${dir}_link`;
+    fs.symlinkSync(dir, link);
+    dirs.push(link);
+    const seen: string[] = [];
+    const plugin = unplugin.raw({ include: ["src/**/*.ts"], exclude: ["src/skipped.ts"] }, {
+      framework: "esbuild",
+    } as never) as Record<string, any>;
+    plugin.esbuild.config({ absWorkingDir: link });
+    for (const root of [dir, link]) {
+      for (const rel of ["src/index.ts", "src/skipped.ts", "other/a.ts"]) {
+        if (plugin.transformInclude(path.join(root, rel))) seen.push(path.join(root, rel));
+      }
+    }
+    expect(seen).toEqual([path.join(dir, "src/index.ts"), path.join(link, "src/index.ts")]);
+
+    const { ctx, build } = await context(link, {
+      tsconfig: undefined,
+      include: ["src/**/*.ts"],
+      exclude: ["src/skipped.ts"],
+    });
+    try {
+      expect(await build()).toMatchObject({ names: ["id"], raw: 1 });
+    } finally {
+      await ctx.dispose();
+    }
+  });
+
+  it("refuses one plugin object for builds with different working directories", async () => {
+    const files = { "src/index.ts": NAMES, "src/user.ts": user("id: number") };
+    const plugin = unplugin.esbuild();
+    const build = (dir: string) =>
+      esbuild.build({
+        absWorkingDir: dir,
+        entryPoints: ["src/index.ts"],
+        bundle: true,
+        write: false,
+        format: "esm",
+        logLevel: "silent",
+        plugins: [plugin],
+      });
+    const { dir } = project(files);
+    await build(dir);
+    const link = `${dir}_link`;
+    fs.symlinkSync(dir, link);
+    dirs.push(link);
+    await build(link);
+    await expect(build(project(files).dir)).rejects.toThrow(
+      /Call typesugar\(\) once for each build/
+    );
+  });
+
+  it("reports each macro error with its position", async () => {
+    const { dir } = project({ "src/index.ts": TWO_ERRORS });
+    const { ctx } = await context(dir);
+    const failure = await ctx.rebuild().then(
+      () => undefined,
+      (e: esbuild.BuildFailure) => e
+    );
+    await ctx.dispose();
+    expect(failure?.errors.map((e) => [e.location?.line, e.location?.column])).toEqual([
+      [2, 17],
+      [3, 17],
+    ]);
+    expect(failure?.errors[0].text).toMatch(/boom/);
+    expect(failure?.errors[0].location?.file).toMatch(/src\/index\.ts$/);
+  });
+});
+
+// Neither is a dependency of this package: Vite is Vitest's, and Rollup is Vite's.
+const vitestRequire = createRequire(createRequire(import.meta.url).resolve("vitest/package.json"));
+const viteRequire = createRequire(vitestRequire.resolve("vite/package.json"));
+
+describe("Rollup", () => {
+  type Warning = { message: string };
+  type Rollup = {
+    rollup(options: Record<string, unknown>): Promise<{
+      generate(o: Record<string, unknown>): Promise<{ output: Array<{ code: string; map: any }> }>;
+    }>;
+  };
+  let rollup: Rollup["rollup"];
+  beforeAll(async () => {
+    ({ rollup } = (await import(
+      pathToFileURL(viteRequire.resolve("rollup")).href
+    )) as unknown as Rollup);
+  });
+
+  const bundle = (dir: string, options: TypesugarPluginOptions = {}, later: unknown[] = []) =>
+    rollup({
+      input: path.join(dir, "src/index.ts"),
+      plugins: [
+        unplugin.rollup({ tsconfig: path.join(dir, "tsconfig.json"), ...options }),
+        ...later,
+      ],
+      onwarn: (_: Warning) => {},
+    });
+
+  it("bundles TypeScript files with and without macros, with a source map", async () => {
+    const { dir, file } = project({
+      "src/index.ts": `${NAMES}export { add } from "./add.ts";\n`,
+      "src/user.ts": user("id: number; name: string"),
+      "src/add.ts": `type N = number;\n\nexport function add(a: N, b: N): N {\n  return a + b;\n}\n`,
+    });
+    const { output } = await (await bundle(dir)).generate({ format: "es", sourcemap: true });
+    const { names, add } = await run(output[0].code);
+    expect(names).toEqual(["id", "name"]);
+    expect((add as (a: number, b: number) => number)(2, 3)).toBe(5);
+    const source = output[0].map.sources.findIndex((s: string) => s.endsWith("add.ts"));
+    expect(output[0].map.sourcesContent[source]).toBe(fs.readFileSync(file("src/add.ts"), "utf8"));
+  });
+
+  it("gives later plugins a file's types, and Rollup the import paths as written", async () => {
+    const compilerOptions = {
+      ...TSCONFIG.compilerOptions,
+      rewriteRelativeImportExtensions: true,
+    };
+    const { dir } = project({
+      "tsconfig.json": JSON.stringify({ ...TSCONFIG, compilerOptions }),
+      "src/index.ts": NAMES,
+      "src/user.ts": user("id: number"),
+    });
+    const seen: string[] = [];
+    const later = (edit: (code: string) => string) => ({
+      name: "later",
+      transform: (code: string) => {
+        seen.push(code);
+        return { code: edit(code), map: null };
+      },
+    });
+    for (const edit of [(c: string) => c, (c: string) => `${c}\n// edited`]) {
+      const built = await bundle(dir, {}, [later(edit)]);
+      const { output } = await built.generate({ format: "es", sourcemap: true });
+      expect(await run(output[0].code)).toMatchObject({ names: ["id"], version: 1 });
+      const source = output[0].map.sources.findIndex((s: string) => s.endsWith("index.ts"));
+      expect(output[0].map.sourcesContent[source]).toBe(NAMES);
+    }
+    expect(seen.filter((code) => code === user("id: number"))).toHaveLength(2);
+  });
+
+  it("keeps the exports of a .cts file, and expands .mjs files under allowJs", async () => {
+    const { dir, file } = project({
+      "tsconfig.json": JSON.stringify({
+        ...TSCONFIG,
+        compilerOptions: { ...TSCONFIG.compilerOptions, allowJs: true },
+      }),
+      "src/index.ts": `export { answer } from "./answer.cts";\nexport { add } from "./add.cts";\nexport { js } from "./js.mjs";\n`,
+      "src/answer.cts": `import { comptime } from "typesugar";\ntype N = number;\n\nexport const answer: N = comptime(() => 6 * 7);\nexport const last: N = 1;\n`,
+      "src/add.cts": `export function add(a: number, b: number): number {\n  return a + b;\n}\n`,
+      "src/js.mjs": `import { comptime } from "typesugar";\nexport const js = comptime(() => 1 + 1);\n`,
+    });
+    const { output } = await (await bundle(dir)).generate({ format: "es", sourcemap: true });
+    const { answer, add, js } = await run(output[0].code);
+    expect([answer, js]).toEqual([42, 2]);
+    expect((add as (a: number, b: number) => number)(2, 3)).toBe(5);
+    for (const name of ["answer.cts", "add.cts"]) {
+      const source = output[0].map.sources.findIndex((s: string) => s.endsWith(name));
+      expect(output[0].map.sourcesContent[source]).toBe(
+        fs.readFileSync(file(`src/${name}`), "utf8")
+      );
+    }
+  });
+
+  it("strict adds nothing to the error of a build that has failed", async () => {
+    const { dir } = project({
+      "src/index.ts": `import { nope } from "./missing.ts";\nexport const x: number = nope;\n`,
+    });
+    const error: Error = await bundle(dir, { strict: true }).then(
+      () => new Error("built"),
+      (e) => e
+    );
+    expect(error.message).toMatch(/Could not resolve/);
+    expect(error.message).not.toMatch(/Strict mode/);
+  });
+});
+
+describe("Vite", () => {
+  type Vite = {
+    createServer(options: Record<string, unknown>): Promise<{
+      transformRequest(url: string): Promise<{ code: string } | null>;
+      close(): Promise<void>;
+    }>;
+  };
+  let vite: Vite;
+  beforeAll(async () => {
+    vite = (await import(pathToFileURL(viteRequire.resolve("vite")).href)) as unknown as Vite;
+  });
+
+  it("?raw, ?url and ?worker imports leave the file's types alone", async () => {
+    const { dir } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": user("id: number; name: string"),
+    });
+    const server = await vite.createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, watch: null, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [unplugin.vite()],
+    });
+    try {
+      // Before index.ts, so that nothing has read user.ts as code yet.
+      for (const query of ["raw", "url", "worker"]) {
+        await server.transformRequest(`/src/user.ts?${query}`);
+      }
+      const index = await server.transformRequest("/src/index.ts");
+      expect(index?.code).toContain(`["id", "name"]`);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("a .cts file with a macro stays an ES module", async () => {
+    const { dir } = project({
+      "src/answer.cts": `import { comptime } from "typesugar";\nexport const answer = comptime(() => 6 * 7);\n`,
+    });
+    const server = await vite.createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, watch: null, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [unplugin.vite()],
+    });
+    try {
+      const answer = await server.transformRequest("/src/answer.cts");
+      expect(answer?.code).toMatch(/export const answer = (\/\*.*\*\/ *)?42/);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("the dev server expands again after an edit to a macro's dependency", async () => {
+    const { dir, write } = project({
+      "src/index.ts": NAMES,
+      "src/user.ts": user("id: number"),
+    });
+    const server = await vite.createServer({
+      root: dir,
+      configFile: false,
+      logLevel: "silent",
+      server: { middlewareMode: true, ws: false },
+      optimizeDeps: { noDiscovery: true },
+      plugins: [unplugin.vite()],
+    });
+    const names = async () => (await server.transformRequest("/src/index.ts"))?.code;
+    try {
+      expect(await names()).toContain(`["id"]`);
+      await vi.waitFor(
+        async () => {
+          // Each time: the watcher misses an edit made before it is ready.
+          write("src/user.ts", user("id: number; name: string"));
+          expect(await names()).toContain(`["id", "name"]`);
+        },
+        { timeout: 20_000, interval: 200 }
+      );
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("webpack", () => {
+  function plugin(options: TypesugarPluginOptions, framework = "webpack") {
+    return unpluginFactory(options, { framework } as never) as Record<string, any>;
+  }
+
+  it("reports a macro error once, and says where a warning is", () => {
+    const { dir, file } = project({
+      "src/index.ts": TWO_ERRORS,
+      "src/warn.ts": `\nimport { comptime } from "typesugar";\nexport const x = comptime(() => 1);\n`,
+    });
+    const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+    const ctx = { error: vi.fn(), warn: vi.fn(), addWatchFile: vi.fn() };
+    const transform = (rel: string) =>
+      hooks.transform.call(ctx, fs.readFileSync(file(rel), "utf8"), file(rel));
+    hooks.buildStart.call(ctx);
+
+    // The loader reports what transform() throws; this.error() would add another.
+    expect(() => transform("src/index.ts")).toThrow(
+      /index\.ts:2:18: [\s\S]*boom[\s\S]*index\.ts:3:18: [\s\S]*bang/
+    );
+    expect(ctx.error).not.toHaveBeenCalled();
+
+    ctx.warn.mockClear();
+    transform("src/warn.ts");
+    // TS9705: the file uses a macro without `import "typesugar/required"`.
+    expect(ctx.warn.mock.calls.map(([w]) => w.message)).toEqual([
+      expect.stringMatching(/warn\.ts:\d+:\d+: \[typesugar\]/),
+    ]);
+  });
+
+  it("a broken tsconfig fails the build, and a watch goes on to the next one", () => {
+    const { dir, write, file } = project({ "src/index.ts": NAMES, "src/user.ts": user("id: 1") });
+    const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+    const build = (watchMode: boolean) => {
+      const watched: string[] = [];
+      const errors: Error[] = [];
+      const ctx = {
+        addWatchFile: (f: string) => watched.push(f),
+        getNativeBuildContext: () => ({
+          framework: "webpack",
+          compiler: { watchMode },
+          compilation: { errors },
+        }),
+      };
+      hooks.buildStart.call(ctx);
+      return { watched, errors: errors.map((e) => e.message) };
+    };
+    expect(build(true).errors).toEqual([]);
+    write("tsconfig.json", "{");
+    const broken = build(true);
+    expect(broken.errors).toHaveLength(1);
+    expect(broken.watched).toEqual([file("tsconfig.json")]);
+    expect(() => build(false)).toThrow(broken.errors[0]);
+    write("tsconfig.json", JSON.stringify(TSCONFIG));
+    expect(build(true).errors).toEqual([]);
+  });
+
+  it.each(["webpack", "rspack"])("looks for the tsconfig in %s's context", (framework) => {
+    const { dir, file } = project({ "src/index.ts": NAMES, "src/user.ts": user("id: number") });
+    const hooks = plugin({ tsconfig: "tsconfig.app.json" }, framework);
+    fs.writeFileSync(file("tsconfig.app.json"), JSON.stringify(TSCONFIG));
+    hooks[framework]({ context: dir, options: { cache: false } });
+    expect(() => hooks.buildStart.call({})).not.toThrow();
+  });
+
+  it("the filesystem cache's version depends on the plugin options", () => {
+    const version = (options: TypesugarPluginOptions, cache: Record<string, unknown>) => {
+      const compiler = { options: { cache } };
+      plugin(options).webpack(compiler);
+      return compiler.options.cache.version;
+    };
+    const filesystem = () => ({ type: "filesystem", version: "mine" });
+    const none = version({}, filesystem());
+    expect(none).toMatch(/^mine\|typesugar:/);
+    expect(version({}, filesystem())).toBe(none);
+    expect(version({ cfgConfig: { debug: true } }, filesystem())).not.toBe(none);
+    const a = version({ include: /a\.ts$/ }, filesystem());
+    expect(version({ include: /b\.ts$/ }, filesystem())).not.toBe(a);
+    expect(version({}, { type: "memory" })).toBeUndefined();
+  });
+});

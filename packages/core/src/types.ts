@@ -219,6 +219,16 @@ export interface MacroContext {
    */
   referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined;
 
+  /**
+   * What `label` means in this file: the label macro the file's imports bind
+   * it to, and the label's own name (`let` for `doLet:` after
+   * `import { let as doLet }`); undefined when the file does not import that
+   * label (PEP-066 §6). A macro that tells labels apart (a nested `par:`
+   * inside `let:`, `requires:` vs `ensures:`) asks this instead of comparing
+   * label text, so renamed imports work.
+   */
+  labelBinding(label: string): import("./label-scope.js").LabelBinding | undefined;
+
   // -------------------------------------------------------------------------
   // Type Confidence
   // -------------------------------------------------------------------------
@@ -391,9 +401,11 @@ export interface AttributeMacro extends MacroDefinitionBase {
   /**
    * Labels that implicitly trigger this attribute macro on an enclosing
    * function/method, even without an explicit decorator. When the transformer
-   * sees a function or method whose body contains a top-level labeled block
-   * (e.g. `requires:` / `ensures:`) matching one of these labels, it applies
-   * this attribute macro as if the function were decorated with it.
+   * sees a function or method whose body contains a labeled block matching one
+   * of these labels, at any depth outside nested functions (`requires:` at the
+   * top, `assert:` inside an `if`), it applies this attribute macro as if the
+   * function were decorated with it. Where a label may stand is the macro's
+   * to check.
    *
    * Used by `@contract` so the documented `requires:`/`ensures:` block form
    * works without an explicit `@contract` decorator. The macro only activates
@@ -403,12 +415,17 @@ export interface AttributeMacro extends MacroDefinitionBase {
   triggerLabels?: string[];
 
   /**
-   * Module whose import activates this macro's trigger-label syntax in a file
-   * (a module carrying a `@syntax-labels <name>` marker, PEP-052 Part 2).
-   * Feeds the TS9224 "label syntax not activated" hint, and doubles as a
-   * resolution-free activation fallback: an import specifier that exactly
-   * matches this string activates the macro even in hosts that cannot
-   * resolve modules (in-memory/playground hosts, virtual file names).
+   * The syntax module that exports this macro's trigger labels (PEP-066 §6):
+   * a module carrying a `@syntax-labels` marker that exports each label under
+   * its own name (`export { marker as requires }`). A file brings a label into
+   * scope by importing it from there, by name (renameable:
+   * `import { requires as pre }`) or all at once with a side-effect import
+   * (`import "<syntaxModule>"`). A label's identity is (this module's
+   * package, the label), so two packages may offer the same label.
+   *
+   * The exact specifier also activates the labels in hosts that cannot
+   * resolve modules (in-memory/playground hosts), and feeds the TS9224
+   * "label syntax not activated" hint. Required when `triggerLabels` is set.
    */
   syntaxModule?: string;
 
@@ -432,6 +449,14 @@ export interface AttributeMacro extends MacroDefinitionBase {
     target: ts.Node,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[];
+
+  /**
+   * Check a class member or object-literal property that carries this macro as
+   * a JSDoc tag (`/** @pure *\/ size() {...}`). A JSDoc tag on a member expands
+   * nothing: only declarations dispatch `expand`. So a macro whose tag is a
+   * promise about the member checks it here, and reports what it finds.
+   */
+  checkMember?(ctx: MacroContext, member: ts.Node): void;
 }
 
 export type AttributeTarget =
@@ -604,17 +629,25 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * but aware that the value may be lazy (Effect, Iterable, etc.) and is
    * therefore almost certainly a bug.
    *
-   * Default: false (no warning — for side-effecting labeled blocks).
+   * Default: false (no warning — for side-effecting labeled blocks). Implied
+   * by {@link expandExpression}; set it only for a macro whose `expand`
+   * returns an expression statement.
    */
   valueProducing?: boolean;
 
   /**
-   * Module whose import activates this macro's label syntax in a file
-   * (a module carrying a `@syntax-labels <name>` marker, PEP-052 Part 2).
-   * Feeds the TS9224 "label syntax not activated" hint, and doubles as a
-   * resolution-free activation fallback: an import specifier that exactly
-   * matches this string activates the macro even in hosts that cannot
-   * resolve modules (in-memory/playground hosts, virtual file names).
+   * The syntax module that exports this macro's labels (PEP-066 §6): a module
+   * carrying a `@syntax-labels` marker that exports each label under its own
+   * name (`export { marker as let }`). A file brings a label into scope by
+   * importing it from there, by name (renameable: `import { let as doLet }`)
+   * or all at once with a side-effect import (`import "<syntaxModule>"`). A
+   * label's identity is (this module's package, the label), so two packages
+   * may offer the same label. Continuation labels are not exported: they
+   * belong to the main label.
+   *
+   * The exact specifier also activates the labels in hosts that cannot
+   * resolve modules (in-memory/playground hosts), and feeds the TS9224
+   * "label syntax not activated" hint. Required (or `module`).
    */
   syntaxModule?: string;
 
@@ -632,7 +665,8 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
   erasableSyntaxModule?: boolean;
 
   /**
-   * Expand the labeled block macro
+   * Expand the labeled block to statements. A macro defines this,
+   * {@link expandExpression}, or both.
    * @param ctx - The macro context
    * @param mainBlock - The main labeled statement (e.g., `let: { ... }`, or
    *   `match: switch (...) { ... }` for a `statement: "switch"` macro)
@@ -640,11 +674,47 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * @returns The expansion. On failure, report the error and return `mainBlock`
    *   unchanged: the transformer then keeps the continuation after it.
    */
-  expand(
+  expand?(
     ctx: MacroContext,
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
   ): ts.Statement | ts.Statement[];
+
+  /**
+   * Expand the labeled block to a value (PEP-066). With this, the label works
+   * in expression position: a `const`/`let` initializer, after `return`, as
+   * an arrow body and after `export default` (`const r = sum: { ... }`). The
+   * transformer puts the expression there.
+   *
+   * On its own at statement position, the block uses {@link expand} when the
+   * macro has one; otherwise the expression is emitted as a statement, with
+   * the TS9222 warning that its value is discarded.
+   *
+   * Only for labels on a block (not `statement: "switch"`).
+   *
+   * @returns The value. On failure, report the error and return `undefined`:
+   *   the source is left as it was. Throw only for bugs.
+   */
+  expandExpression?(
+    ctx: MacroContext,
+    mainBlock: ts.LabeledStatement,
+    continuation: ts.LabeledStatement | undefined
+  ): ts.Expression | undefined;
+}
+
+/**
+ * A macro a file uses through a label (PEP-066 §6): a labeled-block macro
+ * (`let:`), or an attribute macro applied by its trigger labels
+ * (`requires:`).
+ */
+export type LabelMacro = LabeledBlockMacro | AttributeMacro;
+
+/** The labels a label macro offers: its block labels, or its trigger labels. */
+export function labelsOfMacro(macro: LabelMacro): readonly string[] {
+  if (macro.kind === "labeled-block") {
+    return Array.isArray(macro.label) ? macro.label : [macro.label];
+  }
+  return macro.triggerLabels ?? [];
 }
 
 /** Union of all macro types */
@@ -675,9 +745,6 @@ export interface MacroRegistry {
   /** Get an attribute macro by name */
   getAttribute(name: string): AttributeMacro | undefined;
 
-  /** Find an attribute macro that declares `label` in its triggerLabels */
-  getAttributeByTriggerLabel(label: string): AttributeMacro | undefined;
-
   /** Get a derive macro by name */
   getDerive(name: string): DeriveMacro | undefined;
 
@@ -687,8 +754,26 @@ export interface MacroRegistry {
   /** Get a type macro by name */
   getType(name: string): TypeMacro | undefined;
 
-  /** Get a labeled block macro by label name */
-  getLabeledBlock(label: string): LabeledBlockMacro | undefined;
+  /**
+   * The label macro whose label `exportName` is exported by `pkg` (the
+   * package of its `syntaxModule`): how a label a file imports resolves to a
+   * macro (PEP-066 §6). Labeled-block macros and attribute macros with
+   * `triggerLabels` both answer here.
+   */
+  getLabelMacro(pkg: string, exportName: string): LabelMacro | undefined;
+
+  /**
+   * The label macros whose `syntaxModule` is exactly `specifier`: the
+   * resolution-free path for hosts that cannot resolve the import.
+   */
+  getLabelMacrosForSyntaxModule(specifier: string): readonly LabelMacro[];
+
+  /**
+   * Every label macro that offers `label`, from any package. For hints only
+   * ("import it from ..."): what a label means in a file is decided by the
+   * file's imports, never by this list.
+   */
+  findLabelMacros(label: string): readonly LabelMacro[];
 
   /**
    * Look up a macro by its identity: the module it declares and its export
@@ -747,6 +832,9 @@ export interface MacroDiagnostic {
 
   /** Optional fix suggestion */
   suggestion?: string;
+
+  /** Notes, help and fixes, set by DiagnosticBuilder */
+  data?: import("./diagnostic-data.js").DiagnosticData;
 }
 
 // TaggedTemplateMacro is now TaggedTemplateMacroDef, defined above alongside other macro types

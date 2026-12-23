@@ -18,6 +18,7 @@
  */
 
 import type { Numeric, Ord } from "@typesugar/std";
+import { makeOrd } from "@typesugar/std";
 
 // ============================================================================
 // Type Definition
@@ -92,9 +93,12 @@ export function width(i: Interval): number {
   return i.hi - i.lo;
 }
 
-/** Midpoint of the interval. */
+/** Midpoint of the interval (0 for the entire line). */
 export function midpoint(i: Interval): number {
-  return (i.lo + i.hi) / 2;
+  const mid = (i.lo + i.hi) / 2;
+  if (Number.isFinite(mid)) return mid;
+  if (i.lo === -Infinity && i.hi === Infinity) return 0;
+  return i.lo / 2 + i.hi / 2; // the sum of two large finite bounds overflowed
 }
 
 /** Radius of the interval (half the width). */
@@ -141,9 +145,6 @@ export function intersect(a: Interval, b: Interval): Interval | null {
 // Arithmetic Operations
 // ============================================================================
 
-/**
- * Interval addition: [a,b] + [c,d] = [a+c, b+d]
- */
 // ----------------------------------------------------------------------------
 // Directed rounding (MU-14)
 //
@@ -281,6 +282,9 @@ function powNonNegDir(x: number, n: number, dir: "down" | "up"): number {
   return result;
 }
 
+/**
+ * Interval addition: [a,b] + [c,d] = [a+c, b+d]
+ */
 export function add(a: Interval, b: Interval): Interval {
   return { lo: addDir(a.lo, b.lo, "down"), hi: addDir(a.hi, b.hi, "up") };
 }
@@ -304,6 +308,7 @@ export function mul(a: Interval, b: Interval): Interval {
 }
 
 export function div(a: Interval, b: Interval): Interval {
+  if (isEmpty(a) || isEmpty(b)) return empty;
   if (b.lo <= 0 && b.hi >= 0) {
     // Division by interval containing zero
     if (b.lo === 0 && b.hi === 0) {
@@ -362,11 +367,12 @@ export function sqrt(i: Interval): Interval {
  * Integer powers are computed by directed repeated multiplication, so they
  * contain the exact result. Non-integer exponents go through `Math.pow`,
  * which is not guaranteed correctly rounded; those endpoints are widened by
- * two ulps, a heuristic bound rather than a proof.
+ * two ulps, a heuristic bound rather than a proof. They are defined for x ≥ 0:
+ * a negative part of the interval is dropped, as in `sqrt`.
  */
 export function pow(i: Interval, n: number): Interval {
   if (n === 0) return point(1);
-  if (n === 1) return i;
+  if (n === 1 || isEmpty(i)) return i;
   if (n === 2) return square(i);
 
   if (Number.isInteger(n)) {
@@ -384,9 +390,12 @@ export function pow(i: Interval, n: number): Interval {
 
   const widenDown = (x: number) => nextDown(nextDown(x));
   const widenUp = (x: number) => nextUp(nextUp(x));
+  // Defined for x ≥ 0 only, so negative parts are dropped, as in `sqrt`.
+  if (isEmpty(i) || i.hi < 0) return empty;
+  const lo = Math.max(0, i.lo);
   // x^n is increasing on x ≥ 0 for n > 0 and decreasing for n < 0.
-  if (n < 0) return { lo: widenDown(Math.pow(i.hi, n)), hi: widenUp(Math.pow(i.lo, n)) };
-  return { lo: widenDown(Math.pow(i.lo, n)), hi: widenUp(Math.pow(i.hi, n)) };
+  const [from, to] = n < 0 ? [i.hi, lo] : [lo, i.hi];
+  return { lo: Math.max(0, widenDown(Math.pow(from, n))), hi: widenUp(Math.pow(to, n)) };
 }
 
 // ============================================================================
@@ -403,63 +412,48 @@ export const numericInterval: Numeric<Interval> = {
   mul: (a, b) => mul(a, b),
   div: (a, b) => div(a, b),
   pow: (a, b) => {
-    const n = Math.round(midpoint(b));
-    if (n === 0) return point(1);
-    let result: Interval = a;
-    for (let i = 1; i < Math.abs(n); i++) result = mul(result, a);
-    if (n < 0) result = div(point(1), result);
-    return result;
+    if (isEmpty(b)) return empty;
+    if (!isPoint(b)) {
+      throw new RangeError(`Interval pow: exponent must be a single point, got ${toString(b)}`);
+    }
+    return pow(a, b.lo);
   },
   negate,
   abs,
   signum: (i) => {
+    if (isEmpty(i)) return empty;
     if (i.lo > 0) return point(1);
     if (i.hi < 0) return point(-1);
-    return interval(-1, 1);
+    return interval(i.lo < 0 ? -1 : 0, i.hi > 0 ? 1 : 0);
   },
   fromNumber: point,
   toNumber: midpoint,
   zero: () => point(0),
   one: () => point(1),
 };
+/** By lower bound, then upper bound; the empty interval sorts first. */
+function compareIntervals(a: Interval, b: Interval): -1 | 0 | 1 {
+  if (isEmpty(a) || isEmpty(b)) return isEmpty(a) ? (isEmpty(b) ? 0 : -1) : 1;
+  if (a.lo !== b.lo) return a.lo < b.lo ? -1 : 1;
+  if (a.hi !== b.hi) return a.hi < b.hi ? -1 : 1;
+  return 0;
+}
+
 /**
  * Ord instance for intervals (by lower bound, then upper bound).
  */
 /** @impl Ord<Interval> */
-export const ordInterval: Ord<Interval> = {
-  equals: (a, b) => a.lo === b.lo && a.hi === b.hi,
-  notEquals: (a, b) => a.lo !== b.lo || a.hi !== b.hi,
-  compare: (a, b) => {
-    if (a.lo !== b.lo) return a.lo < b.lo ? -1 : 1;
-    if (a.hi !== b.hi) return a.hi < b.hi ? -1 : 1;
-    return 0;
-  },
-  lessThan: (a, b) => {
-    if (a.lo !== b.lo) return a.lo < b.lo;
-    return a.hi < b.hi;
-  },
-  lessThanOrEqual: (a, b) => {
-    if (a.lo !== b.lo) return a.lo < b.lo;
-    return a.hi <= b.hi;
-  },
-  greaterThan: (a, b) => {
-    if (a.lo !== b.lo) return a.lo > b.lo;
-    return a.hi > b.hi;
-  },
-  greaterThanOrEqual: (a, b) => {
-    if (a.lo !== b.lo) return a.lo > b.lo;
-    return a.hi >= b.hi;
-  },
-};
+export const ordInterval: Ord<Interval> = makeOrd(compareIntervals);
+
 // ============================================================================
 // Utility Functions
 // ============================================================================
 
 /**
- * Check if two intervals are equal.
+ * Check if two intervals are equal. Two empty intervals are equal.
  */
 export function equals(a: Interval, b: Interval): boolean {
-  return a.lo === b.lo && a.hi === b.hi;
+  return compareIntervals(a, b) === 0;
 }
 
 /**

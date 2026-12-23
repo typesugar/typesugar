@@ -2,13 +2,20 @@
  * Mock function and mock object types for @typesugar/testing.
  */
 
+/** Looks past `undefined` to mock an optional method; any other union is one member. */
+type MockMember<F> = [NonNullable<F>] extends [(...args: infer A) => infer R]
+  ? (MockFn<A, R> & NonNullable<F>) | Extract<F, null | undefined>
+  : F;
+
 /**
  * Type representing a mock implementation of T with call tracking and stubbing.
  */
 export type MockOf<T> = {
-  [K in keyof T]: T[K] extends (...args: infer A) => infer R ? MockFn<A, R> & T[K] : T[K];
+  [K in keyof T]: MockMember<T[K]>;
 } & {
-  _calls: { [K in keyof T]: T[K] extends (...args: any[]) => any ? Parameters<T[K]>[] : never };
+  _calls: {
+    [K in keyof T]-?: NonNullable<T[K]> extends (...args: infer A) => any ? A[] : never;
+  };
   _reset: () => void;
 };
 
@@ -31,8 +38,11 @@ export interface MockFn<Args extends any[] = any[], Return = any> {
 }
 
 /**
- * Creates a mock function with vitest/jest-compatible API.
+ * Creates a mock function with the stubbing methods of Vitest and Jest.
  * This is a runtime helper that works without the transformer.
+ *
+ * It is not a Vitest or Jest spy: check `calls`, not
+ * `expect(fn).toHaveBeenCalledWith(...)`.
  *
  * Precedence matches Vitest/Jest: every `*Once` call (`mockReturnValueOnce`,
  * `mockResolvedValueOnce`, `mockRejectedValueOnce`, `mockImplementationOnce`)
@@ -61,13 +71,13 @@ export function createMockFn<T extends (...args: any[]) => any>(): MockFn<
   let onceImpls: Impl[] = [];
   const calls: Args[] = [];
 
-  const mockFn = ((...args: Args): Return => {
+  const mockFn = function (this: unknown, ...args: Args): Return {
     calls.push(args);
     const once = onceImpls.shift();
-    if (once) return once(...args);
-    if (impl) return impl(...args);
+    if (once) return once.apply(this, args);
+    if (impl) return impl.apply(this, args);
     return undefined as Return;
-  }) as MockFn<Args, Return>;
+  } as MockFn<Args, Return>;
 
   mockFn.calls = calls;
 

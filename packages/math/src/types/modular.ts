@@ -1,8 +1,8 @@
 /**
  * Mod<N> - Modular arithmetic over Z/nZ
  *
- * The modulus is carried at the type level; binary operations on values
- * with different moduli throw a RangeError at runtime.
+ * The modulus is part of the type, and binary operations also check it at run
+ * time.
  *
  * @example
  * ```typescript
@@ -10,10 +10,10 @@
  * const b = mod(3, 7);  // 3 mod 7
  * const sum = modAdd(a, b);  // 1 mod 7
  *
- * // Mixing moduli throws a RangeError (the type parameter does not
- * // catch it: N is inferred as 7 | 11)
+ * // Mixing moduli is a type error, and throws a RangeError when the
+ * // moduli are not known at compile time
  * const c = mod(2, 11);
- * modAdd(a, c);  // throws RangeError
+ * modAdd(a, c);  // Mod<11> is not assignable to Mod<7>
  * ```
  */
 
@@ -65,7 +65,7 @@ export function zero<N extends number>(modulus: N): Mod<N> {
  * Create one in Z/nZ.
  */
 export function one<N extends number>(modulus: N): Mod<N> {
-  return { value: 1, modulus };
+  return { value: modulus === 1 ? 0 : 1, modulus }; // Z/1Z has one element, 0
 }
 
 // ============================================================================
@@ -73,10 +73,8 @@ export function one<N extends number>(modulus: N): Mod<N> {
 // ============================================================================
 
 /**
- * Binary operations need both operands in the same Z/nZ. The type parameter
- * does not enforce it (`modAdd(mod(5, 7), mod(2, 11))` type-checks, with N
- * inferred as `7 | 11`), so check at runtime rather than return a value
- * reduced by the wrong modulus.
+ * Binary operations need both operands in the same Z/nZ. The types enforce it
+ * for literal moduli only (`Mod<number>` accepts any), so check at run time too.
  */
 function assertSameModulus(a: Mod<number>, b: Mod<number>, op: string): void {
   if (a.modulus !== b.modulus) {
@@ -91,7 +89,7 @@ function assertSameModulus(a: Mod<number>, b: Mod<number>, op: string): void {
  *
  * @throws RangeError if `a` and `b` have different moduli
  */
-export function modAdd<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> {
+export function modAdd<N extends number>(a: Mod<N>, b: Mod<NoInfer<N>>): Mod<N> {
   assertSameModulus(a, b, "modAdd");
   const sum = a.value + b.value;
   if (Number.isSafeInteger(sum)) return mod(sum, a.modulus);
@@ -106,7 +104,7 @@ export function modAdd<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> {
  *
  * @throws RangeError if `a` and `b` have different moduli
  */
-export function modSub<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> {
+export function modSub<N extends number>(a: Mod<N>, b: Mod<NoInfer<N>>): Mod<N> {
   assertSameModulus(a, b, "modSub");
   return mod(a.value - b.value, a.modulus);
 }
@@ -116,7 +114,7 @@ export function modSub<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> {
  *
  * @throws RangeError if `a` and `b` have different moduli
  */
-export function modMul<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> {
+export function modMul<N extends number>(a: Mod<N>, b: Mod<NoInfer<N>>): Mod<N> {
   assertSameModulus(a, b, "modMul");
   const product = a.value * b.value;
   if (Number.isSafeInteger(product)) return mod(product, a.modulus);
@@ -215,7 +213,7 @@ export function modInverse<N extends number>(a: Mod<N>): Mod<N> | null {
  *
  * @throws RangeError if `a` and `b` have different moduli
  */
-export function modDiv<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> | null {
+export function modDiv<N extends number>(a: Mod<N>, b: Mod<NoInfer<N>>): Mod<N> | null {
   assertSameModulus(a, b, "modDiv");
   const bInv = modInverse(b);
   if (bInv === null) return null;
@@ -230,7 +228,7 @@ export function modDiv<N extends number>(a: Mod<N>, b: Mod<N>): Mod<N> | null {
  * Check if a number is prime (simple trial division).
  */
 export function isPrime(n: number): boolean {
-  if (n < 2) return false;
+  if (!Number.isInteger(n) || n < 2) return false;
   if (n === 2) return true;
   if (n % 2 === 0) return false;
   const sqrt = Math.sqrt(n);
@@ -247,6 +245,7 @@ export function gcd(a: number, b: number): number {
   a = Math.abs(a);
   b = Math.abs(b);
   while (b !== 0) {
+    if (Number.isNaN(b)) throw new RangeError("gcd: arguments must be finite"); // NaN !== 0 forever
     const t = b;
     b = a % b;
     a = t;
@@ -266,6 +265,9 @@ export function coprime(a: number, b: number): boolean {
  * Counts integers in [1, n] coprime to n.
  */
 export function totient(n: number): number {
+  if (n === Infinity) {
+    throw new RangeError("totient: argument must be finite, got Infinity");
+  }
   let result = n;
   let m = n;
   for (let p = 2; p * p <= m; p++) {
@@ -287,8 +289,11 @@ export function totient(n: number): number {
 // ============================================================================
 
 /**
- * Numeric instance for Mod<N>.
- * Always works - provides ring structure.
+ * Numeric instance for Mod<N>, for any modulus. `div` throws when the divisor
+ * has no inverse.
+ *
+ * `pow` takes its exponent as a Mod<N>, so the exponent is itself reduced:
+ * modulo 7, `pow(a, fromNumber(10))` is `a³`. Use `modPow` for any other power.
  */
 export function numericMod<N extends number>(modulus: N): Numeric<Mod<N>> {
   return {
@@ -313,34 +318,23 @@ export function numericMod<N extends number>(modulus: N): Numeric<Mod<N>> {
 }
 
 /**
- * Integral instance for Mod<N>.
- * Always works - provides Euclidean domain operations.
+ * Integral instance for Mod<N>. Only valid when N is prime: every division by a
+ * non-zero value is then exact, so `mod` and `rem` are always zero.
+ *
+ * @throws RangeError if modulus is not prime
  */
 export function integralMod<N extends number>(modulus: N): Integral<Mod<N>> {
+  if (!isPrime(modulus)) {
+    throw new RangeError(`Integral instance requires prime modulus, got ${modulus}`);
+  }
+  const div = numericMod(modulus).div;
+  const rem = (a: Mod<N>, b: Mod<N>): Mod<N> => modSub(a, modMul(div(a, b), b));
   return {
-    div: (a, b) => {
-      const result = modDiv(a, b);
-      if (result === null) {
-        throw new RangeError(`Division not defined: ${b.value} has no inverse mod ${modulus}`);
-      }
-      return result;
-    },
-    mod: (a, b) => zero(modulus), // a/b * b = a in a field
-    divMod: (a, b) => {
-      const q = modDiv(a, b);
-      if (q === null) {
-        throw new RangeError(`Division not defined: ${b.value} has no inverse mod ${modulus}`);
-      }
-      return [q, zero(modulus)];
-    },
-    quot: (a, b) => {
-      const result = modDiv(a, b);
-      if (result === null) {
-        throw new RangeError(`Division not defined: ${b.value} has no inverse mod ${modulus}`);
-      }
-      return result;
-    },
-    rem: () => zero(modulus),
+    div,
+    mod: rem,
+    divMod: (a, b) => [div(a, b), rem(a, b)],
+    quot: div,
+    rem,
     toInteger: (a) => BigInt(a.value),
   };
 }
@@ -392,7 +386,7 @@ export function fractionalMod<N extends number>(modulus: N): Fractional<Mod<N>> 
 /**
  * Check if two Mod values are equal.
  */
-export function equals<N extends number>(a: Mod<N>, b: Mod<N>): boolean {
+export function equals<N extends number>(a: Mod<N>, b: Mod<NoInfer<N>>): boolean {
   return a.value === b.value && a.modulus === b.modulus;
 }
 
@@ -407,6 +401,7 @@ export function toString<N extends number>(a: Mod<N>): string {
  * Get all units (invertible elements) in Z/nZ.
  */
 export function units<N extends number>(modulus: N): Mod<N>[] {
+  if (modulus === 1) return [zero(modulus)]; // 0 is its own inverse in Z/1Z
   const result: Mod<N>[] = [];
   for (let i = 1; i < modulus; i++) {
     if (coprime(i, modulus)) {

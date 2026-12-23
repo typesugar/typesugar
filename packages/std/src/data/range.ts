@@ -26,8 +26,8 @@ export interface Range {
 // Typeclass Instances
 // ============================================================================
 
-import type { Eq, Ord, Ordering } from "../typeclasses/index.js";
-import { EQ_ORD, LT, GT } from "../typeclasses/index.js";
+import type { Eq, Ord } from "../typeclasses/index.js";
+import { EQ_ORD, GT, LT, makeOrd, ordNumber } from "../typeclasses/index.js";
 
 /**
  * Eq instance for Range.
@@ -42,28 +42,12 @@ export const eqRange: Eq<Range> = {
 
 /**
  * Ord instance for Range.
- * Compares lexicographically by: start, end, stride, inclusive.
+ * Compares lexicographically by: start, end, stride (each as `ordNumber` does), inclusive.
  */
-export const ordRange: Ord<Range> = (() => {
-  const compare = (a: Range, b: Range): Ordering => {
-    if (a.start < b.start) return LT;
-    if (a.start > b.start) return GT;
-    if (a.end < b.end) return LT;
-    if (a.end > b.end) return GT;
-    if (a.stride < b.stride) return LT;
-    if (a.stride > b.stride) return GT;
-    if (a.inclusive && !b.inclusive) return GT;
-    if (!a.inclusive && b.inclusive) return LT;
-    return EQ_ORD;
-  };
-
-  return {
-    equals: eqRange.equals,
-    notEquals: eqRange.notEquals,
-    compare,
-    lessThan: (a, b) => compare(a, b) === LT,
-    lessThanOrEqual: (a, b) => compare(a, b) !== GT,
-    greaterThan: (a, b) => compare(a, b) === GT,
-    greaterThanOrEqual: (a, b) => compare(a, b) !== LT,
-  };
-})();
+export const ordRange: Ord<Range> = makeOrd(
+  (a, b) =>
+    ordNumber.compare(a.start, b.start) ||
+    ordNumber.compare(a.end, b.end) ||
+    ordNumber.compare(a.stride, b.stride) ||
+    (a.inclusive === b.inclusive ? EQ_ORD : a.inclusive ? GT : LT)
+);

@@ -15,7 +15,7 @@ typesugar errors follow the Rust/Elm model: show the code, point at the problem,
 Here `@derive(Eq)` can't build an `Eq` for `Palette`, because its fields' type has none:
 
 ```typescript
-import { derive, Eq } from "typesugar";
+import type { Eq } from "typesugar";
 
 interface Color {
   r: number;
@@ -23,7 +23,7 @@ interface Color {
   b: number;
 }
 
-@derive(Eq)
+/** @derive(Eq) */
 interface Palette {
   primary: Color;
   accent: Color;

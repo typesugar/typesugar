@@ -1,11 +1,10 @@
 // Service-oriented application using Effect-TS + TypeSugar
-// Tests: comptime, pipe, @derive, erased, typeInfo, Effect service layers
+// Tests: comptime, pipe, @derive, implicit, typeInfo, Effect service layers
 
 import "typesugar/required";
-import { comptime, pipe, derive, Eq, Clone, Debug, typeInfo } from "typesugar";
+import { comptime, pipe, derive, Eq, Clone, Debug, implicit, typeInfo, type Show } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 import { Effect, Context, Layer } from "effect";
-import { showable, show } from "@typesugar/erased";
 
 // ============================================================================
 // 1. comptime — compile-time evaluation
@@ -104,17 +103,19 @@ console.log("Valid:", isCreateUserInput({ name: "Bob", email: "bob@co.com", age:
 console.log("Invalid:", isCreateUserInput({ name: 42, email: null }));
 
 // ============================================================================
-// 5. Erased types (type erasure / dyn Trait)
+// 5. A list of mixed types, each shown through its own Show instance
 // ============================================================================
 
-const showableItems = [
-  showable("hello", (v) => `String(${v})`),
-  showable(42, (v) => `Number(${v})`),
-  showable(true, (v) => `Bool(${v})`),
-];
+interface Shown {
+  show(): string;
+}
 
-for (const item of showableItems) {
-  console.log("Erased show:", show(item));
+function shown<A>(value: A, S: Show<A> = implicit()): Shown {
+  return { show: () => S.show(value) };
+}
+
+for (const item of [shown("hello"), shown(42), shown(true)]) {
+  console.log("Shown:", item.show());
 }
 
 // ============================================================================

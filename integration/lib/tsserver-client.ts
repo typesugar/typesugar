@@ -39,6 +39,8 @@ export interface TsServerClientOptions {
   cwd: string;
   /** Directories whose `node_modules` tsserver searches for tsconfig plugins. */
   pluginProbeLocations?: string[];
+  /** Plugins loaded into every project, as VS Code loads the ones its extensions contribute. */
+  globalPlugins?: string[];
   /** tsserver log file (verbose); useful when a test fails. */
   logFile?: string;
   /** Extra environment for the server process. */
@@ -62,6 +64,9 @@ export class TsServerClient {
     const args = [options.tsserverPath, "--disableAutomaticTypingAcquisition", "--locale", "en"];
     if (options.pluginProbeLocations?.length) {
       args.push("--pluginProbeLocations", options.pluginProbeLocations.join(","));
+    }
+    if (options.globalPlugins?.length) {
+      args.push("--globalPlugins", options.globalPlugins.join(","));
     }
     if (options.logFile) {
       args.push("--logVerbosity", "verbose", "--logFile", options.logFile);

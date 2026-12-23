@@ -30,8 +30,9 @@ npm run typecheck
 ## Structure
 
 ```
+index.html    # Loads src/main.ts
 src/
-  main.ts     # Application entry point
+  main.ts     # Application entry point; prints to the browser's console
 ```
 
 ## Next Steps

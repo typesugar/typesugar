@@ -18,10 +18,9 @@ import * as std from "@typesugar/std";
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 
-import { TransformationPipeline } from "@typesugar/transformer";
+import { plainProgram, sharedPipeline } from "./shared-pipeline.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-let counter = 0;
 
 const COMPILER_OPTIONS: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
@@ -51,13 +50,10 @@ interface Output {
  * type-checked as a program of their own, and their declarations emitted.
  */
 function run(files: Record<string, string>): Output {
-  const dir = path.resolve(here, `__derive_destructure_${counter++}`);
+  const dir = path.resolve(here, "__derive_destructure");
   const abs = (rel: string) => path.join(dir, rel);
   const byPath = new Map(Object.entries(files).map(([rel, text]) => [abs(rel), text]));
-  const pipeline = new TransformationPipeline(COMPILER_OPTIONS, [...byPath.keys()], {
-    readFile: (f) => byPath.get(f) ?? ts.sys.readFile(f),
-    fileExists: (f) => byPath.has(f) || ts.sys.fileExists(f),
-  });
+  const pipeline = sharedPipeline(byPath, abs("main.ts"), COMPILER_OPTIONS);
   const code: Record<string, string> = {};
   const js: Record<string, string> = {};
   const errors: string[] = [];
@@ -81,25 +77,13 @@ function run(files: Record<string, string>): Output {
 
   // The expanded program: type errors and declarations.
   const expanded = new Map(Object.keys(files).map((rel) => [abs(rel), code[rel]]));
-  const host = ts.createCompilerHost({ ...COMPILER_OPTIONS, declaration: true });
-  const baseGet = host.getSourceFile.bind(host);
-  host.getSourceFile = (f, lang, onErr, create) => {
-    const text = expanded.get(f);
-    return text !== undefined
-      ? ts.createSourceFile(f, text, lang, true)
-      : baseGet(f, lang, onErr, create);
-  };
-  host.fileExists = (f) => expanded.has(f) || ts.sys.fileExists(f);
-  host.directoryExists = (d) => d === dir || ts.sys.directoryExists(d);
-  host.readFile = (f) => expanded.get(f) ?? ts.sys.readFile(f);
   const dts: Record<string, string> = {};
-  host.writeFile = (f, text) => {
-    if (f.endsWith(".d.ts")) dts[path.relative(dir, f).replace(/\.d\.ts$/, ".ts")] = text;
-  };
-  const program = ts.createProgram(
-    [...expanded.keys()],
+  const program = plainProgram(
+    expanded,
     { ...COMPILER_OPTIONS, declaration: true, emitDeclarationOnly: true },
-    host
+    (f, text) => {
+      if (f.endsWith(".d.ts")) dts[path.relative(dir, f).replace(/\.d\.ts$/, ".ts")] = text;
+    }
   );
   const typeErrors = ts
     .getPreEmitDiagnostics(program)

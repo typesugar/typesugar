@@ -69,7 +69,7 @@ export default defineConfig(
 );
 ```
 
-The plugin options go in a second argument. See
+The plugin options go in a second argument. For several builds, pass an array of configs. See
 [With tsup](https://typesugar.org/getting-started/environments/esbuild#with-tsup).
 
 ## Rollup
@@ -87,6 +87,11 @@ export default {
   },
 };
 ```
+
+The plugin gives Rollup JavaScript for every TypeScript file it transforms, so don't add
+`@rollup/plugin-typescript`: it removes the types before a macro can read them. Rollup resolves
+imports as written, so name the extension (`./user.ts`, which needs `allowImportingTsExtensions` and
+`noEmit` in the tsconfig) or add `@rollup/plugin-node-resolve` with its `extensions` option. JSX is left as it is: set Rollup's `jsx` option.
 
 ## Rolldown / tsdown
 
@@ -113,15 +118,17 @@ All plugins accept the same options:
 
 ```typescript
 interface TypesugarPluginOptions {
-  /** Path to tsconfig.json (default: auto-detected) */
+  /** Path to tsconfig.json, relative to the project root (default: searched for upward from it) */
   tsconfig?: string;
 
   /**
-   * Files to transform: a RegExp, a glob, or an array of either (default: /\.[jt]sx?$/).
+   * Files to transform: a RegExp, a glob, or an array of either (default: /\.[cm]?[jt]sx?$/).
    * Globs (picomatch) match the absolute module path; a relative glob resolves against
-   * the project root (Vite's `root`, else the working directory); `**`-prefixed globs
-   * match anywhere. `include: []` transforms nothing. Declaration files (`.d.ts`)
-   * are always skipped, and node_modules unless an `include` pattern names it.
+   * the project root (Vite's `root`, esbuild's `absWorkingDir`, webpack's `context`, else
+   * the working directory); `**`-prefixed globs match anywhere. `include: []` transforms
+   * nothing. Declaration files (`.d.ts`) are always skipped, and node_modules unless an
+   * `include` pattern names it.
+   * Macros in JavaScript files are expanded only when the tsconfig sets `allowJs`.
    */
   include?: RegExp | string | Array<RegExp | string>;
 
@@ -205,7 +212,8 @@ interface TypesugarPluginOptions {
 }
 ```
 
-See [Performance Architecture](../../docs/PERFORMANCE.md) for details on caching and strict mode.
+See [`examples/env-check.ts`](examples/env-check.ts) for a complete build that you can run, and
+[Performance Architecture](../../docs/PERFORMANCE.md) for details on caching and strict mode.
 
 ## License
 

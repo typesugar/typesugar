@@ -164,7 +164,10 @@ export function bigDecimalToMoney<C extends CurrencyDef>(
 /**
  * Convert FixedDecimal to Rational (exact).
  */
-export function fixedToRational<N extends number>(fd: FixedDecimal<N>, scale: N): Rational {
+export function fixedToRational<N extends number>(
+  fd: FixedDecimal<N>,
+  scale: NoInfer<N>
+): Rational {
   const den = 10n ** BigInt(scale);
   return rational(fd as bigint, den);
 }
@@ -172,7 +175,10 @@ export function fixedToRational<N extends number>(fd: FixedDecimal<N>, scale: N)
 /**
  * Convert FixedDecimal to BigDecimal.
  */
-export function fixedToBigDecimal<N extends number>(fd: FixedDecimal<N>, scale: N): BigDecimal {
+export function fixedToBigDecimal<N extends number>(
+  fd: FixedDecimal<N>,
+  scale: NoInfer<N>
+): BigDecimal {
   return bigDecimal(fd as bigint, scale);
 }
 
@@ -183,7 +189,7 @@ export function fixedToBigDecimal<N extends number>(fd: FixedDecimal<N>, scale: 
  */
 export function fixedToMoney<N extends number, C extends CurrencyDef>(
   fd: FixedDecimal<N>,
-  scale: N,
+  scale: NoInfer<N>,
   currency: C,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): Money<C> {

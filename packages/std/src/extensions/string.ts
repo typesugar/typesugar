@@ -94,8 +94,19 @@ export function sentenceCase(s: string): string {
 // Word/Line Splitting
 // ============================================================================
 
+const WORD = new RegExp(
+  [
+    String.raw`[\p{Lu}\p{Lt}]?\p{M}*\p{Ll}[\p{Ll}\p{M}]*`, // word, Word
+    String.raw`(?:[\p{Lu}\p{Lt}]\p{M}*)+(?![\p{Ll}\p{M}])`, // WORD, the HTML of HTMLParser
+    String.raw`[\p{Lo}\p{Lm}][\p{Lo}\p{Lm}\p{M}]*`, // scripts without case
+    String.raw`\p{N}+`,
+  ].join("|"),
+  "gu"
+);
+
+/** The words of any identifier style, in any script: `fooBar`, `HTMLParser`, `foo-bar`, `MAX_RETRY_2`. */
 export function words(s: string): string[] {
-  return s.match(/[A-Z]?[a-z]+|[A-Z]+(?=[A-Z][a-z]|\d|\b)|[A-Z]|[0-9]+/g) || [];
+  return s.match(WORD) ?? [];
 }
 
 export function lines(s: string): string[] {
@@ -118,7 +129,10 @@ export function trimIndent(s: string): string {
   const ls = lines(s);
   const nonEmpty = ls.filter((l) => l.trim().length > 0);
   if (nonEmpty.length === 0) return s;
-  const minIndent = Math.min(...nonEmpty.map((l) => l.match(/^\s*/)?.[0].length ?? 0));
+  const minIndent = nonEmpty.reduce(
+    (min, l) => Math.min(min, l.length - l.trimStart().length),
+    Infinity
+  );
   return ls.map((l) => l.slice(minIndent)).join("\n");
 }
 
@@ -137,12 +151,13 @@ export function stripPrefix(s: string, prefix: string): string {
 }
 
 export function stripSuffix(s: string, suffix: string): string {
-  return s.endsWith(suffix) ? s.slice(0, -suffix.length) : s;
+  return s.endsWith(suffix) ? s.slice(0, s.length - suffix.length) : s;
 }
 
+/** Remove `prefix` and `suffix` (default: `prefix`) if `s` has both, without overlap. */
 export function removeSurrounding(s: string, prefix: string, suffix?: string): string {
   const suf = suffix ?? prefix;
-  if (s.startsWith(prefix) && s.endsWith(suf)) {
+  if (s.length >= prefix.length + suf.length && s.startsWith(prefix) && s.endsWith(suf)) {
     return s.slice(prefix.length, s.length - suf.length);
   }
   return s;
@@ -150,10 +165,9 @@ export function removeSurrounding(s: string, prefix: string, suffix?: string): s
 
 export function squeeze(s: string, char?: string): string {
   if (char) {
-    const escaped = char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return s.replace(new RegExp(`(${escaped})+`, "g"), char);
+    return s.replace(new RegExp(`(?:${escapeRegex(char)})+`, "g"), () => char);
   }
-  return s.replace(/(.)\1+/g, "$1");
+  return s.replace(/(.)\1+/gsu, "$1");
 }
 
 export function collapseWhitespace(s: string): string {
@@ -190,9 +204,11 @@ export function zfill(s: string, width: number): string {
 // Truncation & Ellipsis
 // ============================================================================
 
+/** Shorten to at most `maxLength`, `suffix` included. The suffix is cut when it doesn't fit either. */
 export function truncate(s: string, maxLength: number, suffix: string = "..."): string {
   if (s.length <= maxLength) return s;
-  return s.slice(0, maxLength - suffix.length) + suffix;
+  const max = Math.max(0, maxLength);
+  return s.slice(0, Math.max(0, max - suffix.length)) + suffix.slice(0, max);
 }
 
 export function truncateWords(s: string, maxWords: number, suffix: string = "..."): string {
@@ -294,9 +310,11 @@ export function dedent(s: string): string {
   return trimIndent(s);
 }
 
+/** Replace the characters from `start` up to `end`. Positions outside the string count as its ends. */
 export function mask(s: string, start: number = 0, end?: number, maskChar: string = "*"): string {
-  const e = end ?? s.length;
-  return s.slice(0, start) + maskChar.repeat(e - start) + s.slice(e);
+  const from = Math.min(Math.max(start, 0), s.length);
+  const to = Math.min(Math.max(end ?? s.length, from), s.length);
+  return s.slice(0, from) + maskChar.repeat(to - from) + s.slice(to);
 }
 
 // ============================================================================
@@ -336,7 +354,10 @@ export function isAscii(s: string): boolean {
 }
 
 export function isPalindrome(s: string): boolean {
-  const clean = s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const clean = s
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]/gu, "");
   return clean === [...clean].reverse().join("");
 }
 
@@ -363,7 +384,7 @@ export function isJson(s: string): boolean {
 }
 
 export function isUuid(s: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s);
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(s);
 }
 
 export function isHex(s: string): boolean {
@@ -383,9 +404,10 @@ export function toSlug(s: string): string {
     .replace(/^-|-$/g, "");
 }
 
+/** The number the whole string spells. Undefined when it doesn't, or is blank. */
 export function toNumber(s: string): number | undefined {
   const n = Number(s);
-  return isNaN(n) ? undefined : n;
+  return isNaN(n) || isBlank(s) ? undefined : n;
 }
 
 export function toInt(s: string, radix: number = 10): number | undefined {
@@ -410,7 +432,7 @@ export function toCharCodes(s: string): number[] {
 }
 
 export function fromCharCodes(codes: number[]): string {
-  return String.fromCodePoint(...codes);
+  return codes.map((c) => String.fromCodePoint(c)).join("");
 }
 
 // ============================================================================
@@ -463,7 +485,8 @@ export function fromBase64(s: string): string {
   const binary = atob(s);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
+  // Without ignoreBOM the decoder drops a leading U+FEFF.
+  return new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes);
 }
 
 // ============================================================================
