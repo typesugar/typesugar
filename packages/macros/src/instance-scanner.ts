@@ -35,6 +35,7 @@ import {
   typeclassRefFromTypeName,
   type TypeclassRef,
 } from "./typeclass-identity.js";
+import { typeclassArguments } from "./type-arguments.js";
 
 /**
  * Result of scanning a module export for typeclass instance information.
@@ -982,12 +983,25 @@ export class InstanceScanner {
     // not a typeclass: never matched by its spelling.
     const tc = this.typeclassOfTypeName(typeChecker, typeName, exportName);
     if (!tc || (!tc.symbol && !tc.module)) return null;
+    // An alias (`type ShowList<A> = Show<A[]>`) and a defaulted parameter give
+    // the typeclass other arguments than the one that is written.
+    let all: readonly ts.Type[] = [];
+    try {
+      all = typeclassArguments(typeChecker, typeChecker.getTypeFromTypeNode(typeNode), tc);
+    } catch (error) {
+      this.checkerFailed(typeNode, error, `the type arguments of the instance '${exportName}'`);
+    }
+    if (all.length > 0 && all[0] !== resolvedType) {
+      resolvedType = all[0];
+      forTypeStr = typeChecker.typeToString(resolvedType);
+    }
     return {
       typeclassName: tc.name,
       typeclass: tc.symbol,
       typeclassModule: tc.module,
       forTypeString: forTypeStr,
       forType: resolvedType,
+      tagArguments: all.length > 1 ? all : undefined,
       exportName,
       sourceModule: resolvedPath,
       detectedVia: "type-annotation",

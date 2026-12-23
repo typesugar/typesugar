@@ -74,6 +74,10 @@ function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0)
   }
   if (decls.length === 1 && depth < 5) {
     if (ts.isBindingElement(decl)) return isImplicitBinding(checker, decl, depth + 1);
+    if (ts.isShorthandPropertyAssignment(decl)) {
+      const value = checker.getShorthandAssignmentValueSymbol(decl);
+      return value !== undefined && isImplicitSymbol(checker, value, depth + 1);
+    }
     const forwarded = forwardedName(decl);
     if (forwarded) return isImplicitName(forwarded, checker, depth + 1);
   }
@@ -116,15 +120,22 @@ function isImplicitBinding(
 }
 
 /**
- * The function a declaration only passes on: `real` in `const implicit = real`
- * and in `function implicit<T>(): T { return real<T>(); }`.
+ * The function a declaration only passes on: `real` in `const implicit = real`,
+ * in `function implicit<T>(): T { return real<T>(); }`, and in a property or a
+ * method that says the same. Not in an instance's method: a subclass can have
+ * another.
  */
 function forwardedName(decl: ts.Declaration): ts.Identifier | undefined {
-  const value = ts.isVariableDeclaration(decl)
-    ? decl.initializer && withoutAssertions(decl.initializer)
-    : decl;
-  if (!value) return undefined;
-  if (!ts.isFunctionDeclaration(value) && !ts.isArrowFunction(value)) return nameOf(value);
+  const instance =
+    ts.isClassLike(decl.parent) && !(ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Static);
+  const value =
+    ts.isVariableDeclaration(decl) ||
+    ts.isPropertyAssignment(decl) ||
+    ts.isPropertyDeclaration(decl)
+      ? decl.initializer && withoutAssertions(decl.initializer)
+      : decl;
+  if (!value || instance) return undefined;
+  if (!isFunctionWithBody(value)) return nameOf(value);
   if (!value.body || !ts.isBlock(value.body)) return value.body && calledName(value.body);
   const [first] = value.body.statements;
   return first && ts.isReturnStatement(first) && first.expression
@@ -132,40 +143,70 @@ function forwardedName(decl: ts.Declaration): ts.Identifier | undefined {
     : undefined;
 }
 
+/** A function whose code can be read where it is declared. */
+function isFunctionWithBody(
+  node: ts.Node
+): node is
+  | ts.FunctionDeclaration
+  | ts.FunctionExpression
+  | ts.ArrowFunction
+  | ts.MethodDeclaration {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node)
+  );
+}
+
 /**
  * What is wrong with a default that {@link isImplicitDefault} doesn't take for
- * typesugar's `implicit()`, if anything: `"throws"` when it calls a function
- * that calls typesugar's and does more than that, which nothing fills in;
- * `"unknown"` when it calls an `implicit` with no code to look at (`export
- * declare function implicit<T>(): T;` in a `.d.ts`).
+ * typesugar's `implicit()`, if anything: `"throws"` when it calls typesugar's
+ * and does more than that (`given ?? implicit()`), or calls a function that
+ * does, which nothing fills in; `"unknown"` when it calls an `implicit` with
+ * no code to look at (`export declare function implicit<T>(): T;` in a `.d.ts`).
  */
 export function unfilledDefault(
   init: ts.Expression | undefined,
   checker: ts.TypeChecker
 ): "throws" | "unknown" | undefined {
-  const name = init && calledName(init);
-  const symbol = name && !isSyntheticNode(name) && checker.getSymbolAtLocation(name);
-  if (!symbol || isImplicitSymbol(checker, symbol)) return undefined;
-  const [decl] = declarationsOf(checker, symbol);
-  if (!decl) return undefined;
-  const imported = ts.isImportSpecifier(decl) || ts.isExportSpecifier(decl);
-  if (!imported && !ts.isFunctionDeclaration(decl) && !ts.isVariableDeclaration(decl)) {
-    return undefined;
+  if (!init || isSyntheticNode(init) || isImplicitDefault(init, checker)) return undefined;
+  if (callsImplicit(checker, init)) return "throws";
+  const name = calledName(init);
+  let symbol = name && checker.getSymbolAtLocation(name);
+  let decl = symbol && declarationsOf(checker, symbol)[0];
+  if (decl && ts.isShorthandPropertyAssignment(decl)) {
+    symbol = checker.getShorthandAssignmentValueSymbol(decl);
+    decl = symbol && declarationsOf(checker, symbol)[0];
   }
-  const code = imported ? undefined : ts.isVariableDeclaration(decl) ? decl.initializer : decl.body;
-  if (!code) return name.text === "implicit" ? "unknown" : undefined;
-  return getOrCreateWeak(callsImplicit, code, () => {
-    // The default of a function inside it is filled in at that function's calls.
-    const calls = (n: ts.Node): boolean =>
-      (ts.isCallExpression(n) && isImplicitDefault(n, checker)) ||
-      ts.forEachChild(n, (c) => (!ts.isParameter(c) && calls(c)) || undefined) === true;
-    return code.getSourceFile().text.includes("implicit") && calls(code);
-  })
-    ? "throws"
-    : undefined;
+  if (!name || !decl) return undefined;
+  const code = isFunctionWithBody(decl)
+    ? decl.body
+    : ts.isVariableDeclaration(decl) ||
+        ts.isPropertyAssignment(decl) ||
+        ts.isPropertyDeclaration(decl)
+      ? decl.initializer
+      : undefined;
+  if (code) return callsImplicit(checker, code) ? "throws" : undefined;
+  // An interface's method of that name is that interface's own.
+  const exported =
+    ts.isFunctionDeclaration(decl) ||
+    ts.isVariableDeclaration(decl) ||
+    ts.isImportSpecifier(decl) ||
+    ts.isExportSpecifier(decl);
+  return exported && name.text === "implicit" ? "unknown" : undefined;
 }
 
-const callsImplicit = new WeakMap<ts.Node, boolean>();
+const implicitCallers = new WeakMap<ts.Node, boolean>();
+
+/** Is there a call to typesugar's `implicit()` in `code` that nothing fills in? */
+function callsImplicit(checker: ts.TypeChecker, code: ts.Node): boolean {
+  // The default of a function inside it is filled in at that function's calls.
+  const calls = (n: ts.Node): boolean =>
+    (ts.isCallExpression(n) && isImplicitDefault(n, checker)) ||
+    ts.forEachChild(n, (c) => (!ts.isParameter(c) && calls(c)) || undefined) === true;
+  return getOrCreateWeak(implicitCallers, code, () => calls(code));
+}
 
 /** `e` without parentheses and what only states its type: `real()` in `(real() as T)`. */
 function withoutAssertions(e: ts.Expression): ts.Expression {
@@ -277,9 +318,22 @@ export function unfilledImplicitCallee(
       : "a call";
 }
 
+/** Can `e` be written twice: a variable, `this`, or a property of one that isn't a getter? */
+function isSameEachTime(checker: ts.TypeChecker, e: ts.Expression): boolean {
+  if (isSyntheticNode(e)) return false;
+  if (ts.isIdentifier(e) || e.kind === ts.SyntaxKind.ThisKeyword) return true;
+  if (!ts.isPropertyAccessExpression(e) || e.questionDotToken) return false;
+  const property = checker.getSymbolAtLocation(e.name);
+  return (
+    property !== undefined &&
+    !(property.flags & ts.SymbolFlags.Accessor) &&
+    isSameEachTime(checker, e.expression)
+  );
+}
+
 /**
- * `args` with each spread of a tuple variable written out: `f(args[0], args[1])`
- * for `f(...args)`. An element the tuple doesn't have is `undefined`, which
+ * `args` with each spread of a tuple variable, or a property that holds one,
+ * written out: `f(args[0], args[1])` for `f(...args)`. An element the tuple doesn't have is `undefined`, which
  * takes the parameter's default as a missing argument does. Undefined when a
  * spread is anything else: its elements can't be named without running it twice.
  */
@@ -294,7 +348,7 @@ export function spreadWrittenOut(
       continue;
     }
     const { expression } = arg;
-    if (!ts.isIdentifier(expression) || isSyntheticNode(expression)) return undefined;
+    if (!isSameEachTime(typeChecker, expression)) return undefined;
     const type = typeChecker.getTypeAtLocation(expression);
     if (!typeChecker.isTupleType(type)) return undefined;
     const tuple = (type as ts.TypeReference).target as ts.TupleType;

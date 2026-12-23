@@ -62,6 +62,7 @@ import {
 } from "./instance-scanner.js";
 import {
   instanceArgumentFits,
+  withDefaultArguments,
   typeclassArguments,
   typeParameterUses,
   type TypeParameterUse,
@@ -1471,10 +1472,10 @@ function filterMatches(
 }
 
 /**
- * The in-scope instance of `tc` applied to the `wanted` arguments, among the
- * instances {@link resolveInstance} can't compare: the scanner has no single
- * type for `@impl Conv<number, string>`, or for a tag that is more than a name.
- * `ambiguous` (reported) when two fit equally well.
+ * The in-scope instance of `tc` applied to the `wanted` arguments. For a
+ * typeclass with one type parameter, only among the instances {@link
+ * resolveInstance} can't compare: the scanner has no type for a tag that is
+ * more than a name. `ambiguous` (reported) when two fit equally well.
  *
  * One whose arguments are the wanted types is preferred to one that only
  * serves for them ({@link instanceArgumentFits}). `unread` are the instances
@@ -1488,39 +1489,50 @@ export function findInstanceForArguments(
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
   at: ts.Node
-): { found?: ts.Expression; ambiguous?: true; unread: readonly ScannedInstance[] } {
+): {
+  found?: { readonly name: string; reference(): ts.Expression };
+  ambiguous?: true;
+  unread: readonly ScannedInstance[];
+} {
   const checker = ctx.typeChecker;
   const unread = new Set<ScannedInstance>();
-  const find = (types: readonly WantedArgument[], exact: boolean) =>
-    findScannedInScope(ctx, (inst) => {
-      const { forType, origin, tagArguments } = inst;
-      if (forType || !isSameTypeclass(inst, tc) || tagArguments?.length !== types.length) {
-        return false;
-      }
-      const value =
-        origin && !isSyntheticNode(origin) ? checker.getTypeAtLocation(origin) : undefined;
-      const annotated = value ? typeclassArguments(checker, value, tc) : [];
-      const uses = typeParameterUses(checker, tc, value);
-      const read = tagArguments.map((own, i) =>
-        [own, annotated[i]].filter((t): t is ts.Type => t !== undefined)
-      );
-      const fits = types.map((type, i) =>
-        instanceArgumentFits(checker, read[i], uses[i], type, { exact, first: i === 0 })
-      );
+  const readers = new Map<ScannedInstance, InstanceArguments | undefined>();
+  const argumentsOf = (inst: ScannedInstance): InstanceArguments | undefined => {
+    if (!readers.has(inst)) {
+      readers.set(inst, instanceArguments(checker, tc, inst, wanted.length));
+    }
+    return readers.get(inst);
+  };
+  const find = (types: readonly WantedArgument[], exact: boolean) => {
+    const hit = findScannedInScope(ctx, (inst) => {
+      if (!isSameTypeclass(inst, tc) || (inst.forType && types.length === 1)) return false;
+      const own = argumentsOf(inst);
+      if (!own) return false;
+      const fits = (type: WantedArgument, i: number) =>
+        instanceArgumentFits(checker, own.read[i], () => own.uses()[i], type, {
+          exact,
+          first: i === 0,
+        });
+      const missing = types.flatMap((type, i) => (fits(type, i) ? [] : [i]));
       // Its members could be this type's, but only its tag says whether they are.
-      const maybe = ({ type: use }: TypeParameterUse, { type }: WantedArgument) =>
-        !use ||
-        !type ||
-        checker.isTypeAssignableTo(type, use) ||
-        checker.isTypeAssignableTo(use, type);
-      if (
-        fits.every(
-          (fit, i) => fit || (!read[i].length && uses[i]?.every((u) => maybe(u, types[i])))
-        )
-      )
-        unread.add(inst);
-      return fits.every((fit) => fit);
+      const maybe = (i: number) =>
+        own.read[i].length === 0 &&
+        own.uses()[i]?.every(({ type: use }) => {
+          const { type } = types[i];
+          return (
+            !use ||
+            !type ||
+            checker.isTypeAssignableTo(type, use) ||
+            checker.isTypeAssignableTo(use, type)
+          );
+        });
+      if (missing.every(maybe)) unread.add(inst);
+      return missing.length === 0;
     });
+    // Another module's non-exported instances can't be named from here.
+    const { exported } = (isAmbiguous(hit) ? hit.ambiguous[0] : hit) ?? {};
+    return exported === false ? undefined : hit;
+  };
   // A literal argument infers a literal type, which instances rarely name. An
   // open type is not widened: an instance for "b" doesn't give an "a".
   const widened = wanted.map(({ type, open }) => ({
@@ -1528,21 +1540,76 @@ export function findInstanceForArguments(
     open,
   }));
   const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);
-  // Another module's non-exported instances can't be named from here.
-  const usable = isAmbiguous(hit) ? hit.ambiguous[0] : hit;
-  if (!hit || usable?.exported === false) return { unread: [...unread] };
+  if (!hit) return { unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
     reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
     return { ambiguous: true, unread: [] };
   }
   const { exportName } = hit.instance;
-  return {
-    found: hit.specifier
+  const reference = () =>
+    hit.specifier
       ? buildImportedReference(ctx, exportName, hit.specifier)
-      : buildModuleReferenceAt(ctx, exportName, at),
-    unread: [],
+      : buildModuleReferenceAt(ctx, exportName, at);
+  return { found: { name: exportName, reference }, unread: [] };
+}
+
+/** What is known of the types an instance's typeclass is applied to. */
+interface InstanceArguments {
+  /** For each argument, the types that the tag and the annotation give. */
+  readonly read: readonly (readonly ts.Type[])[];
+  /** For each argument, how the instance's members use it ({@link typeParameterUses}). */
+  uses(): readonly (readonly TypeParameterUse[])[];
+}
+
+/** Undefined for an instance of a typeclass with another number of type parameters. */
+function instanceArguments(
+  checker: ts.TypeChecker,
+  tc: TypeclassRef,
+  { forType, tagArguments, origin }: ScannedInstance,
+  count: number
+): InstanceArguments | undefined {
+  const value = origin && !isSyntheticNode(origin) ? checker.getTypeAtLocation(origin) : undefined;
+  const annotated = value ? typeclassArguments(checker, value, tc) : [];
+  const written = tagArguments ?? (forType ? [forType] : undefined);
+  if (!written) return undefined;
+  const all =
+    annotated.length === count && written.length < count
+      ? written
+      : withDefaultArguments(checker, tc, written, count);
+  if (!all) return undefined;
+  let uses: readonly (readonly TypeParameterUse[])[] | undefined;
+  return {
+    read: Array.from({ length: count }, (_, i) =>
+      [all[i], annotated[i]].filter((t): t is ts.Type => t !== undefined)
+    ),
+    uses: () => (uses ??= typeParameterUses(checker, tc, value)),
   };
+}
+
+/**
+ * Do the second and later type arguments of `resolved`, which was found by its
+ * first, serve for `rest`? Yes when its declaration doesn't give them.
+ */
+export function restArgumentsFit(
+  ctx: Pick<MacroContext, "typeChecker">,
+  tc: TypeclassRef,
+  { origin }: ResolvedInstance,
+  rest: readonly WantedArgument[]
+): boolean {
+  const checker = ctx.typeChecker;
+  if (rest.length === 0 || !origin || isSyntheticNode(origin)) return true;
+  const value = checker.getTypeAtLocation(origin);
+  const [, ...own] = typeclassArguments(checker, value, tc);
+  const uses = () => typeParameterUses(checker, tc, value);
+  return own.every(
+    (type, i) =>
+      !rest[i] ||
+      instanceArgumentFits(checker, [type], () => uses()[i + 1], rest[i], {
+        exact: false,
+        first: false,
+      })
+  );
 }
 
 /**

@@ -78,17 +78,30 @@ function isWrittenOut({ symbol }: ts.Type): boolean {
   return ((symbol?.flags ?? 0) & (TypeLiteral | ObjectLiteral | Function | Method)) !== 0;
 }
 
-/** Does `type` depend on a type parameter? No instance is declared for such a type. */
-export function mentionsTypeParameter(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolean {
-  if (type.flags & ts.TypeFlags.Instantiable) return true;
+/** Does `type` have a type with one of `flags` in it (`any` in `any[]`)? */
+export function mentions(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  flags: ts.TypeFlags,
+  depth = 0
+): boolean {
+  if (type.flags & flags) return true;
   if (depth > 5) return false;
   const parts = type.isUnionOrIntersection()
     ? type.types
     : isTypeReference(type)
       ? checker.getTypeArguments(type)
       : [];
-  return parts.some((part) => mentionsTypeParameter(checker, part, depth + 1));
+  return parts.some((part) => mentions(checker, part, flags, depth + 1));
 }
+
+/** Does `type` depend on a type parameter? No instance is declared for such a type. */
+export function mentionsTypeParameter(checker: ts.TypeChecker, type: ts.Type): boolean {
+  return mentions(checker, type, ts.TypeFlags.Instantiable);
+}
+
+/** The generic declarations a {@link matchTypeParameters} walk is inside. */
+type Inside = ReadonlySet<ts.Symbol>;
 
 /**
  * Walk `declared` and `actual` in step (`{ v: A }` and `{ v: number }`), and
@@ -102,13 +115,18 @@ export function matchTypeParameters(
   actual: ts.Type | undefined,
   report: (parameter: ts.Type, actual: ts.Type | undefined, taken: boolean) => void,
   taken = false,
-  depth = 0
+  depth = 0,
+  inside: Inside = new Set()
 ): void {
   if (declared === actual || depth > 5) return;
   if (declared.flags & ts.TypeFlags.TypeParameter) return report(declared, actual, taken);
   if (hasNoTypeParameters(declared)) return;
+  // A type that holds itself (`then<C>(…): Q<A, C>` in `Q<A, B>`) has the same
+  // members again, and one with many methods has them that many times over.
+  const { symbol } = declared;
+  const within = symbol && isTypeReference(declared) ? new Set([...inside, symbol]) : inside;
   const walk = (d: ts.Type | undefined, a: ts.Type | undefined, inwards = taken): void => {
-    if (d) matchTypeParameters(checker, d, a, report, inwards, depth + 1);
+    if (d) matchTypeParameters(checker, d, a, report, inwards, depth + 1, within);
   };
   if (declared.isUnionOrIntersection()) {
     const nullish = ts.TypeFlags.Null | ts.TypeFlags.Undefined;
@@ -130,6 +148,7 @@ export function matchTypeParameters(
       walk(declared.getNumberIndexType(), own.getNumberIndexType());
       return;
     }
+    if (symbol && inside.has(symbol)) return;
   }
   matchMembers(checker, declared, actual, walk, taken);
 }
@@ -167,6 +186,10 @@ function matchMembers(
     const own = actual?.getProperty(property.name);
     walk(checker.getTypeOfSymbol(property), own && checker.getTypeOfSymbol(own));
   }
+  for (const { keyType, type } of checker.getIndexInfosOfType(declared)) {
+    const own = actual && checker.getIndexInfosOfType(actual).find((i) => i.keyType === keyType);
+    walk(type, own?.type);
+  }
 }
 
 /** One place where a typeclass's members use one of its type parameters. */
@@ -198,7 +221,9 @@ export function typeParameterUses(
       a,
       (parameter, type, inwards) =>
         uses[parameters.indexOf(parameter)]?.push({ taken: inwards, type }),
-      taken
+      taken,
+      0,
+      new Set([typeclass.symbol!])
     );
   matchMembers(checker, declared, instance, walk, false);
   return uses;
@@ -216,33 +241,13 @@ export interface WantedArgument {
 }
 
 /**
- * Whether an instance whose argument is `own` serves for `wanted`, when they
- * are not the same type. What the instance gives must be a `wanted`; one that
- * only takes such values must take every `wanted`. An argument that no member
- * uses (`"km"` in `Unit<number, "km">`) only tells instances apart, so another
- * one never serves, unless the call says nothing about it.
+ * Whether an instance that has `own` where its members use a type argument one
+ * way serves a call that has `type` there: what it gives must be a `type`, and
+ * it must take every `type`. When `type` was inferred from an empty value
+ * (`parseOr("a b", [])`), what the instance gives only has to be able to be one.
  */
-export function servesFor(
-  checker: ts.TypeChecker,
-  own: ts.Type,
-  wanted: WantedArgument,
-  uses: readonly TypeParameterUse[] | undefined
-): boolean {
-  const { type, open } = wanted;
-  if (!type) return true;
-  if (open) return checker.isTypeAssignableTo(own, type);
-  if (!uses) return gives(checker, own, type); // a typeclass the host can't resolve
-  if (uses.length === 0) return false;
-  return uses.every((use) => use.taken)
-    ? checker.isTypeAssignableTo(type, own)
-    : gives(checker, own, type);
-}
-
-/**
- * Is an `own` what a call that asks for `type` gets? Also when `type` was
- * inferred from an empty value (`parseOr("a b", [])`), which any list is.
- */
-function gives(checker: ts.TypeChecker, own: ts.Type, type: ts.Type): boolean {
+function fitsUse(checker: ts.TypeChecker, own: ts.Type, type: ts.Type, taken: boolean): boolean {
+  if (taken) return checker.isTypeAssignableTo(type, own);
   return (
     checker.isTypeAssignableTo(own, type) ||
     (isEmptyValue(checker, type) &&
@@ -266,19 +271,38 @@ function isEmptyValue(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolea
 }
 
 /**
+ * Whether an instance whose argument is `own` serves for `wanted`, when they
+ * are not the same type: in every way the members use it ({@link fitsUse}).
+ * One that no member uses (`"km"` in `Unit<number, "km">`) only tells instances
+ * apart, so another never serves, unless the call says nothing about it.
+ */
+export function servesFor(
+  checker: ts.TypeChecker,
+  own: ts.Type,
+  { type, open }: WantedArgument,
+  uses: readonly TypeParameterUse[] | undefined
+): boolean {
+  if (!type) return true;
+  // No uses are known of a typeclass the host can't resolve.
+  if (open || !uses)
+    return open ? checker.isTypeAssignableTo(own, type) : fitsUse(checker, own, type, false);
+  return uses.length > 0 && uses.every(({ taken }) => fitsUse(checker, own, type, taken));
+}
+
+/**
  * Whether an instance's argument is what `wanted` asks for.
  *
  * `read` are the types its `@impl` tag and its annotation give for it. When
  * they give none (the scanner reads only names and literals from a tag, and
  * `const words = { … }` has no annotation), it is judged by the types the
- * instance's own members have, `uses`. `any` says nothing about the type, so
- * an instance with it serves for every type, but not as the `first` argument:
- * that is the type the instance is for, which has to be the same.
+ * instance's own members have, `usesOf()`. `any` says nothing about the type,
+ * so an instance with it serves for every type, but not as the `first`
+ * argument: that is the type the instance is for, which has to be the same.
  */
 export function instanceArgumentFits(
   checker: ts.TypeChecker,
   read: readonly ts.Type[],
-  uses: readonly TypeParameterUse[] | undefined,
+  usesOf: () => readonly TypeParameterUse[] | undefined,
   wanted: WantedArgument,
   { exact, first }: { exact: boolean; first: boolean }
 ): boolean {
@@ -288,16 +312,46 @@ export function instanceArgumentFits(
   if (read.some(same)) return true;
   const known = read.filter((t) => !(t.flags & ts.TypeFlags.Any));
   if (known.length > 0) {
-    return !exact && !first && known.some((own) => servesFor(checker, own, wanted, uses));
+    return !exact && !first && known.some((own) => servesFor(checker, own, wanted, usesOf()));
   }
-  const own = (uses ?? []).flatMap((use) =>
-    use.type ? [{ taken: use.taken, type: use.type }] : []
-  );
-  if (exact || first) return own.length > 0 && own.every((use) => same(use.type));
-  if (read.length > 0) return true;
-  if (wanted.open) return own.every((use) => checker.isTypeAssignableTo(use.type, type));
-  const given = own.filter((use) => !use.taken);
-  return given.length > 0
-    ? given.every((use) => gives(checker, use.type, type))
-    : own.every((use) => same(use.type));
+  if (read.length > 0 && !exact && !first) return true;
+  const uses = usesOf();
+  if (!uses) return !exact && !first;
+  const own = uses.flatMap(({ taken, type }) => (type ? [{ taken, type }] : []));
+  if (own.length === 0) return false;
+  if (!exact && !first) {
+    if (wanted.open) return own.every((use) => checker.isTypeAssignableTo(use.type, type));
+    // Members that only take a value may take more than the tag says.
+    if (own.some((use) => !use.taken)) {
+      return own.every((use) => fitsUse(checker, use.type, type, use.taken));
+    }
+  }
+  return own.every((use) => same(use.type));
+}
+
+/**
+ * The arguments of an instance whose tag or annotation writes `written` of
+ * them (`@impl Res<number>` for `interface Res<A, E = Error>`): the rest are
+ * the defaults that `typeclass` declares. Undefined when it declares none for
+ * one of them, or takes fewer.
+ */
+export function withDefaultArguments(
+  checker: ts.TypeChecker,
+  typeclass: TypeclassRef,
+  written: readonly (ts.Type | undefined)[],
+  count: number
+): readonly (ts.Type | undefined)[] | undefined {
+  if (written.length === count) return written;
+  if (written.length > count || !typeclass.symbol) return undefined;
+  const declared = checker.getDeclaredTypeOfSymbol(typeclass.symbol);
+  const parameters = typeclassArguments(checker, declared, typeclass);
+  const all = [...written];
+  for (const parameter of parameters.slice(written.length, count)) {
+    const value = checker.getDefaultFromTypeParameter(parameter);
+    if (!value) return undefined;
+    // `B = A` is the instance's own `A`; what `B = A[]` is, its members say.
+    const other = parameters.indexOf(value);
+    all.push(other >= 0 ? all[other] : mentionsTypeParameter(checker, value) ? undefined : value);
+  }
+  return all.length === count ? all : undefined;
 }
