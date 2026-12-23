@@ -136,6 +136,75 @@ describe("the source of a linked package", () => {
     expect(declared).toBe("export declare const v: number[];\n");
   });
 
+  describe("with an @opaque type that its entry re-exports", () => {
+    const USE = `import { Metres } from "@acme/lib";\nexport const total = Metres(1).plus(Metres(2));\n`;
+    const using = (entry: string): Project => {
+      const project = new Project();
+      project.write("lib/index.ts", entry);
+      project.write("app/entry.ts", USE);
+      return project;
+    };
+
+    it.each([`export * from "./shapes.js";\n`, `export { Metres, plus } from "./shapes.js";\n`])(
+      "imports the function of a method from the entry: %s",
+      (entry) => {
+        const project = using(entry);
+        expect(project.run("check --strict")).toEqual([]);
+        expect(project.run("build")).toEqual([]);
+        expect(fs.readFileSync(path.join(project.dir, "out/app/entry.js"), "utf8")).toMatch(
+          /import \{ plus \} from "@acme\/lib";\nexport const total = plus\(/
+        );
+      }
+    );
+
+    it("does so in a file that doesn't import the package", () => {
+      const project = using(`export * from "./shapes.js";\n`);
+      project.write(
+        "app/one.ts",
+        `import { Metres } from "@acme/lib";\nexport const one = Metres(1);\n`
+      );
+      project.write(
+        "app/entry.ts",
+        `import { one } from "./one.js";\nexport const two = one.plus(one);\n`
+      );
+      expect(project.run("check --strict")).toEqual([]);
+    });
+
+    it("reports a method whose function the package doesn't export", () => {
+      const project = using(`export { Metres } from "./shapes.js";\n`);
+      expect(project.run("check")).toEqual(["entry.ts(2,22) TS9999"]);
+    });
+  });
+
+  it("has its layers found by resolveLayer there", () => {
+    const project = new Project();
+    const effect = path.join(repoRoot, "packages/effect/node_modules/effect");
+    fs.symlinkSync(fs.realpathSync(effect), path.join(project.dir, "node_modules/effect"));
+    project.write("app/entry.ts", `export { appLayer } from "@acme/lib";\n`);
+    project.write(
+      "lib/index.ts",
+      `import "typesugar/required";
+import { resolveLayer } from "@typesugar/effect";
+import { databaseLive, Database } from "./db.js";
+export const appLayer = resolveLayer<Database>();
+`
+    );
+    project.write(
+      "lib/db.ts",
+      `import "typesugar/required";
+import { Effect } from "effect";
+import { layer, service } from "@typesugar/effect";
+@service
+export interface Database {
+  query(sql: string): Effect.Effect<string>;
+}
+@layer(Database)
+export const databaseLive = { query: (sql: string) => Effect.succeed(sql) };
+`
+    );
+    expect(project.run("check --strict")).toEqual([]);
+  });
+
   it("is left alone when it is installed, not linked", () => {
     const project = new Project();
     fs.unlinkSync(path.join(project.dir, "node_modules/@acme/lib"));

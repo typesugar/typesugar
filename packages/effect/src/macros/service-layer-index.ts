@@ -29,7 +29,7 @@
  */
 
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart, isSyntheticNode } from "@typesugar/core";
+import { isJSDocTagAtLineStart, isSyntheticNode, isProjectSource } from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
 // Which decorator is this package's macro: decided through the checker
@@ -500,17 +500,15 @@ export function getLayerDeclaration(
 }
 
 /**
- * Every `@layer` const in `program`'s own source files (top level), in
- * program file order. Built once per program, on first use.
+ * Every `@layer` const (top level) in `program`'s own source files and those of
+ * linked packages, in program file order. Built once per program, on first use.
  */
 export function getProgramLayers(program: ts.Program): readonly LayerDeclaration[] {
   const cache = cacheFor(program);
   if (cache.all) return cache.all;
   const all: LayerDeclaration[] = [];
   for (const sourceFile of program.getSourceFiles()) {
-    if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) {
-      continue;
-    }
+    if (!isProjectSource(program, sourceFile)) continue;
     // No import-syntax prefilter: the decorator may come through a re-export
     // or a barrel (isEffectAttribute resolves it through the checker), and
     // decorated variable statements are rare enough to check them all.

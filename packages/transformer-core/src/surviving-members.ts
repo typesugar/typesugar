@@ -35,8 +35,8 @@ import {
   getTypeRewriteDeclarations,
   hasMember,
   valueAccessorOf,
+  isProjectSource,
 } from "@typesugar/core";
-import { isProjectSource } from "./project-source.js";
 import { structuralUses } from "./structural-uses.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 

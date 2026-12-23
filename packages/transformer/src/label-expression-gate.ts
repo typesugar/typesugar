@@ -24,8 +24,9 @@ import {
   TS9224,
   type LabeledBlockMacro,
   type LabelMacro,
+  isProjectSource,
 } from "@typesugar/core";
-import { isProjectSource, labelImportFixes } from "@typesugar/transformer-core";
+import { labelImportFixes } from "@typesugar/transformer-core";
 import { loadMacroPackagesFromFile } from "./macro-loader.js";
 import {
   preprocessLabelExpressions,

@@ -25,6 +25,7 @@ import {
   getDiagnosticSuppressionRules,
   withoutUsedDirectives,
   withKeptForms,
+  isProjectSource,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
@@ -33,7 +34,6 @@ import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import {
   ensureTypeRewriteProviders,
-  isProjectSource,
   type ExpandedCheckFile,
   type OriginSpan,
 } from "@typesugar/transformer-core";

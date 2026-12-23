@@ -80,7 +80,6 @@ import {
   checkExpandedProgram,
   createPositionMapper,
   ensureTypeRewriteProviders,
-  isLinkedSource,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
   type WrittenText,
@@ -95,6 +94,7 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
+  isLinkedSource,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 

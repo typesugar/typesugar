@@ -41,6 +41,7 @@ import {
   type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type TypeRewriteProvider,
+  isProjectSource,
 } from "@typesugar/core";
 import {
   deriveAdtTypeRewrite,
@@ -49,7 +50,6 @@ import {
 } from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
 import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
-import { isProjectSource } from "./project-source.js";
 
 // ---------------------------------------------------------------------------
 // Project sources: @opaque interfaces and @adt type aliases

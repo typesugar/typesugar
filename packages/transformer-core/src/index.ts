@@ -158,4 +158,3 @@ export {
 // @adt) for @typesugar/core's per-Program index (PEP-060 D2: a type's rewrite
 // is found from its declaration, not its name).
 export { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
-export { isLinkedSource, isProjectSource } from "./project-source.js";

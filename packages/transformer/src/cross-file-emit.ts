@@ -37,8 +37,14 @@
  */
 
 import * as ts from "typescript";
-import { TS9705, crossFileReadsOf, usedDirectivesIn, type CrossFileReads } from "@typesugar/core";
-import { isLinkedSource, isProjectSource } from "@typesugar/transformer-core";
+import {
+  TS9705,
+  crossFileReadsOf,
+  usedDirectivesIn,
+  type CrossFileReads,
+  isLinkedSource,
+  isProjectSource,
+} from "@typesugar/core";
 import { declaresForOthers, filesForAll } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;

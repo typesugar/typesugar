@@ -66,6 +66,7 @@ export {
 export * from "./diagnostics.js";
 export * from "./diagnostic-data.js";
 export * from "./import-fixes.js";
+export * from "./project-source.js";
 
 // TypeScript-major guard (PEP-060 item 1): every host calls this once before
 // its first compiler-API access, so TypeScript 7 fails with one clear message.

@@ -17,6 +17,8 @@
 
 import * as ts from "typescript";
 import {
+  isLinkedSource,
+  isProjectSource,
   isSyntheticNode,
   relativeImportStyleOf,
   sourceSpecifierExtension,
@@ -70,9 +72,23 @@ export function specifierResolvesTo(
   specifier: string,
   target: ts.SourceFile
 ): boolean | undefined {
+  if (!resolutionHost()) return undefined;
+  const resolved = resolveSpecifier(program, from, specifier);
+  if (resolved === undefined) return false;
+  return (
+    program.getSourceFile(resolved) === target ||
+    normalizeSlashes(resolved) === normalizeSlashes(target.fileName)
+  );
+}
+
+/** The file that `specifier`, imported from `from`, resolves to, if any. */
+function resolveSpecifier(
+  program: ts.Program,
+  from: ts.SourceFile,
+  specifier: string
+): string | undefined {
   const host = resolutionHost();
   if (!host) return undefined;
-  let resolved: string | undefined;
   try {
     const options = program.getCompilerOptions();
     const cache = resolutionCacheFor(program, host);
@@ -88,16 +104,11 @@ export function specifierResolvesTo(
         host,
         options
       );
-    resolved = ts.resolveModuleName(specifier, from.fileName, options, host, cache, undefined, mode)
+    return ts.resolveModuleName(specifier, from.fileName, options, host, cache, undefined, mode)
       .resolvedModule?.resolvedFileName;
   } catch {
-    return false;
+    return undefined;
   }
-  if (!resolved) return false;
-  return (
-    program.getSourceFile(resolved) === target ||
-    normalizeSlashes(resolved) === normalizeSlashes(target.fileName)
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -251,6 +262,34 @@ export function packageSpecifierResolvingTo(
   return undefined;
 }
 
+/**
+ * A specifier of `target`'s package for a module that exports, under its own name,
+ * the `name` that `target` exports: an entry that re-exports it.
+ */
+function packageSpecifierExporting(
+  program: ts.Program,
+  from: ts.SourceFile,
+  target: ts.SourceFile,
+  name: string
+): string | undefined {
+  const checker = program.getTypeChecker();
+  const exported = (file: ts.SourceFile): ts.Symbol | undefined => {
+    const module = checker.getSymbolAtLocation(file);
+    const symbol = module && checker.tryGetMemberInModuleExports(name, module);
+    return symbol && symbol.flags & ts.SymbolFlags.Alias
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  };
+  const wanted = exported(target);
+  const pkg = packageOf(program, target.fileName);
+  if (!wanted || !pkg) return undefined;
+  return packageCandidates(pkg, target.fileName).find((candidate) => {
+    const fileName = resolveSpecifier(program, from, candidate);
+    const file = fileName === undefined ? undefined : program.getSourceFile(fileName);
+    return file !== undefined && exported(file) === wanted;
+  });
+}
+
 // ---------------------------------------------------------------------------
 // The specifier a consumer imports a declaring file by
 // ---------------------------------------------------------------------------
@@ -281,8 +320,8 @@ function relativeSpecifier(
 }
 
 /**
- * The module specifier `consumer` should import the declarations of
- * `declaringFile` by, in order:
+ * The module specifier `consumer` should import `name`, a declaration of
+ * `declaringFile`, by, in order:
  *
  * 1. `hint`, when it is a bare specifier (what a provider chose, e.g.
  *    `@typesugar/fp/data/option`); for a published `.d.ts` it doesn't resolve
@@ -290,19 +329,21 @@ function relativeSpecifier(
  * 2. a specifier `consumer` already imports or re-exports, which the checker
  *    resolves to `declaringFile`;
  * 3. for a file in another package (a published `.d.ts`, or another workspace
- *    package's source): the subpath of that package that resolves to it;
- * 4. for a source file of the program: a relative path in `consumer`'s style.
+ *    package's source): the subpath of that package that resolves to it, else one
+ *    that exports `name` from it;
+ * 4. for a source file of the program: a relative path in `consumer`'s style, but
+ *    not into another package that is linked into `node_modules`.
  *
- * Undefined when nothing fits (a `.d.ts` reached by no package specifier).
+ * Undefined when nothing fits (a file that its package's `exports` leaves out).
  */
 export function moduleSpecifierFor(
   program: ts.Program,
   consumer: ts.SourceFile,
   declaringFile: ts.SourceFile,
+  name: string,
   hint?: string
 ): string | undefined {
-  const projectSource =
-    !declaringFile.isDeclarationFile && !program.isSourceFileFromExternalLibrary(declaringFile);
+  const projectSource = isProjectSource(program, declaringFile);
 
   if (hint && isBareSpecifier(hint)) {
     // A package specifier the provider chose. Used when it resolves to the
@@ -342,8 +383,10 @@ export function moduleSpecifierFor(
     !projectSource ||
     (declaringPackage !== undefined && declaringPackage.root !== consumerPackage?.root);
   if (otherPackage) {
-    const viaPackage = packageSpecifierResolvingTo(program, consumer, declaringFile);
-    if (viaPackage) return viaPackage;
+    const viaPackage =
+      packageSpecifierResolvingTo(program, consumer, declaringFile) ??
+      packageSpecifierExporting(program, consumer, declaringFile, name);
+    if (viaPackage || isLinkedSource(program, declaringFile)) return viaPackage;
   }
 
   return projectSource ? relativeSpecifier(program, consumer, declaringFile, style) : undefined;

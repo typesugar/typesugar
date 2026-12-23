@@ -18,6 +18,7 @@ import {
   receiverMatchesFirstParam,
   packageNameOfFile,
   cloneNodeDeep,
+  isProjectSource,
 } from "@typesugar/core";
 import {
   chooseExtensionMatch,
@@ -325,7 +326,7 @@ export function runsReexportingFile(
   if (!isNodeInProgram(program, decl.moduleSpecifier)) return false;
   const own = resolveModuleSpecifier(decl.getSourceFile().fileName);
   const inProject = (file: ts.SourceFile): boolean => {
-    if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) return false;
+    if (!isProjectSource(program, file)) return false;
     const pkg = resolveModuleSpecifier(file.fileName);
     return !pkg || pkg === own || !isMacroModuleSpecifier(pkg);
   };

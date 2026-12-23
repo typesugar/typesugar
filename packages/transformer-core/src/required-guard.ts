@@ -18,7 +18,7 @@
 
 import * as ts from "typescript";
 import { collectValueReferences, commentPlaceholderFor } from "./import-resolution.js";
-import { isProjectSource } from "./project-source.js";
+import { isProjectSource } from "@typesugar/core";
 
 /** The import to write in an application. */
 export const REQUIRED_GUARD_MODULE = "typesugar/required";
