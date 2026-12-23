@@ -202,7 +202,7 @@ summon<Debug<User>>().debug(new User(1, "Alice"));
 
 ### Hash — Hash Code Generation
 
-Produces a consistent integer hash from all fields. Enables use in `HashSet` and `HashMap`.
+Produces a consistent integer hash from all fields. Enables use in `HashSet` and `HashMap`. Don't store the hashes: they can change between versions of typesugar.
 
 ```typescript
 @derive(Hash)

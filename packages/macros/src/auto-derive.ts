@@ -908,6 +908,8 @@ function deriveViaGeneric(
           // Optionality changes the output (Json's fromJson rejects a missing
           // REQUIRED field), so it must be part of the key.
           optional: mirrorTypes.get(meta)?.optional,
+          // Hash guards every field when types don't say what can be null.
+          nullsHidden: nullsHidden(ctx),
           discriminant: meta.discriminant,
           variants: meta.variants?.map((v, i) => ({
             tag: v.tag,
@@ -1897,7 +1899,7 @@ registerBuiltinDerivation("Hash", {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
 
     const hashSteps = meta.fieldNames.map((name, i) => {
-      const hashExpr = primitiveHashExpr(meta.fieldTypes![i], access("a", name));
+      const hashExpr = primitiveHashExpr(meta.fieldTypes![i], access("a", name), nullsHidden(ctx));
       if (!hashExpr) return null;
       return `h = ((h << 5) + h) ^ (${hashExpr})`;
     });
@@ -1926,7 +1928,8 @@ registerBuiltinDerivation("Hash", {
       for (const f of variantFields(ctx, vt, disc)) {
         const e = primitiveHashExpr(
           ctx.typeChecker.typeToString(f.type),
-          access("(a as any)", f.name)
+          access("(a as any)", f.name),
+          nullsHidden(ctx)
         );
         if (!e) return null;
         steps.push(`h = ((h << 5) + h) ^ (${e})`);
@@ -2968,18 +2971,34 @@ function primitiveShowExpr(fieldType: string | undefined): string | null {
   }
 }
 
-function primitiveHashExpr(fieldType: string | undefined, accessor: string): string | null {
+/** Without `strictNullChecks`, a field of any type may be null and its type doesn't say so. */
+function nullsHidden(ctx: MacroContext): boolean {
+  // Asked of the checker: what an unset `strict` means depends on TypeScript's version.
+  const checker = ctx.typeChecker;
+  return checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType());
+}
+
+function primitiveHashExpr(
+  fieldType: string | undefined,
+  accessor: string,
+  /** The type leaves `null` out ({@link nullsHidden}). */
+  maybeNull: boolean
+): string | null {
   if (!fieldType) return null;
   const stripped = stripNullableText(fieldType);
-  const nullable = stripped !== fieldType.trim();
+  const nullable = maybeNull || stripped !== fieldType.trim();
+  const hashText = (text: string): string =>
+    `Array.from(${text}).reduce((h, c) => ((h << 5) + h) ^ c.charCodeAt(0), 0)`;
 
   let inner: string | null;
   switch (stripped) {
     case "number":
-      inner = `(${accessor} | 0)`;
+      // `| 0` keeps a 32-bit integer and cuts any other number down to one
+      // (1.5 to 1, NaN to 0), so those are hashed by their digits.
+      inner = `((${accessor} | 0) === ${accessor} ? ${accessor} | 0 : ${hashText(`String(${accessor})`)})`;
       break;
     case "string":
-      inner = `Array.from(${accessor}).reduce((h, c) => ((h << 5) + h) ^ c.charCodeAt(0), 0)`;
+      inner = hashText(accessor);
       break;
     case "boolean":
       inner = `(${accessor} ? 1 : 0)`;

@@ -30,13 +30,13 @@ const compilerOptions: ts.CompilerOptions = {
 };
 
 /** "refused" for a derive error, or what the module's `result` is. */
-function outcome(name: string, source: string): unknown {
+function outcome(name: string, source: string, options: ts.CompilerOptions = {}): unknown {
   const file = path.join(dir, `${name}.ts`);
   const code = `import "typesugar/required";\nimport type { Eq, Ord, Clone, Hash, Json, TypeGuard } from "typesugar";\n${source}\nconsole.log(JSON.stringify(result));\n`;
   fs.writeFileSync(file, code);
   const out = transformCode(code, {
     fileName: file,
-    compilerOptions,
+    compilerOptions: { ...compilerOptions, ...options },
   });
   const errors = out.diagnostics.filter((d) => d.severity === "error");
   if (errors.length > 0) {
@@ -445,6 +445,43 @@ const result = [
       [-1, 1],
       [-1, 1],
     ]);
+  });
+
+  it("Hash tells fractions and large numbers apart, and keeps a 32-bit integer's hash", () => {
+    expect(
+      outcome(
+        "hash-numbers",
+        `/** @derive(Hash) */ interface P { n: number }
+/** @derive(Hash) */ type U = { kind: "a"; n: number } | { kind: "b" };
+const numbers = [1, 1.5, 1.25, 2 ** 32 + 1, 2 ** 33 + 1, NaN, Infinity, -Infinity];
+const distinct = (hash: (n: number) => number) => new Set(numbers.map(hash)).size;
+const result = [
+  distinct((n) => P.Hash.hash({ n })),
+  distinct((n) => U.Hash.hash({ kind: "a", n })),
+  P.Hash.hash({ n: 0 }) === P.Hash.hash({ n: -0 }),
+  [0, 7, -1, 2 ** 31 - 1, -(2 ** 31)].map((n) => P.Hash.hash({ n })),
+];`
+      )
+    ).toEqual([8, 8, true, [0, 7, 4294967295, 2147483647, 2147483648]]);
+  });
+
+  it("Hash takes a null field when the project doesn't check for null", () => {
+    const source = (nothing: string) => `
+/** @derive(Hash) */ interface P { s: string; b: bigint; n: number; t: boolean }
+/** @derive(Hash) */ type U = { kind: "a"; s: string } | { kind: "b" };
+const result = [
+  P.Hash.hash({ s: ${nothing}, b: ${nothing}, n: ${nothing}, t: ${nothing} }),
+  U.Hash.hash({ kind: "a", s: ${nothing} }),
+  P.Hash.hash({ s: "a", b: 2n, n: 3, t: true }),
+];`;
+    const strict = `/** @derive(Hash) */ interface P { s: string; b: bigint; n: number; t: boolean }
+const result = P.Hash.hash({ s: "a", b: 2n, n: 3, t: true });`;
+    const hash = outcome("hash-strict", strict);
+    for (const nothing of ["null", "undefined"]) {
+      expect(
+        outcome(`hash-${nothing}`, source(nothing), { strict: false, strictNullChecks: false })
+      ).toEqual([0, 0, hash]);
+    }
   });
 
   it("names the field that holds a function (TS9101)", () => {
