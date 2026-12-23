@@ -20,6 +20,7 @@ import { mkdirSync, cpSync, writeFileSync, readdirSync, rmSync, existsSync } fro
 import { join, basename, resolve } from "path";
 import { spawnSync } from "child_process";
 import { build } from "esbuild";
+import { copyFunctionPackages } from "./vercel-function-packages.mjs";
 
 const root = process.cwd();
 const args = process.argv.slice(2);
@@ -67,6 +68,9 @@ const apiFunctions = readdirSync(apiDir).filter(
   (f) => f.endsWith(".ts") && f !== "playground-declarations.ts"
 );
 
+/** The functions that compile or type-check user code, so need the real packages. */
+const FUNCTIONS_WITH_PACKAGES = new Set(["compile", "ls"]);
+
 for (const fn of apiFunctions) {
   const name = basename(fn, ".ts");
   const funcDir = join(outputDir, `functions/api/${name}.func`);
@@ -79,31 +83,18 @@ for (const fn of apiFunctions) {
     bundle: true,
     platform: "node",
     target: "node22",
-    // ESM, not CJS: a CJS bundle empties `import.meta`, and both api/*.ts and
-    // the @typesugar/* ESM dists call `createRequire(import.meta.url)` /
-    // `fileURLToPath(import.meta.url)` — under CJS every function threw on
-    // cold start. The banner gives bundled CJS dependencies (typescript, …)
-    // the `require`/`__filename`/`__dirname` they expect inside an ES module.
+    // ESM, not CJS: a CJS bundle empties `import.meta`, which api/*.ts pass to
+    // `createRequire`.
     format: "esm",
     outfile: join(funcDir, "index.mjs"),
-    external: ["@vercel/node"],
-    // api/compile.ts registers macros through bare side-effect imports
-    // (`import "@typesugar/std"`), but the packages declare
-    // `"sideEffects": false`, so esbuild would drop those imports and the
-    // playground would silently fall back to runtime stubs. A server bundle
-    // has no use for tree-shaking by annotation, so honour every import.
-    ignoreAnnotations: true,
-    banner: {
-      js: [
-        'import { createRequire as __tsCreateRequire } from "node:module";',
-        'import { fileURLToPath as __tsFileURLToPath } from "node:url";',
-        'import { dirname as __tsDirname } from "node:path";',
-        "const require = __tsCreateRequire(import.meta.url);",
-        "const __filename = __tsFileURLToPath(import.meta.url);",
-        "const __dirname = __tsDirname(__filename);",
-      ].join("\n"),
-    },
+    // Packages stay packages, in the function's own node_modules: they read
+    // files next to themselves, and one copy of @typesugar/core means one
+    // macro registry.
+    packages: "external",
   });
+  if (FUNCTIONS_WITH_PACKAGES.has(name)) {
+    copyFunctionPackages(root, funcDir, ["typescript", "effect"]);
+  }
 
   // Function config
   writeFileSync(
@@ -115,6 +106,9 @@ for (const fn of apiFunctions) {
         runtime: "nodejs22.x",
         handler: "index.mjs",
         launcherType: "Nodejs",
+        // The handlers use `req.body`, `res.status()` and `res.json()`. Vercel
+        // adds those only when asked; without this every request is a 500.
+        shouldAddHelpers: true,
         memory: 1024,
         maxDuration: 10,
       },
