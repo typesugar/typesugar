@@ -804,4 +804,98 @@ describe("each project's pipeline keeps its own config", () => {
     expect(messages(b, "b")).toContain("acme-dep");
     expect(ran()).toEqual(["a/node_modules/acme-dep/RAN"]);
   });
+
+  it("what the disk cache has from an approved package isn't used once it is no longer approved", () => {
+    write("tsconfig.json", TSCONFIG);
+    const file = write("src/use.ts", `import { x } from "acme-dep";\nexport const y = x;\n`);
+    macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+    const messagesWhen = (allowedMacroPackages: string[]) => {
+      write(".typesugarrc.json", { security: { allowedMacroPackages } });
+      resetLoadedPackages();
+      const diskCache = path.join(root, "cache");
+      const pipeline = createPipeline(path.join(root, "tsconfig.json"), { diskCache });
+      const { diagnostics } = pipeline.transform(file);
+      pipeline.cleanup();
+      return diagnostics.map((d) => d.message).join("\n");
+    };
+    expect(messagesWhen(["acme-dep"])).toBe("");
+    expect(messagesWhen([])).toContain("acme-dep");
+    expect(messagesWhen(["acme-dep"])).toBe("");
+  });
+
+  it.each([true, false])(
+    "a file is no longer refused once no file imports the package (disk cache: %s)",
+    (onDisk) => {
+      write("tsconfig.json", TSCONFIG);
+      const use = write("src/use.ts", `import "acme-dep";\nexport const y = 1;\n`);
+      const other = write("src/other.ts", `export const z = 1;\n`);
+      macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+      const start = () =>
+        createPipeline(path.join(root, "tsconfig.json"), {
+          diskCache: onDisk && path.join(root, "cache"),
+        });
+      const errorsIn = (pipeline: TransformationPipeline) =>
+        pipeline.transform(other).diagnostics.map((d) => d.message);
+      let pipeline = start();
+      expect(errorsIn(pipeline)).toEqual([expect.stringContaining("acme-dep")]);
+      write("src/use.ts", `export const y = 1;\n`);
+      if (onDisk) {
+        pipeline.cleanup();
+        pipeline = start();
+      } else {
+        pipeline.invalidate(use);
+      }
+      expect(errorsIn(pipeline)).toEqual([]);
+    }
+  );
+
+  it("a refusal is worked out once for a program, and holds for all its files", () => {
+    write("tsconfig.json", TSCONFIG);
+    const use = write("src/use.ts", `import "acme-dep";\nexport const y = 1;\n`);
+    const other = write("src/other.ts", `export const z = 1;\n`);
+    macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+    const pipeline = createPipeline(path.join(root, "tsconfig.json"));
+    const errorsIn = (file: string) => pipeline.transform(file).diagnostics.map((d) => d.message);
+    const refusal = errorsIn(use);
+    expect(refusal).toEqual([expect.stringContaining("acme-dep")]);
+    write("node_modules/acme-dep/package.json", { name: "acme-dep", main: "index.js" });
+    resetLoadedPackages();
+    expect(errorsIn(other)).toEqual(refusal);
+    pipeline.invalidate(use);
+    expect([errorsIn(use), errorsIn(other)]).toEqual([[], []]);
+  });
+
+  it("each file with a labeled block as a value gets its own refusal", () => {
+    write("tsconfig.json", TSCONFIG);
+    write("src/use.ts", `import "acme-dep";\nexport const y = 1;\n`);
+    macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+    const files = ["src/a.ts", "src/b.ts"].map((f) => write(f, `export const n = sum: { 1 };\n`));
+    const pipeline = createPipeline(path.join(root, "tsconfig.json"));
+    const [a, b] = files.map((file) => {
+      try {
+        return pipeline.transform(file);
+      } catch (error) {
+        return error;
+      }
+    });
+    expect(a).toBeInstanceOf(UnapprovedMacroPackagesError);
+    expect(b).toEqual(a);
+    // Vite writes the file's name on the error.
+    expect(b).not.toBe(a);
+  });
+
+  it("an error that only one attempt meets doesn't stay for the other files", () => {
+    write("tsconfig.json", TSCONFIG);
+    const files = ["src/a.ts", "src/b.ts"].map((f) => write(f, `export const z = 1;\n`));
+    const pipeline = createPipeline(path.join(root, "tsconfig.json"));
+    let attempts = 0;
+    Object.defineProperty(pipeline["transformerConfig"], "verbose", {
+      get() {
+        if (attempts++ === 0) throw new Error("EBUSY");
+        return false;
+      },
+    });
+    const errors = files.map((f) => pipeline.transform(f).diagnostics.map((d) => d.message));
+    expect(errors).toEqual([[expect.stringContaining("EBUSY")], []]);
+  });
 });

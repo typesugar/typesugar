@@ -1,0 +1,30 @@
+// Editor requests over plain .ts files that use macros, through ts-proxy.mjs in front of tsc 7.1's language server. usage: node editor.mjs <repo, built>
+import { start, uri } from "./lsp-client.mjs"; import path from "node:path"; import fs from "node:fs"; import os from "node:os"; import { fileURLToPath } from "node:url";
+const repo = path.resolve(process.argv[2]), here = import.meta.dirname, root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "ts71-editor-")), F = (n) => path.join(root, "src", `${n}.ts`);
+fs.mkdirSync(path.join(root, "src")); for (const f of ["match-chain", "comprehension-block", "extension-methods", "logger", "derive-companion", "plain-errors"]) fs.copyFileSync(path.join(repo, "packages/transformer/tests/fixtures/check-corpus/cases", f + ".ts"), F(f));
+fs.symlinkSync(path.join(repo, "node_modules"), path.join(root, "node_modules")); fs.writeFileSync(path.join(root, "package.json"), '{"type":"module"}');
+fs.writeFileSync(path.join(root, "tsconfig.json"), JSON.stringify({"compilerOptions": {"target": "ES2022", "module": "ESNext", "moduleResolution": "Bundler", "strict": true, "noUnusedLocals": true, "skipLibCheck": true, "experimentalDecorators": true, "types": [], "outDir": "out", "rootDir": "src", "noEmit": true}, "include": ["src"]}));
+const c = await start(root, { env: { ...process.env, TYPESUGAR_REPO: repo, PROXY_TSC: path.join(here, "node_modules/typescript/bin/tsc") }, commandArgs: [path.join(here, "ts-proxy.mjs")] });
+const T = 100000, show = (l, v) => console.log(l.padEnd(46), v), hover = (h) => JSON.stringify(h?.contents?.value ?? h?.contents ?? null)?.replace(/```\w*|\\n/g, " ").trim().slice(0, 110);
+const loc = (r) => [r].flat().filter(Boolean).map((l) => `${path.basename(fileURLToPath(l.uri ?? l.targetUri))}:${(l.range ?? l.targetSelectionRange).start.line + 1}:${(l.range ?? l.targetSelectionRange).start.character + 1}`).join(" ") || null;
+const edits = (r) => Object.entries(r?.changes ?? Object.fromEntries((r?.documentChanges ?? []).map((d) => [d.textDocument.uri, d.edits]))).map(([u, es]) => path.basename(fileURLToPath(u)) + ":" + es.map((e) => `${e.range.start.line + 1}:${e.range.start.character + 1}`).join(",")).join(" ") || null;
+const at = async (l, method, f, needle, d = 0, extra, fmt) => { try { const p = c.pos(f, needle, d); show(`${l} (${p.line + 1}:${p.character + 1})`, fmt(await c.req(method, { textDocument: { uri: uri(f) }, position: p, ...extra }, T))); } catch (e) { show(l, "ERROR " + e.message.slice(0, 200)); } };
+const diags = async (f) => { const r = await c.req("textDocument/diagnostic", { textDocument: { uri: uri(f) } }, T); return (r.items ?? []).map((d) => `${d.range.start.line + 1}:${d.range.start.character + 1} ${d.code}`).join(", "); };
+const cb = F("comprehension-block"), mc = F("match-chain"), em = F("extension-methods"), dc = F("derive-companion");
+for (const f of [cb, mc, em, dc]) { c.open(f); show("diagnostics " + path.basename(f), await diags(f)); }
+await at("hover: let-bound name in yield", "textDocument/hover", cb, "${user.name", 2, {}, hover);
+await at("definition: function called in let:", "textDocument/definition", cb, "user << fetchUser", 8, {}, loc);
+await at("definition: let-bound name used in yield", "textDocument/definition", cb, "${user.name", 2, {}, loc);
+await at("rename: function used in let:", "textDocument/rename", cb, "const fetchUser", 6, { newName: "loadUser" }, edits);
+await at("rename: let-bound name", "textDocument/rename", cb, "user << fetchUser", 0, { newName: "u" }, edits);
+await at("completion: member of let-bound name", "textDocument/completion", cb, "${user.name", 7, {}, (r) => (r?.items ?? r ?? []).slice(0, 6).map((i) => i.label).join(" ") || null);
+await at("hover: match pattern name in .then", "textDocument/hover", mc, "then(r * r", 5, {}, hover);
+await at("rename: match pattern name", "textDocument/rename", mc, "circle\", r }).then(r * r", 9, { newName: "radius" }, edits);
+await at("rename: type used around macros", "textDocument/rename", mc, "type Shape", 5, { newName: "Figure" }, edits);
+await at("hover: extension method call", "textDocument/hover", em, "(user.info()", 6, {}, hover);
+await at("definition: extension method call", "textDocument/definition", em, "(user.info()", 6, {}, loc);
+await at("hover: derived companion P.Eq", "textDocument/hover", dc, "P.Eq.equals", 2, {}, hover);
+await at("references: class P", "textDocument/references", dc, "class P", 6, { context: { includeDeclaration: true } }, loc);
+const t = c.texts.get(cb); c.change(cb, t.replace("yield: a + b;", "yield: a + b.;")); show("diagnostics while typing `b.`", await diags(cb));
+await at("completion after typing `b.`", "textDocument/completion", cb, "a + b.", 6, { context: { triggerKind: 2, triggerCharacter: "." } }, (r) => (r?.items ?? r ?? []).slice(0, 6).map((i) => i.label).join(" ") || null);
+await c.stop(); process.exit(0);

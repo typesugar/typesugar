@@ -24,6 +24,7 @@ import {
   TS9224,
   type LabeledBlockMacro,
   type LabelMacro,
+  isProjectSource,
 } from "@typesugar/core";
 import { labelImportFixes } from "@typesugar/transformer-core";
 import { loadMacroPackagesFromFile } from "./macro-loader.js";
@@ -175,7 +176,7 @@ export function rewriteProgramLabelExpressions(
 ): Map<string, ProgramLabelRewrite> {
   const rewrites = new Map<string, ProgramLabelRewrite>();
   for (const sf of program.getSourceFiles()) {
-    if (sf.isDeclarationFile || program.isSourceFileFromExternalLibrary(sf)) continue;
+    if (!isProjectSource(program, sf)) continue;
     const syntax = labelExpressionSyntaxOf(sf, program, verbose);
     if (syntax.size === 0) continue;
     const rw = rewriteLabelExpressions(sf.text, sf.fileName, syntax);
