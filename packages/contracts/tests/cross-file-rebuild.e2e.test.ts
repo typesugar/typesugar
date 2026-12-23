@@ -7,7 +7,7 @@
  * Each case compares the output after an edit with a build that starts afresh.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as os from "os";
@@ -591,6 +591,7 @@ describe("a type that a proof rests on has changed", () => {
     readonly edited: string;
     /** `packages/lib` is a workspace package. */
     readonly isLinked?: boolean;
+    readonly options?: ts.CompilerOptions;
   }
   const LINKED = { "src/app.ts": appOfBox("lib") };
   const CHANGES: Record<string, Change> = {
@@ -613,6 +614,32 @@ describe("a type that a proof rests on has changed", () => {
     "in an augmentation of a module behind a re-export": {
       files: { ...BARREL, "src/box.ts": NAMED, "src/aug.ts": part("number") },
       edited: "src/aug.ts",
+    },
+    "in a module that is a global too": {
+      files: {
+        "src/app.ts": appOfBox().replace("b: Box", "b: Lib.Box"),
+        "src/lib.d.ts": `export * from "./box";\nexport as namespace Lib;\n`,
+        "src/box.ts": box("number"),
+      },
+      edited: "src/box.ts",
+    },
+    "in a file that a comment in JavaScript names": {
+      files: {
+        "src/app.ts": appOfBox("./box.js"),
+        "src/box.js": `/** @typedef {import("./type").Box} Box */\nexport {};\n`,
+        "src/type.ts": box("number"),
+      },
+      edited: "src/type.ts",
+      options: { allowJs: true, outDir: "out" },
+    },
+    "in a file that a comment in JavaScript imports": {
+      files: {
+        "src/app.ts": appOfBox("./box.js"),
+        "src/box.js": `/** @import * as t from "./type" */\n/** @typedef {t.Box} Box */\nexport {};\n`,
+        "src/type.ts": box("number"),
+      },
+      edited: "src/type.ts",
+      options: { allowJs: true, outDir: "out" },
     },
     "in the source of a workspace package": {
       files: {
@@ -649,17 +676,48 @@ describe("a type that a proof rests on has changed", () => {
 
   it.each(each)("$name, in a pipeline", ({ change }) => {
     const roots = begin(change);
-    const pipeline = new TransformationPipeline(OPTIONS, roots, { cacheDir: false });
+    const options = { ...OPTIONS, ...change.options };
+    const pipeline = new TransformationPipeline(options, roots, { cacheDir: false });
     expect(ask(pipeline)).toBe(false);
     edit(change.edited, "number", "any");
     expect(ask(pipeline)).toBe(true);
+  });
+
+  it("although a file that is as it was isn't read again, in a pipeline", () => {
+    const read = vi.spyOn(ts.sys, "readFile");
+    const now = vi.spyOn(Date, "now");
+    try {
+      write({ "src/app.ts": appOfBox("./box"), "src/box.ts": box("number") });
+      const pipeline = pipelineOf();
+      /** Asks once the files are old enough to go by their times. */
+      const askLater = (): { checked: boolean; reads: number } => {
+        now.mockReturnValue(fs.statSync(at("src/box.ts")).ctimeMs + 60_000);
+        read.mockClear();
+        const checked = ask(pipeline);
+        return { checked, reads: read.mock.calls.filter(([f]) => f === at("src/box.ts")).length };
+      };
+      askLater();
+      askLater();
+      expect(askLater()).toEqual({ checked: false, reads: 0 });
+      // An edit that leaves the size and the time as they were.
+      const { atime, mtime } = fs.statSync(at("src/box.ts"));
+      edit("src/box.ts", "number", "any   ");
+      fs.utimesSync(at("src/box.ts"), atime, mtime);
+      expect(askLater().checked).toBe(true);
+      askLater();
+      expect(askLater()).toEqual({ checked: true, reads: 0 });
+    } finally {
+      read.mockRestore();
+      now.mockRestore();
+    }
   });
 
   it.each(each)("$name, between two processes that share a disk cache", ({ change }) => {
     const roots = begin(change);
     const start = (): { isUsed: boolean; checked: boolean } => {
       const options = { cacheDir: false, diskCache: at("cache") } as const;
-      const pipeline = new TransformationPipeline(OPTIONS, roots, options);
+      const compilerOptions = { ...OPTIONS, ...change.options };
+      const pipeline = new TransformationPipeline(compilerOptions, roots, options);
       const checked = ask(pipeline);
       pipeline.cleanup();
       const { diskCache } = pipeline as unknown as { diskCache: { stats: { hits: number } } };
@@ -679,6 +737,7 @@ describe("a type that a proof rests on has changed", () => {
   )("$name, in typesugar watch, isolatedModules: $isolatedModules", (each) => {
     const watch = new WatchProgram(begin(each.change), {
       ...OPTIONS,
+      ...each.change.options,
       isolatedModules: each.isolatedModules,
     });
     watch.cycle();
