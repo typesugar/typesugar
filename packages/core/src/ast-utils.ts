@@ -206,7 +206,7 @@ function argumentType(
   const parameters = signature.getParameters();
   const last = parameters.at(-1);
   if (!last) return undefined;
-  // The parameters of a union's signature (`c ? it : other`) have no declaration.
+  // A parameter the checker made has no declaration.
   const declaration = last.valueDeclaration;
   const isRest = !!declaration && ts.isParameter(declaration) && !!declaration.dotDotDotToken;
   const rest = isRest ? parameters.length - 1 : parameters.length;
