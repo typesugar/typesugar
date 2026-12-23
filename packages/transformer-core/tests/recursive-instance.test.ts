@@ -76,6 +76,14 @@ const showChain = (length: number): string =>
       const showN${i}: Show<N${i}> = { show: (x) => x.v + ${next ? `showN${i + 1}.show(x.n)` : '""'} };`;
   }).join("\n");
 
+/** An unrelated instance named like a parameter or local of another's method. */
+const OTHER_S = `interface Use<A> { use(a: A, S?: Show<A>): string }
+  /** @impl Show<number> */
+  const showNumber: Show<number> = { show: (n) => "n" + n };
+  /** @impl Show<string> */
+  const S: Show<string> = { show: (n) => "other" + n };
+`;
+
 const cases: Record<string, Case> = {
   "a call": {
     source: `${SHOW_LIST}export const result = showList.show(list(1, 2, 3, 4)!);`,
@@ -335,6 +343,29 @@ const cases: Record<string, Case> = {
         export const showList: Show<List> = { show: go };`,
     },
     result: "123",
+  },
+  "a parameter, local or callback parameter named like another instance": {
+    source: `${OTHER_S}
+      /** @impl Use<number> */
+      const byDefault: Use<number> = { use: (a, S = showNumber) => S.show(a) };
+      /** @impl Use<number> */
+      const byLocal: Use<number> = { use: (a) => { const S = showNumber; return S.show(a) + a; } };
+      /** @impl Use<number> */
+      const byCallback: Use<number> = { use: (a) => [showNumber].map((S) => S.show(a)).join() };
+      export const result = [byDefault.use(1), byLocal.use(2), byCallback.use(3)];`,
+    result: ["n1", "n22", "n3"],
+  },
+  "a local named like something a called method reads": {
+    source: `interface Use<A> { use(a: A): string }
+      const tag = "right";
+      /** @impl Show<number> */
+      const showNumber: Show<number> = { show: (n) => tag + n };
+      /** @impl Use<number> */
+      const useNumber: Use<number> = {
+        use: (a) => { const tag = "wrong"; return showNumber.show(a) + tag.length; },
+      };
+      export const result = useNumber.use(3);`,
+    result: "right35",
   },
   "an instance of another file": {
     source: `import { showList } from "./list.js";

@@ -3026,6 +3026,9 @@ function isEffectFreeSyntax(e: ts.Expression): boolean {
  * nested receivers are synthetic copies; they are resolved by name at the
  * original call site (`location`), which `methodFreeNamesResolveSameAt` has
  * already verified binds them to the same declarations the method body saw.
+ * Names the expression itself binds (`bound`: a local of an inlined body, a
+ * parameter of one applied as an IIFE) don't mean there what they mean at
+ * `location`, so a call through one, or of a body that reads one, is left.
  *
  * A call to a method that can reach itself (a list's `Show` showing its tail)
  * stays a call: see {@link callsItself}.
@@ -3034,16 +3037,20 @@ function recursivelyInlineInstanceCalls(
   ctx: MacroContextImpl,
   node: ts.Expression,
   depth: number,
-  location: ts.Node | undefined
+  location: ts.Node | undefined,
+  outerBound: ReadonlySet<string> = new Set()
 ): ts.Expression {
   if (depth >= MAX_RECURSIVE_INLINE_DEPTH) return node;
+  const bound = new Set(outerBound);
+  collectBoundNames(node, bound);
 
   function visit(n: ts.Node): ts.Node {
     const method = ts.isCallExpression(n)
-      ? instanceMethodNamed(ctx, n.expression, location)
+      ? instanceMethodNamed(ctx, n.expression, location, bound)
       : undefined;
     if (
       method &&
+      ![...bound].some((name) => method.freeSymbols?.has(name)) &&
       !callsItself(ctx, method) &&
       methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
@@ -3052,7 +3059,7 @@ function recursivelyInlineInstanceCalls(
       const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, call);
       const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
       if (reexpressed) {
-        return recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location);
+        return recursivelyInlineInstanceCalls(ctx, reexpressed, depth + 1, location, bound);
       }
     }
 
@@ -3062,13 +3069,35 @@ function recursivelyInlineInstanceCalls(
   return ts.visitNode(node, visit) as ts.Expression;
 }
 
-/** The known instance method `n` names as `instance.method`, if it does. */
+/** Add every name a variable, parameter, function or class within `node` declares. */
+function collectBoundNames(node: ts.Node, into: Set<string>): void {
+  const visit = (n: ts.Node): void => {
+    if (
+      (ts.isVariableDeclaration(n) ||
+        ts.isParameter(n) ||
+        ts.isBindingElement(n) ||
+        ts.isFunctionDeclaration(n) ||
+        ts.isFunctionExpression(n) ||
+        ts.isClassLike(n)) &&
+      n.name &&
+      ts.isIdentifier(n.name)
+    ) {
+      into.add(n.name.text);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+}
+
+/** The known instance method `n` names as `instance.method`, if it does and `bound` doesn't hide it. */
 function instanceMethodNamed(
   ctx: MacroContextImpl,
   n: ts.Node,
-  location: ts.Node | undefined
+  location: ts.Node | undefined,
+  bound: ReadonlySet<string>
 ): DictMethod | undefined {
   if (!ts.isPropertyAccessExpression(n) || !ts.isIdentifier(n.expression)) return undefined;
+  if (bound.has(n.expression.text)) return undefined;
   return resolveDictForIdentifier(ctx, n.expression, location, true)?.methods.get(n.name.text);
 }
 
