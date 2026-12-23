@@ -452,6 +452,8 @@ export interface DictMethod {
  * Shape (CLAUDE.md "Resolving things a macro just generated"): written by
  * `@impl` while its file is transformed, and by source extraction
  * (`tryExtractInstanceFromSource`) when it reads an instance's declaration.
+ * Neither writes an instance that something may change (a `let`,
+ * `inst.show = ...`): its declaration doesn't say what a call does.
  * It is a cache, not the source of truth: every consumer extracts from the
  * declaration first and reads this only when that fails, so the order files
  * are transformed in doesn't change what is found for a declaration that can
@@ -461,10 +463,9 @@ const instanceMethodsByDeclaration = new WeakMap<ts.Program, WeakMap<ts.Node, Di
 
 /**
  * Register a typeclass instance's methods for specialization using AST nodes.
- * This is the preferred registration method as it avoids source string parsing.
- *
- * Called by `@impl` when processing declarations at compile time, keyed by
- * the instance's `VariableDeclaration` ({@link getInstanceMethodsForDeclaration}).
+ * Called by `@impl` and by source extraction, keyed by the instance's
+ * `VariableDeclaration` ({@link getInstanceMethodsForDeclaration}); only for
+ * one whose methods are never replaced. With no methods, it has no entry.
  */
 export function registerInstanceMethodsFromAST(
   program: ts.Program,
@@ -474,7 +475,8 @@ export function registerInstanceMethodsFromAST(
 ): void {
   let entries = instanceMethodsByDeclaration.get(program);
   if (!entries) instanceMethodsByDeclaration.set(program, (entries = new WeakMap()));
-  entries.set(ts.getOriginalNode(declaration), { brand, methods });
+  if (methods.size > 0) entries.set(ts.getOriginalNode(declaration), { brand, methods });
+  else entries.delete(ts.getOriginalNode(declaration));
 }
 
 /**

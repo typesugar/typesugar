@@ -1,7 +1,8 @@
 /**
  * `@impl` registers instance methods for specialization keyed by the
  * DECLARATION (there is no lookup by name), so two unrelated same-named
- * instances (different files) stay distinguishable.
+ * instances (different files) stay distinguishable. It registers none of an
+ * instance that may be another one by the time a method is called.
  */
 
 import { describe, it, expect } from "vitest";
@@ -93,6 +94,27 @@ describe("registerInstanceMethodsFromAST — declaration identity", () => {
       const entry = getInstanceMethodsForDeclaration(program, firstVarDecl(sf));
       expect(entry?.brand).toBe("Thing");
       expect(bodyText(entry?.methods.get("equals")?.node)).toContain("a.n === b.n");
+    });
+  });
+
+  it.each([
+    ["is a variable given another", "let", "eqThing = { equals: () => false };"],
+    ["has a method replaced", "const", "eqThing.equals = () => false;"],
+  ])("@impl: registers nothing for an instance that %s", (_, keyword, change) => {
+    const code =
+      `interface Eq<A> { equals(a: A, b: A): boolean }\n` +
+      `interface Thing { n: number }\n` +
+      `${keyword} eqThing: Eq<Thing> = { equals: (a, b) => a.n === b.n };\n${change}\n`;
+    withProgram({ "changed.ts": code }, (program) => {
+      const sf = program.getSourceFiles().find((s) => s.fileName.endsWith("/changed.ts"))!;
+      const stmt = sf.statements.find(ts.isVariableStatement)!;
+      inContext(program, sf, (ctx) => {
+        const dec = ctx.factory.createDecorator(ctx.factory.createIdentifier("impl"));
+        implAttribute.expand(ctx, dec, stmt as unknown as ts.Declaration, [
+          ctx.factory.createStringLiteral("Eq<Thing>"),
+        ]);
+      });
+      expect(getInstanceMethodsForDeclaration(program, firstVarDecl(sf))).toBeUndefined();
     });
   });
 });

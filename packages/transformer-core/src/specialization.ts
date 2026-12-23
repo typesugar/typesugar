@@ -3166,14 +3166,11 @@ function forEachMethodNamedIn(
   } else ts.forEachChild(n, (c) => forEachMethodNamedIn(c, withMethodsOf, use));
 }
 
-interface MethodReferences {
-  readonly found: Map<ts.Node, DictMethod>;
-  /** Names with no known methods so far: each returns true once it has them. */
-  unknown: (() => boolean)[];
-}
-
 /** {@link methodsReferredTo}'s answers, per file being transformed, by declaration. */
-const methodReferences = new WeakMap<MacroContextImpl, Map<ts.Node, MethodReferences>>();
+const methodReferences = new WeakMap<
+  MacroContextImpl,
+  Map<ts.Node, ReadonlyMap<ts.Node, DictMethod>>
+>();
 
 /**
  * The instance methods that calls in `method`'s inlined body can name, by
@@ -3184,9 +3181,7 @@ const methodReferences = new WeakMap<MacroContextImpl, Map<ts.Node, MethodRefere
  * parameters are never replaced, so its arguments don't count.
  *
  * Read from the method's declaration, where the checker says what each name
- * is; the copy that is inlined has only their text. A `let` instance is known
- * only once `@impl` has registered it, so names without methods are asked
- * about again.
+ * is; the copy that is inlined has only their text.
  */
 function methodsReferredTo(
   ctx: MacroContextImpl,
@@ -3198,34 +3193,23 @@ function methodsReferredTo(
   if (!known) methodReferences.set(ctx, (known = new Map()));
   let references = known.get(declaration);
   if (!references) {
-    known.set(declaration, (references = { found: new Map(), unknown: [] }));
-    collectMethodReferences(ctx, declaration, references);
-  } else if (references.unknown.length > 0) {
-    references.unknown = references.unknown.filter((isKnownNow) => !isKnownNow());
+    references = collectMethodReferences(ctx, declaration);
+    known.set(declaration, references);
   }
-  return references.found;
+  return references;
 }
 
 function collectMethodReferences(
   ctx: MacroContextImpl,
-  declaration: ts.Node,
-  { found, unknown }: MethodReferences
-): void {
+  declaration: ts.Node
+): ReadonlyMap<ts.Node, DictMethod> {
+  const found = new Map<ts.Node, DictMethod>();
   const add = (m: DictMethod): void => {
     if (m.declaration) found.set(m.declaration, m);
   };
   const withMethodsOf = (id: ts.Identifier, use: (methods: DictMethodMap["methods"]) => void) => {
     const methods = methodsOfInstance(ctx, id);
-    if (methods) return use(methods);
-    const symbol = valueSymbolOf(ctx, id);
-    const declared = symbol?.declarations?.[0];
-    if (symbol && declared && !ts.isParameter(declared) && !ts.isBindingElement(declared)) {
-      unknown.push(() => {
-        const registered = methodsForResolvedDeclaration(ctx, symbol);
-        if (registered) use(registered.methods);
-        return registered !== undefined;
-      });
-    }
+    if (methods) use(methods);
   };
   const visit = (n: ts.Node): void => {
     if (ts.isCallExpression(n)) {
@@ -3246,6 +3230,7 @@ function collectMethodReferences(
     ts.forEachChild(n, visit);
   };
   visit(declaration);
+  return found;
 }
 
 /** The methods of the instance that the source identifier `id` names, if it is a known one. */

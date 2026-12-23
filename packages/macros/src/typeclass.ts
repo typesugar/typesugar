@@ -74,7 +74,11 @@ import {
   type DictMethod,
 } from "./specialize.js";
 // Static: neither imports this module, directly or through others.
-import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
+import {
+  inliningFailureReporter,
+  methodInlineSymbols,
+  tryExtractInstanceFromSource,
+} from "./instance-extraction.js";
 import { rewrittenSyntax } from "./rewritten-syntax.js";
 import { derivedCallOf } from "./instance-scanner.js";
 import {
@@ -1612,15 +1616,22 @@ export const implAttribute = defineAttributeMacro({
         ? decl.initializer
         : undefined;
 
-    if (objLiteral && decl) {
+    // Not of an instance that may change later (a `let`, a method replaced):
+    // reading it as a call does says so.
+    if (
+      objLiteral &&
+      decl &&
+      (isSyntheticNode(decl) ||
+        (ts.isIdentifier(decl.name) && tryExtractInstanceFromSource(ctx, decl.name)))
+    ) {
       const methods = inlineableMethods(
         ctx,
         extractMethodsFromObjectLiteral(objLiteral, ctx.hygiene),
         objLiteral
       );
-      if (methods.size > 0) {
-        registerInstanceMethodsFromAST(ctx.program, decl, typeName, methods);
-      }
+      // Also when there are none: they take the place of what was read above,
+      // which includes methods the literal only names (`{ show: format }`).
+      registerInstanceMethodsFromAST(ctx.program, decl, typeName, methods);
     }
 
     const statements: ts.Node[] = [updatedTarget];
