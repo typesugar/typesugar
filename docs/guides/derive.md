@@ -147,7 +147,7 @@ Like Rust's `#[derive(Clone)]`: each field is cloned through its own `Clone`, so
 | `any`, `unknown`, `object`, type parameters     | By reference: there is no type to clone by. A `Clone<any>`/`Clone<unknown>` instance in scope is used if there is one |
 | A class with no `Clone` instance                | By reference, with a warning: give it `@derive(Clone)` or an `@impl Clone<...>`                                       |
 
-The copy starts as a spread of the original and then sets the fields that need cloning, so an optional field that is absent stays absent, and properties the type doesn't declare are kept (by reference). A class's clone is an instance of the same class: it is created with the original's prototype (`Object.create(Object.getPrototypeOf(a))`) and its own fields are copied onto it, so methods, getters, `instanceof` and a subclass's overrides all work on the copy, and no constructor runs.
+The copy starts as a spread of the original and then sets the fields that need cloning, so an optional field that is absent stays absent, and properties the type doesn't declare are kept (by reference). A class's clone is an instance of the same class: it is created with the original's prototype (`Object.create(Object.getPrototypeOf(a))`) and its own fields are copied onto it, so methods, getters, `instanceof` and a subclass's overrides all work on the copy, and no constructor runs. The same holds for a type made from a class, such as `Readonly<Point>`.
 
 ```typescript
 import type { Clone } from "typesugar";
@@ -383,9 +383,33 @@ type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; h
 
 That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
 
-Two members may share a value when the derive needs the same code for both: `Eq`, for example, when their fields have the same names and types, and neither has an instance written by hand. Fields of two types that look the same but each have an instance count only if the members derive the typeclass themselves. When they need different code, the derive is an error that names the two. `Clone` always refuses such fields, and two members that each contain themselves. `Ord` always needs a value per member, because the value decides which member comes first.
+Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members.
 
 The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
+
+### Which Instance a Field Uses
+
+A derive reads a field through an instance in scope when that instance is for the field's type, or for a type with exactly the same fields, each of the same type. So an `Eq<Point>` also serves `Readonly<Point>`, `Pick<Point, "x" | "y">` and an interface that extends `Point` and adds nothing. A class is served only by an instance for that class. Any other instance could ignore part of the value, so it isn't used:
+
+```typescript
+import type { Eq } from "typesugar";
+/** @derive(Eq) */
+interface Note {
+  text: string;
+}
+interface Memo {
+  text: string;
+  by?: string;
+}
+
+/** @derive(Eq) */
+// error: TS9106 — `Note.Eq` is for Note, which has no `by`
+interface Doc {
+  memo: Memo;
+}
+```
+
+Derive `Eq` for `Memo`, or write one. `Clone` needs neither here: it copies `memo` by its own fields. It copies a class with no `Clone` of its own by reference, with a warning. The same rule picks the instance for a member of a union, and a member with none is read field by field.
 
 ## Types a Derive Refuses
 
