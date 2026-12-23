@@ -56,7 +56,12 @@ import {
   type MacroOrigin,
   type OriginSpan,
 } from "@typesugar/transformer-core";
-import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
+import {
+  isScannedFile,
+  loadMacroPackages,
+  loadMacroPackagesFromFile,
+  UnapprovedMacroPackagesError,
+} from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
   mayContainLabelExpression,
@@ -1546,11 +1551,7 @@ export class TransformationPipeline {
 
     // The file changed since the Program was built (no invalidate() call):
     // rebuild, or the transformer would see the old AST and types.
-    const programText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (
-      programText !== undefined &&
-      programText !== (this.host.getPreprocessedFile(normalizedFileName)?.code ?? original)
-    ) {
+    if (this.isOldInProgram(normalizedFileName)) {
       this.resetProgram();
       this.ensureProgram();
     }
@@ -1606,18 +1607,18 @@ export class TransformationPipeline {
       )
     );
 
-    // The comprehension rewrite must also be what the CHECKER sees: macros
-    // (e.g. do-notation inferring a bind's type constructor) query types of
-    // the rewritten nodes. Serve it through the host and rebuild once.
-    const currentProgramText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (compResult.changed) {
-      if (currentProgramText !== undefined && currentProgramText !== codeForTransform) {
-        this.host.setContentOverride(normalizedFileName, codeForTransform);
-        this.resetProgram();
-        this.ensureProgram();
-      }
-    } else if (this.host.getContentOverride(normalizedFileName) !== undefined) {
-      this.host.setContentOverride(normalizedFileName, undefined);
+    // The CHECKER must see the same text: macros (e.g. do-notation inferring a
+    // bind's type constructor) query types of the rewritten nodes. It does
+    // already (serveLabelRewrites), except for a block that parses as written,
+    // on the line after a bare `return`; for a file of an installed package; and
+    // when a label the file imports has changed where it is re-exported from.
+    const held = this.program?.getSourceFile(normalizedFileName);
+    if (held && held.text !== codeForTransform) {
+      this.host.setContentOverride(
+        held.fileName,
+        compResult.changed ? codeForTransform : undefined,
+        codeBeforeLabels
+      );
       this.resetProgram();
       this.ensureProgram();
     }
@@ -2264,7 +2265,42 @@ export class TransformationPipeline {
           `[profiler] ensureProgram: ${elapsed.toFixed(1)}ms (${this.fileNames.length} files)`
         );
       }
+      if (this.withProjectConfig(() => this.serveLabelRewrites())) {
+        this.resetProgram();
+        this.ensureProgram();
+      }
     }
+  }
+
+  /**
+   * Have the host serve the project's files with their labeled blocks in
+   * expression position rewritten; true if it now serves one that the Program holds
+   * as written. Before anything asks for a type: a file that uses such a value can
+   * be expanded before the one that declares it, and one found in the disk cache
+   * isn't expanded at all. Only files with a syntax error are looked at, to keep an
+   * edit cheap: such a block is one, except after a bare `return` (transformFile).
+   */
+  private serveLabelRewrites(): boolean {
+    const program = this.program!;
+    let isServed = false;
+    for (const file of program.getSourceFiles()) {
+      if (!isScannedFile(file) || program.getSyntacticDiagnostics(file).length === 0) continue;
+      const { fileName, text } = file;
+      if (this.host.getContentOverride(fileName) !== undefined) continue;
+      let syntax: LabelExpressionSyntax;
+      try {
+        syntax = this.labelExpressionSyntax(fileName, text);
+      } catch (error) {
+        // Expanding a file reports it; `getProgram` and the disk cache go on without.
+        if (error instanceof UnapprovedMacroPackagesError) return false;
+        throw error;
+      }
+      const { changed, source } = preprocessLabelExpressions(text, fileName, syntax);
+      if (!changed) continue;
+      this.host.setContentOverride(fileName, source, text);
+      isServed ||= this.host.getContentOverride(fileName) !== undefined;
+    }
+    return isServed;
   }
 
   /**
@@ -2825,11 +2861,8 @@ export class TransformationPipeline {
   /** Does the Program hold another text of `fileName` than its host would now give it? */
   private isOldInProgram(fileName: string): boolean {
     const held = this.program?.getSourceFile(fileName);
-    const now =
-      this.host.getContentOverride(fileName) ??
-      this.host.getPreprocessedFile(fileName)?.code ??
-      this.customReadFile(fileName);
-    return held !== undefined && now !== undefined && held.text !== now;
+    const now = held && this.host.readFile(held.fileName);
+    return now !== undefined && held?.text !== now;
   }
 
   /** The file that an import leads to with the files there are now. */

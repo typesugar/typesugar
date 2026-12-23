@@ -226,16 +226,28 @@ export class VirtualCompilerHost implements ts.CompilerHost {
    * comprehensions) must also be what the type checker sees -- otherwise
    * macros would inspect a detached SourceFile with no type information.
    */
-  private contentOverrides = new Map<string, string>();
+  private contentOverrides = new Map<string, { code: string; of?: string }>();
 
-  /** Serve `code` for `fileName` (or stop, with `undefined`). */
-  setContentOverride(fileName: string, code: string | undefined): void {
+  /**
+   * Serve `code` for `fileName` (or stop, with `undefined`). With `of`, the
+   * text it was made from: only while the (HKT-preprocessed) file has that text.
+   */
+  setContentOverride(fileName: string, code: string | undefined, of?: string): void {
     if (code === undefined) this.contentOverrides.delete(fileName);
-    else this.contentOverrides.set(fileName, code);
+    else this.contentOverrides.set(fileName, { code, of });
   }
 
+  /** The override served for `fileName` now. */
   getContentOverride(fileName: string): string | undefined {
-    return this.contentOverrides.get(fileName);
+    const override = this.contentOverrides.get(fileName);
+    if (override?.of === undefined || override.of === this.textBeforeOverride(fileName)) {
+      return override?.code;
+    }
+    return undefined;
+  }
+
+  private textBeforeOverride(fileName: string): string | undefined {
+    return this.getPreprocessedFile(fileName)?.code ?? this.customReadFile(fileName);
   }
   private baseHost: ts.CompilerHost;
   private customReadFile: (fileName: string) => string | undefined;
@@ -307,11 +319,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     onError?: (message: string) => void,
     shouldCreateNewSourceFile?: boolean
   ): ts.SourceFile | undefined {
-    // Override > HKT-preprocessed > custom reader content.
-    const text =
-      this.contentOverrides.get(fileName) ??
-      this.getPreprocessedFile(fileName)?.code ??
-      this.customReadFile(fileName);
+    const text = this.readFile(fileName);
 
     if (text !== undefined) {
       return this.cachedSourceFile(
@@ -393,15 +401,9 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     return this.customFileExists(fileName);
   }
 
+  /** The text that TypeScript is given: override > HKT-preprocessed > custom reader content. */
   readFile(fileName: string): string | undefined {
-    const override = this.contentOverrides.get(fileName);
-    if (override !== undefined) return override;
-    // Return preprocessed content if available
-    const preprocessed = this.getPreprocessedFile(fileName);
-    if (preprocessed) {
-      return preprocessed.code;
-    }
-    return this.customReadFile(fileName);
+    return this.getContentOverride(fileName) ?? this.textBeforeOverride(fileName);
   }
 
   // Optional methods delegated to base host
