@@ -469,9 +469,9 @@
           prop: "<p>7.1 reads them once. TypeScript 6 parses one only when something reads its syntax.</p>",
           inputs: [],
           outputs: ["Declarations"],
-          decisions: ["Wave 1: whole-program scans ask for facts about a file, not its syntax"],
+          decisions: ["Wave 3: whole-program scans ask for facts about a file, not its syntax"],
           checks: [
-            "16 files: making program A took 2.2–2.5 s of CPU, and 0.2 s this way",
+            "16 files: making program A took 2.2–2.5 s of CPU, and 0.2 s this way, plus about 1 s later for the files that something reads",
             "The prototype still parsed 256 of 469, nearly all for those scans",
           ],
         },
@@ -500,7 +500,7 @@
           outputs: ["File list, module resolution and file facts", "Symbols, types and signatures"],
           decisions: ["D3: start <code>tsc</code> with <code>GOGC=200</code>"],
           checks: [
-            "Peak memory of <code>tsc</code>, 16 files: 301 MB against 154 MB. Node: 502 MB against 589 MB",
+            "Peak memory of <code>tsc</code>, 16 files: 301 MB against 156 MB. Node: 535 MB against 625 MB",
             "If <code>tsc</code> stops, expansion fails with that message",
           ],
         },
@@ -515,8 +515,8 @@
             "Wave 3 builds this. Until then the layer works with a full TypeScript 6 program",
           ],
           checks: [
-            "Same output on 21 of 22 projects",
-            "The corpus gets four extra warnings until the <code>@opaque</code> probe asks 7.1 too (Wave 2)",
+            "Same code and source maps on all 24 projects, same diagnostics on 23",
+            "The corpus gets four extra warnings until the <code>@opaque</code> probe asks 7.1 too (Wave 3)",
           ],
         },
         checker6: {
@@ -540,10 +540,11 @@
           decisions: [
             "D2: off by default, an option in <code>typesugar.config.ts</code>",
             "A method it lacks is an error that names it",
+            "A node a macro made gets TypeScript 6's error type",
           ],
           checks: [
             "A test expands the corpus and the examples with both checkers and compares code and errors",
-            "CPU of a whole check against PEP-071 Wave 2: at or below it on 17 of 22 projects, 8–18% above on five",
+            "CPU of a whole check against PEP-071 Wave 2: at or below it on 19 of 24 projects, 8–18% above on five",
           ],
         },
         memo: {
@@ -570,7 +571,7 @@
             "Wave 4: the refined-types check asks only where a refined type can be the target",
           ],
           checks: [
-            "With that check off in both engines: <code>contracts</code> 0.88 and <code>fp</code> 0.91 of PEP-071 Wave 2's CPU, instead of 1.08 and 1.18",
+            "With that check off in both engines: <code>contracts</code> 0.88 and <code>fp</code> 0.89 of PEP-071 Wave 2's CPU, instead of 1.08 and 1.18",
           ],
         },
         print: {
@@ -593,7 +594,7 @@
           inputs: ["Printed nodes"],
           outputs: ["Goes to the check, and to whatever writes JavaScript"],
           decisions: [],
-          checks: ["Identical on all 22 projects, apart from build timestamps"],
+          checks: ["Identical on all 24 projects, apart from build dates and random build IDs"],
         },
         check7: {
           title: "Check with 7.1",
@@ -625,7 +626,9 @@
           inputs: ["The changed file"],
           outputs: ["A new snapshot"],
           decisions: ["Wave 4: one <code>tsc</code> for <code>watch</code>"],
-          checks: ["Wall time is higher on 15 of 22 projects. 16 files: 0.8 s against 0.5 s"],
+          checks: [
+            "Wall time is higher on 13 of 24 projects, by at most 0.16 s. 16 files: 0.40 s against 0.31 s",
+          ],
         },
       };
 

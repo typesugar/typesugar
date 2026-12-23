@@ -207,7 +207,8 @@ class Signature6 {
 function makeChecker(b) {
   const { ts } = b, c7 = () => b.c7, T = (t) => b.type(t), S = (s) => b.symbol(s);
   const t7 = (t) => t.t7, s7 = (s) => s.s7;
-  const err = () => T(b.ask(b.c7, "getAnyType", "", []));
+  // TypeScript 6 answers a node it can't resolve (a macro's own, a detached one) with its error type: an `any` that macros tell from a written one by this name.
+  let error; const err = () => error ??= Object.assign(Object.create(Object.getPrototypeOf(T(b.ask(b.c7, "getAnyType", "", [])))), T(b.ask(b.c7, "getAnyType", "", [])), { intrinsicName: "error" });
   const at = (method, node, wrap, none) => { const n = b.node7(node); return n ? wrap(b.ask(c7(), method, n.__key, [n])) : none?.(); };
   const typeQ = (m, wrap) => (t, ...a) => wrap(b.ask(c7(), m, id(t.t7) + "," + a.join(), [t.t7, ...a]));
   const symQ = (m, wrap) => (s, ...a) => wrap(b.ask(c7(), m, id(s.s7) + "," + a.join(), [s.s7, ...a]));

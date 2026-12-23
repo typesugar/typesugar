@@ -7,6 +7,9 @@ const require = createRequire(import.meta.url), [cfgArg, engine, ...rest] = proc
 const cfg = path.resolve(cfgArg), REPO = path.resolve(process.env.REPO), strategyName = engine.startsWith("ts7") ? engine.split(":")[1] ?? "single" : undefined;
 const cp = require("node:child_process"), spawn = cp.spawn, kids = []; cp.spawn = (...a) => { const c = spawn(...a); kids.push(c.pid); return c; }; syncBuiltinESMExports();
 const ts = require("ts6"), { Bridge } = strategyName ? require("./bridge.cjs") : {};
+// The pipeline and its host keep the reader they find when they are made, so an edit is given to this one, installed first. `__disk` is what is really on disk.
+let edited; const disk = globalThis.__disk = ts.sys.readFile; ts.sys.readFile = (p, e) => edited && path.resolve(p) === edited.file ? edited.text : disk(p, e);
+// Bridge } = strategyName ? require("./bridge.cjs") : {};
 const bridges = []; let shared; const out = { project: path.basename(path.dirname(cfg)), engine, phases: {} };
 const createProgram = (...a) => {
   if (process.env.LAZY && strategyName && a[2]?.preprocessedFiles) {
@@ -22,7 +25,7 @@ const createProgram = (...a) => {
 };
 const open = (program, host) => {
   const s = performance.now(), texts = new Map();
-  for (const sf of program.getSourceFiles()) if (!sf.fileName.includes("/lib/lib.") && (host.preprocessedFiles.has(sf.fileName) || host.contentOverrides?.has(sf.fileName))) { const disk = ts.sys.readFile(sf.fileName); if (disk !== sf.text) texts.set(sf.fileName, sf.text); }
+  for (const sf of program.getSourceFiles()) if (!sf.isDeclarationFile && disk(sf.fileName) !== sf.text) texts.set(sf.fileName, sf.text);
   const make = require(`./strategies/${strategyName}.cjs`);
   const b = new Bridge({ ts, program, configFile: cfg, texts, api: shared?.api, base: shared?.snapshot, strategy: undefined }); b.strategy = make(b); shared = b; b.stats.layerTexts = texts.size; b.stats.openTotalMs = performance.now() - s; bridges.push(b); return b;
 };
@@ -46,10 +49,10 @@ const { API: API7 } = require("typescript/sync"), { createFileSystemLayer: layer
 const checkB = (rs) => { const files = [...rs.keys()], texts = [...rs].map(([f, r]) => [f, r.code]); const fileSystem = layer7(texts); if (shared && !process.env.OWN_TSC) snapB = (snapB ?? shared.snapshot).update({ openProjects: [cfg], fileSystem }); else { own7 ??= new API7(); snapB = snapB ? snapB.update({ openProjects: [cfg], fileSystem }) : own7.createSnapshot({ openProjects: [cfg], fileSystem }); } const p = snapB.getProjects()[0].program; return files.reduce((n, f) => n + p.getSemanticDiagnostics(f).length, 0); };
 if (rest.includes("--check")) out.errorsB = measure("check", () => checkB(results));
 if (opt("--edit")) { const f = path.resolve(path.dirname(cfg), opt("--edit")), text = fs.readFileSync(f, "utf8"); // an edit that changes one file's text without changing its meaning: held in memory, never written
-  const read = ts.sys.readFile; let n = 0; const rounds = +(opt("--rounds") ?? 3); for (let i = 0; i < rounds; i++) { const body = `${text}\nexport const __edit${i} = ${i};\n`; ts.sys.readFile = (p, e) => path.resolve(p) === f ? body : read(p, e); pipeline.invalidate(f); const r = measure(`edit${i}`, () => pipeline.transform(f)); if (rest.includes("--check")) { results.set(f, r); measure(`edit${i}check`, () => checkB(results)); } n++; } }
+  const rounds = +(opt("--rounds") ?? 3); for (let i = 0; i < rounds; i++) { edited = { file: f, text: `${text}\nexport const __edit${i} = ${i};\n` }; pipeline.invalidate(f); const r = measure(`edit${i}`, () => pipeline.transform(f)); if (!r.code.includes(`__edit${i} = ${i}`)) throw new Error(`the edit did not reach the expansion of ${f}`); if (rest.includes("--check")) { results.set(f, r); measure(`edit${i}check`, () => checkB(results)); } } }
 { const u = both(); out.peakMb = { node: u.np, tsc: u.kp }; } out.load = +os.loadavg()[0].toFixed(0);
-const texts = [...results].map(([f, r]) => [path.relative(path.dirname(cfg), f), r.code, r.diagnostics.map((d) => `${d.code ?? ""} ${d.start ?? ""} ${d.message ?? d.messageText}`)]);
+const texts = [...results].map(([f, r]) => [path.relative(path.dirname(cfg), f), r.code, r.diagnostics.map((d) => `${d.code ?? ""} ${d.start ?? ""} ${d.message ?? d.messageText}`), JSON.stringify(r.sourceMap ?? null)]);
 out.loadCpu = loadCpu; out.files = texts.length; out.changed = [...results.values()].filter((r) => r.changed).length; out.diagnostics = texts.reduce((n, t) => n + t[2].length, 0);
-if (opt("--out")) for (const [f, code, ds] of texts) { const to = path.join(opt("--out"), f); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, code); fs.writeFileSync(to + ".diag", ds.join("\n") + "\n"); }
+if (opt("--out")) for (const [f, code, ds, map] of texts) { const to = path.join(opt("--out"), f); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.writeFileSync(to, code); fs.writeFileSync(to + ".map", map); fs.writeFileSync(to + ".diag", ds.join("\n") + "\n"); }
 if (strategyName) { const b = bridges[0]; const show = (o) => o instanceof Set ? [...o].slice(0, 8) : o; out.bridge = { bridges: bridges.length, openMs: Math.round(b.stats.openMs), openTotalMs: Math.round(b.stats.openTotalMs), files7: b.stats.files7, bytesIn: b.client.__in, layer: b.stats.layerTexts, gaps: Object.fromEntries(["textDiffers", "unmapped", "noFile", "lost", "missing"].filter((k) => b.stats[k]).map((k) => [k, show(b.stats[k])])) , extra: b.strategy.stats }; if (process.env.TOP) out.bridge.top = Object.fromEntries(Object.entries(b.stats.byMethod).sort((x, y) => y[1] - x[1]).slice(0, 14)); if (process.env.TRACE7) out.bridge.rpc = Object.fromEntries(Object.entries(b.client.__by).sort((x, y) => y[1][1] - x[1][1]).slice(0, 16).map(([k, v]) => [k, `${v[0]}x ${v[1].toFixed(0)}ms ${(v[2] / 1024).toFixed(0)}KB`])); }
 console.log(JSON.stringify(out)); process.exit(0);

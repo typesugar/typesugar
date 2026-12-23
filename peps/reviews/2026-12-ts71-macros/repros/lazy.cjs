@@ -38,7 +38,7 @@ function createLazyProgram({ ts, roots, options, host, open }) {
   const program = {};
   const langOpts = { languageVersion: options.target ?? 99, impliedNodeFormat: undefined, jsDocParsingMode: 0 };
   const eager = new Map(); const load = (f) => { let s = eager.get(f); if (!s) { const fmt = ts.getImpliedNodeFormatForFile?.(f, undefined, host, options); s = host.getSourceFile(f, { ...langOpts, impliedNodeFormat: fmt }); if (s) s.impliedNodeFormat = fmt; if (s) { ts.setParentRecursive?.(s, false); s.path ??= f; s.resolvedPath ??= f; s.originalFileName ??= f; s.imports ??= importsOf(ts, s); s.moduleAugmentations ??= []; s.ambientModuleNames ??= []; } eager.set(f, s); } return s; };
-  for (const f of roots) if (isOwn(f)) { const s = load(f), disk = ts.sys.readFile(f); if (s && s.text !== disk) texts.set(f, s.text); }
+  for (const f of roots) if (isOwn(f)) { const s = load(f), disk = (globalThis.__disk ?? ts.sys.readFile)(f); if (s && s.text !== disk) texts.set(f, s.text); }
   const { p7, bridge } = open(texts); const names = p7.getSourceFileNames(), files = [], byName = new Map(), canon = (f) => ts.sys.useCaseSensitiveFileNames ? f : f.toLowerCase();
   for (const f of names) { const s = isOwn(f) ? load(f) : /\.json$/.test(f) ? load(f) : lazyFile(ts, f, { ...langOpts, impliedNodeFormat: undefined }, stats, () => ts.getImpliedNodeFormatForFile?.(f, undefined, host, options)); if (!s) continue; files.push(s); byName.set(canon(f), s); }
   const meta = new Map(), metaOf = (sf) => { let m = meta.get(sf); if (!m) meta.set(sf, m = p7.getSourceFileMetadata(sf.fileName) ?? {}); return m; };
