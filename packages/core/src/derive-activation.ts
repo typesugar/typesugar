@@ -25,7 +25,7 @@
 
 import * as ts from "typescript";
 import { deriveTagNames, isJSDocTagAtLineStart } from "./ast-utils.js";
-import { decoratorMacroName } from "./decorator-name.js";
+import { decoratorMacro, isDeriveName } from "./decorator-macro.js";
 import { globalRegistry } from "./registry.js";
 
 const boundNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
@@ -101,14 +101,9 @@ export function appliedDeriveTagNames(tag: ts.JSDocTag): string[] {
   return deriveTagNames(tag).filter((n) => isJSDocDeriveActive(sourceFile, n));
 }
 
-/** Is `name` that of the derive macro, or its older one? */
-export function isDeriveName(name: string | undefined): boolean {
-  return name === "derive" || name === "deriving";
-}
-
 /**
  * The names a type declaration derives, in either form: the arguments of a
- * decorator that is typesugar's `@derive` ({@link decoratorMacroName}), and the
+ * decorator that is typesugar's `@derive` ({@link decoratorMacro}), and the
  * tags that apply ({@link appliedDeriveTagNames}). What each name means is for
  * the caller to resolve, at the declaration.
  */
@@ -118,7 +113,7 @@ export function deriveNamesOf(checker: ts.TypeChecker, decl: ts.Node): string[] 
   for (const m of (decl as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers ?? []) {
     if (!ts.isDecorator(m) || !ts.isCallExpression(m.expression)) continue;
     const { expression: callee, arguments: args } = m.expression;
-    if (!ts.isIdentifier(callee) || !isDeriveName(decoratorMacroName(checker, callee))) continue;
+    if (!ts.isIdentifier(callee) || !decoratorMacro(checker, callee)?.isDerive) continue;
     for (const arg of args) if (ts.isIdentifier(arg)) names.push(arg.text);
   }
   for (const tag of ts.getJSDocTags(decl)) {

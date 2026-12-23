@@ -43,7 +43,7 @@ export const invariantAttribute = defineAttributeMacro({
   description:
     "Class invariant — checked after construction and every public method. Strippable in production.",
   validTargets: ["class"] as AttributeTarget[],
-  decoratorOnly: true,
+  form: "decorator", // a tag can't pass the predicate
 
   expand(
     ctx: MacroContext,

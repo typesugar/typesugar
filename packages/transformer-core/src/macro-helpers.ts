@@ -52,6 +52,7 @@ import {
   deriveTagNames,
   jsDocTagSpelledNames,
   readJSDocTagArguments,
+  isDeriveName,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -138,7 +139,7 @@ export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | und
   // Several modules may register an attribute macro of this name (PEP-060
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
-  if (macro?.kind !== "attribute" || !macro.module || macro.decoratorOnly) return undefined;
+  if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return undefined;
   return sf && fileImportsModule(sf, macro.module) ? name : undefined;
 }
 
@@ -281,7 +282,8 @@ function tagSource(
   optOutAt: ts.Node
 ): AttributeSource {
   const decorator = createSyntheticDecorator(ctx, tag, macroName, args);
-  return { macroName, args, decorator, reportAt: tag, optOutAt };
+  const isDerive = isDeriveName(macroName);
+  return { macroName, isDerive, args, decorator, reportAt: tag, optOutAt };
 }
 
 // ---------------------------------------------------------------------------
@@ -344,7 +346,8 @@ export function tryExpandJSDocMacros(
 
     let args: ts.Expression[];
     let prose: boolean | undefined;
-    if (macroName === "derive" || macroName === "deriving") {
+    const isDerive = isDeriveName(macroName);
+    if (isDerive) {
       const tagArgs = parseJSDocMacroArgs(ctx, tag, macroName);
       // Import-scoped like every other trigger (PEP-052): only the derivables
       // the file imports or declares apply (isJSDocDeriveActive, the gate

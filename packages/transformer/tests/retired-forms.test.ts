@@ -226,6 +226,9 @@ describe("a tag's older name", () => {
     expect(fixed(`import { deriving } from "typesugar";\n${own}`).text).toBe(
       `import { derive as deriving } from "typesugar";\n${own}`
     );
+    const as = (name: string) =>
+      `import { ${name} as d } from "typesugar";\nimport { Eq } from "@typesugar/std";\n@d(Eq)\nexport class P { constructor(public x: number) {} }\n`;
+    expect(fixed(as("deriving")).text).toBe(as("derive"));
   });
 });
 
