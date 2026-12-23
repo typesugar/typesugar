@@ -319,8 +319,11 @@ const FORGOTTEN_VERSION = /^(v?\d|[:([]|\{(?!@)|version\W*\d)/i;
 function forgottenList({ tag, list }: CodecTag, forgotten: RegExp): string | undefined {
   const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
   if (list.written || !forgotten.test(text)) return undefined;
-  const version = /\d+/.exec(text)?.[0] ?? "2";
-  return `Write @${tag.tagName.text}(${version}). Without parentheses it is documentation.`;
+  const version = /\d+/.exec(text)?.[0];
+  const how = version
+    ? `Write @${tag.tagName.text}(${version}).`
+    : `Write the version in parentheses, with no space before them, such as @${tag.tagName.text}(1).`;
+  return `${how} Without parentheses it is documentation.`;
 }
 
 /**
