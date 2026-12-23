@@ -55,7 +55,11 @@ import {
   type MacroOrigin,
   type OriginSpan,
 } from "@typesugar/transformer-core";
-import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
+import {
+  loadMacroPackages,
+  loadMacroPackagesFromFile,
+  UnapprovedMacroPackagesError,
+} from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
   mayContainLabelExpression,
@@ -2283,9 +2287,12 @@ export class TransformationPipeline {
         const factory = macroTransformerFactory(this.program!, this.transformerConfig);
         this.cachedTransformerFactory = () => factory;
       } catch (error) {
+        if (!(error instanceof UnapprovedMacroPackagesError)) throw error;
+        const { packages, message } = error;
         // The same for every file of this program, and finding it again reads all their imports.
+        // Each file gets its own copy, since Vite writes the file's name on it.
         this.cachedTransformerFactory = () => {
-          throw error;
+          throw Object.assign(new UnapprovedMacroPackagesError(packages), { message });
         };
       }
       const factoryMs = profiler.end("macroTransformerFactory");

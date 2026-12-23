@@ -865,4 +865,38 @@ describe("each project's pipeline keeps its own config", () => {
     pipeline.invalidate(use);
     expect([errorsIn(use), errorsIn(other)]).toEqual([[], []]);
   });
+
+  it("each file with a labeled block as a value gets its own refusal", () => {
+    write("tsconfig.json", TSCONFIG);
+    write("src/use.ts", `import "acme-dep";\nexport const y = 1;\n`);
+    macroPackage("node_modules/acme-dep", "acme-dep", RAN_JS);
+    const files = ["src/a.ts", "src/b.ts"].map((f) => write(f, `export const n = sum: { 1 };\n`));
+    const pipeline = createPipeline(path.join(root, "tsconfig.json"));
+    const [a, b] = files.map((file) => {
+      try {
+        return pipeline.transform(file);
+      } catch (error) {
+        return error;
+      }
+    });
+    expect(a).toBeInstanceOf(UnapprovedMacroPackagesError);
+    expect(b).toEqual(a);
+    // Vite writes the file's name on the error.
+    expect(b).not.toBe(a);
+  });
+
+  it("an error that only one attempt meets doesn't stay for the other files", () => {
+    write("tsconfig.json", TSCONFIG);
+    const files = ["src/a.ts", "src/b.ts"].map((f) => write(f, `export const z = 1;\n`));
+    const pipeline = createPipeline(path.join(root, "tsconfig.json"));
+    let attempts = 0;
+    Object.defineProperty(pipeline["transformerConfig"], "verbose", {
+      get() {
+        if (attempts++ === 0) throw new Error("EBUSY");
+        return false;
+      },
+    });
+    const errors = files.map((f) => pipeline.transform(f).diagnostics.map((d) => d.message));
+    expect(errors).toEqual([[expect.stringContaining("EBUSY")], []]);
+  });
 });
