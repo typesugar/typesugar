@@ -1110,34 +1110,47 @@ const STUB_PACKAGES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Does `node` name the user's OWN implementation — a function, class or
- * initialized variable declared in a source file of the program, reached
- * without an import? Such a name is never a macro, so a caller must not
- * fall back to a bare-name registry lookup for it: a local
- * `function reflect(t) {…}` used as `@reflect` is the user's decorator, not
- * the `reflect` macro (arch review 2026-11 B2).
+ * Does the checker show that `node` names something other than a macro? Then a
+ * caller must not fall back to a bare-name registry lookup for it. That is:
  *
- * Ambient declarations (`declare function derive(…)`, a `.d.ts`) are NOT
- * implementations: they are how a file types a macro name it doesn't import,
- * so they keep the fallback. A synthetic node, or one outside the program's
- * own copy of the file, is outside the checker's contract (CLAUDE.md) and
- * answers false.
+ * - a name imported from a module that provides no macros, by its declarations:
+ *   `import { service } from "@ember/service"`, or a project's own
+ *   `import { opaque } from "./decorators.js"`;
+ * - a function, class or initialized variable of the file itself: a local
+ *   `function reflect(t) {…}` used as `@reflect` is the user's decorator, not
+ *   the `reflect` macro (arch review 2026-11 B2).
+ *
+ * An import that can't be resolved keeps the fallback, and so do ambient
+ * declarations (`declare function derive(…)`, a `.d.ts` with globals): they are
+ * how a file types a macro name it doesn't import. A synthetic node, or one
+ * outside the program's own copy of the file, is outside the checker's contract
+ * (CLAUDE.md) and answers false.
  */
-export function isLocalImplementationName(
+export function isKnownNonMacro(
   typeChecker: ts.TypeChecker,
   program: ts.Program,
   node: ts.Node
 ): boolean {
   if (isSyntheticNode(node) || !isNodeInProgram(program, node)) return false;
   let symbol: ts.Symbol | undefined;
+  let isImported = false;
   try {
     symbol = typeChecker.getSymbolAtLocation(node);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+      isImported = true;
+      symbol = typeChecker.getAliasedSymbol(symbol);
+    }
   } catch {
     return false;
   }
-  if (!symbol || symbol.flags & ts.SymbolFlags.Alias) return false;
-  const declarations = symbol.getDeclarations();
-  if (!declarations || declarations.length === 0) return false;
+  const declarations = symbol?.getDeclarations() ?? [];
+  if (declarations.length === 0) return false;
+  if (isImported) {
+    return !declarations.some((decl) => {
+      const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
+      return module !== undefined && isMacroModuleSpecifier(module);
+    });
+  }
   return declarations.some((decl) => {
     if (decl.getSourceFile().isDeclarationFile) return false;
     if (ts.getCombinedModifierFlags(decl as ts.Declaration) & ts.ModifierFlags.Ambient)

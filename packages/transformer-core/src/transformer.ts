@@ -85,7 +85,7 @@ import {
   moduleMatchesMacro,
   fallbackNameLookupWithImports,
   lookupMacroByName,
-  isLocalImplementationName,
+  isKnownNonMacro,
   resolveSymbolToMacro,
   resolveMacroFromSymbol as resolveMacroFromSymbolFn,
   isNodeInProgram,
@@ -2504,6 +2504,8 @@ class MacroTransformer {
       reportAt: decorator,
       optOutAt: decorator,
     }));
+    const isNonMacro = ({ identNode }: AttributeSource): boolean =>
+      !!identNode && isKnownNonMacro(this.ctx.typeChecker, this.ctx.program, identNode);
     const expansion = expandAttributeSources(
       this.ctx,
       this.verbose,
@@ -2513,24 +2515,20 @@ class MacroTransformer {
       {
         // The bare-name fallback picks among same-named macros of several
         // modules by the file's imports (lookupMacroByName), as every other
-        // bare-name site does. Never for a name the file implements itself
-        // (`function reflect(t) {…}  @reflect class A`): that is the user's
-        // decorator, kept as is.
-        resolve: ({ macroName, identNode }) => {
+        // bare-name site does. Never for a name that the file implements itself
+        // or imports from a module without macros: that decorator is kept as is.
+        resolve: (source) => {
+          const { macroName, identNode } = source;
           const resolved = identNode
             ? this.resolveMacroFromSymbol(identNode, macroName, "attribute")
             : undefined;
           if (resolved) return resolved as AttributeMacro;
-          if (
-            identNode &&
-            isLocalImplementationName(this.ctx.typeChecker, this.ctx.program, identNode)
-          ) {
-            return undefined;
-          }
+          if (isNonMacro(source)) return undefined;
           return lookupMacroByName(this.ctx.sourceFile, macroName, "attribute") as
             | AttributeMacro
             | undefined;
         },
+        isKnownNonMacro: isNonMacro,
         isFailed: ({ decorator }) => this.failedDecorators.has(decorator),
         markFailed: ({ decorator }) => this.failedDecorators.add(decorator),
         recordExpansion: this.attributeExpansionRecorder(node),
