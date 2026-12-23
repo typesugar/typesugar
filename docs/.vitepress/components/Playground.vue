@@ -322,6 +322,8 @@ interface ServerCompileResult {
   cached?: boolean;
   compileTimeMs?: number;
   sourceMap?: RawSourceMap;
+  /** What the language service reads instead of `code`, when it differs. */
+  checked?: { code: string; sourceMap: RawSourceMap | null };
 }
 
 interface RawSourceMap {
@@ -485,14 +487,11 @@ async function doTransform() {
         transformError.value = diagnostics.map((d) => d.message).join("; ");
       }
 
-      // Feed transformed code + source map to the language service worker
+      // Feed the type-checked code + source map to the language service worker
       // (provides completions, hover, and TS-level diagnostics)
       if (languageAdapter.value && serverResult.changed) {
-        languageAdapter.value.updateTransformedCode(
-          code,
-          serverResult.code,
-          serverResult.sourceMap ?? null
-        );
+        const checked = serverResult.checked ?? serverResult;
+        languageAdapter.value.updateTransformedCode(code, checked.code, checked.sourceMap ?? null);
       }
 
       // Show macro diagnostics as inline squiggly underlines in the editor

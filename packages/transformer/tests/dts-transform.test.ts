@@ -6,7 +6,7 @@
  * opaque-declaration-resolution tests.)
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { transformDtsContent } from "../src/dts-transform.js";
 
 // ============================================================================
@@ -208,5 +208,41 @@ export interface Option<A extends object> {
     const result = transformDtsContent("test.d.ts", input);
 
     expect(result.content).toContain("export type Option<A extends object> = A | null;");
+  });
+
+  it("leaves a description out of the alias", () => {
+    const alias = (tag: string): string =>
+      transformDtsContent(
+        "t.d.ts",
+        `/** @opaque ${tag} */\nexport interface T {\n  a(): T;\n}\n`
+      ).content.split("\n")[1]!;
+    expect(alias("number - in metres")).toBe("export type T = number;");
+    expect(alias("number The distance")).toBe("export type T = number;");
+    expect(alias("{number}")).toBe("export type T = number;");
+    expect(alias("{ metres: number } The distance")).toBe("export type T = { metres: number };");
+  });
+
+  it("takes JSDoc's braces off a type of any shape", () => {
+    const alias = (tag: string): string =>
+      transformDtsContent(
+        "t.d.ts",
+        `/** @opaque ${tag} */\nexport interface T {\n  a(): T;\n}\n`
+      ).content.split("\n")[1]!;
+    expect(alias("{A | null} the value")).toBe("export type T = A | null;");
+    expect(alias("{{ metres: number }}")).toBe("export type T = { metres: number };");
+    expect(alias("Date. A date")).toBe("export type T = Date;");
+  });
+
+  it("leaves an interface whose tag names no type, and says so", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const input = "/** @opaque = 3 */\nexport interface T {\n  a(): T;\n}\n";
+    expect(transformDtsContent("t.d.ts", input).content).toBe(input);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("'T' stays an interface"));
+    warn.mockRestore();
+  });
+
+  it("ignores a mention of the tag in prose", () => {
+    const input = "/** Not an `@opaque number` type. */\nexport interface T {\n  a(): T;\n}\n";
+    expect(transformDtsContent("t.d.ts", input).content).toBe(input);
   });
 });

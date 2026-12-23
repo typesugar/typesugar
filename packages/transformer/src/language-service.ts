@@ -43,9 +43,12 @@ import {
   registerAllDiagnosticSuppressionRules,
   setComptimeEvaluationEnabled,
 } from "@typesugar/macros";
-import { ensureTypeRewriteProviders } from "@typesugar/transformer-core";
+import {
+  ensureTypeRewriteProviders,
+  placementInSource,
+  survivingMemberDiagnostics,
+} from "@typesugar/transformer-core";
 import { hashContent } from "./cache.js";
-import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 import {
   mapTextSpanToOriginal,
   mapSourceSpanToOriginal,
@@ -55,10 +58,24 @@ import {
 } from "@typesugar/lsp-common";
 
 /**
+ * A transform as TypeScript's language service sees it: `code`, `sourceMap`
+ * and `mapper` are the ones to type-check (`TransformResult.checked`), so the
+ * editor reports what the CLI's check does. `emitted` is the code that runs.
+ */
+interface EditorResult extends TransformResult {
+  readonly emitted: string;
+}
+
+function editorView(result: TransformResult): EditorResult {
+  const { code, sourceMap, mapper } = result.checked ?? result;
+  return { ...result, code, sourceMap, mapper, emitted: result.code };
+}
+
+/**
  * Cache entry for transformed files
  */
 interface TransformCacheEntry {
-  result: TransformResult;
+  result: EditorResult;
   version: string;
   /**
    * Script versions of the file's (transitive) dependencies when it was
@@ -466,7 +483,7 @@ function init(modules: { typescript: typeof ts }) {
     /**
      * Transform a file and cache the result
      */
-    function getTransformResult(fileName: string): TransformResult | null {
+    function getTransformResult(fileName: string): EditorResult | null {
       const normalizedFileName = path.normalize(fileName);
 
       // Check if we should transform this file
@@ -501,7 +518,7 @@ function init(modules: { typescript: typeof ts }) {
         // The comptime switch is process-global; set it from THIS project's
         // opt-in each time, since another project's plugin may have set it.
         setComptimeEvaluationEnabled(comptimeEnabled());
-        const result = p.transform(normalizedFileName);
+        const result = editorView(p.transform(normalizedFileName));
 
         if (result.diagnostics.length > 0) {
           log(`Pipeline diagnostics for ${normalizedFileName}: ${result.diagnostics.length}`);
@@ -554,7 +571,7 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /** The transform result for a file TypeScript sees in expanded form, else null. */
-    function expandedResult(fileName: string): TransformResult | null {
+    function expandedResult(fileName: string): EditorResult | null {
       const result = getTransformResult(path.normalize(fileName));
       return result?.changed ? result : null;
     }
@@ -665,9 +682,9 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /** Line starts of the source text, for toLineColumnOffset (cached per transform). */
-    const sourceLineStarts = new WeakMap<TransformResult, number[]>();
+    const sourceLineStarts = new WeakMap<EditorResult, number[]>();
     /** Call ends of the source text, for expansion inlay hints (cached per transform). */
-    const sourceCallEndsCache = new WeakMap<TransformResult, Map<number, number>>();
+    const sourceCallEndsCache = new WeakMap<EditorResult, Map<number, number>>();
 
     // ---------------------------------------------------------------------------
     // Register diagnostic suppression rules
@@ -755,15 +772,24 @@ function init(modules: { typescript: typeof ts }) {
     // Override: Diagnostic methods (map positions back to original)
     // ---------------------------------------------------------------------------
 
+    /** Where an error or warning on a file's expanded text goes in its source. */
+    const placements = new WeakMap<EditorResult, ReturnType<typeof placementInSource>>();
+    function placementOf(result: EditorResult, fileName: string) {
+      let place = placements.get(result);
+      if (!place) {
+        place = placementInSource(fileName, result.code, result.sourceMap, result.original);
+        placements.set(result, place);
+      }
+      return place;
+    }
+
     /**
-     * Map a single diagnostic's positions back to original source. One in
-     * macro-generated code (no source mapping at its start) is placed at the
-     * nearest node around it that came from the source, as the CLI's
-     * expanded check places it (generated-diagnostic-site.ts): an `@impl`
-     * instance's missing member is TS1360 at the generated `satisfies`, and
-     * dropping it hid the error the instance has. Only errors and warnings
-     * (`attribute`): a suggestion about generated code is nothing the user
-     * can act on. Null when no node around it came from the source.
+     * Map a single diagnostic's positions back to original source. An error or
+     * warning (`attribute`) goes where the CLI's expanded check puts it
+     * (`placementInSource`), also from generated code: an `@impl` instance's
+     * missing member is TS1360 at the generated `satisfies`, and dropping it
+     * hid the error the instance has. Null for a suggestion about generated
+     * code: nothing the user can act on.
      */
     function mapDiagnostic(
       diag: ts.Diagnostic,
@@ -772,33 +798,20 @@ function init(modules: { typescript: typeof ts }) {
       attribute: boolean
     ): ts.Diagnostic | null {
       if (diag.start === undefined) return diag;
-
-      const originalStart = mapper.toOriginal(diag.start);
-
-      if (originalStart === null) {
-        if (
-          !attribute ||
-          (diag.category !== tsModule.DiagnosticCategory.Error &&
-            diag.category !== tsModule.DiagnosticCategory.Warning)
-        ) {
-          return null;
-        }
+      if (
+        attribute &&
+        (diag.category === tsModule.DiagnosticCategory.Error ||
+          diag.category === tsModule.DiagnosticCategory.Warning)
+      ) {
         const result = expandedResult(fileName);
         const sf = diag.file ?? oldLS.getProgram()?.getSourceFile(fileName);
-        if (!result || !sf || sf.text !== result.code) return null;
-        const site = enclosingSourceSite(
-          tsModule,
-          sf,
-          diag.start,
-          (start) => mapper.toOriginal(start) ?? undefined
-        );
-        if (site === undefined) return null;
-        return {
-          ...diag,
-          start: site,
-          length: sourceTokenLength(result.original, site),
-        };
+        if (result && sf?.text === result.code) {
+          return { ...diag, ...placementOf(result, fileName)(diag.start, diag.length ?? 0) };
+        }
       }
+
+      const originalStart = mapper.toOriginal(diag.start);
+      if (originalStart === null) return null;
 
       // Map the length as well
       let originalLength = diag.length;
@@ -866,6 +879,26 @@ function init(modules: { typescript: typeof ts }) {
       return expected.includes(directiveAbove(written, at)?.range.pos ?? -1);
     }
 
+    /**
+     * TS9228: the reads of an erased type that are still in the JavaScript, in
+     * a file with nothing expanded as well: what its imports declare can be
+     * erased elsewhere.
+     */
+    function missedErasures(
+      program: ts.Program | undefined,
+      fileName: string,
+      reported: readonly ts.Diagnostic[]
+    ): ts.Diagnostic[] {
+      if (!program) return [];
+      return survivingMemberDiagnostics(
+        getPipeline().getProgram(fileName),
+        program,
+        (f) => path.normalize(f) === fileName,
+        reported,
+        (f) => expandedResult(f)?.checked?.erasedReads
+      );
+    }
+
     proxy.getSemanticDiagnostics = (fileName: string): ts.Diagnostic[] => {
       const normalizedFileName = path.normalize(fileName);
 
@@ -898,7 +931,10 @@ function init(modules: { typescript: typeof ts }) {
       }
 
       // Map remaining diagnostics back to original positions
-      const mapped = mapDiagnostics(suppressionFiltered, fileName);
+      const mapped = mapDiagnostics(
+        [...suppressionFiltered, ...missedErasures(program, normalizedFileName, diagnostics)],
+        fileName
+      );
 
       // Convert raw macro diagnostics to ts.Diagnostic[] now that the program is available
       const rawDiags = rawMacroDiagnosticCache.get(normalizedFileName) ?? [];
@@ -2018,7 +2054,7 @@ function init(modules: { typescript: typeof ts }) {
      * (decorator and block macros would be noise as an inline hint). Parsed
      * once per transform: the editor asks for hints on every scroll.
      */
-    function sourceCallEnds(result: TransformResult, fileName: string): Map<number, number> {
+    function sourceCallEnds(result: EditorResult, fileName: string): Map<number, number> {
       const cached = sourceCallEndsCache.get(result);
       if (cached) return cached;
       const sf = tsModule.createSourceFile(
@@ -2041,7 +2077,7 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     function expansionHints(
-      result: TransformResult,
+      result: EditorResult,
       fileName: string,
       span: ts.TextSpan
     ): ts.InlayHint[] {
@@ -2115,7 +2151,8 @@ function init(modules: { typescript: typeof ts }) {
         const normalizedFileName = path.normalize(fileName);
         const result = getTransformResult(normalizedFileName);
         if (result) {
-          return { original: result.original, transformed: result.code, changed: result.changed };
+          const { original, emitted, changed } = result;
+          return { original, transformed: emitted, changed };
         }
         const text = readOriginalFile(normalizedFileName);
         return text === undefined ? null : { original: text, transformed: text, changed: false };
