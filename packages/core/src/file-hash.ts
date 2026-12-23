@@ -25,19 +25,28 @@ interface HashedFile {
 
 const hashedFiles = new Map<string, HashedFile>();
 
+/**
+ * What the file system says of a file, which differs once it has been written.
+ * Undefined where that proves nothing: the file is missing, or was written so
+ * recently that another write could leave the same stat. Take it before a read,
+ * so that a write in between changes what the next call returns.
+ */
+export function settledFileStamp(fileName: string): string | undefined {
+  const stat = fs.statSync(fileName, { throwIfNoEntry: false });
+  // ctime too: a tool can restore mtime, and no write leaves ctime alone.
+  if (!stat || Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) < SETTLED_MS) return undefined;
+  return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+}
+
 /** The sha1 of the file's bytes, or undefined if it can't be read. */
 export function hashFileOnDisk(fileName: string): string | undefined {
   try {
-    // Before the read: a write in between changes the stat the next call sees.
-    const stat = fs.statSync(fileName);
-    // ctime too: a tool can restore mtime, and no write leaves ctime alone.
-    const stamp = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const stamp = settledFileStamp(fileName);
     const known = hashedFiles.get(fileName);
-    if (known?.stamp === stamp) return known.hash;
+    if (stamp !== undefined && known?.stamp === stamp) return known.hash;
 
     const hash = crypto.createHash("sha1").update(fs.readFileSync(fileName)).digest("hex");
-    const settled = Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) > SETTLED_MS;
-    hashedFiles.set(fileName, { stamp: settled ? stamp : undefined, hash });
+    hashedFiles.set(fileName, { stamp, hash });
     return hash;
   } catch {
     hashedFiles.delete(fileName);

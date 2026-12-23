@@ -2,7 +2,7 @@
 
 import { isScalarType, isSpecifiedScalarType, type GraphQLSchema } from "graphql";
 import * as ts from "typescript";
-import type { MacroContext } from "@typesugar/core";
+import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 import type { SchemaSite } from "@typesugar/schema-provider";
 
 export const MODULE = "@typesugar/graphql";
@@ -104,12 +104,17 @@ export function warnUnmappedScalars(
   );
 }
 
-/** The scalars `Scalars[project]` maps, or undefined if `gql`'s module can't be found. */
+/**
+ * The scalars `Scalars[project]` maps, or undefined if `gql`'s module can't be
+ * found. For a call that another macro made it isn't looked for: the checker
+ * can't be asked about such a node, and it has no position to warn at.
+ */
 function mappedScalars(
   ctx: MacroContext,
   tag: ts.Expression,
   project: string
 ): ReadonlySet<string> | undefined {
+  if (isSyntheticNode(tag)) return undefined;
   const checker = ctx.typeChecker;
   const resolve = (symbol: ts.Symbol | undefined) =>
     symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;

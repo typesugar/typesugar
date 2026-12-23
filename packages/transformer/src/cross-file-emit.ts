@@ -322,7 +322,9 @@ function textWithoutBodies(
     }
     return false;
   });
-  return kept.join("\0") + file.text.slice(end);
+  // `typesugar watch` adds a newline to a file, or takes it away, when a file its
+  // macros read has changed. That changes nothing for the files that import it.
+  return (kept.join("\0") + file.text.slice(end)).trimEnd();
 }
 
 /** The types that come from bodies in `file`, as text: of each function that doesn't state what it returns. */
