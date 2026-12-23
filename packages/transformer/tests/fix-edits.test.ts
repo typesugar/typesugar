@@ -3,10 +3,100 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { applyEdits, editsConflict, mapPosition, mayEdit } from "../src/fix.js";
+import { applyEdits, editsConflict, Fixer, isWrittenBy, mapPosition, mayEdit } from "../src/fix.js";
+import type { JsonDiagnostic } from "../src/json-output.js";
 import { unifiedDiff } from "../src/unified-diff.js";
 
 const edit = (start: number, end: number, newText = "x") => ({ start, end, newText });
+
+describe("isWrittenBy", () => {
+  it("tells whose text a position of the new text is in", () => {
+    const a = edit(1, 3, "AAA");
+    const b = edit(6, 6, "BB");
+    const edits = [b, a];
+    expect(applyEdits("0123456789", edits)).toBe("0AAA345BB6789");
+    const at = (own: ReturnType<typeof edit>) =>
+      [..."0AAA345BB6789"].flatMap((_, i) => (isWrittenBy([own], edits, i) ? [i] : []));
+    expect(at(a)).toEqual([1, 2, 3]);
+    expect(at(b)).toEqual([7, 8]);
+    expect(isWrittenBy([], edits, 2)).toBe(false);
+  });
+});
+
+describe("a round that adds an error", () => {
+  let root: string;
+  beforeAll(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "ts-fixer-"));
+  });
+  afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  // Each file has a digit on each of its lines.
+  const position = (offset: number) => ({
+    offset,
+    line: (offset >> 1) + 1,
+    column: (offset % 2) + 1,
+  });
+  const diagnostic = (file: string, offset: number, fixes: JsonDiagnostic["fixes"] = []) =>
+    ({ file, code: "TS1", message: `${offset}`, start: position(offset), fixes }) as JsonDiagnostic;
+  /** A fixer for files of the lines 0, 1, 2, …, and a warning on each whose fix adds 10. */
+  function start(files: Record<string, number>) {
+    const names = Object.keys(files).map((f) => path.join(root, f));
+    const warnings: JsonDiagnostic[] = [];
+    for (const [file, n] of Object.entries(files)) {
+      const numbers = [...Array(n).keys()];
+      fs.writeFileSync(path.join(root, file), numbers.map((i) => `${i}\n`).join(""));
+      for (const i of numbers) {
+        const edits = [{ file, start: position(2 * i), end: position(2 * i), newText: "1" }];
+        const fix = { id: "ten", description: `${file} ${i}`, preferred: true, safe: true, edits };
+        warnings.push(diagnostic(file, 2 * i, [fix]));
+      }
+    }
+    const fixer = new Fixer(root, new Set(names), new Set());
+    const left = () =>
+      warnings.filter((w) => !fixer.applied.some((a) => a.fix.description === descriptionOf(w)));
+    return { fixer, round: () => fixer.round(left()) };
+  }
+  const descriptionOf = (d: JsonDiagnostic) => d.fixes[0].description;
+  const dropped = (fixer: Fixer) => fixer.rolledBack.map((r) => r.description);
+
+  it("drops the fix that wrote the text with the error, and tries the others again", () => {
+    const { fixer, round } = start({ "a.ts": 5 });
+    expect(round()).toBe(5);
+    expect(fixer.files.get(path.join(root, "a.ts"))!.text).toBe("10\n11\n12\n13\n14\n");
+    fixer.rollBack([diagnostic("a.ts", 6)]);
+    expect(dropped(fixer)).toEqual(["a.ts 2"]);
+    expect(round()).toBe(4);
+    expect(round()).toBe(0);
+  });
+
+  it("tries the fixes of the file with the error in halves, and the others with no wait", () => {
+    const { fixer, round } = start({ "a.ts": 4, "b.ts": 1 });
+    round();
+    fixer.rollBack([diagnostic("a.ts", 2)]); // the end of a line, which no fix wrote
+    expect(dropped(fixer)).toEqual([]);
+    expect(round()).toBe(1); // b.ts
+    expect(round()).toBe(2);
+    fixer.rollBack([diagnostic("a.ts", 2)]);
+    expect(round()).toBe(2); // the other half
+    expect(round()).toBe(1);
+    fixer.rollBack([diagnostic("a.ts", 2)]);
+    expect(dropped(fixer)).toEqual(["a.ts 0"]);
+    expect([round(), round()]).toEqual([1, 0]);
+    expect(fixer.applied).toHaveLength(4);
+  });
+
+  it("tries all of the round's in halves when no fix touched that file", () => {
+    const { fixer, round } = start({ "a.ts": 1, "b.ts": 1 });
+    round();
+    fixer.rollBack([diagnostic("c.ts", 0)]);
+    expect(round()).toBe(1);
+    expect(round()).toBe(1);
+    fixer.rollBack([diagnostic("c.ts", 0)]);
+    expect(dropped(fixer)).toEqual(["b.ts 0"]);
+    expect(round()).toBe(0);
+    expect(fixer.applied.map((a) => a.fix.description)).toEqual(["a.ts 0"]);
+  });
+});
 
 describe("editsConflict", () => {
   it("is true for ranges that overlap, and for an insertion that touches one", () => {

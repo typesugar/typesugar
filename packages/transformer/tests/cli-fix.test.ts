@@ -638,6 +638,38 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(text.stderr).toContain("Taken back: src/bad.ts:4 TS2304");
   });
 
+  it("keeps the other fixes of the file with the error", async () => {
+    const dir = makeProject({
+      "src/main.ts":
+        `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+        `export type O = Ord<number>;\n` +
+        `export const same = (e: Eq<number>): boolean => e.equals(1, 1);\n` +
+        `export const wrong = same("not an Eq");\nexport type C = Clone<number>;\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(read(dir, "src/main.ts")).toMatch(/^import type \{ (?=.*Ord)(?=.*Clone)(?!.*Eq).* \}/m);
+    expect(document.applied).toHaveLength(2);
+    expect(document.rolledBack).toHaveLength(1);
+    expect(document.rolledBack[0].reason).toContain("TS2345");
+    expect(document.remaining.map((d) => d.code)).toEqual(["TS2304"]);
+  });
+
+  it("finds the fix that adds an error in a file no fix touched", async () => {
+    const using = (name: string) =>
+      `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+      `export type T = ${name}<number>;\n`;
+    const dir = makeProject({
+      "src/a.ts": using("Ord"),
+      "src/b.ts": using("Eq"),
+      "src/c.ts": using("Clone"),
+      "src/user.ts": `${GUARD}import type { T } from "./b.js";\nexport const t: T = "not an Eq";\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(document.applied.map((a) => a.file).sort()).toEqual(["src/a.ts", "src/c.ts"]);
+    expect(document.rolledBack).toMatchObject([{ file: "src/b.ts", id: "add-import" }]);
+    expect(document.rolledBack[0].reason).toMatch(/^src\/user\.ts.*TS2322/);
+  });
+
   it("only offers operator syntax where a string is added to the same type (TS9804)", async () => {
     const dir = makeProject({
       "src/main.ts":
