@@ -89,6 +89,8 @@ function editorView(result: TransformResult): EditorResult {
  */
 interface TransformCacheEntry {
   result: EditorResult;
+  /** The pipeline's result it was made from. */
+  from: TransformResult;
   version: string;
   /**
    * Versions of the file's dependencies when it was transformed (see
@@ -685,31 +687,30 @@ function init(modules: { typescript: typeof ts }) {
       // Check cache validity using original version
       const currentVersion = boundGetScriptVersion(normalizedFileName);
       const cached = transformCache.get(normalizedFileName);
+      let isCurrent = cached?.version === currentVersion;
 
-      if (cached && cached.version === currentVersion) {
-        let depsUnchanged = true;
+      if (cached && isCurrent) {
         for (const [dep, version] of cached.depVersions) {
           if (dependencyVersion(dep, version.startsWith("file:")) !== version) {
             p.invalidate(dep);
-            depsUnchanged = false;
+            isCurrent = false;
           }
         }
-        if (depsUnchanged) return cached.result;
+        if (isCurrent && !cached.result.failed) return cached.result;
       }
 
-      // Invalidate stale cache entry and clear associated diagnostic caches
-      if (cached) {
-        p.invalidate(normalizedFileName);
-      }
-      rawMacroDiagnosticCache.delete(normalizedFileName);
-      suggestionCache.delete(normalizedFileName);
+      if (cached && !isCurrent) p.invalidate(normalizedFileName);
 
       try {
         // The comptime switch is process-global; set it from THIS project's
         // opt-in each time, since another project's plugin may have set it.
         setComptimeEvaluationEnabled(comptimeEnabled());
         const started = Date.now();
-        const result = editorView(p.transform(normalizedFileName));
+        const from = p.transform(normalizedFileName);
+        // Still failed. Another file can have been the cause, so only the pipeline knows.
+        if (cached && isCurrent && cached.from === from) return cached.result;
+        const result = editorView(from);
+        suggestionCache.delete(normalizedFileName);
 
         if (result.diagnostics.length > 0) {
           log(`Pipeline diagnostics for ${normalizedFileName}: ${result.diagnostics.length}`);
@@ -741,6 +742,7 @@ function init(modules: { typescript: typeof ts }) {
         // getSemanticDiagnostics call.
         transformCache.set(normalizedFileName, {
           result,
+          from,
           version: currentVersion,
           depVersions,
         });
@@ -753,6 +755,8 @@ function init(modules: { typescript: typeof ts }) {
         return result;
       } catch (error) {
         log(`Transform error for ${normalizedFileName}: ${error}`);
+        rawMacroDiagnosticCache.delete(normalizedFileName);
+        suggestionCache.delete(normalizedFileName);
         transformCache.delete(normalizedFileName);
         return null;
       }

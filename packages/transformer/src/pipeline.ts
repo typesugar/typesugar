@@ -761,6 +761,11 @@ export interface TransformResult {
    * accepted a macro's error: TypeScript calls them unused, and they are not.
    */
   expectedErrors?: readonly number[];
+  /**
+   * The file couldn't be expanded: `diagnostics` says why. The cause can be in a file that isn't one
+   * of its `dependencies`, so ask the pipeline again before using this after any other change.
+   */
+  failed?: boolean;
 }
 
 /**
@@ -1308,8 +1313,8 @@ interface StrictTypecheckCache {
 export class TransformationPipeline {
   private host: VirtualCompilerHost;
   private program: ts.Program | null = null;
-  /** The program that a result's transform failed in. In another one it is tried again. */
-  private readonly failedIn = new WeakMap<TransformResult, ts.Program | null>();
+  /** The program that a failed result comes from. In another one the file is tried again. */
+  private readonly failedIn = new WeakMap<TransformResult, WeakRef<ts.Program>>();
   private cache: TransformCache;
   private diskCache: DiskTransformCache | null = null;
   private verbose: boolean;
@@ -1762,6 +1767,7 @@ export class TransformationPipeline {
       readFiles: macroReadFiles,
       expansions,
       ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
+      ...(failed ? { failed } : {}),
     };
 
     // Transpile to JS if requested
@@ -1771,7 +1777,7 @@ export class TransformationPipeline {
 
     // Cache the result with dependencies. The cause of a failure can be in a file
     // that isn't one of them: an import of an unapproved package stops every file.
-    if (failed) this.failedIn.set(result, this.program);
+    if (failed && this.program) this.failedIn.set(result, new WeakRef(this.program));
     this.cacheResult(
       normalizedFileName,
       result,
@@ -2539,10 +2545,8 @@ export class TransformationPipeline {
     }
 
     const result = this.cache.getTransformed(fileName)?.result;
-    if (!result || (this.failedIn.has(result) && this.failedIn.get(result) !== this.program)) {
-      return null;
-    }
-    return result;
+    if (result?.failed && this.failedIn.get(result)?.deref() !== this.program) return null;
+    return result ?? null;
   }
 
   /**
