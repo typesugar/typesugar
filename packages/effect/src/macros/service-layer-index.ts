@@ -672,7 +672,8 @@ export function layerDecoratorOf(
 
 /**
  * `@layer(Service, { requires: [A, B] })` → its argument expressions. `unreadable`
- * are the parts of `requires` that name no service by a name or a dotted name.
+ * are the parts of the options that may name a service but not by a name or a dotted
+ * name in the list, so they are left out.
  */
 export function parseLayerDecoratorArgs(
   args: readonly ts.Expression[]
@@ -690,19 +691,23 @@ export function parseLayerDecoratorArgs(
   }
   const requires: ts.Expression[] = [];
   const unreadable: ts.Node[] = [];
-  const options = args[1];
-  if (options && ts.isObjectLiteralExpression(options)) {
-    for (const prop of options.properties) {
-      if (!prop.name || !ts.isIdentifier(prop.name) || prop.name.text !== "requires") continue;
-      if (!ts.isPropertyAssignment(prop) || !ts.isArrayLiteralExpression(prop.initializer)) {
-        unreadable.push(prop);
-        continue;
-      }
-      for (const el of prop.initializer.elements) {
-        const isName =
-          ts.isIdentifier(el) || ts.isStringLiteral(el) || ts.isPropertyAccessExpression(el);
-        (isName ? requires : unreadable).push(el);
-      }
+  const isNothing = (e: ts.Expression) => ts.isIdentifier(e) && e.text === "undefined";
+  const options = args[1] && unwrapExpression(args[1]);
+  if (!options || isNothing(options)) return { service, requires, unreadable };
+  if (!ts.isObjectLiteralExpression(options)) return { service, requires, unreadable: [options] };
+  for (const prop of options.properties) {
+    if (ts.isSpreadAssignment(prop)) unreadable.push(prop);
+    if (!prop.name || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
+    if (prop.name.text !== "requires") continue;
+    const list = ts.isPropertyAssignment(prop) ? unwrapExpression(prop.initializer) : undefined;
+    if (!list || !ts.isArrayLiteralExpression(list)) {
+      if (!list || !isNothing(list)) unreadable.push(prop);
+      continue;
+    }
+    for (const el of list.elements.map(unwrapExpression)) {
+      const isName =
+        ts.isIdentifier(el) || ts.isStringLiteral(el) || ts.isPropertyAccessExpression(el);
+      (isName ? requires : unreadable).push(el);
     }
   }
   return { service, requires, unreadable };

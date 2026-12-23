@@ -577,8 +577,8 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
     for (const part of parsedArgs.unreadable) {
       ctx.reportWarning(
         part,
-        `@layer: '${part.getText()}' is ignored, because it isn't the name of a service. ` +
-          "Write each service in the list: requires: [Database, Clock]."
+        `@layer: '${part.getText()}' is ignored: only the names of services written in the list ` +
+          "are read. Write requires: [Database, Clock]."
       );
     }
     const tag = decoratorTagExpression(ctx, parsedArgs.service);
