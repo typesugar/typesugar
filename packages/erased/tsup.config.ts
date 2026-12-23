@@ -6,7 +6,7 @@ export default defineConfig({
     macros: "src/macros.ts",
   },
   format: ["cjs", "esm"],
-  dts: !process.env.TYPESUGAR_SKIP_DTS,
+  dts: true,
   sourcemap: true,
   clean: true,
   external: ["typescript", "@typesugar/core", "@typesugar/macros"],
