@@ -389,9 +389,11 @@ export interface AttributeMacro extends MacroDefinitionBase {
   /**
    * Labels that implicitly trigger this attribute macro on an enclosing
    * function/method, even without an explicit decorator. When the transformer
-   * sees a function or method whose body contains a top-level labeled block
-   * (e.g. `requires:` / `ensures:`) matching one of these labels, it applies
-   * this attribute macro as if the function were decorated with it.
+   * sees a function or method whose body contains a labeled block matching one
+   * of these labels, at any depth outside nested functions (`requires:` at the
+   * top, `assert:` inside an `if`), it applies this attribute macro as if the
+   * function were decorated with it. Where a label may stand is the macro's
+   * to check.
    *
    * Used by `@contract` so the documented `requires:`/`ensures:` block form
    * works without an explicit `@contract` decorator. The macro only activates
@@ -435,6 +437,14 @@ export interface AttributeMacro extends MacroDefinitionBase {
     target: ts.Node,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[];
+
+  /**
+   * Check a class member or object-literal property that carries this macro as
+   * a JSDoc tag (`/** @pure *\/ size() {...}`). A JSDoc tag on a member expands
+   * nothing: only declarations dispatch `expand`. So a macro whose tag is a
+   * promise about the member checks it here, and reports what it finds.
+   */
+  checkMember?(ctx: MacroContext, member: ts.Node): void;
 }
 
 export type AttributeTarget =

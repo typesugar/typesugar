@@ -35,6 +35,7 @@ import {
   DeriveVariantInfo,
   globalResolutionScope,
   isInOptedOutScope,
+  isMacroOptedOut,
   getSuggestionsForSymbol,
   formatSuggestionsMessage,
   addImportFixes,
@@ -170,6 +171,30 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Run `checkMember` of each macro that a class member or object-literal
+ * property names in a JSDoc tag. Which macro a tag names is decided as for a
+ * declaration ({@link jsDocTagMacroName}). The member is checked as the user
+ * wrote it, since a macro on its class may have rebuilt it.
+ */
+export function checkTaggedMember(ctx: MacroContextImpl, node: ts.Node): void {
+  const member = ts.getOriginalNode(node);
+  if (
+    !(ts.isClassElement(member) || ts.isPropertyAssignment(member)) ||
+    isSyntheticNode(member) ||
+    isInOptedOutScope(ctx.sourceFile, member, globalResolutionScope, "macros")
+  ) {
+    return;
+  }
+  for (const tag of ts.getJSDocTags(member)) {
+    const name = isJSDocTagAtLineStart(tag) && jsDocTagMacroName(tag, member);
+    const macro = name && lookupMacroByName(ctx.sourceFile, name, "attribute");
+    if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
+      macro.checkMember?.(ctx, member);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------

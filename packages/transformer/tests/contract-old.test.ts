@@ -15,10 +15,10 @@ import "@typesugar/macros";
 import "@typesugar/contracts/macros";
 import * as contractsRuntime from "@typesugar/contracts";
 
-function transform(code: string) {
+function transform(code: string, strict = true) {
   // Repo-relative name (not /virtual/...) so the fixture's activation import
   // `@typesugar/contracts/syntax` resolves through the workspace node_modules.
-  return transformCode(code, { fileName: "contract-old.ts" });
+  return transformCode(code, { fileName: "contract-old.ts", compilerOptions: { strict } });
 }
 
 /** Transpile transformed TS to JS, run __run__, return its result (or throw). */
@@ -78,6 +78,14 @@ describe("PEP-033 N4: @contract old() pre-state snapshot", () => {
     expect(code).toMatch(/const __typesugar_old_\w+ = account\.balance;/);
     // The captured snapshot — not the live current value — is used in the check.
     expect(code).toMatch(/=== __typesugar_old_\w+ - amount/);
+  });
+
+  it("captures the value with its error where the types don't rule out null", () => {
+    const { code, diagnostics } = transform(EXPLICIT, false);
+    expect(diagnostics).toHaveLength(0);
+    expect(code).toMatch(/const __typesugar_old_\w+ = captureOld\(\(\) => account\.balance\);/);
+    expect(code).toMatch(/=== __typesugar_old_\w+\(\) - amount/);
+    expect(execRun(code)).toBe(70);
   });
 
   it("explicit @contract: a satisfied postcondition does not throw", () => {

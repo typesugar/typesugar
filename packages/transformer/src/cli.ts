@@ -38,6 +38,7 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
+import { CrossFileEmitter } from "./cross-file-emit.js";
 import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
 import {
   collectDiagnosticSets,
@@ -60,6 +61,11 @@ import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
 import { installOverlay, runFix } from "./fix.js";
 import { runExplain } from "./explain.js";
+import {
+  parseContractsReportFlag,
+  printContractsReport,
+  type ContractsReportFormat,
+} from "./contracts-report.js";
 import {
   TransformationPipeline,
   createPipeline,
@@ -134,6 +140,8 @@ interface CliOptions {
   declarationDir?: string;
   /** approve-macros: skip the confirmation prompt (for CI use) */
   yes?: boolean;
+  /** check: print which contract checks were proven away, and what that trusts. */
+  contractsReport?: ContractsReportFormat;
   /** init: scaffold AI-assistant context (AGENTS.md). undefined = ask. */
   ai?: boolean;
   /** init: answer the persona question up front. */
@@ -245,6 +253,7 @@ function parseArgs(args: string[]): CliOptions {
   let declarationDir: string | undefined;
   let check: CliOptions["check"];
   let emitExpanded: string | undefined;
+  let contractsReport: ContractsReportFormat | undefined;
 
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
@@ -286,6 +295,12 @@ function parseArgs(args: string[]): CliOptions {
         console.error(`--emit-expanded needs a directory`);
         process.exit(1);
       }
+    } else if (parseContractsReportFlag(arg)) {
+      contractsReport = parseContractsReportFlag(arg);
+      if (command !== "check") {
+        console.error(`--contracts-report is an option of "typesugar check"`);
+        process.exit(1);
+      }
     } else if (arg === "--show-suppressed-diagnostics") {
       showSuppressedDiagnostics = true;
     } else if (arg === "--emitDeclarationOnly" || arg === "--emit-declaration-only") {
@@ -321,7 +336,8 @@ function parseArgs(args: string[]): CliOptions {
   return {
     command,
     project,
-    verbose,
+    // Only the report goes to stdout then.
+    verbose: verbose && contractsReport !== "json",
     file,
     diff,
     ast,
@@ -331,6 +347,7 @@ function parseArgs(args: string[]): CliOptions {
     // --strict is an alias of --check=expanded (PEP-060 item 3 W1).
     check: check ?? (strict ? "expanded" : "source"),
     emitExpanded,
+    contractsReport,
     showSuppressedDiagnostics,
     emitDeclarationOnly,
     declarationDir,
@@ -376,6 +393,8 @@ OPTIONS:
   --emit-expanded <dir>  Also write every source file's expanded text under <dir>, as
                          type-checked: Some(x) and m.value on an @opaque type stay.
                          For the code that runs, see expand [build/check]
+  --contracts-report     List the contract checks the prover removed and what each
+                         removal trusts; =json for CI [check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
   --json                 One JSON document on stdout, messages on stderr
                          [build/check]
@@ -1217,6 +1236,15 @@ function build(options: CliOptions): void {
     });
   }
 
+  if (options.contractsReport) {
+    printContractsReport(program, {
+      format: options.contractsReport,
+      verbose: options.verbose,
+      cwd: process.cwd(),
+      toWritten: toWrittenPositions,
+    });
+  }
+
   profiler.end("cli.build.total");
 
   // Save caches to disk
@@ -1324,6 +1352,7 @@ function watch(options: CliOptions): void {
   const macroReferenced = new Map<string, ReadonlySet<string>>();
   let printedTs: ts.Diagnostic[] = [];
   const expandedSources = new Map<string, ExpandedCheckFile>();
+  const crossFileEmitter = new CrossFileEmitter();
   const expandedMode = options.check === "expanded";
   // The macro transformer of the current program (the expanded check runs it).
   let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
@@ -1542,6 +1571,7 @@ function watch(options: CliOptions): void {
       const transformers: ts.CustomTransformers = {
         ...customTransformers,
         before: [
+          crossFileEmitter.note,
           forgetExpansion,
           transformerFactory,
           captureExpandedSource(program, expandedSources),
@@ -1551,23 +1581,17 @@ function watch(options: CliOptions): void {
           ...(customTransformers?.before ?? []),
         ],
       };
-      const result = origEmit(
-        targetSourceFile,
-        writeFile,
-        cancellationToken,
-        emitOnlyDtsFiles,
-        transformers
-      );
-      // Those that TypeScript didn't pick (module-graph.ts).
-      if (!targetSourceFile && !emitOnlyDtsFiles && !result.emitSkipped) {
-        for (const fileName of [...toEmitAgain]) {
-          const sourceFile = program.getSourceFile(fileName);
-          if (sourceFile) {
-            program.emit(sourceFile, writeFile, cancellationToken, false, transformers);
-          }
-          toEmitAgain.delete(fileName);
-        }
-      }
+      const emit = (target?: ts.SourceFile): ts.EmitResult =>
+        origEmit(target, writeFile, cancellationToken, emitOnlyDtsFiles, transformers);
+      const { incremental, composite } = program.getCompilerOptions();
+      const result = targetSourceFile
+        ? emit(targetSourceFile)
+        : crossFileEmitter.emit(
+            builderProgram,
+            emit,
+            !!(incremental || composite) && !!typesugarConfig.get("contracts.proveAtCompileTime"),
+            toEmitAgain
+          );
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the
