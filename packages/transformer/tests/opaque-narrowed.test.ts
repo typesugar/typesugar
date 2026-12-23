@@ -90,7 +90,7 @@ function compile(body: string): { code: string; source: string[]; expanded: stri
     return shared.get(name);
   };
   const program = ts.createProgram([file], options, host);
-  const expansion = transformCode(text, { fileName: file, program });
+  const expansion = transformCode(text, { fileName: file, compilerOptions: options });
   const { code, checked = { code, erasedReads: undefined } } = expansion;
   const { diagnostics } = checkExpandedProgram({
     program,
