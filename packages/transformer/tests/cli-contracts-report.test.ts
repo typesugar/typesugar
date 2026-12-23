@@ -91,7 +91,7 @@ describe.runIf(hasBuild)("typesugar check --contracts-report", () => {
         "change now, not that their elements were ever tested, so each one trusts:\n" +
         "  src/main.ts:18:13  total requires forall(xs, (x) => x > 0)  ["
     );
-    expect(stdout).toMatch(/refined-element xs: Vec<Positive, number>, so .*x > 0/);
+    expect(stdout).toMatch(/refined-element xs: Vec<Positive, number>, so element > 0/);
     expect(stdout).toContain("src/main.ts:14:21  unsafeRefine: Port");
     expect(stdout).not.toContain("height < 100");
   });
