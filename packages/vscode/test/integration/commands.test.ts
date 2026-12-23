@@ -1,11 +1,40 @@
 /**
  * Integration tests for VS Code extension commands.
  *
- * Verifies that commands execute without throwing and produce
- * the expected side effects (opening editors, showing messages, etc.).
+ * Verifies that the commands open the plugin's answer, and don't throw when there is
+ * nothing to show.
  */
 import * as assert from "assert";
 import * as vscode from "vscode";
+
+async function openFixture(name: string): Promise<vscode.TextEditor> {
+  await vscode.commands.executeCommand("workbench.action.closeAllEditors");
+  const [folder] = vscode.workspace.workspaceFolders ?? [];
+  assert.ok(folder, "the fixture project should be open");
+  const uri = vscode.Uri.joinPath(folder.uri, name);
+  return vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
+}
+
+/**
+ * Runs a command until a tab with a document of `scheme` opens, and returns that document's
+ * URI. The commands report a failure only as a message, and the plugin has no answer until
+ * tsserver has loaded the project, so one call proves nothing. Mocha's timeout ends the wait.
+ */
+async function runUntilOpen(command: string, scheme: string): Promise<vscode.Uri> {
+  for (;;) {
+    await vscode.commands.executeCommand(command);
+    for (const { input } of vscode.window.tabGroups.all.flatMap((group) => group.tabs)) {
+      const uri =
+        input instanceof vscode.TabInputTextDiff
+          ? input.modified
+          : input instanceof vscode.TabInputText
+            ? input.uri
+            : undefined;
+      if (uri?.scheme === scheme) return uri;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
 
 suite("Command Execution", () => {
   const EXTENSION_ID = "typesugar.typesugar-vscode";
@@ -40,45 +69,25 @@ suite("Command Execution", () => {
     );
   });
 
-  test("typesugar.expandMacro works with a TypeScript file open", async function () {
-    this.timeout(15000);
+  test("typesugar.expandMacro opens the expansion at the cursor", async () => {
+    const editor = await openFixture("expands.ts");
+    const call = editor.document.getText().indexOf("pipe(");
+    const cursor = editor.document.positionAt(call);
+    editor.selection = new vscode.Selection(cursor, cursor);
 
-    const workspaceFolders = vscode.workspace.workspaceFolders;
-    if (!workspaceFolders?.length) {
-      this.skip();
-      return;
-    }
-
-    const sampleUri = vscode.Uri.joinPath(workspaceFolders[0].uri, "sample.ts");
-    const doc = await vscode.workspace.openTextDocument(sampleUri);
-    const editor = await vscode.window.showTextDocument(doc);
-
-    // Move cursor to the beginning (near a macro)
-    editor.selection = new vscode.Selection(new vscode.Position(0, 0), new vscode.Position(0, 0));
-
-    await assert.doesNotReject(
-      Promise.resolve(vscode.commands.executeCommand("typesugar.expandMacro")),
-      "expandMacro should not throw with editor open"
-    );
+    const uri = await runUntilOpen("typesugar.expandMacro", "typesugar-expansion");
+    const expansion = await vscode.workspace.openTextDocument(uri);
+    assert.match(expansion.getText(), /41/);
+    assert.doesNotMatch(expansion.getText(), /pipe\(/);
   });
 
-  test("typesugar.showTransformed works with a TypeScript file open", async function () {
-    this.timeout(15000);
+  test("typesugar.showTransformed opens a diff with the expanded file", async () => {
+    await openFixture("expands.ts");
 
-    const workspaceFolders = vscode.workspace.workspaceFolders;
-    if (!workspaceFolders?.length) {
-      this.skip();
-      return;
-    }
-
-    const sampleUri = vscode.Uri.joinPath(workspaceFolders[0].uri, "sample.ts");
-    const doc = await vscode.workspace.openTextDocument(sampleUri);
-    await vscode.window.showTextDocument(doc);
-
-    await assert.doesNotReject(
-      Promise.resolve(vscode.commands.executeCommand("typesugar.showTransformed")),
-      "showTransformed should not throw with file open"
-    );
+    const uri = await runUntilOpen("typesugar.showTransformed", "typesugar-transformed");
+    const transformed = await vscode.workspace.openTextDocument(uri);
+    assert.match(transformed.getText(), /export const answer/);
+    assert.doesNotMatch(transformed.getText(), /pipe\(/);
   });
 
   test("typesugar.showTransformed rejects non-TypeScript files", async function () {

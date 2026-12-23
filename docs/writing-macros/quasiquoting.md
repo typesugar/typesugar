@@ -37,7 +37,10 @@ const sum = quote(ctx)`${left} + ${right}`;
 ## Splice Helpers
 
 Spliced expressions are inserted as a single operand: with `sum = 1 + 2`,
-`` quote(ctx)`${sum} * 2` `` produces `(1 + 2) * 2`.
+`` quote(ctx)`${sum} * 2` `` produces `(1 + 2) * 2`. Types and negative numbers are
+one operand too, with parentheses only where the template would split them: with
+`union = string | number`, `` quoteType(ctx)`${union}[]` `` produces `(string | number)[]`
+and `` quoteType(ctx)`Set<${union}>` `` produces `Set<string | number>`.
 
 ### ident()
 
