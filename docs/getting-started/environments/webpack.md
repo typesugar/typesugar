@@ -44,7 +44,7 @@ typesugar({
   strict: false,
 
   // Logging and file patterns (globs or RegExps; relative globs resolve
-  // against the working directory; node_modules is always skipped)
+  // against webpack's `context`; node_modules is always skipped)
   verbose: false,
   include: ["src/**/*.ts", "src/**/*.tsx"],
   exclude: ["**/*.test.ts"],
