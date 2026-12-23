@@ -391,7 +391,7 @@ function effectSymbolMember(
 }
 
 /** What the implementation of `service` has to be; undefined when it is not known. */
-function serviceShape(checker: ts.TypeChecker, service: ts.Symbol): ts.Type | undefined {
+export function serviceShape(checker: ts.TypeChecker, service: ts.Symbol): ts.Type | undefined {
   return tagMember(checker, service, "_Service") ?? checker.getDeclaredTypeOfSymbol(service);
 }
 

@@ -14,7 +14,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "./ast-utils.js";
+import { isJSDocTagAtLineStart, isSyntheticNode } from "./ast-utils.js";
 import type { DiagnosticDescriptor, RichDiagnostic } from "./diagnostics.js";
 
 /** Replace `[start, end)` of `file` with `newText`; an insertion has `start === end`. */
@@ -390,8 +390,9 @@ export function startWithAttachedComments(sourceFile: ts.SourceFile, stmt: ts.St
  * The edit that puts the tag lines `tags` (such as `@derive(Eq)`) in the JSDoc
  * of `node`: lines of its last JSDoc comment, or a new comment at `at` (by
  * default, the start of the node). Undefined when a tag can't be written in a
- * comment, or a new comment would follow something on its line: TypeScript
- * doesn't take that for the JSDoc of `node`.
+ * comment, or would be in an example that the comment ends with, or a new
+ * comment would follow something on its line: TypeScript doesn't take that for
+ * the JSDoc of `node`.
  */
 export function jsDocTagEdit(
   sourceFile: ts.SourceFile,
@@ -400,13 +401,43 @@ export function jsDocTagEdit(
   at: number = node.getStart(sourceFile)
 ): FixEdit | undefined {
   if (tags.length === 0 || tags.some((t) => t.includes("*/") || t.includes("\n"))) return undefined;
+  const edit = tagLinesEdit(sourceFile, node, tags, at);
+  return edit && readsTags(sourceFile, node, edit, tags) ? edit : undefined;
+}
+
+/** Are `tags` read as tags in the comment that `edit` makes, and not as part of an example? */
+function readsTags(
+  { text }: ts.SourceFile,
+  node: ts.Node,
+  { start, end, newText }: FixEdit,
+  tags: readonly string[]
+): boolean {
+  const from = lastJSDoc(node)?.pos ?? start;
+  const to = lastJSDoc(node)?.end ?? end;
+  const comment = text.slice(from, start) + newText + text.slice(end, to);
+  const probe = ts.createSourceFile("a.ts", `${comment}\nlet x;`, ts.ScriptTarget.Latest, true);
+  const read = ts.getJSDocTags(probe.statements[0]).filter(isJSDocTagAtLineStart);
+  return tags.every((t) => read.some((r) => r.pos >= start - from && comment.startsWith(t, r.pos)));
+}
+
+/** The comment that TypeScript reads as the JSDoc of `node`: its last one. */
+function lastJSDoc(node: ts.Node): ts.JSDoc | undefined {
+  const doc = ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc).at(-1);
+  return doc?.parent === node ? doc : undefined;
+}
+
+function tagLinesEdit(
+  sourceFile: ts.SourceFile,
+  node: ts.Node,
+  tags: readonly string[],
+  at: number
+): FixEdit | undefined {
   const file = sourceFile.fileName;
   const nl = newLineOf(sourceFile);
   const indent = indentAt(sourceFile, at);
   const lines = tags.map((t) => `${nl}${indent} * ${t}`).join("");
-  const docs = ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc);
-  const doc = docs[docs.length - 1];
-  if (!doc || doc.parent !== node) {
+  const doc = lastJSDoc(node);
+  if (!doc) {
     const line = sourceFile.text.lastIndexOf("\n", at - 1) + 1;
     if (sourceFile.text.slice(line, at).trim()) return undefined;
     const comment = tags.length === 1 ? `/** ${tags[0]} */` : `/**${lines}${nl}${indent} */`;
@@ -657,7 +688,8 @@ export function removeJsDocTagEdit(sf: ts.SourceFile, tag: ts.JSDocTag): FixEdit
 
 /**
  * Remove `decorator`, with the white space after it. Undefined when a comment
- * would go with it, or would apply to the next line instead (`// @ts-ignore`).
+ * would go with it, or would apply to the next line instead (`// @ts-ignore`),
+ * or the field before it would go on in its member.
  */
 export function removeDecoratorEdit(
   sf: ts.SourceFile,
@@ -669,7 +701,17 @@ export function removeDecoratorEdit(
   if (/@ts-(ignore|expect-error)\b/.test(above)) return undefined;
   const end = decorator.end + /^\s*/.exec(text.slice(decorator.end))![0].length;
   if (/^\/[/*]/.test(text.slice(end, end + 2)) || hasCommentInside(sf, decorator)) return undefined;
+  if (/^(?:[[*(]|in\b|instanceof\b)/.test(text.slice(end)) && followsOpenField(sf, parent)) {
+    return undefined;
+  }
   return { file, start: decorator.getStart(sf), end, newText: "" };
+}
+
+/** Is the member before `member` a field without a semicolon, `x = o`? */
+function followsOpenField(sf: ts.SourceFile, member: ts.Node): boolean {
+  const members: readonly ts.Node[] = ts.isClassLike(member.parent) ? member.parent.members : [];
+  const before = members[members.indexOf(member) - 1];
+  return !!before && ts.isPropertyDeclaration(before) && sf.text[before.end - 1] !== ";";
 }
 
 /** Add `statement` on a line of its own after `node`. */

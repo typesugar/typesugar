@@ -57,7 +57,9 @@ function deriveTag(
   { args, macroName }: AttributeSource
 ): Written {
   const names = args.map((a) => (ts.isIdentifier(a) ? a.text : ""));
-  if (names.length === 0 || names.includes("")) return {};
+  if (names.length === 0 || names.includes("")) {
+    return { help: "Name what to derive, as the file imports it: `@derive(Eq)`." };
+  }
   const missing = names.filter((n) => !isJSDocDeriveActive(sourceFile, n));
   return missing.length > 0
     ? {
@@ -74,12 +76,8 @@ function tagOf(sf: ts.SourceFile, source: AttributeSource, macro: AttributeMacro
       help: `Import something from "${macro.module}" in this file first: a tag counts only in a file that does.`,
     };
   }
-  // `@effect` alone is documentation as a tag, `@effect()` is not.
-  const isEmptyCall = args.length === 0 && ts.isCallExpression(source.decorator.expression);
   const tag = macro.takesTagArguments
-    ? isEmptyCall
-      ? `@${macroName}()`
-      : literalArgumentsTag(sf, macroName, args)
+    ? literalArgumentsTag(sf, macroName, args)
     : macroName === "impl"
       ? implTag(args)
       : args.length === 0

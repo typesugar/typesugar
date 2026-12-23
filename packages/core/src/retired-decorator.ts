@@ -4,7 +4,7 @@
  */
 
 import * as ts from "typescript";
-import { cloneWithoutComments } from "./ast-utils.js";
+import { cloneWithoutComments, isSyntheticNode } from "./ast-utils.js";
 import {
   joinTouchingEdits,
   jsDocTagEdit,
@@ -66,6 +66,17 @@ export function decoratorCallee({ expression }: ts.Decorator): ts.Expression {
   return cloneWithoutComments(ts.isCallExpression(expression) ? expression.expression : expression);
 }
 
+/** Is what `decorator` calls a value here? Not a name that is imported as a type, or not at all. */
+export function isDecoratorCallable(
+  checker: ts.TypeChecker,
+  { expression }: ts.Decorator
+): boolean {
+  let name: ts.Expression = ts.isCallExpression(expression) ? expression.expression : expression;
+  while (ts.isPropertyAccessExpression(name)) name = name.expression;
+  const symbol = isSyntheticNode(name) ? undefined : checker.getSymbolAtLocation(name);
+  return !!symbol && !symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration);
+}
+
 /** Replaces `decorators` of `node` with their tags; undefined when a comment would be lost or move. */
 function tagsFix(
   sf: ts.SourceFile,
@@ -92,7 +103,8 @@ function tagsFix(
 }
 
 /**
- * The tag that passes `args` to the macro `name`: `@cfgAttr("debug")`.
+ * The tag that passes `args` to the macro `name`: `@cfgAttr("debug")`. It has
+ * its brackets with no arguments, too: `@effect` alone is documentation.
  * Undefined when one isn't a literal, or can't be written in a comment.
  */
 export function literalArgumentsTag(
@@ -100,13 +112,11 @@ export function literalArgumentsTag(
   name: string,
   args: readonly ts.Expression[]
 ): string | undefined {
-  if (args.length === 0) return `@${name}`;
   const tag = `@${name}(${args.map((a) => printFixNode(a, sf).replace(/\s*\n\s*/g, " ")).join(", ")})`;
   // The reader of tags says what it understands.
   const probe = ts.createSourceFile("tag.ts", `/** ${tag} */\nlet x;`, sf.languageVersion, true);
   const read = ts.getJSDocTags(probe.statements[0])[0];
-  if (read?.tagName.text !== name) return undefined;
-  const { args: passed, problem, end } = readJSDocTagArguments(read);
-  const isWhole = probe.text.slice(end) === " */\nlet x;";
-  return !problem && isWhole && passed.length === args.length ? tag : undefined;
+  // It gives no end to a list with anything else, so what follows is the whole text.
+  const end = read && readJSDocTagArguments(read).end;
+  return probe.text.slice(end) === " */\nlet x;" ? tag : undefined;
 }

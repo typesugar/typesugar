@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { applyEdits } from "../src/fix.js";
-import { check, transform, unfixed } from "./retired-form-harness.js";
+import { check, fixed, transform, unfixed } from "./retired-form-harness.js";
 
 /** The only report of `code`, and `code` with its fix, which a person has to look at. */
 function offered(code: string) {
@@ -87,6 +87,12 @@ testCases(isBlank, [
     expect(labels(after)).toEqual(labels(before));
   });
 
+  it.each(["[1, 2]", "[[-1], []]", "{ b: [true, null] }"])("passes %s as it is", (value) => {
+    const test = `function t(a: unknown): void { void a; }`;
+    const { text } = fixed(`${CASES}@testCases([{ a: ${value} }])\n${test}\n`);
+    expect(text).toBe(`${CASES}${test}\ntestCases(t, [\n    [${value}]\n]);\n`);
+  });
+
   it("keeps the text of a value, where the function is indented", () => {
     const code = (before: string, after: string) =>
       `${CASES}export function suite() {\n  ${before}async function t(a: string) { await a; }${after}\n}\n`;
@@ -113,6 +119,7 @@ testCases(isBlank, [
     ],
     ["a value of another type", "a: 1 | 2", "{ a: 3 }", "[3]"],
     ["a value that prints in another way", "a: number[]", "{ a: [1,2] }", "[[1, 2]]"],
+    ["undefined for a default", "a: number | undefined = 5", "{ a: undefined }", "[undefined]"],
     [
       "a result, which the call looks at",
       "a: number",
@@ -139,6 +146,27 @@ testCases(isBlank, [
     ["a comment", "a: number", "{ /* one */ a: 1 }"],
   ])("with %s has no fix", (_, parameters, testCase) => {
     unfixed(`${CASES}@testCases([${testCase}])\nfunction t(${parameters}) {}\n`, message("t"));
+  });
+});
+
+describe("a call that wouldn't compile is one to look at", () => {
+  it.each([
+    ["nothing imported", ""],
+    ["a type import", `import type { mock, testCases, layer } from "MODULE";\n`],
+    ["a type in an import", `import { type mock, type testCases, type layer } from "MODULE";\n`],
+  ])("%s", (_, imports) => {
+    const testing = `import "@typesugar/testing";\n${imports.replace("MODULE", "@typesugar/testing").replace(/, (type )?layer/, "")}`;
+    offered(`${testing}@mock\ninterface Users { get(): string }\n`);
+    offered(`${testing}@testCases([{ a: 1 }])\nfunction t(a: number): void { void a; }\n`);
+    const effect = `import "@typesugar/effect";\n${imports.replace("MODULE", "@typesugar/effect").replace(/(type )?mock, (type )?testCases, /, "")}`;
+    offered(
+      `${effect}/** @service */\ninterface Database { url: string }\n@layer(Database)\nexport const live = { url: "x" };\n`
+    );
+  });
+
+  it("a test with overloads", () => {
+    const test = `function t(a: string): void;\n@testCases([{ a: 1 }])\nfunction t(a: unknown): void { void a; }\n`;
+    offered(`import { testCases } from "@typesugar/testing";\n${test}`);
   });
 });
 
@@ -184,6 +212,26 @@ class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
     expect(text).toBe(`${LAYER}export const live: Database = layer<Database>({ url: "x" });\n`);
   });
 
+  it.each([
+    ["a property that the service doesn't have", `Database`, `{ url: "x", close() {} }`],
+    ["a layer", `Clock`, `Layer.succeed(Clock, { now: () => 1 })`],
+    ["a value of another type", `Database`, `Object.freeze({ port: 1 })`],
+  ])("of %s is one to look at", (_, service, impl) => {
+    offered(
+      `import { Layer } from "effect";\n${LAYER}@layer(${service})\nexport const live = ${impl};\n`
+    );
+  });
+
+  it("of a value of the service's type is safe", () => {
+    const at = (before: string, live: string) =>
+      `${LAYER}declare const db: Database;\n${before}export const live = ${live};\n`;
+    check(
+      at("@layer(Database)\n", "(db)"),
+      [report("layer<Database>")],
+      at("", "layer<Database>((db))")
+    );
+  });
+
   it("for a service that is no name has no fix", () => {
     const live = `\nexport const live = { url: "x" };\n`;
     const general = report("layer<Service, [Requires]>");
@@ -191,6 +239,13 @@ class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
     unfixed(`${LAYER}@layer(Database, { requires: ["Clock"] })${live}`, general);
     unfixed(`${LAYER}@layer(Database, { requires: [...[Clock]] })${live}`, general);
     unfixed(`${LAYER}@layer(Database /* main */)${live}`, report("layer<Database>"));
+  });
+
+  it("on two consts has no fix", () => {
+    unfixed(
+      `${LAYER}@layer(Database)\nexport const live = { url: "x" }, other = 1;\n`,
+      report("layer<Database>")
+    );
   });
 });
 

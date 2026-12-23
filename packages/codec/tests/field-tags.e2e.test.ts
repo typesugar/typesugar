@@ -148,6 +148,19 @@ describe("codec's annotations as JSDoc tags", () => {
     expect(broken.at[0]).toMatch(/^@codec\(2\)/);
   });
 
+  it("that another file writes as decorators are that file's to report", () => {
+    const base = `import { since } from "@typesugar/codec";\nexport class Base { @since(2) tag?: string; }`;
+    const main = `${IMPORT}import { Base } from "./base";\n/** @codec(2) */\nclass User extends Base { name: string }`;
+    const { code, errors, warnings } = expand(main, { "base.ts": base });
+    expect([...errors, ...warnings]).toEqual([]);
+    expect(schemaIn(code, "UserSchema").fields).toContainEqual({
+      name: "tag",
+      type: "string",
+      optional: true,
+      since: 2,
+    });
+  });
+
   it("leave documentation alone", () => {
     const field = `/**\n * Shown since @since(9) of the design.\n * @since 1.4.0\n * @defaultValue "light"\n */\ntheme: string;`;
     const { code, errors, warnings } = expand(
