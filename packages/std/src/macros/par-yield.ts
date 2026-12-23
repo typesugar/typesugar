@@ -186,7 +186,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     const checked = (built: ts.Expression, doMeta?: DoNotationMeta): ts.Expression | undefined =>
       reportSuspensionsInCallbacks(ctx, built, {
         label,
-        sequentialLabel: sequentialLabelFor(ctx, label),
+        sequentialLabel: "seq",
         steps,
         result: returnExpr,
         doMeta,
@@ -289,15 +289,6 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 // ============================================================================
 
 /**
- * The sequential label paired with a parallel one, to suggest in an error. By
- * the label's own name: a file may import `all` as something else.
- */
-function sequentialLabelFor(ctx: MacroContext, label: string): string {
-  const ownName = ctx.labelBinding(label)?.exportName ?? label;
-  return ownName === "all" ? "let" : "seq";
-}
-
-/**
  * Extract only bind and map steps from a `par:` / `all:` block.
  * Guards and orElse are not supported in applicative context.
  *
@@ -308,7 +299,6 @@ export function extractParSteps(
   block: ts.Block,
   label: string = "par"
 ): (BindStep | MapStep)[] | undefined {
-  const seqLabel = sequentialLabelFor(ctx, label);
   const steps: (BindStep | MapStep)[] = [];
 
   for (const stmt of block.statements) {
@@ -317,7 +307,7 @@ export function extractParSteps(
       ctx.reportError(
         stmt,
         `${label}: blocks do not support guards (if). ` +
-          `Use ${seqLabel}: for monadic comprehensions with guards.`
+          `Use seq: for monadic comprehensions with guards.`
       );
       return undefined;
     }
@@ -365,7 +355,7 @@ export function extractParSteps(
         ctx.reportError(
           stmt,
           `${label}: blocks do not support orElse (||/??). ` +
-            `Use ${seqLabel}: for monadic comprehensions with fallbacks.`
+            `Use seq: for monadic comprehensions with fallbacks.`
         );
         return undefined;
       }
@@ -408,7 +398,6 @@ export function validateIndependence(
   steps: (BindStep | MapStep)[],
   label: string = "par"
 ): boolean {
-  const seqLabel = sequentialLabelFor(ctx, label);
   const boundNames = new Set<string>();
   let valid = true;
 
@@ -419,7 +408,7 @@ export function validateIndependence(
         ctx.reportError(
           step.node,
           `${label}: bindings must be independent, but '${step.name}' references '${ref}' from a previous binding. ` +
-            `Use ${seqLabel}: for sequential/dependent bindings.`
+            `Use seq: for sequential/dependent bindings.`
         );
         valid = false;
       }
