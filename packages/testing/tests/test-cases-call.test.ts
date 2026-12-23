@@ -197,7 +197,7 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
   it.each([
     [
       "the runner's parameters",
-      `(...args: Parameters<(name: string, options?: { timeout: number }, fn?: () => void) => void>) => (base as Function)(...args)`,
+      `(...args: Parameters<(name: string, fn?: () => void, timeout?: number) => void>) => base(...args)`,
     ],
     [
       "a type parameter for all of them",
@@ -205,10 +205,6 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
     ],
     ["a rest after the title", `(name: string, ...rest: [() => void]) => base(name, ...rest)`],
     ["an array of anything", `(...args: any[]) => (base as Function)(...args)`],
-    [
-      "options before the function",
-      `(name: string, options?: { timeout: number }, fn?: () => void) => (base as Function)(name, options, fn)`,
-    ],
     ["a Function", `(name: string, fn: Function) => base(name, () => fn())`],
     ["any", `(name: string, fn: any) => base(name, fn)`],
     ["a type parameter", `<N extends string>(name: N, fn: () => void) => base(name, fn)`],
@@ -220,6 +216,24 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
     const { imported, tests } = testsOf(`import { it as base } from "vitest";
 const it = ${wrapper};\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
     expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
+  });
+
+  // Called with a title and a function, such a wrapper would pass without running it.
+  it.each([
+    [
+      "options before the function",
+      `(name: string, options: { timeout: number }, fn: () => void) => base(name, { ...options }, fn)`,
+    ],
+    ["a list before it", `(name: string, tags: string[], fn: () => void) => base(name, fn)`],
+    [
+      "a rest with something before it",
+      `(...args: [name: string, tag: string, fn: () => void]) => base(args[0], args[2])`,
+    ],
+    ["the function first", `(...args: [fn: () => void, name: string]) => base(args[1], args[0])`],
+  ])("leaves alone an `it` that takes %s", (_name, wrapper) => {
+    const { imported, tests } = testsOf(`import { it as base } from "vitest";
+const it = ${wrapper};\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
+    expect([names(imported), names(tests)]).toEqual([[], ["t (case #1: a=1)"]]);
   });
 
   it("a test function that is named `it` is not the runner", () => {

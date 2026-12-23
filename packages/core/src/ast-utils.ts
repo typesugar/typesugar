@@ -152,10 +152,11 @@ export function hasSourceText(node: ts.Node): boolean {
 /**
  * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
  * file imports or declares, so that generated code can use the name there. False
- * for a global. It is told by its type: a signature takes a string first and a
- * function second, or third after options, also through a rest parameter
- * (`(...args: Parameters<typeof base>) => base(...args)`). An import whose types
- * are missing counts too.
+ * for a global. It is told by its type: a signature takes a string and then a
+ * function, also through a rest parameter (`(...args: Parameters<typeof base>) =>
+ * base(...args)`). One that takes its options in between is not: called with a
+ * title and a function, it would run no test, and report none. An import whose
+ * types are missing counts too.
  */
 export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
   const parsed = ts.getParseTreeNode(at);
@@ -182,27 +183,35 @@ export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: str
         part.getCallSignatures().length > 0
     );
   return type.getCallSignatures().some((signature) => {
-    const [title, ...rest] = argumentTypes(checker, signature, location);
-    return isText(title) && rest.slice(0, 2).some(isBody);
+    const body = argumentType(checker, signature, 1, location);
+    return isText(argumentType(checker, signature, 0, location)) && !!body && isBody(body);
   });
 }
 
 /**
- * The types of the arguments that `signature` takes. A rest parameter counts as
- * two of its elements, each of any of its types: Deno's `it` has a union of tuples.
+ * The type of the argument that `signature` takes at `index`. In a rest parameter
+ * that is a tuple it is found by its place; in an array, or in a union of tuples
+ * of which some are shorter (Deno's `it`), it is any of the elements' types.
  */
-function argumentTypes(
+function argumentType(
   checker: ts.TypeChecker,
   signature: ts.Signature,
+  index: number,
   location: ts.Node
-): readonly ts.Type[] {
+): ts.Type | undefined {
   const parameters = signature.getParameters();
-  const last = parameters.at(-1)?.valueDeclaration;
-  const types = parameters.map((p) => checker.getTypeOfSymbolAtLocation(p, location));
-  const rest = last && ts.isParameter(last) && last.dotDotDotToken ? types.pop() : undefined;
-  if (!rest) return types;
-  const element = checker.getIndexTypeOfType(rest, ts.IndexKind.Number);
-  return element ? [...types, element, element] : types;
+  const last = parameters.at(-1);
+  const declaration = last?.valueDeclaration;
+  if (!last || !declaration || !ts.isParameter(declaration)) return undefined;
+  const isRest = declaration.dotDotDotToken !== undefined;
+  const rest = isRest ? parameters.length - 1 : parameters.length;
+  if (index < rest) return checker.getTypeOfSymbolAtLocation(parameters[index], location);
+  if (!isRest) return undefined;
+  const list = checker.getTypeOfSymbolAtLocation(last, location);
+  const element = checker.getPropertyOfType(list, String(index - rest));
+  return element
+    ? checker.getTypeOfSymbolAtLocation(element, location)
+    : checker.getIndexTypeOfType(list, ts.IndexKind.Number);
 }
 
 /**

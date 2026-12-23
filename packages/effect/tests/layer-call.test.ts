@@ -766,16 +766,36 @@ export const app = resolveLayer<UserRepo>();`,
   });
 
   it.each([
-    [`[Replica["Pool"]]`, [`Replica["Pool"]`]],
-    ["[...others, First]", ["...others"]],
-    ["others", ["requires: others"]],
-  ])("a part of `requires` that names no service is a warning: %s", (requires, parts) => {
+    [`{ requires: [Replica["Pool"]] }`, [`Replica["Pool"]`]],
+    ["{ requires: [...others, First] }", ["...others"]],
+    ["{ requires: others }", ["requires: others"]],
+    [`{ "requires": others }`, [`"requires": others`]],
+    ["{ ...options }", ["...options"]],
+    ["options", ["options"]],
+    ["{ requires: [] as const }", []],
+    ["{ requires: undefined }", []],
+  ])("a part of the options that names no service is a warning: %s", (options, parts) => {
     const e = expandOne(`${POOLS}const First = Primary.Pool, others = [First];
-@layer(UserRepo, { requires: ${requires} }) const live = repo;`);
+const options = { requires: others };
+@layer(UserRepo, ${options}) const live = repo;`);
     expect(e.errors).toEqual([]);
     expect(e.warnings.filter((w) => w.includes("@layer"))).toEqual(
       parts.map((part) => expect.stringContaining(`@layer: '${part}' is ignored`))
     );
+  });
+
+  it.each([
+    "{ requires: [(First)] }",
+    "{ requires: [First as any] }",
+    "({ requires: [First] as const })",
+    `{ "requires": [First] }`,
+  ])("a name under a cast is read: %s", (options) => {
+    const e = expandOne(`${POOLS}const First = Primary.Pool;
+@layer(First) const firstLive = impl;
+@layer(UserRepo, ${options}) const live = repo;
+export const app = resolveLayer<UserRepo>();`);
+    expect([e.errors, e.warnings.filter((w) => w.includes("@layer"))]).toEqual([[], []]);
+    expect(Object.values(e.code).join("\n")).toMatch(/app = .*firstLive/);
   });
 
   it("can be given a const, and two from one factory are two services", () => {
