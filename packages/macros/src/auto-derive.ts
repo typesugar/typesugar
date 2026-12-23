@@ -2055,102 +2055,165 @@ function typeArgumentsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[
   return reference ? checker.getTypeArguments(t as ts.TypeReference) : [];
 }
 
-/** A question about two types, with its answer: yes while it is open, so that a recursive type ends. */
-interface Asked {
-  readonly about: readonly [ts.Type, ts.Type, ...unknown[]];
-  yes: boolean;
-  open: boolean;
+/** The type arguments `t` was made with, by its alias if it has one. */
+function argumentsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] {
+  return t.aliasSymbol ? (t.aliasTypeArguments ?? []) : typeArgumentsOf(checker, t);
 }
 
-/** Questions open inside each other about instantiations of the same two types, before one is a yes. */
-const MAX_NESTED_ALIKE = 4;
-/** Questions open at once, and in all, before the next one is a no. */
-const MAX_OPEN_QUESTIONS = 100;
-const MAX_QUESTIONS = 2000;
-
-/** What declares a type of which there are several instantiations. A library's hold what they are given. */
-function genericOf(ctx: MacroContext, t: ts.Type): ts.Symbol | undefined {
-  if (t.aliasSymbol) return t.aliasSymbol;
-  return t.symbol && !ctx.typeChecker.isTupleType(t) && !isLibType(ctx, t) ? t.symbol : undefined;
+/** Is `part` written in `t`: `t` itself, or in its arguments, members, or fields if it is a literal? */
+function holds(
+  checker: ts.TypeChecker,
+  t: ts.Type,
+  part: ts.Type,
+  seen = new Set<ts.Type>()
+): boolean {
+  if (t === part) return true;
+  // A literal may contain ever larger types too.
+  if (seen.has(t) || seen.size > 200) return false;
+  seen.add(t);
+  const inside = (ts: readonly ts.Type[]) => ts.some((x) => holds(checker, x, part, seen));
+  if (t.isUnionOrIntersection()) return inside(t.types);
+  const args = argumentsOf(checker, t);
+  if (args.length > 0) return inside(args);
+  const literal = ((t as ts.ObjectType).objectFlags ?? 0) & ts.ObjectFlags.Anonymous;
+  return literal !== 0 && inside(t.getProperties().map((p) => checker.getTypeOfSymbol(p)));
 }
 
-/** Is `t` among the type arguments of `outer`, or of those, as `A` is in `Box<Box<A>>`? */
-function isGivenTo(checker: ts.TypeChecker, outer: ts.Type, t: ts.Type, depth = 20): boolean {
-  if (depth === 0) return false;
-  const args = outer.aliasSymbol ? outer.aliasTypeArguments : typeArgumentsOf(checker, outer);
-  return args?.some((a) => a === t || isGivenTo(checker, a, t, depth - 1)) ?? false;
+/** Is `inner` made with something larger that contains what `outer` was made with, as `Tree<T[]>` in `Tree<T>`? */
+function growsFrom(checker: ts.TypeChecker, outer: ts.Type, inner: ts.Type): boolean {
+  if ((outer.aliasSymbol ?? outer.symbol) !== (inner.aliasSymbol ?? inner.symbol)) return false;
+  const before = argumentsOf(checker, outer);
+  return argumentsOf(checker, inner).some((t) =>
+    before.some((x) => t !== x && holds(checker, t, x))
+  );
+}
+
+/** Two types to compare, each as seen from a file where that matters. */
+interface Pair {
+  readonly a: ts.Type;
+  readonly b: ts.Type;
+  readonly fileA?: ts.SourceFile;
+  readonly fileB?: ts.SourceFile;
+  /** The pair that this one is a part of. */
+  readonly of?: Pair;
+}
+
+/** The pairs met so far, by their first type. */
+type Pairs = Map<ts.Type, Pair[]>;
+
+function hasPair(pairs: Pairs, p: Pair): boolean {
+  const others = pairs.get(p.a);
+  return !!others?.some((o) => o.b === p.b && o.fileA === p.fileA && o.fileB === p.fileB);
+}
+
+function addPair(pairs: Pairs, p: Pair): void {
+  const others = pairs.get(p.a);
+  if (others) others.push(p);
+  else pairs.set(p.a, [p]);
+}
+
+/** The state of an {@link everyPair}. */
+interface Comparison {
+  /** Compared, or being compared: a recursive type meets itself here. */
+  readonly met: Pairs;
+  /** Known to fail, whatever else holds. */
+  readonly failed: Pairs;
+  /** What met the pair that this comparison is about. */
+  readonly outer?: Comparison;
+  readonly depth: number;
+  readonly total: { pairs: number };
+}
+
+/** How often a type may grow from the ones that contain it before it is taken as compared. */
+const MAX_GROWTH = 3;
+/** Pairs compared, and choices between a union's members inside each other, before the answer is no. */
+const MAX_PAIRS = 10_000;
+const MAX_CHOICES = 100;
+
+/** A type can contain larger instantiations of itself without end: a few of them stand for the rest. */
+function isOutgrown(checker: ts.TypeChecker, p: Pair): boolean {
+  let grown = 0;
+  for (let q = p.of; q && grown < MAX_GROWTH; q = q.of) {
+    if (growsFrom(checker, q.a, p.a) && growsFrom(checker, q.b, p.b)) grown++;
+  }
+  return grown >= MAX_GROWTH;
 }
 
 /**
- * The answer to the question `about`, worked out once. A no also drops each
- * yes given since the question was opened, which may rest on it. A type can
- * contain larger instantiations of itself without end (`Tree<T[]>` in
- * `Tree<T>`): once a few of them have been compared, the next is a yes.
+ * Does each of `first` pass `partsOf`, and each pair that it returns as a part? It
+ * returns undefined for one that fails. Pairs wait in a queue: a schema's types
+ * can lie deeper inside each other than the stack.
  */
-function ask(
-  ctx: MacroContext,
-  seen: Asked[],
-  about: Asked["about"],
-  answer: () => boolean
+function everyPair(
+  checker: ts.TypeChecker,
+  first: readonly Pair[],
+  partsOf: (p: Pair, now: Comparison) => readonly Pair[] | undefined,
+  outer?: Comparison
 ): boolean {
-  const before = seen.find((s) => s.about.every((x, i) => x === about[i]));
-  if (before) return before.yes;
-  const open = seen.filter((s) => s.open);
-  if (open.length >= MAX_OPEN_QUESTIONS || seen.length >= MAX_QUESTIONS) return false;
-  const [a, b] = about;
-  const [ofA, ofB] = [genericOf(ctx, a), genericOf(ctx, b)];
-  const alike = open.filter(
-    ({ about: [x, y] }) =>
-      genericOf(ctx, x) === ofA &&
-      genericOf(ctx, y) === ofB &&
-      !isGivenTo(ctx.typeChecker, x, a) &&
-      !isGivenTo(ctx.typeChecker, y, b)
-  );
-  if (ofA && ofB && alike.length >= MAX_NESTED_ALIKE) return true;
-  const asked: Asked = { about, yes: true, open: true };
-  const next = seen.push(asked);
-  const yes = answer();
-  asked.open = false;
-  if (yes) return true;
-  asked.yes = false;
-  seen.push(...seen.splice(next).filter((s) => !s.yes));
-  return false;
+  const now: Comparison = {
+    met: new Map(),
+    failed: outer?.failed ?? new Map(),
+    outer,
+    depth: (outer?.depth ?? 0) + 1,
+    total: outer?.total ?? { pairs: 0 },
+  };
+  const isMet = (p: Pair) => {
+    for (let c: Comparison | undefined = now; c; c = c.outer) if (hasPair(c.met, p)) return true;
+    return false;
+  };
+  const passes = (p: Pair, queue: Pair[]): boolean => {
+    if (hasPair(now.failed, p)) return false;
+    if (isMet(p) || isOutgrown(checker, p)) return true;
+    if (++now.total.pairs > MAX_PAIRS || now.depth > MAX_CHOICES) return false;
+    addPair(now.met, p);
+    const parts = partsOf(p, now);
+    if (parts) queue.push(...parts.map((part) => ({ ...part, of: p })));
+    return parts !== undefined;
+  };
+  const queue = [...first];
+  for (const p of queue) {
+    if (passes(p, queue)) continue;
+    if (first.length === 1) addPair(now.failed, first[0]);
+    return false;
+  }
+  if (outer) for (const pairs of now.met.values()) for (const p of pairs) addPair(outer.met, p);
+  return true;
 }
 
 /** Does code for `own` read every field of `value`, a type that values of `own` pass for? */
-function readsAll(ctx: MacroContext, own: ts.Type, value: ts.Type, seen: Asked[] = []): boolean {
-  if (own === value || isPrimitiveLike(value)) return true;
-  return ask(ctx, seen, [own, value], () => readsParts(ctx, own, value, seen));
-}
-
-/** {@link readsAll} for two types that aren't the same. */
-function readsParts(ctx: MacroContext, own: ts.Type, value: ts.Type, seen: Asked[]): boolean {
+function readsAll(ctx: MacroContext, own: ts.Type, value: ts.Type): boolean {
   const checker = ctx.typeChecker;
-  if (value.isUnion()) return value.types.every((t) => readsAll(ctx, own, t, seen));
-  if (own.isUnion()) {
-    // Only the code for the members that `value` can be reads it.
-    const could = own.types.filter((t) => checker.isTypeAssignableTo(value, t));
-    return could.length > 0
-      ? could.some((t) => readsAll(ctx, t, value, seen))
-      : own.types.every((t) => readsAll(ctx, t, value, seen));
-  }
-  const elements = elementPairs(checker, own, value);
-  if (elements) return elements.every(([a, b]) => readsAll(ctx, a, b, seen));
-  if (isLibType(ctx, value)) {
-    // What a `Map` or a `Set` holds is in its type arguments.
-    const [held, given] = [typeArgumentsOf(checker, own), typeArgumentsOf(checker, value)];
-    return held.length !== given.length || held.every((t, i) => readsAll(ctx, t, given[i], seen));
-  }
-  const indexed = (t: ts.Type) => checker.getIndexInfosOfType(t).length > 0;
-  if (indexed(value) && !indexed(own)) return false;
-  const read = readFields(own);
-  return [...readFields(value)].every(([name, field]) => {
-    const same = read.get(name);
-    return (
-      same !== undefined &&
-      readsAll(ctx, checker.getTypeOfSymbol(same), checker.getTypeOfSymbol(field), seen)
-    );
-  });
+  const partsOf = (pair: Pair, now: Comparison): readonly Pair[] | undefined => {
+    const { a: own, b: value } = pair;
+    if (own === value || isPrimitiveLike(value)) return [];
+    if (value.isUnion()) return value.types.map((b) => ({ a: own, b }));
+    if (own.isUnion()) {
+      // Only the code for the members that `value` can be reads it.
+      const could = own.types.filter((t) => checker.isTypeAssignableTo(value, t));
+      const parts = (could.length > 0 ? could : own.types).map((a) => ({ a, b: value }));
+      if (could.length < 2) return parts;
+      const reads = (p: Pair) => everyPair(checker, [{ ...p, of: pair }], partsOf, now);
+      return parts.some(reads) ? [] : undefined;
+    }
+    const elements = elementPairs(checker, own, value);
+    if (elements) return elements.map(([a, b]) => ({ a, b }));
+    if (isLibType(ctx, value)) {
+      // What a `Map` or a `Set` holds is in its type arguments.
+      const [held, given] = [typeArgumentsOf(checker, own), typeArgumentsOf(checker, value)];
+      return held.length === given.length ? held.map((a, i) => ({ a, b: given[i] })) : [];
+    }
+    const indexed = (t: ts.Type) => checker.getIndexInfosOfType(t).length > 0;
+    if (indexed(value) && !indexed(own)) return undefined;
+    const read = readFields(own);
+    const parts: Pair[] = [];
+    for (const [name, field] of readFields(value)) {
+      const same = read.get(name);
+      if (!same) return undefined;
+      parts.push({ a: checker.getTypeOfSymbol(same), b: checker.getTypeOfSymbol(field) });
+    }
+    return parts;
+  };
+  return everyPair(checker, [{ a: own, b: value }], partsOf);
 }
 
 /**
@@ -2214,8 +2277,7 @@ function sameFields(
   a: ts.Type,
   fileA: ts.SourceFile,
   b: ts.Type,
-  fileB: ts.SourceFile,
-  seen: Asked[] = []
+  fileB: ts.SourceFile
 ): boolean {
   const checker = ctx.typeChecker;
   // An instance for a field is looked up from the file of the derive.
@@ -2223,46 +2285,58 @@ function sameFields(
     const there = contextIn(ctx, file);
     return fieldInstance(there, tc, t, true, true) ?? fieldInstance(there, tc, t, true);
   };
-  const alike = (x: ts.Type, y: ts.Type): boolean => {
-    // `Eq` compares every primitive with `===`.
-    if (isPrimitiveLike(x) && isPrimitiveLike(y)) return x === y || tc === STD_EQ;
-    if (x === y && fileA === fileB) return true;
-    const [p, q] = [splitNullable(ctx, x), splitNullable(ctx, y)];
-    if (p.nullable !== q.nullable) return false;
-    return ask(ctx, seen, [x, y, fileA, fileB], () => {
-      const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
-      if (ofX && ofY) {
-        if (ofX.origin && ofX.origin === ofY.origin) return true;
-        if (!ofX.derivedIn || !ofY.derivedIn || ofX.otherType || ofY.otherType) return false;
-        if (p.base.isUnion() || q.base.isUnion()) return false;
-        return sameFields(ctx, tc, p.base, ofX.derivedIn, q.base, ofY.derivedIn, seen);
-      }
-      // A declaration file doesn't say which instances its derives used, so its
-      // fields are taken by their types. It can't have used one that is written
-      // by hand in a source file.
-      const known = ofX ?? ofY;
-      if (known) {
-        const byHand =
-          !known.derivedIn && known.origin?.getSourceFile().isDeclarationFile === false;
-        return x === y && !byHand && (ofX ? fileB : fileA).isDeclarationFile;
-      }
-      if (x === y && x.isUnion()) return x.types.every((t) => alike(t, t));
-      const elements = elementPairs(checker, p.base, q.base);
-      return elements ? elements.every(([t, u]) => alike(t, u)) : x === y;
-    });
+  /** The pairs of the types of the fields, or undefined if one has a field that the other lacks. */
+  const fieldsOf = (
+    a: ts.Type,
+    fileA: ts.SourceFile,
+    b: ts.Type,
+    fileB: ts.SourceFile
+  ): readonly Pair[] | undefined => {
+    const [ofA, ofB] = [readFields(a), readFields(b)];
+    if (ofA.size !== ofB.size) return undefined;
+    const pairs: Pair[] = [];
+    for (const [name, x] of ofA) {
+      const y = ofB.get(name);
+      if (!y) return undefined;
+      const [tx, ty] = [checker.getTypeOfSymbol(x), checker.getTypeOfSymbol(y)];
+      // Without `undefined` in its type, code for a required field takes no absent one.
+      const optional = ((x.flags ^ y.flags) & ts.SymbolFlags.Optional) !== 0;
+      const takesNone = splitNullable(ctx, tx).nullable || (tc === STD_EQ && isPrimitiveLike(tx));
+      if (optional && !takesNone) return undefined;
+      pairs.push({ a: tx, b: ty, fileA, fileB });
+    }
+    return pairs;
   };
-  const ofA = readFields(a);
-  const ofB = readFields(b);
-  if (ofA.size !== ofB.size) return false;
-  return [...ofA].every(([name, x]) => {
-    const y = ofB.get(name);
-    if (!y) return false;
-    const [tx, ty] = [checker.getTypeOfSymbol(x), checker.getTypeOfSymbol(y)];
-    if (!alike(tx, ty)) return false;
-    // Without `undefined` in its type, code for a required field takes no absent one.
-    const optional = ((x.flags ^ y.flags) & ts.SymbolFlags.Optional) !== 0;
-    return !optional || splitNullable(ctx, tx).nullable || (tc === STD_EQ && isPrimitiveLike(tx));
-  });
+  const partsOf = (pair: Pair): readonly Pair[] | undefined => {
+    const { a: x, b: y } = pair;
+    const [fileA, fileB] = [pair.fileA!, pair.fileB!];
+    const allIf = (same: boolean) => (same ? [] : undefined);
+    // `Eq` compares every primitive with `===`.
+    if (isPrimitiveLike(x) && isPrimitiveLike(y)) return allIf(x === y || tc === STD_EQ);
+    if (x === y && fileA === fileB) return [];
+    const [p, q] = [splitNullable(ctx, x), splitNullable(ctx, y)];
+    if (p.nullable !== q.nullable) return undefined;
+    const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
+    if (ofX && ofY) {
+      if (ofX.origin && ofX.origin === ofY.origin) return [];
+      if (!ofX.derivedIn || !ofY.derivedIn || ofX.otherType || ofY.otherType) return undefined;
+      if (p.base.isUnion() || q.base.isUnion()) return undefined;
+      return fieldsOf(p.base, ofX.derivedIn, q.base, ofY.derivedIn);
+    }
+    // A declaration file doesn't say which instances its derives used, so its
+    // fields are taken by their types. It can't have used one that is written
+    // by hand in a source file.
+    const known = ofX ?? ofY;
+    if (known) {
+      const byHand = !known.derivedIn && known.origin?.getSourceFile().isDeclarationFile === false;
+      return allIf(x === y && !byHand && (ofX ? fileB : fileA).isDeclarationFile);
+    }
+    if (x === y && x.isUnion()) return x.types.map((t) => ({ a: t, b: t, fileA, fileB }));
+    const elements = elementPairs(checker, p.base, q.base);
+    return elements ? elements.map(([a, b]) => ({ a, b, fileA, fileB })) : allIf(x === y);
+  };
+  const fields = fieldsOf(a, fileA, b, fileB);
+  return fields !== undefined && everyPair(checker, fields, partsOf);
 }
 
 /**

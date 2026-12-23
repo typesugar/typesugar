@@ -469,16 +469,58 @@ const result = [U.Eq.equals(x(1), x(1)), U.Eq.equals(x(1), x(2))];`
         )
       ).toEqual([true, false]);
     }
-    // One that is only written deep has an end, which counts.
-    const deep = (innermost: string) => "Box<".repeat(12) + innermost + ">".repeat(12);
-    expect(
-      errorsOf(`interface Box<T> { v: T }
-interface A { kind: "a"; t: ${deep("{ n: number }")} }
+    // Types that are only nested deep have an end, which counts.
+    const names = Array.from({ length: 12 }, (_, i) => `T${i}`);
+    const nested = [
+      ...["Box<", "Readonly<{ v: ", "Box<{ v: ", "Box<[", "{ v: "].map((open) => {
+        const close = [...open].reverse().map((c) => ({ "<": ">", "{": "}", "[": "]" })[c] ?? "");
+        return (end: string) => [open.repeat(12) + end + close.join("").repeat(12), ""];
+      }),
+      (end: string, copy: string) => [
+        `Box<${copy}0>`,
+        names
+          .map((_, i) => `interface ${copy}${i} { v: ${i < 11 ? `Box<${copy}${i + 1}>` : end} }`)
+          .join("\n"),
+      ],
+    ];
+    for (const type of nested) {
+      const [short, shorts] = type("{ n: number }", "S");
+      const [long, longs] = type("{ n: number; note?: string }", "L");
+      expect(
+        errorsOf(`interface Box<T> { v: T }
+${shorts}
+${longs}
+interface A { kind: "a"; t: ${short} }
 /** @impl Eq<A> */
 export const eqA: Eq<A> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
-interface X { kind: "a"; t: ${deep("{ n: number; note?: string }")} }
-/** @derive(Eq) */ type U = X | { kind: "b" };`)
-    ).not.toEqual([]);
+interface X { kind: "a"; t: ${long} }
+/** @derive(Eq) */ type U = X | { kind: "b" };`)[0],
+        long
+      ).toMatch(/^TS9106/);
+    }
+  });
+
+  it("an instance for another type serves a member with a large schema", () => {
+    const size = 60;
+    const schema = (copy: string) =>
+      Array.from(
+        { length: size },
+        (_, i) =>
+          `interface ${copy}${i} { n: number; a?: ${copy}${(i + 1) % size}[]; b?: ${copy}${(i * 7 + 3) % size} }`
+      ).join("\n");
+    expect(
+      outcome(
+        "large-schema",
+        `${schema("P")}
+${schema("Q")}
+interface A { kind: "a"; t: P0 }
+/** @impl Eq<A> */
+export const eqA: Eq<A> = { equals: (a, b) => a.t.n === b.t.n, notEquals: (a, b) => a.t.n !== b.t.n };
+interface X { kind: "a"; t: Q0 }
+/** @derive(Eq) */ type U = X | { kind: "b" };
+const result = [U.Eq.equals({ kind: "a", t: { n: 1 } }, { kind: "a", t: { n: 1 } }), U.Eq.equals({ kind: "a", t: { n: 1 } }, { kind: "a", t: { n: 2 } })];`
+      )
+    ).toEqual([true, false]);
   });
 
   it("an instance for another type that reads all of a union's member still serves it", () => {
