@@ -10,7 +10,8 @@
  * - Newtype erasure: `wrap`, `unwrap`, `newtypeCtor`
  * - Existential types: `@existential`, `packExists`, `useExists`
  * - Opaque modules: `opaqueModule`
- * - Refinement types: `unsafeRefine` (not registered)
+ * - Refinement types: `unsafeRefine`, and the check on unchecked ways into a
+ *   refined type (`refined-routes.ts`)
  * - Type-level arithmetic: `Add`, `Sub`, `Mul`, ... type macros
  * - Phantom state machines: `@phantom`, `stateMachine`
  * - Effect annotations: `@pure`, `@effect`
@@ -28,8 +29,10 @@ import {
   isConstVariable,
   isOwnTarget,
   isSyntheticNode,
+  registerFileCheck,
   withJsDocTag,
 } from "@typesugar/core";
+import { checkRefinedRoutes } from "./refined-routes.js";
 import { checkEffectAnnotations, type EffectAnnotation, type EffectKind } from "./effects.js";
 
 /**
@@ -555,7 +558,7 @@ export const opaqueModuleMacro = defineExpressionMacro({
 });
 
 // ============================================================================
-// refine / unsafeRefine Expression Macros — compile-time validation
+// unsafeRefine Expression Macro
 // ============================================================================
 
 // NOTE (TSP-1): there used to be a `refine` expression macro here, rewriting
@@ -565,25 +568,36 @@ export const opaqueModuleMacro = defineExpressionMacro({
 // the refinement's own method (`Positive.refine(5)`).
 
 /**
- * unsafeRefine macro — bypass validation (escape hatch).
- * The value is cast to the refined type without checking.
- * Use only when you've already validated externally.
+ * `unsafeRefine<T>(value)` compiles to `value`, asserted as `T` so that the
+ * expanded program still type-checks. Without a type argument there is no type
+ * to write down, and the call (an identity function) stays.
  */
 export const unsafeRefineMacro = defineExpressionMacro({
   name: "unsafeRefine",
   module: TYPE_SYSTEM_MODULE,
-  description: "Bypass refinement validation (unsafe escape hatch)",
+  description: "Give a value a refined type without checking it (explicit escape hatch)",
 
   expand(
-    _ctx: MacroContext,
-    _callExpr: ts.CallExpression,
+    ctx: MacroContext,
+    callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    // unsafeRefine(value) => value (identity — the type cast happens at the type level)
-    if (args.length >= 1) {
-      return args[0];
+    if (args.length !== 1) {
+      ctx.reportError(callExpr, "unsafeRefine() expects exactly one argument");
+      return callExpr;
     }
-    return _callExpr;
+    const type = callExpr.typeArguments?.[0];
+    if (!type) return callExpr;
+    const { factory } = ctx;
+    return factory.createParenthesizedExpression(
+      factory.createAsExpression(
+        factory.createAsExpression(
+          args[0],
+          factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)
+        ),
+        type
+      )
+    );
   },
 });
 
@@ -1721,6 +1735,14 @@ export function register(): void {
 
   // Opaque
   globalRegistry.register(opaqueModuleMacro);
+
+  // Refinements
+  globalRegistry.register(unsafeRefineMacro);
+  registerFileCheck({
+    module: TYPE_SYSTEM_MODULE,
+    name: "refined-routes",
+    check: checkRefinedRoutes,
+  });
 
   // Type-level arithmetic
   for (const macro of allTypeMacros) {

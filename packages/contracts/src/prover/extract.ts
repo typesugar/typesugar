@@ -24,7 +24,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import { isSyntheticNode, refinedBrandOf, type MacroContext } from "@typesugar/core";
 import type { TypeFact } from "./type-facts.js";
 import { checksFunctionParameters, mayReceiveWiderValue } from "./receivers.js";
 import {
@@ -154,29 +154,6 @@ export function extractTypeFacts(
 }
 
 /**
- * Is this the `[__refined__]` brand property of `Refined<Base, Brand>`?
- *
- * `__refined__` is declared as a `unique symbol`, so the property's
- * `escapedName` is `__@__refined__@<id>` and `prop.name === "__refined__"`
- * never matched (deep review 2026-10, effect-contracts #7). Identify it by
- * its declaration instead: a property signature with the computed name
- * `[__refined__]` (or, for hand-written shapes, the plain name).
- */
-function isRefinedBrandProperty(prop: ts.Symbol): boolean {
-  for (const decl of prop.getDeclarations() ?? []) {
-    if (!ts.isPropertySignature(decl) && !ts.isPropertyDeclaration(decl)) continue;
-    const name = decl.name;
-    if (ts.isComputedPropertyName(name)) {
-      const expr = name.expression;
-      if (ts.isIdentifier(expr) && expr.text === "__refined__") return true;
-    } else if (ts.isIdentifier(name) && name.text === "__refined__") {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
  * Is `type` a refined type: does it carry the `Refined` brand property with a
  * single string-literal brand? Read through the checker. The brand string
  * itself is not used to find facts (they come from the declaration).
@@ -184,12 +161,8 @@ function isRefinedBrandProperty(prop: ts.Symbol): boolean {
 function isRefinedType(checker: ts.TypeChecker, type: ts.Type, location: ts.Node): boolean {
   // Unions (e.g. an optional `x?: Positive` is `Positive | undefined`) give no
   // fact: the predicate would not hold for the other members.
-  if (type.isUnion()) return false;
-
-  for (const prop of type.getProperties()) {
-    if (!isRefinedBrandProperty(prop)) continue;
-    const propType = checker.getTypeOfSymbolAtLocation(prop, location);
-    return propType.isStringLiteral();
-  }
-  return false;
+  const brand = refinedBrandOf(type);
+  return (
+    brand !== undefined && checker.getTypeOfSymbolAtLocation(brand, location).isStringLiteral()
+  );
 }

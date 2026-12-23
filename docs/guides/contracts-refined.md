@@ -122,15 +122,7 @@ If every constructor of your type freezes its values, say so with `@frozen`. Fre
 
 ### Ways round a refined type
 
-TypeScript allows these with no cast and no error, and the prover does not see them. A check removed on the strength of the type is then wrong. These are the ones we know of; there may be others:
-
-- **Writing through a wider alias.** `const ns: number[] = positives; ns[0] = -5` changes `positives[0]`, which still has type `Positive`. So does `const n: { p: number } = o; n.p = -5` for a property.
-- **A function in a method's place.** A method declared as `scale(by: number)` can be given a function that takes a `Positive`: `const s: Scaler = { scale: take }`, an event handler typed as React types them, or an object that becomes a `Scaler` only later, when its class doesn't say `implements Scaler` or the object literal has no type written for it.
-- **A function called with any arguments**: through the type `Function`, or by `Reflect.apply(take, undefined, [-5])`.
-- **A property that the value's type didn't mention.** With `const mid: { a: number } = raw`, where `raw` also has `p: -5`, `mid` is accepted as an `{ a: number; p?: Positive }`.
-- **`Object.defineProperty(o, "p", { value: -5 })`** and `Object.assign(o, { p: -5 })`.
-- **A getter behind a type that calls it a field**, in a `@frozen` type: `{ readonly size: number }` holding a frozen `Map`, or a class with `get n()` that implements `{ readonly n: number }`. Freezing doesn't fix what the getter reads.
-- **A length read from a tuple that has grown**: after `t.push(3)`, `Vec.tuple(...t)`, `Vec.from([...t])`, and `Vec.from(t)` through a `readonly` alias.
+Casts, `any` and unchecked widening are compile errors. TypeScript allows a few more ways, such as writing through a wider alias (`const ns: number[] = positives; ns[0] = -5`), that nothing finds, and a check removed on the strength of the type is then wrong. The contracts guide lists the ones we know of: [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts).
 
 ## Runtime helpers: `@typesugar/contracts/refined`
 
@@ -138,7 +130,7 @@ TypeScript allows these with no cast and no error, and the prover does not see t
 import { widen, widenTo, VecConstructors, isVec } from "@typesugar/contracts/refined";
 ```
 
-- `widen()`, `widenTo()`: identity casts to a wider refined type.
+- `widen()`, `widenTo()`: convert to a wider refined type at no cost. An error unless `@widens` says that it is wider.
 - `Vec` (the type) and its constructors as `VecConstructors`; `isVec`, `extractVecLength`, `generateVecPredicate`.
 
 These are re-exported from `@typesugar/type-system` (where `VecConstructors` is `Vec`). The deprecated `@typesugar/contracts-refined` package re-exports this subpath unchanged.

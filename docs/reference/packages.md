@@ -376,7 +376,7 @@ npm install @typesugar/type-system
 (Newtype, wrap, unwrap, newtypeCtor);
 
 // Refinement (types; build values with the refinement helpers, not a `refine` macro)
-Refined;
+(Refined, unsafeRefine);
 (Positive, NonNegative, Int, Byte, Port);
 (NonEmpty, Email, Url, Uuid);
 

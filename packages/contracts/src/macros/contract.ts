@@ -35,6 +35,7 @@ import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { constantCondition } from "../prover/constant.js";
 import { tryProve } from "../prover/index.js";
+import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
 import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
 import type { ContractCondition } from "../parser/predicate.js";
@@ -145,7 +146,7 @@ export const contractAttribute = defineAttributeMacro({
           { ...condition, expression: rewritten },
           "postcondition",
           fn,
-          { prove, exclude }
+          { prove, exclude, written: condition.expression }
         );
         if (check) {
           checks.push(check);
@@ -273,19 +274,41 @@ function generateConditionCheck(
   condition: ContractCondition,
   type: "precondition" | "postcondition",
   fn: ts.FunctionDeclaration | ts.MethodDeclaration,
-  opts: { prove: boolean; exclude?: ReadonlySet<string> }
+  opts: {
+    prove: boolean;
+    exclude?: ReadonlySet<string>;
+    /** The condition as written, where `condition` holds a rewritten one. */
+    written?: ts.Expression;
+  }
 ): ts.Statement | undefined {
-  if (!shouldEmitCheck(type)) return undefined;
+  const record = (outcome: ConditionOutcome): void =>
+    recordOutcome(
+      ctx,
+      type === "precondition" ? "requires" : "ensures",
+      fn,
+      opts.written ?? condition.expression,
+      outcome
+    );
+  if (!shouldEmitCheck(type)) {
+    record("stripped");
+    return undefined;
+  }
 
   // Try compile-time proof
   if (opts.prove) {
     const proof = tryProve(ctx, condition, fn, { exclude: opts.exclude });
-    if (proof.proven) return undefined;
+    if (proof.proven) {
+      record(proof);
+      return undefined;
+    }
   }
 
   // Try constant evaluation
   const constant = constantCondition(ctx, condition.expression, fn, opts.exclude);
-  if (constant === true) return undefined;
+  if (constant === true) {
+    record(STATICALLY_TRUE);
+    return undefined;
+  }
   if (constant === false) {
     ctx.reportError(
       condition.expression,
@@ -293,6 +316,7 @@ function generateConditionCheck(
     );
   }
 
+  record("kept");
   const label = type === "precondition" ? "Precondition" : "Postcondition";
   const message = condition.message ?? `${label} failed: ${condition.sourceText}`;
   const errorClass = ctx.ensureImport(

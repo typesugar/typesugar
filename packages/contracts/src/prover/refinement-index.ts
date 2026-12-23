@@ -109,7 +109,14 @@ export interface PredicateTemplate {
   readonly globals: readonly string[];
 }
 
+/** A refined type declared without type parameters, and the type it declares. */
+export interface TaggedRefinement {
+  readonly type: ts.Type;
+  readonly use: RefinementUse;
+}
+
 interface ProgramRefinements {
+  tagged?: readonly TaggedRefinement[];
   readonly byDeclaration: Map<ts.TypeAliasDeclaration, RefinementDeclaration | null>;
   /** Declarations whose problems were already reported. */
   readonly reported: Set<ts.TypeAliasDeclaration>;
@@ -684,6 +691,33 @@ export function getRefinementDeclaration(
 }
 
 /**
+ * Every refined type in the program with `@refinement` or `@widens` tags and
+ * no type parameters. For a type that has lost its alias; found once per
+ * program, by reading the declarations.
+ */
+export function taggedRefinements(program: ts.Program): readonly TaggedRefinement[] {
+  const cache = cacheFor(program);
+  if (cache.tagged) return cache.tagged;
+  const checker = program.getTypeChecker();
+  const found: TaggedRefinement[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isTypeAliasDeclaration(node) && !node.typeParameters && hasRefinementTags(node)) {
+      const refinement = getRefinementDeclaration(program, node);
+      const symbol = checker.getSymbolAtLocation(node.name);
+      if (refinement && symbol) {
+        const type = checker.getDeclaredTypeOfSymbol(symbol);
+        found.push({ type, use: { refinement, args: new Map() } });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const file of program.getSourceFiles()) {
+    if (/@(?:refinement|widens|decidable)\b/.test(file.text)) visit(file);
+  }
+  return (cache.tagged = found);
+}
+
+/**
  * The problems of `refinement` not yet reported for `program`; marks them
  * reported, so each declaration's problems surface once per program.
  */
@@ -900,6 +934,7 @@ export function refinementFacts(
       facts.push({
         variable,
         predicate,
+        source: "refined-parameter",
         ...(isPlain ? {} : { valueTypes }),
         refinement: refinement.name,
         decidability: refinement.decidability,

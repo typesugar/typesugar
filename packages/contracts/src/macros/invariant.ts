@@ -33,6 +33,7 @@ import {
   type AttributeTarget,
 } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
+import { recordOutcome } from "./report.js";
 import { checkConditionPurity, reportTo, selfSubject } from "../parser/purity.js";
 import {
   bodyLabels,
@@ -75,7 +76,9 @@ export const invariantAttribute = defineAttributeMacro({
     );
 
     // If invariants are stripped, just remove the decorator
-    if (!shouldEmitCheck("invariant")) {
+    const emitted = shouldEmitCheck("invariant");
+    recordOutcome(ctx, "invariant", target, args[0], emitted ? "kept" : "stripped");
+    if (!emitted) {
       return stripDecorator(ctx, target, decorator);
     }
 

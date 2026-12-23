@@ -175,6 +175,7 @@ export function add(a: Big, b: One): bigint { requires: { a + b >= 9007199254740
 export function order(a: Big): bigint { requires: { a > 9007199254740000; } return a; }
 `,
   "keeps-proving.ts": `${HEADER}
+import { Positive as Checked } from "@typesugar/type-system";
 type Bounds = { readonly lo: number; readonly hi: number; readonly tag?: "a" | "b" };
 /**
  * @refinement $.lo <= $.hi && $.tag !== "b"

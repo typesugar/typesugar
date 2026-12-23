@@ -141,8 +141,17 @@ const atMost5 = MaxLength<number, 5>(5);
 const short = atMost5.refine([1, 2, 3]); // Refined<number[], "MaxLength<5>">
 ```
 
-There is no `unsafeRefine` escape hatch in 1.0 (it is neither exported nor
-registered as a macro).
+A cast to a refined type (`5 as Port`) checks nothing, so it is an error, and so is `any` where a refined type is expected. Where you know that the value is right, say so with `unsafeRefine`, which compiles to the value alone:
+
+```typescript
+import type { AddressInfo } from "node:net";
+import { unsafeRefine, type Port } from "@typesugar/type-system";
+
+const { port } = server.address() as AddressInfo;
+const actual = unsafeRefine<Port>(port); // the OS chose it
+```
+
+The contracts prover removes checks that a refined type implies, so [what it trusts](/guides/contracts#what-a-removed-check-trusts) lists every use of `unsafeRefine`.
 
 ### Higher-Kinded Types (HKT)
 
