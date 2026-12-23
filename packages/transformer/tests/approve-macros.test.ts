@@ -222,7 +222,7 @@ describe("runApproveMacros (PEP-055 CLI)", () => {
     writeFixturePackage(path.join(tmpDir, "node_modules"), "facade-pkg", { typesugar: { macros } });
     const entry = path.join(tmpDir, "src", "index.ts");
     fs.writeFileSync(entry, `import "facade-pkg";\n`);
-    const described = `facade-pkg (its "typesugar.macros" names no valid package)`;
+    const described = `facade-pkg (its "typesugar.macros" is not a package name: look at its package.json)`;
     const program = ts.createProgram([entry], {});
     expect(() => loadMacroPackages(program)).toThrow(
       `have not been approved:\n  - ${described}\n\nRun`

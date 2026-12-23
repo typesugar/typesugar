@@ -187,7 +187,7 @@ export function describeMacroPackage(pkg: string, macrosIn: ReadonlyMap<string, 
   const isName = /^(?=.{1,214}$)(@[\w.~-]+\/)?[\w.~-]+$/.test(other);
   return isName
     ? `${pkg} (runs the macros of ${other})`
-    : `${pkg} (its "typesugar.macros" names no valid package)`;
+    : `${pkg} (its "typesugar.macros" is not a package name: look at its package.json)`;
 }
 
 // ============================================================================
