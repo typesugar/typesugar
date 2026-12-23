@@ -481,6 +481,31 @@ const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("
     expect(errorsIn("second", files, ["main.ts", "a.ts"])).toEqual([]);
   });
 
+  it("a type's own derive wins over the instance of a type of the same shape", () => {
+    const files = {
+      "team.ts": `/** @derive(Eq) */ export interface Team { id: number }`,
+      "a.ts": `import { Team } from "./team.js";
+/** @derive(Eq) */ export interface User { id: number }
+/** @derive(Eq) */ export interface P { kind: "held"; from: "p"; by: User }
+/** @derive(Eq) */ export interface Group { team: Team }`,
+      "main.ts": `import { P, User } from "./a.js";
+/** @derive(Eq) */ interface Q { kind: "held"; from: "q"; by: User }
+/** @derive(Eq) */ export type U = P | Q | { kind: "open" };`,
+    };
+    expect(errorsIn("own-first", files, ["team.ts", "a.ts", "main.ts"])).toEqual([]);
+    expect(errorsIn("own-later", files, ["main.ts", "a.ts", "team.ts"])).toEqual([]);
+    expect(
+      outcome(
+        "own-below",
+        `/** @derive(Eq) */ interface Team { id: number }
+/** @derive(Eq) */ interface Group { by: User; team: Team }
+/** @derive(Eq) */ interface User { id: number; name?: string }
+const by = (name: string): Group => ({ by: { id: 1, name }, team: { id: 1 } });
+const result = [Group.Eq.equals(by("a"), by("a")), Group.Eq.equals(by("a"), by("b"))];`
+      )
+    ).toEqual([true, false]);
+  });
+
   it("members from declaration files, which hide the instances they use, are taken by their types", () => {
     const declared = (T: string, field: string) => `import type { Json } from "./json.js";
 /** @derive(Eq) */ export interface ${T} { kind: "held"; from: "${T}"; v: ${field} }

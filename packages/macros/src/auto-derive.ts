@@ -1781,6 +1781,17 @@ function fieldInstance(
   exact = false
 ): FieldInstance | undefined {
   const base = exact ? t : splitNullable(ctx, t).base;
+  const companion = (): FieldInstance | undefined => {
+    const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
+    const name = (base.aliasSymbol ?? base.symbol)?.name;
+    if (!derive || !name || !IDENT_RE.test(name)) return undefined;
+    const derivedIn = derive.decl.getSourceFile();
+    if (derivedIn.fileName !== ctx.sourceFile.fileName && !valueImportOf(ctx.sourceFile, name)) {
+      return undefined;
+    }
+    if (!probe) deriveState.scopeDependence++;
+    return { ref: `${name}.${derive.member}`, derivedIn, origin: derive.decl };
+  };
   try {
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
@@ -1790,6 +1801,9 @@ function fieldInstance(
         declaredFor !== undefined &&
         servesAnotherType(ctx.typeChecker, base, declaredFor, failed) &&
         !isDefaultInstantiation(ctx.typeChecker, base, declaredFor, failed);
+      // The type's own derive wins, also while it hasn't been expanded.
+      const own = other ? companion() : undefined;
+      if (own) return own;
       const from = {
         origin: origin ?? declaresDerive(ctx, declaredFor ?? base, fieldTypeclassRef(tc))?.decl,
         derivedIn:
@@ -1809,16 +1823,7 @@ function fieldInstance(
         `(${e instanceof Error ? e.message : String(e)}); trying the @derive companion instead.`
     );
   }
-  const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
-  const name = (base.aliasSymbol ?? base.symbol)?.name;
-  if (derive && name && IDENT_RE.test(name)) {
-    const derivedIn = derive.decl.getSourceFile();
-    if (derivedIn.fileName === ctx.sourceFile.fileName || valueImportOf(ctx.sourceFile, name)) {
-      if (!probe) deriveState.scopeDependence++;
-      return { ref: `${name}.${derive.member}`, derivedIn, origin: derive.decl };
-    }
-  }
-  return undefined;
+  return companion();
 }
 
 function printRef(e: ts.Expression): string {
