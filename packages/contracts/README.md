@@ -51,8 +51,8 @@ loop is then skipped for every array that is frozen.
 A call that is known to break a `requires:` is then a compile error too: `clamp(level, 100, 0)`, where `clamp` requires
 `lo <= hi`. A test that breaks one on purpose has `// @ts-expect-error` on the line above the call.
 
-`laws(instance, lawGenerator, { mode: "property-test", arbitrary })` in a test file becomes one test per law, such as the
-associativity of a `combine`.
+`laws(instance, lawGenerator, { arbitrary })` in a test file adds one test per law, such as the associativity of a
+`combine`.
 
 Conditions must be pure: one that assigns, or calls a function not marked `@pure`, is a compile error.
 

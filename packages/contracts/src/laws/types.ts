@@ -7,7 +7,7 @@
  *
  * @example
  * ```typescript
- * import { type Law, type LawSet } from "@typesugar/contracts/laws";
+ * import { type Law, type LawSet } from "@typesugar/contracts";
  *
  * // Define laws for a custom Cache interface
  * interface Cache<K, V> {
@@ -335,7 +335,7 @@ export function filterByHint(laws: LawSet, hint: ProofHint): LawSet {
 // ============================================================================
 
 /**
- * Options for the `@laws` attribute macro and the `laws()` runtime stub.
+ * Options for the `@laws` attribute macro.
  * Defined here (runtime-pure) so both the `.` entry and the `./macros` entry
  * can share it without pulling `typescript` into the runtime entry.
  */
@@ -356,10 +356,21 @@ export interface LawsDecoratorOptions {
  * Options for `laws(instance, lawGenerator, options)`. `Aux` is what the law
  * generator takes after the instance: `eq` is required when it takes one.
  */
-export type LawsOptions<Aux extends unknown[] = []> = Pick<
-  LawsDecoratorOptions,
-  "mode" | "onUndecidable" | "iterations"
-> & {
+export type LawsOptions<Aux extends unknown[] = []> = {
   /** Makes the values every law is tested with */
   arbitrary: Pick<Arbitrary<unknown>, "arbitrary">;
+  /** How many times each law is tested (100 by default) */
+  iterations?: number;
 } & ([] extends Aux ? { eq?: Aux[0] } : { eq: Aux[0] });
+
+/**
+ * {@link LawsOptions} as the parameter of `laws()`. While TypeScript has not
+ * inferred `Aux` (`unknown[]`), any options do, so that a mistake in them is
+ * reported on them and not on the generator. A generator that takes more than
+ * the instance and one argument can't be called.
+ */
+export type LawsCallOptions<Aux extends unknown[]> = unknown[] extends Aux
+  ? unknown
+  : Aux extends [unknown, unknown, ...unknown[]]
+    ? never
+    : LawsOptions<Aux>;

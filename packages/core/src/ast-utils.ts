@@ -149,6 +149,22 @@ export function hasSourceText(node: ts.Node): boolean {
   return !isSyntheticNode(node) && ts.isParseTreeNode(node);
 }
 
+/**
+ * Whether `name` at `at` is a function that the file imports or declares, so
+ * that generated code can use the name there. False for a global. An import
+ * whose types are missing counts: the name is still the file's own.
+ */
+export function ownFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
+  const parsed = ts.getParseTreeNode(at);
+  const location = parsed && !isSyntheticNode(parsed) ? parsed : ctx.sourceFile;
+  const checker = ctx.typeChecker;
+  const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  const symbol = checker.resolveName(name, location, meaning, /* excludeGlobals */ true);
+  if (!symbol || symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
+  const type = checker.getTypeOfSymbolAtLocation(symbol, location);
+  return (type.flags & ts.TypeFlags.Any) !== 0 || type.getCallSignatures().length > 0;
+}
+
 // =============================================================================
 // forEachDescendant — whole-tree walks without one stack frame per level
 // =============================================================================

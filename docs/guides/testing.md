@@ -119,15 +119,17 @@ testCases(testIsBlank, [
   ["  ", true],
 ]);
 
-// Expands to:
-// it('testIsBlank (case #1: input="", expected=true)', () => testIsBlank("", true))
-// it('testIsBlank (case #2: input="hello", expected=false)', () => testIsBlank("hello", false))
-// it('testIsBlank (case #3: input=" ", expected=true)', ...)  (whitespace in the title is collapsed)
+// testIsBlank (case #1: input="", expected=true)
+// testIsBlank (case #2: input="hello", expected=false)
+// testIsBlank (case #3: input=" ", expected=true)      (whitespace in the title is collapsed)
 ```
 
-TypeScript checks every value against its parameter. The test function can be `async`, and can be written in the call.
-Write the cases in the call too: a list from a variable is a compile error, because the titles are made when the code
-compiles. The tests call a global `it` (vitest with `globals: true`, or jest) or one the file imports.
+TypeScript checks every value against its parameter. The test function can be `async`, and can be written in the call. The
+cases can come from a variable or a spread; their titles then show the values without the parameters' names. An empty list is
+an error.
+
+The tests use the `it` that the file imports, or else a global one (vitest with `globals: true`, or jest). Without the
+transformer they need the global one, and their titles have no parameter names.
 
 The decorator form takes each case as an object, matched to the parameters by name. TypeScript doesn't allow a decorator
 on a function, so plain `tsc` reports TS1206 for it.

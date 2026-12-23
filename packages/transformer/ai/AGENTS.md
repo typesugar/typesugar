@@ -80,6 +80,8 @@ class Point {
 | `summon<Eq<Point>>()`      | Retrieves an instance at a call site.                                                          |
 | `match(value)...`          | Pattern matching (see below).                                                                  |
 | `/** @typeclass */`        | Declares a new typeclass.                                                                      |
+| `testCases(test, [[…]])`   | In a test file: runs `test` once per list of arguments, each as its own test.                  |
+| `laws(value, laws, {…})`   | In a test file: tests that `value` obeys a set of laws, one test per law.                      |
 
 **Derived instances are reached through the type's companion**, not through a
 global registry:

@@ -1127,8 +1127,8 @@ registerAlgebraicRule({
 
 ## Testing Laws of an Instance
 
-`laws(instance, lawGenerator, options)` tests that a value obeys a set of laws. In a test file, it becomes a `describe`
-block with one test per law:
+`laws(instance, lawGenerator, options)` tests that a value obeys a set of laws. Call it in a test file: it adds a `describe`
+block with one test per law.
 
 ```typescript
 import { laws, defineLaw } from "@typesugar/contracts";
@@ -1149,25 +1149,25 @@ const semigroupLaws = <A>(S: Semigroup<A>, equals: (a: A, b: A) => boolean) => [
 const sum: Semigroup<number> = { combine: (x, y) => x + y };
 
 laws(sum, semigroupLaws, {
-  mode: "property-test",
   eq: (a, b) => a === b,
   arbitrary: { arbitrary: () => Math.floor(Math.random() * 100) },
 });
 // describe("sum laws") > it("satisfies associativity")
 ```
 
-| Option       | Meaning                                                                                         |
-| ------------ | ----------------------------------------------------------------------------------------------- |
-| `mode`       | `"property-test"` generates the tests. Without a mode, or with `false`, the call leaves no code |
-| `arbitrary`  | Its `arbitrary()` method makes the values that a law is tested with                             |
-| `eq`         | Passed to the law generator as its second argument; required when the generator takes one       |
-| `iterations` | How many times each law is tested                                                               |
+| Option       | Meaning                                                                                   |
+| ------------ | ----------------------------------------------------------------------------------------- |
+| `arbitrary`  | Its `arbitrary()` method makes the values that a law is tested with                       |
+| `eq`         | Passed to the law generator as its second argument; required when the generator takes one |
+| `iterations` | How many times each law is tested; 100 by default                                         |
 
-Write the options in the call: they are read when the code compiles. The tests use a global `describe` and `it` (vitest
-with `globals: true`, or jest) or ones the file imports.
+The tests use the `describe` and `it` that the file imports, or else global ones (vitest with `globals: true`, or jest).
+Without the transformer they need the global ones, and the title has the law generator's name instead of the instance's.
+The call throws when there is nothing to test with: no `describe` or `it`, no laws, or no `arbitrary()`.
 
-`@laws(semigroupLaws, { … })` on the declaration of the instance does the same, but TypeScript doesn't allow a decorator on
-a `const`, so plain `tsc` reports TS1206 for it.
+`@laws(semigroupLaws, { mode: "property-test", … })` on the declaration of the instance generates the same tests, but
+TypeScript doesn't allow a decorator on a `const`, so plain `tsc` reports TS1206 for it. Without a `mode`, the decorator
+leaves no code.
 
 ## Refinement Types
 

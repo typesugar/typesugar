@@ -8,8 +8,8 @@
  * ## Usage
  *
  * ```typescript
- * import { laws } from "@typesugar/contracts/laws";
- * import type { Law, LawSet } from "@typesugar/contracts/laws";
+ * import { laws } from "@typesugar/contracts";
+ * import type { Law, LawSet } from "@typesugar/contracts";
  *
  * // Define laws for your interface
  * function cacheLaws<K, V>(cache: Cache<K, V>, eq: Eq<V>): LawSet {
@@ -27,12 +27,13 @@
  * laws(myCache, cacheLaws, { eq: eqNumber, arbitrary: arbKeyOrValue });
  * ```
  *
- * `@laws(cacheLaws, { … })` on the declaration does the same. A decorator on a
- * `const` is not valid TypeScript, so the call is the form for one (PEP-070 D2).
+ * The call is a real function that registers the tests (PEP-070 D2).
+ * `@laws(cacheLaws, { mode: "property-test", … })` on the declaration generates
+ * them instead. A decorator on a `const` is not valid TypeScript.
  *
  * ## Configuration
  *
- * The macro reads from `laws.mode` config:
+ * The decorator reads from `laws.mode` config:
  * - `false` (default): Erased completely
  * - `"compile-time"`: Static verification via prover
  * - `"property-test"`: Generate forAll() tests
@@ -42,10 +43,10 @@
 
 import * as ts from "typescript";
 import {
-  createRemoveExpression,
   defineAttributeMacro,
   defineExpressionMacro,
   globalRegistry,
+  ownFunctionInScope,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import type { VerificationMode, UndecidableAction, LawsDecoratorOptions } from "../laws/types.js";
@@ -131,61 +132,35 @@ export const lawsAttribute = defineAttributeMacro({
 // laws(instance, lawGenerator, options) Expression Macro
 // ============================================================================
 
+/**
+ * The function itself registers the tests; this adds, as its last argument,
+ * what a function can't know: the file's own `describe` and `it`, and the
+ * instance as written, for the title.
+ */
 export const lawsMacro = defineExpressionMacro({
   name: "laws",
   module: "@typesugar/contracts",
-  cacheable: false, // the expansion depends on the laws config
-  description: "Verify algebraic laws for a value",
+  cacheable: false, // depends on the names in scope at the call
+  description: "Test that a value obeys a set of laws",
 
   expand(
     ctx: MacroContext,
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    const [instance, lawGenExpr, optionsExpr] = args;
-    // `laws(lawGenerator, options?)` is the decorator: its second argument is no function.
-    if (!lawGenExpr) return callExpr;
-    if (
-      !optionsExpr &&
-      ctx.typeChecker.getTypeAtLocation(lawGenExpr).getCallSignatures().length === 0
-    ) {
-      return callExpr;
-    }
-    if (optionsExpr && !ts.isObjectLiteralExpression(optionsExpr)) {
-      ctx.reportError(
-        optionsExpr,
-        "laws() reads its options when it compiles, so write them in the call: " +
-          "laws(myInstance, myLaws, { arbitrary: arbMyType })"
-      );
-      return callExpr;
-    }
-
-    const config = getLawsConfig();
-    const generatorArgs = args.slice(1);
-    const options = parseOptions(ctx, generatorArgs);
-    const mode = options.mode ?? config.mode;
-    const targetName = safeText(instance).replace(/\s+/g, " ");
-    if (mode === "compile-time") {
-      reportCompileTimeMode(ctx, callExpr, "laws()", targetName);
-    } else if (mode === "property-test") {
-      const arbitrary = findOptionExpr(generatorArgs, "arbitrary");
-      if (arbitrary) {
-        const optionExprs = { arbitrary, eq: findOptionExpr(generatorArgs, "eq") };
-        return describeLaws(ctx, instance, {
-          targetName,
-          lawGenExpr,
-          options,
-          config,
-          optionExprs,
-        });
-      }
-      ctx.reportError(
-        callExpr,
-        "laws() in property-test mode requires an 'arbitrary' option. " +
-          "Example: laws(myInstance, myLaws, { arbitrary: arbMyType })"
-      );
-    }
-    return createRemoveExpression(ctx.factory);
+    // Fewer arguments are the decorator's, or an error the function throws;
+    // four are this macro's own output.
+    if (args.length !== 3 || args.some(ts.isSpreadElement)) return callExpr;
+    const f = ctx.factory;
+    const context: ts.ObjectLiteralElementLike[] = (["describe", "it"] as const)
+      .filter((name) => ownFunctionInScope(ctx, callExpr, name))
+      .map((name) => f.createShorthandPropertyAssignment(name));
+    const name = safeText(args[0]).replace(/\s+/g, " ");
+    context.push(f.createPropertyAssignment("name", f.createStringLiteral(name)));
+    return f.updateCallExpression(callExpr, callExpr.expression, callExpr.typeArguments, [
+      ...args,
+      f.createObjectLiteralExpression(context),
+    ]);
   },
 });
 
@@ -216,24 +191,20 @@ function findOptionExpr(args: readonly ts.Expression[], key: string): ts.Express
   return undefined;
 }
 
-function reportCompileTimeMode(ctx: MacroContext, at: ts.Node, form: string, name: string): void {
-  // Compile-time law verification is not implemented. The old expansion
-  // emitted a runtime IIFE that called the law generator at module load and
-  // verified nothing; say so instead of pretending (deep review 2026-10).
-  ctx.reportWarning(
-    at,
-    `${form} compile-time mode is not implemented: no laws were verified for ` +
-      `${name}. Use mode "property-test", or verifyLaws() from a test.`
-  );
-}
-
 function expandCompileTime(
   ctx: MacroContext,
   target: ts.Declaration,
   decorator: ts.Decorator,
   expCtx: ExpansionContext
 ): ts.Node[] {
-  reportCompileTimeMode(ctx, decorator, "@laws", expCtx.targetName);
+  // Compile-time law verification is not implemented. The old expansion
+  // emitted a runtime IIFE that called the law generator at module load and
+  // verified nothing; say so instead of pretending (deep review 2026-10).
+  ctx.reportWarning(
+    decorator,
+    `@laws compile-time mode is not implemented: no laws were verified for ` +
+      `${expCtx.targetName}. Use mode "property-test", or verifyLaws() from a test.`
+  );
   return [stripDecorator(ctx, target, decorator)];
 }
 
@@ -243,30 +214,17 @@ function expandPropertyTest(
   decorator: ts.Decorator,
   expCtx: ExpansionContext
 ): ts.Node[] {
-  if (!expCtx.optionExprs.arbitrary) {
+  const { targetName, lawGenExpr, options, config, optionExprs } = expCtx;
+  const iterations = options.iterations ?? config.iterations;
+
+  if (!optionExprs.arbitrary) {
     ctx.reportError(
       decorator,
       "@laws in property-test mode requires an 'arbitrary' option. " +
-        "Example: @laws(myLaws, { arbitrary: arbMyType })"
+        'Example: @laws(myLaws, { mode: "property-test", arbitrary: arbMyType })'
     );
     return [stripDecorator(ctx, target, decorator)];
   }
-
-  return [
-    stripDecorator(ctx, target, decorator),
-    ctx.factory.createExpressionStatement(
-      describeLaws(ctx, ctx.factory.createIdentifier(expCtx.targetName), expCtx)
-    ),
-  ];
-}
-
-/** The `describe` call that tests the laws of `instance`; `optionExprs.arbitrary` is set. */
-function describeLaws(
-  ctx: MacroContext,
-  instance: ts.Expression,
-  { targetName, lawGenExpr, options, config, optionExprs }: ExpansionContext
-): ts.CallExpression {
-  const iterations = options.iterations ?? config.iterations;
 
   // Built with ts.factory (CLAUDE.md: no string codegen):
   //
@@ -277,7 +235,7 @@ function describeLaws(
   //       for (let _i = 0; _i < N; _i++) {
   //         const _args = [];
   //         for (let _j = 0; _j < _law.arity; _j++) _args.push(arb.arbitrary());
-  //         if (!_law.check(..._args))
+  //         if (!(_law.check as (...args: unknown[]) => boolean)(..._args))
   //           throw new Error(`Law '${_law.name}' failed for: ${JSON.stringify(_args)}`);
   //       }
   //     });
@@ -320,7 +278,7 @@ function describeLaws(
   const pushArb = f.createExpressionStatement(
     f.createCallExpression(f.createPropertyAccessExpression(argsId, "push"), undefined, [
       f.createCallExpression(
-        f.createPropertyAccessExpression(optionExprs.arbitrary!, "arbitrary"),
+        f.createPropertyAccessExpression(optionExprs.arbitrary, "arbitrary"),
         undefined,
         []
       ),
@@ -356,9 +314,29 @@ function describeLaws(
       countedLoop(jId, f.createPropertyAccessExpression(lawId, "arity"), pushArb),
       f.createIfStatement(
         f.createLogicalNot(
-          f.createCallExpression(f.createPropertyAccessExpression(lawId, "check"), undefined, [
-            f.createSpreadElement(argsId),
-          ])
+          f.createCallExpression(
+            // The cast is for laws with typed parameters.
+            f.createParenthesizedExpression(
+              f.createAsExpression(
+                f.createPropertyAccessExpression(lawId, "check"),
+                f.createFunctionTypeNode(
+                  undefined,
+                  [
+                    f.createParameterDeclaration(
+                      undefined,
+                      f.createToken(ts.SyntaxKind.DotDotDotToken),
+                      "args",
+                      undefined,
+                      f.createArrayTypeNode(f.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword))
+                    ),
+                  ],
+                  f.createKeywordTypeNode(ts.SyntaxKind.BooleanKeyword)
+                )
+              )
+            ),
+            undefined,
+            [f.createSpreadElement(argsId)]
+          )
         ),
         failure
       ),
@@ -373,27 +351,31 @@ function describeLaws(
       arrow([countedLoop(iId, f.createNumericLiteral(iterations), iteration)]),
     ])
   );
-  return f.createCallExpression(id("describe"), undefined, [
-    f.createStringLiteral(`${targetName} laws`),
-    arrow([
-      f.createVariableStatement(
-        undefined,
-        constDecl(
+  const describeCall = f.createExpressionStatement(
+    f.createCallExpression(id("describe"), undefined, [
+      f.createStringLiteral(`${targetName} laws`),
+      arrow([
+        f.createVariableStatement(
+          undefined,
+          constDecl(
+            lawsId,
+            f.createCallExpression(lawGenExpr, undefined, [
+              id(targetName),
+              ...(optionExprs.eq ? [optionExprs.eq] : []),
+            ])
+          )
+        ),
+        f.createForOfStatement(
+          undefined,
+          f.createVariableDeclarationList([f.createVariableDeclaration(lawId)], ts.NodeFlags.Const),
           lawsId,
-          f.createCallExpression(lawGenExpr, undefined, [
-            instance,
-            ...(optionExprs.eq ? [optionExprs.eq] : []),
-          ])
-        )
-      ),
-      f.createForOfStatement(
-        undefined,
-        f.createVariableDeclarationList([f.createVariableDeclaration(lawId)], ts.NodeFlags.Const),
-        lawsId,
-        f.createBlock([itCall], true)
-      ),
-    ]),
-  ]);
+          f.createBlock([itCall], true)
+        ),
+      ]),
+    ])
+  );
+
+  return [stripDecorator(ctx, target, decorator), describeCall];
 }
 
 // ============================================================================

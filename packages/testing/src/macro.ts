@@ -24,6 +24,7 @@ import {
   globalRegistry,
   hasSourceText,
   isSyntheticNode,
+  ownFunctionInScope,
   writtenFormOf,
   type MacroContext,
   type AttributeTarget,
@@ -550,20 +551,40 @@ function parameterNames(ctx: MacroContext, test: ts.Expression): Array<string | 
     p && ts.isParameter(p) && ts.isIdentifier(p.name) && !p.dotDotDotToken
       ? p.name.text
       : undefined;
-  if (ts.isArrowFunction(test) || ts.isFunctionExpression(test)) return test.parameters.map(nameOf);
+  if (ts.isArrowFunction(test) || ts.isFunctionExpression(test)) {
+    // A `this` parameter takes no argument.
+    return test.parameters.map(nameOf).filter((name) => name !== "this");
+  }
   if (isSyntheticNode(test)) return [];
   const [signature] = ctx.typeChecker.getTypeAtLocation(test).getCallSignatures();
   return signature?.getParameters().map((p) => nameOf(p.valueDeclaration)) ?? [];
 }
 
+/** `e` as an array literal, through parentheses, `as`, `satisfies` and `<T>`. */
+function asArrayLiteral(e: ts.Expression): ts.ArrayLiteralExpression | undefined {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isSatisfiesExpression(e) ||
+    ts.isTypeAssertionExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return ts.isArrayLiteralExpression(e) ? e : undefined;
+}
+
+const hasSpread = (list: ts.ArrayLiteralExpression) => list.elements.some(ts.isSpreadElement);
+
 /**
- * `testCases(test, [[…], […]])`: the call form of `@testCases` (PEP-070 D2),
- * one `it()` per list of arguments, with the title the decorator gives it.
+ * `testCases(test, [[…], […]])`: the call form of `@testCases` (PEP-070 D2).
+ * The function itself registers the tests; this adds, as its last argument,
+ * what a function can't know: the file's own `it`, and a title for each case
+ * written in the call, as the decorator gives it.
  */
 export const testCasesMacro = defineExpressionMacro({
   name: "testCases",
   module: "@typesugar/testing",
-  cacheable: false, // reads the parameter names from the function's declaration
+  cacheable: false, // depends on the names in scope, and on the function's declaration
   description: "Run a test function once per list of arguments, each as its own test",
 
   expand(
@@ -571,63 +592,44 @@ export const testCasesMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    // `testCases([...])` is the decorator.
-    if (args.length < 2) return callExpr;
+    // One argument is the decorator, three are this macro's own output.
+    if (args.length !== 2 || args.some(ts.isSpreadElement)) return callExpr;
     const [test, cases] = args;
-    const usage = 'write them in the call: testCases(testIsBlank, [["", true], ["a", false]])';
-    if (!ts.isArrayLiteralExpression(cases)) {
-      ctx.reportError(cases, `testCases() reads the cases when it compiles, so ${usage}`);
-      return callExpr;
-    }
     const f = ctx.factory;
-    const named =
-      ts.isIdentifier(test) || (ts.isPropertyAccessExpression(test) && ts.isIdentifier(test.name));
-    const name = ts.isIdentifier(test)
-      ? test.text
-      : ts.isPropertyAccessExpression(test)
-        ? test.name.text
-        : ts.isFunctionExpression(test) && test.name
-          ? test.name.text
-          : "anonymous";
-    const callee = named ? test : ctx.generateUniqueName("test");
-    const params = parameterNames(ctx, test);
-    const statements: ts.Statement[] = named
-      ? []
-      : [constStatement(f, callee as ts.Identifier, test)];
-
-    cases.elements.forEach((values, i) => {
-      if (!ts.isArrayLiteralExpression(values) || values.elements.some(ts.isSpreadElement)) {
-        ctx.reportError(
-          values,
-          `testCases(): case #${i + 1} must be a list of arguments; ${usage}`
-        );
-        return;
+    const context: ts.ObjectLiteralElementLike[] = [];
+    if (ownFunctionInScope(ctx, callExpr, "it")) {
+      context.push(f.createShorthandPropertyAssignment("it"));
+    }
+    const list = asArrayLiteral(cases);
+    // After a spread, a case's number isn't its place in the list.
+    if (list && !hasSpread(list)) {
+      const named = ts.isIdentifier(test)
+        ? test
+        : ts.isPropertyAccessExpression(test) || ts.isFunctionExpression(test)
+          ? test.name
+          : undefined;
+      const name = named?.text ?? "anonymous";
+      const params = parameterNames(ctx, test);
+      const titles = list.elements.map((written, i) => {
+        const values = asArrayLiteral(written);
+        return values && !hasSpread(values)
+          ? caseTitle(
+              ctx,
+              name,
+              i,
+              values.elements.map((v, j) => [params[j], v] as const)
+            )
+          : undefined;
+      });
+      if (titles.some((t) => t !== undefined)) {
+        context.push(f.createPropertyAssignment("titles", dataToExpression(f, titles)));
       }
-      // it("<fn> (case #<n>: <label>)", () => fn(<values>))
-      const title = caseTitle(
-        ctx,
-        name,
-        i,
-        values.elements.map((v, j) => [params[j], v] as const)
-      );
-      const run = f.createArrowFunction(
-        undefined,
-        undefined,
-        [],
-        undefined,
-        f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-        f.createCallExpression(callee, undefined, values.elements)
-      );
-      statements.push(
-        f.createExpressionStatement(
-          f.createCallExpression(f.createIdentifier("it"), undefined, [
-            f.createStringLiteral(title),
-            run,
-          ])
-        )
-      );
-    });
-    return iife(f, statements);
+    }
+    if (context.length === 0) return callExpr;
+    return f.updateCallExpression(callExpr, callExpr.expression, callExpr.typeArguments, [
+      ...args,
+      f.createObjectLiteralExpression(context),
+    ]);
   },
 });
 

@@ -216,6 +216,7 @@ export {
   stripDecorator,
   isSyntheticNode,
   hasSourceText,
+  ownFunctionInScope,
   stripPositions,
   stripCommentsDeep,
   cloneWithoutPositions,

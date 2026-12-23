@@ -1,10 +1,11 @@
 /**
- * `testCases(test, cases)`, the call form of `@testCases` (PEP-070 D2): the
- * same tests with the same titles as the decorator. The expansion is run, and
- * the source as written goes through plain TypeScript.
+ * `testCases(test, cases)`, the call form of `@testCases` (PEP-070 D2): a
+ * function that registers the tests, given titles and the file's own `it` by
+ * the macro. Expanded code is run, and the source as written goes through
+ * plain TypeScript.
  */
 
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, afterEach } from "vitest";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { transformCode } from "@typesugar/transformer";
@@ -18,19 +19,25 @@ function expand(source: string) {
   return { code: r.code, errors: r.diagnostics.map((d) => d.message) };
 }
 
-/** Run `code` with an `it` that records each test. */
+type Tests = Array<{ name: string; fn: () => unknown }>;
+const recorder = (tests: Tests) => (name: string, fn: () => unknown) => tests.push({ name, fn });
+
+/** Run `code`, recording the tests given to the global `it` and to vitest's. */
 function record(code: string) {
   const js = ts.transpileModule(code, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const tests: Array<{ name: string; fn: () => unknown }> = [];
+  const tests: Tests = [];
+  const imported: Tests = [];
   const exports: Record<string, any> = {};
-  new Function("require", "exports", "it", js)(
-    () => runtime,
-    exports,
-    (name: string, fn: () => unknown) => tests.push({ name, fn })
-  );
-  return { exports, tests };
+  vi.stubGlobal("it", recorder(tests));
+  const load = (name: string) => (name === "vitest" ? { it: recorder(imported) } : runtime);
+  const AsyncFunction = (async () => {}).constructor as FunctionConstructor;
+  const done = new (js.includes("await ") ? AsyncFunction : Function)("require", "exports", js)(
+    load,
+    exports
+  ) as unknown;
+  return { exports, tests, imported, done };
 }
 
 function testsOf(source: string) {
@@ -39,6 +46,7 @@ function testsOf(source: string) {
   return record(code);
 }
 
+const names = (tests: Tests) => tests.map((t) => t.name);
 const failure = (fn: () => unknown): string => {
   try {
     fn();
@@ -47,6 +55,8 @@ const failure = (fn: () => unknown): string => {
     return (error as Error).message;
   }
 };
+
+afterEach(() => void vi.unstubAllGlobals());
 
 describe("testCases(test, cases)", () => {
   it("gives the tests the decorator gives", () => {
@@ -59,9 +69,9 @@ describe("testCases(test, cases)", () => {
       `@testCases([{ a: 1, b: ${cases[0]} }, { a: 2, b: ${cases[0]} }, { a: 1, b: ${cases[1]} }])
 function t${body}`
     );
-    const outcome = (tests: typeof call.tests) => tests.map((t) => [t.name, failure(t.fn)]);
+    const outcome = (tests: Tests) => tests.map((t) => [t.name, failure(t.fn)]);
     expect(outcome(call.tests)).toEqual(outcome(decorator.tests));
-    expect(call.tests.map((t) => t.name)).toEqual([
+    expect(names(call.tests)).toEqual([
       't (case #1: a=1, b={ k: "x y" })',
       't (case #2: a=2, b={ k: "x y" })',
       't (case #3: a=1, b={ k: "z" })',
@@ -70,15 +80,14 @@ function t${body}`
     expect(failure(call.tests[1].fn)).toMatch(/Power Assert Failed/);
   });
 
-  it("evaluates each case's values in its own test, macros in them included", () => {
+  it("evaluates the values once, at the call, macros in them included", () => {
     const { exports, tests } = testsOf(`export const seen: number[] = [];
 let n = 0;
-const next = () => ++n;
 function t(a: number) { seen.push(a); }
-testCases(t, [[next()], [(assert(n === 1), next() * 10)]]);`);
-    expect(exports.seen).toEqual([]);
+testCases(t, [[n], [(assert(n === 0), n + 1)]]);
+n = 10;`);
     for (const t of tests) t.fn();
-    expect(exports.seen).toEqual([1, 20]);
+    expect(exports.seen).toEqual([0, 1]);
   });
 
   it("returns the promise of an async test", async () => {
@@ -88,43 +97,78 @@ testCases(t, [[1], [2]]);`);
     await expect(tests[1].fn()).rejects.toThrow("no");
   });
 
-  it("titles: a method, an inline function, a pattern, a rest and an optional parameter", () => {
+  it("takes a value that is awaited in the call", async () => {
+    const { exports, tests, done } = testsOf(`export const seen: string[] = [];
+const load = async () => "loaded";
+function t(a: string) { seen.push(a); }
+testCases(t, [[await load()]]);`);
+    await done;
+    for (const t of tests) t.fn();
+    expect(exports.seen).toEqual(["loaded"]);
+    expect(names(tests)).toEqual(["t (case #1: a=await load())"]);
+  });
+
+  it("titles: a method, an inline function, a pattern, a rest and a `this` parameter", () => {
     const { tests } = testsOf(`const suite = { m(a: number) {} };
 testCases(suite.m, [[1]]);
-testCases(function named(a: number) {}, [[2]]);
+testCases(function named(this: void, a: number) {}, [[2]]);
 testCases((a: number) => {}, [[3]]);
 function p({ x }: { x: number }, y = 1, ...more: number[]) {}
-testCases(p, [[{ x: 1 }], [{ x: 1 }, 2, 3]]);`);
-    expect(tests.map((t) => t.name)).toEqual([
+testCases(p, [[{ x: 1 }], [{ x: 1 }, 2, 3]]);
+function u(this: void, a: number) {}
+testCases(u, [[4]]);`);
+    expect(names(tests)).toEqual([
       "m (case #1: a=1)",
       "named (case #1: a=2)",
       "anonymous (case #1: a=3)",
       "p (case #1: { x: 1 })",
       "p (case #2: { x: 1 }, y=2, 3)",
+      "u (case #1: a=4)",
     ]);
     for (const t of tests) t.fn();
   });
 
-  it("evaluates an inline function once, and keeps a method's `this`", () => {
-    const { exports, tests } = testsOf(`export const log: string[] = [];
-const make = () => { log.push("made"); return (a: number) => { log.push("ran " + a); }; };
-testCases(make(), [[1], [2]]);
-class S { k = "k"; m(a: number) { log.push(this.k + a); } }
-const s = new S();
-testCases(s.m, [[3]]);`);
-    for (const t of tests) t.fn();
-    expect(exports.log).toEqual(["made", "ran 1", "ran 2", "k3"]);
+  it.each([
+    ["as const", `[[0x1, "x"]] as const`],
+    ["satisfies", `[[0x1, "x"]] satisfies [number, string][]`],
+    ["parentheses", `([([0x1, "x"])])`],
+    ["a case as const", `[[0x1, "x"] as const]`],
+  ])("titles show the source through %s", (_name, cases) => {
+    const { tests } = testsOf(`function t(a: number, b: string) {}\ntestCases(t, ${cases});`);
+    expect(names(tests)).toEqual(['t (case #1: a=0x1, b="x")']);
   });
 
-  it.each([
-    ["a variable", `const cs: [number][] = [[1]];\ntestCases(t, cs);`, /reads the cases when it c/],
-    ["a spread", `testCases(t, [...[[1] as [number]]]);`, /case #1 must be a list of arguments/],
-    ["a variable case", `const c: [number] = [1];\ntestCases(t, [c]);`, /case #1 must be a list/],
-    ["a spread in a case", `testCases(t, [[...([1] as [number])]]);`, /case #1 must be a list/],
-  ])("%s for the cases is an error that says what to write", (_name, use, message) => {
-    const { errors } = expand(`function t(a: number) {}\n${use}`);
-    expect(errors).toEqual([expect.stringMatching(message)]);
-    expect(errors[0]).toContain(`testCases(testIsBlank, [["", true], ["a", false]])`);
+  it("titles show the values where the cases are not written in the call", () => {
+    const { tests } = testsOf(`function t(a: number, b?: string) {}
+const cs: [number, string][] = [[0x1, "x"]];
+testCases(t, cs);
+testCases(t, [...cs, [2]]);
+testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
+    expect(names(tests)).toEqual([
+      't (case #1: 1, "x")',
+      't (case #1: 1, "x")',
+      "t (case #2: 2)",
+      't (case #1: 1, "x")',
+      "t (case #2: a=0x3)",
+      't (case #3: 1, "x")',
+    ]);
+  });
+
+  it("uses the `it` the file imports, and else the global one", () => {
+    const use = `function t(a: number) {}\ntestCases(t, [[1]]);`;
+    const own = testsOf(`import { it } from "vitest";\n${use}`);
+    expect([names(own.imported), names(own.tests)]).toEqual([["t (case #1: a=1)"], []]);
+    // A name that is global, only a type, or no function isn't written in the
+    // expansion, so where there is no such global the function can say so.
+    for (const other of [
+      `declare global { function it(name: string, f: () => void): void }`,
+      `import type { it } from "vitest";`,
+      `const it = 1;`,
+    ]) {
+      const { code } = expand(`${other}\n${use}`);
+      expect(code).toContain(`testCases(t, [[1]], { titles: ["t (case #1: a=1)"] })`);
+      expect(names(record(code).tests)).toEqual(["t (case #1: a=1)"]);
+    }
   });
 
   it("another module's testCases is an ordinary call", () => {
@@ -137,29 +181,45 @@ testCases(s.m, [[3]]);`);
     const { code, errors } = expand(`export const decorate = testCases([{ a: 1 }]);`);
     expect(errors).toEqual([]);
     expect(code).toContain("decorate = testCases([{ a: 1 }])");
+    expect(runtime.testCases([{ a: 1 }])).toBeTypeOf("function");
   });
+});
 
-  it("without the transformer the same tests run, with plainer titles", () => {
-    const seen: unknown[] = [];
-    const tests: Array<{ name: string; fn: () => unknown }> = [];
-    vi.stubGlobal("it", (name: string, fn: () => unknown) => tests.push({ name, fn }));
-    try {
-      function t(a: number, b: string) {
-        seen.push([a, b]);
-      }
-      runtime.testCases(t, [
-        [1, "x"],
-        [2, "y"],
-      ]);
-    } finally {
-      vi.unstubAllGlobals();
-    }
-    expect(tests.map((t) => t.name)).toEqual(["t (case #1)", "t (case #2)"]);
-    for (const t of tests) t.fn();
-    expect(seen).toEqual([
+describe("testCases(test, cases) without the transformer", () => {
+  const t = (_a: number, _b: string) => {};
+
+  it("runs the same tests, titled with the values", () => {
+    const tests: Tests = [];
+    vi.stubGlobal("it", recorder(tests));
+    const test = vi.fn(t);
+    runtime.testCases(test, [
       [1, "x"],
       [2, "y"],
     ]);
+    expect(names(tests)).toEqual([
+      `${test.name} (case #1: 1, "x")`,
+      `${test.name} (case #2: 2, "y")`,
+    ]);
+    for (const { fn } of tests) fn();
+    expect(test.mock.calls).toEqual([
+      [1, "x"],
+      [2, "y"],
+    ]);
+  });
+
+  it.each<[string, unknown[], RegExp]>([
+    ["no test function", [undefined, [[1]]], /first argument must be the test function/],
+    ["no cases", [t], /must list at least one case/],
+    ["an empty list", [t, []], /must list at least one case/],
+    ["a case that is no list", [t, [{ a: 1 }]], /case #1 must be a list of arguments/],
+  ])("%s is an error", (_name, args, message) => {
+    vi.stubGlobal("it", () => {});
+    expect(() => (runtime.testCases as (...a: unknown[]) => void)(...args)).toThrow(message);
+  });
+
+  it("no `it` is an error that says what to turn on", () => {
+    vi.stubGlobal("it", undefined);
+    expect(() => runtime.testCases(t, [[1, "x"]])).toThrow(/found no `it`.*globals: true/);
   });
 });
 
@@ -201,5 +261,14 @@ testCases(t, [["", 1]]);
 testCases(t, [[""]]);
 testCases(t, [["", true, 2]]);`)
     ).toHaveLength(3);
+    // Rest arguments after a fixed parameter.
+    expect(
+      tsc(`function t(a: string, ...more: number[]) {}
+testCases(t, [["", 1, 2], ["a"]]);`)
+    ).toEqual([]);
+    expect(
+      tsc(`function t(a: string, ...more: number[]) {}
+testCases(t, [["", 1, "x"]]);`)
+    ).toHaveLength(1);
   });
 });

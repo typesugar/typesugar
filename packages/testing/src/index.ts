@@ -73,8 +73,6 @@
 
 // Declare global `expect` for runtime fallback (provided by vitest/jest)
 declare const expect: any;
-// ... and `it`, for testCases().
-declare const it: (name: string, test: () => unknown) => void;
 
 // Re-export type utilities from canonical location
 export {
@@ -260,10 +258,13 @@ export function testCases(
  * Run `test` once per case, each as its own `it()` test.
  *
  * A case lists the function's arguments, so TypeScript checks every value
- * against its parameter. The title of each test shows the values.
+ * against its parameter. The transformer adds the parameters' names to each
+ * test's title, and the `it` the file imports; without it, the titles have the
+ * values only, and `it` must be a global.
  *
  * @param test - The test function
- * @param cases - One list of arguments per test, written in the call
+ * @param cases - One list of arguments per test
+ * @param context - @internal What the transformer adds
  *
  * @example
  * ```typescript
@@ -274,24 +275,50 @@ export function testCases(
  *   ["", true],
  *   ["hello", false],
  * ]);
- * // it('testIsBlank (case #1: input="", expected=true)', () => testIsBlank("", true));
- * // it('testIsBlank (case #2: input="hello", expected=false)', () => testIsBlank("hello", false));
+ * // testIsBlank (case #1: input="", expected=true)
+ * // testIsBlank (case #2: input="hello", expected=false)
  * ```
  */
 export function testCases<Args extends unknown[]>(
   test: (...args: Args) => unknown,
-  cases: ReadonlyArray<Readonly<NoInfer<Args>>>
+  cases: ReadonlyArray<NoInfer<Readonly<Args>>>,
+  context?: TestCasesContext
 ): void;
-export function testCases(
-  test: ((...args: any[]) => unknown) | readonly unknown[],
-  cases?: ReadonlyArray<any>
-): unknown {
-  // Placeholder decorator — processed by transformer
-  if (typeof test !== "function") return () => {};
-  // Without the transformer the tests still run, under plainer titles.
-  cases?.forEach((args, i) =>
-    it(`${test.name || "anonymous"} (case #${i + 1})`, () => test(...args))
-  );
+export function testCases(...params: unknown[]): unknown {
+  // The decorator's own call, which the transformer expands.
+  if (params.length < 2 && typeof params[0] !== "function") return () => {};
+  const [test, cases, context = {}] = params as [unknown, unknown, TestCasesContext?];
+  if (typeof test !== "function") {
+    throw new TypeError("testCases(): the first argument must be the test function.");
+  }
+  if (!Array.isArray(cases) || cases.length === 0) {
+    throw new TypeError(
+      "testCases(): the second argument must list at least one case, or nothing is tested."
+    );
+  }
+  const it = context.it ?? (globalThis as { it?: TestCasesContext["it"] }).it;
+  if (typeof it !== "function") {
+    throw new Error(
+      "testCases() found no `it` to register its tests with. Turn on your test runner's globals " +
+        "(`globals: true` in vitest), or import `it` in this file and run it through typesugar."
+    );
+  }
+  cases.forEach((args: unknown, i) => {
+    if (!Array.isArray(args)) {
+      throw new TypeError(`testCases(): case #${i + 1} must be a list of arguments.`);
+    }
+    const title = () =>
+      `${test.name || "anonymous"} (case #${i + 1}: ${args.map((v) => formatValue(v)).join(", ")})`;
+    it(context.titles?.[i] ?? title(), () => test(...args));
+  });
+}
+
+/** What the transformer adds to a `testCases()` call. */
+interface TestCasesContext {
+  /** The `it` in scope at the call. */
+  it?: (name: string, test: () => any) => unknown;
+  /** The title of each case that is written in the call. */
+  titles?: ReadonlyArray<string | undefined>;
 }
 
 // ============================================================================
