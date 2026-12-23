@@ -1,20 +1,22 @@
 /**
- * What a function's `ensures:` blocks promise its callers (PEP-069 Wave 4,
- * BUILD-TIME ONLY).
+ * What a function's contract says to its callers: what its `ensures:` blocks
+ * promise them (PEP-069 Wave 4), and what its `requires:` blocks ask of them
+ * (Wave 6) (BUILD-TIME ONLY).
  *
  * After `const y = clamp(x, 0, 100)`, `clamp`'s `result >= lo` says `y >= 0`:
  * its check ran, or was proven, before the call returned. A summary holds the
  * conditions a caller can use, and those are few: about the returned value and
  * parameters that nothing assigns, all of them primitives. A condition about
  * anything else could be about another value by the time the caller reads it.
+ * The same goes for what a caller can tell of a `requires`.
  *
- * Two places hold a summary: the `ensures:` blocks of a function in this
- * package, and the `@contractEnsures` tags `@contract` writes on a published
- * one, whose `.d.ts` has no body. Both are read into the same form.
+ * Two places hold them: the contract blocks of a function in this package, and
+ * the `@contractEnsures` and `@contractRequires` tags `@contract` writes on a
+ * published one, whose `.d.ts` has no body. Both are read into the same form.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): derived from the
  * declaration and cached per `ts.Program`, keyed by the declaration node. Safe
- * because the user writes the `ensures:` blocks, and no macro but `@contract`
+ * because the user writes the contract blocks, and no macro but `@contract`
  * may touch the function ({@link isOnlyOurs}). The callee is found through the
  * checker (CLAUDE.md "Deciding what a type is"), never by its type or name.
  */
@@ -30,7 +32,13 @@ import {
   packageNameOfFile,
   scanImportsForScope,
 } from "@typesugar/core";
-import { contractLabelKindIn, parseContractBlocks } from "../parser/contract-block.js";
+import {
+  contractLabelKindIn,
+  parseContractBlocks,
+  type ContractLabelKind,
+  type EnsuresBlock,
+} from "../parser/contract-block.js";
+import type { ContractCondition } from "../parser/predicate.js";
 import { isLibSymbol } from "./builtin-calls.js";
 import { parseExpressionText } from "./expression-text.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
@@ -75,7 +83,28 @@ export interface CalleeSummary {
   };
 }
 
+/** What a function's `requires:` blocks ask of its callers (PEP-069 Wave 6). */
+export interface CalleeRequires {
+  readonly name: string;
+  /** By position, as in {@link CalleeSummary}. */
+  readonly parameters: ReadonlyArray<CalleeParameter | undefined>;
+  readonly conditions: readonly RequiredCondition[];
+  /** Set for a published function, known by its tags. */
+  readonly published?: { readonly package: string | undefined };
+}
+
+export interface RequiredCondition {
+  /** The condition by the parameters' names; undefined when a caller can't tell what it says. */
+  readonly expression: ts.Expression | undefined;
+  /** The condition as the user wrote it; undefined when it was read from a tag. */
+  readonly written?: ts.Expression;
+  readonly text: string;
+  /** What the function says when it fails, if the user wrote that. */
+  readonly message?: string;
+}
+
 /** The tags that carry a summary into a `.d.ts`. */
+export const REQUIRES_TAG = "contractRequires";
 export const ENSURES_TAG = "contractEnsures";
 export const STATUS_TAG = "contractStatus";
 
@@ -83,6 +112,8 @@ const RESULT = "result";
 
 interface ProgramSummaries {
   readonly byDeclaration: Map<SummarisedFunction, CalleeSummary | null>;
+  readonly contracts: Map<SummarisedFunction, WrittenContract | null>;
+  readonly requires: Map<SummarisedFunction, CalleeRequires | null>;
   readonly files: Map<ts.SourceFile, FileFacts>;
   readonly calls: Map<SummarisedFunction, ReadonlySet<SummarisedFunction>>;
 }
@@ -92,7 +123,13 @@ const summaries = new WeakMap<ts.Program, ProgramSummaries>();
 function cacheFor(program: ts.Program): ProgramSummaries {
   let cache = summaries.get(program);
   if (!cache) {
-    cache = { byDeclaration: new Map(), files: new Map(), calls: new Map() };
+    cache = {
+      byDeclaration: new Map(),
+      contracts: new Map(),
+      requires: new Map(),
+      files: new Map(),
+      calls: new Map(),
+    };
     summaries.set(program, cache);
   }
   return cache;
@@ -353,15 +390,49 @@ function mayNameInstance(
   });
 }
 
-/** From the `ensures:` blocks of a function in this program. */
-function readBlocks(program: ts.Program, fn: SummarisedFunction): CalleeSummary | undefined {
-  const file = fn.getSourceFile();
+/** The contract blocks of a function in this program. */
+interface WrittenContract {
+  readonly requires: readonly ContractCondition[];
+  readonly ensures: readonly EnsuresBlock[];
+  /** Undefined when nothing is known of them (`arguments`, `eval`). */
+  readonly parameters: ReadonlyArray<NamedParameter | undefined> | undefined;
+}
+
+type NamedParameter = CalleeParameter & { readonly symbol: ts.Symbol };
+
+function contractOf(program: ts.Program, fn: SummarisedFunction): WrittenContract | undefined {
+  const { contracts } = cacheFor(program);
+  let contract = contracts.get(fn);
+  if (contract === undefined) contracts.set(fn, (contract = readContract(program, fn) ?? null));
+  return contract ?? undefined;
+}
+
+function readContract(program: ts.Program, fn: SummarisedFunction): WrittenContract | undefined {
   const { body, asteriskToken } = fn;
   // A generator's result is an iterator, and its checks are an error.
-  if (!body || asteriskToken || !isPlainPlace(fn) || !isOnlyOurs(program, fn)) return undefined;
+  if (!body?.statements.some(ts.isLabeledStatement) || asteriskToken) return undefined;
+  if (!isPlainPlace(fn) || !isOnlyOurs(program, fn)) return undefined;
+  const kindOfLabel = labelKindOf(program, fn);
+  if (!kindOfLabel) return undefined;
+  const { requires, ensures } = parseContractBlocks(body, undefined, kindOfLabel);
+  if (requires.length + ensures.length === 0) return undefined;
   const checker = program.getTypeChecker();
+  const variables = FunctionVariables.of(checker, fn);
+  const parameters =
+    variables &&
+    parametersOf(checker, fn).map((p) =>
+      p && variables.lasting(p.symbol) === "fixed" ? p : undefined
+    );
+  return { requires, ensures, parameters };
+}
 
+/**
+ * Which labels of `fn` are contract blocks. Undefined in a file whose operators
+ * may run other code, or that has a part that is not expanded.
+ */
+function labelKindOf(program: ts.Program, fn: SummarisedFunction): ContractLabelKind | undefined {
   // The file may not have been transformed yet, so its imports are read here.
+  const file = fn.getSourceFile();
   const scope = new ResolutionScopeTracker();
   scanImportsForScope(file, scope, program);
   const operatorsMayDispatch =
@@ -369,42 +440,68 @@ function readBlocks(program: ts.Program, fn: SummarisedFunction): CalleeSummary 
     scope.getDefinedTypeclasses(file.fileName).size > 0;
   // `ts-no-typesugar`, `"use no typesugar"`: something in the file is not expanded.
   if (operatorsMayDispatch || /\bno[- ]typesugar\b/.test(file.text)) return undefined;
-  const labelBinding = (label: string) => scope.getLabelBinding(file.fileName, label);
+  return blockKindsIn(program.getTypeChecker(), fn, (label) =>
+    scope.getLabelBinding(file.fileName, label)
+  );
+}
+
+/**
+ * Which labels in `fn` are contract blocks: those the file imports from
+ * contracts, and in a function with `@contract` those of the plain names.
+ */
+export function blockKindsIn(
+  checker: ts.TypeChecker,
+  fn: ts.FunctionLikeDeclaration,
+  labelBinding: Parameters<typeof contractLabelKindIn>[0]["labelBinding"]
+): ContractLabelKind {
+  const body = fn.body && ts.isBlock(fn.body) ? fn.body : undefined;
   const labelKind = contractLabelKindIn({ labelBinding }, body);
   const isDecorated = decoratorsOf(fn).some((d) => isExport(checker, d, CONTRACT));
-  const { ensures } = parseContractBlocks(body, undefined, (label) =>
-    isDecorated || labelBinding(label) ? labelKind(label) : undefined
-  );
-  if (ensures.length === 0) return undefined;
+  return (label) => (isDecorated || labelBinding(label) ? labelKind(label) : undefined);
+}
 
+/** `written`, a condition of a function with `parameters`, as a caller can read it. */
+function readable(
+  program: ts.Program,
+  written: ts.Expression,
+  parameters: ReadonlyArray<NamedParameter | undefined>,
+  result?: { readonly name: string | undefined; readonly kind: Kind }
+): ts.Expression | undefined {
+  const checker = program.getTypeChecker();
+  return portable(written, {
+    nameOf: (node) => {
+      // By text, as the check itself binds it.
+      if (result && node.text === result.name) {
+        return COMPARED.has(result.kind) ? RESULT : undefined;
+      }
+      const symbol = variableOf(checker, node);
+      const parameter = symbol && parameters.find((p) => p?.symbol === symbol);
+      if (parameter || !symbol) return parameter?.name;
+      const isGlobal =
+        node.text === "undefined"
+          ? !symbol.declarations?.length
+          : STANDARD_GLOBALS.has(node.text) && isLibSymbol(program, symbol);
+      return isGlobal ? node.text : undefined;
+    },
+    isOld: (callee) => result !== undefined && isExport(checker, callee, OLD),
+  });
+}
+
+/** From the `ensures:` blocks of a function in this program. */
+function readBlocks(program: ts.Program, fn: SummarisedFunction): CalleeSummary | undefined {
+  const contract = contractOf(program, fn);
+  const checker = program.getTypeChecker();
   const signature = checker.getSignatureFromDeclaration(fn);
-  const variables = FunctionVariables.of(checker, fn);
-  if (!signature || !variables) return undefined;
-  const parameters = parametersOf(checker, fn).map((p) =>
-    p && variables.lasting(p.symbol) === "fixed" ? p : undefined
-  );
+  const parameters = contract?.parameters;
+  if (!contract?.ensures.length || !signature || !parameters) return undefined;
   if (parameters.some((p) => p?.name === RESULT)) return undefined;
   const isAwaited = hasModifier(fn, ts.SyntaxKind.AsyncKeyword);
   const returned = checker.getReturnTypeOfSignature(signature);
   const result = kindOf(checker, (isAwaited && checker.getAwaitedType(returned)) || returned);
 
-  const conditions = ensures.flatMap(({ conditions, resultParam }) =>
+  const conditions = contract.ensures.flatMap(({ conditions, resultParam: name }) =>
     conditions.flatMap(({ expression: written }) => {
-      const expression = portable(written, {
-        nameOf: (node) => {
-          // By text, as the check itself binds it.
-          if (node.text === resultParam) return COMPARED.has(result) ? RESULT : undefined;
-          const symbol = variableOf(checker, node);
-          const parameter = symbol && parameters.find((p) => p?.symbol === symbol);
-          if (parameter || !symbol) return parameter?.name;
-          const isGlobal =
-            node.text === "undefined"
-              ? !symbol.declarations?.length
-              : STANDARD_GLOBALS.has(node.text) && isLibSymbol(program, symbol);
-          return isGlobal ? node.text : undefined;
-        },
-        isOld: (callee) => isExport(checker, callee, OLD),
-      });
+      const expression = readable(program, written, parameters, { name, kind: result });
       return expression ? [{ expression, written }] : [];
     })
   );
@@ -413,15 +510,33 @@ function readBlocks(program: ts.Program, fn: SummarisedFunction): CalleeSummary 
     : { name: nameOf(fn), declaration: fn, parameters, result, isAwaited, conditions };
 }
 
+/** The texts of the tags called `name` that `@contract` left on a published function. */
+function tagTexts(fn: SummarisedFunction, name: string): string[] {
+  return ts
+    .getJSDocTags(fn)
+    .filter((tag) => tag.tagName.text === name && isJSDocTagAtLineStart(tag))
+    .map((tag) => (ts.getTextOfJSDocComment(tag.comment) ?? "").trim());
+}
+
+/** A condition from a tag. `nameOf` says what a name in it is, but for the globals. */
+function readTag(
+  text: string,
+  nameOf: (name: string) => string | undefined
+): ts.Expression | undefined {
+  const parsed = parseExpressionText(text, "contract-tag.ts");
+  return (
+    parsed &&
+    portable(parsed.expression, {
+      nameOf: ({ text: name }) => nameOf(name) ?? (STANDARD_GLOBALS.has(name) ? name : undefined),
+      isOld: () => false,
+    })
+  );
+}
+
 /** From the tags `@contract` left on a published function. */
 function readTags(program: ts.Program, fn: SummarisedFunction): CalleeSummary | undefined {
   const checker = program.getTypeChecker();
-  const tags = (name: string): string[] =>
-    ts
-      .getJSDocTags(fn)
-      .filter((tag) => tag.tagName.text === name && isJSDocTagAtLineStart(tag))
-      .map((tag) => (ts.getTextOfJSDocComment(tag.comment) ?? "").trim());
-  const statuses = tags(STATUS_TAG);
+  const statuses = tagTexts(fn, STATUS_TAG);
   if (statuses.length !== 1) return undefined;
   const [status, ...assumes] = statuses[0].split(/\s+/);
   if (status !== "proven" && status !== "checked") return undefined;
@@ -435,18 +550,10 @@ function readTags(program: ts.Program, fn: SummarisedFunction): CalleeSummary | 
   const awaited = checker.getAwaitedType(returned) ?? returned;
   const result = kindOf(checker, awaited);
 
-  const conditions = tags(ENSURES_TAG).flatMap((text) => {
-    const parsed = parseExpressionText(text, "contract-ensures.ts");
-    const expression =
-      parsed &&
-      portable(parsed.expression, {
-        nameOf: ({ text: name }) => {
-          if (name === RESULT) return COMPARED.has(result) ? RESULT : undefined;
-          const isKnown = parameters.some((p) => p?.name === name) || STANDARD_GLOBALS.has(name);
-          return isKnown ? name : undefined;
-        },
-        isOld: () => false,
-      });
+  const isKnown = (name: string): boolean =>
+    name === RESULT ? COMPARED.has(result) : parameters.some((p) => p?.name === name);
+  const conditions = tagTexts(fn, ENSURES_TAG).flatMap((text) => {
+    const expression = readTag(text, (name) => (isKnown(name) ? name : undefined));
     return expression ? [{ expression }] : [];
   });
   return conditions.length === 0
@@ -462,6 +569,54 @@ function readTags(program: ts.Program, fn: SummarisedFunction): CalleeSummary | 
       };
 }
 
+/**
+ * What `declaration` requires of a call, or undefined when that is nothing or
+ * can't be read. A condition no caller can check is listed too, so that its
+ * calls can be counted.
+ */
+export function requiresOf(
+  program: ts.Program,
+  declaration: SummarisedFunction
+): CalleeRequires | undefined {
+  const { requires } = cacheFor(program);
+  let found = requires.get(declaration);
+  if (found === undefined) {
+    const read = declaration.getSourceFile().isDeclarationFile ? taggedRequires : writtenRequires;
+    requires.set(declaration, (found = read(program, declaration) ?? null));
+  }
+  return found ?? undefined;
+}
+
+function writtenRequires(program: ts.Program, fn: SummarisedFunction): CalleeRequires | undefined {
+  const contract = contractOf(program, fn);
+  if (!contract?.requires.length) return undefined;
+  const parameters = contract.parameters ?? [];
+  return {
+    name: nameOf(fn),
+    parameters,
+    conditions: contract.requires.map(({ expression: written, message }) => ({
+      expression: readable(program, written, parameters),
+      written,
+      text: written.getText().replace(/\s+/g, " "),
+      ...(message !== undefined && { message }),
+    })),
+  };
+}
+
+function taggedRequires(program: ts.Program, fn: SummarisedFunction): CalleeRequires | undefined {
+  const texts = tagTexts(fn, REQUIRES_TAG);
+  if (texts.length === 0) return undefined;
+  const parameters = parametersOf(program.getTypeChecker(), fn);
+  const nameOfParameter = (name: string): string | undefined =>
+    parameters.some((p) => p?.name === name) ? name : undefined;
+  return {
+    name: nameOf(fn),
+    parameters,
+    conditions: texts.map((text) => ({ expression: readTag(text, nameOfParameter), text })),
+    published: { package: packageNameOfFile(fn.getSourceFile().fileName) },
+  };
+}
+
 /** What may follow the status: a fact source's name (`plugin:z3`). */
 const ASSUMPTION = /^[\w:.-]+$/;
 
@@ -469,7 +624,7 @@ const ASSUMPTION = /^[\w:.-]+$/;
 function parametersOf(
   checker: ts.TypeChecker,
   fn: SummarisedFunction
-): ReadonlyArray<(CalleeParameter & { readonly symbol: ts.Symbol }) | undefined> {
+): ReadonlyArray<NamedParameter | undefined> {
   return fn.parameters
     .filter((p) => !(ts.isIdentifier(p.name) && p.name.text === "this"))
     .map((p) => {
@@ -522,16 +677,41 @@ function isOnlyOurs(program: ts.Program, fn: SummarisedFunction): boolean {
     (node) =>
       decoratorsOf(node).every(
         (d) => node === fn && (isExport(checker, d, CONTRACT) || isExport(checker, d, PURE))
-      ) &&
-      ts.getJSDocTags(node).every((tag) => {
-        // By name, as the transformer finds the macro a tag runs (CLAUDE.md's list).
-        const macros = globalRegistry.getCandidates(tag.tagName.text, "attribute");
-        return macros.every(
+      ) && !hasOtherMacroTag(node)
+  );
+}
+
+/** Does a JSDoc tag on `node` run a macro that is not contracts' own or `@pure`? */
+function hasOtherMacroTag(node: ts.Node): boolean {
+  // By name, as the transformer finds the macro a tag runs (CLAUDE.md's list).
+  return ts
+    .getJSDocTags(node)
+    .some((tag) =>
+      globalRegistry
+        .getCandidates(tag.tagName.text, "attribute")
+        .some(
           (m) =>
-            [CONTRACT, PURE].some((ours) => m.name === ours.name) &&
-            (m.module === undefined || m.module.startsWith("@typesugar/"))
-        );
-      })
+            ![CONTRACT, PURE].some((ours) => m.name === ours.name) ||
+            (m.module !== undefined && !m.module.startsWith("@typesugar/"))
+        )
+    );
+}
+
+/**
+ * May a macro on `node`, by decorator or JSDoc tag, put other code in its place?
+ * An ordinary decorator runs beside the code as written.
+ */
+export function mayBeRewritten(checker: ts.TypeChecker, node: ts.Node): boolean {
+  return (
+    hasOtherMacroTag(node) ||
+    decoratorsOf(node).some((d) => {
+      if ([CONTRACT, PURE].some((ours) => isExport(checker, d, ours))) return false;
+      const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
+      const name =
+        declaredExportOf(checker, callee)?.name ??
+        (ts.isIdentifier(callee) ? callee.text : undefined);
+      return name !== undefined && globalRegistry.getCandidates(name, "attribute").length > 0;
+    })
   );
 }
 
@@ -633,7 +813,7 @@ const printer = ts.createPrinter({ removeComments: true });
 const NO_FILE = ts.createSourceFile("contract-ensures.ts", "", ts.ScriptTarget.Latest);
 
 /** A condition's text for a JSDoc tag; undefined when a comment can't carry it unchanged. */
-export function tagTextOf({ expression }: CalleeCondition): string | undefined {
+export function tagTextOf(expression: ts.Expression): string | undefined {
   const text = printer.printNode(ts.EmitHint.Expression, expression, NO_FILE);
   return /[@`{}\r\n]|\*\//.test(text) ? undefined : text;
 }

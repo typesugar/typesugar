@@ -58,6 +58,25 @@ function hashContent(content: string): string {
   return hash.toString(36);
 }
 
+/** The extension a name may have, and that of the file TypeScript looks for first. */
+const SOURCE_EXTENSIONS: ReadonlyMap<string, string> = new Map([
+  ...["", ".js", ".ts", ".d.ts"].map((ext) => [ext, ".ts"] as const),
+  ...[".jsx", ".tsx"].map((ext) => [ext, ".tsx"] as const),
+  ...[".mjs", ".mts", ".d.mts"].map((ext) => [ext, ".mts"] as const),
+  ...[".cjs", ".cts", ".d.cts"].map((ext) => [ext, ".cts"] as const),
+]);
+
+/**
+ * The file a relative import of `target` leads to whenever it exists: the first
+ * that TypeScript tries. Undefined where the name alone doesn't say.
+ */
+export function firstCandidate(target: string, options: ts.CompilerOptions): string | undefined {
+  if (options.moduleSuffixes?.length || /[\\/]$/.test(target)) return undefined;
+  const extension = /(?:\.d)?\.[^.\\/]*$/.exec(target)?.[0] ?? "";
+  const source = SOURCE_EXTENSIONS.get(extension);
+  return source && target.slice(0, target.length - extension.length) + source;
+}
+
 /**
  * Parsed `.d.ts` files, shared by every host in the process, as TypeScript's
  * own `DocumentRegistry` shares them between language services. TypeScript's
@@ -184,6 +203,10 @@ function resolveModule(
   });
   return asBundler.resolvedModule ? asBundler : result;
 }
+
+/** An `import` and a `require` of one name in one file may lead to different ones. */
+export const importKey = (specifier: string, mode: ts.ResolutionMode): string =>
+  `${mode ?? ""} ${specifier}`;
 
 /**
  * A CompilerHost wrapper that serves preprocessed content to TypeScript.
@@ -435,16 +458,66 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     containingSourceFile: ts.SourceFile
   ): readonly ts.ResolvedModuleWithFailedLookupLocations[] {
     const host = this.resolutionHost();
-    return moduleLiterals.map((literal) =>
-      resolveModule(
+    const file = path.normalize(containingFile);
+    return moduleLiterals.map((literal) => {
+      const mode = ts.getModeForUsageLocation(containingSourceFile, literal, options);
+      const resolved = resolveModule(
         literal.text,
         containingFile,
         options,
         host,
         redirectedReference,
-        ts.getModeForUsageLocation(containingSourceFile, literal, options)
-      )
-    );
+        mode
+      );
+      // Others ask too, for a file of a Program that is already made.
+      if (this.isBuilding) {
+        let given = this.given.get(file);
+        if (!given) this.given.set(file, (given = new Map()));
+        given.set(importKey(literal.text, mode), resolved.resolvedModule);
+      }
+      return resolved;
+    });
+  }
+
+  private isBuilding = false;
+
+  /** `ts.createProgram`, with what it is told about imports kept for {@link resolutionGiven}. */
+  createProgram(fileNames: readonly string[], oldProgram?: ts.Program): ts.Program {
+    this.isBuilding = true;
+    try {
+      return ts.createProgram(fileNames, this.options.compilerOptions, this, oldProgram);
+    } finally {
+      this.isBuilding = false;
+    }
+  }
+
+  /**
+   * What a Program was last told each import leads to, by file and
+   * {@link importKey}. One made from an older Program doesn't ask again about a
+   * file whose text is the same, so this is also what the current Program holds.
+   */
+  private given = new Map<string, Map<string, ts.ResolvedModule | undefined>>();
+
+  /** Where `specifier` in `file` leads in the Program, or undefined if it never asked. */
+  resolutionGiven(
+    file: string,
+    specifier: string,
+    mode: ts.ResolutionMode
+  ): { readonly module: ts.ResolvedModule | undefined } | undefined {
+    const given = this.given.get(file);
+    const key = importKey(specifier, mode);
+    return given?.has(key) ? { module: given.get(key) } : undefined;
+  }
+
+  /** Where `specifier` in `file` leads now: for the caller to know, not for a Program to hold. */
+  resolveNow(
+    file: string,
+    specifier: string,
+    mode: ts.ResolutionMode
+  ): ts.ResolvedModule | undefined {
+    const { compilerOptions } = this.options;
+    const host = this.resolutionHost();
+    return resolveModule(specifier, file, compilerOptions, host, undefined, mode).resolvedModule;
   }
 
   /**

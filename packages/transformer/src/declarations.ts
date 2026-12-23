@@ -23,6 +23,7 @@ import {
   config,
   filterDiagnostics,
   getDiagnosticSuppressionRules,
+  withoutUsedDirectives,
   withKeptForms,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
@@ -299,7 +300,7 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   }
 
   const expanded = expandProgramSources(program, transformerFactory);
-  const diagnostics = [...sourceDiagnostics, ...macroDiagnostics];
+  const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
   const errorsBefore = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);
   if (errorsBefore.length > 0) {
     return {

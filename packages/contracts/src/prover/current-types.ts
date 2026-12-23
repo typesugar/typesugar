@@ -10,7 +10,7 @@
 
 import * as ts from "typescript";
 import { isPrimitive, unwrap } from "./values.js";
-import { variableOf, type FunctionVariables } from "./variables.js";
+import { variableOf, type Variables } from "./variables.js";
 
 export const membersOf = (type: ts.Type): readonly ts.Type[] =>
   type.isUnion() ? type.types : [type];
@@ -18,7 +18,7 @@ export const membersOf = (type: ts.Type): readonly ts.Type[] =>
 export class CurrentTypes {
   constructor(
     private readonly checker: ts.TypeChecker,
-    private readonly variables: FunctionVariables
+    private readonly variables: Variables
   ) {}
 
   /** The types the value of `e` may have, one of which it does; `any` when that isn't known. */
@@ -57,6 +57,14 @@ export class CurrentTypes {
       }
     }
     return [checker.getTypeAtLocation(node)];
+  }
+
+  /** The one type that `e` is declared with, whatever a test on the way to it said. */
+  declared(e: ts.Expression): ts.Type | undefined {
+    const node = unwrap(e);
+    const variable = ts.isIdentifier(node) && variableOf(this.checker, node);
+    const types = variable ? [this.checker.getTypeOfSymbol(variable)] : this.of(node);
+    return types.length === 1 ? types[0] : undefined;
   }
 
   /** What `e.name` may read: a property for each type of `e` that has one. */

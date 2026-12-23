@@ -117,6 +117,13 @@ expansion of the constructs whose bound names the source can't check (see `check
 `user.nme` in a comprehension is reported on every rebuild, as `check` reports it. With
 `--check=expanded`, each rebuild reports what `check --check=expanded` would.
 
+An error stays in every report until it is fixed, whether the fix is in its own file or in one that
+the file imports, directly or not. So `Found 0 errors` means that `check` would find none either.
+
+- With `noEmitOnError`, watch writes nothing while a rebuild reports an error, a macro's error
+  included. The first rebuild without errors writes all that changed since.
+- With `noEmit` or `emitDeclarationOnly`, watch still expands the macros, to report their errors.
+
 ### check
 
 Type-check with macro expansion, but don't emit files. **Exits non-zero on
@@ -138,7 +145,8 @@ typesugar check [options]
 - `--contracts-report` — List the contract checks the prover removed, with what each removal
   trusts, and the places that make refined values without a check (see
   [What a removed check trusts](/guides/contracts#what-a-removed-check-trusts)). `--verbose` also
-  lists the removals that trust nothing. `--contracts-report=json` prints one JSON document on
+  lists the removals that trust nothing. For each `requires:` it counts the calls that are proven to meet it, those that
+  [break it](/guides/contracts#calls-that-break-a-precondition), and the others. `--contracts-report=json` prints one JSON document on
   stdout, with every condition in it; diagnostics stay on stderr. The exit code is `check`'s.
 - `--show-suppressed-diagnostics` — Show suppressed diagnostics (audit mode)
 - `--json` — Print one JSON document on standard output (see [JSON output](#json-output)).
@@ -192,7 +200,8 @@ the expanded check needs no rules, so what it reports is what the emitted code g
   in it is reported at the call it was made for. These are bugs in the macro; report them.
 - **An error a macro's own error caused** inside the same call is not repeated.
 - **`// @ts-expect-error` and `// @ts-ignore`** apply to the lines you wrote them above,
-  even where the expansion moved the code. An unused `@ts-expect-error` is reported there.
+  even where the expansion moved the code. An unused `@ts-expect-error` is reported there. One above a call that
+  [breaks a precondition](/guides/contracts#calls-that-break-a-precondition) (TS9901) is used.
 - **Unused bindings**: a binding your code uses as written is not reported unused because
   the expansion stopped using it. An import a JSDoc `@derive` tag activates counts as used.
 - **Code a macro discarded** (an argument it read at compile time, a decorator on an

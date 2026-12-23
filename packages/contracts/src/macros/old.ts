@@ -94,9 +94,14 @@ export function extractOldCaptures(
         );
         return arg;
       }
+      // `old(await x)`: the purity check reports it, and it still has to parse.
+      // It can't move into another function: not into the one that catches what
+      // it throws, nor out of an async callback.
+      const suspends = isSuspending(arg);
+      if (suspends && isInFunction(node, expression)) return arg;
       const varName = ctx.generateUniqueName("old");
       const sourceText = arg.getText?.() ?? "expr";
-      const mayThrow = !(guarded ? isName(arg) : onlyReadsFields(ctx, arg));
+      const mayThrow = !suspends && !(guarded ? isName(arg) : onlyReadsFields(ctx, arg));
 
       captures.push({
         expression: arg,
@@ -135,6 +140,22 @@ function isGuarded(parent: ts.Node, child: ts.Node): boolean {
       ts.SyntaxKind.QuestionQuestionToken,
     ].includes(parent.operatorToken.kind)
   );
+}
+
+/** Does evaluating `node` await or yield? What a function in it does is that function's own. */
+function isSuspending(node: ts.Node): boolean {
+  if (ts.isAwaitExpression(node) || ts.isYieldExpression(node)) return true;
+  // A method's computed name belongs to the function around it.
+  if (ts.isFunctionLike(node)) return node.name !== undefined && isSuspending(node.name);
+  return ts.forEachChild(node, isSuspending) ?? false;
+}
+
+/** Is `node` in a function that `condition` contains? */
+function isInFunction(node: ts.Node, condition: ts.Node): boolean {
+  for (let n = node.parent; n && n !== condition.parent; n = n.parent) {
+    if (ts.isFunctionLike(n)) return true;
+  }
+  return false;
 }
 
 /** A name in `argument` for something the condition declares, or for the result. */
