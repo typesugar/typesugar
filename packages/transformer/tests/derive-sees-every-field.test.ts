@@ -278,6 +278,21 @@ export const eqOne: Eq<One> = { equals: () => true, notEquals: () => false };
     ).toContain('`kind` is "a" in both One and Two');
   });
 
+  it("Clone copies a union's member through the instance written for it", () => {
+    expect(
+      outcome(
+        "clone-member-instance",
+        `class Box { readonly kind = "box"; #n: number; constructor(n: number) { this.#n = n; } get n() { return this.#n; } }
+/** @impl Clone<Box> */
+export const cloneBox: Clone<Box> = { clone: (b) => new Box(b.n) };
+/** @derive(Clone) */ type U = Box | { kind: "list"; xs: number[] };
+const box = new Box(3);
+const copy = U.Clone.clone(box) as Box;
+const result = [copy.n, copy === box];`
+      )
+    ).toEqual([3, false]);
+  });
+
   it("members that share a tag may be told apart by any field that does", () => {
     expect(
       outcome(

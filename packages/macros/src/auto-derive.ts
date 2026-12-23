@@ -2852,7 +2852,12 @@ function cloneSwitch(
       const vPath = untagged
         ? typeText
         : `Extract<${typeText}, { ${objKey(disc)}: ${JSON.stringify(tag)} }>`;
-      const body = cloneProduct(g, v, "a", vPath);
+      const own = fieldInstance(g.ctx, STD_CLONE, v, true);
+      // One written by hand may do more than copy the fields.
+      const body =
+        own && !own.derivedIn
+          ? cloneInstanceCall(g, v, "a", false)!
+          : cloneProduct(g, v, "a", vPath);
       const group = groups.find((gr) => gr.body === body);
       if (first < i && !(untagged ? group : group?.tags.includes(tag))) {
         return untagged ? {} : { problem: sameTag(checker, disc, tag, members[first], v) };
