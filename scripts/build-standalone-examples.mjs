@@ -54,6 +54,8 @@ function run(cmd, args, cwd) {
 const packed = new Map();
 /** package name → its version in this checkout */
 const versions = new Map();
+/** package name → its package.json in this checkout */
+const manifests = new Map();
 for (const dir of fs.readdirSync(path.join(repo, "packages"))) {
   const pkgDir = path.join(repo, "packages", dir);
   const manifest = path.join(pkgDir, "package.json");
@@ -68,8 +70,27 @@ for (const dir of fs.readdirSync(path.join(repo, "packages"))) {
   }
   packed.set(pkg.name, `file:${file}`);
   versions.set(pkg.name, pkg.version);
+  manifests.set(pkg.name, pkg);
 }
 console.log(`packed ${packed.size} packages`);
+
+/**
+ * npm `overrides` that give every typesugar package its tarball. The packages' `typescript` is
+ * `npm:@typesugar/typescript@…` (core's is the real one), and an override by the package's own
+ * name doesn't reach an alias, so each package that has the alias gets its own entry.
+ */
+const overrides = Object.fromEntries(
+  [...packed].map(([name, file]) => {
+    const { dependencies } = manifests.get(name);
+    const typescript = dependencies?.typescript;
+    if (!typescript) return [name, file];
+    const isShim = typescript.includes("@typesugar/typescript");
+    return [
+      name,
+      { ".": file, typescript: isShim ? packed.get("@typesugar/typescript") : typescript },
+    ];
+  })
+);
 
 // The CLI as a user gets it: only what the published package contains.
 const cliDir = path.join(tmp, "cli");
@@ -93,7 +114,7 @@ function buildProject(name, dir, scripts, verify) {
       if (packed.has(dep)) pkg[field][dep] = packed.get(dep);
     }
   }
-  pkg.overrides = { ...pkg.overrides, ...Object.fromEntries(packed) };
+  pkg.overrides = { ...pkg.overrides, ...overrides };
   fs.writeFileSync(manifest, JSON.stringify(pkg, null, 2) + "\n");
 
   console.log(`\n▶ ${name}`);

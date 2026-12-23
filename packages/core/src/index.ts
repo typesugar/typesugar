@@ -6,6 +6,18 @@
  * - Runtime safety primitives (invariant, unreachable, debugOnly)
  */
 
+// First: it checks which TypeScript this package got, and the modules after it
+// use the compiler API while they load. Every host also checks the TypeScript
+// it is given.
+export {
+  assertSupportedTypeScript,
+  assertProgramOfSupportedTypeScript,
+  getUnsupportedTypeScriptReason,
+  UnsupportedTypeScriptError,
+  SUPPORTED_TYPESCRIPT_RANGE,
+  TYPESCRIPT_SUPPORT_URL,
+} from "./typescript-version.js";
+
 export * from "./types.js";
 export * from "./registry.js";
 export * from "./context.js";
@@ -66,16 +78,6 @@ export {
 export * from "./diagnostics.js";
 export * from "./diagnostic-data.js";
 export * from "./import-fixes.js";
-
-// TypeScript version guard: every host calls this once before its first
-// compiler-API access, so an unsupported TypeScript fails with one clear message.
-export {
-  assertSupportedTypeScript,
-  getUnsupportedTypeScriptReason,
-  UnsupportedTypeScriptError,
-  SUPPORTED_TYPESCRIPT_RANGE,
-  TYPESCRIPT_SUPPORT_URL,
-} from "./typescript-version.js";
 
 // Resolution Scope Tracking
 export {

@@ -19,7 +19,7 @@ expand macros, with the caveats listed there.
 ## Installation
 
 ```bash
-npm install --save-dev @typesugar/transformer typescript
+npm install --save-dev @typesugar/transformer typescript@6
 ```
 
 (The `typesugar` umbrella package also provides the `typesugar` command.)

@@ -113,6 +113,7 @@ export {
   type ExpandedCheckFile,
   type ExpandedDropReason,
   type WrittenText,
+  reusableSourceFile,
 } from "./expanded-check.js";
 export { survivingMemberDiagnostics } from "./surviving-members.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";

@@ -8,7 +8,8 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { checkTypeScript } from "../src/doctor.js";
+import { fileURLToPath } from "node:url";
+import { checkTsPatchActive, checkTypeScript } from "../src/doctor.js";
 
 function writeProject(dir: string, declared: string, installed?: string): void {
   fs.writeFileSync(
@@ -61,6 +62,29 @@ describe("checkTypeScript", () => {
   it("passes for a project without TypeScript", () => {
     fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "p" }));
     expect(checkTypeScript(tmpDir).status).toBe("pass");
+  });
+
+  it("warns for a project without TypeScript whose tsconfig.json lists the editor plugin", () => {
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "p" }));
+    fs.writeFileSync(
+      path.join(tmpDir, "tsconfig.json"),
+      JSON.stringify({ compilerOptions: { plugins: [{ name: "@typesugar/ts-plugin" }] } })
+    );
+    const r = checkTypeScript(tmpDir);
+    expect(r.status).toBe("warn");
+    expect(r.fix).toBe("npm install --save-dev typescript@6");
+  });
+
+  it("does not take typesugar's own package for the project's TypeScript", () => {
+    const forwarder = fileURLToPath(new URL("../../typescript", import.meta.url));
+    fs.writeFileSync(path.join(tmpDir, "package.json"), JSON.stringify({ name: "p" }));
+    fs.mkdirSync(path.join(tmpDir, "node_modules"));
+    fs.symlinkSync(forwarder, path.join(tmpDir, "node_modules", "typescript"), "dir");
+    expect(checkTypeScript(tmpDir)).toMatchObject({
+      status: "pass",
+      message: "none in the project; typesugar has its own",
+    });
+    expect(checkTsPatchActive(tmpDir).status).toBe("skip");
   });
 
   it("skips (not fails) when there is no package.json", () => {

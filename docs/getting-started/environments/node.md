@@ -7,7 +7,7 @@ each TypeScript module through the same pipeline the bundler plugins use.
 ## Installation
 
 ```bash
-npm install --save-dev typesugar typescript
+npm install --save-dev typesugar typescript@6
 ```
 
 ## Usage

@@ -787,6 +787,10 @@ defineSchemaProvider(provider);
 
 ## TypeScript
 
-Packages that run macros depend on TypeScript 6 themselves (`npm:@typescript/typescript6`), so
-none has a `typescript` peer dependency. Your project's version matters to your editor and to
-`tsc`: see [Troubleshooting](/getting-started/troubleshooting#typescript-7).
+typesugar brings its own TypeScript 6, so none of its packages has a `typescript` peer dependency.
+Your project's version matters to your editor and to `tsc`: see
+[Troubleshooting](/getting-started/troubleshooting#typescript-7).
+
+`@typesugar/core` depends on `typescript` itself. The other packages get core's through
+[`@typesugar/typescript`](https://github.com/typesugar/typesugar/tree/main/packages/typescript),
+so that npm installs one compiler and not one for each. You don't install it yourself.

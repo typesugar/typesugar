@@ -3,11 +3,17 @@
  *
  * TypeScript 7 ships only `version`/`versionMajorMinor` from its root entry.
  * Without a guard, the first `ts.factory` access throws an opaque "Cannot read
- * properties of undefined". These tests use modules of other versions' shapes;
- * scripts/check-beside-typescript-7.mjs installs the real ones.
+ * properties of undefined". These tests use modules of other versions' shapes.
+ *
+ * Build first: `pnpm --filter @typesugar/core build`.
  */
 
 import { describe, it, expect } from "vitest";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import {
   assertSupportedTypeScript,
@@ -24,7 +30,47 @@ const withApi = (version: string) => ({
   createProgram: () => undefined,
 });
 
+const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../dist");
+
+/** Two copies would not know each other's symbols, and npm would install one for each package. */
+it("every package that runs on TypeScript gets core's", () => {
+  const packages = path.resolve(dist, "../..");
+  const other = fs.readdirSync(packages).filter((name) => {
+    const manifest = path.join(packages, name, "package.json");
+    if (name === "core" || !fs.existsSync(manifest)) return false;
+    const { dependencies = {}, peerDependencies = {} } = JSON.parse(
+      fs.readFileSync(manifest, "utf-8")
+    );
+    const range = dependencies.typescript ?? "workspace:@typesugar/typescript@^";
+    return peerDependencies.typescript || range !== "workspace:@typesugar/typescript@^";
+  });
+  expect(other).toEqual([]);
+});
+
 describe("TypeScript version guard", () => {
+  // An `overrides` entry for `typescript` in the project's package.json does this.
+  it("stops the package from loading with TypeScript 7", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-core-with-7-"));
+    const modules = path.join(dir, "node_modules");
+    const manifest = { name: "typescript", version: "7.1.2", main: "version.cjs" };
+    fs.mkdirSync(path.join(modules, "typescript"), { recursive: true });
+    fs.writeFileSync(path.join(modules, "typescript/package.json"), JSON.stringify(manifest));
+    fs.writeFileSync(path.join(modules, "typescript/version.cjs"), `exports.version = "7.1.2";`);
+    fs.cpSync(dist, path.join(modules, "@typesugar/core/dist"), { recursive: true });
+    fs.copyFileSync(
+      path.join(dist, "../package.json"),
+      path.join(modules, "@typesugar/core/package.json")
+    );
+    for (const name of ["cosmiconfig", "magic-string"]) {
+      fs.symlinkSync(path.join(dist, "../node_modules", name), path.join(modules, name), "dir");
+    }
+    for (const load of [`require("@typesugar/core")`, `import("@typesugar/core")`]) {
+      const { stderr } = spawnSync(process.execPath, ["-e", load], { cwd: dir, encoding: "utf-8" });
+      expect(stderr).toContain("typesugar needs its own TypeScript 6 but got TypeScript 7.1.2.");
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("says what replaced typesugar's own TypeScript 6", () => {
     expect(() => assertSupportedTypeScript(ts7())).toThrow(UnsupportedTypeScriptError);
     expect(() => assertSupportedTypeScript(ts7())).toThrow(

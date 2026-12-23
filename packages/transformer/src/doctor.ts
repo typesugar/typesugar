@@ -41,6 +41,7 @@ function readTsConfigPlugins(
 }
 
 type PackageJson = {
+  name?: string;
   version?: string;
   dependencies?: Record<string, string>;
   devDependencies?: Record<string, string>;
@@ -73,6 +74,16 @@ function findInstalledPackage(cwd: string, name: string): string | undefined {
     if (fs.existsSync(candidate)) return candidate;
   }
   return undefined;
+}
+
+/**
+ * The directory of the project's own TypeScript. In a project without one, npm can put the
+ * package that typesugar's packages have under that name (`packages/typescript`) in its place;
+ * that is not the project's.
+ */
+function findProjectTypeScript(cwd: string): string | undefined {
+  const dir = findInstalledPackage(cwd, "typescript");
+  return dir && readPackageJson(dir)?.name === "@typesugar/typescript" ? undefined : dir;
 }
 
 /** Can the project use package `name`: declared in its package.json, or installed where Node finds it? */
@@ -191,6 +202,19 @@ function checkPackageJson(cwd: string): DiagnosticCheck {
   };
 }
 
+/** Does tsconfig.json list typesugar's language service plugin? */
+function listsEditorPlugin(cwd: string): boolean {
+  const tsconfigPath = path.join(cwd, "tsconfig.json");
+  if (!fs.existsSync(tsconfigPath)) return false;
+  const read = readTsConfigPlugins(tsconfigPath);
+  return (
+    !("error" in read) &&
+    read.plugins.some(
+      (p) => p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name)
+    )
+  );
+}
+
 /**
  * typesugar checks and builds with its own TypeScript 6, whatever the project
  * has. The project's version matters where typesugar runs inside it (the
@@ -208,12 +232,22 @@ export function checkTypeScript(cwd: string): DiagnosticCheck {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
-    const installedDir = findInstalledPackage(cwd, "typescript");
+    const installedDir = findProjectTypeScript(cwd);
     const installed = installedDir && readPackageJson(installedDir)?.version;
     // Not installed yet: judge the declared range.
     const version = installed ?? allDeps.typescript;
     if (!version) {
-      return { name, status: "pass", message: "none in the project; typesugar has its own" };
+      if (!listsEditorPlugin(cwd)) {
+        return { name, status: "pass", message: "none in the project; typesugar has its own" };
+      }
+      return {
+        name,
+        status: "warn",
+        message:
+          "None in the project. typesugar has its own, but the editor plugin in tsconfig.json " +
+          "runs in the project's (the VS Code extension has its own copy)",
+        fix,
+      };
     }
 
     // `latest` (and `next`) install TypeScript 7 since July 2026.
@@ -480,7 +514,7 @@ export function checkTsPatch(cwd: string): DiagnosticCheck {
 }
 
 export function checkTsPatchActive(cwd: string): DiagnosticCheck {
-  const tsDir = findInstalledPackage(cwd, "typescript");
+  const tsDir = findProjectTypeScript(cwd);
   const tsPath = tsDir && path.join(tsDir, "lib", "typescript.js");
 
   if (!tsPath || !fs.existsSync(tsPath)) {

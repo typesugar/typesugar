@@ -40,7 +40,6 @@
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
-    "@typesugar/transformer": ">=0.2.0",
-    "typescript": ">=6.0.0 <7.0.0"
+    "@typesugar/transformer": ">=0.2.0"
   }
 }

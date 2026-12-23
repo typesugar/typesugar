@@ -47,7 +47,7 @@
   },
   "dependencies": {
     "@typesugar/transformer": "workspace:*",
-    "typescript": "npm:@typescript/typescript6@^6.0.2"
+    "typescript": "workspace:@typesugar/typescript@^"
   },
   "devDependencies": {
     "@types/eslint": "^8.56.0",

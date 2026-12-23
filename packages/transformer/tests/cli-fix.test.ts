@@ -20,7 +20,8 @@ const repoRoot = path.resolve(pkgRoot, "..", "..");
 const cliPath = path.join(pkgRoot, "dist", "cli.js");
 const hasBuild = fs.existsSync(cliPath);
 const TIMEOUT = 240_000;
-const require = createRequire(import.meta.url);
+// The repo's: the package's own `typescript` has no tsc.
+const require = createRequire(path.join(repoRoot, "package.json"));
 
 const validate = new Ajv({ allErrors: true }).compile(
   JSON.parse(fs.readFileSync(path.join(pkgRoot, "schema", "diagnostics.schema.json"), "utf-8"))

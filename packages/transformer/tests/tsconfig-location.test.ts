@@ -23,7 +23,10 @@ import { createPipeline } from "../src/pipeline.js";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = path.join(pkgRoot, "dist", "cli.js");
-const tscPath = createRequire(import.meta.url).resolve("typescript/lib/tsc.js");
+// The repo's: the package's own `typescript` has no tsc.
+const tscPath = createRequire(path.join(pkgRoot, "../../package.json")).resolve(
+  "typescript/lib/tsc.js"
+);
 
 const compilerOptions = {
   target: "ES2022",

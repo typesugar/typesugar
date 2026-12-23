@@ -89,7 +89,7 @@
     "@typesugar/schema-provider": "workspace:*",
     "picomatch": "^4.0.2",
     "tinyglobby": "^0.2.14",
-    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript": "workspace:@typesugar/typescript@^",
     "yaml": "^2.8.0"
   },
   "peerDependencies": {
