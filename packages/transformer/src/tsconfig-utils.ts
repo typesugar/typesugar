@@ -7,14 +7,19 @@
 import * as ts from "typescript";
 import * as path from "path";
 import { copyCompilerOptions } from "@typesugar/transformer-core";
+import { isOptionOfProject, learnFromProject, withProjectLibs } from "./project-typescript.js";
 
 /**
  * Read a tsconfig as `tsc` does, with every problem found in `errors`. The
  * options say where the file is, which decides where `types` are looked up,
  * what a missing `rootDir` means and how a package's import of itself
  * resolves; `{ ...options }` keeps that.
+ *
+ * In a project on a newer TypeScript than typesugar's, its targets, library
+ * names and options are known too.
  */
 export function parseTsConfig(configPath: string): ts.ParsedCommandLine {
+  learnFromProject(configPath);
   let unreadable: ts.Diagnostic | undefined;
   const parsed = ts.getParsedCommandLineOfConfigFile(path.resolve(configPath), undefined, {
     ...ts.sys,
@@ -23,9 +28,11 @@ export function parseTsConfig(configPath: string): ts.ParsedCommandLine {
   if (!parsed) return { options: {}, fileNames: [], errors: [unreadable!] };
   return {
     ...parsed,
-    options: copyCompilerOptions(parsed.options),
+    options: withProjectLibs(copyCompilerOptions(parsed.options)),
     // The JSON's own errors too, which `parsed.errors` leaves out.
-    errors: [...ts.getConfigFileParsingDiagnostics(parsed)],
+    errors: ts
+      .getConfigFileParsingDiagnostics(parsed)
+      .filter((d) => !isOptionOfProject(d, configPath)),
   };
 }
 

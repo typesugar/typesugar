@@ -47,6 +47,9 @@ ts-loader: it runs on typesugar's TypeScript.
 `resolutions` entry for `typescript` in your `package.json` also replaces typesugar's copy.
 Remove it, or limit it to the package it is for.
 
+In a project on TypeScript 7, typesugar uses that version's library files. It also accepts the
+targets, library names and options that TypeScript 6 doesn't have, such as `"target": "es2026"`.
+
 With another version, `tsc` can also find errors that `typesugar check` doesn't, or the reverse,
 and macro packages from outside typesugar don't load on TypeScript 7 yet. So use TypeScript 6 as
 the project's `typescript`. To run TypeScript 7 as well, install it under another name, such as
