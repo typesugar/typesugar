@@ -4,9 +4,10 @@
  *
  * Labeled-block macros (`let:`/`seq:`/`par:`/`all:` do-notation) and
  * attribute trigger labels (`requires:`/`ensures:` contracts) only expand
- * when the file imports a module carrying a `@syntax-labels <macroName>`
- * marker (`@typesugar/std/syntax/do`, `@typesugar/contracts/syntax`).
- * Without the marker the label is left untouched and the transformer emits
+ * when the file imports them from their syntax module, the file carrying a
+ * `@syntax-labels` tag (`@typesugar/std/syntax/do`, `@typesugar/contracts/syntax`).
+ * What a label means comes from that import (PEP-066 §6); renaming and conflicts
+ * are in pep066-label-imports.test.ts. Without the import the label is left untouched and the transformer emits
  * the TS9224 hint.
  */
 import { describe, it, expect } from "vitest";
@@ -157,11 +158,10 @@ describe("PEP-052 @syntax-labels activation (contract trigger labels)", () => {
 });
 
 describe("PEP-052 marker ↔ macro consistency", () => {
-  // The activation triangle — registered macro name, `@syntax-labels` tag in
-  // the marker module, and the macro's `syntaxModule` back-pointer — is held
-  // together by string equality alone. A renamed macro or a typo'd tag makes
-  // activation silently impossible while TS9224 keeps recommending a useless
-  // import. This test binds the three together.
+  // A label resolves by its syntax module's package and export name; the tag
+  // marks the module, and TS9224's hint names the macro's `syntaxModule`. The
+  // macro name in the tag is documentation, so only this test keeps it, and
+  // the `syntaxModule` back-pointer, in step with the registered macros.
   const here = new URL(".", import.meta.url).pathname;
   const MARKERS: Array<[specifier: string, sourceFile: string]> = [
     ["@typesugar/std/syntax/do", `${here}../src/syntax/do.ts`],

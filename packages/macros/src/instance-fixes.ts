@@ -578,8 +578,9 @@ const importCycles = new WeakMap<ts.Program, Map<ts.SourceFile, boolean>>();
 
 /**
  * Does a module `file` loads, directly or not, load `file`? Types-only imports
- * don't count, nor does `import()`, which runs later. A `require("./x")` that
- * leads nowhere known may lead here.
+ * don't count, nor does `import()`, which runs later. A relative one may lead
+ * here when all there is to read is a `.d.ts` beside a JavaScript file, or
+ * nothing.
  */
 function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
   let known = importCycles.get(program);
@@ -593,12 +594,14 @@ function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
     for (let next = pending.pop(); next && !unknown; next = pending.pop()) {
       for (const specifier of loadedSpecifiers(next)) {
         // The checker only knows the modules of imports, not of a `require` call.
+        const module = checker.getSymbolAtLocation(specifier);
         const target =
-          checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile) ??
+          module?.declarations?.find(ts.isSourceFile) ??
           resolveModuleInProgram(program, specifier.text, next);
-        if (!target && ts.isCallExpression(specifier.parent) && /^[./]/.test(specifier.text)) {
-          unknown = true;
-        }
+        const unread = target
+          ? describesJavaScript(target)
+          : !module && mayBeScript(specifier.text);
+        if (unread && /^[./]/.test(specifier.text)) unknown = true;
         if (!target || target.isDeclarationFile || seen.has(target)) continue;
         seen.add(target);
         pending.push(target);
@@ -607,6 +610,17 @@ function isInImportCycle(program: ts.Program, file: ts.SourceFile): boolean {
     known.set(file, (cyclic = unknown || seen.has(file)));
   }
   return cyclic;
+}
+
+/** Can `text`, a relative specifier that leads to nothing, name a script? `./a.css` can't. */
+function mayBeScript(text: string): boolean {
+  return /\/[^/.]*$|\.[cm]?jsx?$|^\.\.?$/.test(text);
+}
+
+/** Is `file` the `.d.ts` of a JavaScript file next to it, whose imports nobody has read? */
+function describesJavaScript(file: ts.SourceFile): boolean {
+  const js = file.fileName.replace(/\.d\.([cm]?)ts$/, ".$1js");
+  return js !== file.fileName && typeof ts.sys !== "undefined" && ts.sys.fileExists(js);
 }
 
 /** The specifiers of the modules `sf` loads: its imports, re-exports and `require` calls. */

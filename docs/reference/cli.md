@@ -43,7 +43,8 @@ typesugar build [options]
 - `--strict`, `--strict=incremental` — Aliases of `--check=expanded`.
 - `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`,
   at its path relative to the tsconfig, so plain `tsc` or a reviewer can read what was
-  checked.
+  checked. It is the type-checked text, not the code that runs: `Some(42)` and `m.value` on
+  an `@opaque` type are still there. `typesugar expand` shows what runs.
 - `--show-suppressed-diagnostics` — Also print the diagnostics typesugar's
   suppression rules filtered out (audit mode)
 - `--json` — Print one JSON document on standard output (see [JSON output](#json-output)).
@@ -132,7 +133,8 @@ typesugar check [options]
 - `--check=expanded` — Type-check the expanded program instead of the source as written
   (see `build` and [The expanded check](#the-expanded-check)); `--strict` and
   `--strict=incremental` are aliases.
-- `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`.
+- `--emit-expanded <dir>` — Also write every source file's expanded text under `<dir>`, as
+  type-checked (see `build`).
 - `--show-suppressed-diagnostics` — Show suppressed diagnostics (audit mode)
 - `--json` — Print one JSON document on standard output (see [JSON output](#json-output)).
 
@@ -171,8 +173,7 @@ typesugar check --json
 
 #### The expanded check
 
-`--check=expanded` type-checks the program the macros produce, the one `build` emits, and
-reports its errors at the positions you wrote. The default check types the source as
+`--check=expanded` type-checks the program the macros produce and reports its errors at the positions you wrote. The default check types the source as
 written and hides the errors valid typesugar code produces there with suppression rules;
 the expanded check needs no rules, so what it reports is what the emitted code gets wrong.
 
@@ -189,9 +190,15 @@ the expanded check needs no rules, so what it reports is what the emitted code g
 - **Code a macro discarded** (an argument it read at compile time, a decorator on an
   interface) is checked as written.
 
+- **`@opaque` and `@adt` types** are checked as declared: the calls and member reads the
+  JavaScript doesn't have (`Some(42)`, `m.value`) are still in the text that is checked. So
+  a use of an opaque type's hidden members is an error, and so is an implicit conversion in your own code
+  (`const o: Option<number> = maybeNull`): write `fromNullable(maybeNull)` or an
+  assertion. The default check still accepts most implicit conversions; inside `match`,
+  `let:` and contracts it reads the expanded code and can report one.
+
 `--verbose` lists every error of the expanded program that was not reported, with the
-reason. `@opaque` types are checked as their underlying type for now, so a use of an
-opaque type's hidden methods is not yet an error.
+reason.
 
 #### JSON output
 
@@ -307,7 +314,8 @@ comments included, is left as it is.
 If a round adds an error, `fix` takes back the fixes that touched the file with the new
 error (all of the round's, if none did) and carries on without them. It prints each as
 `Taken back`, with the error; `--json` lists them in `rolledBack`. An error counts as new
-when its place had none with that code, even if another error went away. The check can't see
+when its place had none with that code, even if another error went away. So a correct import
+is taken back too when it reveals an error the missing name had hidden. The check can't see
 a change in what the program does, so run your tests after `fix`.
 
 | Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                   |
@@ -344,8 +352,8 @@ typesugar fix --code TS9705
   `const showA = derived<Show<A>>()`, a `summon<Show<B>>()` in reach uses `showA` too if
   `A` and `B` accept each other's values, and prints `A(x = 1)` for a `B`. An optional field
   is enough of a difference to matter: an `Eq<A>` ignores it.
-- **A name with another meaning.** If a project file, or a package that one imports or
-  re-exports from, exports the name too, each module is offered. So is a name found only
+- **A name with another meaning.** If a project file (a `.d.ts` counts), or a package that one
+  imports or re-exports from, exports the name too, each module is offered. So is a name found only
   in a typesugar package the program already loads (`isValid`), since it could be any word.
 - **An operator already used natively.** `value + "text"` and `value += "text"` change
   meaning when `+` becomes a typeclass operator. An operand of type `any` or `unknown`, or

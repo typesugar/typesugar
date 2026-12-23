@@ -715,18 +715,27 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
         "src/exported-b.cts": `export import m = require("./exported.cjs");\n${early}`,
         "src/call.cts": main("call-b"),
         "src/call-b.cts": `const m = require("./call.cjs");\n${early}`,
+        "src/js.cts": main("js-b"),
+        "src/js-b.cjs": `const m = require("./js.cjs");\nexports.b = m.text({ x: 1 });\n`,
+        "src/js-b.d.cts": `export declare const b: string;\n`,
+        // A stylesheet imports nothing.
+        "src/style.cts":
+          `${SHOW}import "./style.css";\nexport interface P { x: number }\n` +
+          `export function text(p: P): string { return summon<Show<P>>().show(p); }\n`,
         // Loaded when b() runs, after both files.
         "src/dynamic.cts": main("dynamic-b"),
         "src/dynamic-b.cts": `export const b = () => import("./dynamic.cjs");\n`,
       },
-      { module: "NodeNext", moduleResolution: "NodeNext" }
+      { module: "NodeNext", moduleResolution: "NodeNext", noUncheckedSideEffectImports: false }
     );
     const { document } = await cliJson<FixDocument>(dir, "fix");
-    expect(document.applied.map((a) => a.file)).toEqual(["src/dynamic.cts"]);
+    const applied = document.applied.map((a) => a.file).sort();
+    expect(applied).toEqual(["src/dynamic.cts", "src/style.cts"]);
     expect(document.remaining.map((d) => [d.file, d.fixes.map((f) => f.safe)]).sort()).toEqual([
       ["src/call.cts", [false]],
       ["src/equals.cts", [false]],
       ["src/exported.cts", [false]],
+      ["src/js.cts", [false]],
     ]);
   });
 
@@ -742,16 +751,25 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
       expect(fixes.filter((f) => f.safe || f.preferred)).toEqual([]);
       return fixes.map((f) => /from "(.*)"/.exec(f.description)![1]);
     };
-    const [named, star, own] = await Promise.all([
+    const [named, star, own, declared, imported] = await Promise.all([
       offers({ "src/prelude.ts": `export { Either, Option } from "effect";\n` }),
       offers({ "src/prelude.ts": `export * from "effect";\n` }),
       offers({
         "src/main.ts": `import { Effect } from "effect";\nexport const e = Effect.void;\n`,
       }),
+      offers({
+        "src/types.d.ts": `export type Either<A, B> = { a: A } | { b: B };\nexport type Id = string;\n`,
+        "src/use.ts": `import type { Id } from "./types.js";\nexport type U = Id;\n`,
+      }),
+      offers({
+        "src/types.d.ts": `import type { Either } from "not-installed";\nexport type G = Either;\n`,
+      }),
     ]);
     expect(named).toEqual(["@typesugar/fp", "./prelude", "effect"]);
     expect(star).toEqual(named);
     expect(own).toEqual(["@typesugar/fp", "effect"]);
+    expect(declared).toEqual(["@typesugar/fp", "./types.js"]);
+    expect(imported).toEqual(["@typesugar/fp"]);
   });
 
   it("imports a type-only name alike under Bundler and NodeNext (TS2304)", async () => {

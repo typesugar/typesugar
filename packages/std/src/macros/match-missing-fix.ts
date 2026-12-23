@@ -29,6 +29,12 @@ function literalOf(key: string): ts.Expression | undefined {
   return n < 0 ? f.createPrefixUnaryExpression(ts.SyntaxKind.MinusToken, digits) : digits;
 }
 
+/** `{ field: value }`, with a name that isn't an identifier quoted: a pattern takes no other. */
+function tagPattern(field: string, value: ts.Expression): ts.Expression {
+  const name = /^[A-Za-z_$][\w$]*$/.test(field) ? field : f.createStringLiteral(field);
+  return f.createObjectLiteralExpression([f.createPropertyAssignment(name, value)]);
+}
+
 /** The pattern each missing case is matched by; undefined when one can't be written. */
 function missingPatterns(
   coverage: MatchCoverage
@@ -41,9 +47,7 @@ function missingPatterns(
     const isVariant = coverage.field !== undefined && key !== "null" && key !== "undefined";
     out.push({
       key,
-      pattern: isVariant
-        ? f.createObjectLiteralExpression([f.createPropertyAssignment(coverage.field!, literal)])
-        : literal,
+      pattern: isVariant ? tagPattern(coverage.field!, literal) : literal,
     });
   }
   return out;

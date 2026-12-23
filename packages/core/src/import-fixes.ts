@@ -67,11 +67,21 @@ export function modulesExporting(
   });
 }
 
-/** The files of the project itself, which a fix may edit. */
-function projectFiles(program: ts.Program): ts.SourceFile[] {
+/** The files of the project itself, its `.d.ts` files included. */
+function ownFiles(program: ts.Program): ts.SourceFile[] {
   return program
     .getSourceFiles()
-    .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf));
+    .filter(
+      (sf) =>
+        !program.isSourceFileFromExternalLibrary(sf) &&
+        !program.isSourceFileDefaultLibrary(sf) &&
+        !sf.fileName.includes("/node_modules/")
+    );
+}
+
+/** The files of the project itself, which a fix may edit. */
+function projectFiles(program: ts.Program): ts.SourceFile[] {
+  return ownFiles(program).filter((sf) => !sf.isDeclarationFile);
 }
 
 /** The specifiers of the modules `sf` imports from or re-exports from. */
@@ -97,7 +107,7 @@ function isTypesugarFile(sf: ts.SourceFile): boolean {
 
 /**
  * The modules other than typesugar's that `name` could be meant from: the
- * project's own files, and every module one of them imports or re-exports
+ * project's own files (`types.d.ts` too), and every module one of them imports or re-exports
  * from, that export `name`, `export *` included. One that passes on
  * typesugar's own export gives the name no other meaning. As specifiers for
  * `from`; undefined for a file no specifier could be found for.
@@ -109,15 +119,17 @@ function otherModulesExporting(
 ): Array<string | undefined> {
   const checker = program.getTypeChecker();
   const modules = new Map<ts.Symbol, string | undefined>();
-  for (const sf of projectFiles(program)) {
+  const own = ownFiles(program);
+  for (const sf of own) {
     const symbol = checker.getSymbolAtLocation(sf);
     if (symbol && sf !== from) modules.set(symbol, relativeSpecifier(program, from, sf));
-    for (const specifier of moduleSpecifiers(sf)) {
-      const module = checker.getSymbolAtLocation(specifier);
-      if (module && !modules.has(module) && !specifier.text.startsWith(".")) {
-        modules.set(module, specifier.text);
-      }
-    }
+  }
+  const self = checker.getSymbolAtLocation(from);
+  for (const specifier of own.flatMap(moduleSpecifiers)) {
+    const module = checker.getSymbolAtLocation(specifier);
+    if (!module || module === self || modules.has(module)) continue;
+    // Another file's relative path (into node_modules, say) is not this one's.
+    modules.set(module, /^[./]/.test(specifier.text) ? undefined : specifier.text);
   }
   const found: Array<string | undefined> = [];
   for (const [module, specifier] of modules) {
@@ -143,7 +155,11 @@ function relativeSpecifier(
   let same = 0;
   while (same < a.length && same < b.length - 1 && a[same] === b[same]) same++;
   const up = a.length - same;
-  const base = (up === 0 ? "./" : "../".repeat(up)) + b.slice(same).join("/");
+  const file = b
+    .slice(same)
+    .join("/")
+    .replace(/\.d\.([cm]?ts)$/, ".$1");
+  const base = (up === 0 ? "./" : "../".repeat(up)) + file;
   const withJs = base.replace(/\.([cm]?)tsx?$/, ".$1js");
   const bare = base.replace(/\.[cm]?[jt]sx?$/, "");
   const extensions = projectFiles(program).some((sf) =>
@@ -164,9 +180,9 @@ function usesTypesugar(sourceFile: ts.SourceFile): boolean {
   );
 }
 
-/** Does a source file of the project import something as `name` that isn't typesugar's `name`? */
+/** Does a file of the project import something as `name` that isn't typesugar's `name`? */
 function namesSomethingElse(program: ts.Program, name: string): boolean {
-  return projectFiles(program).some((sf) =>
+  return ownFiles(program).some((sf) =>
     sf.statements.some((s) => {
       if (ts.isImportEqualsDeclaration(s)) return s.name.text === name;
       if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier)) return false;

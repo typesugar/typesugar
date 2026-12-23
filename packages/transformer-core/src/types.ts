@@ -4,7 +4,7 @@
  * These types are browser-compatible and have no Node.js dependencies.
  */
 
-import type { RawSourceMap, ExpansionRecord } from "@typesugar/core";
+import type { ErasedReads, ExpansionRecord, RawSourceMap } from "@typesugar/core";
 import type { PositionMapper } from "./position-mapper.js";
 import type { DiagnosticData } from "@typesugar/core";
 
@@ -38,6 +38,8 @@ export interface TransformResult {
   original: string;
   /** Transformed code (valid TypeScript) */
   code: string;
+  /** The text to type-check instead of `code`; undefined when it is `code`. */
+  checked?: CheckedText;
   /** Composed source map (original → transformed) */
   sourceMap: RawSourceMap | null;
   /** Position mapper for IDE features */
@@ -50,6 +52,20 @@ export interface TransformResult {
   dependencies?: Set<string>;
   /** Individual expansion records (populated when trackExpansions is enabled) */
   expansions?: ExpansionRecord[];
+}
+
+/**
+ * What a type check or a declaration emit of a transformed file has to read:
+ * the transformed code with what it erased (`Some(x)`, `m.value`) as it was
+ * written, so TypeScript types it. Not to be run.
+ */
+export interface CheckedText {
+  readonly code: string;
+  /** Composed source map (original → `code`). */
+  readonly sourceMap: RawSourceMap | null;
+  readonly mapper: PositionMapper;
+  /** Which of its member reads the transformed code doesn't have. */
+  readonly erasedReads: ErasedReads;
 }
 
 /**

@@ -24,6 +24,7 @@ import {
   defineAttributeMacro,
   globalRegistry,
   isSyntheticNode,
+  writtenFormOf,
   type MacroContext,
   type DeriveTypeInfo,
   type DeriveFieldInfo,
@@ -216,8 +217,13 @@ function instrumentAssertion(
   // diagram either. One source node is drawn once: an expansion that reads an
   // operand twice (`c === p || (c != null && ...)`) records the first read,
   // which is always evaluated.
+  //
+  // An erased expression (`b.value`, which is `b` at run time) is drawn where
+  // the source has it.
   const sourceOf = (n: ts.Node): ts.Node | undefined => {
     if (!isSyntheticNode(n)) return n;
+    const written = ts.isPartiallyEmittedExpression(n) ? writtenFormOf(n) : undefined;
+    if (written) return sourceOf(written);
     const original = ts.getOriginalNode(n);
     return original !== n && !isSyntheticNode(original) ? original : undefined;
   };
@@ -239,7 +245,11 @@ function instrumentAssertion(
     return src.getStart(sourceFile) - exprStart;
   };
 
-  const inChain = (n: ts.Node): boolean => (n.flags & ts.NodeFlags.OptionalChain) !== 0;
+  // An erased read is the link it was written as.
+  const inChain = (n: ts.Expression): boolean => {
+    const written = ts.isPartiallyEmittedExpression(n) ? writtenFormOf(n) : undefined;
+    return ((written ?? n).flags & ts.NodeFlags.OptionalChain) !== 0;
+  };
 
   const visit = (n: ts.Expression, wantRecord: boolean): ts.Expression => {
     if (isSelfExplanatoryLiteral(n) || n.kind === ts.SyntaxKind.SuperKeyword) return n;
@@ -255,7 +265,10 @@ function instrumentAssertion(
     }
 
     let rebuilt: ts.Expression = n;
-    if (ts.isBinaryExpression(n)) {
+    if (ts.isPartiallyEmittedExpression(n)) {
+      const chainLink = inChain(n) && inChain(n.expression);
+      rebuilt = factory.updatePartiallyEmittedExpression(n, visit(n.expression, !chainLink));
+    } else if (ts.isBinaryExpression(n)) {
       const left = isAssignmentOperator(n.operatorToken.kind) ? n.left : visit(n.left, true);
       rebuilt = factory.updateBinaryExpression(n, left, n.operatorToken, visit(n.right, true));
     } else if (ts.isPropertyAccessExpression(n)) {
