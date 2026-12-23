@@ -34,7 +34,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const cliPath = path.join(repoRoot, "packages", "transformer", "dist", "cli.js");
 const hasBuild = fs.existsSync(cliPath);
 
-const KNOWN_BROKEN: Record<string, string> = {};
+const KNOWN_BROKEN: Record<string, string> = {
+  "packages/eslint-plugin/examples/showcase.ts":
+    "`typesugar run` can't bundle ESLint, which imports `jiti`, an optional dependency that isn't installed; the package's plugin.test.ts runs it instead",
+};
 
 const KNOWN_TYPE_ERRORS: Record<string, string> = {
   "packages/sql/examples/doobie-style-example.ts":
@@ -108,6 +111,12 @@ function runExample(rel: string): { status: number | null; output: string } {
   return { status: r.status, output: (r.stdout ?? "") + (r.stderr ?? "") };
 }
 
+/** The error lines, then the end of the output: warnings can push the errors out of it. */
+function failureText(output: string): string {
+  const errors = output.split("\n").filter((line) => /: error(?: TS\d+)?: /.test(line));
+  return [...errors.slice(0, 50), "", output.slice(-3000)].join("\n");
+}
+
 describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
   const all = examples();
 
@@ -125,7 +134,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         `${rel} (known broken: ${reason}; remove it from KNOWN_BROKEN once it runs)`,
         () => {
           const { status, output } = runExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );
@@ -134,7 +143,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         rel,
         () => {
           const { status, output } = runExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );
@@ -150,7 +159,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         `${name} (known: ${reason}; remove it from KNOWN_TYPE_ERRORS once it checks)`,
         () => {
           const { status, output } = checkExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );
@@ -159,7 +168,7 @@ describe.skipIf(!hasBuild)("package examples run with `typesugar run`", () => {
         name,
         () => {
           const { status, output } = checkExample(rel);
-          expect(status, output.slice(-3000)).toBe(0);
+          expect(status, failureText(output)).toBe(0);
         },
         120_000
       );

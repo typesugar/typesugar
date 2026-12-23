@@ -17,8 +17,8 @@
  *    `type Port = Refined<number, "Port", (n: number) => n >= 1 && n <= 65535>`
  *
  * 2. Create refined values:
- *    - `refine<Port>(8080)` — compile-time validated if literal, runtime checked otherwise
- *    - `unsafeRefine<Port>(n)` — bypass validation (escape hatch)
+ *    - `Port.refine(8080)`: checked at run time; throws if it is not a Port
+ *    - `unsafeRefine<Port>(n)`: not checked (the explicit escape hatch)
  *
  * 3. Use refined values:
  *    - Refined<number, "Port"> is assignable to number (widening)
@@ -52,9 +52,9 @@
  * listen(isPort.refine(8080)); // OK
  * ```
  *
- * The `refine` / `unsafeRefine` macro definitions live in the package's
- * `./macros` entry (loaded by the transformer at build time). This module is
- * runtime-only and does NOT import `typescript`.
+ * The `unsafeRefine` macro and the check on casts to refined types live in the
+ * package's `./macros` entry (loaded by the transformer at build time). This
+ * module is runtime-only and does NOT import `typescript`.
  */
 
 // ============================================================================
@@ -93,10 +93,16 @@ export interface Refinement<Base, Brand extends string> {
   /** Validate and refine a value. Throws if the predicate fails. */
   readonly refine: (value: Base) => Refined<Base, Brand>;
 
-  /** Check if a value satisfies the refinement without throwing. */
+  /**
+   * Check if a value satisfies the refinement without throwing.
+   * @pure
+   */
   readonly is: (value: Base) => value is Refined<Base, Brand>;
 
-  /** Refine a value, returning undefined if validation fails. */
+  /**
+   * Refine a value, returning undefined if validation fails.
+   * @pure
+   */
   readonly from: (value: Base) => Refined<Base, Brand> | undefined;
 
   /** Refine a value, returning a Result-like object. */
@@ -159,6 +165,27 @@ export function refinement<Base, Brand extends string>(
       };
     },
   };
+}
+
+/**
+ * Give `value` the refined type `T` without checking it.
+ *
+ * This is the one unchecked way to make a refined value; a cast (`x as
+ * Positive`) is an error. The contracts prover removes checks that the type
+ * implies, so use it only where you know that the value satisfies the type,
+ * and `typesugar check --contracts-report` lists every use. For a type marked
+ * `@frozen` (`Vec`), that includes freezing the value.
+ *
+ * Under the transformer it compiles to `value`.
+ * @pure
+ *
+ * @example
+ * ```typescript
+ * const port = unsafeRefine<Port>(server.address().port); // the OS chose it
+ * ```
+ */
+export function unsafeRefine<T extends Refined<unknown, string>>(value: BaseOf<T>): T {
+  return value as unknown as T;
 }
 
 /**
@@ -248,6 +275,10 @@ export function widenTo<FromBase, FromBrand extends string, ToBrand extends stri
 //   (names resolved from this declaration's scope, each to a refined type).
 //   Their facts hold too.
 // - `@decidable <level> [strategy]`: how the predicate is decided.
+// - `@frozen`: the constructor freezes its values. A refinement of an object
+//   or array gives the prover facts only with this tag.
+//
+// A predicate may name only `$`, `${N}` and standard globals.
 //
 // The predicates are the prover's simplified forms; the runtime refinements
 // below may check more (e.g. `Number.isInteger`).
@@ -432,11 +463,16 @@ export const Uuid = refinement<string, "Uuid">(
 );
 
 // --- Array refinements ---
+//
+// These stay mutable (`xs.pop()` is legal on a NonEmptyArray), so what was
+// checked when the value was refined may no longer hold where it is used: the
+// prover takes no facts from them and the length check runs. `Vec` is frozen
+// (`@frozen`), so its length is a fact.
 
 /**
  * Non-empty array.
  * @refinement $.length > 0
- * @decidable compile-time constant
+ * @decidable runtime
  */
 export type NonEmptyArray<T> = Refined<T[], "NonEmptyArray">;
 export function NonEmptyArray<T>(): Refinement<T[], "NonEmptyArray"> {
@@ -448,7 +484,7 @@ export function NonEmptyArray<T>(): Refinement<T[], "NonEmptyArray"> {
 /**
  * Array of at most `N` elements.
  * @refinement $.length <= ${N}
- * @decidable compile-time linear
+ * @decidable runtime
  */
 export type MaxLength<T, N extends number = number> = Refined<T[], `MaxLength<${N}>`>;
 export function MaxLength<T, N extends number = number>(
@@ -460,7 +496,7 @@ export function MaxLength<T, N extends number = number>(
 /**
  * Array of at least `N` elements.
  * @refinement $.length >= ${N}
- * @decidable compile-time linear
+ * @decidable runtime
  */
 export type MinLength<T, N extends number = number> = Refined<T[], `MinLength<${N}>`>;
 export function MinLength<T, N extends number = number>(

@@ -291,6 +291,7 @@ export class MacroContextImpl implements MacroContext {
         message: legacy.message,
         node: legacy.node,
         suggestion: legacy.suggestion,
+        data: legacy.data,
       });
     });
   }

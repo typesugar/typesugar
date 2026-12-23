@@ -37,8 +37,9 @@ import {
   globalRegistry,
   isInOptedOutScope,
   appliedDeriveTagNames,
-  deriveTagNames,
-  isJSDocTagAtLineStart,
+  isImportUsedByJSDocTag,
+  isLabelValueTag,
+  isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
 } from "@typesugar/core";
@@ -70,6 +71,11 @@ import {
   rewrittenOperandType,
   type OperatorChainHooks,
 } from "./operator-chain-types.js";
+import {
+  activatedMethodTypeclasses,
+  activatedOperatorTypeclasses,
+  operatorActivation,
+} from "./syntax-activation.js";
 
 /**
  * Create the ExtensionMethodCall diagnostic suppression rule.
@@ -421,31 +427,6 @@ function isMethodSyntaxActive(
     globalResolutionScope.isMethodSyntaxActivated(sourceFile.fileName, tc) ||
     globalResolutionScope.getDefinedTypeclasses(sourceFile.fileName).has(tc)
   );
-}
-
-/** Per-program method-syntax activation, computed the way the transform pass does. */
-const methodActivationCache = new WeakMap<ts.Program, Map<string, TypeclassRefSet>>();
-
-function activatedMethodTypeclasses(
-  program: ts.Program,
-  sourceFile: ts.SourceFile
-): TypeclassRefSet {
-  let perFile = methodActivationCache.get(program);
-  if (!perFile) {
-    perFile = new Map();
-    methodActivationCache.set(program, perFile);
-  }
-  const cached = perFile.get(sourceFile.fileName);
-  if (cached) return cached;
-  // A private tracker, as activatedOperatorTypeclasses uses.
-  const tracker = new ResolutionScopeTracker();
-  scanImportsForScope(sourceFile, tracker, program);
-  const result = new TypeclassRefSet([
-    ...tracker.getActivatedMethodSyntax(sourceFile.fileName),
-    ...tracker.getDefinedTypeclasses(sourceFile.fileName),
-  ]);
-  perFile.set(sourceFile.fileName, result);
-  return result;
 }
 
 /**
@@ -1092,7 +1073,7 @@ function findEnclosingFunction(
     if (
       ts.isFunctionDeclaration(current) ||
       ts.isMethodDeclaration(current) ||
-      ts.isArrowFunction(current)
+      (ts.isArrowFunction(current) && !isLabelValueWrapper(current))
     ) {
       return current;
     }
@@ -1413,7 +1394,7 @@ export function createMacroDecoratorRule(): DiagnosticSuppressionRule {
 }
 
 // ===========================================================================
-// JSDocDeriveImport — an import a JSDoc @derive tag uses is not unused
+// JSDocDeriveImport — an import a JSDoc macro tag uses is not unused
 // ===========================================================================
 
 /**
@@ -1430,9 +1411,11 @@ const UNUSED_IMPORT_CODES: readonly number[] = [6133, 6192, 6196];
  * (audit/FABLE-AUDIT-2026-11.md F23), but TypeScript doesn't count a JSDoc
  * tag as a use, so under `noUnusedLocals` that import is reported unused —
  * the moment the user writes what typesugar asks for. The macro does use it:
- * the import is what activates the derive. Suppressed only when every name
- * the reported import (or specifier) binds is named by an `@derive` /
- * `@deriving` tag in the same file.
+ * the import is what activates the derive. The same goes for the typeclass and
+ * the types an `@impl` / `@instance` tag spells (`@impl Show<Option<P>>`) and
+ * for a macro imported for its tag (`import { tailrec }`, `/** @tailrec *\/`).
+ * Suppressed only when a tag in the same file uses every name the reported
+ * import (or specifier) binds.
  */
 export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
   return {
@@ -1445,11 +1428,9 @@ export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
       sourceFile: ts.SourceFile
     ): boolean {
       if (diagnostic.start === undefined) return false;
-      const names = jsDocDeriveNamesOf(sourceFile);
-      if (names.size === 0) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       const reported = node ? reportedImportBindings(node) : [];
-      return reported.length > 0 && reported.every((b) => isDeriveTagBinding(b, names));
+      return reported.length > 0 && reported.every(isImportUsedByJSDocTag);
     },
   };
 }
@@ -1491,46 +1472,6 @@ export function createLabelImportRule(): DiagnosticSuppressionRule {
   };
 }
 
-const derivedNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
-/** {@link jsDocDeriveNames}, cached per file (they read the file as written). */
-function jsDocDeriveNamesOf(sourceFile: ts.SourceFile): ReadonlySet<string> {
-  let names = derivedNamesByFile.get(sourceFile);
-  if (!names) derivedNamesByFile.set(sourceFile, (names = jsDocDeriveNames(sourceFile)));
-  return names;
-}
-
-/** Is the import binding `b` a name a `@derive` tag lists (a namespace import never is)? */
-function isDeriveTagBinding(b: ts.Identifier, names: ReadonlySet<string>): boolean {
-  return !ts.isNamespaceImport(b.parent) && names.has(b.text);
-}
-
-/**
- * The names the file's `@derive` / `@deriving` JSDoc tags list, in both
- * spellings (`@derive Eq, Clone` and `@derive(Eq, Clone)`), on declarations at
- * the top level or inside namespaces.
- */
-function jsDocDeriveNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
-  const names = new Set<string>();
-  const visit = (statements: readonly ts.Statement[]): void => {
-    for (const stmt of statements) {
-      if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
-        visit(stmt.body.statements);
-        continue;
-      }
-      for (const tag of ts.getJSDocTags(stmt)) {
-        const tagName = tag.tagName.text;
-        if (tagName !== "derive" && tagName !== "deriving") continue;
-        // The shared parser, at a real tag position only (prose or a fenced
-        // example mentioning `@derive Eq` doesn't make an import used). Not
-        // the activation gate: the import is what activates the tag.
-        if (isJSDocTagAtLineStart(tag)) for (const n of deriveTagNames(tag)) names.add(n);
-      }
-    }
-  };
-  visit(sourceFile.statements);
-  return names;
-}
-
 // ===========================================================================
 // ExtensionImport — an import that serves extension calls is not unused
 // ===========================================================================
@@ -1546,8 +1487,8 @@ function jsDocDeriveNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
  * EVERY binding the diagnostic reports serves at least one extension call in
  * the file, decided per call by the rewrite's own decision
  * (`extensionImportUses` → `findImportedExtensionMatches`), or is a name a
- * JSDoc `@derive` tag lists (the JSDocDeriveImport case, so a declaration
- * whose bindings are split between the two is covered).
+ * JSDoc macro tag uses (the JSDocDeriveImport case, so a declaration whose
+ * bindings are split between the two is covered).
  */
 export function createExtensionImportRule(): DiagnosticSuppressionRule {
   // Per checker, then per file: a watch rebuild can reuse a SourceFile in a
@@ -1586,12 +1527,11 @@ export function createExtensionImportRule(): DiagnosticSuppressionRule {
         perFile.set(sourceFile, uses);
       }
       const used = uses;
-      // A binding a `@derive` tag uses counts too: TypeScript reports one
+      // A binding a JSDoc macro tag uses counts too: TypeScript reports one
       // TS6192 over `import { Eq, clamp }` when `Eq` serves only a tag and
       // `clamp` only an extension call, and neither rule alone covers both.
-      const deriveNames = jsDocDeriveNamesOf(sourceFile);
       return reported.every(
-        (b) => used.asMember.has(b) || used.asFunction.has(b) || isDeriveTagBinding(b, deriveNames)
+        (b) => used.asMember.has(b) || used.asFunction.has(b) || isImportUsedByJSDocTag(b)
       );
     },
   };
@@ -2239,7 +2179,7 @@ function matchSwitchLabels(program: ts.Program, sourceFile: ts.SourceFile): Read
 }
 
 // ===========================================================================
-// ContractBlock — contracts' `ensures:` result binding
+// ContractBlock — contracts' `ensures:` result binding and condition messages
 // ===========================================================================
 
 /**
@@ -2291,6 +2231,43 @@ function ensuresArrow(statement: ts.Statement): ts.ArrowFunction | undefined {
     : undefined;
 }
 
+/** "Left side of comma operator is unused and has no side effects." */
+const TS_UNUSED_COMMA_LEFT = 2695;
+
+/**
+ * Is `node` the condition of `(condition, "message");`, a statement of a
+ * contract block? `labels` are the file's names for the contract labels. A
+ * comma anywhere else, a nested one included, is reported.
+ */
+function isConditionWithMessage(node: ts.Node, labels: ReadonlySet<string>): boolean {
+  let left = node;
+  while (!isCommaOperator(left.parent) || left.parent.left !== left) {
+    if (!left.parent || !ts.isExpression(left.parent)) return false;
+    left = left.parent;
+  }
+  if (!ts.isStringLiteralLike(left.parent.right)) return false;
+  let whole: ts.Node = left.parent;
+  while (ts.isParenthesizedExpression(whole.parent)) whole = whole.parent;
+  // `requires: { (c, "m"); }`, `requires: (c, "m");`, `ensures: (r) => { (c, "m"); }`
+  // and `ensures: (r) => (c, "m")`: nothing else is between the two and the label.
+  if (ts.isExpressionStatement(whole.parent)) whole = whole.parent;
+  if (ts.isBlock(whole.parent)) whole = whole.parent;
+  if (ts.isArrowFunction(whole.parent) && whole.parent.body === whole) whole = whole.parent;
+  if (ts.isArrowFunction(whole)) {
+    if (ts.isExpressionStatement(whole.parent)) whole = whole.parent;
+    if (ts.isBlock(whole.parent)) whole = whole.parent;
+  }
+  return ts.isLabeledStatement(whole.parent) && labels.has(whole.parent.label.text);
+}
+
+function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression {
+  return (
+    node !== undefined &&
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.CommaToken
+  );
+}
+
 /**
  * Create the ContractBlock diagnostic suppression rule.
  *
@@ -2303,9 +2280,14 @@ function ensuresArrow(statement: ts.Statement): ts.ArrowFunction | undefined {
  *   block and expression forms (`ensures: { result >= 0; }`). Only that name,
  *   only in such a block: any other unknown name, or `result` elsewhere in
  *   the function, is a real error.
+ * - TS2448 and TS2454 (used before its declaration, or before it is assigned)
+ *   for the same `result`, where the body declares a variable of that name.
  * - TS7006 "Parameter implicitly has an 'any' type" for the arrow form's
  *   parameter written without a type (`ensures: (result) => { ... }`): the
  *   macro binds it to the return value.
+ * - TS2695 "Left side of comma operator is unused" for a condition with a
+ *   message (`requires: { (n > 0, "n must be positive"); }`), in any contract
+ *   block: the macro turns it into a check and its error.
  *
  * Needs the program in the evaluation context (for the activation check);
  * without it nothing is suppressed.
@@ -2313,12 +2295,20 @@ function ensuresArrow(statement: ts.Statement): ts.ArrowFunction | undefined {
 export function createContractBlockRule(): DiagnosticSuppressionRule {
   return {
     name: "ContractBlock",
-    errorCodes: [2304, 7006],
+    errorCodes: [2304, 2448, 2454, 7006, TS_UNUSED_COMMA_LEFT],
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
-      if (!node || isSyntheticNode(node) || !ts.isIdentifier(node)) return false;
+      if (!node || isSyntheticNode(node)) return false;
+      if (diagnostic.code === TS_UNUSED_COMMA_LEFT) {
+        const { program } = context;
+        return isConditionWithMessage(
+          node,
+          labelsBoundTo(program, sourceFile, "@typesugar/contracts", "contract")
+        );
+      }
+      if (!ts.isIdentifier(node)) return false;
       const labels = ensuresLabels(context.program, sourceFile);
       if (labels.size === 0) return false;
       const ensures = enclosingEnsures(node, labels);
@@ -2833,28 +2823,55 @@ function comprehensionNamesInScopeAt(
   sourceFile: ts.SourceFile,
   act: ComprehensionActivation
 ): Set<string> | undefined {
-  const names = new Set<string>();
-  let inside = false;
+  const scopes = comprehensionScopesAt(node, sourceFile, act);
+  return scopes.length > 0 ? new Set(scopes.flatMap((s) => [...s.names])) : undefined;
+}
+
+/** The comprehension blocks and continuations around `node`, innermost first, and what each binds there. */
+function comprehensionScopesAt(
+  node: ts.Node,
+  sourceFile: ts.SourceFile,
+  act: ComprehensionActivation
+): Array<{ scope: ts.Node; names: Set<string> }> {
+  const scopes: Array<{ scope: ts.Node; names: Set<string> }> = [];
   let child: ts.Node = node;
   for (let n: ts.Node | undefined = node.parent; n; child = n, n = n.parent) {
+    const names = new Set<string>();
     const kind = comprehensionBlockKind(n, sourceFile, act);
     if (kind && ts.isBlock(n)) {
-      inside = true;
       if (kind === "seq") {
         for (const s of n.statements) {
           if (s === child) break;
           namesBoundByStep(s, names, act);
         }
       }
+      scopes.push({ scope: n, names });
       continue;
     }
     const main = comprehensionOfContinuation(n, sourceFile, act);
     if (main && ts.isBlock(main.statement)) {
-      inside = true;
       for (const s of main.statement.statements) namesBoundByStep(s, names, act);
+      scopes.push({ scope: n, names });
     }
   }
-  return inside ? names : undefined;
+  return scopes;
+}
+
+/**
+ * Does a comprehension around `id` bind its name, with no nearer declaration
+ * of that name? `decl` is what the checker finds, which knows nothing of what
+ * comprehensions bind: one outside the comprehension is not what `id` names.
+ */
+function isBoundByComprehension(
+  id: ts.Identifier,
+  decl: ts.Node | undefined,
+  sourceFile: ts.SourceFile,
+  act: ComprehensionActivation
+): boolean {
+  const binding = comprehensionScopesAt(id, sourceFile, act).find((s) => s.names.has(id.text));
+  if (!binding) return false;
+  for (let n = decl; n; n = n.parent) if (n === binding.scope) return false;
+  return true;
 }
 
 /** Codes for a label TypeScript rejects or flags: `let`/`yield` are reserved in strict code; unused label. */
@@ -2875,6 +2892,8 @@ const SHADOWED_NAME_CODES: readonly number[] = [
 const BIND_OPERATOR_CODES: readonly number[] = [2362, 2363, 2365];
 /** "Right operand of ?? is unreachable": a bind's `<<` is a number to TypeScript, never nullish. */
 const BIND_FALLBACK_CODE = 2869;
+/** A parameter, destructured name or rest parameter that implicitly has type `any`. */
+const IMPLICIT_ANY_PARAMETER_CODES: readonly number[] = [7006, 7019, 7031];
 /** An assignment to an outer name a map step (`name = e`) shadows: const, type, non-variable. */
 const MAP_ASSIGNMENT_CODES: readonly number[] = [2322, 2539, 2588, 2628, 2629, 2630, 2631, 2632];
 
@@ -2905,10 +2924,10 @@ function diagnosticSubject(node: ts.Node): ts.Identifier | undefined {
 /**
  * Is `id` the tag the expression-position preprocessor reads a
  * comprehension's value through (arrow-comprehension-preprocess.ts:
- * `(x) => { COMP; return __letyield_N; }`, `COMP; const r = __letyield_N;`),
- * in the statement right after that comprehension? The let:/par: macros
- * declare it (`const __letyield_N = <chain>`). `typesugar check`/`build`
- * drop diagnostics on it when they map positions back (comprehension-gate.ts
+ * `(x) => { COMP; return __labelvalue_N; }`, `COMP; const r = __labelvalue_N;`),
+ * in the statement right after that comprehension? The transformer
+ * declares it (`const __labelvalue_N = <chain>`). `typesugar check`/`build`
+ * drop diagnostics on it when they map positions back (label-expression-gate.ts
  * mapRewrittenDiagnostic); `typesugar watch` serves the rewritten text
  * without that mapping, and reported TS2304 on it.
  */
@@ -2917,16 +2936,227 @@ function isComprehensionValueTag(
   sourceFile: ts.SourceFile,
   act: ComprehensionActivation
 ): boolean {
-  if (!/^__letyield_\d+$/.test(id.text)) return false;
+  return comprehensionReadBy(id, sourceFile, act) !== undefined;
+}
+
+/** The comprehension whose value the tag `id` reads (see {@link isComprehensionValueTag}). */
+function comprehensionReadBy(
+  id: ts.Identifier,
+  sourceFile: ts.SourceFile,
+  act: ComprehensionActivation
+): ts.LabeledStatement | undefined {
+  if (!isLabelValueTag(id.text)) return undefined;
   let stmt: ts.Node = id;
   while (stmt.parent && !siblingStatements(stmt)) stmt = stmt.parent;
   const siblings = siblingStatements(stmt);
   const i = siblings?.indexOf(stmt as ts.Statement) ?? -1;
-  if (!siblings || i < 1) return false;
+  if (!siblings || i < 1) return undefined;
   const prev = siblings[i - 1];
+  if (ts.isLabeledStatement(prev) && comprehensionKindOf(prev, sourceFile, act)) return prev;
+  return comprehensionOfContinuation(prev, sourceFile, act);
+}
+
+// A comprehension has no type until it is expanded, so TypeScript's view of the
+// source types everything made from its value as `any`. The two questions below
+// are answered from the declarations the user wrote (the shape CLAUDE.md calls
+// "derive from the declaration"): a name is followed to its declaration by the
+// checker, and a comprehension is recognised by what the labels mean in the
+// file it is in.
+
+/** `sourceFile` and its comprehension labels, for a node of `program`. */
+function comprehensionFileOf(
+  node: ts.Node,
+  program: ts.Program
+): { sourceFile: ts.SourceFile; act: ComprehensionActivation } {
+  const sourceFile = node.getSourceFile();
+  return { sourceFile, act: comprehensionActivation(program, sourceFile) };
+}
+
+function withoutParentheses(expr: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
+  return expr;
+}
+
+/** The declaration `id` names, an import followed to the declaration it imports. */
+function declarationNamedBy(id: ts.Identifier, checker: ts.TypeChecker): ts.Node | undefined {
+  let symbol =
+    ts.isShorthandPropertyAssignment(id.parent) && id.parent.name === id
+      ? checker.getShorthandAssignmentValueSymbol(id.parent)
+      : checker.getSymbolAtLocation(id);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  return symbol?.valueDeclaration;
+}
+
+/**
+ * The expression that says what kind of value `expr` is, for a bind
+ * (`x << expr`): `expr` itself, unless it names a variable that holds a
+ * comprehension. That variable is `any` to the checker, and a comprehension's
+ * value is of its first bind's type constructor (a `let:` over Promises is a
+ * Promise), so this is that bind's expression, followed in turn.
+ *
+ *     const all = par: { a << one; b << two; } yield: a + b;
+ *     const more = let: { got << all; } yield: got;   // got << all: `one`
+ *
+ * Only a `const` is followed (a reassigned variable may hold something else),
+ * and an alias (`const again = all;`) only as far as a comprehension: any other
+ * variable has a type of its own, narrowed where `expr` is.
+ *
+ * `problem` says why nothing can be told about `expr`: the checker's answer for
+ * it would be about something else.
+ */
+export function comprehensionBindSource(
+  expr: ts.Expression,
+  program: ts.Program
+): { source: ts.Expression; problem?: string } {
+  const checker = program.getTypeChecker();
+  const seen = new Set<ts.Node>();
+  let source = expr;
+  let next: ts.Expression | undefined = expr;
+  while (next) {
+    const id = withoutParentheses(next);
+    if (isSyntheticNode(id) || !ts.isIdentifier(id)) break;
+    const decl = declarationNamedBy(id, checker);
+    const here = comprehensionFileOf(id, program);
+    if (isBoundByComprehension(id, decl, here.sourceFile, here.act)) {
+      return {
+        source,
+        problem:
+          `The type of '${id.text}' is not known here, because an enclosing comprehension binds it. ` +
+          (decl
+            ? `Rename it, so that it doesn't share its name with an outer variable, and state its type: `
+            : `State its type: `) +
+          `\`<< (name as SomeType)\`.`,
+      };
+    }
+    if (!decl || seen.has(decl) || !ts.isVariableDeclaration(decl) || decl.type) break;
+    seen.add(decl);
+    if (!decl.initializer || !ts.isIdentifier(decl.initializer)) break;
+    next = decl.initializer;
+    const { sourceFile, act } = comprehensionFileOf(decl, program);
+    const comprehension = comprehensionReadBy(decl.initializer, sourceFile, act);
+    if (!(ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const)) {
+      if (!comprehension) break;
+      return {
+        source,
+        problem:
+          `The type of '${id.text}' is not known here: it holds a comprehension but can be reassigned. ` +
+          `Declare it with \`const\`, or give it a type.`,
+      };
+    }
+    if (comprehension) {
+      next = firstBindOf(comprehension.statement, act);
+      if (next) source = next;
+    }
+  }
+  return { source };
+}
+
+/** The expression of the first `name << expr` in a comprehension's block. */
+function firstBindOf(block: ts.Node, act: ComprehensionActivation): ts.Expression | undefined {
+  if (!ts.isBlock(block)) return undefined;
+  for (const stmt of block.statements) {
+    if (ts.isLabeledStatement(stmt) && act.parLabels.has(stmt.label.text)) {
+      const inGroup = firstBindOf(stmt.statement, act);
+      if (inGroup) return inGroup;
+    }
+    const bind = comprehensionStepBinding(stmt)?.bind;
+    if (bind) return bind.right;
+  }
+  return undefined;
+}
+
+/**
+ * Is `expr` made from a comprehension's value, or from a name one binds, so
+ * that it is `any` until the comprehension is expanded? Followed through
+ * member accesses, calls and `await`, and through a name to its unannotated
+ * declaration.
+ */
+function isUntypedUntilExpanded(
+  expr: ts.Expression,
+  program: ts.Program,
+  seen: Set<ts.Node> = new Set()
+): boolean {
+  if (seen.has(expr)) return false;
+  seen.add(expr);
+  if (ts.isCallExpression(expr)) {
+    const callee = withoutParentheses(expr.expression);
+    return returnsUntyped(callee, program, seen) || isUntypedUntilExpanded(callee, program, seen);
+  }
+  if (
+    ts.isParenthesizedExpression(expr) ||
+    ts.isNonNullExpression(expr) ||
+    ts.isAwaitExpression(expr) ||
+    ts.isPropertyAccessExpression(expr) ||
+    ts.isElementAccessExpression(expr)
+  ) {
+    return isUntypedUntilExpanded(expr.expression, program, seen);
+  }
+  if (!ts.isIdentifier(expr)) return false;
+  const { sourceFile, act } = comprehensionFileOf(expr, program);
+  if (isComprehensionValueTag(expr, sourceFile, act)) return true;
+  let decl = declarationNamedBy(expr, program.getTypeChecker());
+  if (isBoundByComprehension(expr, decl, sourceFile, act)) return true;
+  while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
+  if (!decl) return false;
+  if (ts.isParameter(decl)) return isUntypedParameter(decl, program, seen);
+  if (!ts.isVariableDeclaration(decl) || decl.type) return false;
+  const loop = decl.parent.parent;
+  const from = decl.initializer ?? (ts.isForOfStatement(loop) ? loop.expression : undefined);
+  return from !== undefined && isUntypedUntilExpanded(from, program, seen);
+}
+
+/** Does calling `callee` (a function, or a name of one) return such a value? */
+function returnsUntyped(callee: ts.Expression, program: ts.Program, seen: Set<ts.Node>): boolean {
+  let fn: ts.Node | undefined = callee;
+  if (ts.isIdentifier(callee)) {
+    fn = declarationNamedBy(callee, program.getTypeChecker());
+    if (fn && ts.isVariableDeclaration(fn)) fn = fn.type ? undefined : fn.initializer;
+  }
+  if (!fn) return false;
+  if (!ts.isArrowFunction(fn) && !ts.isFunctionExpression(fn) && !ts.isFunctionDeclaration(fn)) {
+    return false;
+  }
+  if (fn.type || !fn.body || seen.has(fn)) return false;
+  seen.add(fn);
+  if (!ts.isBlock(fn.body)) return isUntypedUntilExpanded(fn.body, program, seen);
+  const returned = (node: ts.Node): boolean => {
+    if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+    if (ts.isReturnStatement(node)) {
+      return (
+        node.expression !== undefined && isUntypedUntilExpanded(node.expression, program, seen)
+      );
+    }
+    return ts.forEachChild(node, returned) === true;
+  };
+  return returned(fn.body);
+}
+
+/**
+ * Is `param` an unannotated parameter of a callback passed to a function that
+ * is `any` until expanded (`all.then(({ a }) => …)`)? The expansion gives it
+ * its type.
+ */
+function isUntypedParameter(
+  param: ts.ParameterDeclaration,
+  program: ts.Program,
+  seen: Set<ts.Node> = new Set()
+): boolean {
+  const fn = param.parent;
+  if (param.type || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false;
+  let arg: ts.Node = fn;
+  while (
+    ts.isParenthesizedExpression(arg.parent) ||
+    ts.isObjectLiteralExpression(arg.parent) ||
+    ts.isPropertyAssignment(arg.parent) ||
+    ts.isArrayLiteralExpression(arg.parent)
+  ) {
+    arg = arg.parent;
+  }
+  const call = arg.parent;
   return (
-    comprehensionKindOf(prev, sourceFile, act) !== undefined ||
-    comprehensionOfContinuation(prev, sourceFile, act) !== undefined
+    ts.isCallExpression(call) &&
+    call.arguments.includes(arg as ts.Expression) &&
+    isUntypedUntilExpanded(call.expression, program, seen)
   );
 }
 
@@ -2957,8 +3187,13 @@ function isComprehensionValueTag(
  *   `name` or `top`, an outer variable), TypeScript checks its uses as that
  *   declaration: the errors that come from its type there
  *   (SHADOWED_NAME_CODES), on the name or a member/call chain starting at it.
- * - TS2304 on the expression-position preprocessor's `__letyield_N` tag in
+ * - TS2304 on the expression-position preprocessor's `__labelvalue_N` tag in
  *   the statement right after the comprehension (isComprehensionValueTag).
+ * - TS7006/TS7019/TS7031 (implicit `any`) on a parameter of a callback passed
+ *   to something made from a comprehension's value or from a bound name
+ *   (`all.then(({ a }) => …)`), in any file: the value has no type before
+ *   expansion, so the parameter has none either (isUntypedParameter). The
+ *   expansion is checked there instead (strict-check.ts blindSpotRegions).
  *
  * Nothing else is hidden, so an error in a step's own expression is still
  * reported (`fetchUsr(id)`, `fetchAge(42)` against a `string` parameter).
@@ -2981,11 +3216,24 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
         ...BIND_OPERATOR_CODES,
         BIND_FALLBACK_CODE,
         ...MAP_ASSIGNMENT_CODES,
+        ...IMPLICIT_ANY_PARAMETER_CODES,
       ]),
     ],
 
     shouldSuppress(diagnostic, _checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
+      if (IMPLICIT_ANY_PARAMETER_CODES.includes(diagnostic.code)) {
+        // Before the label check: the value may come from another file.
+        let n: ts.Node | undefined = findNodeAtPosition(
+          sourceFile,
+          diagnostic.start,
+          diagnostic.length ?? 1
+        );
+        while (n && !ts.isParameter(n) && !ts.isStatement(n)) n = n.parent;
+        return (
+          !!n && !isSyntheticNode(n) && ts.isParameter(n) && isUntypedParameter(n, context.program)
+        );
+      }
       const act = comprehensionActivation(context.program, sourceFile);
       if (act.seqLabels.size === 0 && act.parLabels.size === 0) return false;
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
@@ -3051,48 +3299,6 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
 // ===========================================================================
 // Rule 6: OperatorOverload — suppress TS2365 for @op operator overloading
 // ===========================================================================
-
-/** Per-program operator-syntax activation, computed the way the transform pass does. */
-const operatorActivationCache = new WeakMap<
-  ts.Program,
-  Map<string, { activated: TypeclassRefSet; tracker: ResolutionScopeTracker }>
->();
-
-function operatorActivation(
-  program: ts.Program,
-  sourceFile: ts.SourceFile
-): { activated: TypeclassRefSet; tracker: ResolutionScopeTracker } {
-  let perFile = operatorActivationCache.get(program);
-  if (!perFile) {
-    perFile = new Map();
-    operatorActivationCache.set(program, perFile);
-  }
-  const cached = perFile.get(sourceFile.fileName);
-  if (cached) return cached;
-  // A private tracker: same scan as transform.ts's scanImportsForScope call,
-  // without depending on whether (or for which program) a transform ran.
-  const tracker = new ResolutionScopeTracker();
-  scanImportsForScope(sourceFile, tracker, program);
-  const activated = new TypeclassRefSet([
-    ...tracker.getActivatedOperatorSyntax(sourceFile.fileName),
-    ...tracker.getDefinedTypeclasses(sourceFile.fileName),
-  ]);
-  const result = { activated, tracker };
-  perFile.set(sourceFile.fileName, result);
-  return result;
-}
-
-/**
- * The typeclasses whose operator syntax is active in `sourceFile`, computed
- * the way the transform pass does (activation imports and typeclasses the
- * file defines), for any file of the program, transformed yet or not.
- */
-export function activatedOperatorTypeclasses(
-  program: ts.Program,
-  sourceFile: ts.SourceFile
-): TypeclassRefSet {
-  return operatorActivation(program, sourceFile).activated;
-}
 
 /**
  * The operator-chain typing's hooks for the diagnostic filter: the opt-out
@@ -3818,7 +4024,7 @@ function findEnclosingFunctionFromNode(
     if (
       ts.isFunctionDeclaration(current) ||
       ts.isMethodDeclaration(current) ||
-      ts.isArrowFunction(current) ||
+      (ts.isArrowFunction(current) && !isLabelValueWrapper(current)) ||
       ts.isFunctionExpression(current)
     ) {
       return current;

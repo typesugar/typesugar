@@ -28,7 +28,7 @@ compiler.
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
 | [TS9052](./TS9052.md) *(reserved)* | Error | `` Ambiguous instance resolution for `{typeclass}<{type}>` `` |
-| [TS9060](./TS9060.md) *(reserved)* | Error | ``Typeclass `{name}` is not in scope`` |
+| [TS9060](./TS9060.md) | Warning | ``Typeclass `{name}` is not in scope`` |
 | [TS9062](./TS9062.md) *(reserved)* | Error | `` Method `{method}` does not exist on type `{type}` `` |
 | [TS9063](./TS9063.md) *(reserved)* | Info | ``Did you mean to import `{symbol}` from `{module}`?`` |
 
@@ -64,6 +64,7 @@ compiler.
 | [TS9226](./TS9226.md) | Error | `Non-exhaustive match — missing {what}: {missing}` |
 | [TS9227](./TS9227.md) | Error | `{message}` |
 | [TS9228](./TS9228.md) | Error | `'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time` |
+| [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
 | [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
 
 ## Derive

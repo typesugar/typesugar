@@ -24,6 +24,7 @@ import * as path from "path";
 import * as fs from "fs";
 import {
   TransformationPipeline,
+  type PipelineOptions,
   type TransformResult,
   type TransformDiagnostic,
 } from "./pipeline.js";
@@ -35,6 +36,7 @@ import {
   isDiagnosticSuppressionAuditEnabled,
   assertSupportedTypeScript,
   type PositionMapFn,
+  type DiagnosticFix,
 } from "@typesugar/core";
 import {
   registerAllDiagnosticSuppressionRules,
@@ -47,12 +49,22 @@ import {
 } from "@typesugar/transformer-core";
 import { hashContent } from "./cache.js";
 import {
+  installSourceMethods,
+  isToolingProject,
+  isInsideWord,
+  isWord,
+  sourceAnswers,
+  sourceHostOf,
+  type SourceMethodsContext,
+} from "./language-service-source.js";
+import {
   mapTextSpanToOriginal,
   mapSourceSpanToOriginal,
   mapTextSpanToTransformed,
   computeMacroCodeActions,
   type MacroManifest,
 } from "@typesugar/lsp-common";
+import { FIXABLE_TS_CODES, parseWritten, tsErrorFixes } from "./ts-error-fixes.js";
 
 /**
  * A transform as TypeScript's language service sees it: `code`, `sourceMap`
@@ -281,9 +293,10 @@ function init(modules: { typescript: typeof ts }) {
     // 1. InferredProjects (virtual projects for files without tsconfig, e.g. macro-generated virtual files)
     // 2. Build infrastructure packages (don't use typesugar macros)
     // Processing these wastes TS server resources and causes multi-minute hangs.
-    const infraPattern =
-      /packages[\\/](transformer|core|macros|preprocessor|ts-plugin|eslint-plugin|prettier-plugin)[\\/]/;
-    if (projectName.includes("/dev/null/inferredProject") || infraPattern.test(projectName)) {
+    if (
+      projectName.includes("/dev/null/inferredProject") ||
+      isToolingProject(projectName, tsModule.sys)
+    ) {
       log(`Skipping typesugar plugin for non-user project: ${projectName}`);
       return info.languageService;
     }
@@ -324,6 +337,8 @@ function init(modules: { typescript: typeof ts }) {
     /** Per-file suggestion cache for Quick Fix code actions */
     const suggestionCache = new Map<string, StoredSuggestion[]>();
     let pipeline: TransformationPipeline | null = null;
+    /** The options `pipeline` was made with. */
+    let pipelineOptions: PipelineOptions = {};
 
     /**
      * comptime in the editor runs the repository's code with the editor's
@@ -376,7 +391,7 @@ function init(modules: { typescript: typeof ts }) {
           : (info.project.getCurrentDirectory?.() ?? undefined);
         if (projectDir) typesugarConfig.load({ searchFrom: projectDir });
 
-        pipeline = new TransformationPipeline(compilerOptions, fileNames, {
+        pipelineOptions = {
           config: projectDir ? typesugarConfig.capture() : undefined,
           transformerConfig: { warnMissingGuard: true },
           // Opt-in (plugin config `"verbose": true` or TYPESUGAR_VERBOSE=1);
@@ -390,9 +405,36 @@ function init(modules: { typescript: typeof ts }) {
           fileExists: (fileName: string): boolean => {
             return originalHost.fileExists?.(fileName) ?? tsModule.sys.fileExists(fileName);
           },
-        });
+        };
+        pipeline = new TransformationPipeline(compilerOptions, fileNames, pipelineOptions);
       }
       return pipeline;
+    }
+
+    /**
+     * With these files' texts replaced, the code a file would expand to; null
+     * when its transform throws. In a pipeline of its own: the project's would
+     * drop its program and its results for the files that depend on these.
+     */
+    function expandWith(texts: ReadonlyMap<string, string>): (fileName: string) => string | null {
+      // Its own list of files: the project's grows by the libraries it loads,
+      // and a library that is a root is named by its path, not its package.
+      const fileNames = getPipeline().getFileNames();
+      const { readFile } = pipelineOptions;
+      const replaced = new Map([...texts].map(([name, text]) => [path.normalize(name), text]));
+      const trial = new TransformationPipeline(info.project.getCompilerOptions(), fileNames, {
+        ...pipelineOptions,
+        readFile: (name) => replaced.get(path.normalize(name)) ?? readFile?.(name),
+      });
+      return (fileName) => {
+        try {
+          setComptimeEvaluationEnabled(comptimeEnabled());
+          return trial.transform(path.normalize(fileName)).code;
+        } catch (error) {
+          log(`Could not expand ${path.basename(fileName)} with a new name: ${error}`);
+          return null;
+        }
+      };
     }
 
     /**
@@ -582,10 +624,15 @@ function init(modules: { typescript: typeof ts }) {
     function toSourceSpan(fileName: string, span: ts.TextSpan): ts.TextSpan | null {
       const result = expandedResult(fileName);
       if (!result) return span;
-      return mapSourceSpanToOriginal(span, result.mapper, {
-        original: result.original,
-        transformed: result.code,
-      });
+      const { original, code } = result;
+      const mapped = mapSourceSpanToOriginal(span, result.mapper, { original, transformed: code });
+      // Generated code can map onto a part of a word that happens to match it.
+      return mapped &&
+        isWord(code.slice(span.start, span.start + span.length)) &&
+        isInsideWord(original, mapped.start, mapped.length) &&
+        !isInsideWord(code, span.start, span.length)
+        ? null
+        : mapped;
     }
 
     /**
@@ -754,16 +801,25 @@ function init(modules: { typescript: typeof ts }) {
     const proxy = Object.create(null) as ts.LanguageService;
     const oldLS = info.languageService;
 
-    // Copy all methods from the original language service
-    // These are fallbacks for operations we don't explicitly handle
-    for (const k of Object.keys(oldLS)) {
-      const prop = (oldLS as unknown as Record<string, unknown>)[k];
-      if (typeof prop === "function") {
-        (proxy as unknown as Record<string, unknown>)[k] = (...args: unknown[]): unknown => {
-          return (prop as Function).apply(oldLS, args);
-        };
-      }
-    }
+    // Every method; the overrides below replace those they map.
+    const sourceContext: SourceMethodsContext = {
+      tsModule,
+      expanded: oldLS,
+      sourceHost: sourceHostOf(originalHost, {
+        getScriptSnapshot: boundGetScriptSnapshot,
+        getScriptVersion: boundGetScriptVersion,
+      }),
+      expandedResult,
+      expandWith,
+      macrosFailed: (fileName) =>
+        getPipeline().shouldTransform(path.normalize(fileName)) &&
+        getTransformResult(fileName)?.diagnostics.length !== 0,
+      hasExpandedFile: () => info.project.getFileNames().some((f) => expandedResult(f) !== null),
+      toSourceSpan,
+      toExpandedSpan: toTransformedRange,
+    };
+    installSourceMethods(proxy, sourceContext);
+    const inSource = sourceAnswers(sourceContext);
 
     // ---------------------------------------------------------------------------
     // Override: Diagnostic methods (map positions back to original)
@@ -848,7 +904,7 @@ function init(modules: { typescript: typeof ts }) {
         const k = key(mappedDiag);
         if (seen.has(k)) continue;
         seen.add(k);
-        mapped.push(mappedDiag as T);
+        mapped.push(inSource.relatedInformation(mappedDiag) as T);
       }
 
       return mapped;
@@ -963,6 +1019,61 @@ function init(modules: { typescript: typeof ts }) {
     // Override: Code fixes for macro diagnostics (Quick Fix menu)
     // ---------------------------------------------------------------------------
 
+    /** The macro diagnostics with one of `codes` that touch `start`-`end`. */
+    function macroDiagnosticsAt(
+      fileName: string,
+      start: number,
+      end: number,
+      codes: readonly number[]
+    ) {
+      return (rawMacroDiagnosticCache.get(fileName) ?? []).filter(
+        (d) =>
+          path.normalize(d.file) === fileName &&
+          codes.includes(d.code ?? 0) &&
+          d.start <= end &&
+          d.start + d.length >= start
+      );
+    }
+
+    function typesugarFixes(
+      fileName: string,
+      start: number,
+      end: number,
+      errorCodes: readonly number[]
+    ): ts.CodeFixAction[] {
+      const found: DiagnosticFix[] = macroDiagnosticsAt(fileName, start, end, errorCodes).flatMap(
+        (d) => d.data?.fixes ?? []
+      );
+      const tsCodes = errorCodes.filter((c) => FIXABLE_TS_CODES.has(c));
+      const text = tsCodes.length > 0 ? readOriginalFile(fileName) : undefined;
+      if (text !== undefined) {
+        // The pipeline's program: it holds the project's own files as this
+        // package's TypeScript, not the editor's, parsed them.
+        const program = getPipeline().getProgram();
+        const written = parseWritten(fileName, text);
+        for (const code of tsCodes) found.push(...tsErrorFixes(code, start, written, program));
+      }
+      // A macro's hand-written suggestion is offered below.
+      const listed = new Set(suggestionCache.get(fileName)?.map((s) => s.description));
+      const fixes = found.filter((fix) => !listed.has(fix.description));
+      return fixes.map((fix) => {
+        const files = [...new Set(fix.edits.map((e) => e.file))];
+        return {
+          fixName: "typesugar-fix",
+          description: fix.description,
+          changes: files.map((file) => ({
+            fileName: file,
+            textChanges: fix.edits
+              .filter((e) => e.file === file)
+              .map((e) => ({
+                span: { start: e.start, length: e.end - e.start },
+                newText: e.newText,
+              })),
+          })),
+        };
+      });
+    }
+
     proxy.getCodeFixesAtPosition = (
       fileName: string,
       start: number,
@@ -977,13 +1088,19 @@ function init(modules: { typescript: typeof ts }) {
       // the span goes in mapped, and the fixes' edits come back mapped (a fix
       // that would edit macro-generated code is not offered).
       const original: ts.CodeFixAction[] = [];
+      // Not for a macro's code: TypeScript has unrelated errors with some of the
+      // same numbers (TS9009), and its fix for one can crash on other code.
+      const macroCodes = new Set(
+        macroDiagnosticsAt(normalizedFileName, start, end, errorCodes).map((d) => d.code)
+      );
+      const tsOwnCodes = errorCodes.filter((c) => !macroCodes.has(c));
       const range = toTransformedRange(normalizedFileName, { start, length: end - start });
-      if (range) {
+      if (range && tsOwnCodes.length > 0) {
         const tsFixes = oldLS.getCodeFixesAtPosition(
           fileName,
           range.start,
           range.start + range.length,
-          errorCodes,
+          tsOwnCodes,
           formatOptions,
           preferences
         );
@@ -991,9 +1108,13 @@ function init(modules: { typescript: typeof ts }) {
           const changes = toSourceEdits(fix.changes, `Code fix ${fix.fixName}`);
           if (changes) original.push({ ...fix, changes });
         }
-      } else {
+      } else if (!range) {
         log(`getCodeFixesAtPosition: could not map ${start}-${end} in ${fileName}`);
       }
+
+      // The fixes `typesugar fix` has, from the same data: a macro
+      // diagnostic's own, and typesugar's for TypeScript's errors.
+      original.push(...typesugarFixes(normalizedFileName, start, end, errorCodes));
 
       // Check if any of the error codes are in the typesugar range (9001-9999)
       const hasTypesugarCodes = errorCodes.some((c) => c >= 9001 && c <= 9999);
@@ -1210,7 +1331,8 @@ function init(modules: { typescript: typeof ts }) {
     proxy.getCompletionsAtPosition = (
       fileName: string,
       position: number,
-      options: ts.GetCompletionsAtPositionOptions | undefined
+      options: ts.GetCompletionsAtPositionOptions | undefined,
+      ...rest: []
     ): ts.WithMetadata<ts.CompletionInfo> | undefined => {
       const mapper = getMapper(fileName);
       const transformedPosition = mapper.toTransformed(position);
@@ -1220,19 +1342,27 @@ function init(modules: { typescript: typeof ts }) {
         return undefined;
       }
 
-      const result = oldLS.getCompletionsAtPosition(fileName, transformedPosition, options);
+      const result = oldLS.getCompletionsAtPosition(
+        fileName,
+        transformedPosition,
+        options,
+        ...rest
+      );
 
-      // Map replacement spans back to original coordinates
-      const mappedEntries =
-        result?.entries.map((entry) => {
-          if (entry.replacementSpan) {
-            const mappedSpan = mapTextSpanToOriginal(entry.replacementSpan, mapper);
-            if (mappedSpan) {
-              return { ...entry, replacementSpan: mappedSpan };
-            }
-          }
-          return entry;
-        }) ?? [];
+      // Accepting an entry replaces its span, so one that isn't the user's own
+      // text can't be offered.
+      const mappedEntries = inSource
+        .completionEntries(fileName, result?.entries ?? [])
+        .flatMap((entry) => {
+          if (!entry.replacementSpan) return [entry];
+          // An import statement being typed is replaced as a whole.
+          const replacementSpan =
+            toSourceSpan(fileName, entry.replacementSpan) ??
+            inSource.declarationSpan(fileName, entry.replacementSpan);
+          return replacementSpan ? [{ ...entry, replacementSpan }] : [];
+        });
+      const optionalReplacementSpan =
+        result?.optionalReplacementSpan && toSourceSpan(fileName, result.optionalReplacementSpan);
 
       // Try to add extension method completions
       try {
@@ -1284,23 +1414,26 @@ function init(modules: { typescript: typeof ts }) {
         isGlobalCompletion: result?.isGlobalCompletion ?? false,
         isMemberCompletion: result?.isMemberCompletion ?? true,
         isNewIdentifierLocation: result?.isNewIdentifierLocation ?? false,
+        optionalReplacementSpan: optionalReplacementSpan ?? undefined,
         entries: mappedEntries,
       } as ts.WithMetadata<ts.CompletionInfo>;
     };
 
+    // `...rest: []`: tsserver passes arguments the public signature doesn't have.
     proxy.getQuickInfoAtPosition = (
       fileName: string,
-      position: number
+      position: number,
+      ...rest: []
     ): ts.QuickInfo | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         log(`getQuickInfoAtPosition: could not map position ${position} in ${fileName}`);
         return undefined;
       }
 
-      const result = oldLS.getQuickInfoAtPosition(fileName, transformedPosition);
+      const result = oldLS.getQuickInfoAtPosition(fileName, transformedPosition, ...rest);
 
       if (!result) return result;
 
@@ -1309,24 +1442,25 @@ function init(modules: { typescript: typeof ts }) {
       if (!mappedSpan) return undefined;
 
       return {
-        ...result,
+        ...inSource.documentation(result),
         textSpan: mappedSpan,
       };
     };
 
     proxy.getDefinitionAtPosition = (
       fileName: string,
-      position: number
+      position: number,
+      ...rest: []
     ): readonly ts.DefinitionInfo[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         log(`getDefinitionAtPosition: could not map position ${position} in ${fileName}`);
         return undefined;
       }
 
-      const definitions = oldLS.getDefinitionAtPosition(fileName, transformedPosition);
+      const definitions = oldLS.getDefinitionAtPosition(fileName, transformedPosition, ...rest);
 
       if (!definitions) return definitions;
 
@@ -1341,8 +1475,7 @@ function init(modules: { typescript: typeof ts }) {
 
         let mappedContextSpan = def.contextSpan;
         if (def.contextSpan) {
-          mappedContextSpan =
-            mapTextSpanToOriginal(def.contextSpan, targetMapper) ?? def.contextSpan;
+          mappedContextSpan = inSource.declarationSpan(def.fileName, def.contextSpan) ?? undefined;
         }
 
         return {
@@ -1358,7 +1491,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): ts.DefinitionInfoAndBoundSpan | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         log(`getDefinitionAndBoundSpan: could not map position ${position} in ${fileName}`);
@@ -1383,8 +1516,7 @@ function init(modules: { typescript: typeof ts }) {
 
         let mappedContextSpan = def.contextSpan;
         if (def.contextSpan) {
-          mappedContextSpan =
-            mapTextSpanToOriginal(def.contextSpan, targetMapper) ?? def.contextSpan;
+          mappedContextSpan = inSource.declarationSpan(def.fileName, def.contextSpan) ?? undefined;
         }
 
         return {
@@ -1425,7 +1557,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): readonly ts.DefinitionInfo[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1446,8 +1578,7 @@ function init(modules: { typescript: typeof ts }) {
 
         let mappedContextSpan = def.contextSpan;
         if (def.contextSpan) {
-          mappedContextSpan =
-            mapTextSpanToOriginal(def.contextSpan, targetMapper) ?? def.contextSpan;
+          mappedContextSpan = inSource.declarationSpan(def.fileName, def.contextSpan) ?? undefined;
         }
 
         return {
@@ -1462,7 +1593,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): readonly ts.ImplementationLocation[] | undefined => {
-      const transformedPosition = getMapper(fileName).toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
       if (transformedPosition === null) return undefined;
 
       const implementations = oldLS.getImplementationAtPosition(fileName, transformedPosition);
@@ -1476,7 +1607,7 @@ function init(modules: { typescript: typeof ts }) {
           return [];
         }
         const contextSpan = impl.contextSpan
-          ? (mapTextSpanToOriginal(impl.contextSpan, targetMapper) ?? undefined)
+          ? (inSource.declarationSpan(impl.fileName, impl.contextSpan) ?? undefined)
           : undefined;
         return [{ ...impl, textSpan, contextSpan }];
       });
@@ -1487,7 +1618,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): ts.ReferenceEntry[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1499,10 +1630,9 @@ function init(modules: { typescript: typeof ts }) {
 
       const mapped: ts.ReferenceEntry[] = [];
       for (const ref of references) {
-        const targetMapper = getMapper(ref.fileName);
         // A reference must be the user's own text: one in generated code
         // (attributed to the macro call by the source map) is dropped.
-        const mappedSpan = toSourceSpan(ref.fileName, ref.textSpan);
+        const mappedSpan = inSource.nameSpan(ref.fileName, ref.textSpan);
 
         if (!mappedSpan) continue;
 
@@ -1512,13 +1642,13 @@ function init(modules: { typescript: typeof ts }) {
         };
 
         if (ref.contextSpan) {
-          result.contextSpan = mapTextSpanToOriginal(ref.contextSpan, targetMapper) ?? undefined;
+          result.contextSpan = inSource.declarationSpan(ref.fileName, ref.contextSpan) ?? undefined;
         }
 
         mapped.push(result);
       }
 
-      return mapped;
+      return inSource.withoutRepeats(mapped);
     };
 
     proxy.findReferences = (
@@ -1526,7 +1656,7 @@ function init(modules: { typescript: typeof ts }) {
       position: number
     ): ts.ReferencedSymbol[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1536,25 +1666,13 @@ function init(modules: { typescript: typeof ts }) {
 
       if (!symbols) return symbols;
 
-      return symbols.map((symbol) => {
+      return symbols.flatMap((symbol) => {
         const defMapper = getMapper(symbol.definition.fileName);
         const mappedDefSpan = mapTextSpanToOriginal(symbol.definition.textSpan, defMapper);
 
-        const mappedDef: ts.ReferencedSymbolDefinitionInfo = {
-          ...symbol.definition,
-          textSpan: mappedDefSpan ?? symbol.definition.textSpan,
-        };
-
-        if (symbol.definition.contextSpan) {
-          mappedDef.contextSpan =
-            mapTextSpanToOriginal(symbol.definition.contextSpan, defMapper) ??
-            symbol.definition.contextSpan;
-        }
-
         const mappedReferences: ts.ReferencedSymbolEntry[] = [];
         for (const ref of symbol.references) {
-          const refMapper = getMapper(ref.fileName);
-          const mappedRefSpan = toSourceSpan(ref.fileName, ref.textSpan);
+          const mappedRefSpan = inSource.nameSpan(ref.fileName, ref.textSpan);
 
           if (!mappedRefSpan) continue;
 
@@ -1564,16 +1682,34 @@ function init(modules: { typescript: typeof ts }) {
           };
 
           if (ref.contextSpan) {
-            mappedRef.contextSpan = mapTextSpanToOriginal(ref.contextSpan, refMapper) ?? undefined;
+            mappedRef.contextSpan =
+              inSource.declarationSpan(ref.fileName, ref.contextSpan) ?? undefined;
           }
 
           mappedReferences.push(mappedRef);
         }
 
-        return {
-          definition: mappedDef,
-          references: mappedReferences,
-        };
+        // One that a macro generated is shown at the first reference to it.
+        const definedAt = mappedDefSpan
+          ? { fileName: symbol.definition.fileName, textSpan: mappedDefSpan }
+          : mappedReferences[0];
+        if (!definedAt) return [];
+        const contextSpan =
+          mappedDefSpan && symbol.definition.contextSpan
+            ? inSource.declarationSpan(symbol.definition.fileName, symbol.definition.contextSpan)
+            : null;
+
+        return [
+          {
+            definition: {
+              ...symbol.definition,
+              fileName: definedAt.fileName,
+              textSpan: definedAt.textSpan,
+              contextSpan: contextSpan ?? undefined,
+            },
+            references: inSource.withoutRepeats(mappedReferences),
+          },
+        ];
       });
     };
 
@@ -1597,7 +1733,11 @@ function init(modules: { typescript: typeof ts }) {
 
       return {
         ...result,
-        applicableSpan: mappedApplicableSpan ?? result.applicableSpan,
+        items: result.items.map((item) => ({
+          ...inSource.documentation(item),
+          parameters: item.parameters.map(inSource.documentation),
+        })),
+        applicableSpan: mappedApplicableSpan ?? { start: position, length: 0 },
       };
     };
 
@@ -1605,35 +1745,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number,
       options?: ts.RenameInfoOptions
-    ): ts.RenameInfo => {
-      const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
-
-      if (transformedPosition === null) {
-        return {
-          canRename: false,
-          localizedErrorMessage: "Cannot rename in macro-generated code",
-        };
-      }
-
-      const result = oldLS.getRenameInfo(fileName, transformedPosition, options);
-
-      if (!result.canRename) return result;
-
-      const mappedTriggerSpan = mapTextSpanToOriginal(result.triggerSpan, mapper);
-
-      if (!mappedTriggerSpan) {
-        return {
-          canRename: false,
-          localizedErrorMessage: "Cannot rename macro-generated identifier",
-        };
-      }
-
-      return {
-        ...result,
-        triggerSpan: mappedTriggerSpan,
-      };
-    };
+    ): ts.RenameInfo => inSource.renameInfo(fileName, position, options);
 
     proxy.findRenameLocations = (
       fileName: string,
@@ -1641,67 +1753,16 @@ function init(modules: { typescript: typeof ts }) {
       findInStrings: boolean,
       findInComments: boolean,
       preferences?: boolean | ts.UserPreferences
-    ): readonly ts.RenameLocation[] | undefined => {
-      const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
-
-      if (transformedPosition === null) {
-        return undefined;
-      }
-
-      const locations =
-        typeof preferences === "object"
-          ? oldLS.findRenameLocations(
-              fileName,
-              transformedPosition,
-              findInStrings,
-              findInComments,
-              preferences
-            )
-          : oldLS.findRenameLocations(
-              fileName,
-              transformedPosition,
-              findInStrings,
-              findInComments,
-              preferences as boolean | undefined
-            );
-
-      if (!locations) return locations;
-
-      const mapped: ts.RenameLocation[] = [];
-      let generatedLocations = 0;
-      for (const loc of locations) {
-        const targetMapper = getMapper(loc.fileName);
-        // Rename edits the user's text: a location in macro-generated code
-        // (e.g. a @derive companion naming the type, which the source map
-        // attributes to the @derive tag) is dropped, not mapped onto the tag.
-        const mappedSpan = toSourceSpan(loc.fileName, loc.textSpan);
-
-        if (!mappedSpan) {
-          generatedLocations++;
-          continue;
-        }
-
-        const result: ts.RenameLocation = {
-          ...loc,
-          textSpan: mappedSpan,
-        };
-
-        if (loc.contextSpan) {
-          result.contextSpan = mapTextSpanToOriginal(loc.contextSpan, targetMapper) ?? undefined;
-        }
-
-        mapped.push(result);
-      }
-
-      if (generatedLocations > 0) {
-        log(
-          `Rename: skipped ${generatedLocations} location(s) in macro-generated code ` +
-            `(${path.basename(fileName)})`
-        );
-      }
-      return mapped;
-    };
+    ): readonly ts.RenameLocation[] | undefined =>
+      inSource.renameLocations(fileName, position, (service, file, at) =>
+        service.findRenameLocations(
+          file,
+          at,
+          findInStrings,
+          findInComments,
+          preferences as ts.UserPreferences
+        )
+      );
 
     proxy.getDocumentHighlights = (
       fileName: string,
@@ -1709,7 +1770,7 @@ function init(modules: { typescript: typeof ts }) {
       filesToSearch: string[]
     ): ts.DocumentHighlights[] | undefined => {
       const mapper = getMapper(fileName);
-      const transformedPosition = mapper.toTransformed(position);
+      const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
         return undefined;
@@ -1720,11 +1781,9 @@ function init(modules: { typescript: typeof ts }) {
       if (!highlights) return highlights;
 
       return highlights.map((docHighlight) => {
-        const targetMapper = getMapper(docHighlight.fileName);
-
         const mappedSpans: ts.HighlightSpan[] = [];
         for (const span of docHighlight.highlightSpans) {
-          const mappedTextSpan = toSourceSpan(docHighlight.fileName, span.textSpan);
+          const mappedTextSpan = inSource.nameSpan(docHighlight.fileName, span.textSpan);
           if (!mappedTextSpan) continue;
 
           const result: ts.HighlightSpan = {
@@ -1733,7 +1792,8 @@ function init(modules: { typescript: typeof ts }) {
           };
 
           if (span.contextSpan) {
-            result.contextSpan = mapTextSpanToOriginal(span.contextSpan, targetMapper) ?? undefined;
+            result.contextSpan =
+              inSource.declarationSpan(docHighlight.fileName, span.contextSpan) ?? undefined;
           }
 
           mappedSpans.push(result);
@@ -1741,7 +1801,7 @@ function init(modules: { typescript: typeof ts }) {
 
         return {
           fileName: docHighlight.fileName,
-          highlightSpans: mappedSpans,
+          highlightSpans: inSource.withoutRepeats(mappedSpans),
         };
       });
     };
@@ -1842,7 +1902,8 @@ function init(modules: { typescript: typeof ts }) {
       positionOrRange: number | ts.TextRange,
       preferences: ts.UserPreferences | undefined,
       triggerReason?: ts.RefactorTriggerReason,
-      kind?: string
+      kind?: string,
+      ...rest: []
     ): ts.ApplicableRefactorInfo[] => {
       const normalizedFileName = path.normalize(fileName);
 
@@ -1853,12 +1914,16 @@ function init(modules: { typescript: typeof ts }) {
       const transformed = toTransformedPositionOrRange(normalizedFileName, positionOrRange);
       if (transformed !== null) {
         try {
-          original = oldLS.getApplicableRefactors(
+          original = inSource.refactors(
             fileName,
-            transformed,
-            preferences,
-            triggerReason,
-            kind
+            oldLS.getApplicableRefactors(
+              fileName,
+              transformed,
+              preferences,
+              triggerReason,
+              kind,
+              ...rest
+            )
           );
         } catch (error) {
           log(`getApplicableRefactors failed in ${path.basename(fileName)}: ${error}`);
@@ -1890,7 +1955,8 @@ function init(modules: { typescript: typeof ts }) {
       positionOrRange: number | ts.TextRange,
       refactorName: string,
       actionName: string,
-      preferences: ts.UserPreferences | undefined
+      preferences: ts.UserPreferences | undefined,
+      ...rest: []
     ): ts.RefactorEditInfo | undefined => {
       const normalizedFileName = path.normalize(fileName);
 
@@ -1903,7 +1969,8 @@ function init(modules: { typescript: typeof ts }) {
           transformed,
           refactorName,
           actionName,
-          preferences
+          preferences,
+          ...rest
         );
         if (!result) return result;
         // Map the edits back to original-source coordinates; a refactor that
@@ -1957,7 +2024,7 @@ function init(modules: { typescript: typeof ts }) {
         return undefined;
       }
 
-      return oldLS.getCompletionEntryDetails(
+      const details = oldLS.getCompletionEntryDetails(
         fileName,
         transformedPosition,
         entryName,
@@ -1966,6 +2033,14 @@ function init(modules: { typescript: typeof ts }) {
         preferences,
         data
       );
+      if (!details) return undefined;
+      // The edits that come with the entry, such as its import.
+      const actions = inSource.isImported(fileName, entryName, data) ? [] : details.codeActions;
+      const codeActions = actions?.flatMap((action) => {
+        const changes = toSourceEdits(action.changes, `Completion ${entryName}`);
+        return changes ? [{ ...action, changes }] : [];
+      });
+      return { ...inSource.documentation(details), codeActions };
     };
 
     // ---------------------------------------------------------------------------

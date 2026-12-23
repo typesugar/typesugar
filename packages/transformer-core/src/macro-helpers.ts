@@ -35,14 +35,21 @@ import {
   DeriveVariantInfo,
   globalResolutionScope,
   isInOptedOutScope,
+  isMacroOptedOut,
+  isSyntheticNode,
   getSuggestionsForSymbol,
   formatSuggestionsMessage,
+  addImportFixes,
+  isSyntheticNode,
+  topLevelNames,
+  TS9060,
   TS9101,
   TS9102,
   TS9103,
   TS9104,
   isJSDocTagAtLineStart,
   deriveTagNames,
+  jsDocTagSpelledNames,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -55,7 +62,7 @@ export { isJSDocTagAtLineStart };
 import { safeGetNodeText, isPrimitiveType, type VisitFn } from "./transformer-utils.js";
 import {
   lookupMacroByName,
-  isMacroModuleSpecifier,
+  isMacroModuleImport,
   isMacroNameRegistered,
 } from "./import-resolution.js";
 
@@ -168,9 +175,40 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
   return false;
 }
 
+/**
+ * Run `checkMember` of each macro that a class member or object-literal
+ * property names in a JSDoc tag. Which macro a tag names is decided as for a
+ * declaration ({@link jsDocTagMacroName}). The member is checked as the user
+ * wrote it, since a macro on its class may have rebuilt it.
+ */
+export function checkTaggedMember(ctx: MacroContextImpl, node: ts.Node): void {
+  const member = ts.getOriginalNode(node);
+  if (
+    !(ts.isClassElement(member) || ts.isPropertyAssignment(member)) ||
+    isSyntheticNode(member) ||
+    isInOptedOutScope(ctx.sourceFile, member, globalResolutionScope, "macros")
+  ) {
+    return;
+  }
+  for (const tag of ts.getJSDocTags(member)) {
+    const name = isJSDocTagAtLineStart(tag) && jsDocTagMacroName(tag, member);
+    const macro = name && lookupMacroByName(ctx.sourceFile, name, "attribute");
+    if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
+      macro.checkMember?.(ctx, member);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // JSDoc macro expansion
 // ---------------------------------------------------------------------------
+
+export interface JSDocExpansionOut {
+  /** Statements to visit: macros in them have not expanded yet. */
+  visitExtras?: ReadonlySet<ts.Statement>;
+  /** File-local names the applied tags spelled, for cleanupMacroImports. */
+  appliedTagNames?: readonly string[];
+}
 
 export function tryExpandJSDocMacros(
   ctx: MacroContextImpl,
@@ -180,9 +218,10 @@ export function tryExpandJSDocMacros(
   recordExpansion?: AttributeDispatchHooks["recordExpansion"],
   /**
    * Receives the extra statements macros returned (not derive output), which
-   * the caller visits so macros inside them expand, as for a decorator.
+   * the caller visits so macros inside them expand, as for a decorator, and
+   * the names the applied tags spelled (`jsDocTagSpelledNames`).
    */
-  out?: { visitExtras?: ReadonlySet<ts.Statement> }
+  out?: JSDocExpansionOut
 ): ts.Node | ts.Node[] | undefined {
   if (isInOptedOutScope(ctx.sourceFile, node, globalResolutionScope, "macros")) {
     return undefined;
@@ -209,6 +248,8 @@ export function tryExpandJSDocMacros(
   // The tags, as sources for the shared dispatcher (attribute-dispatch.ts).
   const sources: AttributeSource[] = [];
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
+  // A derive that did not apply used no import.
+  const inactiveDerives = new Set<string>();
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
@@ -226,6 +267,7 @@ export function tryExpandJSDocMacros(
         (a) => !ts.isIdentifier(a) || isJSDocDeriveActive(ctx.sourceFile, a.text)
       );
       const inactive = tagArgs.filter((a) => !args.includes(a));
+      for (const a of inactive) if (ts.isIdentifier(a)) inactiveDerives.add(a.text);
       prose = isDeriveProse(tag);
       if (
         inactive.length > 0 &&
@@ -297,7 +339,13 @@ export function tryExpandJSDocMacros(
 
   const currentNode = expansion.target as ts.Declaration;
   const results = expansion.extras;
-  if (out) out.visitExtras = expansion.visitExtras;
+  if (out) {
+    out.visitExtras = expansion.visitExtras;
+    out.appliedTagNames = sources
+      .filter((source) => !expansion.unhandled.includes(source))
+      .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
+      .filter((name) => !inactiveDerives.has(name));
+  }
   const wasExpanded = currentNode !== targetDecl || results.length > 0;
   if (!wasExpanded) {
     return undefined;
@@ -320,13 +368,23 @@ export function tryExpandJSDocMacros(
 /** Does `sourceFile` import typesugar or another registered macro package? */
 function importsMacroModule(sourceFile: ts.SourceFile): boolean {
   return sourceFile.statements.some(
-    (stmt) =>
-      ts.isImportDeclaration(stmt) &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      (stmt.moduleSpecifier.text === "typesugar" ||
-        stmt.moduleSpecifier.text.startsWith("typesugar/") ||
-        isMacroModuleSpecifier(stmt.moduleSpecifier.text))
+    (stmt) => ts.isImportDeclaration(stmt) && isMacroModuleImport(stmt)
   );
+}
+
+/** Does the file import something of a macro package that `@derive` could name? */
+function importsTypeclass(ctx: MacroContextImpl): boolean {
+  const { sourceFile, typeChecker, program } = ctx;
+  return sourceFile.statements.some((stmt) => {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) return false;
+    const named = stmt.importClause?.namedBindings;
+    return (
+      isMacroModuleSpecifier(stmt.moduleSpecifier.text) &&
+      !!named &&
+      ts.isNamedImports(named) &&
+      named.elements.some((e) => resolveTypeclassNameAt(typeChecker, e.name.text, stmt, program))
+    );
+  });
 }
 
 function reportInactiveJSDocDerive(
@@ -336,13 +394,26 @@ function reportInactiveJSDocDerive(
 ): void {
   const names = inactive.map((a) => (ts.isIdentifier(a) ? a.text : "?"));
   const list = names.join(", ");
-  ctx.reportWarning(
-    tag,
+  const missing = inactive.filter(ts.isIdentifier).map((a) => ({ name: a.text, typeOnly: true }));
+  const notInScope = ctx.diagnostic(TS9060).at(tag).withArgs({ name: list });
+  notInScope.note(
     `@derive ${list} was ignored: ${names.length === 1 ? `'${list}' is` : "they are"} not ` +
       `imported or declared in this file. A JSDoc @derive applies only to a derivable the ` +
       `file imports from its package (\`import type { Eq } from "typesugar"\`), so ` +
       `another tool's @derive tag is never taken for typesugar's.`
   );
+  // Import only names that are not already something else here.
+  const taken = topLevelNames(ctx.sourceFile);
+  if (missing.length === inactive.length && !missing.some((n) => taken.has(n.name))) {
+    const fixes = addImportFixes(ctx.program, ctx.sourceFile, missing);
+    // Importing the name turns the derive on. Where the file derives nothing
+    // of typesugar's yet, the tag may be another tool's.
+    const mayBeAnothers = !importsTypeclass(ctx);
+    for (const fix of fixes) {
+      notInScope.fix(mayBeAnothers ? { ...fix, safe: false } : fix);
+    }
+  }
+  notInScope.emit();
 }
 
 /**
@@ -674,6 +745,9 @@ export function expandDeriveDecorator(
     }
 
     const deriveName = arg.text;
+    // A JSDoc @derive's names are identifiers made from the tag's text, with
+    // no position: report at the type's name instead of the top of the file.
+    const at = isSyntheticNode(arg) ? (node.name ?? node) : arg;
 
     // 1. Check for a registered derive macro (code-gen derives)
     // `@derive(X)` names X without an import binding we resolve: the file's
@@ -692,7 +766,7 @@ export function expandDeriveDecorator(
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
       } catch (error) {
-        ctx.reportError(arg, `Derive macro expansion failed: ${error}`);
+        ctx.reportError(at, `Derive macro expansion failed: ${error}`);
       }
       continue;
     }
@@ -701,7 +775,7 @@ export function expandDeriveDecorator(
 
     // Check for empty types (no fields to derive from)
     if (typeInfo.fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
-      ctx.diagnostic(TS9104).at(arg).withArgs({ typeclass: deriveName, type: typeName }).emit();
+      ctx.diagnostic(TS9104).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
       continue;
     }
 
@@ -715,7 +789,7 @@ export function expandDeriveDecorator(
         if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
           ctx
             .diagnostic(TS9101)
-            .at(arg)
+            .at(at)
             .withArgs({
               typeclass: deriveName,
               type: typeName,
@@ -731,7 +805,7 @@ export function expandDeriveDecorator(
     if (ts.isTypeAliasDeclaration(node)) {
       const sumCheck = tryExtractSumType(ctx, node);
       if (!sumCheck && ts.isUnionTypeNode(node.type)) {
-        ctx.diagnostic(TS9103).at(arg).withArgs({ typeclass: deriveName, type: typeName }).emit();
+        ctx.diagnostic(TS9103).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
         continue;
       }
     }
@@ -772,7 +846,7 @@ export function expandDeriveDecorator(
         continue;
       }
     } catch (error) {
-      reportGenericDeriveFailure(ctx, arg, deriveName, error);
+      reportGenericDeriveFailure(ctx, at, deriveName, error);
       continue;
     }
 
@@ -790,7 +864,7 @@ export function expandDeriveDecorator(
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
       } catch (error) {
-        ctx.reportError(arg, `Typeclass derive macro expansion failed: ${error}`);
+        ctx.reportError(at, `Typeclass derive macro expansion failed: ${error}`);
       }
       continue;
     }
@@ -809,7 +883,7 @@ export function expandDeriveDecorator(
     const message = suggestionMsg
       ? `Unknown derive: '${deriveName}'. ${why}\n\n${suggestionMsg}`
       : `Unknown derive: '${deriveName}'. ${why}`;
-    ctx.reportError(arg, message);
+    ctx.reportError(at, message);
   }
 
   return statements.length > 0 ? functionsFirst(statements) : undefined;

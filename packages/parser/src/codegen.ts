@@ -81,7 +81,7 @@ export function generateParserCode(rules: Map<string, GrammarRule>, startRule?: 
   lines.push(``);
 
   // Build the rules Map for the Grammar interface
-  lines.push(`  var __rules = new Map();`);
+  lines.push(`  var __rules = new globalThis.Map();`);
   for (const [name, rule] of rules) {
     lines.push(`  __rules.set(${JSON.stringify(name)}, ${JSON.stringify(rule)});`);
   }

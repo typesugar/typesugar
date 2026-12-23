@@ -19,6 +19,7 @@ import "@typesugar/macros";
 import "@typesugar/std/macros";
 
 import { transformCode } from "@typesugar/transformer";
+import { transformShared } from "./shared-pipeline.js";
 
 const USER_FLATMAP_SOURCE = `
 import "@typesugar/std/syntax/do";
@@ -48,7 +49,7 @@ yield: { x + y }
 
 describe("user-defined @impl monad in do-notation (PEP-052 Phase B)", () => {
   it("resolves a user-defined @impl FlatMap instance in let:/yield:", () => {
-    const result = transformCode(USER_FLATMAP_SOURCE, { fileName: "user-monad.ts" });
+    const result = transformShared(USER_FLATMAP_SOURCE);
 
     const errors = (result.diagnostics ?? []).filter((d) => d.severity === "error");
     expect(errors, `Unexpected errors: ${JSON.stringify(errors)}`).toEqual([]);
@@ -76,7 +77,7 @@ const result =`
   );
 
   it("two local @impl FlatMap<Box> instances are reported, not picked by order", () => {
-    const result = transformCode(TWO_LOCAL, { fileName: "user-monad-ambiguous.ts" });
+    const result = transformShared(TWO_LOCAL);
     const errors = result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
     // Exactly the ambiguity: no "no FlatMap instance" (TS9225) after it.
     expect(errors).toHaveLength(1);
@@ -114,12 +115,7 @@ yield: { x + y }
       [path.resolve("box-a.ts")]: lib("flatMapBoxA"),
       [path.resolve("box-b.ts")]: lib("flatMapBoxB"),
     };
-    const result = transformCode(main, {
-      fileName: "user-monad-ambiguous-imports.ts",
-      extraRootFiles: Object.keys(files),
-      readFile: (f: string) => files[f] ?? fs.readFileSync(f, "utf8"),
-      fileExists: (f: string) => f in files || fs.existsSync(f),
-    });
+    const result = transformShared(main, { files, extraRootFiles: Object.keys(files) });
     const errors = result.diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("Ambiguous FlatMap instance for 'Box'");
@@ -163,12 +159,7 @@ let: {
 }
 yield: { x + y }
 `;
-    const result = transformCode(main, {
-      fileName: "user-monad-private-instance.ts",
-      extraRootFiles: Object.keys(files),
-      readFile: (f: string) => files[f] ?? fs.readFileSync(f, "utf8"),
-      fileExists: (f: string) => f in files || fs.existsSync(f),
-    });
+    const result = transformShared(main, { files, extraRootFiles: Object.keys(files) });
     const errors = result.diagnostics.filter((d) => d.severity === "error");
     expect(errors).toEqual([]);
     expect(result.code).toContain("new Box(1).flatMap(");

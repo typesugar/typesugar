@@ -390,7 +390,8 @@ function enclosingMatchChain(node: ts.Node): ts.CallExpression | undefined {
 /**
  * Where a fluent chain's value meets a declared type, outside the chain: the
  * `return` keyword of the `return` it is the value of, the name of the
- * variable, property or parameter it initializes, and each call argument
+ * variable, property or parameter it initializes, the left side of an
+ * assignment, the start of a comparison, a `satisfies`, and each call argument
  * containing it (TypeScript reports a wrong type there). Followed out
  * through the expressions around the chain (an arrow's expression body
  * included, as in `xs.map((x) => match(x)...)`), not out of a block. The
@@ -427,10 +428,47 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
       sinks.push([n.getStart(sf), n.end]);
       continue;
     }
+    if (ts.isBinaryExpression(p)) {
+      // An assignment's wrong type is reported on its left side, a comparison's
+      // on the whole expression: both start here.
+      const start = p.getStart(sf);
+      sinks.push([start, start + 1]);
+      continue;
+    }
+    if (ts.isSatisfiesExpression(p)) {
+      sinks.push([p.expression.end, p.type.getStart(sf)]);
+      continue;
+    }
     if (ts.isArrowFunction(p) && p.body === n) continue;
     if (!ts.isExpression(p) && !ts.isSpreadAssignment(p) && !ts.isTemplateSpan(p)) break;
   }
   return sinks;
+}
+
+/** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
+const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
+
+/**
+ * The innermost call around `node`, out to the end of the chain it starts:
+ * `(await p.then(f)).items` for an `f` in it.
+ */
+function enclosingCallChain(node: ts.Node): ts.Expression | undefined {
+  let n: ts.Node | undefined = node;
+  while (n && !ts.isCallExpression(n)) n = n.parent;
+  if (!n) return undefined;
+  let chain: ts.Expression = n;
+  for (let p: ts.Node = chain.parent; ; p = p.parent) {
+    const continues =
+      ts.isParenthesizedExpression(p) ||
+      ts.isAwaitExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ((ts.isPropertyAccessExpression(p) ||
+        ts.isElementAccessExpression(p) ||
+        ts.isCallExpression(p)) &&
+        p.expression === chain);
+    if (!continues) return chain;
+    chain = p as ts.Expression;
+  }
 }
 
 /** Continuation labels: the statement after a comprehension's block that belongs to it. */
@@ -486,6 +524,20 @@ export function blindSpotRegions(
       }
       regions.set(key, list);
       continue;
+    }
+    if (IMPLICIT_ANY_PARAMETER_CODES.has(d.code)) {
+      // A callback's parameter whose type comes from a comprehension's value:
+      // the call the callback is passed to, with the chain it is part of. The
+      // chain may be outside any comprehension.
+      // Its value was `any` as written, so the places that value meets a
+      // declared type are checked there too (chainSinks).
+      const chain = enclosingCallChain(deepestNodeAt(sf, d.start));
+      if (chain) {
+        const key = path.resolve(sf.fileName);
+        const list = regions.get(key) ?? [];
+        list.push([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
+        regions.set(key, list);
+      }
     }
     let labeled: ts.LabeledStatement | undefined;
     for (let n: ts.Node | undefined = deepestNodeAt(sf, d.start); n; n = n.parent) {
@@ -564,6 +616,30 @@ export function expandedCheckRegions(
     regions.set(file, [...(regions.get(file) ?? []), ...spans]);
   }
   return regions;
+}
+
+/**
+ * The suppression rules, for the diagnostics of the EXPANDED program in the
+ * regions the source check can't see. An extension call the source check hides
+ * is one the macros rewrite; one still in the expansion they did not rewrite
+ * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
+ * would throw when run, so it is reported.
+ */
+export function filterExpandedDiagnostics(
+  diagnostics: readonly ts.Diagnostic[],
+  program: ts.Program
+): readonly ts.Diagnostic[] {
+  const unexpanded: ts.Diagnostic[] = [];
+  const rest = filterDiagnostics(
+    diagnostics,
+    program.getTypeChecker(),
+    (fn) => program.getSourceFile(fn),
+    { program },
+    (d, rule) => {
+      if (rule === "ExtensionMethodCall") unexpanded.push(d);
+    }
+  );
+  return [...rest, ...unexpanded];
 }
 
 /** Is `d` (positioned in its file's source text) inside one of `regions`? */

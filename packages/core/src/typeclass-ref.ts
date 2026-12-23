@@ -335,6 +335,20 @@ export function resolveModuleInProgram(
   specifier: string,
   from: ts.SourceFile
 ): ts.SourceFile | undefined {
+  const resolved = resolveModuleFileName(program, specifier, from);
+  return resolved ? program.getSourceFile(resolved) : undefined;
+}
+
+/**
+ * The file `specifier` resolves to from `from`, in the program or not: as
+ * {@link resolveModuleInProgram}, for a module the project could import but
+ * doesn't yet. Undefined also when there is no host to resolve through.
+ */
+export function resolveModuleFileName(
+  program: ts.Program,
+  specifier: string,
+  from: ts.SourceFile
+): string | undefined {
   const sys = ts.sys as ts.System | undefined;
   const host: ResolvingHost | undefined =
     programHosts.get(program) ?? (typeof sys?.fileExists === "function" ? sys : undefined);
@@ -361,7 +375,7 @@ export function resolveModuleInProgram(
       from.impliedNodeFormat
     ).resolvedModule?.resolvedFileName;
   }
-  return resolved ? program.getSourceFile(resolved) : undefined;
+  return resolved;
 }
 
 /**

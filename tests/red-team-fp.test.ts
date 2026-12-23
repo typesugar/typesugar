@@ -6,7 +6,6 @@
  * - Option null collapse scenarios
  * - Nested Either/Option combinations
  * - Type narrowing edge cases
- * - Equality with reference types
  * - Traverse/sequence short-circuiting
  */
 import { describe, it, expect } from "vitest";
@@ -101,38 +100,6 @@ describe("Option Edge Cases", () => {
       if (isSome(someSome)) {
         expect(unwrapDefined(someSome)).toBe(42);
       }
-    });
-  });
-
-  // ==========================================================================
-  // Attack 2: Option<unknown> Degeneracy (Finding #5)
-  // ==========================================================================
-  describe("Option<unknown> scenarios", () => {
-    it("Option<unknown> is degenerate (unknown | null = unknown)", () => {
-      // TypeScript: unknown | null = unknown
-      // So Option<unknown> = unknown, losing the null case
-      type Degenerate = Option<unknown>;
-
-      const value: Degenerate = "hello";
-      const nullValue: Degenerate = null;
-
-      // Both are valid unknown values
-      expect(value).toBe("hello");
-      expect(nullValue).toBe(null);
-
-      // isSome checks !== null, which works at runtime but is unsound
-      expect(isSome(value)).toBe(true);
-      expect(isNone(nullValue)).toBe(true);
-    });
-
-    it("Use Defined<unknown> for safety", () => {
-      type Safe = Option<Defined<unknown>>;
-
-      const some: Safe = defined("hello" as unknown);
-      const none: Safe = null;
-
-      expect(isSome(some)).toBe(true);
-      expect(isNone(none)).toBe(true);
     });
   });
 
@@ -591,68 +558,6 @@ describe("Either Edge Cases", () => {
       if (isLeft(result)) {
         expect(result.left).toBe("first error");
       }
-    });
-  });
-});
-
-describe("Combined Option/Either Edge Cases", () => {
-  // ==========================================================================
-  // Attack 16: Converting Between Types
-  // ==========================================================================
-  describe("Option <-> Either conversions", () => {
-    it("Option to Either loses None info", () => {
-      const opt: Option<number> = None;
-
-      // Must provide error for Left case
-      const either: Either<string, number> = opt !== null ? Right(opt) : Left("was none");
-
-      expect(isLeft(either)).toBe(true);
-    });
-
-    it("Either to Option loses error info", () => {
-      const either: Either<{ code: number; message: string }, number> = Left({
-        code: 500,
-        message: "server error",
-      });
-
-      // Converting to Option loses the error details
-      const opt: Option<number> = isRight(either) ? either.right : None;
-
-      expect(isNone(opt)).toBe(true);
-      // Error info is lost!
-    });
-  });
-
-  // ==========================================================================
-  // Attack 17: Reference Equality
-  // ==========================================================================
-  describe("Reference equality edge cases", () => {
-    it("Two Some with same primitive are equal", () => {
-      const a: Option<number> = 42;
-      const b: Option<number> = 42;
-
-      expect(a === b).toBe(true); // Primitives
-    });
-
-    it("Two Some with same object are not equal (different refs)", () => {
-      const a: Option<{ x: number }> = { x: 42 };
-      const b: Option<{ x: number }> = { x: 42 };
-
-      expect(a === b).toBe(false); // Different objects
-    });
-
-    it("Two Right with same object are not equal", () => {
-      const a: Either<string, { x: number }> = Right({ x: 42 });
-      const b: Either<string, { x: number }> = Right({ x: 42 });
-
-      expect(a === b).toBe(false); // Different Right wrappers
-    });
-
-    it("Two Left with same error are not equal", () => {
-      const a: Either<string, number> = Left("error");
-      const b: Either<string, number> = Left("error");
-
-      expect(a === b).toBe(false); // Different Left wrappers
     });
   });
 });

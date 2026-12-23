@@ -352,6 +352,24 @@ describe("recordMacroImport + cleanupMacroImports", () => {
     expect(cleaned.some((s) => ts.isImportDeclaration(s))).toBe(false);
   });
 
+  it("an import left without names stays for its file's statements when that file still runs", () => {
+    const { typeChecker, files } = buildProgram({
+      "/main.ts": `// header\nimport { Foo } from "./mod";\nFoo();\n`,
+      "/mod.ts": `export function Foo() {}\n`,
+    });
+    const main = files.get("/main.ts")!;
+    const tracked = new Map<
+      ts.ImportDeclaration,
+      Set<ts.ImportSpecifier | "namespace" | "default">
+    >();
+    recordMacroImport(tracked, typeChecker.getSymbolAtLocation(getIdentifier(main, "Foo"))!);
+    const expanded = main.statements.filter(ts.isImportDeclaration);
+    const cleaned = cleanupMacroImports(ts.factory, tracked, expanded, false, () => true);
+    expect(ts.createPrinter().printNode(ts.EmitHint.Unspecified, cleaned[0], main)).toBe(
+      `// header\nimport "./mod";`
+    );
+  });
+
   it("keeps a macro specifier whose name is still referenced (deep-review core #11)", () => {
     const { typeChecker, files } = buildProgram({
       "/main.ts": `import { Foo } from "./mod";\nFoo();\n`,
@@ -486,6 +504,90 @@ describe("recordMacroImport + cleanupMacroImports", () => {
     expect(decls).toHaveLength(1);
     const named = decls[0].importClause!.namedBindings as ts.NamedImports;
     expect(named.elements.map((e) => e.name.text)).toEqual(["Clone"]);
+  });
+
+  // Every name in the tag, no macro specifiers: what is left of the imports of `source`.
+  const importsLeft = (source: string, ...tagNames: string[]): string[] => {
+    const main = buildProgram({ "/main.ts": source }).files.get("/main.ts")!;
+    const statements = [...main.statements];
+    const cleaned = cleanupMacroImports(
+      ts.factory,
+      new Map(),
+      statements,
+      false,
+      new Set(tagNames)
+    );
+    const printer = ts.createPrinter();
+    return cleaned
+      .filter(ts.isImportDeclaration)
+      .map((s) => printer.printNode(ts.EmitHint.Unspecified, s, main));
+  };
+
+  it("keeps an import that `import C = Clone` or `export import` refers to", () => {
+    const decl = `import { Clone } from "typesugar";`;
+    expect(importsLeft(`${decl}\nimport C = Clone;\nexport { C };\n`, "Clone")).toEqual([decl]);
+    expect(importsLeft(`${decl}\nexport import D = Clone.Deep;\n`, "Clone")).toEqual([decl]);
+  });
+
+  // `import { type Eq } from "m"` is `import "m"` in the JavaScript under verbatimModuleSyntax.
+  it("leaves `import type` when only type-only names remain", () => {
+    expect(
+      importsLeft(`import { Clone, type Eq, type Ord as O } from "typesugar";\n`, "Clone")
+    ).toEqual([`import type { Eq, Ord as O } from "typesugar";`]);
+    // Nothing removed: as written.
+    const written = `import { type Eq } from "typesugar";`;
+    expect(importsLeft(written, "Clone")).toEqual([written]);
+  });
+
+  it("leaves `import type` when the macro was the default import", () => {
+    const { typeChecker, files } = buildProgram({
+      "/main.ts": `import Foo, { type Bar } from "./mod";\nFoo();\nexport type B = Bar;\n`,
+      "/mod.ts": `export default function Foo() {}\nexport type Bar = 1;\n`,
+    });
+    const main = files.get("/main.ts")!;
+    const tracked = new Map<
+      ts.ImportDeclaration,
+      Set<ts.ImportSpecifier | "namespace" | "default">
+    >();
+    recordMacroImport(tracked, typeChecker.getSymbolAtLocation(getIdentifier(main, "Foo"))!);
+    // The Foo() call expanded away.
+    const expanded = main.statements.filter((s) => !ts.isExpressionStatement(s));
+    const [decl] = cleanupMacroImports(ts.factory, tracked, expanded, false);
+    expect(ts.createPrinter().printNode(ts.EmitHint.Unspecified, decl, main)).toBe(
+      `import type { Bar } from "./mod";`
+    );
+  });
+
+  it("drops a namespace import only a tag named", () => {
+    expect(importsLeft(`import * as std from "typesugar";\n`, "std")).toEqual([]);
+    const used = `import * as std from "typesugar";`;
+    expect(importsLeft(`${used}\nstd.flow;\n`, "std")).toEqual([used]);
+  });
+
+  // `/** @derive(Clone) */` names Clone in a comment, so no reference walk sees it.
+  it("drops a specifier only an applied JSDoc tag named, from a macro module", () => {
+    const { files } = buildProgram({
+      "/main.ts":
+        `import { Eq, Clone, Ord, type Hash } from "typesugar";\n` +
+        `import { Mine } from "./mine";\n` +
+        `export interface P { eq: Eq<number>; }\n`,
+    });
+    const main = files.get("/main.ts")!;
+    const cleaned = cleanupMacroImports(
+      ts.factory,
+      new Map(),
+      [...main.statements],
+      false,
+      new Set(["derive", "Eq", "Clone", "Hash", "Mine"])
+    );
+    const kept = cleaned
+      .filter(ts.isImportDeclaration)
+      .map((d) =>
+        (d.importClause!.namedBindings as ts.NamedImports).elements.map((e) => e.name.text)
+      );
+    // Eq is still used, Ord is in no tag, Hash is type-only, and Mine's module
+    // is the user's own: it may be imported for its side effects.
+    expect(kept).toEqual([["Eq", "Ord", "Hash"], ["Mine"]]);
   });
 
   it("is a no-op when the tracked map is empty", () => {

@@ -20,6 +20,7 @@
  */
 
 import * as ts from "typescript";
+import { labeledStatementsIn } from "@typesugar/core";
 import {
   type ContractCondition,
   type ContractBlockDiagnostic,
@@ -55,17 +56,23 @@ export interface EnsuresBlock {
   implicitResult?: boolean;
 }
 
+/** The contract blocks, by the names `@typesugar/contracts/syntax` exports them under. */
+const CONTRACT_LABELS = ["requires", "ensures", "assert"] as const;
+type ContractLabel = (typeof CONTRACT_LABELS)[number];
+
+const asContractLabel = (name: string): ContractLabel | undefined =>
+  CONTRACT_LABELS.find((label) => label === name);
+
 /**
  * Which contract block a label is in the file being expanded: `"requires"`,
- * `"ensures"`, or undefined for an ordinary label. A file may import the
+ * `"ensures"`, `"assert"`, or undefined for an ordinary label. A file may import the
  * labels under other names (PEP-066 §6), so a macro passes one built from
  * `MacroContext.labelBinding` ({@link contractLabelKindIn}).
  */
-export type ContractLabelKind = (label: string) => "requires" | "ensures" | undefined;
+export type ContractLabelKind = (label: string) => ContractLabel | undefined;
 
 /** The labels under their own names (a file that imports them unrenamed). */
-export const contractLabelsByOwnName: ContractLabelKind = (label) =>
-  label === "requires" || label === "ensures" ? label : undefined;
+export const contractLabelsByOwnName: ContractLabelKind = asContractLabel;
 
 /**
  * The contract label kinds as `ctx`'s file imports them: a label is a
@@ -74,35 +81,31 @@ export const contractLabelsByOwnName: ContractLabelKind = (label) =>
  *
  * A file that imports none of the contract labels uses them under their own
  * names: an explicit `@contract` needs no label import (importing `contract`
- * is the opt-in), and inside it `requires:`/`ensures:` are its blocks.
- * `labels` are the labels to check for a binding (the body's own labels).
+ * is the opt-in), and inside it `requires:`/`ensures:`/`assert:` are its
+ * blocks. `body` is the function's body, whose labels may be renamed ones.
  */
 export function contractLabelKindIn(
   ctx: {
     labelBinding(label: string): { macro: { name: string }; exportName: string } | undefined;
   },
-  labels: Iterable<string> = ["requires", "ensures"]
+  body: ts.Block | undefined
 ): ContractLabelKind {
   const bound: ContractLabelKind = (label) => {
     const binding = ctx.labelBinding(label);
-    if (binding?.macro.name !== "contract") return undefined;
-    return binding.exportName === "requires" || binding.exportName === "ensures"
-      ? binding.exportName
-      : undefined;
+    return binding?.macro.name === "contract" ? asContractLabel(binding.exportName) : undefined;
   };
-  for (const label of labels) if (bound(label)) return bound;
+  for (const label of CONTRACT_LABELS) if (bound(label)) return bound;
+  for (const { label } of body ? labeledStatementsIn(body) : []) {
+    if (bound(label.text)) return bound;
+  }
   return (label) => (ctx.labelBinding(label) ? undefined : contractLabelsByOwnName(label));
-}
-
-/** The labels of the labeled statements directly in `body`. */
-export function bodyLabels(body: ts.Block | undefined): string[] {
-  return (body?.statements ?? []).flatMap((s) => (ts.isLabeledStatement(s) ? [s.label.text] : []));
 }
 
 /**
  * Parse a function body to extract requires:/ensures: labeled blocks.
  * Returns the contract conditions and the remaining body statements.
  * `kindOf` says which labels are contract blocks in this file.
+ * An `assert:` is part of the body and stays in it (`macros/assert.ts`).
  */
 export function parseContractBlocks(
   body: ts.Block | undefined,
