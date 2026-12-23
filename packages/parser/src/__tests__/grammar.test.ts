@@ -490,6 +490,14 @@ describe("parseAll error reporting", () => {
 // Deep-review regressions
 // ---------------------------------------------------------------------------
 
+it("still parses deep input after parseAll has overflowed the stack", () => {
+  const g = buildParser(parseGrammarDef(`e = "(" e ")" | "x"`));
+  const nested = (depth: number) => "(".repeat(depth) + "x" + ")".repeat(depth);
+  for (let i = 0; i < 50; i++) expect(() => g.parseAll(nested(20_000))).toThrow(RangeError);
+  expect(g.parse(nested(300)).ok).toBe(true);
+  expect(() => g.parseAll(nested(300))).not.toThrow();
+});
+
 describe("left recursion through nullable prefixes (TSP-4)", () => {
   const cases: Array<[string, string]> = [
     ["optional prefix", `a = "x"? a "y" | "z"`],

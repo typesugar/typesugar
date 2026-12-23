@@ -71,22 +71,18 @@ function fromNumber(n: number): BigDecimal {
   return fromString(s);
 }
 
-/**
- * Convert a BigDecimal to a JavaScript number.
- * May lose precision for large values.
- */
 function digitCount(x: bigint): number {
   return (x < 0n ? -x : x).toString().length;
 }
 
+/**
+ * Convert a BigDecimal to the nearest JavaScript number, so
+ * `toNumber(bigDecimal(x)) === x` for every finite number `x`.
+ */
 export function toNumber(bd: BigDecimal): number {
-  if (bd.scale === 0) {
-    return Number(bd.unscaled);
-  }
-  if (bd.scale > 0) {
-    return Number(bd.unscaled) / Math.pow(10, bd.scale);
-  }
-  return Number(bd.unscaled) * Math.pow(10, -bd.scale);
+  // The decimal parser rounds once; dividing by a power of ten rounds twice,
+  // and is NaN when both sides overflow.
+  return Number(`${bd.unscaled}e${-bd.scale}`);
 }
 
 /**

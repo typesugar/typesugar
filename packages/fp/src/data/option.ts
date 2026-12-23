@@ -104,6 +104,9 @@ export interface Option<A> {
   toNullable(): A | null;
   toUndefined(): A | undefined;
   zip<B>(optB: Option<B>): Option<[A, B]>;
+  zipWith<B, C>(optB: Option<B>, f: (a: A, b: B) => C): Option<C>;
+  flatten<B>(this: Option<Option<B>>): Option<B>;
+  ap<B, C>(this: Option<(b: B) => C>, optB: Option<B>): Option<C>;
 }
 
 /**
@@ -133,6 +136,8 @@ export type None = Option<never>;
 
 /**
  * Create a Some value (just returns the value as-is)
+ *
+ * @opaque-identity
  */
 export function Some<A>(value: A): Option<A> {
   return value as any;

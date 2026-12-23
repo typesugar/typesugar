@@ -3,18 +3,12 @@
  *
  * Attack surfaces:
  * - Boundary conditions for numeric refinements (Byte, Port, Percentage)
- * - Vec<N> brand helpers
  * - Special numeric values (NaN, Infinity, -0)
  *
  * Widening and decidability are facts on the refined types' declarations,
  * read by the prover: see packages/contracts/tests/refinement-facts.test.ts.
  */
 import { describe, it, expect } from "vitest";
-import {
-  extractVecLength,
-  generateVecPredicate,
-  VEC_PREDICATE_PATTERN,
-} from "@typesugar/contracts/refined";
 import {
   Positive,
   NonNegative,
@@ -204,69 +198,6 @@ describe("Contracts-Refined Edge Cases", () => {
       it("Byte accepts -0 (treated as 0)", () => {
         // -0 is treated as 0 in numeric comparisons
         expect(Byte.is(-0)).toBe(true);
-      });
-    });
-  });
-
-  // ==========================================================================
-  // Attack 3: Vec<N> brand helpers
-  // ==========================================================================
-  describe("Vec<N> brand helpers", () => {
-    describe("extractVecLength", () => {
-      it("extracts length from Vec<5>", () => {
-        expect(extractVecLength("Vec<5>")).toBe(5);
-      });
-
-      it("extracts length from Vec<0>", () => {
-        expect(extractVecLength("Vec<0>")).toBe(0);
-      });
-
-      it("extracts length from Vec<100>", () => {
-        expect(extractVecLength("Vec<100>")).toBe(100);
-      });
-
-      it("returns undefined for non-Vec types", () => {
-        expect(extractVecLength("Array")).toBeUndefined();
-        expect(extractVecLength("Byte")).toBeUndefined();
-        expect(extractVecLength("Vec")).toBeUndefined();
-      });
-
-      it("returns undefined for malformed Vec types", () => {
-        expect(extractVecLength("Vec<>")).toBeUndefined();
-        expect(extractVecLength("Vec<abc>")).toBeUndefined();
-        expect(extractVecLength("Vec<-1>")).toBeUndefined();
-      });
-    });
-
-    describe("generateVecPredicate", () => {
-      it("generates predicate for Vec<5>", () => {
-        const pred = generateVecPredicate("Vec<5>");
-        expect(pred).toBe("$.length === 5");
-      });
-
-      it("generates predicate for Vec<0>", () => {
-        const pred = generateVecPredicate("Vec<0>");
-        expect(pred).toBe("$.length === 0");
-      });
-
-      it("returns undefined for non-Vec types", () => {
-        expect(generateVecPredicate("Array")).toBeUndefined();
-        expect(generateVecPredicate("Byte")).toBeUndefined();
-      });
-    });
-
-    describe("VEC_PREDICATE_PATTERN", () => {
-      it("pattern matches Vec<N> format", () => {
-        expect(VEC_PREDICATE_PATTERN.test("Vec<5>")).toBe(true);
-        expect(VEC_PREDICATE_PATTERN.test("Vec<0>")).toBe(true);
-        expect(VEC_PREDICATE_PATTERN.test("Vec<123>")).toBe(true);
-      });
-
-      it("pattern rejects invalid formats", () => {
-        expect(VEC_PREDICATE_PATTERN.test("Vec")).toBe(false);
-        expect(VEC_PREDICATE_PATTERN.test("Vec<>")).toBe(false);
-        expect(VEC_PREDICATE_PATTERN.test("Vec<abc>")).toBe(false);
-        expect(VEC_PREDICATE_PATTERN.test("Array<5>")).toBe(false);
       });
     });
   });

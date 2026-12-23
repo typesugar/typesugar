@@ -31,8 +31,11 @@ export interface MockFn<Args extends any[] = any[], Return = any> {
 }
 
 /**
- * Creates a mock function with vitest/jest-compatible API.
+ * Creates a mock function with the stubbing methods of Vitest and Jest.
  * This is a runtime helper that works without the transformer.
+ *
+ * It is not a Vitest or Jest spy: check `calls`, not
+ * `expect(fn).toHaveBeenCalledWith(...)`.
  *
  * Precedence matches Vitest/Jest: every `*Once` call (`mockReturnValueOnce`,
  * `mockResolvedValueOnce`, `mockRejectedValueOnce`, `mockImplementationOnce`)
@@ -61,13 +64,13 @@ export function createMockFn<T extends (...args: any[]) => any>(): MockFn<
   let onceImpls: Impl[] = [];
   const calls: Args[] = [];
 
-  const mockFn = ((...args: Args): Return => {
+  const mockFn = function (this: unknown, ...args: Args): Return {
     calls.push(args);
     const once = onceImpls.shift();
-    if (once) return once(...args);
-    if (impl) return impl(...args);
+    if (once) return once.apply(this, args);
+    if (impl) return impl.apply(this, args);
     return undefined as Return;
-  }) as MockFn<Args, Return>;
+  } as MockFn<Args, Return>;
 
   mockFn.calls = calls;
 

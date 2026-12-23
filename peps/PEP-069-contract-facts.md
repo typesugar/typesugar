@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Accepted (D1–D6 decided 2026-12-20; no wave implemented yet)
+**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 4 implemented
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -96,18 +96,36 @@ removed, or stripped by `mode`, and a fact like `f(x) > 0` means nothing if `f` 
 A condition in `requires:`, `ensures:`, `assert:` (Wave 3), `@invariant` and inline
 `requires()`/`ensures()` is rejected (TS diagnostic, error) if it contains:
 
-- an assignment, `++`/`--`, `delete`, `new`, `await`, `yield`, or a tagged template;
+- an assignment, `++`/`--` or `delete`, unless it writes to a variable declared in the condition (a
+  callback's local) or to an object created there and held in a `const`;
+- `new`, unless it builds a built-in value (`new Set(xs)`; not `new Date()`, which reads the clock);
+- `await`, `yield`, `using`, or a tagged template;
+- `instanceof` a class with its own `Symbol.hasInstance`;
 - a call, unless the callee resolves (through the checker, by declaration) to:
   - a function, method or accessor declared `@pure` (`@typesugar/type-system`; contracts already
-    depends on it);
-  - a built-in on a short list resolved by declaration in the TypeScript lib files: `Number.isFinite`,
-    `Number.isInteger`, `Number.isSafeInteger`, `Number.isNaN`,
-    `Math.abs`/`min`/`max`/`floor`/`ceil`/`trunc`/`sign`, `Array.isArray`, `Object.is`, the
-    non-mutating `Array.prototype` and `String.prototype` readers (`includes`, `indexOf`, `every`,
-    `some`, `startsWith`, `endsWith`, `at`, `slice`, `charCodeAt`, `trim`, `toLowerCase`,
-    `toUpperCase`), and regular-expression `test` on a literal without the `g` or `y` flag;
-  - `old`, `forall`, `exists`, `range` from `@typesugar/contracts`.
-- a callback argument (`xs.every(cb)`) whose body is itself impure by these rules.
+    depends on it). For a method of a union, each member's declaration must be: the value can be any of them;
+  - a built-in on a list resolved by declaration in the TypeScript lib files: `Math` except `random`,
+    `Number.isFinite` and its siblings, `Array.isArray`/`from`, `Object.is`/`keys`/`values`/`entries`,
+    `URL.canParse`, `JSON.stringify`, the conversions (`Number(x)`, `String(x)`), `structuredClone`, the methods of an iterator made in the condition (not `flatMap`), the non-mutating
+    `Array.prototype`, `String.prototype`, `Date.prototype`, `Map` and `Set` methods (`includes`, `every`,
+    `toSorted`, `trim`, `getTime`, `has`, ...), and regular-expression `test` on a literal without the `g`
+    or `y` flag, or on a `const` that holds one;
+  - `old`, `forall`, `exists`, `range` from `@typesugar/contracts`, and `comptime`, which runs at build time.
+- a callback argument (`xs.every(cb)`) that is impure by these rules: its body when written inline,
+  its declaration when passed by name;
+- looping over, spreading or destructuring a value that may be used up by it (an iterator), or passing it to a
+  built-in that reads it all (`Array.from`, `new Set`).
+
+`result` and `self` have no type in the source, so the checker calls them, and the parameters of a callback
+passed to their methods, `any`. The check works those types out from the function's return type or the class,
+so `result.every((s) => s.trim() === s)` is accepted.
+
+`old(e)` runs at entry, whatever surrounds it. One that reads a callback's variable or the result is an
+error. One that may throw at entry (`x === null || old(x.n) > 0` with a null `x`) is captured together with
+its error, `const old_1 = captureOld(() => x.n)`, and the condition reads `old_1()`: the error is thrown
+there, or never when the test keeps it from being read. Refusing such an `old()` was tried and dropped,
+because whether a test makes it safe can't be decided from types (`m.has(k)`, `d !== 0n`,
+`this.closed || old(this.balance) > 0`).
 
 Property reads stay allowed. A getter can run code, so a read whose property resolves to a `get`
 accessor not marked `@pure` is a warning; everything else above is an error (D2).
@@ -119,9 +137,12 @@ predicate it cannot parse (`Url`'s calls `new URL($)`) never becomes a fact, so 
 
 - It is rejected on accessors today ("can only be applied to functions and methods"); allow them.
 - It is erased from the `.d.ts`, so another package's `@pure` helper would be an error here. Write a
-  `@pure` JSDoc tag into the declaration and read it through the checker.
+  `@pure` JSDoc tag into the declaration and read it through the checker. The tag is accepted on any `const`:
+  on one that holds a call's result (`memo(...)`) it is a promise the macro cannot check.
 - It rejects only calls to `@effect` functions, so `return ++n` passes. Reject assignments to anything but the
-  function's own local variables, and every property write. Calls to unannotated functions stay
+  function's own local variables, and every property write but to an object the function created and
+  holds in a `const`, or to an object inside one that holds only new objects (`table[i][j] = 1`). The
+  JSDoc form is checked on methods, accessors, fields and object properties too. Calls to unannotated functions stay
   allowed, so `@pure` remains a promise the author makes, and the guide says so.
 
 A `@pure` function may still read mutable state, so a condition that calls one can be checked at run
@@ -132,17 +153,35 @@ time but never becomes a fact (Wave 3).
 Removing a check trusts everything the proof used. Today the trust is implicit. Each fact gets a
 `source`, carried through `ProofStep.usedFacts` (`prover/certificate.ts`):
 
-| Source                    | Trusted to hold because                                                                                                                        | Fails when                                                                                                                                     |
-| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`       | the value is immutable (a primitive, or a frozen `Vec`) and was built by a checked constructor or `unsafeRefine`                               | one of the unchecked routes below was used, or a JavaScript caller passes it                                                                   |
-| `object-state`            | reading a property or element twice with no effect in between gives the same value, and a refined mutable array still satisfies its refinement | the property is a getter behind a plain-looking type, the object is a `Proxy`, or an alias changed the array (`xs.pop()` on a `NonEmptyArray`) |
-| `body` (Wave 3)           | control flow or a check that ran, about stable names only                                                                                      | never, if the prover is right                                                                                                                  |
-| `callee-ensures` (Wave 4) | the callee's check is emitted or proven                                                                                                        | the callee is replaced at run time (a patched static method, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies    |
-| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                                                                                                            | the rule is unsound                                                                                                                            |
-| `plugin:<name>`           | a `registerProverPlugin` prover                                                                                                                | the plugin is unsound                                                                                                                          |
+| Source                    | Trusted to hold because                                                                                                                            | Fails when                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`       | the value was built by a checked constructor or `unsafeRefine`, and cannot have changed since: it is a primitive, or its type is `@frozen` (below) | one of the unchecked routes below was used, a constructor of a `@frozen` type does not freeze, or a JavaScript caller passes it                               |
+| `object-state` (Wave 3)   | reading a property or element twice with no effect in between gives the same value                                                                 | the property is a getter behind a plain-looking type, or the object is a `Proxy`                                                                              |
+| `body` (Wave 3)           | control flow or a check that ran, about stable names only                                                                                          | never, if the prover is right                                                                                                                                 |
+| `callee-ensures` (Wave 4) | the callee's check is emitted or proven                                                                                                            | the callee is replaced at run time (a static method patched from a third file, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies |
+| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                                                                                                                | the rule is unsound                                                                                                                                           |
+| `plugin:<name>`           | a `registerProverPlugin` prover                                                                                                                    | the plugin is unsound                                                                                                                                         |
 
-A fact about a property, an element or a mutable refined array carries `object-state` as well as the
-source it came from.
+A fact about a property or an element carries `object-state` as well as the source it came from.
+
+**Mutation.** A refined type describes the value when it was checked. A primitive cannot change
+afterwards; an object or array can, with no cast (`xs.pop()` on a `NonEmptyArray`), and an alias can
+change it before the function is even called. So a refinement of a mutable value gives no facts at all,
+unless its type says `@frozen`: every constructor freezes its values, as `Vec`'s do. Freezing is
+shallow, so such a type gives only the facts about the value's own properties (`$.length`, not
+`$.items.length`), and only where those hold primitives: `r.start.setTime(0)` moves a frozen range's
+`Date`, `m.clear()` empties a frozen `Map`, whose `size` is a getter, and an `accessor` field is stored privately.
+
+**Who can call it.** TypeScript compares method parameters both ways round, so a method's
+`by: Positive` can be reached with any number through the class or interface member it overrides or
+implements. Such a parameter gives no facts, nor does any parameter without `strictFunctionTypes`. A
+method in an object literal gives facts only when every type the literal is written for declares the
+member and takes nothing wider. Where the literal is an argument and the parameter's type is inferred from
+it (`register<T extends Sink>({ … })`), it gives none. Nor does a
+parameter with a default, or an optional one, give facts: a caller that doesn't know of it may pass anything.
+A literal with no type written for it, such as `const kit = { scale(by: Positive) { … } }`, does give facts.
+Assigning that object, or one of an unrelated class, to an interface with a wider method later is not seen, and
+is a documented hole (below).
 
 Outputs:
 
@@ -164,16 +203,24 @@ de facto escape hatch: the 1.0 type-system guide says there is no `unsafeRefine`
 nothing marks it. `widen` is another: its type accepts any refined value with the same base, so
 `widen<Positive>(Negative.refine(-5))` compiles, and a `requires` on the result is removed. This wave
 closes both. Below, a type "holds" a refined type if it is one, or has one as an array element, tuple
-member, union member or property (one level deep).
+member, union member, property, or what an iterable or `ArrayLike` gives. A cast is compared one level
+deep; what an `any` is used as is looked at three levels deep, because rows of parsed JSON
+(`const rows: Row[] = JSON.parse(s)`) are the most common case.
 
 - A type assertion (`as T`, `<T>x`, including the last step of `as unknown as T`) to a type that holds
-  a refined type is an error, unless the operand's type is already assignable to it without being or
-  containing `any`. The message names the
+  a refined type is an error, unless the operand's type already says so. The two are compared part by part:
+  each refined part of `T` must be refined in the operand's type, in every member of a union that has that part.
+  Every member counts, whatever its tag: where the tag was tested, TypeScript has left the others out.
+  So `(shape as Circle).radius` where no other shape has a plain `radius`, a cast to a subclass that inherits the refined field, and `p as Positive`
+  from `Positive | undefined` (which is `p!`) are accepted; `{} as Config` is not. The message names the
   checked routes.
+- A write to a refined variable or property through a cast (`(p as number) = -5`, `(p as number)--`) is an error.
 - An expression whose type is `any`, or contains it as an array element, tuple member, union member or
   property (`any[]`, `{ level: any }`), and whose contextual type holds a refined type is an error at the places it
-  flows: call arguments, variable initialisers and assignments, `return` expressions, and
-  object-literal properties. (`JSON.parse(body).level` passed to a `Finite` parameter, and
+  flows: call arguments (those of `f.call`, `f.bind` and tagged templates too), variable initialisers and assignments,
+  the variable a `for…of` or `for await` assigns, `return` expressions, object-literal properties, and what an object
+  literal or JSX element spreads. A refined property written after the last `any` spread is checked by itself, so
+  `{ ...raw, level: Positive.refine(raw.level) }` is accepted, alone or as the result of `raws.map(…)`; so is `new Array(n)`. (`JSON.parse(body).level` passed to a `Finite` parameter, and
   `const c: Config = JSON.parse(s)` where `Config` has a `Port` property.)
 - `widen` and `widenTo` are errors unless the source type's `@widens` tags, followed transitively,
   reach the target (`canWidenRefinement` already answers this; a type it cannot decide is an error).
@@ -181,7 +228,8 @@ member, union member or property (one level deep).
 - The checked routes are a refinement's `.refine` (throws), `.from`, `.safe` and `.is` (narrowing).
 - `unsafeRefine<T>(value)` from `@typesugar/type-system` is the explicit unchecked route: exported as
   an identity function, recognised by symbol, erased by its existing macro (`macros.ts`), and listed in the report
-  wherever it is referenced, called or not. The type-system guide's "no `unsafeRefine` in 1.0" line is replaced, and the package's
+  wherever it is referenced, called or not, and however the file reaches it (a re-export, a namespace, a
+  string index, a const key, destructuring, `import =`, an object that holds it, a dynamic `import()`): each use is resolved to its declaration. The type-system guide's "no `unsafeRefine` in 1.0" line is replaced, and the package's
   own internal casts (`refinement()`, `createVec`, the deprecated `Vec.from`) move to it.
 
 **Where the rules run.** They cover every expression, not only macro calls, so they are a per-file
@@ -190,14 +238,30 @@ and the editor. A file is skipped only when nothing it imports, directly or tran
 `Refined`: a file can pass `any` to a `Finite` parameter without naming a refined type.
 The pass's cost and hit count are measured on the case-study forks before it ships.
 
-**Holes that remain**, documented in the threat-model section, not checked:
+**Holes that remain**, documented in the threat-model section, not checked. These are the ones we know of:
 
-- a cast to a type parameter (`x as T`) later instantiated with a refined type;
+- a cast to a type parameter (`x as T`) later instantiated with a refined type, or to a conditional type;
+- a generic function that returns `any` as its type argument (`parse<T>(s): T { return JSON.parse(s) }`);
+- a function passed where its refined parameter is `any` (`anys.map(take)`, `(x: any) => number`), or where its
+  `any` result is a refined type, and an overload whose implementation returns less than it declares;
+- `Object.assign`, and a spread `Partial` whose property is `undefined`;
 - a user type predicate (`(x): x is Positive`) that returns true wrongly;
 - a `refinement()` definition whose runtime test is weaker than its type's `@refinement` tag, including
   one that reuses a built-in brand;
-- mutation through an alias (`const ns: number[] = positives; ns[0] = -9`), covered by `object-state`;
-- a refined type, or an `any`, more than one level deep;
+- an element or property changed through an alias (`const ns: number[] = positives; ns[0] = -9`), when
+  it is read as a refined type (`f(positives[0])`);
+- a method with a refined parameter reached through an interface its class does not implement, which
+  declares the parameter wider;
+- a length taken from a tuple's type after `push` changed it, when the tuple is spread into
+  `Vec.tuple(...t)` or `Vec.from` gets it through a `readonly` alias (`Vec.from(t)` on the tuple itself
+  infers no length);
+- a refined type deeper than the check looks (`numberRows as Row[]`, or the values of a `Map`);
+- a property, element or `let` that changes after `.is()` tested it, by a call, an `await`, an alias, a getter
+  or a closure: TypeScript keeps the narrowed type. Whether such a value should count as proven is an open question;
+- a cast of a function (`(take as (x: number) => number)(-5)`) or of an object's methods, a write through `any`
+  (`(o as any).p = -5`), and `-5 as never`;
+- a cast to a member of a union where another member has no such property (`(shape as Circle).radius` is `undefined`
+  for a square);
 - an element that is not there: `qs[7]` past the end, or `new Array<Positive>(2)`, gives `undefined`;
 - a wrong `@widens` tag on a user's own refined type, which the prover and the `widen` rule both trust.
 
@@ -251,16 +315,21 @@ makes the function a `@contract` function.
   `let`), it gets no facts at all.
 - A property or element path (`s.n`, `xs[i]`) rooted in one of these, or in an object-typed `const` or
   unassigned parameter, keeps facts until the next **effect**, and its facts carry `object-state`.
-  `.length` of a `string` or a `Vec` (frozen by `createVec`) is stable.
+  `.length` of a `string` or a `Vec` (frozen by `createVec`) is stable. Another property of a `@frozen` value is
+  stable only if it holds a primitive and is stored in the value: not a getter, nor a `Map`'s `size`.
 - A condition containing a call gives no fact, except the Wave 1 built-ins applied to stable primitives, and
   `forall` (Wave 5).
+- A property or element has its declared type, narrowed only by facts that still hold (`typeof o.n === "number"`,
+  `o.n !== undefined`, `r.kind === "ok"`). TypeScript's own narrowing is not used, because it outlasts a call that
+  changes the property. The same goes for deciding whether an operand is a primitive.
 - A fact ends when any term in it ends: a fact about `xs[i]` ends when `i` is assigned.
 - Facts never flow into nested functions; they run later.
 
 **What counts as an effect.** Everything not on this list: literals; reading a name, property or
-element (unless it resolves to a `get` accessor); operators whose operands are all primitives; assigning to a local variable; array and object
-literals without spread; creating a function; iterating an array or string; and the Wave 1 built-ins
-without a callback. So calls, `new`, `delete`, `await`, `yield`, tagged templates, property writes,
+element (unless it may be a `get` accessor or an `accessor` field, or its key may name one); operators whose operands are all primitives; assigning to a local variable; array and object
+literals without spread; creating a function; iterating a string; and the Wave 1 built-ins with
+primitive arguments, when they are global functions or called on a primitive or a global object. A method of any other
+object may be a subclass's own (`m.get("a")`, `xs.includes(1)`), and so may an array's iterator. So other calls, `new`, `delete`, `await`, `yield`, tagged templates, property writes,
 other iteration, and an operator that could call `valueOf` or `toString` are all effects. A labelled
 block or macro call the walk does not recognise is an effect too, and a function that contains one gets
 no per-exit proofs, because it may hide a `return`.
@@ -289,14 +358,20 @@ The check runs after the function's work is done, so what the proof used must st
 about anything but stable names is not proven per exit when:
 
 - the exit is inside a `try` or `catch` whose statement has a `finally`, in the scope of a
-  `using` declaration, or inside a `for…of` over anything but an array or string (returning closes the
-  iterator, which can run its code); or
+  `using` declaration (in a block, in the head of a `for` or `for…of`, or in any clause of the same `switch`), or
+  inside a `for…of` over anything but a string (returning closes the iterator, which can run its code); or
 - the function is `async`. There, `result` is the awaited value, so `e` must also have a primitive type.
 
 For `add` above, the goal becomes `a + b > 0`, which `a > 0` and `b > 0` prove. For `abs` the first path
 has `n < 0` and the goal `-n >= 0`, which holds. The second has `!(n < 0)` and the goal `n >= 0`, which
 does not follow: `abs(NaN)` returns `NaN`, so the runtime check stays, correctly. With `n: Finite` both
 paths prove.
+
+**Bodies that give no facts.** A body another macro has rebuilt (a public method of an `@invariant`
+class), a body that names `eval` or `arguments`, any body in a file that activates or declares a typeclass with
+operators (`a === b` may then call an instance), and any body compiled without `strictNullChecks`.
+Constants are looked up only in the file being compiled, because a build does not redo a file when
+the value of a constant it imports changes. Prover plugins are not asked about `assert:` or per-exit goals.
 
 **New prover rules.** `a + b > 0` proves today. These do not, and need rules with their own fuzz cases:
 
@@ -361,6 +436,57 @@ the checker, so a renamed import keeps them, and parses them the way `@refinemen
 **Methods.** Functions and static methods only. An instance method can be overridden by a subclass
 with a weaker `ensures`, so its summary is unsound without behavioural-subtyping rules; that is a
 follow-up.
+
+**Decided while building.** The text above leaves these open. Each choice keeps a check where it could
+otherwise be removed wrongly.
+
+_Which functions have a summary._
+
+- Functions declared at the top of a module, and static methods of classes declared there. Not a nested
+  function, and not one written in JavaScript.
+- Nothing else may have changed the function: no assignment to its name, or to the static method, in its own
+  file or the caller's, found by name; no `eval` in either; no decorator or macro on it but `@contract` and
+  `@pure`; no static member with a computed name in the class. Overloads are fine in source. In a `.d.ts` they
+  give nothing, because nothing says which of them the tags are about.
+- A summary takes a condition whole or not at all: `result >= 0 && result < LIMIT` gives nothing, since a module
+  constant is not something a caller may see. A parameter with the name of a global gives nothing either.
+- No function in a file that activates or declares a typeclass with operators, or that contains the text
+  `no typesugar` (an opt-out).
+- A call in the function's own file may be replaced by a copy of the body without its checks, when an argument is
+  an instance the transformer can read. It goes by the argument, whatever the parameter's type, and takes any `const`
+  with a generic type for one. So such a call gives nothing when an argument names an object literal, or is a
+  property or a call without arguments that isn't a primitive, or when a parameter's default is a call
+  (`= implicit()`). [#210](https://github.com/typesugar/typesugar/pull/210) turns those copies into calls again, and
+  then this rule can go.
+- A function that its own file replaces (`K.m = traced(K.m)`) gets no tags in the `.d.ts`: a consumer can't see the
+  assignment.
+
+_At the call._
+
+- An argument has its declared type. A type TypeScript narrowed on the way to the call may be out of date.
+- **Recursion.** A call gives nothing if the callee can call the caller again, directly or through other functions
+  with summaries. This also covers the case where the callee's check is emitted. It is stricter than needed: a promise about a
+  call that has returned could be used, by induction on the depth of the calls.
+- A build that strips postconditions uses no summary of its own functions, even of one it could prove. Its
+  `.d.ts` still says `proven` where that holds.
+
+_Packages._ The program's own package is the one whose `package.json` is nearest to the caller. Another
+package's function gives facts only through its `.d.ts`, even where the program reads its source: that source
+is built with settings of its own. `@contractStatus` counts conditions callers can't use too. The assumptions
+follow `checked` as well as `proven`, since some of its conditions may be proven. Tags are ignored, with no error, when there is
+not exactly one status, when a word of it is unknown, or, one condition at a time, when the text can't be read.
+A condition whose text a comment can't carry (a backtick, `@`, `*/`, a line break) is not written.
+
+_Rebuilds._ The macros record which files used a promise from another file (`cross-file-facts.ts` in
+`@typesugar/core`).
+
+- The pipeline (bundler plugins, the editor) adds the declaration files such a file imports to its dependencies,
+  and checks that the program it used is up to date. The key of the disk cache includes the contracts settings.
+- `typesugar watch` emits such a file again when anything it imports, directly or not, has changed. With
+  `incremental` or `composite`, its first cycle emits every file, because `.tsbuildinfo` doesn't say which files
+  relied on what.
+- A ts-patched `tsc` that keeps its output (`--incremental`, `composite`, `--watch`, `--build`) can do neither. It uses
+  only the promises of functions in the caller's own file.
 
 ### Wave 5: `forall` and `exists`
 

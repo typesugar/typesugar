@@ -25,6 +25,8 @@ describe("Unit<D> compile-time dimension checking", () => {
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       lib: ["lib.es2022.d.ts"],
       skipLibCheck: true,
+      // The fixture uses no ambient types; loading every @types package doubles the time.
+      types: [],
     });
     const diags = ts
       .getPreEmitDiagnostics(program)

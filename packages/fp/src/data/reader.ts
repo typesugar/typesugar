@@ -20,8 +20,8 @@
  * Reader monad - a computation that reads from an environment
  *
  * Stack safety: `traverse`, `sequence` and `replicateA` are loops and are
- * stack-safe. A long hand-built chain of `flatMap`s is NOT (each step adds a
- * JS stack frame when run).
+ * stack-safe. A chain of `map`s and `flatMap`s you build yourself is NOT: each
+ * step adds JS stack frames when run, and a few thousand steps can overflow.
  */
 export class Reader<R, A> {
   constructor(private readonly _run: (r: R) => A) {}

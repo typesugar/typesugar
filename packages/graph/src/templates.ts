@@ -4,7 +4,7 @@
  * This module is **runtime-only** and does NOT import `typescript`. It exposes:
  * - the `digraph`/`graph`/`stateMachine` tagged-template functions (which parse
  *   the DSL at runtime), and
- * - `__typesugar_createStateMachineInstance`, the runtime helper that the
+ * - `__typesugar_createStateMachine`, the runtime helper that the
  *   `stateMachine` macro emits calls to.
  *
  * The macro *definitions* (which import `typescript`) live in the `./macros`
@@ -88,7 +88,25 @@ export function stateMachine<S extends string = string, E extends string = strin
 ): StateMachineDefinition & {
   create: <S2 extends string = S, E2 extends string = E>() => StateMachineInstance<S2, E2>;
 } {
-  const def = parseStateMachine(interpolate(strings, values));
+  return __typesugar_createStateMachine<S, E>(parseStateMachine(interpolate(strings, values)));
+}
+
+/**
+ * Adds `create()` to a definition. The `stateMachine` macro emits a call to
+ * this with the definition it read from the template. Not part of the public API.
+ */
+export function __typesugar_createStateMachine<
+  S extends string = string,
+  E extends string = string,
+>(
+  def: StateMachineDefinition & {
+    readonly __verified?: true;
+    readonly __stateCount?: number;
+    readonly __eventCount?: number;
+  }
+): StateMachineDefinition & {
+  create: <S2 extends string = S, E2 extends string = E>() => StateMachineInstance<S2, E2>;
+} {
   return {
     ...def,
     create: <S2 extends string = S, E2 extends string = E>() => createInstance<S2, E2>(def),
@@ -113,8 +131,7 @@ function interpolate(strings: TemplateStringsArray, values: unknown[]): string {
 export const __typesugar_stateMachineRuntime = stateMachine;
 
 /**
- * Runtime helper for creating state machine instances.
- * Called by the compiled output of `stateMachineMacro` (the `./macros` entry).
+ * Called by code that an earlier version of the `stateMachine` macro emitted.
  */
 export function __typesugar_createStateMachineInstance<
   S extends string = string,

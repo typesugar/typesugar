@@ -5,5 +5,7 @@ export default defineConfig({
     name: "@typesugar/ts-plugin",
     include: ["test/**/*.test.ts"],
     globals: true,
+    // Each test starts a tsserver.
+    testTimeout: 60000,
   },
 });
