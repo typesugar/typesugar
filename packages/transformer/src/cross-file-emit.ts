@@ -6,10 +6,10 @@
  * something it imports. It stops at a re-export, whose own shape is the same, and
  * with `isolatedModules` it looks at no other file at all. Nor is a contract block
  * or a JSDoc tag part of a shape. So a caller whose check went because of any of
- * these would keep its old output, and a call
- * that a new `requires:` makes an error would not be looked at. This keeps what
- * each file read elsewhere ({@link CrossFileReads}) and compares the program's
- * files with those of the last emit. A file is emitted again when:
+ * these would keep its old output, and a call that a new `requires:` makes an error
+ * would not be looked at. This keeps what each file read elsewhere
+ * ({@link CrossFileReads}) and compares the program's files with those of the last
+ * emit. A file is emitted again when:
  *
  * - a file whose facts it used has changed in any way (an assignment there can
  *   replace the function), or one it only looked at has changed what it declares;
@@ -19,7 +19,10 @@
  *   a promise doesn't hold in a function that the promising one calls;
  * - a macro changed it or reported something in it, and a type may have changed in a
  *   file it imports, directly or not, or in one that declares something for every file;
- * - a name it looked at may lead to another file, by a changed re-export or a new file.
+ * - a name it looked at may lead to another file, by a changed re-export or a new file;
+ * - it imports, directly or not, a file that has changed in any way and that an
+ *   `@opaque` type's module is or imports: whether `Num(5)` is erased depends on the
+ *   body of `Num`, and `Five` on its value, and a file where neither was leaves no trace.
  *
  * What a file declares is its text without the bodies of functions that say what
  * they return, but with those bodies' contract blocks ({@link declaredText}). So
@@ -111,7 +114,7 @@ export class CrossFileEmitter {
     files: ReadonlyMap<string, ts.SourceFile>,
     options: ts.CompilerOptions
   ): (file: ts.SourceFile) => boolean {
-    if (!this.last || this.reads.size === 0) return () => false;
+    if (!this.last) return () => false;
     const changes = changesBetween(this.last, { files, options });
     const { text, declared, typed, stated, reexports, isReshaped } = changes;
     if (text.size === 0 && !isReshaped) return () => false;
@@ -126,7 +129,13 @@ export class CrossFileEmitter {
       if (!found) behind.set(name, (found = new Set(builder.getAllDependencies(files.get(name)!))));
       return found;
     };
+    const erased = new Set(
+      [...files.values()]
+        .filter((f) => !f.isDeclarationFile && f.text.includes("@opaque"))
+        .flatMap((f) => [...filesBehind(f.fileName)].filter((name) => text.has(name)))
+    );
     return ({ fileName }) => {
+      if (some(erased, filesBehind(fileName))) return true;
       const reads = this.reads.get(fileName);
       if (!reads) return false;
       if (isReshaped || some(reads.used, text) || some(reads.seen, stated)) return true;

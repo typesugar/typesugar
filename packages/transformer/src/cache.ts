@@ -7,7 +7,7 @@
  * - L3: ts.Program instance (expensive, invalidate on tsconfig or file add/remove)
  */
 
-import type { RawSourceMap } from "@typesugar/core";
+import type { ErasedReads, RawSourceMap } from "@typesugar/core";
 import type { TransformResult } from "./pipeline.js";
 import xxhashInit, { type XXHashAPI } from "xxhash-wasm";
 
@@ -428,6 +428,8 @@ export interface DiskCacheEntry {
   code: string;
   /** Source map (JSON string) */
   sourceMap: string | null;
+  /** The text to type-check, when it isn't `code` (`CheckedText`, without its mapper). */
+  checked?: { code: string; sourceMap: RawSourceMap | null; erasedReads: ErasedReads };
   /** Original content hash for validation */
   contentHash: string;
   /** Dependency file paths */
@@ -463,11 +465,12 @@ interface ManifestEntry {
 /**
  * Current disk cache format version. Bump on any change to the entry shape
  * or to what a cached `code` means. "2": entries carry a `configKey` and
- * diagnostics (review findings #3/#15). "3": entries say which
- * `// @ts-expect-error` comments accepted a macro's error. "4": entries carry
- * the imports that led to their dependencies.
+ * diagnostics (review findings #3/#15). "3": `code` has no type assertions
+ * where it erased something, and `checked` is what to type-check. "4": entries
+ * say which `// @ts-expect-error` comments accepted a macro's error. "5": entries
+ * carry the imports that led to their dependencies.
  */
-const DISK_CACHE_VERSION = "4";
+const DISK_CACHE_VERSION = "5";
 
 let cachedTypesugarVersion: string | undefined;
 
@@ -669,6 +672,7 @@ export class DiskTransformCache {
     code: string,
     sourceMap: RawSourceMap | null,
     diagnostics: unknown[] = [],
+    checked?: DiskCacheEntry["checked"],
     expectedErrors?: readonly number[],
     imports: readonly ResolvedImport[] = []
   ): void {
@@ -678,6 +682,7 @@ export class DiskTransformCache {
     const entry: DiskCacheEntry = {
       code,
       sourceMap: sourceMap ? JSON.stringify(sourceMap) : null,
+      checked,
       contentHash,
       dependencies,
       dependencyHashes,

@@ -24,8 +24,6 @@ import {
   config as typesugarConfig,
   type ConfigSnapshot,
   assertSupportedTypeScript,
-  opaqueTypesAsUnderlying,
-  opaqueTypesAsUnderlyingServed,
   forEachDescendant,
   TS9704,
   TS9705,
@@ -37,6 +35,8 @@ import {
   recordExpanded,
   commentDirectives,
   usedDirectivesIn,
+  type ErasedReads,
+  withKeptForms,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
@@ -46,6 +46,7 @@ import {
   checkExpandedProgram,
   ensureTypeRewriteProviders,
   macroOriginOf,
+  type CheckedText,
   type ExpandedCheckFile,
   type MacroOrigin,
   type OriginSpan,
@@ -54,6 +55,7 @@ import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js"
 import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
 import { VirtualCompilerHost, firstCandidate, type PreprocessedFile } from "./virtual-host.js";
 import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
   IdentityPositionMapper,
@@ -700,6 +702,12 @@ export interface TransformResult {
   original: string;
   /** Transformed code (valid TypeScript) */
   code: string;
+  /**
+   * The text to type-check or emit declarations from instead of `code`: with
+   * what `code` erased (`Some(x)`, `m.value`) as it was written. Undefined
+   * when nothing was erased.
+   */
+  checked?: CheckedText;
   /** Transpiled JavaScript (when emitJs is enabled) */
   js?: string;
   /** Composed source map (original → transformed TS) */
@@ -851,6 +859,9 @@ function stackOverflowHint(error: unknown): string {
   );
 }
 
+/** How many output leaves ahead a generated leaf is looked for (generateASTSourceMap). */
+const GENERATED_LEAF_LOOKAHEAD = 8;
+
 /**
  * Generate a source map by walking the transformed AST and reading
  * `getSourceMapRange()` from each node. Correlates AST nodes with output
@@ -941,8 +952,13 @@ export function generateASTSourceMap(
   // Token cursor — advances as we match AST nodes to output tokens
   let tokenCursor = 0;
 
-  function findNextToken(kind: LeafKind, text: string): { pos: number } | null {
-    for (let i = tokenCursor; i < outputTokens.length; i++) {
+  function findNextToken(
+    kind: LeafKind,
+    text: string,
+    within = outputTokens.length
+  ): { pos: number } | null {
+    const end = Math.min(outputTokens.length, tokenCursor + within);
+    for (let i = tokenCursor; i < end; i++) {
       if (outputTokens[i].kind === kind && outputTokens[i].text === text) {
         tokenCursor = i + 1;
         return outputTokens[i];
@@ -1005,8 +1021,15 @@ export function generateASTSourceMap(
 
     const leaf = leafOf(node);
     if (leaf) {
-      // Only map nodes that have a valid source position
-      if (range.pos < 0 || range.end < 0) return false;
+      // Only map nodes that have a valid source position. A generated leaf
+      // still takes its own output token: else the next source leaf with the
+      // same text was matched to it (the `b` of a written type `{ b?: U }`
+      // for the user's `b` after it). Looked for only nearby, so that one
+      // that prints as something else can't skip over the source's leaves.
+      if (range.pos < 0 || range.end < 0) {
+        findNextToken(leaf.kind, leaf.text, GENERATED_LEAF_LOOKAHEAD);
+        return false;
+      }
 
       // Skip leading trivia to get the actual token start in the original
       const origPos = skipTrivia(range.pos);
@@ -1216,6 +1239,7 @@ export function transpileExpanded(
   const { plugins: _plugins, ...transpileOptions } = compilerOptions;
 
   const result = ts.transpileModule(code, {
+    transformers: { before: [bareWriteTargets()] },
     compilerOptions: {
       ...transpileOptions,
       module: options?.module ?? ts.ModuleKind.ESNext,
@@ -1431,6 +1455,14 @@ export class TransformationPipeline {
           mapper: sourceMap
             ? createPositionMapper(sourceMap, original, diskCached.code)
             : new IdentityPositionMapper(),
+          checked: diskCached.checked && {
+            ...diskCached.checked,
+            mapper: createPositionMapper(
+              diskCached.checked.sourceMap,
+              original,
+              diskCached.checked.code
+            ),
+          },
           changed,
           // Replay the diagnostics recorded with the entry -- a cache hit
           // must not silently drop a macro error (review finding #15).
@@ -1598,6 +1630,7 @@ export class TransformationPipeline {
     const {
       code: transformed,
       map: transformMap,
+      checked,
       diagnostics: rawMacroDiagnostics,
       printMs,
       expansions,
@@ -1633,9 +1666,12 @@ export class TransformationPipeline {
     // Compose source maps
     // Chain: original → (preprocess) → (expr-comp rewrite) → transform.
     // composeSourceMapChain expects outermost first (closest to final).
-    const composedMap = compMap
-      ? composeSourceMapChain([transformMap, compMap, preprocessMap])
-      : composeSourceMaps(preprocessMap, transformMap);
+    const toWritten = (map: RawSourceMap | null): RawSourceMap | null =>
+      compMap
+        ? composeSourceMapChain([map, compMap, preprocessMap])
+        : composeSourceMaps(preprocessMap, map);
+    const composedMap = toWritten(transformMap);
+    const checkedMap = checked ? toWritten(checked.map) : null;
 
     // Create position mapper
     const mapper = createPositionMapper(composedMap, original, transformed);
@@ -1647,6 +1683,12 @@ export class TransformationPipeline {
     const result: TransformResult = {
       original,
       code: transformed,
+      checked: checked && {
+        code: checked.code,
+        sourceMap: checkedMap,
+        mapper: createPositionMapper(checkedMap, original, checked.code),
+        erasedReads: checked.erasedReads,
+      },
       sourceMap: composedMap,
       mapper,
       changed,
@@ -1888,10 +1930,15 @@ export class TransformationPipeline {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
       if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
-      effective.set(normalized, hashContent(result.changed ? result.code : result.original));
+      const { code, sourceMap } = result.checked ?? result;
+      effective.set(normalized, hashContent(result.changed ? code : result.original));
       if (!result.changed) continue;
-      const map = result.sourceMap ?? null;
-      expanded.set(normalized, { text: result.code, map: () => map, mapsTo: "written" });
+      expanded.set(normalized, {
+        text: code,
+        map: () => sourceMap,
+        erasedReads: () => result.checked?.erasedReads,
+        mapsTo: "written",
+      });
       written.set(normalized, result.original);
     }
     return { expanded, written, effective, usedDirectives };
@@ -1921,7 +1968,6 @@ export class TransformationPipeline {
         return text === undefined ? undefined : { text, layers: [] };
       },
       usedDirectives: (k) => input.usedDirectives.get(k),
-      serve: opaqueTypesAsUnderlyingServed,
       files,
       reuse: this.strictCache.expandedProgram ?? program,
     });
@@ -2025,11 +2071,14 @@ export class TransformationPipeline {
   }
 
   /**
-   * Get the current ts.Program (creates if needed)
+   * Get the current ts.Program (creates if needed). `forFile`: the one that
+   * file is expanded in, which isn't the project's for a file outside it.
    */
-  getProgram(): ts.Program {
+  getProgram(forFile?: string): ts.Program {
     this.ensureProgram();
-    return this.program!;
+    const own = this.program!;
+    if (forFile === undefined || !this.outOfProject || own.getSourceFile(forFile)) return own;
+    return this.outOfProject.getProgram();
   }
 
   /**
@@ -2198,6 +2247,7 @@ export class TransformationPipeline {
   ): {
     code: string;
     map: RawSourceMap | null;
+    checked?: { code: string; map: RawSourceMap | null; erasedReads: ErasedReads };
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
@@ -2217,6 +2267,7 @@ export class TransformationPipeline {
   ): {
     code: string;
     map: RawSourceMap | null;
+    checked?: { code: string; map: RawSourceMap | null; erasedReads: ErasedReads };
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
@@ -2325,12 +2376,11 @@ export class TransformationPipeline {
       const transformed = printer.printFile(transformedSourceFile);
 
       // Generate source map by walking the transformed AST.
-      const map = generateASTSourceMap(
-        originalCode,
-        transformedSourceFile,
-        transformed,
-        sourceFile.fileName
-      );
+      const mapOf = (file: ts.SourceFile, text: string): RawSourceMap | null =>
+        generateASTSourceMap(originalCode, file, text, sourceFile.fileName);
+      const map = mapOf(transformedSourceFile, transformed);
+      const kept = withKeptForms(transformedSourceFile);
+      const checkedText = kept && printer.printFile(kept.file);
 
       const printMs = PROFILING_ENABLED ? performance.now() - printStart : 0;
       profiler.end("printFile");
@@ -2349,6 +2399,14 @@ export class TransformationPipeline {
       return {
         code: transformed,
         map,
+        checked:
+          kept && checkedText !== undefined
+            ? {
+                code: checkedText,
+                map: mapOf(kept.file, checkedText),
+                erasedReads: kept.erasedReads(),
+              }
+            : undefined,
         diagnostics,
         printMs,
         expansions: expansions.length > 0 ? expansions : undefined,
@@ -2464,6 +2522,11 @@ export class TransformationPipeline {
         result.code,
         result.sourceMap,
         result.diagnostics,
+        result.checked && {
+          code: result.checked.code,
+          sourceMap: result.checked.sourceMap,
+          erasedReads: result.checked.erasedReads,
+        },
         result.expectedErrors,
         imports
       );
@@ -2895,9 +2958,11 @@ export function transformCode(
   );
   const result = pipeline.transform(fileName);
 
-  if (options?.strictOutput && result.changed) {
+  // Unchanged code is checked too: a member an erasure missed (TS9228) can be
+  // the only one in the file.
+  if (options?.strictOutput) {
     const outputDiags = typecheckOutput(
-      result.code,
+      result,
       code,
       fileName,
       options.extraRootFiles,
@@ -2934,17 +2999,17 @@ const STRICT_OUTPUT_COMPILER_OPTIONS: ts.CompilerOptions = {
 };
 
 /**
- * Typecheck a transformed output string to verify it's valid TypeScript.
+ * Typecheck a transformed output to verify it's valid TypeScript.
  *
  * The expanded-program check (transformer-core `checkExpandedProgram`):
  * program A over the input, program B over the output (sharing A's lib
- * SourceFiles), every file served in the runtime view of `@opaque` types.
+ * SourceFiles), `@opaque` types as declared (PEP-060 item 3 Q1 (b)).
  * Reports only errors that are NEW (introduced by transformation): B's
  * messages that A doesn't also report for the input. Positions stay in the
- * expanded text, as `strictOutput` has always reported them.
+ * checked text, as `strictOutput` has always reported them.
  */
 function typecheckOutput(
-  outputCode: string,
+  output: TransformResult,
   inputCode: string,
   fileName: string,
   extraRootFiles?: string[],
@@ -2972,32 +3037,23 @@ function typecheckOutput(
     if (f.includes("lib.") && f.endsWith(".d.ts")) return origFileExists(f);
     return fileExists(f);
   };
-  // Every file in the runtime view of @opaque types, A's too, so the two
-  // programs agree on everything the transformation didn't change.
-  const serve = (f: string, text: string) => opaqueTypesAsUnderlying(f, text);
-  const servedHost: ts.CompilerHost = {
-    ...host,
-    readFile: (f) => {
-      const text = host.readFile(f);
-      return text === undefined ? undefined : serve(f, text);
-    },
-    getSourceFile: (f, languageVersion) => {
-      const text = host.readFile(f);
-      return text === undefined
-        ? undefined
-        : ts.createSourceFile(f, serve(f, text), languageVersion, true);
-    },
-  };
-
   const rootFiles = [fileName, ...(extraRootFiles ?? [])];
-  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, servedHost);
+  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, host);
   const { diagnostics } = checkExpandedProgram({
     program: programA,
     host,
     rootNames: rootFiles,
     options: STRICT_OUTPUT_COMPILER_OPTIONS,
-    expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
-    serve,
+    expanded: new Map([
+      [
+        fileName,
+        {
+          text: (output.checked ?? output).code,
+          map: () => null,
+          erasedReads: () => output.checked?.erasedReads,
+        },
+      ],
+    ]),
     files: new Set([fileName]),
     mapPositions: false,
   });

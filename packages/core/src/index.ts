@@ -226,9 +226,6 @@ export {
   isJSDocTagAtLineStart,
   deriveTagNames,
   parseDeriveList,
-  opaqueTypesAsUnderlying,
-  opaqueTypesAsUnderlyingServed,
-  type ServedText,
   type JsValueContext,
 } from "./ast-utils.js";
 export {
@@ -382,6 +379,9 @@ export {
   getTypeRewriteForDeclaration,
   getTypeRewriteForSymbol,
   getTypeRewriteForType,
+  getTypeRewritesWithin,
+  getTypeRewriteDeclarations,
+  forEachTypeWithin,
   getModuleExportSymbols,
   hasTypeRewriteProviders,
   type TypeRewriteProvider,
@@ -402,6 +402,47 @@ export {
   relativeImportStyleOf,
   type RelativeImportStyle,
 } from "./portable-type-node.js";
+
+// Can a name in a type node be written at a place in a file?
+export { isTypeNodeNameableAt, canonicalSymbol } from "./type-node-scope.js";
+
+// The type a JSDoc tag names, without its description
+export { typeInTag, type TagType } from "./tag-type.js";
+
+// What an @opaque type's declarations say about its representation: its
+// members, what `value` reads, which constructors return their argument
+export {
+  OPAQUE_IDENTITY_TAG,
+  onlyValueOf,
+  returnsItsParameter,
+  valueAccessorOf,
+  withoutCasts,
+} from "./representation.js";
+export {
+  askMember,
+  hasMember,
+  isOwnSourceFile,
+  type HasMember,
+  type ValueAccessor,
+} from "./representation-probe.js";
+
+// Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
+// text the type check and the declarations are made from (PEP-060 item 3 W2)
+export {
+  eraseTo,
+  eraseTagName,
+  isErased,
+  erasedValueOf,
+  skipErasures,
+  parenthesizedErasure,
+  exponentBase,
+  withKeptForms,
+  writtenFormOf,
+  findErasedReads,
+  type CheckedTree,
+  type ErasedReads,
+  type KeptImport,
+} from "./erased-expression.js";
 
 // Performance profiling (moved from @typesugar/transformer in PEP-056 Wave 3 --
 // shared by both the CLI/legacy pipeline and transformer-core, not just one)

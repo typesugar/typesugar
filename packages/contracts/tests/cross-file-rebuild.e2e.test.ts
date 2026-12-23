@@ -794,6 +794,46 @@ describe("a type that a proof rests on has changed", () => {
   });
 });
 
+describe("typesugar watch and an `@opaque` module", () => {
+  const TYPE = `import "typesugar";
+/** @opaque number */
+export interface Num {
+  readonly value: number;
+}
+`;
+  const MAKE = `export function ToNum(n: number): Num {
+  return n as unknown as Num;
+}
+`;
+  const USE = `import { ToNum } from "./num";\nexport const app = ToNum(5);\n`;
+
+  it.each([
+    { name: "beside the type", files: { "src/num.ts": TYPE + MAKE }, edited: "src/num.ts" },
+    {
+      name: "in a file that the type's module exports",
+      files: {
+        "src/num.ts": `${TYPE}export { ToNum } from "./make";\n`,
+        "src/make.ts": `import type { Num } from "./num";\n${MAKE}`,
+      },
+      edited: "src/make.ts",
+    },
+  ])("a constructor $name is no longer the value itself", ({ files, edited }) => {
+    write({ ...files, "src/app.ts": USE, "src/other.ts": `export const other = 1;\n` });
+    const watch = new WatchProgram([APP(), at("src/other.ts")], OPTIONS);
+    const isErased = (): boolean => !/ToNum\(5\)/.test(watch.codeOf("app"));
+    watch.cycle();
+    expect(isErased()).toBe(true);
+    edit(edited, "return n as", "return (n + 1) as");
+    expect(watch.cycle()).not.toContain("other");
+    expect(isErased()).toBe(false);
+    // Nothing was erased in the last output, and so nothing says what it rests on.
+    edit(edited, "return (n + 1) as", "return n as");
+    watch.cycle();
+    expect(isErased()).toBe(true);
+    expect(watch.cycle()).toEqual([]);
+  });
+});
+
 describe("typesugar watch emits no more than it needs to", () => {
   it("an edit in the body of a function that doesn't say what it returns", () => {
     write({
