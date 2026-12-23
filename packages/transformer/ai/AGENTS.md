@@ -51,7 +51,8 @@ Every attribute macro has **two spellings**. Prefer **JSDoc** — it is portable
 and never upsets a plain `tsc`. The decorator form is nicer to read but relies
 on typesugar's diagnostic filtering. Either way, import what you derive: a JSDoc
 `@derive(Eq)` in a file that doesn't import `Eq` is ignored (with a warning).
-A JSDoc tag passes only literals: `/** @cfgAttr("debug") */`. For any other
+A JSDoc tag passes only literals, directly after its name and at the start of a
+comment line: `/** @cfgAttr("debug") */`. For any other
 argument, use a decorator on a class or class member, or a function call.
 
 ```ts

@@ -447,11 +447,19 @@ export interface AttributeMacro extends MacroDefinitionBase {
   checkMember?(ctx: MacroContext, member: ts.Node): void;
 
   /**
-   * Run `expand` for a JSDoc tag on a class method, accessor or field, as for
-   * a decorator there. Off by default: a macro that takes a `const` or a
-   * function may not know what to do with a member.
+   * Run `expand` for a JSDoc tag on a class member, a constructor too. Off by
+   * default: a macro that takes a `const` or a function may not know what to
+   * do with a member.
    */
   expandsTaggedMembers?: boolean;
+
+  /**
+   * Pass the list that directly follows the name of this macro's JSDoc tag,
+   * `@route("/users")`, as `args`. It can hold only literals, so any other
+   * expression in it is an error, and `expand` is not run. Without this, `args`
+   * is empty for a tag, and the text after its name is documentation.
+   */
+  takesTagArguments?: boolean;
 }
 
 export type AttributeTarget =

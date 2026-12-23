@@ -30,6 +30,7 @@ import {
   fileImportsModule,
   isJSDocTagAtLineStart,
   isJSDocTagDecorator,
+  isJSDocTagWithoutList,
   isOwnTarget,
   isSyntheticNode,
   readJSDocTagArguments,
@@ -1564,6 +1565,7 @@ export const effectAttribute = defineAttributeMacro({
   description: "Declare the side effects of a function. Enables compile-time effect checking.",
   validTargets: ["function", "method"] as AttributeTarget[],
   expandsTaggedMembers: true,
+  takesTagArguments: true,
 
   expand(
     ctx: MacroContext,
@@ -1571,7 +1573,10 @@ export const effectAttribute = defineAttributeMacro({
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
-    // TypeScript checks a decorator's arguments, and nothing in a comment.
+    // `@effect Clears the cache.` is documentation; `@effect()` lacks a name.
+    if (args.length === 0 && isJSDocTagWithoutList(decorator, ctx.sourceFile)) return target;
+    // TypeScript checks that a decorator's arguments are strings, and nothing in a
+    // comment. Any name is allowed in both: an effect can be the user's own.
     if (isJSDocTagDecorator(decorator) && !args.every(ts.isStringLiteral)) {
       ctx.reportError(decorator, '@effect takes effect names as strings, e.g. @effect("io")');
     }

@@ -199,6 +199,17 @@ globalRegistry.register(
 // @route("users") compiles, with the warning: route path "users" should start with "/"
 ```
 
+### Arguments in a JSDoc tag
+
+`/** @route("/users") */` runs the macro on a declaration in a file that imports its `module`. Two options decide what the tag may do:
+
+| Option                       | Effect                                                                                                                                                                                                               |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `takesTagArguments: true`    | `args` holds the list after the tag's name. It can hold only literals; any other expression is an error, and `expand` doesn't run. Without the option, `args` is empty and the text after the name is documentation. |
+| `expandsTaggedMembers: true` | `expand` also runs for a tag on a class member. `target` can be any member, a constructor too, so check its kind. Without the option, a tag on a member does nothing.                                                |
+
+TypeScript doesn't check a comment, so check each argument's kind, as above.
+
 ## Returning Multiple Nodes
 
 Attribute macros can return an array. This one keeps the class and adds a factory function

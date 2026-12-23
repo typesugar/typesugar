@@ -107,7 +107,7 @@ defineAttributeMacro({
   expand(ctx, decorator, target, args) {
     // decorator is the Decorator node
     // target is the declaration being decorated
-    // args are the arguments of the decorator, or the literals in a JSDoc tag
+    // args are the decorator's arguments, or a JSDoc tag's with `takesTagArguments`
     return [target, ...generatedStatements];
   },
 });
@@ -336,7 +336,7 @@ defineAttributeMacro({
   expand(ctx, decorator, target, args) {
     // decorator is the Decorator node
     // target is the declaration being decorated
-    // args are the arguments of the decorator, or the literals in a JSDoc tag
+    // args are the decorator's arguments, or a JSDoc tag's with `takesTagArguments`
     return [target, ...generatedStatements];
   },
 });

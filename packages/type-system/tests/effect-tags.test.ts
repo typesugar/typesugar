@@ -86,6 +86,31 @@ describe("@effect as a JSDoc tag", () => {
     }
   });
 
+  it.each([
+    "/** @effect clears the cache */ f = 1;",
+    "/** @effect clears the cache */ f = () => {};",
+    "/** @effect clears the cache */ get f() { return 1; }",
+    "/** @effect registers listeners */ constructor() {}",
+    "/** @effect Writes the file. */ async save() {}",
+  ])("is documentation on a class member without a list: %s", (member) => {
+    const source = `import "@typesugar/type-system";\nexport class C {\n${member}\n}\n`;
+    const { diagnostics } = transformCode(source, { fileName: "/virtual/effect-prose.ts" });
+    expect(diagnostics.filter((d) => /effect/.test(d.message))).toEqual([]);
+  });
+
+  it("needs a name in its list, and a function or method", () => {
+    const messages = (member: string) =>
+      transformCode(`import "@typesugar/type-system";\nexport class C {\n${member}\n}\n`, {
+        fileName: "/virtual/effect-list.ts",
+      }).diagnostics.map((d) => d.message);
+    expect(messages("/** @effect() */\nf() {}")).toContainEqual(
+      expect.stringMatching(/at least one effect name/)
+    );
+    expect(messages(`/** @effect("io") */\nf = 1;`)).toEqual([
+      expect.stringMatching(/only be applied to functions and methods/),
+    ]);
+  });
+
   it("reports what is not the name of an effect", () => {
     expect(errorsOf(`/** @effect("io", 2) */\nfunction f() {}`)).toEqual([
       expect.stringMatching(/effect names as strings/),

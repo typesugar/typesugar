@@ -34,6 +34,18 @@ export function isJSDocTagDecorator(decorator: ts.Decorator): boolean {
   return !isSyntheticNode(decorator) && isSyntheticNode(decorator.expression);
 }
 
+/**
+ * Is `decorator` made from a JSDoc tag with no list directly after its name,
+ * `@effect Clears the cache.`? For a macro whose name is also a word people
+ * write in documentation.
+ */
+export function isJSDocTagWithoutList(decorator: ts.Decorator, file: ts.SourceFile): boolean {
+  return (
+    isJSDocTagDecorator(decorator) &&
+    !/^@[^\s(]+\(/.test(file.text.slice(decorator.pos, decorator.end))
+  );
+}
+
 const NONE: JSDocTagArguments = { args: [], written: false };
 
 /**
@@ -255,9 +267,11 @@ class ArgumentReader {
     const problem = !written
       ? "an argument is missing"
       : `\`${written.replace(/\s*\n\s*\*?\s*/g, " ")}\` isn't one`;
-    const quote = /^[A-Za-z_$][\w$.-]*$/.test(written)
-      ? ` If it is text, quote it: "${written}".`
-      : "";
+    const isName = /^[A-Za-z_$][\w$.-]*$/.test(written);
+    const quote =
+      isName && written !== "null" && written !== "undefined"
+        ? ` If it is text, quote it: "${written}".`
+        : "";
     throw new NotLiteral(
       `A JSDoc tag can pass only string, number and boolean literals, and objects and lists of them, ` +
         `and ${problem}.${quote} For any other expression, write @${tagName} as a decorator on a class ` +

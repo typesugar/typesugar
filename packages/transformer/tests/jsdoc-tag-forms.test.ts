@@ -11,31 +11,39 @@ import "../../effect/src/macros.js";
 import "../../type-system/src/macros.js";
 import { transformCode } from "../src/pipeline.js";
 
-/** A third-party macro that rebuilds a method: `@tagged("t")` adds a first statement. */
-globalRegistry.register(
-  defineAttributeMacro({
-    name: "tagged",
-    module: "tagged-macros",
-    validTargets: ["method"],
-    expandsTaggedMembers: true,
-    expand(ctx, _decorator, target, args) {
-      if (!ts.isMethodDeclaration(target) || !target.body) return target;
-      const f = ctx.factory;
-      const first = f.createExpressionStatement(f.createVoidExpression(args[0]));
-      return f.updateMethodDeclaration(
-        target,
-        target.modifiers,
-        target.asteriskToken,
-        target.name,
-        target.questionToken,
-        target.typeParameters,
-        target.parameters,
-        target.type,
-        f.updateBlock(target.body, [first, ...target.body.statements])
-      );
-    },
-  })
-);
+/** Third-party macros that rebuild a method: `@tagged("t")` adds a first statement. */
+for (const [name, takesTagArguments] of [
+  ["tagged", true],
+  ["untagged", false],
+] as const) {
+  globalRegistry.register(
+    defineAttributeMacro({
+      name,
+      module: "tagged-macros",
+      validTargets: ["method"],
+      expandsTaggedMembers: true,
+      takesTagArguments,
+      expand(ctx, _decorator, target, args) {
+        if (!ts.isMethodDeclaration(target) || !target.body) return target;
+        const f = ctx.factory;
+        const first = f.createExpressionStatement(
+          f.createVoidExpression(args[0] ?? f.createNumericLiteral(0))
+        );
+        return f.updateMethodDeclaration(
+          target,
+          target.modifiers,
+          target.asteriskToken,
+          target.name,
+          target.questionToken,
+          target.typeParameters,
+          target.parameters,
+          target.type,
+          f.updateBlock(target.body, [first, ...target.body.statements])
+        );
+      },
+    })
+  );
+}
 
 afterAll(() => setCfgConfig({}));
 
@@ -140,6 +148,14 @@ describe("a macro's JSDoc tag does what its decorator does", () => {
     expect(js.replace(/\s+/g, " ")).toContain('f() { void { a: [-1, true] }; return "on"; }');
   });
 
+  it("passes no arguments to a macro that doesn't say it takes them in a tag", () => {
+    const { js, errors } = expand(
+      `import "tagged-macros";\nexport class C {\n/** @untagged(see the guide) */\nf() {}\n/** @untagged("t") */\ng() {}\n}\n`
+    );
+    expect(errors).toEqual([]);
+    expect(js.match(/void 0/g)).toHaveLength(2);
+  });
+
   it("does nothing on a class member for a macro that doesn't expand there", () => {
     const inClass = (mark: string) =>
       expand(
@@ -180,15 +196,32 @@ describe("an import that only a class member's tag uses", () => {
 
 describe("a tag's argument that is not a literal", () => {
   it.each([
-    ["Generic", "interface P { x: number }", SUGAR],
-    ["service", "interface Db { get(): Effect.Effect<number>; }", EFFECT],
     ["effect", "function f() {}", TYPES],
     ["cfgAttr", "class C {}", SUGAR],
+    ["decidable", "type T = 1;", `import "@typesugar/contracts";\n`],
   ])("is an error of @%s, and nothing expands", (macro, declaration, imports) => {
     const plain = expand(`${imports}${declaration}\n`);
     const tag = expand(`${imports}/** @${macro}(CONST) */\n${declaration}\n`);
     expect(tag.errors).toEqual([expect.stringMatching(/`CONST` isn't one.*decorator/)]);
     expect(tag.types).toBe(plain.types);
+  });
+
+  it.each([
+    ["reflect", "all", "export interface P { x: number }", SUGAR],
+    ["hkt", "F", "export interface Box<A> { value: A }", SUGAR],
+    ["tailrec", "yes", "function f(n: number): number { return n ? f(n - 1) : 0; }", SUGAR],
+    ["extension", "Point", "export function twice(n: number) { return n * 2; }", SUGAR],
+    [
+      "contract",
+      "see spec",
+      "export function f(n: number) { requires: { n > 0; } return n; }",
+      `import "@typesugar/contracts";\n`,
+    ],
+    ["pure", "no io", "export function f(n: number) { return n; }", TYPES],
+  ])("is documentation for @%s, which takes none: (%s)", (macro, text, declaration, imports) => {
+    const tag = expand(`${imports}/** @${macro}(${text}) */\n${declaration}\n`);
+    expect(tag).toEqual(expand(`${imports}/** @${macro} */\n${declaration}\n`));
+    expect(tag.errors).toEqual([]);
   });
 
   it("is where the error is", () => {
@@ -201,10 +234,53 @@ describe("a tag's argument that is not a literal", () => {
     expect(expand(`/** @effect(CONST) */\nexport function f() {}\n`).errors).toEqual([]);
   });
 
+  it("is documentation where nothing is imported", () => {
+    const source = `/** @schema(x) */\nexport interface User { id: number }\n/** @contract(y) */\nexport function f() {}\n`;
+    expect(expand(source).errors).toEqual([]);
+  });
+
   it("is text for a macro that reads its own", () => {
     const source = `${SUGAR}/** @adt { None: null } */\ntype O<A> = Some<A> | None;\ninterface Some<A> { value: A }\ninterface None {}\n`;
     expect(expand(source).errors).toEqual([]);
     const opaque = `${SUGAR}/** @opaque(string | null) */\nexport interface Name { trim(): string }\n`;
     expect(expand(opaque).errors).toEqual([]);
+  });
+});
+
+describe("a macro's tag with arguments after other text on its line", () => {
+  function warnings(source: string): string[] {
+    return transformCode(source, { fileName: "/virtual/jsdoc-tag-forms.ts" })
+      .diagnostics.filter((d) => /ignored here/.test(d.message))
+      .map((d) => `${d.severity} ${source.slice(d.start, d.start! + d.length!).trim()}`);
+  }
+
+  it.each([
+    ["a sentence", `/** Dev only. @cfgAttr("nope") */`, "cfgAttr"],
+    ["another tag", `/** @pure @effect("io") */`, "effect"],
+  ])("is a warning after %s, and runs nothing", (_, comment, name) => {
+    const imports = `${SUGAR}${TYPES}`;
+    for (const source of [
+      `${imports}${comment}\nexport function f() {}\n`,
+      `${imports}export class C {\n${comment}\nf() {}\n}\n`,
+    ]) {
+      expect(warnings(source)).toEqual([expect.stringMatching(`^warning @${name}\\(`)]);
+      expect(expand(source).js).toContain("f()");
+    }
+  });
+
+  it.each([
+    ["no list", "/** Dev only, see @cfgAttr for more */"],
+    ["a list after a space", "/** The @effect (io) of this */"],
+    ["a macro that takes no arguments", "/** Not @tailrec(yes) */"],
+    ["a name no macro has", `/** See @nothing("x") */`],
+    ["the string of another tag", `/** @cfgAttr("'@effect(1)' !== 'a'") */`],
+    ["a fenced example", '/**\n * ```ts\n * f(); // @cfgAttr("x")\n * ```\n */'],
+    ["a comment in a comment", `/**\n * /** @cfgAttr("x") *\\/\n */`],
+  ])("is no warning for %s", (_, comment) => {
+    expect(warnings(`${SUGAR}${TYPES}${comment}\nexport function f() {}\n`)).toEqual([]);
+  });
+
+  it("is documentation in a file that doesn't import the macro", () => {
+    expect(warnings(`/** Has @effect("io") */\nexport function f() {}\n`)).toEqual([]);
   });
 });

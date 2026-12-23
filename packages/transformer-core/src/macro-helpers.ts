@@ -47,6 +47,7 @@ import {
   TS9103,
   TS9104,
   isJSDocTagAtLineStart,
+  jsDocTagPosition,
   deriveTagNames,
   jsDocTagSpelledNames,
   readJSDocTagArguments,
@@ -169,11 +170,47 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 
   const tags = ts.getJSDocTags(node);
   for (const tag of tags) {
-    if (jsDocTagMacroName(tag, node) && isJSDocTagAtLineStart(tag)) {
+    const name = jsDocTagMacroName(tag, node);
+    if (name && (isJSDocTagAtLineStart(tag) || isMidLineArgumentTag(tag, name, node))) {
       return true;
     }
   }
   return false;
+}
+
+/**
+ * Is `tag` a macro's with its arguments, but after other text on its line? It
+ * runs nothing there, as prose doesn't, so it is reported.
+ */
+function isMidLineArgumentTag(tag: ts.JSDocTag, macroName: string, node: ts.Node): boolean {
+  const file = sourceFileOf(node);
+  return (
+    file?.text[tag.tagName.end] === "(" &&
+    jsDocTagPosition(tag) === "mid-line" &&
+    !!tagArgumentsMacro(file, macroName) &&
+    // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
+    !ts
+      .getJSDocTags(node)
+      .some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos)
+  );
+}
+
+function reportMidLineTag(ctx: MacroContextImpl, tag: ts.JSDocTag): void {
+  const name = tag.tagName.text;
+  ctx.reportWarning(
+    tag,
+    `@${name}(...) is ignored here: a macro's tag must start a line of the comment. ` +
+      `Put it on a line of its own, or write it without parentheses if it is only a mention.`
+  );
+}
+
+/** The attribute macro `name` is in `file`, if it takes arguments in a tag. */
+function tagArgumentsMacro(
+  file: ts.SourceFile | undefined,
+  name: string
+): AttributeMacro | undefined {
+  const macro = lookupMacroByName(file, name, "attribute");
+  return macro?.kind === "attribute" && macro.takesTagArguments ? macro : undefined;
 }
 
 /**
@@ -203,20 +240,14 @@ export function applyMemberTags(
   }
   const sources: AttributeSource[] = [];
   for (const tag of ts.getJSDocTags(member)) {
-    const name = isJSDocTagAtLineStart(tag) && jsDocTagMacroName(tag, member);
-    const macro = name && lookupMacroByName(ctx.sourceFile, name, "attribute");
+    const name = jsDocTagMacroName(tag, member);
+    if (name && isMidLineArgumentTag(tag, name, member)) reportMidLineTag(ctx, tag);
+    if (!name || !isJSDocTagAtLineStart(tag)) continue;
+    const macro = lookupMacroByName(ctx.sourceFile, name, "attribute");
     if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
       macro.checkMember?.(ctx, member);
       if (macro.checkMember || macro.expandsTaggedMembers) appliedTagNames.add(name);
       if (!macro.expandsTaggedMembers || !ts.isClassElement(member)) continue;
-      if (
-        !ts.isMethodDeclaration(member) &&
-        !ts.isAccessor(member) &&
-        !ts.isPropertyDeclaration(member)
-      ) {
-        ctx.reportError(tag, `@${name} goes on a method, an accessor or a field of a class.`);
-        continue;
-      }
       const args = literalTagArgs(ctx, tag, name);
       if (args) sources.push(tagSource(ctx, tag, name, args, member));
     }
@@ -297,7 +328,10 @@ export function tryExpandJSDocMacros(
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
     // Prose / fenced-example / nested-comment mentions are not triggers.
-    if (!isJSDocTagAtLineStart(tag)) continue;
+    if (!isJSDocTagAtLineStart(tag)) {
+      if (isMidLineArgumentTag(tag, macroName, node)) reportMidLineTag(ctx, tag);
+      continue;
+    }
 
     let args: ts.Expression[];
     let prose: boolean | undefined;
@@ -522,37 +556,22 @@ function reportUnsupportedOnFunction(ctx: MacroContextImpl, tag: ts.JSDocTag): v
 // ---------------------------------------------------------------------------
 
 /**
- * The macros that read the text of their own tag, which is no argument list: a
- * type (`@opaque (A | B)`, `@impl Show<Point>`) or a map of variants
- * (`@adt { Nil: null }`). By macro name, as the tag dispatches.
- */
-const OWN_TEXT_TAGS: ReadonlySet<string> = new Set([
-  "typeclass",
-  "impl",
-  "instance",
-  "opaque",
-  "adt",
-]);
-
-/**
  * The arguments a tag passes to its macro; undefined when they hold something a
  * tag can't pass, which is reported there. The macro is then not run: it would
- * run without what was written.
+ * run without what was written. Whether a tag has arguments is the macro's to
+ * say (`takesTagArguments`): `@impl Show<Point>` and `@tailrec (see below)` don't.
  */
 function literalTagArgs(
   ctx: MacroContextImpl,
   tag: ts.JSDocTag,
   macroName: string
 ): ts.Expression[] | undefined {
-  if (OWN_TEXT_TAGS.has(macroName)) return parseJSDocMacroArgs(ctx, tag, macroName);
+  if (!tagArgumentsMacro(ctx.sourceFile, macroName))
+    return parseJSDocMacroArgs(ctx, tag, macroName);
   const { args, problem } = readJSDocTagArguments(tag);
   if (!problem) return [...args];
-  // `@schema(...)` with no such macro loaded is someone's documentation.
-  if (lookupMacroByName(ctx.sourceFile, macroName, "attribute")) {
-    ctx.reportError(problem.at, problem.message);
-    return undefined;
-  }
-  return [];
+  ctx.reportError(problem.at, problem.message);
+  return undefined;
 }
 
 export function parseJSDocMacroArgs(
