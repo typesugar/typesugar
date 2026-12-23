@@ -55,7 +55,8 @@ describe("a round that adds an error", () => {
     const isApplied = (w: JsonDiagnostic) =>
       fixer.applied.some((a) => a.fix.description === descriptionOf(w));
     const left = () => warnings.filter((w) => !isApplied(w) && !isGone(descriptionOf(w)));
-    return { fixer, round: () => fixer.round(left()) };
+    const untried = () => fixer.untried(left()).map((f) => [f.description, f.reason]);
+    return { fixer, round: () => fixer.round(left()), untried };
   }
   const descriptionOf = (d: JsonDiagnostic) => d.fixes[0].description;
   const dropped = (fixer: Fixer) => fixer.rolledBack.map((r) => r.description);
@@ -98,29 +99,54 @@ describe("a round that adds an error", () => {
     expect(fixer.applied.map((a) => a.fix.description)).toEqual(["a.ts 0"]);
   });
 
+  it("tries the only fix of that file by itself before it blames it", () => {
+    const { fixer, round, untried } = start({ "a.ts": 1, "b.ts": 1 });
+    round();
+    fixer.rollBack([diagnostic("a.ts", 1)]); // from the fix in b.ts
+    expect(dropped(fixer)).toEqual([]);
+    expect(untried()).toEqual([
+      ["a.ts 0", "a.ts(1,2): TS1: 1"],
+      ["b.ts 0", undefined],
+    ]);
+    expect(round()).toBe(1);
+    fixer.rollBack([diagnostic("a.ts", 1)]);
+    expect(dropped(fixer)).toEqual(["b.ts 0"]);
+    expect([round(), round()]).toEqual([1, 0]);
+    expect(fixer.applied.map((a) => a.fix.description)).toEqual(["a.ts 0"]);
+  });
+
   it("goes on past a group whose diagnostics are gone", () => {
     const gone = new Set<string>();
-    const { fixer, round } = start({ "a.ts": 3 }, (description) => gone.has(description));
+    const { fixer, round, untried } = start({ "a.ts": 3 }, (description) => gone.has(description));
     round();
     fixer.rollBack([diagnostic("a.ts", 1)]);
-    expect(fixer.untried().map((f) => f.description)).toEqual(["a.ts 0", "a.ts 1", "a.ts 2"]);
-    expect(fixer.untried()[0].reason).toBe("a.ts(1,2): TS1: 1");
+    expect(untried()).toHaveLength(3);
     gone.add("a.ts 0").add("a.ts 1");
+    expect(untried().map(([description]) => description)).toEqual(["a.ts 2"]);
     expect(round()).toBe(1); // a.ts 2, in the second group
-    expect(fixer.untried()).toEqual([]);
+    expect(untried()).toEqual([]);
+  });
+
+  it("gives each group the error of its own files", () => {
+    const { fixer, round, untried } = start({ "a.ts": 2, "b.ts": 2 });
+    round();
+    fixer.rollBack([diagnostic("b.ts", 5), diagnostic("a.ts", 1)]);
+    const a = "a.ts(1,2): TS1: 1";
+    const b = "b.ts(3,2): TS1: 5";
+    expect(untried().map(([, reason]) => reason)).toEqual([a, a, b, b]);
   });
 
   /** A fixer for `text` with an error at each use, whose fix writes its name, by default at the top. */
   function startUses(
     text: string,
-    uses: Array<{ at: number; name: string; id?: string; place?: number }>
+    uses: Array<{ at: number; name: string; id?: string; place?: number; to?: string }>
   ) {
     const file = path.join(root, "uses.ts");
     fs.writeFileSync(file, text);
     const lineOf = (offset: number) => text.slice(0, offset).split("\n").length;
-    const errors = uses.map(({ at, name, id = "add-import", place = 0 }) => {
+    const errors = uses.map(({ at, name, id = "add-import", place = 0, to = "uses.ts" }) => {
       const start = { offset: place, line: lineOf(place), column: 1 };
-      const edits = [{ file: "uses.ts", start, end: start, newText: `/*${name}*/` }];
+      const edits = [{ file: to, start, end: start, newText: `/*${name}*/` }];
       const fix = { id, description: name, preferred: true, safe: true, edits };
       return {
         file: "uses.ts",
@@ -169,6 +195,18 @@ describe("a round that adds an error", () => {
     expect([round(), round()]).toEqual([1, 0]);
   });
 
+  it("drops like fixes of one line together when the error is in the text of one", () => {
+    const { fixer, round } = startUses("\nc c\nb\n", [
+      { at: 1, name: "C", place: 1 },
+      { at: 3, name: "C", place: 3 },
+      { at: 5, name: "B" },
+    ]);
+    round();
+    fixer.rollBack([diagnostic("uses.ts", 8)]); // after /*B*/ and the line break
+    expect(dropped(fixer)).toEqual(["C", "C"]);
+    expect([round(), round()]).toEqual([1, 0]);
+  });
+
   it("declares no instance in place while an @derive waits", () => {
     const { fixer, round } = startUses("a\nb\nc\n", [
       { at: 0, name: "derive", id: "add-derive" },
@@ -183,6 +221,23 @@ describe("a round that adds an error", () => {
     round();
     round();
     expect(kept().sort()).toEqual(["derive", "instance", "other"]);
+  });
+
+  it.each([
+    ["before", { other: 4, instance: 2 }],
+    ["after", { other: 2, instance: 4 }],
+  ])("declares it after all when the @derive can't be applied: %s the others", (_, at) => {
+    const { fixer, round } = startUses("a\nb\nc\n", [
+      { at: 0, name: "derive", id: "add-derive", to: "../outside.ts" },
+      ...[
+        { at: at.other, name: "other" },
+        { at: at.instance, name: "instance", id: "declare-derived-instance" },
+      ].sort((a, b) => a.at - b.at),
+    ]);
+    expect(round()).toBe(2);
+    fixer.rollBack([elsewhere]);
+    expect([round(), round(), round()]).toEqual([1, 1, 0]);
+    expect(fixer.applied.map((a) => a.fix.description).sort()).toEqual(["instance", "other"]);
   });
 });
 

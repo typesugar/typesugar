@@ -329,7 +329,7 @@
           "minimum": 0
         },
         "limitReached": {
-          "description": "Stopped by --max-rounds with fixes possibly left.",
+          "description": "Stopped by --max-rounds with fixes still to try, which untried lists.",
           "type": "boolean"
         },
         "summary": {
@@ -422,7 +422,7 @@
           }
         },
         "untried": {
-          "description": "Fixes that waited for a round of their own when --max-rounds stopped the run: they were taken back with others, one of which adds an error.",
+          "description": "The fixes still to try when --max-rounds stopped the run.",
           "type": "array",
           "items": {
             "description": "One diagnostic's fix.",
@@ -435,7 +435,7 @@
                 "type": ["string", "null"]
               },
               "line": {
-                "description": "Where the diagnostic was when it was fixed.",
+                "description": "Where the diagnostic is.",
                 "type": ["integer", "null"]
               },
               "id": {
@@ -445,11 +445,11 @@
                 "type": "string"
               },
               "reason": {
-                "description": "The error that it, or another of them, adds.",
+                "description": "For a fix that was tried and taken back with others: the error one of them adds.",
                 "type": "string"
               }
             },
-            "required": ["code", "file", "line", "id", "description", "reason"],
+            "required": ["code", "file", "line", "id", "description"],
             "additionalProperties": true
           }
         },

@@ -342,9 +342,9 @@ another error went away. So a correct import is taken back too when it reveals a
 missing name had hidden. The check can't see a change in what the program does, so run your tests
 after `fix`.
 
-Each try is a round. If `--max-rounds` stops the search, the fixes that were waiting are printed
-as `Still to try`, with the error one of them adds, and `--json` lists them in `untried`. Run `fix`
-with a higher `--max-rounds` to finish the search.
+Each try is a round. If `--max-rounds` stops the search, the fixes left are printed as `Still to
+try`, and `--json` lists them in `untried`. One that was taken back with others has the error that
+one of them adds. Run `fix` with a higher `--max-rounds` to finish the search.
 
 | Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |

@@ -185,6 +185,19 @@ interface RolledBackFix extends AppliedFix {
   reason: string;
 }
 
+/** A fix still to try; `reason` is the error that it, or another taken back with it, adds. */
+interface UntriedFix extends AppliedFix {
+  reason?: string;
+}
+
+const describedFix = (d: JsonDiagnostic, fix: JsonFix): AppliedFix => ({
+  code: d.code,
+  file: d.file,
+  line: d.start?.line ?? null,
+  id: fix.id,
+  description: fix.description,
+});
+
 /** An applied fix with what is needed to take it back. */
 interface Applied {
   key: string;
@@ -446,14 +459,33 @@ export class Fixer {
       const group = new Set(this.suspects.shift()!.fixes.map((a) => a.key));
       count = this.take(diagnostics, (key) => group.has(key));
     }
-    return count;
+    // A fix in place still waits when the `@derive` it waited for can't be applied.
+    return count || this.take(diagnostics, () => true);
   }
 
-  /** The fixes still waiting for their round, each with the error it may have added. */
-  untried(): RolledBackFix[] {
-    return this.suspects.flatMap(({ fixes, error }) =>
-      fixes.map((a) => ({ ...a.fix, reason: reasonOf(error) }))
+  /** The fixes of `diagnostics` that a further round could try. */
+  untried(diagnostics: readonly JsonDiagnostic[]): UntriedFix[] {
+    const errors = new Map(
+      this.suspects.flatMap(({ fixes, error }) => fixes.map((a) => [a.key, error] as const))
     );
+    return this.candidates(diagnostics)
+      .filter(({ fix }) => this.propose(fix, new Map()))
+      .map(({ d, fix, key }) => {
+        const error = errors.get(key);
+        return { ...describedFix(d, fix), ...(error && { reason: reasonOf(error) }) };
+      });
+  }
+
+  /** The fixes of `diagnostics` to apply without asking, unless they were tried. */
+  private candidates(diagnostics: readonly JsonDiagnostic[]) {
+    return diagnostics.flatMap((d) => {
+      if (this.codes.size > 0 && !(d.code && this.codes.has(d.code))) return [];
+      const fix = d.fixes.find(isAutomatic);
+      if (!fix || fix.edits.length === 0) return [];
+      const own = d.file === null ? undefined : this.open(path.resolve(this.root, d.file));
+      const key = fixKey(d, fix, own?.text);
+      return this.done.has(key) ? [] : [{ d, fix, key }];
+    });
   }
 
   private take(diagnostics: readonly JsonDiagnostic[], mayTry: (key: string) => boolean): number {
@@ -463,10 +495,7 @@ export class Fixer {
     const derives = (d: JsonDiagnostic) => d.fixes.some((f) => f.id === "add-derive");
     const ordered = [...diagnostics.filter(derives), ...diagnostics.filter((d) => !derives(d))];
     let isDeriveWaiting = false;
-    for (const d of ordered) {
-      if (this.codes.size > 0 && !(d.code && this.codes.has(d.code))) continue;
-      const fix = d.fixes.find(isAutomatic);
-      if (!fix || fix.edits.length === 0) continue;
+    for (const { d, fix, key } of this.candidates(ordered)) {
       // Both make an instance, perhaps of the same type: declare one only when no
       // type is about to get its own, in this round or a later one.
       if (
@@ -474,9 +503,6 @@ export class Fixer {
         (isDeriveWaiting || taken.some((t) => t.fix.id === "add-derive"))
       )
         continue;
-      const own = d.file === null ? undefined : this.open(path.resolve(this.root, d.file));
-      const key = fixKey(d, fix, own?.text);
-      if (this.done.has(key)) continue;
       if (!mayTry(key)) {
         isDeriveWaiting ||= fix.id === "add-derive";
         continue;
@@ -489,13 +515,7 @@ export class Fixer {
       }
       taken.push({
         key,
-        fix: {
-          code: d.code,
-          file: d.file,
-          line: d.start?.line ?? null,
-          id: fix.id,
-          description: fix.description,
-        },
+        fix: describedFix(d, fix),
         edits: new Map(
           [...proposal.keys()].map((file) => [
             file,
@@ -555,31 +575,33 @@ export class Fixer {
         this.last.edits.get(fileOf(d)) ?? [],
         d.start.offset
       );
-    const inText = round.filter((a) => added.some((d) => wrote(a, d)));
+    const units = unitsOf(round);
+    const errorIn = (unit: readonly Applied[], is: (a: Applied, d: JsonDiagnostic) => boolean) =>
+      added.find((d) => unit.some((a) => is(a, d)));
+    const inText = units.filter((unit) => errorIn(unit, wrote));
     if (inText.length > 0) {
-      for (const a of inText) this.drop(a, added.find((d) => wrote(a, d))!);
+      for (const unit of inText) this.drop(unit, errorIn(unit, wrote)!);
       return;
     }
+    // The others of the round may be to blame even if only one touched the file.
+    if (units.length === 1) return this.drop(units[0], added[0]);
     const touched = (a: Applied, d: JsonDiagnostic) => a.edits.has(fileOf(d));
-    const inFile = round.filter((a) => added.some((d) => touched(a, d)));
-    const suspects = unitsOf(inFile.length > 0 ? inFile : round);
-    const errorOf = (unit: readonly Applied[]) =>
-      added.find((d) => unit.some((a) => touched(a, d))) ?? added[0];
-    if (suspects.length === 1) {
-      for (const a of suspects[0]) this.drop(a, errorOf(suspects[0]));
-      return;
-    }
+    const inFile = units.filter((unit) => errorIn(unit, touched));
+    const suspects = inFile.length > 0 ? inFile : units;
     const half = Math.ceil(suspects.length / 2);
-    for (const units of [suspects.slice(0, half), suspects.slice(half)]) {
-      const fixes = units.flat();
-      this.suspects.push({ fixes, error: errorOf(fixes) });
+    for (const group of [suspects.slice(0, half), suspects.slice(half)]) {
+      const fixes = group.flat();
+      if (fixes.length === 0) continue;
+      this.suspects.push({ fixes, error: errorIn(fixes, touched) ?? added[0] });
     }
   }
 
-  /** Never try `applied` again: it added `error`. */
-  private drop(applied: Applied, error: JsonDiagnostic): void {
-    this.done.add(applied.key);
-    this.rolledBack.push({ ...applied.fix, reason: reasonOf(error) });
+  /** Never try `unit` again: it added `error`. */
+  private drop(unit: readonly Applied[], error: JsonDiagnostic): void {
+    for (const { key, fix } of unit) {
+      this.done.add(key);
+      this.rolledBack.push({ ...fix, reason: reasonOf(error) });
+    }
   }
 
   /** The files with all of `fix`'s edits added to the accepted ones, or undefined. */
@@ -708,16 +730,15 @@ function fixProject(options: FixOptions): number {
     let document = first.document;
     let rounds = 0;
     let fixer: Fixer | undefined;
-    let pending = false;
+    let untried: UntriedFix[] = [];
     // No files checked: the project itself could not be read.
     if (document.summary.files > 0) {
       const listed = new Set(readTsConfig(options.project).fileNames.map((f) => path.resolve(f)));
       fixer = new Fixer(root, listed, options.codes);
       fixer.reads = first.reads;
+      const diagnostics = () => [...document.diagnostics, ...(document.suppressed ?? [])];
       while (rounds < options.maxRounds) {
-        const count = fixer.round([...document.diagnostics, ...(document.suppressed ?? [])]);
-        pending = count > 0;
-        if (!pending) break;
+        if (fixer.round(diagnostics()) === 0) break;
         rounds++;
         const { document: next, reads } = check(options, fixer.files, tmp);
         const added = fixer.addedErrors(document, next);
@@ -728,6 +749,7 @@ function fixProject(options: FixOptions): number {
           fixer.reads = reads;
         }
       }
+      if (rounds === options.maxRounds) untried = fixer.untried(diagnostics());
     }
     const changed = fixer?.changed() ?? [];
     if (!options.dryRun) fixer?.write();
@@ -736,11 +758,10 @@ function fixProject(options: FixOptions): number {
           .map(([f, { before, text }]) => unifiedDiff(projectRelative(root, f), before, text))
           .join("")
       : undefined;
-    const limitReached = pending && rounds === options.maxRounds;
+    const limitReached = untried.length > 0;
 
     const applied = (fixer?.applied ?? []).map((a) => a.fix);
     const rolledBack = fixer?.rolledBack ?? [];
-    const untried = fixer?.untried() ?? [];
     if (options.json) {
       printJson({
         schemaVersion: JSON_SCHEMA_VERSION,
@@ -772,21 +793,17 @@ function fixProject(options: FixOptions): number {
           `  = it would add an error: ${a.reason}`
       );
     }
-    if (applied.length === 0 && untried.length === 0) {
-      console.error("Nothing to fix automatically.");
-    }
+    if (applied.length === 0 && !limitReached) console.error("Nothing to fix automatically.");
     for (const d of document.diagnostics) console.error(describe(d));
     for (const a of untried) {
       console.error(
-        `Still to try: ${a.file ?? ""}:${a.line ?? ""} ${a.code ?? ""} ${a.description}\n` +
-          `  = this fix or another adds an error: ${a.reason}`
+        `Still to try: ${a.file ?? ""}:${a.line ?? ""} ${a.code ?? ""} ${a.description}` +
+          (a.reason ? `\n  = this fix or another adds an error: ${a.reason}` : "")
       );
     }
     if (limitReached) {
-      const next = untried.length > 0 ? "raise --max-rounds" : "run typesugar fix again";
-      console.error(
-        `Stopped after ${rounds} round${rounds === 1 ? "" : "s"}; ${next} to continue.`
-      );
+      const count = `${rounds} round${rounds === 1 ? "" : "s"}`;
+      console.error(`Stopped after ${count}; raise --max-rounds to continue.`);
     }
     const { errors, warnings } = document.summary;
     console.error(

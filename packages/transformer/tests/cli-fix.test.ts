@@ -101,7 +101,7 @@ interface FixDocument extends Omit<JsonDocument, "diagnostics" | "summary"> {
   rounds: number;
   applied: Array<{ code: string; id: string; file: string }>;
   rolledBack: Array<{ code: string; id: string; file: string; reason: string }>;
-  untried: Array<{ code: string; id: string; file: string; reason: string }>;
+  untried: Array<{ code: string; id: string; file: string; reason?: string }>;
   changedFiles: string[];
   diff?: string;
   remaining: JsonDiagnostic[];
@@ -680,6 +680,43 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     const text = await cli(dir, "fix", "--max-rounds", "1");
     expect(text.stderr).toContain("Still to try: src/main.ts:4 TS2304");
     expect(text.stderr).toContain("Stopped after 1 round; raise --max-rounds to continue.");
+  });
+
+  it("lists every fix left when it has to stop, with an error only for the suspects", async () => {
+    const using = `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n`;
+    const dir = makeProject({
+      "src/good.ts": `${using}export type O = Ord<number>;\n`,
+      "src/bad.ts":
+        `${using}export const same = (e: Eq<number>): boolean => e.equals(1, 1);\n` +
+        `export const wrong = same("x");\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix", "--max-rounds", "1");
+    expect(document).toMatchObject({ applied: [], rolledBack: [], limitReached: true });
+    expect(document.untried.map((u) => [u.file, u.reason?.slice(0, 10)])).toEqual([
+      ["src/bad.ts", "src/bad.ts"],
+      ["src/good.ts", undefined],
+    ]);
+    const text = await cli(dir, "fix", "--max-rounds", "1");
+    expect(text.stderr).not.toContain("Nothing to fix");
+    expect(text.stderr).toContain("Still to try: src/good.ts:4 TS2304");
+    // Three rounds are all it takes: both fixes, the good one, the bad one.
+    const all = await cliJson<FixDocument>(dir, "fix", "--max-rounds", "3");
+    expect(all.document).toMatchObject({ limitReached: false, untried: [] });
+    expect(all.document.applied.map((f) => f.file)).toEqual(["src/good.ts"]);
+    expect(all.document.rolledBack.map((f) => f.file)).toEqual(["src/bad.ts"]);
+  });
+
+  it("keeps the only fix of the file with the error when another is to blame", async () => {
+    const using = `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n`;
+    const dir = makeProject({
+      "src/b.ts": `${using}export type T = Eq<number>;\n`,
+      "src/user.ts":
+        `${using}import type { T } from "./b.js";\nexport type O = Ord<number>;\n` +
+        `export const t: T = "not an Eq";\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(document.applied.map((f) => f.file)).toEqual(["src/user.ts"]);
+    expect(document.rolledBack.map((f) => f.file)).toEqual(["src/b.ts"]);
   });
 
   it("finds the fix that adds an error in a file no fix touched", async () => {
