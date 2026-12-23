@@ -491,13 +491,11 @@ export function removeCodeEdits(
       removed.add(clause.parent);
     }
   }
-  const last = sf.statements.filter((s) => ts.isImportDeclaration(s) && removed.has(s)).at(-1);
+  const imports = sf.statements.filter((s) => ts.isImportDeclaration(s) && removed.has(s));
   // Without an import or export, the file's names would be global ones.
-  if (last && !sf.statements.some((s) => !removed.has(s) && makesModule(s))) {
-    removed.delete(last);
-    edits.push(replaceNodeEdit(last, "export {};", sf)!);
+  if (imports.length > 0 && !sf.statements.some((s) => !removed.has(s) && makesModule(s))) {
+    edits.push(replaceNodeEdit(imports.pop()!, "export {};", sf)!);
   }
-  const imports = sf.statements.filter((s) => removed.has(s) && !statements.includes(s));
   const all = [...statements, ...imports].sort((a, b) => a.pos - b.pos);
   const removals = removeStatementEdits(sf, all);
   return removals && [...edits, ...removals];

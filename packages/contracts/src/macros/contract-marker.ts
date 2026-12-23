@@ -13,7 +13,7 @@ import {
   isSyntheticNode,
   joinTouchingEdits,
   packageNameOfSourceFile,
-  removeImportEdit,
+  removeCodeEdits,
   removeJsDocTagEdit,
   replaceNodeEdit,
   reportRetiredName,
@@ -84,22 +84,21 @@ function removeMarkersFix(ctx: MacroContext): DiagnosticFix | undefined {
   // file: those that are no contracts today, too.
   const [contracts, others] = labelsByOwnName(ctx, marked);
   const added = contracts > 0 ? importEdit(sourceFile, SYNTAX_MODULE, []) : undefined;
-  let isPlaced = false;
-  for (const specifier of specifiers) {
-    if (!usesOfImport(ctx, specifier).every((use) => decoratorOf(use) !== undefined)) continue;
-    const removal = removeImportEdit(sourceFile, specifier);
-    if (!removal) continue;
-    const clause = specifier.parent.parent;
-    // In the place of the import that goes: after it would be in the removed text.
-    if (added && !isPlaced && isAlone(specifier)) {
-      isPlaced = true;
-      const { start, end } = replaceNodeEdit(clause.parent, "", sourceFile)!;
-      edits.push({ ...added, start, end, newText: added.newText.trim() });
-    } else {
-      edits.push(removal);
-    }
+  const unused = specifiers.filter((s) =>
+    usesOfImport(ctx, s).every((use) => decoratorOf(use) !== undefined)
+  );
+  const removal = (names: readonly ts.ImportSpecifier[]) =>
+    removeCodeEdits(sourceFile, [], names) ?? [];
+  if (added) {
+    // In the place of an import that goes: after it would be in the removed text.
+    const place = unused
+      .map((s) => s.parent)
+      .find(({ elements: e }) => e.every((s) => unused.includes(s)) && removal(e).length > 0);
+    const at = place && replaceNodeEdit(place.parent.parent, added.newText.trim(), sourceFile);
+    edits.push(at ?? added, ...removal(unused.filter((s) => s.parent !== place)));
+  } else {
+    edits.push(...removal(unused));
   }
-  if (added && !isPlaced) edits.push(added);
   return {
     id: "remove-contract-marker",
     description: added
@@ -140,11 +139,6 @@ function decoratorOf(use: ts.Identifier): ts.Decorator | undefined {
   const { parent } = use;
   const outer = ts.isCallExpression(parent) && parent.expression === use ? parent.parent : parent;
   return ts.isDecorator(outer) ? outer : undefined;
-}
-
-/** Is it all that its import declaration imports? */
-function isAlone(specifier: ts.ImportSpecifier): boolean {
-  return specifier.parent.elements.length === 1 && !specifier.parent.parent.name;
 }
 
 /**

@@ -363,19 +363,17 @@ function renameLabelEdits(
   const fits = (node: ts.LabeledStatement) => statementFitsLabelMacro(node.statement, macro);
   const isLoopCalledTo = (node: ts.Node) =>
     ts.isLabeledStatement(node) && node.label.text === to && !fits(node);
-  let isInside = false;
   forEachDescendant(sourceFile, (node) => {
     if (ts.isLabeledStatement(node)) {
       if (node.label.text !== label || !fits(node) || isOff(node)) return;
       labels.push(node.label);
-      if (ts.findAncestor(node, isLoopCalledTo)) isInside = true;
     } else if (ts.isExportSpecifier(node)) {
       const local = node.propertyName ?? node.name;
       if (ts.isIdentifier(local) && local.text === label) exported.push(local);
     }
   });
   // A block inside a loop can't have the loop's name.
-  if (isInside) return [];
+  if (labels.some((l) => ts.findAncestor(l, isLoopCalledTo))) return [];
   if (via === "named") {
     const specifier = importSpecifierAt(sourceFile, specifierSpan?.start);
     if (!specifier) return [];

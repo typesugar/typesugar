@@ -408,9 +408,28 @@ ${call}`;
     expect(texts.retired.map((d) => d.data!.fixes)).toEqual([[], []]);
   });
 
-  it("an object whose type hides its names is left", () => {
-    const Ops = `const Ops: Record<string, (n: number) => number> = { half: (n) => n / 2 };\n`;
-    unfixed(`${IMPORTS}${Ops}registerExtensions("number", Ops);\n`, MANY);
+  it.each(["Record<string, (n: number) => number>", "any", "object"])(
+    "an object of type %s, which hides its names, is left",
+    (type) => {
+      const Ops = `const Ops: ${type} = { half: (n: number) => n / 2 };\n`;
+      unfixed(`${IMPORTS}${Ops}registerExtensions("number", Ops);\n`, MANY);
+    }
+  );
+
+  it("an object whose type names some of what it holds is tagged", () => {
+    const Ops = `interface Named { half(n: number): number; [other: string]: (n: number) => number }
+const Ops: Named = { half: (n) => n / 2 };\n`.split("\nconst");
+    const use = "export const four = (8).half();\n";
+    check(
+      `import { registerExtensions } from "typesugar";\n${Ops.join("\nconst")}registerExtensions("number", Ops);\n${use}`,
+      [MANY],
+      `${Ops.join("\n/** @extension */\nconst")}${use}`
+    );
+  });
+
+  it("a function without a parameter, which the tag refuses, is left", () => {
+    unfixed(`${IMPORTS}const two = () => 2;\nregisterExtension("number", two);\n`, ONE);
+    unfixed(`${IMPORTS}function two() { return 2; }\nregisterExtension("number", two);\n`, ONE);
   });
 
   it("a call for an import doesn't decide which declaration wins", () => {
