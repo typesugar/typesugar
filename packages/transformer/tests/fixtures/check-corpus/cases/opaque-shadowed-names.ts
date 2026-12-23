@@ -30,10 +30,10 @@ export const renamed: Promise<Box<{ name: string; title: User }>> = rename("x");
 export const /*!TS2322@expanded*/renamedWrong: Promise<Box<{ name: string; title: string }>> = rename("x");
 
 // The outer `price` is a `Box<number>`, so its accessor is erased; the pattern's
-// `price` is a plain record, whose `value` is then lost. The check says so.
+// `price` is a plain record, whose `value` is then lost (TS9228).
 export const price = Box(1);
 export const priceOf = (l: Line): number =>
-  match(/*!TS2322@expanded*/l).case({ kind: "line", price }).then(price.value).case({ kind: "none" }).then(0);
+  match(/*!TS2322@expanded*/l).case({ kind: "line", price }).then(price./*!TS9228@expanded*/value).case({ kind: "none" }).then(0);
 
 // Declared by the user, and still so in the block the macro makes.
 /** @tailrec */

@@ -49,7 +49,7 @@ for (const def of [
   defineAttributeMacro({
     name: "contract",
     validTargets: ["function", "method"],
-    triggerLabels: ["requires", "ensures"],
+    triggerLabels: ["requires", "ensures", "assert"],
     syntaxModule: "@typesugar/contracts/syntax",
     expand: (_ctx, _decorator, target) => target,
   }),
@@ -907,7 +907,7 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
     const sf = program.getSourceFile(fileName)!;
     const diags = program
       .getSemanticDiagnostics(sf)
-      .filter((d) => d.code === 2304 || d.code === 7006);
+      .filter((d) => [2304, 2448, 2454, 7006, 2695].includes(d.code));
     return { program, sf, checker: program.getTypeChecker(), diags };
   }
 
@@ -957,6 +957,65 @@ describe("ContractBlock diagnostic suppression rule (contracts' requires:/ensure
       { text: "missing", suppressed: false },
       { text: "result", suppressed: false },
     ]);
+  });
+
+  it("suppresses a use of result before the body declares its own, and of no other name", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `export function f(n: number): number {`,
+        `  ensures: { result > least; }`,
+        `  const least = 0;`,
+        `  const result = n + 1;`,
+        `  return result;`,
+        `}`,
+      ].join("\n"),
+      "contract-own-result"
+    );
+    const flagged = diags.map((d) => [
+      d.code,
+      sf.text.slice(d.start!, d.start! + d.length!),
+      rule.shouldSuppress(d, checker, sf, { program }),
+    ]);
+    expect(flagged).toEqual([
+      [2448, "result", true],
+      [2454, "result", true],
+      [2448, "least", false],
+      [2454, "least", false],
+    ]);
+  });
+
+  it("suppresses the unused left side of a condition's message, and of no other comma", () => {
+    const { program, sf, checker, diags } = realProgram(
+      [
+        `import "@typesugar/contracts/syntax";`,
+        `export function f(n: number, m: number): number {`,
+        `  requires: { (n > 0, "n"); (n > 1, m); }`,
+        `  ensures: (r) => { (n > 2, "r"); }`,
+        `  if (n > 9) { assert: { ((n > 3), "a"); } }`,
+        `  other: { (n > 4, "o"); }`,
+        `  requires: { ((n > 5, m), "nested"); }`,
+        `  return (n > 6, m);`,
+        `}`,
+      ].join("\n"),
+      "contract-messages"
+    );
+    const suppressed = diags
+      .filter((d) => d.code === 2695)
+      .map((d) => [
+        sf.text.slice(d.start!, d.start! + d.length!),
+        rule.shouldSuppress(d, checker, sf, { program }),
+      ]);
+    expect(Object.fromEntries(suppressed)).toEqual({
+      "n > 0": true,
+      "n > 1": false,
+      "n > 2": true,
+      "(n > 3)": true,
+      "n > 4": false,
+      "n > 5": false,
+      "(n > 5, m)": true,
+      "n > 6": false,
+    });
   });
 });
 
@@ -1402,7 +1461,7 @@ export const after = name.length + top.length;
     expect(reported()).toEqual(["length", "top"]);
   });
 
-  it("suppresses TS2304 on the expression-position preprocessor's __letyield_N tag, right after the comprehension only", () => {
+  it("suppresses TS2304 on the expression-position preprocessor's __labelvalue_N tag, right after the comprehension only", () => {
     // The text arrow-comprehension-preprocess.ts serves for
     // \`(id) => let: {...} yield: ...\` and \`const r = let: {...}\`.
     const { diags, reported } = check(`import "./do.js";
@@ -1410,14 +1469,14 @@ ${DECLS}
 export const g = (id: number) => {
   let: { user << fetchUser(id); }
   yield: user.name;
-  return __letyield_0;
+  return __labelvalue_0;
 };
 let: { a << fetchAge("a"); }
-export const r = __letyield_1;
-export const elsewhere = __letyield_2;
+export const r = __labelvalue_1;
+export const elsewhere = __labelvalue_2;
 `);
     expect(diags.filter((d) => d.code === 2304).length).toBeGreaterThan(2);
-    expect(reported()).toEqual(["__letyield_2"]);
+    expect(reported()).toEqual(["__labelvalue_2"]);
   });
 
   it("reports an ordinary label, and a comprehension label not on a block", () => {

@@ -13,6 +13,8 @@
  *   typesugar doctor [--verbose]
  *   typesugar create <template> [name]
  *   typesugar approve-macros [--project tsconfig.json] [--yes]
+ *   typesugar fix [--project tsconfig.json] [--dry-run] [--code TS9xxx] [--json]
+ *   typesugar explain [TS9xxx] [--json]
  */
 
 import * as ts from "typescript";
@@ -36,7 +38,8 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
-import { expandedCheckRegions, inBlindSpot } from "./strict-check.js";
+import { CrossFileEmitter } from "./cross-file-emit.js";
+import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -45,15 +48,24 @@ import {
 import { initHasher, DiskTransformCache, hashContent } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
-  isComprehensionSyntaxActivatedIn,
+  labelExpressionSyntaxOf,
   mapRewrittenDiagnostic,
-  mayContainComprehension,
+  mayContainLabelExpression,
   preprocessorDiagnostics,
-  rewriteComprehensions,
-  rewriteProgramComprehensions,
-  type ProgramComprehensionRewrite,
-} from "./comprehension-gate.js";
+  rewriteLabelExpressions,
+  rewriteProgramLabelExpressions,
+  type ProgramLabelRewrite,
+} from "./label-expression-gate.js";
 import { readTsConfig } from "./tsconfig-utils.js";
+import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
+import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
+import { installOverlay, runFix } from "./fix.js";
+import { runExplain } from "./explain.js";
+import {
+  parseContractsReportFlag,
+  printContractsReport,
+  type ContractsReportFormat,
+} from "./contracts-report.js";
 import {
   TransformationPipeline,
   createPipeline,
@@ -79,6 +91,7 @@ import {
   profiler,
   PROFILING_ENABLED,
   config as typesugarConfig,
+  TS9224,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 
@@ -127,6 +140,8 @@ interface CliOptions {
   declarationDir?: string;
   /** approve-macros: skip the confirmation prompt (for CI use) */
   yes?: boolean;
+  /** check: print which contract checks were proven away, and what that trusts. */
+  contractsReport?: ContractsReportFormat;
   /** init: scaffold AI-assistant context (AGENTS.md). undefined = ask. */
   ai?: boolean;
   /** init: answer the persona question up front. */
@@ -150,7 +165,7 @@ function parseArgs(args: string[]): CliOptions {
 
   if (!validCommands.includes(command)) {
     console.error(
-      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|expand|init|doctor|create|preprocess|approve-macros> [options]`
+      `Unknown command: ${command}\nUsage: typesugar <build|watch|check|fix|explain|expand|init|doctor|create|preprocess|approve-macros> [options]`
     );
     process.exit(1);
   }
@@ -238,6 +253,7 @@ function parseArgs(args: string[]): CliOptions {
   let declarationDir: string | undefined;
   let check: CliOptions["check"];
   let emitExpanded: string | undefined;
+  let contractsReport: ContractsReportFormat | undefined;
 
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
@@ -266,12 +282,10 @@ function parseArgs(args: string[]): CliOptions {
       strict = "incremental";
     } else if (arg === "--strict") {
       strict = true;
-    } else if (arg === "--check=expanded" || arg === "--check=source") {
-      check = arg === "--check=expanded" ? "expanded" : "source";
-    } else if (arg === "--check") {
-      const value = args[++i];
+    } else if (arg === "--check" || arg.startsWith("--check=")) {
+      const value = arg === "--check" ? args[++i] : arg.slice("--check=".length);
       if (value !== "expanded" && value !== "source") {
-        console.error(`--check needs "expanded" or "source", got: ${value ?? "(nothing)"}`);
+        console.error(`--check needs "expanded" or "source", got: ${value || "(nothing)"}`);
         process.exit(1);
       }
       check = value;
@@ -279,6 +293,12 @@ function parseArgs(args: string[]): CliOptions {
       emitExpanded = args[++i];
       if (!emitExpanded || emitExpanded.startsWith("-")) {
         console.error(`--emit-expanded needs a directory`);
+        process.exit(1);
+      }
+    } else if (parseContractsReportFlag(arg)) {
+      contractsReport = parseContractsReportFlag(arg);
+      if (command !== "check") {
+        console.error(`--contracts-report is an option of "typesugar check"`);
         process.exit(1);
       }
     } else if (arg === "--show-suppressed-diagnostics") {
@@ -316,7 +336,8 @@ function parseArgs(args: string[]): CliOptions {
   return {
     command,
     project,
-    verbose,
+    // Only the report goes to stdout then.
+    verbose: verbose && contractsReport !== "json",
     file,
     diff,
     ast,
@@ -326,6 +347,7 @@ function parseArgs(args: string[]): CliOptions {
     // --strict is an alias of --check=expanded (PEP-060 item 3 W1).
     check: check ?? (strict ? "expanded" : "source"),
     emitExpanded,
+    contractsReport,
     showSuppressedDiagnostics,
     emitDeclarationOnly,
     declarationDir,
@@ -348,6 +370,8 @@ COMMANDS:
   watch              Watch mode -- recompile on file changes
   check              Type-check with macro expansion, but don't emit files.
                      Exits non-zero on diagnostics — use this as your CI gate.
+  fix                Apply the fixes typesugar is sure of (typesugar fix --help)
+  explain [code]     What an error code means, such as TS9001 (offline)
   expand <file>      Show macro-expanded output for a file
   run <file>         Compile and execute a file with macro expansion
   init               Interactive setup wizard for existing projects
@@ -369,7 +393,11 @@ OPTIONS:
   --emit-expanded <dir>  Also write every source file's expanded text under <dir>, as
                          type-checked: Some(x) and m.value on an @opaque type stay.
                          For the code that runs, see expand [build/check]
+  --contracts-report     List the contract checks the prover removed and what each
+                         removal trusts; =json for CI [check]
   --show-suppressed-diagnostics  Show suppressed diagnostics (audit mode)
+  --json                 One JSON document on stdout, messages on stderr
+                         [build/check]
   --emitDeclarationOnly  Write only .d.ts files, from the expanded program [build]
   --declarationDir <dir> Directory for .d.ts files (overrides tsconfig) [build]
   -h, --help             Show this help message
@@ -409,6 +437,9 @@ EXAMPLES:
   typesugar build --emitDeclarationOnly         # .d.ts only (after tsup/esbuild/vite)
   typesugar watch --verbose
   typesugar check --check=expanded
+  typesugar check --json                       # For tools and AI agents
+  typesugar fix --dry-run                      # Show the fixes as a diff
+  typesugar explain TS9001
   typesugar expand src/main.ts
   typesugar expand src/main.ts --diff
   typesugar run examples/showcase.ts
@@ -485,7 +516,7 @@ function notReportedAsWritten(
  * written. Cached per file and layer set.
  */
 function writtenTextOf(
-  comprehension: (resolved: string) => ProgramComprehensionRewrite | undefined,
+  comprehension: (resolved: string) => ProgramLabelRewrite | undefined,
   hktSource: (resolved: string) => string | undefined
 ): (resolved: string, hkt: boolean) => WrittenText | undefined {
   const cache = new Map<string, WrittenText | undefined>();
@@ -566,7 +597,7 @@ function reportExpandedCheckSummary(result: CheckExpandedProgramResult, elapsedM
   }
 }
 
-function reportDiagnostics(diagnostics: readonly ts.Diagnostic[]): number {
+function reportDiagnostics(diagnostics: readonly ts.Diagnostic[], program?: ts.Program): number {
   let errorCount = 0;
   for (const diagnostic of diagnostics) {
     const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
@@ -578,6 +609,16 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[]): number {
       console.error(
         `${fileName}(${line + 1},${character + 1}): ${prefix} TS${diagnostic.code}: ${message}`
       );
+      const help =
+        program && !isTypesugar(diagnostic)
+          ? tsErrorHelp(
+              diagnostic.code,
+              diagnostic.start,
+              parseWritten(fileName, diagnostic.file.text),
+              program
+            )
+          : undefined;
+      if (help) console.error(`  = help: ${help}`);
     } else {
       console.error(message);
     }
@@ -587,6 +628,46 @@ function reportDiagnostics(diagnostics: readonly ts.Diagnostic[]): number {
     }
   }
   return errorCount;
+}
+
+/** A solution's tsconfig, with only references: `tsc -p` checks nothing either, and says nothing. */
+function nothingChecked(project: string, references: readonly string[]): ts.Diagnostic {
+  return {
+    category: ts.DiagnosticCategory.Warning,
+    code: 0,
+    source: "typesugar",
+    file: undefined,
+    start: undefined,
+    length: undefined,
+    messageText:
+      `Nothing was checked: ${project} lists no files, only references. ` +
+      `Run typesugar with --project for each: ${references.join(", ")}`,
+  };
+}
+
+/** A file's TS9224 first: label syntax that isn't activated causes TypeScript errors all over. */
+function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
+  const isCause = (d: ts.Diagnostic) => d.code === TS9224.code && isTypesugar(d);
+  const causes = diagnostics.filter(isCause);
+  const seen = new Set<string | undefined>();
+  return diagnostics.flatMap((d) => {
+    const file = d.file?.fileName;
+    const first = seen.has(file) ? [] : causes.filter((c) => c.file?.fileName === file);
+    seen.add(file);
+    return isCause(d) ? first : [...first, d];
+  });
+}
+
+/** The error `tsc` reports for an output it can't write (TS5033). */
+function couldNotWrite(file: string, reason: string): ts.Diagnostic {
+  return {
+    category: ts.DiagnosticCategory.Error,
+    code: 5033,
+    file: undefined,
+    start: undefined,
+    length: undefined,
+    messageText: `Could not write file '${file}': ${reason}.`,
+  };
 }
 
 /**
@@ -620,7 +701,7 @@ function build(options: CliOptions): void {
   profiler.start("cli.build.total");
 
   profiler.start("cli.build.readTsConfig");
-  const config = readTsConfig(options.project);
+  const config = readTsConfig(options.project, jsonRun()?.failed);
   loadProjectConfig(options.project);
   profiler.end("cli.build.readTsConfig");
 
@@ -701,7 +782,8 @@ function build(options: CliOptions): void {
     // Include .ts, .tsx, .js, .jsx files
     if (/\.[jt]sx?$/.test(fileName) && !/node_modules/.test(fileName)) {
       try {
-        const source = fs.readFileSync(fileName, "utf-8");
+        const source = ts.sys.readFile(fileName);
+        if (source === undefined) continue;
 
         // Track content hashes for disk cache validation
         if (diskCache) {
@@ -743,13 +825,13 @@ function build(options: CliOptions): void {
   let program = ts.createProgram(config.fileNames, compilerOptions, host);
   profiler.end("cli.build.createProgram");
 
-  // Stage 2b: expression-position comprehensions (`(id) => let: {...} yield:
-  // ...`), the pipeline's text rewrite (comprehension-gate.ts): it needs the
+  // Stage 2b: expression-position labeled blocks (`(id) => let: {...} yield:
+  // ...`), the pipeline's text rewrite (label-expression-gate.ts): it needs the
   // file's activation scan, so it runs on the parsed program, and the
   // rewritten text is served through the host to a rebuilt program, whose
   // diagnostics are mapped back to the positions the user wrote.
   profiler.start("cli.build.comprehensions");
-  const comprehensionRewrites = rewriteProgramComprehensions(
+  const comprehensionRewrites = rewriteProgramLabelExpressions(
     program,
     (f) => path.resolve(f),
     options.verbose
@@ -1036,9 +1118,9 @@ function build(options: CliOptions): void {
     // regions reported.
     let strictDiagnostics: ts.Diagnostic[] = [];
     const blindSpots = expandedCheckRegions(suppressed, program);
-    const expandedCheckFiles = new Set(
-      [...expandedSources.keys()].filter((f) => blindSpots.has(f))
-    );
+    // Changed by the macros or not: a file that only uses a value another
+    // file's comprehension makes has a blind spot too.
+    const expandedCheckFiles = new Set(blindSpots.keys());
     if (expandedCheckFiles.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
@@ -1052,7 +1134,11 @@ function build(options: CliOptions): void {
         written: (k) => writtenText(k, false),
         files: expandedCheckFiles,
         checkDiscarded: false,
-        filterRaw: rulesFilter,
+        filterRaw: (ds, p) => {
+          if (getDiagnosticSuppressionRules().length === 0) return ds;
+          ensureTypeRewriteProviders();
+          return filterExpandedDiagnostics(ds, p);
+        },
         keepAtProgramPosition: (d) => inBlindSpot(d, blindSpots),
       });
       strictDiagnostics = result.diagnostics;
@@ -1085,12 +1171,34 @@ function build(options: CliOptions): void {
       ...declarationDiagnostics,
     ]);
   }
-  const errorCount = reportDiagnostics(allDiagnostics);
-  if (holdEmit && errorCount === 0) {
-    const write: ts.WriteFileCallback = customWriteFile ?? ((...a) => host.writeFile(...a));
-    for (const args of heldWrites) write(...args);
+  if (config.fileNames.length === 0 && config.projectReferences?.length) {
+    const projects = config.projectReferences.map((r) => path.relative(configDir, r.path));
+    allDiagnostics = [nothingChecked(options.project, projects), ...allDiagnostics];
   }
-
+  allDiagnostics = causesFirst(allDiagnostics);
+  let errorCount = reportDiagnostics(allDiagnostics, program);
+  if (holdEmit && errorCount === 0) {
+    const unwritten: ts.Diagnostic[] = [];
+    for (const [file, text, bom, , ...rest] of heldWrites) {
+      const onError = (reason: string) => void unwritten.push(couldNotWrite(file, reason));
+      try {
+        const write = customWriteFile ?? host.writeFile.bind(host);
+        write(file, text, bom, onError, ...rest);
+      } catch (error) {
+        onError(error instanceof Error ? error.message : String(error));
+      }
+    }
+    errorCount += reportDiagnostics(unwritten);
+    allDiagnostics.push(...unwritten);
+  }
+  jsonRun()?.report(
+    allDiagnostics,
+    { program, comprehensions: comprehensionRewrites, hktSources },
+    config.fileNames.length,
+    options.showSuppressedDiagnostics
+      ? toWrittenPositions(suppressed.map((s) => s.diagnostic))
+      : undefined
+  );
   if (diagnosticSetsFile) {
     const rulesRegistered = getDiagnosticSuppressionRules().length;
     const sets = collectDiagnosticSets({
@@ -1125,6 +1233,15 @@ function build(options: CliOptions): void {
             ),
           }
         : {}),
+    });
+  }
+
+  if (options.contractsReport) {
+    printContractsReport(program, {
+      format: options.contractsReport,
+      verbose: options.verbose,
+      cwd: process.cwd(),
+      toWritten: toWrittenPositions,
     });
   }
 
@@ -1211,7 +1328,7 @@ function watch(options: CliOptions): void {
     const resolved = path.resolve(fileName);
     return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase();
   };
-  const comprehensionRewrites = new Map<string, ProgramComprehensionRewrite>();
+  const comprehensionRewrites = new Map<string, ProgramLabelRewrite>();
   const originalSourceFiles = new Map<string, ts.SourceFile>();
   const originalFile = (fileName: string, text: string): ts.SourceFile => {
     let sf = originalSourceFiles.get(fileName);
@@ -1235,6 +1352,7 @@ function watch(options: CliOptions): void {
   const macroReferenced = new Map<string, ReadonlySet<string>>();
   let printedTs: ts.Diagnostic[] = [];
   const expandedSources = new Map<string, ExpandedCheckFile>();
+  const crossFileEmitter = new CrossFileEmitter();
   const expandedMode = options.check === "expanded";
   // The macro transformer of the current program (the expanded check runs it).
   let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
@@ -1276,9 +1394,8 @@ function watch(options: CliOptions): void {
     }
     // Files no longer in the program have no expansion that counts.
     const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
-    const files = blindSpots
-      ? new Set([...input.keys()].filter((f) => blindSpots.has(f)))
-      : undefined;
+    // Changed by the macros or not, as in `build`.
+    const files = blindSpots ? new Set(blindSpots.keys()) : undefined;
     if (files && files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
@@ -1300,9 +1417,7 @@ function watch(options: CliOptions): void {
               filterRaw: (ds: readonly ts.Diagnostic[], p: ts.Program) =>
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
-                  : filterDiagnostics(ds, p.getTypeChecker(), (fn) => p.getSourceFile(fn), {
-                      program: p,
-                    }),
+                  : filterExpandedDiagnostics(ds, p),
               keepAtProgramPosition: (d: ts.Diagnostic) => inBlindSpot(d, blindSpots),
             }
           : {
@@ -1342,13 +1457,14 @@ function watch(options: CliOptions): void {
       const source = ts.sys.readFile(fileName, encoding);
       if (source === undefined) return undefined;
       const hkt = preprocessForProgram(fileName, source) ?? source;
-      // Expression-position comprehensions, as `build` rewrites them
-      // (comprehension-gate.ts).
+      // Expression-position labeled blocks, as `build` rewrites them
+      // (label-expression-gate.ts).
       comprehensionRewrites.delete(canonical(fileName));
-      if (!mayContainComprehension(hkt) || !/\.[jt]sx?$/.test(fileName)) return hkt;
+      if (!mayContainLabelExpression(hkt) || !/\.[jt]sx?$/.test(fileName)) return hkt;
       const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
-      if (!isComprehensionSyntaxActivatedIn(scanFile, undefined, options.verbose)) return hkt;
-      const rewrite = rewriteComprehensions(hkt, fileName);
+      const syntax = labelExpressionSyntaxOf(scanFile, undefined, options.verbose);
+      if (syntax.size === 0) return hkt;
+      const rewrite = rewriteLabelExpressions(hkt, fileName, syntax);
       if (!rewrite) return hkt;
       comprehensionRewrites.set(canonical(fileName), rewrite);
       return rewrite.source;
@@ -1455,6 +1571,7 @@ function watch(options: CliOptions): void {
       const transformers: ts.CustomTransformers = {
         ...customTransformers,
         before: [
+          crossFileEmitter.note,
           forgetExpansion,
           transformerFactory,
           captureExpandedSource(program, expandedSources),
@@ -1464,23 +1581,17 @@ function watch(options: CliOptions): void {
           ...(customTransformers?.before ?? []),
         ],
       };
-      const result = origEmit(
-        targetSourceFile,
-        writeFile,
-        cancellationToken,
-        emitOnlyDtsFiles,
-        transformers
-      );
-      // Those that TypeScript didn't pick (module-graph.ts).
-      if (!targetSourceFile && !emitOnlyDtsFiles && !result.emitSkipped) {
-        for (const fileName of [...toEmitAgain]) {
-          const sourceFile = program.getSourceFile(fileName);
-          if (sourceFile) {
-            program.emit(sourceFile, writeFile, cancellationToken, false, transformers);
-          }
-          toEmitAgain.delete(fileName);
-        }
-      }
+      const emit = (target?: ts.SourceFile): ts.EmitResult =>
+        origEmit(target, writeFile, cancellationToken, emitOnlyDtsFiles, transformers);
+      const { incremental, composite } = program.getCompilerOptions();
+      const result = targetSourceFile
+        ? emit(targetSourceFile)
+        : crossFileEmitter.emit(
+            builderProgram,
+            emit,
+            !!(incremental || composite) && !!typesugarConfig.get("contracts.proveAtCompileTime"),
+            toEmitAgain
+          );
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the
@@ -1684,8 +1795,8 @@ function transformFile(
   }
 
   let program = ts.createProgram(allFiles, config.options, host);
-  // Expression-position comprehensions, as `build` rewrites them.
-  const rewrites = rewriteProgramComprehensions(program, (f) => path.resolve(f), options.verbose);
+  // Expression-position labeled blocks, as `build` rewrites them.
+  const rewrites = rewriteProgramLabelExpressions(program, (f) => path.resolve(f), options.verbose);
   if ([...rewrites.values()].some((rw) => rw.source !== rw.original)) {
     for (const sf of program.getSourceFiles()) {
       const rw = rewrites.get(path.resolve(sf.fileName));
@@ -2064,12 +2175,20 @@ function preprocessCommand(options: CliOptions): void {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
+  const args = process.argv
+    .slice(2)
+    .flatMap((a) => (a.startsWith("--project=") ? ["--project", a.slice(10)] : [a]));
 
   if (args.length === 0 || args[0] === "--help" || args[0] === "-h") {
     printHelp();
     process.exit(0);
   }
+
+  // Before parseArgs: both have options of their own.
+  if (args[0] === "fix") process.exit(runFix(args.slice(1)));
+  if (args[0] === "explain") process.exit(runExplain(args.slice(1)));
+  startJsonRun(args);
+  installOverlay();
 
   const options = parseArgs(args);
 

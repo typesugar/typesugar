@@ -22,6 +22,7 @@
 
 import type * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { diagnosticDataFromRich, type DiagnosticFix } from "./diagnostic-data.js";
 
 // ============================================================================
 // Diagnostic Categories
@@ -135,6 +136,9 @@ export interface RichDiagnostic {
   /** Machine-applicable code suggestions */
   suggestions: CodeSuggestion[];
 
+  /** Fixes as text edits (diagnostic-data.ts), set by {@link DiagnosticBuilder.fix} */
+  fixes?: DiagnosticFix[];
+
   /** Long-form explanation from the catalog */
   explanation?: string;
 
@@ -246,14 +250,26 @@ export class DiagnosticBuilder {
     return this;
   }
 
+  /** Add a fix as text edits; `undefined` (nothing to offer here) is ignored. */
+  fix(fix: DiagnosticFix | undefined): this {
+    if (fix) (this.diagnostic.fixes ??= []).push(fix);
+    return this;
+  }
+
+  /** Override the descriptor's severity for this diagnostic. */
+  severity(severity: RichDiagnostic["severity"]): this {
+    this.diagnostic.severity = severity;
+    return this;
+  }
+
   /**
-   * Interpolate message template with provided arguments.
+   * Interpolate a catalog template with provided arguments.
    */
-  private interpolateMessage(): string {
+  private interpolate(template: string): string {
     // Single pass with a replacer FUNCTION: values are inserted literally (no
     // `$&`/`$$` replacement patterns) and never re-scanned for placeholders
     // (deep review core #46). Unknown placeholders are left as written.
-    return this.descriptor.messageTemplate.replace(/\{(\w+)\}/g, (m, key: string) =>
+    return template.replace(/\{(\w+)\}/g, (m, key: string) =>
       Object.prototype.hasOwnProperty.call(this.args, key) ? this.args[key] : m
     );
   }
@@ -262,7 +278,11 @@ export class DiagnosticBuilder {
    * Emit the diagnostic via the registered emitter.
    */
   emit(): void {
-    this.diagnostic.message = this.interpolateMessage();
+    this.diagnostic.message = this.interpolate(this.descriptor.messageTemplate);
+    // A package's own descriptor may have no explanation.
+    if (this.diagnostic.explanation !== undefined) {
+      this.diagnostic.explanation = this.interpolate(this.diagnostic.explanation);
+    }
     this.emitter(this.diagnostic);
   }
 }
@@ -549,7 +569,7 @@ To fix:
 
 export const TS9060: DiagnosticDescriptor = {
   code: 9060,
-  severity: "error",
+  severity: "warning",
   category: DiagnosticCategory.TypeclassResolution,
   messageTemplate: "Typeclass `{name}` is not in scope",
   explanation: `The typeclass \`{name}\` is used but not imported.
@@ -1036,13 +1056,13 @@ export const TS9223: DiagnosticDescriptor = {
 collides with the \`yield\` keyword inside a generator function (\`function*\` or
 method generator), so TypeScript cannot parse it as a label.
 
-Use \`pure:\` or \`return:\` as the continuation instead:
+Use \`pure:\` as the continuation instead:
 
   function* g() {
     const result = let: {
       x << effect1()
     }
-    pure: { x + 1 }   // or  return: { x + 1 }
+    pure: { x + 1 }
     yield result
   }`,
   seeAlso: "https://typesugar.org/errors/TS9223",
@@ -1061,13 +1081,12 @@ If the underlying type is lazy (Effect, Iterable, AsyncIterable), this
 means no side effects will run and the computation is silently dropped.
 Even for eager types, the computed value is wasted.
 
-A comprehension is a labeled statement, so it can't be wrapped in a call or
-in \`void (...)\`. Fix one of:
+Fix one of:
 1. Assign it:   const result = let: { ... } yield: { ... }
-2. Return it from an arrow function, with \`let:\` on the line after \`=>\`:
-     const run = () =>
-       let: { ... } yield: { ... }
-3. If nothing needs the value, replace the comprehension with ordinary code.`,
+2. Return it:   return let: { ... } yield: { ... }
+3. Use it where the value is needed: await let: { ... } yield: { ... }, or
+   as an argument: run(let: { ... } yield: { ... })
+4. If nothing needs the value, replace the comprehension with ordinary code.`,
   seeAlso: "https://typesugar.org/errors/TS9222",
 };
 
@@ -1092,7 +1111,7 @@ Import the labels with a side-effect import of the macro's syntax module,
 which brings in all of its labels under their own names:
 
   import "@typesugar/std/syntax/do";        // let:/seq:/par:/all: comprehensions
-  import "@typesugar/contracts/syntax";     // requires:/ensures: contract blocks
+  import "@typesugar/contracts/syntax";     // requires:/ensures:/assert: contract blocks
 
 or import one by name to give it another name in this file:
 
@@ -1149,6 +1168,29 @@ conflict only in a file that imports both under one name.`,
   seeAlso: "https://typesugar.org/errors/TS9227",
 };
 
+export const TS9229: DiagnosticDescriptor = {
+  code: 9229,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "'{label}:' cannot be used as a value here: {why}",
+  explanation: `A labeled block in the middle of an expression (an argument, an operand, an
+array element) can't contain code that leaves the block: a \`return\`, a
+\`break\` or \`continue\` of a loop around it, or a \`yield\` of the generator it
+is in. One on the line after its \`return\` can't be an operand either.
+
+  for (const id of ids) {
+    show(sum: { if (!id) continue; id; });
+  }
+
+Assign the block to a \`const\` first:
+
+  for (const id of ids) {
+    const total = sum: { if (!id) continue; id; };
+    show(total);
+  }`,
+  seeAlso: "https://typesugar.org/errors/TS9229",
+};
+
 export const TS9226: DiagnosticDescriptor = {
   code: 9226,
   severity: "error",
@@ -1175,8 +1217,17 @@ Fix one of:
    (in a match: switch, add a default: that does more than throw).
 3. Add a catch-all .case(_).then(...) arm.
 
-The object-handler form match(value, { Variant: handler }) is not
-exhaustiveness-checked; a missing handler throws at runtime.`,
+The object-handler form match(value, { Variant: handler }) reports each literal
+in the type of the value, or of its discriminant, that no handler names, and
+null and undefined: add a handler for each, or a _ handler for the rest. match
+finds a discriminant with a common name (kind, type, status and others) by
+itself, but not one that is missing or null. For those, name the property too:
+match(value, { a: f, undefined: g }, "kind").
+
+It asks for no _ handler where the type has no list of values (string, number,
+any, an object with a string index signature), for a value whose type is a type
+parameter, for a mix of objects and primitives, or when the third argument
+isn't a single known name. There, a value with no handler throws at runtime.`,
   seeAlso: "https://typesugar.org/errors/TS9226",
 };
 
@@ -1203,10 +1254,17 @@ The uses typesugar doesn't rewrite:
    xs.map((x) => m.plus(x)).
 3. A member with no companion function exported from the declaring module.
    Export one: export function plus(a: Meters, b: Meters): Meters { ... }
-4. A value whose type is a union or intersection of an @opaque type and another
-   type, or a mapped view of one (Readonly<Box<number>>), and a method on a
-   type parameter (<T extends Meters>(x: T) => x.plus(x)). Narrow it, or use
-   the type itself.
+   A reserved word (export { within as in }) can't be imported: use another name.
+4. A member of a type that only includes the @opaque one. For a mapped view
+   (Readonly<Box<number>>), an interface that extends it, or two @opaque types
+   that both have the method, say which type you mean:
+     (b as Box<number>).value
+   The same goes for a method of a union that no single call of the companion
+   function takes:
+     (o as Option<number | string>).toArray()  // o: Option<number> | Option<string>
+   With a type that has the member at run time (Box<number> | { value: number },
+   or the same with &) no single read is right: a cast would give the wrong
+   value for the other type. Make both values the same type first.
 5. A method call after a ?. (o?.total.plus(m)). Test the value first:
      o && o.total.plus(m)
 6. A value whose type is known only once a macro has run. Give it a type, then
@@ -1216,8 +1274,12 @@ The uses typesugar doesn't rewrite:
      const n: Num = yield* s.size(); n.value        // a @service tag in a @layer
    In a contract, convert result instead:
      ensures: { (result as unknown as number) >= 0 }
+   Where another variable in scope has a name that match or let: binds, the
+   code inside is typed by that variable: a member can be erased by the wrong
+   type, and one of a narrowed or branded value is left. Rename one of them:
+     let: { b << records; } yield: b.value  // and const b = Box(1) outside
 7. A write to a value nothing else holds: Box(n).value = 1. Or a deletion:
-   delete b.value.
+   delete b.value. Or a member of super.
 8. A method of a library's type that no import specifier reaches: the library's
    exports leave out the module that declares it. Export the companions from an
    entry of the library, next to the type.
@@ -1441,6 +1503,11 @@ Reasons:
   mutable let bindings, or early returns that can't be flattened.
 - The body calls another = implicit() function without passing its instance,
   relying on it being propagated; the specialized copy couldn't pass it on.
+- The body, or a parameter's default, uses syntax typesugar rewrites: a labeled
+  block (requires:), a macro call or decorator, an extension method, a method
+  of an @opaque or @adt type, or an operator that has an instance (p === q with
+  Eq's operators imported). It is rewritten in the function itself, not in a
+  copy of it.
 - An instance method's body uses a name that isn't in scope at the call site
   (a helper private to the instance's module, one it imports and the call
   site doesn't, or a class the call site imports only as a type, with
@@ -1728,6 +1795,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9226, TS9226],
   [9227, TS9227],
   [9228, TS9228],
+  [9229, TS9229],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],
@@ -1807,6 +1875,7 @@ export function richToLegacyDiagnostic(rich: RichDiagnostic): MacroDiagnostic {
     node: rich.primarySpan?.node,
     code: rich.code,
     suggestion: rich.suggestions.length > 0 ? rich.suggestions[0].replacement : undefined,
+    data: diagnosticDataFromRich(rich),
   };
 }
 

@@ -1,6 +1,6 @@
 # PEP-066: Labeled-Block Macros in Expression Position
 
-**Status:** Accepted (D1–D4 decided); Wave 0 implemented
+**Status:** Accepted (D1–D4 decided); Waves 0–3 implemented
 **Date:** 2026-11-15
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-052](PEP-052-import-scoped-macro-activation.md) (`@syntax-labels` activation),
@@ -269,13 +269,68 @@ The design:
   exact-specifier fallback covers only imports from the macro's own `syntaxModule`). And it
   accepts an export from any syntax module of the macro's package, not only the macro's own;
   nothing re-exports a non-label under a label's name from a syntax module today.
-- **Left for later waves:** the expression-position text preprocessor still matches the
-  literal labels `let`/`seq`/`par`/`all` (Wave 1 replaces it), so a renamed label works
-  only in statement position; the ESLint processor still recognises contract and `match`
+- **Left for later waves:** the ESLint processor still recognises contract and `match`
   labels by text; go-to-definition from a label to its import is not built (needs a
   language-service hook); `typesugar watch` does not preprocess an expression-position
   comprehension activated only by `@typesugar/effect/syntax/do` (`build` does), because its
   activation check runs without a program.
+
+#### Wave 1 as built (2026-12-22)
+
+- **Macro API:** `expandExpression` returns `ts.Expression | undefined` (D1). `expand` is now
+  optional; registration rejects a labeled-block macro with neither, and `expandExpression`
+  with `statement: "switch"`. An `undefined` without a reported error is itself reported.
+- **Values** (`transformer-core` `label-value.ts`): `expandLabeledBlock` runs the macro and
+  declares the tag the next statement reads; the std slot helpers are deleted and `let:`/`par:`
+  return plain expressions. A tag the output still reads, with no error reported for it, is
+  an error at the label (a scope with macros off, a block directly in a `case`, or the
+  unbraced body of an `if` or loop).
+- **Tag:** `__labelvalue_N`, defined once in `@typesugar/core` `label-value.ts`. The caches
+  cannot serve an old tag: the expansion cache is keyed by the printed arguments, which
+  contain the new one, and the disk transform cache is keyed by typesugar's version.
+- **Labels** (`label-expression-gate.ts`): the file's own label table, so a renamed label works
+  in every position. The rewrite takes a map from each label to its own continuations, not one
+  shared set (as §2 sketched), so one macro's block never takes another's `yield:`.
+- **Pre-filter:** the shape (`=>`, `=`, `return` or `default`, a name, `: {`), not a list of
+  names: the names are known only after the imports are read.
+- **`{ { … } }` wrapper:** removed. The rewrite is the tag's only writer and always puts it
+  after a labeled block, never in the `const <tag> = let` shape the flattening looked for.
+- **Valid TypeScript stays as it is:** `c ? () => sum : { a: 1 }` and `case () => sum: { … }`
+  are not blocks. After a conditional's `?`, a block is one only if the `:` the conditional
+  needs comes after it.
+- **Fixed on the way:** `later(() => let: {…} yield: f(x), 1000)` lost `1000` (`yield: <expr>`
+  now ends at a top-level comma in an arrow body, an initializer and `export default`); a block
+  on a later declarator (`const a = f(), r = let: {…}`), or on two of them, was a syntax error, and so was a block in
+  the arrow a `yield:` returns; TS9223 fired on
+  `yield:` in comments, strings, properties and nested functions, and suggested `return:`, which
+  is a reserved word and never parses as a label.
+
+#### Wave 2 as built (2026-12-23)
+
+- **Finding blocks:** the recovered parse is right only up to the first block. So every label
+  on a `{` is taken for a block and masked by a name of the same length, and those whose name
+  is then not where a value is (an object key, a parameter, a label) are dropped, until the
+  rest hold in a clean parse. A search one block at a time then confirms nothing was missed.
+  Where a block stands is read from the clean parse, which is what makes several blocks in one
+  call, array or declaration work. It replaces the per-pattern code, and costs a few parses a
+  file, not one per block.
+- **Positions:** the table in §3, plus element-access arguments, JSX expressions, `throw`,
+  `typeof`, `void`, `yield` operands, `for…of`/`if`/`while`/`switch` heads, a declaration that is
+  an unbraced `if` or loop body or directly in a `case`, and a block followed by an operator
+  (`sum: {…} + 1`).
+- **Parentheses:** `(sum: {…})` parses as the parameters of an arrow function without `=>`,
+  which is how it is recognised.
+- **`await` (D2):** the wrapper is `(await (async () => …)())`, not a bare `async` arrow, whose
+  value would be a promise in the intermediate program.
+- **Collapse:** the wrapper's tag is `__labelvalue_wN`, so an arrow the user called themselves
+  (`(() => sum: {…})()`) is left as it is. The value gets parentheses only where its place
+  needs them.
+- **Errors:** TS9229 for a `yield`, or a `return`/`break`/`continue` that leaves the block.
+- **Enclosing function:** no labeled-block macro asks for it today; the diagnostic suppression
+  rules did, and skip the wrapper now.
+- **Next-line rule:** in code without semicolons, a `(`, `[`, template, `/` or `<` on the line
+  after a block starts a new statement, except inside brackets; `+` and `-` continue the
+  expression, as in JavaScript.
 
 ### 7. Docs
 

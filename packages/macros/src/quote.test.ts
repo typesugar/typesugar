@@ -251,6 +251,19 @@ describe("quote(ctx)", () => {
     });
   });
 
+  it("parses a template that starts with a brace as an object literal", () => {
+    withCtx((ctx) => {
+      const value = ts.factory.createStringLiteral("hello");
+      const expr = quote(ctx)`{ ${"name"}: ${value} }`;
+      expect(ts.isObjectLiteralExpression(expr)).toBe(true);
+      const [property] = (expr as ts.ObjectLiteralExpression).properties;
+      expect((property.name as ts.Identifier).text).toBe("name");
+      expect(((property as ts.PropertyAssignment).initializer as ts.StringLiteral).text).toBe(
+        "hello"
+      );
+    });
+  });
+
   it("throws when the assembled template is not a valid expression", () => {
     withCtx((ctx) => {
       // `const` is a statement keyword — invalid in expression position.
@@ -651,7 +664,7 @@ describe("quoteArrow", () => {
         true
       );
       const arrow = quoteArrow(ctx, [], block);
-      expect(ts.isBlock(arrow.body)).toBe(true);
+      expect(arrow.body).toBe(block);
     });
   });
 
@@ -788,6 +801,188 @@ describe("template/splice arity", () => {
         raw: ["1 + ", ""],
       }) as unknown as TemplateStringsArray;
       expect(() => tag(strings)).toThrow(/Failed to parse expression/);
+    });
+  });
+});
+
+// ===========================================================================
+// Splices from other files, and splices that are not a whole operand
+// ===========================================================================
+
+describe("splicing nodes the current file does not own", () => {
+  const other = ts.createSourceFile(
+    "other.ts",
+    `type Role = "admin" | "user";\nconst call = /* why */ greet("other text", 0xff, \`t\${1}\`);\nrun("a statement");\n`,
+    ts.ScriptTarget.Latest,
+    true
+  );
+  const role = (other.statements[0] as ts.TypeAliasDeclaration).type;
+  const call = (other.statements[1] as ts.VariableStatement).declarationList.declarations[0]
+    .initializer! as ts.CallExpression;
+  // Long enough that the other file's offsets fall inside this text.
+  const MAIN = `const main = "${"MAIN ".repeat(60)}";\nexport {};\n`;
+
+  /** Compact text of a node built by quote, through a file of its own. */
+  const show = (node: ts.Node): string =>
+    ts
+      .createPrinter({ removeComments: true })
+      .printNode(ts.EmitHint.Unspecified, node, ts.createSourceFile("x.ts", "", 99))
+      .replace(/\s+/g, " ");
+
+  function inMain<T>(fn: (ctx: MacroContext) => T): T {
+    const { ctx, cleanup } = makeContext(MAIN);
+    try {
+      return fn(ctx);
+    } finally {
+      cleanup();
+    }
+  }
+
+  it("prints an expression against the file it came from", () => {
+    expect(show(inMain((ctx) => quote(ctx)`f(${call})`))).toBe(
+      'f(greet("other text", 255, `t${1}`))'
+    );
+  });
+
+  it("prints a type against the file it came from", () => {
+    expect(show(inMain((ctx) => quoteType(ctx)`Set<${role}>`))).toBe('Set<"admin" | "user">');
+  });
+
+  it("prints statements against the file they came from, spread or as an array", () => {
+    const stmt = other.statements[2];
+    expect(
+      inMain((ctx) => quoteStatements(ctx)`${spread([stmt])}\n${[stmt]}\n${stmt}`).map(show)
+    ).toEqual(['run("a statement");', 'run("a statement");', 'run("a statement");']);
+  });
+
+  it("prints a built node that holds nodes of two files", () => {
+    const text = inMain((ctx) => {
+      const own = (ctx.sourceFile.statements[0] as ts.VariableStatement).declarationList
+        .declarations[0].initializer!;
+      const built = ts.factory.createArrayLiteralExpression([call.arguments[0], own]);
+      return show(quote(ctx)`f(${built})`);
+    });
+    expect(text).toBe(`f(["other text", "${"MAIN ".repeat(60)}"])`);
+  });
+
+  it("leaves out the comments of another file's node", () => {
+    // The first element starts on a line of its own, below its comment.
+    const list = ts.createSourceFile("l.ts", `[\n  // first\n  foo(),\n];`, 99, true);
+    const foo = (
+      (list.statements[0] as ts.ExpressionStatement).expression as ts.ArrayLiteralExpression
+    ).elements[0];
+    const [stmt, ...rest] = inMain((ctx) => quoteStatements(ctx)`return ${foo};`);
+    expect(rest).toEqual([]);
+    expect(show(stmt)).toBe("return foo();");
+  });
+
+  it("prints an updated copy of another file's node", () => {
+    const updated = ts.factory.updateCallExpression(
+      call,
+      ts.factory.createIdentifier("shout"),
+      undefined,
+      call.arguments
+    );
+    expect(show(inMain((ctx) => quote(ctx)`${updated}`))).toBe('shout("other text", 255, `t${1}`)');
+  });
+});
+
+describe("splices keep their own grouping", () => {
+  const typeOf = (text: string): ts.TypeNode =>
+    (
+      ts.createSourceFile("t.ts", `type T = ${text};`, ts.ScriptTarget.Latest, true)
+        .statements[0] as ts.TypeAliasDeclaration
+    ).type;
+
+  for (const text of ["string | number", "A & B", "() => void", "new () => X", "keyof T"]) {
+    it(`\`${text}\` spliced before [] is the element type`, () => {
+      withCtx((ctx) => {
+        const node = quoteType(ctx)`${typeOf(text)}[]`;
+        expect(ts.isArrayTypeNode(node)).toBe(true);
+        const element = (node as ts.ArrayTypeNode).elementType;
+        expect(ts.isParenthesizedTypeNode(element)).toBe(true);
+        expect((element as ts.ParenthesizedTypeNode).type.kind).toBe(typeOf(text).kind);
+      });
+    });
+  }
+
+  it("a conditional type spliced into a union stays one member", () => {
+    withCtx((ctx) => {
+      const node = quoteType(ctx)`${typeOf("A extends B ? 1 : 2")} | null`;
+      expect(ts.isUnionTypeNode(node)).toBe(true);
+      expect((node as ts.UnionTypeNode).types).toHaveLength(2);
+    });
+  });
+
+  it("a type that fills its slot gets no parentheses", () => {
+    withCtx((ctx) => {
+      const union = typeOf("string | number");
+      expect(ts.isUnionTypeNode(quoteType(ctx)`${union}`)).toBe(true);
+      const set = quoteType(ctx)`Map<${union}, ${union}>` as ts.TypeReferenceNode;
+      expect(set.typeArguments!.map(ts.isUnionTypeNode)).toEqual([true, true]);
+    });
+  });
+
+  it("a negative number is one operand", () => {
+    withCtx((ctx) => {
+      const minus = quote(ctx)`x -${-1}` as ts.BinaryExpression;
+      expect(minus.operatorToken.kind).toBe(ts.SyntaxKind.MinusToken);
+      const power = quote(ctx)`${-2} ** 2` as ts.BinaryExpression;
+      expect(ts.isParenthesizedExpression(power.left)).toBe(true);
+      expect(ts.isCallExpression(quote(ctx)`${-1}.toFixed(${2})`)).toBe(true);
+      expect(ts.isPrefixUnaryExpression(quote(ctx)`${-1}`)).toBe(true);
+    });
+  });
+
+  it("adds no parentheses where the splice is already one operand", () => {
+    withCtx((ctx) => {
+      const text = (node: ts.Node) =>
+        ts.createPrinter().printNode(ts.EmitHint.Unspecified, node, ctx.sourceFile);
+      const union = typeOf("string | number");
+      expect(text(quoteStatements(ctx)`return ${-1};`[0])).toBe("return -1;");
+      expect(text(quote(ctx)`a + ${-1}`)).toBe("a + -1");
+      expect(text(quote(ctx)`x as ${union}`)).toBe("x as string | number");
+      expect(text(quoteType(ctx)`T extends ${union} ? ${-1} : 2`)).toBe(
+        "T extends string | number ? -1 : 2"
+      );
+      expect(text(quoteType(ctx)`${union} | ${union} | null`)).toBe(
+        "string | number | string | number | null"
+      );
+      expect(text(quoteType(ctx)`A & ${typeOf("B & C")}`)).toBe("A & B & C");
+      const mapped = quoteType(ctx)`{ [K in ${typeOf("keyof T")}]: 1 }` as ts.MappedTypeNode;
+      expect(ts.isTypeOperatorNode(mapped.typeParameter.constraint!)).toBe(true);
+    });
+  });
+
+  it("leaves out the comments around the current file's nodes", () => {
+    const { ctx, cleanup } = makeContext(
+      `interface X { b: "a" | "b" /* c */; }\nconst list = [\n  // first\n  foo(),\n];\n`
+    );
+    try {
+      const [x, list] = ctx.sourceFile.statements;
+      const type = ((x as ts.InterfaceDeclaration).members[0] as ts.PropertySignature).type!;
+      expect(ts.isUnionTypeNode(quoteType(ctx)`${type}`)).toBe(true);
+      const foo = (
+        (list as ts.VariableStatement).declarationList.declarations[0]
+          .initializer as ts.ArrayLiteralExpression
+      ).elements[0];
+      expect(quoteStatements(ctx)`return ${foo};`).toHaveLength(1);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("adds no parentheses inside a string, a template literal or a number", () => {
+    withCtx((ctx) => {
+      const union = typeOf("string | number");
+      expect((quote(ctx)`"at ${-1}px"` as ts.StringLiteral).text).toBe("at -1px");
+      expect((quote(ctx)`"expected ${union}"` as ts.StringLiteral).text).toBe(
+        "expected string | number"
+      );
+      const template = quote(ctx)`\`a-${-1}\`` as ts.NoSubstitutionTemplateLiteral;
+      expect(template.text).toBe("a--1");
+      expect((quote(ctx)`1e${-3}` as ts.NumericLiteral).text).toBe("0.001");
+      expect(ts.isBinaryExpression(quote(ctx)`x${-1}`)).toBe(true);
     });
   });
 });

@@ -53,6 +53,16 @@ export interface PathCostConfig<W> {
 // ============================================================================
 
 /**
+ * `graphLike` with successors read from an adjacency list built once. The plain
+ * instance scans every edge on each `successors` call, which makes a traversal
+ * O(V * E) instead of O(V + E).
+ */
+function indexed(graph: Graph): GraphLike<Graph, string, GraphEdge> {
+  const adj = adjacencyList(graph);
+  return { ...graphLike, successors: (_g, node) => adj.get(node) ?? [] };
+}
+
+/**
  * Topological sort using Kahn's algorithm.
  * Returns the sorted node IDs, or the cycle that prevented sorting.
  *
@@ -61,7 +71,7 @@ export interface PathCostConfig<W> {
 export function topoSort(
   graph: Graph
 ): { ok: true; order: string[] } | { ok: false; cycle: string[] } {
-  return topoSortG(graph, graphLike, eqString, hashString);
+  return topoSortG(graph, indexed(graph), eqString, hashString);
 }
 
 /**
@@ -75,7 +85,7 @@ export function topoSort(
 export function detectCycles(graph: Graph): string[][] {
   requireDirected(graph, graphLike, "detectCycles");
   const adj = adjacencyList(graph);
-  const nodeIds = graph.nodes.map((n) => n.id);
+  const nodeIds = [...adj.keys()];
   const order = new Map<string, number>();
   nodeIds.forEach((id, i) => order.set(id, i));
   const cycles: string[][] = [];
@@ -177,17 +187,17 @@ export function detectCycles(graph: Graph): string[][] {
  * edges) for an undirected graph.
  */
 export function hasCycles(graph: Graph): boolean {
-  return hasCyclesG(graph, graphLike, eqString, hashString);
+  return hasCyclesG(graph, indexed(graph), eqString, hashString);
 }
 
 /** Breadth-first search from `start`, returning node IDs in visit order. */
 export function bfs(graph: Graph, start: string): string[] {
-  return bfsG(graph, start, graphLike, eqString, hashString);
+  return bfsG(graph, start, indexed(graph), eqString, hashString);
 }
 
 /** Depth-first search from `start`, returning node IDs in visit order. */
 export function dfs(graph: Graph, start: string): string[] {
-  return dfsG(graph, start, graphLike, eqString, hashString);
+  return dfsG(graph, start, indexed(graph), eqString, hashString);
 }
 
 /** All node IDs reachable from `start` (inclusive). */
@@ -197,12 +207,12 @@ export function reachable(graph: Graph, start: string): Set<string> {
 
 /** Check if there is a directed path from `from` to `to`. */
 export function hasPath(graph: Graph, from: string, to: string): boolean {
-  return hasPathG(graph, from, to, graphLike, eqString, hashString);
+  return hasPathG(graph, from, to, indexed(graph), eqString, hashString);
 }
 
 /** Shortest path (unweighted) via BFS. Returns the path array or null. */
 export function shortestPath(graph: Graph, from: string, to: string): string[] | null {
-  return shortestPathG(graph, from, to, graphLike, eqString, hashString);
+  return shortestPathG(graph, from, to, indexed(graph), eqString, hashString);
 }
 
 /**
@@ -275,7 +285,7 @@ export function dijkstra(
 
 /** Tarjan's algorithm for strongly connected components. */
 export function stronglyConnectedComponents(graph: Graph): string[][] {
-  return sccG(graph, graphLike, eqString, hashString);
+  return sccG(graph, indexed(graph), eqString, hashString);
 }
 
 /**
@@ -294,11 +304,12 @@ export function isDAG(graph: Graph): boolean {
  * when u lies on a cycle (or has a self-loop).
  */
 export function transitiveClosure(graph: Graph): Graph {
-  const nodeIds = graph.nodes.map((n) => n.id);
+  const nodeIds = [...adjacencyList(graph).keys()];
   const newEdges: GraphEdge[] = [];
 
+  const adjacency = indexed(graph);
   for (const nodeId of nodeIds) {
-    const reached = reachable(graph, nodeId);
+    const reached = new Set(bfsG(graph, nodeId, adjacency, eqString, hashString));
     // `reachable` includes the start node itself (the empty path). Keep it only
     // if a non-empty path returns to it: a directed edge p -> u from some p
     // reachable from u (p === u is a self-loop). For an undirected graph only
@@ -312,7 +323,9 @@ export function transitiveClosure(graph: Graph): Graph {
     }
   }
 
-  return { nodes: [...graph.nodes], edges: newEdges, directed: graph.directed };
+  const listed = new Map(graph.nodes.map((n) => [n.id, n]));
+  const nodes = nodeIds.map((id) => listed.get(id) ?? { id });
+  return { nodes, edges: newEdges, directed: graph.directed };
 }
 
 /** Reverse all edges in a directed graph. */

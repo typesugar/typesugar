@@ -1,63 +1,30 @@
 # Object Mapping
 
-Zero-cost compile-time object mapping and transformation. Inspired by Scala's Chimney and .NET's AutoMapper, but fully integrated into TypeScript with zero runtime overhead.
+`transformInto<From, To>()` builds one object type from another. The compiler writes the field-by-field copy, and the build fails when a target field has no source or the wrong type.
 
 ## The Problem
 
-Every application has DTO/entity boundaries. Converting between database records, API responses, and domain models requires tedious, error-prone boilerplate:
+A database row and an API response rarely have the same shape. Written by hand, each conversion lists every field:
 
 ```typescript
-// Without @typesugar/mapper — manual boilerplate everywhere
 function toUserDTO(user: User): UserDTO {
   return {
     firstName: user.first_name,
     lastName: user.last_name,
     age: user.age,
     role: "user",
-    fullName: `${user.first_name} ${user.last_name}`,
   };
-}
-
-// Repeated for every entity × every boundary
-function toProductDTO(product: Product): ProductDTO {
-  /* ... */
-}
-function toOrderDTO(order: Order): OrderDTO {
-  /* ... */
-}
-function toCustomerDTO(customer: Customer): CustomerDTO {
-  /* ... */
 }
 ```
 
-This boilerplate is:
-
-- **Error-prone**: Field name typos compile but produce runtime bugs
-- **Verbose**: Every mapping requires a dedicated function
-- **Unmaintainable**: Adding fields requires updating multiple locations
-
-## The Solution
-
-`transformInto<From, To>()` is a compile-time macro that generates the mapping code for you:
+With `transformInto` you write only the differences:
 
 ```typescript
-import { transformInto } from "@typesugar/mapper";
-
-// Compiles to direct property assignments — zero runtime overhead
 const dto = transformInto<User, UserDTO>(user, {
   rename: { firstName: "first_name", lastName: "last_name" },
   const: { role: "user" },
-  compute: { fullName: (u) => `${u.first_name} ${u.last_name}` },
 });
 ```
-
-The compiler:
-
-1. Validates that all target fields are mapped (build fails if not)
-2. Transforms the call into a plain object literal
-3. Inlines computed fields directly
-
-**Result**: Type-safe, maintainable mapping with zero runtime cost.
 
 ## Installation
 
@@ -71,101 +38,76 @@ Requires the typesugar transformer to be configured in your build tool.
 
 ## Quick Start
 
+A database row to an API response. The password hash can't reach the response, because `OrderResponse` doesn't list it.
+
 ```typescript
 import { transformInto } from "@typesugar/mapper";
 
-interface User {
-  first_name: string;
-  last_name: string;
-  age: number;
+interface OrderRow {
+  order_id: number;
+  customer_email: string;
+  total_cents: number;
+  password_hash: string;
+  lines: { sku_code: string; qty: number; cost_cents: number }[];
 }
 
-interface UserDTO {
-  firstName: string;
-  lastName: string;
-  age: number;
-  role: string;
+interface OrderResponse {
+  id: number;
+  email: string;
+  total: string;
+  lines: { sku: string; qty: number }[];
 }
 
-const user: User = { first_name: "John", last_name: "Doe", age: 30 };
+const row: OrderRow = {
+  order_id: 7,
+  customer_email: "ada@example.com",
+  total_cents: 4998,
+  password_hash: "never send this",
+  lines: [{ sku_code: "W-1", qty: 2, cost_cents: 900 }],
+};
 
-const dto = transformInto<User, UserDTO>(user, {
-  rename: {
-    firstName: "first_name",
-    lastName: "last_name",
-  },
-  const: {
-    role: "user",
-  },
+const response = transformInto<OrderRow, OrderResponse>(row, {
+  rename: { id: "order_id", email: "customer_email" },
+  compute: { total: (o) => `$${(o.total_cents / 100).toFixed(2)}` },
+  collections: { lines: { rename: { sku: "sku_code" } } },
 });
-
-// dto is { firstName: "John", lastName: "Doe", age: 30, role: "user" }
+// { id: 7, email: "ada@example.com", total: "$49.98", lines: [{ sku: "W-1", qty: 2 }] }
 ```
 
-At a glance, `@typesugar/mapper` is:
+Remove the `email` rename and the build fails:
 
-- **Zero-cost** — All transformations are evaluated at compile time and inlined
-- **Type-safe** — Compile-time validation. Fails the build if a target field is not mapped
-- **No decorators needed** — Works with plain interfaces and types
-
-## Features
-
-### Basic Mapping — Same Field Names
-
-When source and target types have matching field names, no configuration is needed:
-
-```typescript
-interface UserEntity {
-  name: string;
-  email: string;
-  age: number;
-}
-
-interface UserDTO {
-  name: string;
-  email: string;
-  age: number;
-}
-
-const entity: UserEntity = { name: "Alice", email: "alice@example.com", age: 30 };
-const dto = transformInto<UserEntity, UserDTO>(entity);
-// dto is { name: "Alice", email: "alice@example.com", age: 30 }
+```
+Cannot map field 'email': No matching field 'email' in source type and no constant/compute rule provided.
 ```
 
-### Field Renaming — `rename`
+## Rules
 
-Map fields with different names between source and target:
+Every rule is keyed by the **target** field. A field with no rule is copied from the source field of the same name; source fields the target doesn't have are dropped.
+
+### Rename a field: `rename`
 
 ```typescript
 interface DbRecord {
   user_name: string;
   user_email: string;
-  user_age: number;
 }
 
 interface ApiResponse {
   name: string;
   email: string;
-  age: number;
 }
 
-const dbRow: DbRecord = { user_name: "Bob", user_email: "bob@x.co", user_age: 25 };
+const dbRow: DbRecord = { user_name: "Bob", user_email: "bob@x.co" };
 
 const response = transformInto<DbRecord, ApiResponse>(dbRow, {
-  rename: {
-    name: "user_name", // target field: source field
-    email: "user_email",
-    age: "user_age",
-  },
+  rename: { name: "user_name", email: "user_email" },
 });
-// response is { name: "Bob", email: "bob@x.co", age: 25 }
+// { name: "Bob", email: "bob@x.co" }
 ```
 
-The `rename` config uses **target keys** pointing to **source field names**.
+### Compute a field: `compute`
 
-### Computed Fields — `compute`
-
-Derive target field values from source data using functions:
+Each function receives the whole source object:
 
 ```typescript
 interface FullName {
@@ -186,14 +128,10 @@ const display = transformInto<FullName, DisplayInfo>(name, {
     initials: (src) => `${src.firstName[0]}${src.lastName[0]}`,
   },
 });
-// display is { fullName: "Jane Doe", initials: "JD" }
+// { fullName: "Jane Doe", initials: "JD" }
 ```
 
-Compute functions receive the entire source object and return the target field value.
-
-### Constant Values — `const`
-
-Inject fixed values for target fields that don't exist in the source:
+### Set a fixed value: `const`
 
 ```typescript
 interface Input {
@@ -203,249 +141,150 @@ interface Input {
 interface Output {
   value: number;
   source: string;
-  version: number;
 }
 
 const input: Input = { value: 42 };
 
-const output = transformInto<Input, Output>(input, {
-  const: {
-    source: "manual",
-    version: 1,
-  },
-});
-// output is { value: 42, source: "manual", version: 1 }
+const output = transformInto<Input, Output>(input, { const: { source: "manual" } });
+// { value: 42, source: "manual" }
 ```
 
-### Ignoring Fields — `ignore`
-
-Skip source fields that shouldn't be mapped, or target fields that should be omitted:
+### Leave a field out: `ignore.target`
 
 ```typescript
-interface Verbose {
+interface Account {
   id: number;
-  name: string;
-  internalCode: string;
-  debugInfo: string;
+  note?: string;
 }
 
-interface Brief {
-  id: number;
-  name: string;
-}
+const account: Account = { id: 1, note: "internal" };
 
-const verbose: Verbose = { id: 1, name: "Test", internalCode: "X", debugInfo: "..." };
-
-const brief = transformInto<Verbose, Brief>(verbose, {
-  ignore: {
-    source: ["internalCode", "debugInfo"], // Don't complain about unmapped source fields
-  },
-});
-// brief is { id: 1, name: "Test" }
+const publicAccount = transformInto<Account, Account>(account, { ignore: { target: ["note"] } });
+// { id: 1 }
 ```
 
-Use `ignore.target` to exclude target fields from the output entirely:
+### Map a nested object: `nested`
 
 ```typescript
-const partial = transformInto<Source, Target>(src, {
-  ignore: {
-    target: ["optionalField"], // Omit this field from output
-  },
-});
-```
-
-### Combined Configuration
-
-All config options can be used together:
-
-```typescript
-interface OrderRow {
-  order_id: number;
-  total_cents: number;
-  customer_name: string;
+interface Customer {
+  address: { city: string; zip: string };
 }
 
-interface OrderSummary {
-  id: number;
-  totalFormatted: string;
-  customer: string;
-  currency: string;
+interface CustomerDTO {
+  address: { location: string; zip: string };
 }
 
-const row: OrderRow = { order_id: 1001, total_cents: 4999, customer_name: "Charlie" };
+const customer: Customer = { address: { city: "Oslo", zip: "0150" } };
 
-const summary = transformInto<OrderRow, OrderSummary>(row, {
-  rename: {
-    id: "order_id",
-    customer: "customer_name",
-  },
-  compute: {
-    totalFormatted: (src) => `$${(src.total_cents / 100).toFixed(2)}`,
-  },
-  const: {
-    currency: "USD",
-  },
+const customerDTO = transformInto<Customer, CustomerDTO>(customer, {
+  nested: { address: { rename: { location: "city" } } },
 });
-// summary is { id: 1001, totalFormatted: "$49.99", customer: "Charlie", currency: "USD" }
+// { address: { location: "Oslo", zip: "0150" } }
 ```
 
-## How It Works
+`nested` takes the same rules, to any depth. Without it, a nested object is copied by reference when its type fits the target.
 
-The macro analyzes source and target types at compile time:
+### Map the elements of an array field: `collections`
 
-1. Fields with matching names are copied automatically
-2. `rename` maps target field names to source field names
-3. `compute` derives target fields from source data
-4. `const` provides constant values for fields not in the source
-5. Missing mappings cause compile-time errors
-
-## Zero-Cost Guarantee
-
-`transformInto()` is a compile-time macro. The function call is **completely erased** and replaced with a direct object literal.
-
-**Source code** (with the Quick Start's `User` and `UserDTO`):
+`collections` takes the same rules for each element, as the Quick Start shows. To map an array itself, use `transformArrayInto`:
 
 ```typescript
-const dto = transformInto<User, UserDTO>(user, {
-  rename: { firstName: "first_name", lastName: "last_name" },
-  const: { role: "user" },
+import { transformArrayInto } from "@typesugar/mapper";
+
+const responses = transformArrayInto<DbRecord, ApiResponse>([dbRow], {
+  rename: { name: "user_name", email: "user_email" },
 });
+// [{ name: "Bob", email: "bob@x.co" }]
 ```
 
-**Compiled output:**
+### Rename across levels: `renamePaths`
+
+Dotted paths read from any depth of the source, and write to any depth of the target:
+
+```typescript
+interface CityOnly {
+  city: string;
+}
+
+const flat = transformInto<Customer, CityOnly>(customer, {
+  renamePaths: { city: "address.city" },
+});
+// { city: "Oslo" }
+```
+
+TypeScript doesn't check the paths, but the macro does: a path that doesn't exist fails the build. If a parent on the source path is optional and absent, a target field that accepts `undefined` gets `undefined`; for any other field, the read throws at run time.
+
+`nested`, `collections` and `renamePaths` are experimental: their options may change.
+
+## What It Compiles To
+
+The Quick Start's call becomes:
 
 ```javascript
-const dto = {
-  firstName: user.first_name,
-  lastName: user.last_name,
-  age: user.age,
-  role: "user",
+const response = {
+  id: row.order_id,
+  email: row.customer_email,
+  total: ((o) => `$${(o.total_cents / 100).toFixed(2)}`)(row),
+  lines: row.lines.map((item) => ({
+    sku: item.sku_code,
+    qty: item.qty,
+  })),
 };
 ```
 
-No function calls, no runtime libraries, no overhead. The transformation is resolved entirely at compile time.
+Copied fields are plain property reads, and nothing from `@typesugar/mapper` runs. Each `compute` field is a function call.
 
-### Complex Source Expressions
-
-When the source is not a simple identifier (e.g., a function call), the macro wraps the output in an IIFE to avoid evaluating the source multiple times:
+A source that isn't a plain variable is evaluated once and passed to an arrow function:
 
 ```typescript
-// Source code
-const dto = transformInto<From, To>(getUser(), config);
-
-// Compiled output (simplified)
-const dto = (() => {
-  const src = getUser();
-  return { name: src.name, email: src.email };
-})();
+const dto = transformInto<From, To>(getUser());
+// const dto = ((src) => ({ name: src.name, email: src.email }))(getUser());
 ```
 
-## Type Safety
+## What the Build Checks
 
-The `TransformConfig<From, To>` type enforces that:
+- **TypeScript** checks the rules: field names, the argument and result of `compute`, and the type of each `const`. It can't see that `rename` gives a `nested` or `collections` field another source. In those rules, `compute` receives `any`, unless the source also has a field with the target's name: then TypeScript checks the rules against that field. Write `(v: any) => ...` and `"x" as never` there.
+- **The macro** checks each copied field. It reports a target field with no source, a source type that doesn't fit, and an optional source field for a target that doesn't accept `undefined`.
 
-1. **Rename keys** are valid target field names
-2. **Rename values** are valid source field names
-3. **Compute functions** receive the correct source type and return the correct target field type
-4. **Const values** match the target field types
+Write the config inline in the call. The macro reads it at compile time, so a config in a variable, a spread or a computed key is an error. To reuse a mapping, wrap the call in a function:
 
 ```typescript
-transformInto<User, UserDTO>(user, {
-  rename: {
-    firstName: "first_name",
-    lastName: "typo_field", // ✗ Type error: "typo_field" not in keyof User
-  },
-  const: {
-    role: 123, // ✗ Type error: number not assignable to string
-  },
-});
+const toResponse = (row: DbRecord) =>
+  transformInto<DbRecord, ApiResponse>(row, {
+    rename: { name: "user_name", email: "user_email" },
+  });
 ```
 
-### Build-Time Validation
-
-If a target field cannot be mapped (no matching source field, no rename, no compute, no const), the build fails:
-
-```
-error: Cannot map field 'missingField': No matching field 'missingField' in source type and no constant/compute rule provided.
-```
+An optional source field that is absent still creates the key, with the value `undefined`. Spreading the result over defaults (`{ ...defaults, ...dto }`) therefore overwrites them.
 
 ## API Reference
 
-### Function
+| Export                                         | Description                          |
+| ---------------------------------------------- | ------------------------------------ |
+| `transformInto<From, To>(source, config?)`     | Map one object                       |
+| `transformArrayInto<From, To>(items, config?)` | Map each element of an array         |
+| `TransformConfig<From, To>`                    | The type of the config               |
+| `NestedTransformConfig<From, To>`              | The type of the `nested` option      |
+| `CollectionConfig<From, To>`                   | The type of the `collections` option |
 
-| Export                                     | Description                            |
-| ------------------------------------------ | -------------------------------------- |
-| `transformInto<From, To>(source, config?)` | Transform source object to target type |
+| Option          | Value for each target field                               |
+| --------------- | --------------------------------------------------------- |
+| `rename`        | The source field to read                                  |
+| `compute`       | A function from the source object to the value            |
+| `const`         | The value                                                 |
+| `nested`        | Rules for an object field                                 |
+| `collections`   | Rules for the elements of an array field                  |
+| `renamePaths`   | A dotted source path; the key may be a dotted target path |
+| `ignore.target` | An array of target fields to leave out                    |
+| `ignore.source` | An array of source fields. It has no effect               |
 
-### TransformConfig Properties
+When a field has more than one rule, the first of these applies: `ignore.target`, `const`, `compute`, `collections`, `nested`, `renamePaths`, `rename`. A `nested` or `collections` rule still reads the source field that `rename` names, and paths in a rule that doesn't apply aren't checked.
 
-| Property        | Type                                         | Description                                           |
-| --------------- | -------------------------------------------- | ----------------------------------------------------- |
-| `rename`        | `{ [K in keyof To]?: keyof From }`           | Map target fields to differently-named source fields  |
-| `compute`       | `{ [K in keyof To]?: (src: From) => To[K] }` | Derive target fields from source data                 |
-| `const`         | `{ [K in keyof To]?: To[K] }`                | Inject constant values for target fields              |
-| `ignore.source` | `(keyof From)[]`                             | Source fields to ignore (no "unmapped field" warning) |
-| `ignore.target` | `(keyof To)[]`                               | Target fields to exclude from output                  |
+## Alternatives
 
-## Comparison with Alternatives
-
-### vs. Scala Chimney
-
-Chimney is the inspiration for this library. Both provide:
-
-- Compile-time transformation validation
-- Automatic same-name field mapping
-- Field renaming, computed fields, constants
-
-**Differences:**
-
-- Chimney uses Scala macros; `@typesugar/mapper` uses TypeScript's compiler API
-- Chimney supports nested transformations and collections automatically; `@typesugar/mapper` is currently flat-only (nested support planned)
-- Chimney has a richer DSL (`withFieldRenamed`, `withFieldComputed`); `@typesugar/mapper` uses config objects
-
-### vs. AutoMapper (.NET)
-
-AutoMapper popularized the mapping library pattern:
-
-- Convention-based mapping (flattening, naming conventions)
-- Profile-based configuration
-- Runtime reflection
-
-**Differences:**
-
-- AutoMapper runs at runtime; `@typesugar/mapper` is compile-time only
-- AutoMapper uses reflection; `@typesugar/mapper` has zero runtime overhead
-- AutoMapper supports complex scenarios (before/after maps, value resolvers); `@typesugar/mapper` is simpler
-
-### vs. Manual Mapping
-
-Manual mapping functions are:
-
-- ✗ Verbose and repetitive
-- ✗ Error-prone (typos, missing fields)
-- ✗ Hard to maintain across many entities
-
-`@typesugar/mapper` provides:
-
-- ✓ Concise declaration
-- ✓ Compile-time validation
-- ✓ Zero runtime overhead (same as manual)
-
-## Roadmap
-
-Features planned for future releases:
-
-- **Nested object transformation**: Recursively transform nested types
-- **Collection mapping**: Map arrays/lists of objects
-- **Partial mapping**: Create partial types from subsets
-- **Bidirectional mapping**: Generate inverse transformations
-- **Validation integration**: Combine with `@typesugar/validate`
+Scala's [Chimney](https://chimney.readthedocs.io/) is the inspiration: it also derives the mapping at compile time. Unlike Chimney, `transformInto` maps nested objects and arrays only where you give a rule. .NET's [AutoMapper](https://automapper.io/) sets its mappings up when the program runs.
 
 ## Learn More
 
 - [API Reference](/reference/packages#mapper)
-- [Validation guide](/guides/validate) — planned integration target
-
-## License
-
-MIT
+- [Validation guide](/guides/validate): check untrusted input before mapping it

@@ -281,6 +281,7 @@ export function sepBy<T, S>(item: Parser<T>, sep: Parser<S>): Parser<T[]> {
       if (!rs.ok) break;
       const ri = item.parse(input, rs.pos);
       if (!ri.ok) break;
+      if (ri.pos === cur) break; // separator and item both matched nothing
       results.push(ri.value);
       cur = ri.pos;
     }
@@ -300,6 +301,7 @@ export function sepBy1<T, S>(item: Parser<T>, sep: Parser<S>): Parser<T[]> {
       if (!rs.ok) break;
       const ri = item.parse(input, rs.pos);
       if (!ri.ok) break;
+      if (ri.pos === cur) break; // separator and item both matched nothing
       results.push(ri.value);
       cur = ri.pos;
     }
