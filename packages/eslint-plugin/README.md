@@ -9,7 +9,7 @@ This allows ESLint to see the expanded code, eliminating false positives from ma
 ## Installation
 
 ```bash
-npm install @typesugar/eslint-plugin --save-dev
+npm install --save-dev eslint typescript-eslint @typesugar/eslint-plugin
 ```
 
 ## Usage
@@ -21,22 +21,29 @@ The plugin is ESM-only and supports flat config only (ESLint 9 or later).
 In your `eslint.config.mjs`:
 
 ```javascript
+import tseslint from "typescript-eslint";
 import typesugarPlugin from "@typesugar/eslint-plugin";
 
 export default [
+  ...tseslint.configs.recommended, // sets the TypeScript parser
   typesugarPlugin.configs.recommended,
   // ... your other configs
 ];
 ```
+
+The plugin's configs apply to `.ts` and `.tsx` files and set no parser. Without
+typescript-eslint, ESLint stops at the first type annotation.
 
 ### Full Transformation Mode
 
 For more accurate linting with full macro expansion (slower):
 
 ```javascript
+import tseslint from "typescript-eslint";
 import { fullConfig } from "@typesugar/eslint-plugin";
 
 export default [
+  ...tseslint.configs.recommended,
   fullConfig,
   // ... your other configs
 ];

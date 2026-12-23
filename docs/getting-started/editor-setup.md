@@ -243,32 +243,39 @@ way.
 ### Installation
 
 ```bash
-npm install --save-dev @typesugar/eslint-plugin
+npm install --save-dev eslint typescript-eslint @typesugar/eslint-plugin
 ```
 
 ### Configuration (eslint.config.js)
 
-For the modern flat config format:
-
 ```javascript
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
-  // Use the recommended config (lightweight, fast)
+  // The TypeScript parser and rules
+  ...tseslint.configs.recommended,
+
+  // Expands macros in .ts and .tsx files before the rules run (lightweight, fast)
   typesugar.configs.recommended,
 
   // Your other configs...
 ];
 ```
 
+typesugar's config doesn't set a parser. Without typescript-eslint, ESLint parses TypeScript
+as JavaScript and stops at the first type annotation.
+
 ### Full Transformer Mode
 
 For maximum accuracy, use the full processor that runs the actual transformer:
 
 ```javascript
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
+  ...tseslint.configs.recommended,
   typesugar.configs.full,
   // Your other configs...
 ];
@@ -276,8 +283,8 @@ export default [
 
 The full mode is slower but catches more edge cases.
 
-Each `configs.*` entry is a single flat-config object, so put it in the array as is
-(spreading it with `...` throws "is not iterable"). The plugin needs ESLint 9 or
+Each typesugar `configs.*` entry is a single flat-config object, so put it in the array as
+is (spreading it with `...` throws "is not iterable"). The plugin needs ESLint 9 or
 later; legacy `.eslintrc` configs are not supported.
 
 ### What the Plugin Does

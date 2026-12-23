@@ -83,8 +83,8 @@ interface Show<A> {
 /** @impl Show<number> */
 const numberShow: Show<number> = { show: String };
 
-// @derive — auto-derive typeclass instances
-/** @derive(Show, Eq) */
+// @derive on an interface — JSDoc form
+/** @derive(Eq, Clone) */
 interface Point {
   x: number;
   y: number;
@@ -244,7 +244,7 @@ companion only in files that import the syntax marker (`@typesugar/std/syntax/eq
 | `Json`      | `Config.Json.toJson(a)` (a plain object), `fromJson(value)` (a parsed value) |
 | `Default`   | `Config.Default.default()`                                                   |
 | `Hash`      | `Config.Hash.hash(a): number`                                                |
-| `TypeGuard` | `Config.TypeGuard.is(x): x is Config`                                        |
+| `TypeGuard` | `Config.TypeGuard.is(x): boolean`                                            |
 | `Arbitrary` | `arbitraryConfig` — a generator for property-based tests                     |
 
 ### Example

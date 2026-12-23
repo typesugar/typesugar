@@ -139,6 +139,7 @@ import * as ts from "typescript";
 
 export const fieldNamesDerive = defineDeriveMacro({
   name: "FieldNames",
+  module: "my-macros",
   expand(ctx, _target, typeInfo) {
     const f = ctx.factory;
     // Generate: export const <Name>FieldNames = ["field1", "field2", ...];
@@ -166,10 +167,18 @@ export const fieldNamesDerive = defineDeriveMacro({
 globalRegistry.register(fieldNamesDerive);
 ```
 
+Export a token with the same name, so users can import it:
+
+```typescript
+// src/index.ts
+export const FieldNames = "FieldNames";
+```
+
 Usage:
 
 ```typescript
 import { derive } from "typesugar";
+import { FieldNames } from "my-macros";
 
 @derive(FieldNames)
 class Point {
@@ -181,6 +190,10 @@ class Point {
 
 PointFieldNames; // ["x", "y"]
 ```
+
+`PointFieldNames` exists only after expansion, so type-check with
+`typesugar check --check=expanded` (and `typesugar build --check=expanded`). The default
+check reports that it can't find the name (TS2304 or TS2552).
 
 ## Creating a Tagged Template Macro
 
@@ -326,7 +339,7 @@ my-macros/
     "macros": "./macros"
   },
   "peerDependencies": {
-    "@typesugar/core": ">=0.1.0",
+    "@typesugar/core": ">=0.4.0",
     "typescript": ">=5.9.0 <7.0.0"
   }
 }
