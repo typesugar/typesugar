@@ -7,7 +7,7 @@
 
 These calls worked and are errors now, or use another instance:
 
-- A nested call gets the enclosing function's instance only for the same type, for a value of that type which was narrowed or awaited, or for an empty list or `null` that can be one. Two functions that both name their type parameter `A` used to share it, so `inner({ v: 42 })` could print a number with a `Show<string>`.
+- A nested call gets the enclosing function's instance only for the same type, for a value of that type which was narrowed or awaited, or for a value that has none in it (`[]`, `null`). Two functions that both name their type parameter `A` used to share it, so `inner({ v: 42 })` could print a number with a `Show<string>`.
 - A value of type `any` inside another (`inner({ v: x })`, a list) gets the enclosing function's instance with a warning now: nothing says that it is of that type. It is an error when an instance for `any` is in scope as well, or when two of the function's instances could be meant. Passed by itself (`show(JSON.parse(text))`), it still gets an instance for `any`, or is TS9001. A name in a `match` pattern is an `any` too, whatever it stands for.
 - An instance for another module's type of the same name but another shape is no longer used. The call is TS9001, or TS9009 when the instance can be derived.
 - When an `@impl` tag names several types, all of them are compared. An `@impl Tagged<number, "b">` could be used where `Tagged<number, "a">` was asked for. An instance is also used when what it gives fits the call: `const s: string | undefined = convert(1)` and `convertOr(1, null)` use a `Convert<number, string>`. An instance that gives less than the call's type, or takes less, is TS9001. One that does both (`Codec<number, string>` with `encode` and `decode`) serves only for the same type, or where the result goes to a wider one, so `encodeOr(1, null)` is TS9001 when `null` is all there is to infer the type from. TypeScript widens a literal in an argument, so `put(1, { kind: "x" })` asks for a `Sink<number, { kind: string }>`: write `{ kind: "x" } as const`, or give the value a type, to use a `Sink<number, { kind: "x" | "y" }>`.
@@ -20,7 +20,8 @@ These calls worked and are errors now, or use another instance:
 
 These calls are filled in now, instead of failing with TS9001 or throwing "implicit() requires the typesugar transformer" when they run. An instance for a type with fewer fields isn't used for them (`Eq<{ n: number }[]>` for a list of `{ n: number; by?: string }`): the TS9001 names it.
 
-- A name that a `let:` block binds: it has the type of what it is bound to, so it gets the enclosing function's instance for that type.
+- A name that a `let:` block binds, when what it is bound to says its type: an `A[]`, a `Promise<A>` or another type with one type argument. It gets the enclosing function's instance for that type. A `Result<A, E>` or a fallback (`b << x ?? y`) doesn't say it.
 - A type parameter that comes from a callback's return type, an object's property, a `Map`, a `readonly` array or the type the result is assigned to; `Show<A[]>`; a typeclass behind a namespace import (`S.Show<A>`); and a call that spreads a tuple.
 - `import { implicit as given }`, a re-export under another name, and an object's property or a static method that stands for it (`given.get()`).
 - An instance that a call passes through a spread (`f(...args)`) is used. A specialized `f` used to ignore it.
+- A call in a `let:` block whose instance the transformer writes into a copy of the function: the copy keeps the types of its parameters (`o: { v: A }`), where TypeScript could report TS7006.

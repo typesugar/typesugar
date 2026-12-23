@@ -153,8 +153,8 @@ a local of the same name shadows the parameter (`const S = ...` in a nested call
 the parameter is not passed: the instance is resolved from scope instead, with a warning.
 
 A value of type `A` that you narrowed or awaited still gets the parameter for `A`:
-`value ? print(value) : …`. So does an empty list or `null` that can be an `A`, and a name
-that a `let:` block binds to an `A`.
+`value ? print(value) : …`. So does a value that has no `A` in it (`[]`, `null`), and a name
+that a `let:` block binds to an `A` (`b << xs` for a list, a promise or another type with one type argument).
 
 A value of type `any` passed by itself (`print(JSON.parse(text))`) needs an instance for `any`.
 Inside another value (`printItem({ v: x })`) it gets the enclosing parameter, with a warning, because
@@ -869,8 +869,8 @@ instance is used only for a type with no instance of its own.
 
 Two shapes match when each can be assigned to the other, so an `Eq<{ n: number }>` also
 serves a `Memo` declared as `{ n: number; by?: string }`, and ignores `by`. `= implicit()`
-does that only where the call passes a value of type `A` itself (`f<A>(a: A, E: Eq<A> = implicit())`)
-or names it (`f<Memo>(…)`). Anywhere else, such as `Eq<A[]>` or `xs: A[]`, the instance must be for the same type
+does that only where the call passes a value for a parameter `a: A` (`f<A>(a: A, E: Eq<A> = implicit())`)
+or names the type (`f<Memo>(…)`). Anywhere else, such as `Eq<A[]>`, `xs: A[]` or `a?: A`, the instance must be for the same type
 or one with exactly the same fields: otherwise it is TS9001, and a note names the instance.
 
 An enum is assignable to and from `number` (or `string`), so a `Show<number>`
