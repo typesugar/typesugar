@@ -9,7 +9,7 @@
 
 import * as ts from "typescript";
 import { declaredExportOf } from "@typesugar/core";
-import { isPrimitive, unwrap } from "./values.js";
+import { hasFlags, isPrimitive, unwrap } from "./values.js";
 
 const CONTRACTS = "@typesugar/contracts";
 
@@ -98,11 +98,24 @@ function isPlainArray(checker: ts.TypeChecker, type: ts.Type): boolean {
   if (!array) return false;
   // By escapedName: `getPropertyOfType` doesn't find a symbol's (`[Symbol.iterator]`).
   const own = new Set(checker.getPropertiesOfType(array).map((p) => p.escapedName));
-  // `T & number[]`, with a type parameter, may be of a class.
-  const onlyAdds = (t: ts.Type): boolean =>
+  // `T & number[]` and `Readonly<T> & number[]`, with a type parameter, may be of a class.
+  const isKnown = (t: ts.Type): boolean =>
     (t.flags & ts.TypeFlags.Object) !== 0 &&
-    checker.getPropertiesOfType(t).every((p) => p.name === "length" || !own.has(p.escapedName));
+    ((t as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) === 0;
+  // `{ get 0(): number }` is an element too.
+  const isAdded = ({ escapedName }: ts.Symbol): boolean =>
+    escapedName === "length" || !(own.has(escapedName) || isIndex(String(escapedName)));
+  const onlyAdds = (t: ts.Type): boolean =>
+    isKnown(t) && checker.getPropertiesOfType(t).every(isAdded);
   return (type as ts.IntersectionType).types.every((t) => t === array || onlyAdds(t));
+}
+
+const isIndex = (name: string): boolean => String(Number(name)) === name;
+
+/** Is `type` an array, a tuple or a string, whose elements are read without running code? */
+export function isArrayOrString(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (type.isUnion()) return type.types.every((t) => isArrayOrString(checker, t));
+  return hasFlags(type, ts.TypeFlags.StringLike) || elementTypeOf(checker, type) !== undefined;
 }
 
 /**

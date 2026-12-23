@@ -602,6 +602,7 @@ export function names(level: number, floor: number): number { return floor > MAX
 export function said(): number { return percent(-1); }
 export function typed(count: Positive): number { return below(count); }
 export function ensured(n: number): number { const size = abs(n); return below(size); }
+export function listed(v: Vec<Positive, number>): number { for (const x of v) return below(x); return 0; }
 `;
 files["expected.ts"] = `${HEADER}
 export function above(): number {
@@ -709,6 +710,9 @@ describe("what the error says", () => {
         = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
         "[typesugar] [TS9901] This call breaks a precondition of below: it requires n < 0, but n is size and size >= 0
         = note: this relies on the \`ensures\` of abs, for size >= 0 (callee-ensures): if that is wrong, so is this error
+        = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
+        "[typesugar] [TS9901] This call breaks a precondition of below: it requires n < 0, but n is x and x > 0 && Number.isFinite(x)
+        = note: this relies on the type of the elements of v, Vec<Positive, number>, for element > 0 && Number.isFinite(element) (refined-element): if that is wrong, so is this error
         = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
       ]
     `);
