@@ -3,7 +3,16 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { TransformCache, DependencyGraph, hashContent } from "../src/cache.js";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+  TransformCache,
+  DependencyGraph,
+  computeCacheConfigKey,
+  hashContent,
+} from "../src/cache.js";
+import { parseTsConfig } from "../src/tsconfig-utils.js";
 import { IdentityPositionMapper } from "../src/position-mapper.js";
 import type { TransformResult } from "../src/pipeline.js";
 
@@ -39,6 +48,21 @@ describe("hashContent", () => {
     // Hash should be a reasonable length
     expect(hash.length).toBeLessThan(20);
     expect(hash.length).toBeGreaterThan(4);
+  });
+});
+
+describe("computeCacheConfigKey", () => {
+  it("follows a tsconfig's options, not its layout", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-cache-key-"));
+    const keyFor = (tsconfig: string): string => {
+      fs.writeFileSync(path.join(dir, "tsconfig.json"), tsconfig);
+      const { options } = parseTsConfig(path.join(dir, "tsconfig.json"));
+      return computeCacheConfigKey({ compilerOptions: options });
+    };
+    const key = keyFor(`{ "compilerOptions": { "strict": true } }`);
+    expect(keyFor(`{\n  // on\n  "compilerOptions": { "strict": true }\n}`)).toBe(key);
+    expect(keyFor(`{ "compilerOptions": { "strict": false } }`)).not.toBe(key);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 
