@@ -113,11 +113,14 @@ function namesInValuePosition(
       });
     }
     if (ts.isCallExpression(node)) {
-      const extractor = ts.isIdentifier(node.expression) && extractorFor(node.expression);
-      // `Date(d)` has no extractor, and names the whole value.
-      return node.arguments.flatMap((a, i) =>
-        inside(a, extractor ? payloadTypes(checker, extractor, types, i) : types)
-      );
+      const { expression: name, arguments: parts } = node;
+      if (!ts.isIdentifier(name) || isSyntheticNode(name)) return [];
+      const extractor = extractorFor(name);
+      if (extractor) {
+        return parts.flatMap((a, i) => inside(a, payloadTypes(checker, extractor, types, i)));
+      }
+      // `Date(d)` is a type test, and `d` the whole value.
+      return parts.flatMap((a) => inside(a, typesTested(checker, name, types)));
     }
     if (!ts.isObjectLiteralExpression(node)) return [];
     return node.properties.flatMap((p) => {
@@ -151,8 +154,13 @@ function fieldTypes(
     const type = field ? checker.getTypeOfSymbol(field) : checker.getIndexTypeOfType(t, kind);
     return type ? [membersOf(checker, type)] : [];
   });
-  const known = fields.filter((m) => m !== undefined);
-  return known.length > 0 && known.length === fields.length ? known.flat() : undefined;
+  return together(fields);
+}
+
+/** All of `parts`; nothing is known when one of them isn't, or there are none. */
+function together(parts: readonly Members[]): Members {
+  const known = parts.filter((m) => m !== undefined);
+  return known.length > 0 && known.length === parts.length ? known.flat() : undefined;
 }
 
 /** The types of an extractor's `i`th argument, for those of `types` that it takes. */
@@ -162,10 +170,23 @@ function payloadTypes(
   types: Members,
   i: number
 ): Members {
-  const known = (types ?? []).flatMap(
-    (t) => membersOf(checker, extractor.payloadTyping?.(t)?.types[i]) ?? []
-  );
-  return known.length > 0 ? known : undefined;
+  const payloads = (types ?? []).flatMap((t) => {
+    const type = extractor.payloadTyping?.(t)?.types[i];
+    return type ? [membersOf(checker, type)] : [];
+  });
+  return together(payloads);
+}
+
+/** Those of `types` that the type test `Name(…)` lets through: `Number`, a class. */
+function typesTested(checker: ts.TypeChecker, name: ts.Identifier, types: Members): Members {
+  const prototype = checker.getTypeAtLocation(name).getProperty("prototype");
+  const instance = prototype && checker.getTypeOfSymbol(prototype);
+  if (!instance || instance.flags & ts.TypeFlags.Any) return types;
+  return (types ?? [instance]).flatMap((t) => {
+    if (checker.isTypeAssignableTo(t, instance)) return [t];
+    const isWider = t.flags & ts.TypeFlags.Instantiable || checker.isTypeAssignableTo(instance, t);
+    return isWider ? [instance] : [];
+  });
 }
 
 /** Can a value of type `value` be the constant? */
@@ -177,7 +198,8 @@ function mayEqual(checker: ts.TypeChecker, value: ts.Type, constant: ts.Type): b
     const primitives = value.types.filter((t) => !(t.flags & ts.TypeFlags.Object));
     return primitives.length > 0 && primitives.every((t) => mayEqual(checker, t, constant));
   }
-  return checker.isTypeAssignableTo(constant, value);
+  // An enum's member is assignable to the literal it holds, which isn't to the enum.
+  return checker.isTypeAssignableTo(constant, value) || checker.isTypeAssignableTo(value, constant);
 }
 
 /** Does `node` read the variable `symbol`? */
@@ -238,6 +260,7 @@ function withoutCasts(e: ts.Expression): ts.Expression {
   while (
     ts.isParenthesizedExpression(e) ||
     ts.isAsExpression(e) ||
+    ts.isSatisfiesExpression(e) ||
     ts.isTypeAssertionExpression(e)
   ) {
     e = e.expression;
@@ -255,13 +278,35 @@ function literalOf(checker: ts.TypeChecker, type: ts.Type, at: ts.Node): ts.Expr
   const node = checker.typeToTypeNode(type, at, ts.NodeBuilderFlags.NoTruncation);
   if (!node) return undefined;
   if (ts.isLiteralTypeNode(node)) return node.literal;
-  // `Role.Admin`
+  // `Role.Admin`, where that is a value too: not when only the type `Role` is imported.
   if (!ts.isTypeReferenceNode(node) || !ts.isQualifiedName(node.typeName)) return undefined;
+  if (valueNamed(checker, node.typeName, at) !== type.symbol) return undefined;
   const asValue = (name: ts.EntityName): ts.Expression =>
     ts.isIdentifier(name)
       ? f.createIdentifier(name.text)
       : f.createPropertyAccessExpression(asValue(name.left), name.right.text);
   return asValue(node.typeName);
+}
+
+/** What `name` is at `at`, written as a value. Nothing through a type-only import. */
+function valueNamed(
+  checker: ts.TypeChecker,
+  name: ts.EntityName,
+  at: ts.Node
+): ts.Symbol | undefined {
+  let symbol: ts.Symbol | undefined;
+  if (ts.isIdentifier(name)) {
+    symbol = checker.resolveName(name.text, at, ts.SymbolFlags.Value, false);
+  } else {
+    const container = valueNamed(checker, name.left, at);
+    const members = container ? checker.getExportsOfModule(container) : [];
+    symbol = members.find((s) => s.name === name.right.text);
+  }
+  while (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    if (symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return undefined;
+    symbol = checker.getImmediateAliasedSymbol(symbol);
+  }
+  return symbol;
 }
 
 /**

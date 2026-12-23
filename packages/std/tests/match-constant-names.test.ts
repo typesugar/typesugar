@@ -13,7 +13,7 @@ import { sharedPipeline } from "./shared-pipeline.js";
 const HEADER = `import { match } from "@typesugar/std";\nimport "@typesugar/std/syntax/match";\n`;
 const file = new URL("./__match_constant_names.ts", import.meta.url).pathname;
 const other = new URL("./__match_constants.ts", import.meta.url).pathname;
-const OTHER = `export const ADMIN = "admin";\nexport let changing = "admin";\nexport enum Role { Admin = "admin" }\n`;
+const OTHER = `export const ADMIN = "admin";\nexport let changing = "admin";\nexport enum Role { Admin = "admin", User = "user" }\nexport const BOSS = Role.Admin;\n`;
 
 function diagnose(code: string): MacroDiagnostic[] {
   const files = new Map([
@@ -73,6 +73,7 @@ export const f = (role: string) => match(role).case(ADMIN).then("is " + ADMIN).e
     ["a wider cast", `const N = ("a" as string);`],
     ["a wider <cast>", `const N = <string>"a";`],
     ["a wider satisfies", `const N: string = "a" satisfies string;`],
+    ["a cast in a satisfies", `const N = ("a" as string) satisfies string;`],
     ["as const", `const N = "a" as const;`],
     ["a declared type", `declare const N: "a";`],
     ["an enum member", `enum E { A, B }\nconst N = E.A;`],
@@ -126,6 +127,8 @@ const wide: string = "main";
 const n = 1;
 enum E { A = 1, B }
 const inEnum = E.A;
+enum S { A = "main", B = "b" }
+class P { constructor(readonly name: string) {} }
 type Shape = { kind: "a"; id: number } | { kind: "b"; id: string; at: [string, number] };
 export const f = <T extends string, N extends number, U>(x: ${type}) => match(x).case(${pattern}).then(1).else(0);`);
     for (const [type, pattern] of [
@@ -141,6 +144,9 @@ export const f = <T extends string, N extends number, U>(x: ${type}) => match(x)
       ["Record<string, number>", "{ a: id }"],
       ["number[]", "[..._, id]"],
       ["Date", "Date(id)"],
+      ["string | number", "Number(id)"],
+      ["P | string", "P(id)"],
+      ["unknown", "Error(id)"],
       ["E.B", "inEnum"],
       ["{ a: { b: number }[] }", "{ a: [{ b: id }] }"],
       ["[string, number]", "[n, id]"],
@@ -163,6 +169,13 @@ export const f = <T extends string, N extends number, U>(x: ${type}) => match(x)
       ["`${string}n`", "id"],
       ["Record<string, string> | { a: boolean }", "{ a: id }"],
       ["string | Date", "String(id)"],
+      ["unknown", "String(id)"],
+      ["{}", "String(id)"],
+      ["U | null", "String(id)"],
+      ["S", "id"],
+      ["S.A | number", "id"],
+      ["{ r: S }", "{ r: id }"],
+      ["S & { brand: 1 }", "id"],
       ['"main" | "user"', "id"],
       ["Shape", "{ id: id }"],
       ["Shape", "{ kind: _, at: [id, _] }"],
@@ -192,6 +205,7 @@ export const f = (x: ${type}) => match(x).case(${pattern}).then(1).else(0);`);
     expect(at("Option<string>", "Some(id)")).toEqual(["id"]);
     expect(at("Either<number, string>", "Right(id)")).toEqual(["id"]);
     expect(at("any", "Some(id)")).toEqual(["id"]);
+    expect(at("Either<string, any> | Either<string, number>", "Right(id)")).toEqual(["id"]);
   });
 
   it("is not about a name that the arm's guard reads", () => {
@@ -302,8 +316,45 @@ export const f = (x: ${type}) => match(x).case(N).then(1).else(0);`);
       ".case(M.E.A).then(1)"
     );
     expect(at(`enum E { "a b", B }\nconst N = E["a b"];`, "E")).toContain(".case(v).if(v === N)");
+    expect(at(`enum S { A = "a", B = "b" }\nconst N = "a";`, "S")).toContain('.case("a").then(1)');
     expect(at(`const N = 2n;`, "1n | 2n")).toContain(".case(v).if(v === N)");
     expect(at(`const N = -2n;`, "1n | -2n")).toContain(".case(v).if(v === N)");
+  });
+
+  it.each([
+    [`import { Role, BOSS } from "./__match_constants.js";`, "Role", "Role.Admin"],
+    [`import { Role as R, BOSS } from "./__match_constants.js";`, "R", "R.Admin"],
+    [
+      `import * as C from "./__match_constants.js";\nconst BOSS = C.Role.Admin;`,
+      "C.Role",
+      "C.Role.Admin",
+    ],
+    [`import { type Role, BOSS } from "./__match_constants.js";`, "Role", undefined],
+    [
+      `import type { Role } from "./__match_constants.js";\nimport { BOSS } from "./__match_constants.js";`,
+      "Role",
+      undefined,
+    ],
+    [
+      `import type * as C from "./__match_constants.js";\nimport { BOSS } from "./__match_constants.js";`,
+      "C.Role",
+      undefined,
+    ],
+    [`import { Role, BOSS } from "./__match_constants.js";`, "Role, Role: unknown", undefined],
+  ])("writes an enum's member only where the enum is a value: %s %s", (imports, type, member) => {
+    const out = fixed(`${imports}
+export const f = (x: ${type}) => match(x).case(BOSS).then(1).else(0);`);
+    expect(out).toContain(member ? `.case(${member}).then(1)` : ".case(v).if(v === BOSS).then(1)");
+  });
+
+  it("writes an enum's member only where its name still means that enum", () => {
+    const out = fixed(`import { Role, BOSS } from "./__match_constants.js";
+export function f(x: Role) {
+  function Role() {}
+  Role.Admin = "x";
+  return [Role, match(x).case(BOSS).then(1).else(0)];
+}`);
+    expect(out).toContain(".case(v).if(v === BOSS).then(1)");
   });
 
   it("writes the literal where the type lists it beside types with more values", () => {
