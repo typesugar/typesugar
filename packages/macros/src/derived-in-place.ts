@@ -8,7 +8,7 @@
  */
 
 import * as ts from "typescript";
-import type { MacroContext } from "@typesugar/core";
+import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { TS9009 } from "@typesugar/core";
 
 /** The (typeclass, type) pairs already warned about, per file transform (its context). */
@@ -35,13 +35,15 @@ export function suggestedInstanceName(typeclassName: string, typeName: string): 
  * @param isInstanceInitializer - the summon is the whole initializer of a
  *   top-level const (`export const cloneFeature = summon<Clone<Feature>>()`),
  *   which `derived<...>()` replaces in place.
+ * @param fix - the fix to offer, made only when the warning is emitted.
  */
 export function warnDerivedInPlace(
   ctx: MacroContext,
   node: ts.Node,
   typeclassName: string,
   typeName: string,
-  isInstanceInitializer: boolean
+  isInstanceInitializer: boolean,
+  fix?: () => DiagnosticFix | undefined
 ): void {
   let warned = derivedInPlaceWarned.get(ctx);
   if (!warned) {
@@ -63,6 +65,7 @@ export function warnDerivedInPlace(
             `in a module of your own, and import that module where the instance is used. ` +
             `summon and implicit() will stop deriving instances in a future release.`
     )
+    .fix(fix?.())
     .emit();
 }
 

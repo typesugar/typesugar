@@ -63,7 +63,9 @@ import {
   buildModuleReferenceAt,
   buildImportedReference,
 } from "./instance-resolver.js";
-import { tryDeriveViaGeneric } from "./auto-derive.js";
+import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
+import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
+import { implicitCallTarget, isImplicitDefault, valueParameters } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import {
   formatResolutionTrace,
@@ -71,6 +73,8 @@ import {
   type ResolutionAttempt,
   type ResolutionTrace,
 } from "@typesugar/core";
+
+export { isImplicitDefault, valueParameters };
 
 // ============================================================================
 // Types
@@ -120,31 +124,10 @@ export function implicitFillInTarget(node: ts.Node): ts.Symbol | undefined {
 // ============================================================================
 
 /**
- * Check if an initializer expression is a call to `implicit()`.
- */
-export function isImplicitDefault(init: ts.Expression | undefined): boolean {
-  if (!init || !ts.isCallExpression(init)) return false;
-  const expr = init.expression;
-  return ts.isIdentifier(expr) && expr.text === "implicit";
-}
-
-/**
  * Check if a function-like declaration has any `= implicit()` parameters.
  */
 export function hasImplicitParams(decl: ts.SignatureDeclaration): boolean {
   return decl.parameters.some((p) => isImplicitDefault(p.initializer));
-}
-
-/**
- * The parameters a call's arguments line up with: the declared parameters
- * without a leading `this` parameter, which is a type annotation and takes no
- * argument (`function f(this: T, x: A)` is called as `f(x)`).
- */
-export function valueParameters(decl: ts.SignatureDeclaration): readonly ts.ParameterDeclaration[] {
-  const first = decl.parameters[0];
-  return first && ts.isIdentifier(first.name) && first.name.escapedText === "this"
-    ? decl.parameters.slice(1)
-    : decl.parameters;
 }
 
 /**
@@ -339,29 +322,13 @@ function extractTypeArgFromParam(
  * Returns the rewritten call expression, or `undefined` if no transformation
  * is needed (callee has no implicit params, or all args already provided).
  */
-/**
- * For `f.call(thisArg, ...args)`, the declaration of `f` when it has
- * `= implicit()` parameters. The checker resolves such a call to
- * `Function.prototype.call`, whose declaration has none, so without this
- * the implicits stay unfilled and are `undefined` at run time. Only an `f`
- * with one call signature, called through the standard library's `call` (not
- * an object's own `call` method), and with no spread arguments.
- */
+/** {@link implicitCallTarget}, or undefined with a warning when the checker fails. */
 export function functionCallTarget(
   ctx: MacroContext,
   callExpr: ts.CallExpression
 ): ts.SignatureDeclaration | undefined {
-  const callee = callExpr.expression;
-  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "call") return undefined;
-  if (isSyntheticNode(callee) || callExpr.arguments.some(ts.isSpreadElement)) return undefined;
   try {
-    const signatures = ctx.typeChecker.getTypeAtLocation(callee.expression).getCallSignatures();
-    if (signatures.length !== 1) return undefined;
-    const target = signatures[0].getDeclaration() as ts.SignatureDeclaration | undefined;
-    if (!target?.parameters || !hasImplicitParams(target)) return undefined;
-    const call = ctx.typeChecker.getSymbolAtLocation(callee.name)?.declarations?.[0];
-    if (!call || !ctx.program.isSourceFileDefaultLibrary(call.getSourceFile())) return undefined;
-    return target;
+    return implicitCallTarget(ctx, callExpr);
   } catch (e) {
     ctx.reportWarning(
       callExpr,
@@ -714,8 +681,24 @@ export function transformImplicitsCall(
     // Deprecated (TS9009): implicit() will find instances only.
     const derivationResult = tryDeriveViaGeneric(ctx, typeclass, concreteType);
     if (derivationResult.expression) {
-      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false);
-      newArgs.push(derivationResult.expression);
+      const derived = derivationResult.expression;
+      warnDerivedInPlace(ctx, callExpr, typeclassName, concreteType, false, () => {
+        const instance =
+          concreteTsType && instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);
+        return (
+          instance &&
+          declareInstanceFix(
+            ctx,
+            callExpr,
+            instance,
+            typeclass,
+            concreteTsType,
+            concreteType,
+            derived
+          )
+        );
+      });
+      newArgs.push(derived);
       continue;
     }
 
@@ -743,7 +726,9 @@ export function transformImplicitsCall(
       };
 
       const traceNotes = formatResolutionTrace(trace);
-      const helpMessage = generateHelpFromTrace(trace, typeclassName, concreteType);
+      const missing = derivationResult.failedFieldTypes ?? [];
+      const remedy = missingInstancesFix(ctx, typeclass, missing, tryDeriveForFix(ctx, typeclass));
+      const helpMessage = remedy.help ?? generateHelpFromTrace(trace, typeclassName, concreteType);
 
       const paramName = ts.isIdentifier(param.name) ? param.name.text : `param[${i}]`;
 
@@ -769,7 +754,7 @@ export function transformImplicitsCall(
         builder.help(help);
       }
 
-      builder.emit();
+      builder.fix(remedy.fix).emit();
       return undefined;
     }
   }

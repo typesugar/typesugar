@@ -22,6 +22,7 @@ import { getOperatorCandidates } from "./typeclass-index.js";
 import { getOperatorString } from "./operators.js";
 import {
   resolveDictionaryInScope,
+  resolveInstance,
   resolveOperatorInstance,
   type ResolvedInstance,
 } from "./instance-resolver.js";
@@ -538,17 +539,58 @@ export function dictionaryOperatorDispatch(
     }
     return { binding: step.resolved.exportName, method: step.method, nullable };
   }
+  const step = unaryOperatorStep(ctx, node, activated, hooks);
+  return step?.resolved.binding
+    ? { binding: step.resolved.exportName, method: step.method, nullable: false }
+    : undefined;
+}
+
+/**
+ * Whether an operator is rewritten to an instance's method, whatever file it
+ * is in: `dictionary` when that instance is a parameter or other binding in
+ * scope (see {@link dictionaryOperatorDispatch}), `instance` when it is a
+ * concrete one.
+ */
+export function operatorRewriteKind(
+  ctx: MacroContext,
+  node: ts.BinaryExpression | ts.PrefixUnaryExpression,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): "dictionary" | "instance" | undefined {
+  if (activated.size === 0 || isSyntheticNode(node) || hooks.optedOut(node)) return undefined;
+  const step = ts.isBinaryExpression(node)
+    ? binaryOperatorStep(ctx, node, activated, hooks)
+    : unaryOperatorStep(ctx, node, activated, hooks);
+  return step && (step.resolved.binding ? "dictionary" : "instance");
+}
+
+/** {@link binaryOperatorStep} for `-v`: as `tryRewriteTypeclassUnaryOperator` decides. */
+function unaryOperatorStep(
+  ctx: MacroContext,
+  node: ts.PrefixUnaryExpression,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): Pick<OperatorRewriteStep, "method" | "resolved"> | undefined {
   const op = getPrefixUnaryOperatorString(node.operator);
-  if (!op || isSyntheticNode(node.operand)) return undefined;
+  if (!op || isSyntheticNode(node.operand) || isNullOrUndefinedExpr(node.operand)) {
+    return undefined;
+  }
+  const candidates = getOperatorCandidates(ctx.program, activated, op, "unary");
+  if (candidates.length === 0) return undefined;
   try {
     const t = ctx.typeChecker.getTypeAtLocation(node.operand);
-    if (!(t.flags & ts.TypeFlags.TypeParameter)) return undefined;
-    let found: { binding: string; method: string; nullable: boolean } | undefined;
-    for (const candidate of getOperatorCandidates(ctx.program, activated, op, "unary")) {
-      const r = resolveDictionaryInScope(ctx, candidate.typeclass, t, node);
+    if ((t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0) return undefined;
+    if (isPrimitiveByFlags(t)) return undefined;
+    let found: Pick<OperatorRewriteStep, "method" | "resolved"> | undefined;
+    for (const candidate of candidates) {
+      const r =
+        (t.flags & ts.TypeFlags.TypeParameter
+          ? resolveDictionaryInScope(ctx, candidate.typeclass, t, node)
+          : undefined) ?? resolveInstance(ctx, candidate.typeclass, t);
       if (!r) continue;
+      // Ambiguous, or two typeclasses apply: the rewrite reports it and stays native.
       if (r.kind === "ambiguous" || found) return undefined;
-      found = { binding: r.exportName, method: candidate.method, nullable: false };
+      found = { method: candidate.method, resolved: r };
     }
     return found;
   } catch (error) {

@@ -14,14 +14,11 @@
  *    into the ORIGINAL file text (via `MagicString`) rather than the whole
  *    file being AST-rebuilt and reprinted, because a full reprint would
  *    discard whatever comments/formatting the human who wrote this config
- *    file has elsewhere in it — the same reasoning `hkt-rewriter.ts` and
- *    `dts-transform.ts`'s `parseOpaqueTypeExpression` already use for the
- *    same "patch one small region of real, human-authored source" problem.
- *    See CLAUDE.md.
+ *    file has elsewhere in it. See CLAUDE.md.
  * 3. Anything else (a data file cosmiconfig also recognizes, like
  *    `package.json`/`.typesugarrc.yaml`, or a `.ts`/`.js` file whose
- *    default export isn't a recognizable shape, e.g. a function or a
- *    spread) — don't guess. Report the exact snippet to add by hand.
+ *    default export isn't a recognizable shape, e.g. a function, or may
+ *    already set the property through a spread or a variable) — don't guess. Report the exact snippet to add by hand.
  *    Nothing is silently dropped.
  */
 
@@ -29,6 +26,12 @@ import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
 import MagicString from "magic-string";
+import {
+  findConfigProperty,
+  findExportedConfig,
+  parseConfigFile,
+  unwrapConfig,
+} from "./config-object.js";
 
 export interface WriteApprovedMacroPackagesOptions {
   /** Project root to create a fresh `typesugar.config.ts` in, if none exists. */
@@ -163,21 +166,18 @@ function tryPatchExistingConfig(
   originalText: string,
   newPackages: string[]
 ): string | undefined {
-  const sourceFile = ts.createSourceFile(
-    fileName,
-    originalText,
-    ts.ScriptTarget.Latest,
-    true,
-    fileName.endsWith(".ts") ? ts.ScriptKind.TS : ts.ScriptKind.JS
-  );
-
-  const configObj = findDefaultExportObjectLiteral(sourceFile);
-  if (!configObj) return undefined;
+  const sourceFile = parseConfigFile(fileName, originalText);
+  const exported = findExportedConfig(sourceFile);
+  const configObj = exported && unwrapConfig(exported.expression);
+  if (!configObj || !ts.isObjectLiteralExpression(configObj)) return undefined;
 
   const s = new MagicString(originalText);
 
-  const securityProp = findProperty(configObj, "security");
-  if (!securityProp) {
+  // "unknown": adding the property would override a value this can't see, such
+  // as the approvals in `...base` or a shorthand `security`.
+  const securityProp = findConfigProperty(configObj, "security");
+  if (securityProp === "unknown") return undefined;
+  if (securityProp === "absent") {
     insertProperty(
       s,
       sourceFile,
@@ -190,8 +190,9 @@ function tryPatchExistingConfig(
   if (!ts.isObjectLiteralExpression(securityProp.initializer)) return undefined;
   const securityObj = securityProp.initializer;
 
-  const allowedProp = findProperty(securityObj, "allowedMacroPackages");
-  if (!allowedProp) {
+  const allowedProp = findConfigProperty(securityObj, "allowedMacroPackages");
+  if (allowedProp === "unknown") return undefined;
+  if (allowedProp === "absent") {
     insertProperty(
       s,
       sourceFile,
@@ -205,89 +206,57 @@ function tryPatchExistingConfig(
   const existingArray = allowedProp.initializer;
 
   const existingNames = new Set(
-    existingArray.elements.filter(ts.isStringLiteral).map((el) => el.text)
+    existingArray.elements.filter(ts.isStringLiteralLike).map((el) => el.text)
   );
   const toAppend = newPackages.filter((p) => !existingNames.has(p));
   if (toAppend.length === 0) return originalText;
 
-  const updatedArray = ts.factory.updateArrayLiteralExpression(existingArray, [
-    ...existingArray.elements,
-    ...toAppend.map((p) => ts.factory.createStringLiteral(p)),
-  ]);
-  s.overwrite(
-    existingArray.getStart(sourceFile),
-    existingArray.getEnd(),
-    printer.printNode(ts.EmitHint.Unspecified, updatedArray, sourceFile)
-  );
+  appendStrings(s, sourceFile, existingArray, toAppend);
   return s.toString();
 }
 
-/**
- * Find the config object literal from `export default <expr>` or
- * `module.exports = <expr>`, unwrapping a `defineConfig(...)` call if
- * present. Returns undefined for any shape we don't recognize.
- */
-function findDefaultExportObjectLiteral(
-  sourceFile: ts.SourceFile
-): ts.ObjectLiteralExpression | undefined {
-  let exprNode: ts.Expression | undefined;
-
-  for (const stmt of sourceFile.statements) {
-    if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
-      exprNode = stmt.expression;
-      break;
-    }
-    if (
-      ts.isExpressionStatement(stmt) &&
-      ts.isBinaryExpression(stmt.expression) &&
-      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-      isModuleExportsTarget(stmt.expression.left)
-    ) {
-      exprNode = stmt.expression.right;
-      break;
-    }
-  }
-
-  if (!exprNode) return undefined;
-
-  if (ts.isCallExpression(exprNode)) {
-    const callee = exprNode.expression;
-    const calleeName = ts.isIdentifier(callee)
-      ? callee.text
-      : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.name)
-        ? callee.name.text
-        : undefined;
-    if (calleeName === "defineConfig" && exprNode.arguments.length === 1) {
-      exprNode = exprNode.arguments[0];
-    }
-  }
-
-  return ts.isObjectLiteralExpression(exprNode) ? exprNode : undefined;
-}
-
-function isModuleExportsTarget(node: ts.Expression): boolean {
-  return (
-    ts.isPropertyAccessExpression(node) &&
-    ts.isIdentifier(node.expression) &&
-    node.expression.text === "module" &&
-    node.name.text === "exports"
+/** Add `values` after the array's last element, on lines of their own if it has one. */
+function appendStrings(
+  s: MagicString,
+  sourceFile: ts.SourceFile,
+  array: ts.ArrayLiteralExpression,
+  values: string[]
+): void {
+  const printed = values.map((value) =>
+    printer.printNode(ts.EmitHint.Unspecified, ts.factory.createStringLiteral(value), sourceFile)
   );
+  const last = array.elements.at(-1);
+  if (!last) {
+    s.appendLeft(array.getStart(sourceFile) + 1, printed.join(", "));
+    return;
+  }
+  const lineOf = (pos: number) => sourceFile.getLineAndCharacterOfPosition(pos).line;
+  if (lineOf(last.getStart(sourceFile)) === lineOf(array.getStart(sourceFile))) {
+    s.appendLeft(last.getEnd(), printed.map((value) => `, ${value}`).join(""));
+    return;
+  }
+  appendOnNewLines(s, sourceFile, array.elements, printed);
 }
 
-function findProperty(
-  obj: ts.ObjectLiteralExpression,
-  name: string
-): ts.PropertyAssignment | undefined {
-  for (const prop of obj.properties) {
-    if (
-      ts.isPropertyAssignment(prop) &&
-      ((ts.isIdentifier(prop.name) && prop.name.text === name) ||
-        (ts.isStringLiteral(prop.name) && prop.name.text === name))
-    ) {
-      return prop;
-    }
-  }
-  return undefined;
+/**
+ * Add `printed` after the last of `members`, each on its own line. A comment
+ * after that last member belongs to it, so the new lines go below it.
+ */
+function appendOnNewLines(
+  s: MagicString,
+  sourceFile: ts.SourceFile,
+  members: ts.NodeArray<ts.Node>,
+  printed: string[]
+): void {
+  const last = members[members.length - 1];
+  const indent = getIndentOfNode(sourceFile, last);
+  if (!members.hasTrailingComma) s.appendLeft(last.getEnd(), ",");
+  const afterLast = members.hasTrailingComma ? members.end : last.getEnd();
+  const comments = ts.getTrailingCommentRanges(sourceFile.text, afterLast);
+  s.appendLeft(
+    comments?.at(-1)?.end ?? afterLast,
+    printed.map((text) => `\n${indent}${text}`).join(",") + (members.hasTrailingComma ? "," : "")
+  );
 }
 
 /** Insert a printed property's text as a new member of `obj`, matching the
@@ -300,9 +269,7 @@ function insertProperty(
   printedPropertyText: string
 ): void {
   if (obj.properties.length > 0) {
-    const indent = getIndentOfNode(sourceFile, obj.properties[0]);
-    const lastProp = obj.properties[obj.properties.length - 1];
-    s.appendLeft(lastProp.getEnd(), `,\n${indent}${printedPropertyText}`);
+    appendOnNewLines(s, sourceFile, obj.properties, [printedPropertyText]);
   } else {
     const indent = getIndentOfNode(sourceFile, obj) + "  ";
     const openBraceEnd = obj.getStart(sourceFile) + 1;

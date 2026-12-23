@@ -16,7 +16,12 @@
  */
 
 // Core types
-export { type TransformDiagnostic, type TransformResult, type TransformOptions } from "./types.js";
+export {
+  type CheckedText,
+  type TransformDiagnostic,
+  type TransformResult,
+  type TransformOptions,
+} from "./types.js";
 
 // Source map utilities
 export {
@@ -69,6 +74,7 @@ export {
 export {
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
+  filesToGuard,
   isRequiredGuardModule,
 } from "./required-guard.js";
 
@@ -80,7 +86,13 @@ export { MacroTransformer } from "./transformer.js";
 export {
   getActivatedLabeledBlock,
   emitLabelSyntaxNotActivatedHint,
-  isLabeledBlockShaped,
+  labelImportFixes,
+  getActivatedTriggerLabel,
+  getLabelBinding,
+  statementFitsLabelMacro,
+  unimportedTriggerLabelOffers,
+  namedLabelImports,
+  reportLabelImportProblems,
 } from "./label-activation.js";
 export {
   emitOperatorSyntaxNotActivatedHint,
@@ -92,12 +104,14 @@ export {
 // CLI, the unplugin pipeline and transformCode; not part of the public API.
 export {
   checkExpandedProgram,
+  placementInSource,
   type CheckExpandedProgramParams,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
   type ExpandedDropReason,
   type WrittenText,
 } from "./expanded-check.js";
+export { survivingMemberDiagnostics } from "./surviving-members.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
 // Browser-compatible transform function
@@ -119,6 +133,8 @@ export {
   isInlinedCallSite,
   hasInlinedCallSites,
 } from "./specialization.js";
+
+export { isMacroModuleSpecifier } from "./import-resolution.js";
 
 // JSDoc macro dispatch + derive expansion — the single shared implementation
 // (PEP-052 Wave 8). The legacy @typesugar/transformer delegates here instead

@@ -13,17 +13,32 @@ Naming convention:
 - `let:` / `seq:` use the `FlatMap` typeclass (resolved from instances in scope)
 - `par:` / `all:` use the `ParCombine` typeclass (resolved from instances in scope)
 
-## Activation
+## Importing the labels
 
-Label syntax is import-scoped (PEP-052) — the comprehension labels only expand in files that import the activation marker:
+The comprehension labels are imported names (PEP-066 §6): they expand only in files that import them. Import them all, under their own names:
 
 ```typescript
 import "@typesugar/std/syntax/do";
 ```
 
-The import is removed from the compiled output, so do-notation adds no runtime dependency on `@typesugar/std`. When a comprehension calls one of std's instances (the static-style `Iterable` and `AsyncIterable` ones), the output imports that instance by name.
+or one at a time, under a name of your choosing (`let` itself can't be imported under its own name, since `import { let }` is a syntax error in a module):
 
-Without this import the labels are left as ordinary JavaScript and the compiler warns (TS9224: `'let:' matches the letYield macro, but its label syntax is not activated in this file`) with a hint naming the import to add. Ordinary loop labels that happen to collide with a macro label (e.g. `all: for (...)`) are never hijacked and produce no warning.
+```typescript
+import { let as doLet } from "@typesugar/std/syntax/do";
+
+doLet: {
+  x << [1, 2, 3];
+}
+yield: {
+  x * 2;
+}
+```
+
+The continuations (`yield:`, `pure:`) come with their main label. A named import beats a side-effect import of the same label, and two packages offering the same label conflict only in a file that imports both (TS9227). A renamed label works in every position the label does ([Using the Result](#using-the-result)).
+
+The imports are removed from the compiled output, so do-notation adds no runtime dependency on `@typesugar/std`. When a comprehension calls one of std's instances (the static-style `Iterable` and `AsyncIterable` ones), the output imports that instance by name.
+
+Without an import the labels are left as ordinary JavaScript and the compiler warns (TS9224: `'let:' matches the letYield macro, but this file does not import it`) with a hint naming the import to add. Ordinary loop labels that happen to collide with a macro label (e.g. `all: for (...)`) are never hijacked and produce no warning.
 
 ### Instance Scoping
 
@@ -39,7 +54,7 @@ If a comprehension's type has no instance in scope, the compiler errors (TS9225:
 ## Quick Start
 
 ```typescript
-import "@typesugar/std/syntax/do"; // activate let:/seq:/par:/all: label syntax
+import "@typesugar/std/syntax/do"; // the let:/seq:/par:/all: labels
 import { Option, Some, None } from "@typesugar/fp";
 
 // Sequential: each binding can depend on previous bindings
@@ -213,11 +228,17 @@ A comprehension's value can be used in these positions. Every form works in ever
 | `return`                    | `return par: { … } yield: …`                         | Returned                       |
 | Arrow body                  | `const f = () =>` then `let: { … }` on the next line | Returned from `f`              |
 | `export default`            | `export default let: { … } yield: …`                 | The module's default export    |
+| Inside an expression        | `await let: { … } yield: …`, `f(x, let: { … } …)`    | Used in place                  |
 | Statement on its own        | `let: { … } yield: …`                                | Discarded, with warning TS9222 |
 
 In a `const` or `export default`, the output is the chain itself (`const r = p.then(…)`), with no temporary variable.
 
-The arrow-body, `return` and `export default` positions are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => let: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead.
+"Inside an expression" covers arguments, array elements, operands, `await`, property values, template spans, JSX expressions and conditions. Two limits apply there:
+
+- After `?` or `:` of a conditional, `let: {` is ordinary JavaScript, so add parentheses: `ok ? (let: { … } yield: …) : none`.
+- `yield: <expr>` takes everything up to the next comma or closing bracket. To use the result as an operand, write the braces or add parentheses: `(let: { … } yield: x).length`.
+
+All positions except a `const` or a statement on its own are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => let: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead. The in-browser `@typesugar/playground` package can't either.
 
 ### Type Checking
 
@@ -237,6 +258,8 @@ const describe = (id: number) =>
 ```
 
 The editor reports it too. The expansion is checked only where the code as written has bound names (the comprehensions, fluent `match()` chains, `match:` switches and `ensures:` blocks of the file, and `@impl` instances), and only what lies inside them is reported. An error in code the macro generated is reported at the nearest code of yours around it; one in a statement the macro generated whole, with no line of yours to point at, is left out. `typesugar check --check=expanded` checks the whole expansion and reports those too, at the comprehension.
+
+A stored comprehension has no type before expansion either. A callback you pass to it (`all.then(({ a }) => …)`) is therefore checked in the expansion, where its parameters have their types. A bind can take a stored comprehension (`got << all`): its instance is the one the comprehension's own first bind uses.
 
 A bound name that is also the name of an outer declaration (a DOM global such as `name` or `top`, or a variable of yours) is checked as that declaration before expansion. The errors that come from its type there are hidden too, on the name itself or a member/call chain that starts at it (`name.trim()`).
 
