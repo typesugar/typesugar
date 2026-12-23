@@ -386,8 +386,9 @@ export type Other = Up;
   },
   "the @refinement of an array's elements": {
     files: {
-      "src/app.ts": `${LABELS}import type { Level } from "./types";
-export function app(xs: readonly Level[]): number {
+      "src/app.ts": `${LABELS}import type { Vec } from "@typesugar/type-system";
+import type { Level } from "./types";
+export function app(xs: Vec<Level, number>): number {
   ensures: { result >= 0; }
   for (const x of xs) return x;
   return 0;
