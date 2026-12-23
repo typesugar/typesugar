@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry, type AttributeMacro } from "@typesugar/core";
 import { TransformationPipeline } from "../src/pipeline.js";
 
 // Not in a package of this repository: its files would count as typesugar's.
@@ -195,12 +195,12 @@ export class A { constructor(public x: number) {} }`,
 
 describe("the macros of other packages", () => {
   let expanded: string[] = [];
-  const define = (name: string, module?: string, expandAfter?: string[]) =>
+  const define = (name: string, module?: string, more?: Partial<AttributeMacro>) =>
     globalRegistry.register(
       defineAttributeMacro({
+        ...more,
         name,
         module,
-        expandAfter,
         validTargets: ["class"],
         expand(_ctx, _decorator, target) {
           expanded.push(name);
@@ -210,14 +210,21 @@ describe("the macros of other packages", () => {
       })
     );
   for (const name of ["logged", "first", "thrown"]) define(name);
-  define("second", undefined, ["first"]);
+  define("second", undefined, { expandAfter: ["first"] });
   for (const name of ["deco", "derive"]) define(name, "@acme/macros");
+  define("sub", "@acme/macros/sub");
+  define("opaque", "@acme/macros", { expandAfter: ["sub"] });
+  define("inner", "@acme/macros", { exportName: "outer" });
 
-  const acme = { "@acme/macros": ["acme.d.ts"] };
-  const expansionsOf = (files: Record<string, string>, use: string) => {
+  const acme = { "@acme/macros": ["acme.d.ts"], "@acme/macros/deco": ["acme.d.ts"] };
+  const expansionsOf = (
+    files: Record<string, string>,
+    use: string,
+    paths: Record<string, string[]> = acme
+  ) => {
     expanded = [];
     const uses = `${use}\nexport class A {}`;
-    const result = transform({ ...files, "a.ts": uses }, acme);
+    const result = transform({ ...files, "a.ts": uses }, paths);
     return { ...result, expanded };
   };
 
@@ -270,6 +277,51 @@ describe("the macros of other packages", () => {
       `${imports} from "@acme/macros";\n@deco`
     );
     expect(expanded).toEqual(["deco"]);
+  });
+
+  it.each([
+    ["outer", ["inner"]],
+    ["inner", []],
+  ])("count by the name they are exported by: %s", (name, macros) => {
+    const { expanded } = expansionsOf(
+      { "acme.d.ts": `export declare const inner: any, outer: any;` },
+      `import { ${name} } from "@acme/macros";\n@${name}`
+    );
+    expect(expanded).toEqual(macros);
+  });
+
+  it.each([
+    ["the package's root", `import { sub } from "@acme/macros";`],
+    ["a project file", `import { sub } from "./all.js";`],
+  ])("expand when %s passes on what a subpath declares", (_, imports) => {
+    const pkg = "node_modules/@acme/macros";
+    const { expanded } = expansionsOf(
+      {
+        [`${pkg}/sub.d.ts`]: `export declare const sub: any;`,
+        [`${pkg}/index.d.ts`]: `export { sub } from "./sub.js";`,
+        "all.ts": `export * from "@acme/macros/sub";`,
+      },
+      `${imports}\n@sub`,
+      { ...acme, "@acme/macros": [`${pkg}/index.d.ts`], "@acme/macros/sub": [`${pkg}/sub.d.ts`] }
+    );
+    expect(expanded).toEqual(["sub"]);
+  });
+
+  it("expand when they are imported from another entry point of the package", () => {
+    const { expanded } = expansionsOf(
+      { "acme.d.ts": `export declare const deco: any;` },
+      `import { deco } from "@acme/macros/deco";\n@deco`
+    );
+    expect(expanded).toEqual(["deco"]);
+  });
+
+  it("order by the macro that is imported, not by another of its name", () => {
+    const { errors, expanded } = expansionsOf(
+      { "acme.d.ts": `export declare const opaque: any, sub: any;` },
+      `import "typesugar";\nimport { opaque as o, sub } from "@acme/macros";\n@o\n@sub`
+    );
+    expect(errors).toEqual([]);
+    expect(expanded).toEqual(["sub", "opaque"]);
   });
 
   it.each(["derive", "derive as d"])("one named derive isn't typesugar's: { %s }", (specifier) => {
