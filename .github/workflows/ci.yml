@@ -3,31 +3,22 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - "*.md"
-      - "peps/**"
-      - "LICENSE"
-      - ".vscode/**"
-      # NOTE: docs/**/*.md is deliberately NOT ignored (PEP-058 Wave 5). The
-      # docs site is a shipped artifact and VitePress compiles each page as a
-      # Vue template, so a markdown page can hard-fail the build (e.g. a bare
-      # `Effect<A, never>` in prose parses as an unclosed element). That used
-      # to surface only in deploy.yml, after merge. The lint job now runs
-      # `pnpm docs:build`, which is worth the extra CI time on docs-only PRs.
+    paths-ignore: ["LICENSE", ".vscode/**"]
+  # Every base branch, so a stacked pull request is tested too.
   pull_request:
-    branches: [main]
-    paths-ignore:
-      - "*.md"
-      - "peps/**"
-      - "LICENSE"
-      - ".vscode/**"
-      # NOTE: docs/**/*.md is deliberately NOT ignored (PEP-058 Wave 5). The
-      # docs site is a shipped artifact and VitePress compiles each page as a
-      # Vue template, so a markdown page can hard-fail the build (e.g. a bare
-      # `Effect<A, never>` in prose parses as an unclosed element). That used
-      # to surface only in deploy.yml, after merge. The lint job now runs
-      # `pnpm docs:build`, which is worth the extra CI time on docs-only PRs.
+    paths-ignore: ["LICENSE", ".vscode/**"]
   workflow_dispatch:
+
+# A new push to a pull request cancels the run it replaces. Every other run gets
+# its own group: release.yml waits for main's runs, so those are never cancelled.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Pull requests, forks included, run code nobody has reviewed. No job here gets a
+# secret or a token that can write.
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -60,13 +51,13 @@ jobs:
   # failure, and package `test` scripts never cover the root tests/ project
   # (nor packages without a `test` script), so PRs were effectively untested.
   test:
-    name: Test (shard ${{ matrix.shard }})
+    name: Test (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     needs: [build]
     strategy:
       fail-fast: false
       matrix:
-        shard: ["1/3", "2/3", "3/3"]
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
 
@@ -86,7 +77,33 @@ jobs:
           path: packages
 
       - name: Test
-        run: pnpm test -- --shard=${{ matrix.shard }}
+        run: pnpm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      # Named test-results-<suite>--<part> for scripts/compare-test-runs.mjs.
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-shards--${{ matrix.shard }}
+          path: .vitest-results
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  test-files:
+    name: Every test file ran once
+    runs-on: ubuntu-latest
+    needs: [test]
+    if: ${{ !cancelled() && needs.test.result != 'skipped' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: test-results-shards--*
+          path: test-results
+
+      - run: node scripts/compare-test-runs.mjs test-results
 
   lint:
     name: Lint & Typecheck
@@ -167,13 +184,23 @@ jobs:
           path: packages
 
       - name: VS Code Unit Tests
-        run: pnpm --filter typesugar-vscode test:unit
+        run: pnpm --filter typesugar-vscode run test:unit --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$GITHUB_WORKSPACE/.vitest-results/vscode.json"
 
       - name: VS Code Integration Tests
         run: xvfb-run -a pnpm --filter typesugar-vscode test:integration
 
       - name: TS Plugin Tests
-        run: pnpm --filter @typesugar/ts-plugin test
+        run: pnpm --filter @typesugar/ts-plugin run test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$GITHUB_WORKSPACE/.vitest-results/ts-plugin.json"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-vscode
+          path: .vitest-results
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
 
   # integration/: the editor suite. Starts TypeScript's tsserver on a fixture
   # project whose tsconfig.json lists the typesugar plugin, as every
@@ -204,7 +231,17 @@ jobs:
           path: packages
 
       - name: Editor integration tests
-        run: pnpm --dir integration test
+        run: pnpm --dir integration run test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$GITHUB_WORKSPACE/.vitest-results/editor.json"
+
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-editor
+          path: .vitest-results
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
 
   # examples/: the root `build` and `typecheck` filter out `typesugar-example-*`,
   # so nothing built the examples and they rotted unnoticed (a derive that no
@@ -260,15 +297,25 @@ jobs:
   # and 6.0.3 (the last release with the JavaScript compiler API) — with a root
   # pnpm override, then builds and runs
   # a subset that exercises the compiler API end to end (core, transformer-core,
-  # the transformer pipeline, macros, std, fp). Nothing `needs` it, so it never
-  # gates publish-dry-run; a red cell means the advertised range is wrong.
+  # the transformer pipeline, macros, std, fp). A red cell means the advertised
+  # range is wrong.
   typescript-compat:
-    name: TypeScript ${{ matrix.typescript }} compatibility
+    name: TypeScript ${{ matrix.typescript }} compatibility (${{ matrix.part }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        typescript: ["5.9.2", "6.0.3"]
+        include:
+          - typescript: "5.9.2"
+            part: all
+            packages: core transformer-core macros transformer std fp
+          # Two jobs, because the transformer's suite takes as long as the rest.
+          - typescript: "6.0.3"
+            part: transformer
+            packages: transformer
+          - typescript: "6.0.3"
+            part: rest
+            packages: core transformer-core macros std fp
     steps:
       - uses: actions/checkout@v4
 
@@ -317,6 +364,7 @@ jobs:
         run: pnpm run build
 
       - name: Typecheck
+        if: matrix.part != 'transformer'
         run: pnpm run typecheck
 
       # Each package's own vitest config, one package after another (the root
@@ -330,17 +378,27 @@ jobs:
       - name: Test subset
         run: |
           status=0
-          for pkg in core transformer-core macros transformer std fp; do
+          for pkg in ${{ matrix.packages }}; do
             echo "::group::$pkg"
-            (cd "packages/$pkg" && pnpm exec vitest run --testTimeout=30000 --hookTimeout=15000 --minWorkers=1 --maxWorkers=2) || { status=1; echo "::error::$pkg tests failed on typescript ${{ matrix.typescript }}"; }
+            (cd "packages/$pkg" && pnpm exec vitest run --testTimeout=30000 --hookTimeout=15000 --minWorkers=1 --maxWorkers=2 --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$GITHUB_WORKSPACE/.vitest-results/$pkg.json") || { status=1; echo "::error::$pkg tests failed on typescript ${{ matrix.typescript }}"; }
             echo "::endgroup::"
           done
           exit $status
 
+      - name: Upload test results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-typescript-${{ matrix.typescript }}--${{ matrix.part }}
+          path: .vitest-results
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
   publish-dry-run:
     name: Publish (dry run)
     runs-on: ubuntu-latest
-    needs: [test, lint, test-vscode, test-editor, examples]
+    needs: [build]
     steps:
       - uses: actions/checkout@v4
 
@@ -362,5 +420,4 @@ jobs:
       - name: Publish (dry run)
         run: pnpm -r --filter '!typesugar-vscode' publish --dry-run --no-git-checks
 
-# NOTE: Deploy to Vercel moved to .github/workflows/deploy.yml so that
-# documentation-only changes (which this workflow path-ignores) still deploy.
+# The docs site deploys from .github/workflows/deploy.yml.
