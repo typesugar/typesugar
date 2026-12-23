@@ -421,6 +421,38 @@
             "additionalProperties": true
           }
         },
+        "untried": {
+          "description": "Fixes that waited for a round of their own when --max-rounds stopped the run: they were taken back with others, one of which adds an error.",
+          "type": "array",
+          "items": {
+            "description": "One diagnostic's fix.",
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": ["string", "null"]
+              },
+              "file": {
+                "type": ["string", "null"]
+              },
+              "line": {
+                "description": "Where the diagnostic was when it was fixed.",
+                "type": ["integer", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "reason": {
+                "description": "The error that it, or another of them, adds.",
+                "type": "string"
+              }
+            },
+            "required": ["code", "file", "line", "id", "description", "reason"],
+            "additionalProperties": true
+          }
+        },
         "changedFiles": {
           "description": "The files whose text fix changed on disk; with dryRun, those it would change.",
           "type": "array",
@@ -450,6 +482,7 @@
         "summary",
         "applied",
         "rolledBack",
+        "untried",
         "changedFiles",
         "remaining"
       ],

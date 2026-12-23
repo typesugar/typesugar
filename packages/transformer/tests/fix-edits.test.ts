@@ -39,7 +39,7 @@ describe("a round that adds an error", () => {
   const diagnostic = (file: string, offset: number, fixes: JsonDiagnostic["fixes"] = []) =>
     ({ file, code: "TS1", message: `${offset}`, start: position(offset), fixes }) as JsonDiagnostic;
   /** A fixer for files of the lines 0, 1, 2, …, and a warning on each whose fix adds 10. */
-  function start(files: Record<string, number>) {
+  function start(files: Record<string, number>, isGone = (_: string) => false) {
     const names = Object.keys(files).map((f) => path.join(root, f));
     const warnings: JsonDiagnostic[] = [];
     for (const [file, n] of Object.entries(files)) {
@@ -52,8 +52,9 @@ describe("a round that adds an error", () => {
       }
     }
     const fixer = new Fixer(root, new Set(names), new Set());
-    const left = () =>
-      warnings.filter((w) => !fixer.applied.some((a) => a.fix.description === descriptionOf(w)));
+    const isApplied = (w: JsonDiagnostic) =>
+      fixer.applied.some((a) => a.fix.description === descriptionOf(w));
+    const left = () => warnings.filter((w) => !isApplied(w) && !isGone(descriptionOf(w)));
     return { fixer, round: () => fixer.round(left()) };
   }
   const descriptionOf = (d: JsonDiagnostic) => d.fixes[0].description;
@@ -95,6 +96,93 @@ describe("a round that adds an error", () => {
     expect(dropped(fixer)).toEqual(["b.ts 0"]);
     expect(round()).toBe(0);
     expect(fixer.applied.map((a) => a.fix.description)).toEqual(["a.ts 0"]);
+  });
+
+  it("goes on past a group whose diagnostics are gone", () => {
+    const gone = new Set<string>();
+    const { fixer, round } = start({ "a.ts": 3 }, (description) => gone.has(description));
+    round();
+    fixer.rollBack([diagnostic("a.ts", 1)]);
+    expect(fixer.untried().map((f) => f.description)).toEqual(["a.ts 0", "a.ts 1", "a.ts 2"]);
+    expect(fixer.untried()[0].reason).toBe("a.ts(1,2): TS1: 1");
+    gone.add("a.ts 0").add("a.ts 1");
+    expect(round()).toBe(1); // a.ts 2, in the second group
+    expect(fixer.untried()).toEqual([]);
+  });
+
+  /** A fixer for `text` with an error at each use, whose fix writes its name, by default at the top. */
+  function startUses(
+    text: string,
+    uses: Array<{ at: number; name: string; id?: string; place?: number }>
+  ) {
+    const file = path.join(root, "uses.ts");
+    fs.writeFileSync(file, text);
+    const lineOf = (offset: number) => text.slice(0, offset).split("\n").length;
+    const errors = uses.map(({ at, name, id = "add-import", place = 0 }) => {
+      const start = { offset: place, line: lineOf(place), column: 1 };
+      const edits = [{ file: "uses.ts", start, end: start, newText: `/*${name}*/` }];
+      const fix = { id, description: name, preferred: true, safe: true, edits };
+      return {
+        file: "uses.ts",
+        code: "TS2304",
+        message: name,
+        start: { offset: at, line: lineOf(at), column: 1 },
+        fixes: [fix],
+      } as unknown as JsonDiagnostic;
+    });
+    const fixer = new Fixer(root, new Set([file]), new Set());
+    const left = () =>
+      errors.filter((e) => !fixer.applied.some((a) => a.fix.description === descriptionOf(e)));
+    return { fixer, round: () => fixer.round(left()) };
+  }
+
+  /** An error in text no fix wrote. */
+  const elsewhere = diagnostic("uses.ts", 99);
+
+  it("tries the uses of one name together, on one line or several", () => {
+    const { fixer, round } = startUses("\na a\na\nb\n", [
+      { at: 1, name: "A" },
+      { at: 3, name: "A" },
+      { at: 5, name: "A" },
+      { at: 7, name: "B" },
+    ]);
+    expect(round()).toBe(4);
+    fixer.rollBack([elsewhere]);
+    expect(round()).toBe(3);
+    fixer.rollBack([elsewhere]);
+    expect(dropped(fixer)).toEqual(["A", "A", "A"]);
+    expect([round(), round()]).toEqual([1, 0]);
+    expect(fixer.applied.map((a) => a.fix.description)).toEqual(["B"]);
+  });
+
+  it("tries like fixes of one line together", () => {
+    const { fixer, round } = startUses("\nc c\nb\n", [
+      { at: 1, name: "C", place: 1 },
+      { at: 3, name: "C", place: 3 },
+      { at: 5, name: "B" },
+    ]);
+    expect(round()).toBe(3);
+    fixer.rollBack([elsewhere]);
+    expect(round()).toBe(2);
+    fixer.rollBack([elsewhere]);
+    expect(dropped(fixer)).toEqual(["C", "C"]);
+    expect([round(), round()]).toEqual([1, 0]);
+  });
+
+  it("declares no instance in place while an @derive waits", () => {
+    const { fixer, round } = startUses("a\nb\nc\n", [
+      { at: 0, name: "derive", id: "add-derive" },
+      { at: 2, name: "instance", id: "declare-derived-instance" },
+      { at: 4, name: "other" },
+    ]);
+    const kept = () => fixer.applied.map((a) => a.fix.description);
+    expect(round()).toBe(2); // the instance waits for the @derive
+    fixer.rollBack([elsewhere]);
+    expect(round()).toBe(1);
+    expect(kept()).toEqual(["derive"]);
+    round();
+    round();
+    expect(kept().sort()).toEqual(["derive", "instance", "other"]);
   });
 });
 

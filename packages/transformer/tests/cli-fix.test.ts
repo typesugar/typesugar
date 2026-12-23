@@ -101,6 +101,7 @@ interface FixDocument extends Omit<JsonDocument, "diagnostics" | "summary"> {
   rounds: number;
   applied: Array<{ code: string; id: string; file: string }>;
   rolledBack: Array<{ code: string; id: string; file: string; reason: string }>;
+  untried: Array<{ code: string; id: string; file: string; reason: string }>;
   changedFiles: string[];
   diff?: string;
   remaining: JsonDiagnostic[];
@@ -652,6 +653,33 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(document.rolledBack).toHaveLength(1);
     expect(document.rolledBack[0].reason).toContain("TS2345");
     expect(document.remaining.map((d) => d.code)).toEqual(["TS2304"]);
+  });
+
+  const usesOfEq =
+    `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+    `export type O = Ord<number>;\n` +
+    `export const same = (e: Eq<number>, f: Eq<number>): boolean => e.equals(1, 1);\n` +
+    `export const wrong = same("x", "y");\n` +
+    ["A", "B", "C", "D", "E"].map((n) => `export type ${n} = Eq<${n}[]>;\n`).join("");
+
+  it("tries the uses of one name as one fix", async () => {
+    const dir = makeProject({ "src/main.ts": usesOfEq });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(read(dir, "src/main.ts")).toMatch(/^import type \{ (?=.*Ord)(?!.*Eq).* \}/m);
+    expect(document.applied).toHaveLength(1);
+    expect(document.rolledBack).toHaveLength(7);
+    expect(document).toMatchObject({ limitReached: false, rounds: 3, untried: [] });
+  });
+
+  it("says which fixes it had no round left to try, and the error", async () => {
+    const dir = makeProject({ "src/main.ts": usesOfEq });
+    const { document } = await cliJson<FixDocument>(dir, "fix", "--max-rounds", "1");
+    expect(document).toMatchObject({ applied: [], rolledBack: [], limitReached: true });
+    expect(document.untried).toHaveLength(8);
+    expect(document.untried[0].reason).toContain("TS2345");
+    const text = await cli(dir, "fix", "--max-rounds", "1");
+    expect(text.stderr).toContain("Still to try: src/main.ts:4 TS2304");
+    expect(text.stderr).toContain("Stopped after 1 round; raise --max-rounds to continue.");
   });
 
   it("finds the fix that adds an error in a file no fix touched", async () => {
