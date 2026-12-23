@@ -71,7 +71,8 @@ function reportBroken(
   const error = ctx
     .diagnostic(TS9901)
     .at(call)
-    .withArgs({ callee, condition: condition.text, but: listed(because) });
+    // `requires: { false; }` is about no argument.
+    .withArgs({ callee, condition: condition.text, but: listed(because) || "that is never true" });
   if (condition.message !== undefined) error.note(`${callee} says: ${condition.message}`);
   const relied = [...new Set(trusts.filter((t) => t.source !== "body").map(described))];
   if (relied.length > 0) {

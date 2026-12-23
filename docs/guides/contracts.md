@@ -646,8 +646,8 @@ export function show(n: number): string {
 }
 ```
 
-There is no error when the condition may be true, in code that can't run (after a `return`, or in a branch that the
-types rule out, such as `if (n < 0)` with `n: Positive`), or for a call that can't be read:
+There is no error when the condition may be true, in code that can't run (after a `return`, or in a branch that a
+refined type rules out, such as `if (n < 0)` with `n: Positive`), or for a call that can't be read:
 
 - the arguments that the condition mentions must be literals, `comptime` values, `const`s, or parameters never assigned;
 - the condition must be about parameters alone, and they must be numbers, strings or booleans;
@@ -656,7 +656,13 @@ types rule out, such as `if (n < 0)` with `n: Positive`), or for a call that can
 
 **If the error looks wrong**, read its notes. They list each fact it relies on that comes from a type, another function or
 an object, such as `the type of count, Positive, for count > 0 (refined-parameter)`. A cast in untyped code can make such a fact
-false. [What a removed check trusts](#what-a-removed-check-trusts) says how each kind can be wrong.
+false. [What a removed check trusts](#what-a-removed-check-trusts) says how each kind can be wrong. Three more cases have no note:
+
+- **Code that only TypeScript's own types rule out**, such as the `default` of a `switch` that has a `case` for every
+  member of a union. The call never runs, but it would fail if it did. Throw there instead, or meet the condition.
+- **A function declared to return `never` that does return.** Nothing is expected to get past a call of it, so a later call
+  that is right can be reported.
+- **A function that a test replaces** (`vi.mock`). The call is judged by the function that is declared.
 
 **A test that breaks a contract on purpose** says so with a comment on the line above the call:
 
@@ -990,7 +996,7 @@ conjuncts of the forms below are used, anything else is ignored):
 
 Products (`x * y > 0` fails on underflow), `2 * x > x` (fails for `Infinity`),
 `%`, and disjunctions are not proven. (In a function's body, a condition `a || b` is proven when either side is. When only `b` is, the check
-stays if reading `a` could throw: `xs[0].n > 0 || ok` does for an empty `xs`.)
+stays if reading `a` could throw: `xs[0].n > 0 || ok` does for an empty `xs`, and so does `x.n > 0 || ok` after `const x = xs[0]`.)
 
 ## Proof Certificates
 

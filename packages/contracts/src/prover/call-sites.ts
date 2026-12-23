@@ -153,11 +153,15 @@ class CallSiteWalk extends BodyFacts {
     const said = this.terms.condition(condition, truth, { ...options.place, holds });
     const settled = said.flatMap((term) => (term?.variables.size === 0 ? [asFact(term)] : []));
     if (contradict(settled)) return undefined; // `if (false)`
-    return this.unlessImpossible(super.assume(state, condition, truth, options));
+    const terms = said.flatMap((term) => (term ? [term] : []));
+    return this.unlessImpossible(super.assume(state, condition, truth, options), terms);
   }
 
-  private unlessImpossible(state: State): State {
-    return state && this.isImpossible(state) ? undefined : state;
+  /** `news`: what was just added, when the rest is known to agree. */
+  private unlessImpossible(state: State, news?: readonly Term[]): State {
+    if (!state) return undefined;
+    const isImpossible = news ? contradict(this.relevant(news, state)) : this.isImpossible(state);
+    return isImpossible ? undefined : state;
   }
 
   private isImpossible(
@@ -224,8 +228,29 @@ class CallSiteWalk extends BodyFacts {
         : [];
     return values.some((value) => {
       const e = value && unwrap(value);
-      return e && (ts.isCallExpression(e) || ts.isAwaitExpression(e)) && this.isNever(e);
+      return e !== undefined && this.isCallThatNeverReturns(e);
     });
+  }
+
+  /**
+   * By what the function says, or by a body that nothing leaves. The type of the call
+   * is not enough: `last([])` is `never` where `last` returns a `T`, and it returns.
+   * So does `const g = () => last([])`, whose type is inferred.
+   */
+  private isCallThatNeverReturns(e: ts.Expression): boolean {
+    const call = ts.isAwaitExpression(e) ? unwrap(e.expression) : e;
+    if (!ts.isCallExpression(call) || !this.isNever(e)) return false;
+    const declaration = this.checker.getResolvedSignature(call)?.declaration;
+    if (!declaration || ts.isJSDocSignature(declaration)) return false;
+    // Declared as `reject<T = never>(…): Promise<T>`, and it never gives a `T`.
+    const isOfLibrary = this.ctx.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
+    if (isOfLibrary && declaration.name?.getText() === "reject") return true;
+    const signature = this.checker.getSignatureFromDeclaration(declaration);
+    const isLeft = ts.NodeFlags.HasImplicitReturn | ts.NodeFlags.HasExplicitReturn;
+    if (!signature || (!declaration.type && declaration.flags & isLeft)) return false;
+    const returned = this.checker.getReturnTypeOfSignature(signature);
+    const result = call === e ? returned : (this.checker.getAwaitedType(returned) ?? returned);
+    return (result.flags & ts.TypeFlags.Never) !== 0;
   }
 
   private isNever(e: ts.Expression): boolean {
@@ -266,7 +291,13 @@ class CallSiteWalk extends BodyFacts {
     const { clauses } = s.caseBlock;
     const cases = clauses.flatMap((c) => (ts.isCaseClause(c) ? [c.expression] : []));
     // Every `case` before the one that matches has run.
-    const start = cases.reduce<State>((state, e) => this.without(state, this.effects.of(e)), base);
+    const all = cases.map((e) => this.effects.of(e));
+    const changes: Changes = {
+      variables: new Set(all.flatMap(({ variables }) => [...variables])),
+      effect: all.some(({ effect }) => effect),
+      mayReturn: false,
+    };
+    const start = this.without(base, changes);
     const place: Place = { holds: (predicate) => base.has(predicate) };
     const value = this.terms.read(s.expression, place);
     const given = (state: State, e: ts.Expression, op: "===" | "!=="): State => {
@@ -276,17 +307,20 @@ class CallSiteWalk extends BodyFacts {
       if (term.variables.size === 0) return contradict([asFact(term)]) ? undefined : state;
       const next = new Map(state);
       this.add(next, this.factOf(term, `${s.expression.getText()} ${op} ${e.getText()}`, []));
-      const kept = cases.reduce<State>((k, c) => this.without(k, this.effects.of(c)), next);
-      return this.unlessImpossible(kept);
+      return this.unlessImpossible(this.without(next, changes), [term]);
     };
     for (const e of cases) this.expression(e, base);
 
+    // One declared in a clause can be called from any of them.
+    for (const { statements } of clauses) {
+      for (const f of statements) if (ts.isFunctionDeclaration(f)) this.enter(f, base);
+    }
     const none = cases.reduce<State>((state, e) => given(state, e, "!=="), start);
     let through: State;
     for (const clause of clauses) {
       const matched = ts.isCaseClause(clause) ? given(start, clause.expression, "===") : none;
       const disposes = clause.statements.some(declaresUsing);
-      through = this.statements(clause.statements, this.join(through, matched), false);
+      through = super.statements(clause.statements, this.join(through, matched), false);
       if (disposes) through = this.without(through, this.effects.of(clause));
     }
     const isSettled = clauses.some(ts.isDefaultClause) || !none;
@@ -437,7 +471,7 @@ class CallSiteWalk extends BodyFacts {
       // `o!.n > 0 && lo <= hi` may throw something else before it gets to `lo`.
       const parts = condition.expression ? partsOf(condition.expression) : [];
       const throwing = terms.findIndex((term, i) =>
-        term ? this.terms.mayThrow(term.expr) : mayThrowAsWritten(parts[i])
+        term ? this.terms.mayThrow(term.expr, { ofCallee: true }) : mayThrowAsWritten(parts[i])
       );
       const decided = throwing < 0 ? terms : terms.slice(0, throwing);
       const known = decided.flatMap((term) => (term ? [term] : []));

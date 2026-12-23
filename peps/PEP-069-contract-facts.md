@@ -574,7 +574,7 @@ _Two additions to Wave 3._ A goal `a || b` is proven when either side is: a sear
 
 _A proof skips nothing that can throw._ `os[0].n > 0 || ok` throws for an empty `os` even when `ok` is true, because its left side
 comes first. So `a || b` is proven from `b` only where reading `a` can't throw. Reading a property of a value that may be missing can
-(an element, or the `o` of `o!.n`), and so can `range`, `BigInt`, the methods of a string and a predicate with a part the prover can't read. A
+(an element, or the `o` of `o!.n`), and so can `range`, `BigInt`, some methods of a string (`s.repeat(-1)`) and a predicate with a part the prover can't read. A
 `forall` over an array that may be missing (`rows[0]`) is proven only from another one over it.
 
 _The message_ of a failed `forall` is that of any condition; it doesn't name the element. Naming it would need a second pass over the
@@ -636,11 +636,21 @@ rules for a contract function's body (Wave 3), with these additions:
 
 - A function made in a place knows what is known there of names that nothing assigns, and what its own parameters' types
   say. A hoisted function knows only what holds at the start of its block, since it can be called from there.
-- A call is not reached after a `return`, a `throw`, an endless loop or a call that returns `never`, or
+- A call is not reached after a `return`, a `throw`, an endless loop or a call of a function that never returns, or
   in a branch that the facts exclude. It counts as unknown.
 - Code that another macro may rewrite is not judged: an unknown macro's arguments, a function or class with
   another macro on it. Nor is code the user opted out of typesugar, a JavaScript file, a file with no import or
   export, or one where an operator may be a macro's.
+
+_Which functions never return._ Those declared to return `never`, and those with no return type written whose body nothing
+leaves. The type of the call doesn't tell: `last([])` is `never` where `last<T>(xs: T[])` returns a `T`, and it returns.
+
+_What is sure to be there._ A name that takes its value from an element, a record or a `!` (`const s = ss[0]`) may hold
+`undefined`, so a proof of `s.length > 0 || ok` from `ok` alone keeps the check (Wave 5's rule, which looked only at
+the element itself). A parameter's type is believed. A call is judged as its function sees it, by the parameter's type.
+
+_What a contradiction is looked for in._ The new fact and those connected to it by a variable. The rest agreed before, and
+asking again made the time grow with the cube of the length of a `switch`.
 
 _Conditions that throw._ A condition of `o!.n > 0 && lo <= hi` may throw a `TypeError` before it gets to `lo <= hi`. That is not the
 callee's `PreconditionError`, so neither a part that can throw nor what follows it is used. A part that the prover

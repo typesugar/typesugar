@@ -24,23 +24,24 @@ interface Part {
 
 /** Is there no way for all of `facts` to be true? False when that can't be told. */
 export function contradict(facts: readonly TypeFact[]): boolean {
-  const parts = facts.flatMap((fact) => {
-    const expr = parsePredicate(fact.predicate);
-    return expr
-      ? conjuncts(simplified(expr, true)).map((e) => ({ expr: e, key: exprKey(e), fact }))
-      : [];
-  });
+  const parts = facts.flatMap(partsOf);
   const known = knownFrom(parts);
   if (!known) return true;
   // As the parts say it: `!(a || b)` is two facts, which the order rules read.
   const asFacts = parts.map(factOf);
-  if (proves(NEVER, asFacts)) return true;
   const others = (part: Part): TypeFact[] => asFacts.filter((_, i) => parts[i] !== part);
+  // The order rules read no `!==`, so a long list of them is left out of each question.
+  const ordered = parts.flatMap(({ expr }, i) => (isUnequal(expr) ? [] : [asFacts[i]]));
+  const literals = new Set(parts.flatMap(({ expr }) => (isUnequal(expr) ? [] : sizesIn(expr))));
+  if (proves(NEVER, ordered)) return true;
   const isRefuted = (part: Part): boolean => {
     // Without what this very part said of itself.
-    const value = valueOf(part.expr, { ...known, truths: without(known.truths, part) });
+    const value = valueOf(part.expr, { ...known, except: exprKey(asTruth(part.expr)[0]) });
     if (value && !value.value) return true;
-    return isBeyondOrder(part.expr) && proves(exprKey(simplified(part.expr, false)), others(part));
+    if (!isBeyondOrder(part.expr)) return false;
+    const goal = exprKey(simplified(part.expr, false));
+    if (!isUnequal(part.expr)) return proves(goal, others(part));
+    return mayBeEqual(part.expr, literals) && proves(goal, ordered);
   };
   if (parts.some(isRefuted)) return true;
 
@@ -51,6 +52,45 @@ export function contradict(facts: readonly TypeFact[]): boolean {
   return [choice.expr.left, choice.expr.right].every((side) =>
     contradict([...others(choice), { ...choice.fact, predicate: exprKey(side) }])
   );
+}
+
+/** What `fact` says, in parts. The same facts are asked about at each statement. */
+const partsRead = new WeakMap<TypeFact, readonly Part[]>();
+function partsOf(fact: TypeFact): readonly Part[] {
+  let parts = partsRead.get(fact);
+  if (!parts) {
+    const expr = parsePredicate(fact.predicate);
+    parts = expr
+      ? conjuncts(simplified(expr, true)).map((e) => ({ expr: e, key: exprKey(e), fact }))
+      : [];
+    partsRead.set(fact, parts);
+  }
+  return parts;
+}
+
+type Unequal = Expr & { readonly kind: "binary" };
+const isUnequal = (expr: Expr): expr is Unequal => expr.kind === "binary" && expr.op === "!==";
+
+/** The size of each number in `expr`. */
+function sizesIn(expr: Expr): number[] {
+  if (expr.kind === "num") return [Math.abs(expr.value)];
+  if (expr.kind === "unary") return sizesIn(expr.arg);
+  return expr.kind === "binary" ? [...sizesIn(expr.left), ...sizesIn(expr.right)] : [];
+}
+
+/**
+ * Could the order rules prove `left === right`, given the sizes of the numbers
+ * in the facts? They compare those and make no others, so `n === 7` takes a 7.
+ */
+function mayBeEqual({ left, right }: Unequal, sizes: ReadonlySet<number>): boolean {
+  return [
+    [left, right],
+    [right, left],
+  ].every(([side, other]) => {
+    const literal = literalValue(side);
+    if (!literal || other.kind === "binary") return true;
+    return typeof literal.value === "number" && sizes.has(Math.abs(literal.value));
+  });
 }
 
 /** Each `||` doubles the work. */
@@ -118,6 +158,8 @@ interface Known {
   readonly values: ReadonlyMap<string, Primitive>;
   /** Which expressions are true, and which false. */
   readonly truths: ReadonlyMap<string, boolean>;
+  /** One of `truths` that is not to be used. */
+  readonly except?: string;
 }
 
 /** Undefined when two parts say opposite things. */
@@ -125,7 +167,8 @@ function knownFrom(parts: readonly Part[]): Known | undefined {
   const values = new Map<string, Primitive>();
   const truths = new Map<string, boolean>();
   const set = <T>(map: Map<string, T>, key: string, value: T): boolean => {
-    if (map.has(key)) return Object.is(map.get(key), value);
+    // Not `Object.is`: `n === 0` and `n === -0` say the same.
+    if (map.has(key)) return map.get(key) === value;
     map.set(key, value);
     return true;
   };
@@ -150,12 +193,6 @@ function asTruth(expr: Expr): readonly [Expr, boolean] {
   if (expr.kind === "unary" && expr.op === "!") return [expr.arg, false];
   if (expr.kind === "binary" && expr.op === "!==") return [{ ...expr, op: "===" }, false];
   return [expr, true];
-}
-
-function without(truths: Known["truths"], { expr }: Part): Known["truths"] {
-  const rest = new Map(truths);
-  rest.delete(exprKey(asTruth(expr)[0]));
-  return rest;
 }
 
 // ---------------------------------------------------------------------------
@@ -183,7 +220,8 @@ function valueOf(expr: Expr, known: Known): Value | undefined {
   if (value) return value;
   const key = exprKey(expr);
   if (known.values.has(key)) return { value: known.values.get(key) };
-  return known.truths.has(key) && isBoolean(expr) ? { value: known.truths.get(key) } : undefined;
+  const isTold = known.truths.has(key) && key !== known.except && isBoolean(expr);
+  return isTold ? { value: known.truths.get(key) } : undefined;
 }
 
 function valueOfParts(expr: Expr, known: Known): Value | undefined {
