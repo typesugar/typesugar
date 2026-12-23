@@ -98,7 +98,8 @@ import type { TryDerive } from "./instance-fixes.js";
 import {
   DISCRIMINANT_HELP,
   sameTag,
-  sharedDiscriminant,
+  type Discriminant,
+  sharedDiscriminants,
   unionDiscriminant,
   unionMembers,
   unwrittenMembers,
@@ -498,6 +499,8 @@ interface MirrorTypes {
   self: ts.Type;
   /** Why no field tells all of the union's members apart, if none does. */
   unionProblem?: string;
+  /** The other fields that some code may switch on then ({@link sharedDiscriminants}). */
+  otherTags?: readonly Discriminant[];
 }
 
 /**
@@ -1101,10 +1104,35 @@ function generateDerivationCode(
   if (meta.kind === "product") {
     return strategy.deriveProduct(ctx, typeName, meta);
   }
-  if (meta.kind === "sum" && strategy.deriveSum) {
+  if (meta.kind !== "sum" || !strategy.deriveSum) return null;
+  try {
     return strategy.deriveSum(ctx, typeName, meta);
+  } catch (e) {
+    if (!isDerivationRefused(e) || !e.unionProblem) throw e;
+    // Members that share the value of one field may be right for another.
+    for (const other of otherwiseTagged(meta)) {
+      try {
+        return strategy.deriveSum(ctx, typeName, other);
+      } catch (again) {
+        if (!isDerivationRefused(again) || !again.unionProblem) throw again;
+      }
+    }
+    throw e;
   }
-  return null;
+}
+
+/** `meta` with each other field that its members may be told apart by. */
+function otherwiseTagged(meta: GenericMeta): GenericMeta[] {
+  const types = mirrorTypes.get(meta);
+  return (types?.otherTags ?? []).map(({ name, tags }) => {
+    const other: GenericMeta = {
+      ...meta,
+      discriminant: name,
+      variants: meta.variants?.map((v, i) => ({ ...v, tag: tags[i] })),
+    };
+    mirrorTypes.set(other, { ...types!, otherTags: undefined });
+    return other;
+  });
 }
 
 // ============================================================================
@@ -1498,7 +1526,8 @@ function extractMetaFromSymbol(
   if (type.isUnion()) {
     const unionTypes = unionMembers(typeChecker, type);
     const unique = unionDiscriminant(typeChecker, unionTypes);
-    const discriminant = "problem" in unique ? sharedDiscriminant(typeChecker, unionTypes) : unique;
+    const [discriminant, ...otherTags] =
+      "problem" in unique ? sharedDiscriminants(typeChecker, unionTypes) : [unique];
     if (!discriminant) return null;
 
     const variants = unionTypes.map((ut, i) => {
@@ -1523,6 +1552,7 @@ function extractMetaFromSymbol(
       variantTypes: [...unionTypes],
       self: type,
       unionProblem: "problem" in unique ? unique.problem : undefined,
+      otherTags,
     });
     return meta;
   }
@@ -1887,6 +1917,41 @@ function variantFields(ctx: MacroContext, vt: ts.Type, discriminant: string): Da
   ];
 }
 
+/** `fields` in the order `like` has them: members alike but for that need the same code. */
+function inOrderOf<F extends { readonly name: string }>(
+  fields: readonly F[],
+  like: readonly { readonly name: string }[]
+): F[] {
+  const place = new Map(like.map((f, i) => [f.name, i]));
+  const at = (f: F): number => place.get(f.name) ?? like.length;
+  return [...fields].sort((a, b) => at(a) - at(b));
+}
+
+/** The first of the union's `types` that has the same tag as the one at `index`. */
+function firstAlike(meta: GenericMeta, types: readonly ts.Type[], index: number): ts.Type {
+  return types[meta.variants!.findIndex((v) => v.tag === meta.variants![index].tag)];
+}
+
+/**
+ * The instance in scope for a union's member. None for members that share a
+ * tag when a derive made the instance of each: derived code for the fields
+ * can be the same, and calls to two instances can't.
+ */
+function memberInstanceRef(
+  ctx: MacroContext,
+  tc: TypeclassKey,
+  meta: GenericMeta,
+  types: readonly ts.Type[],
+  index: number
+): string | undefined {
+  const { tag } = meta.variants![index];
+  const alike = types.filter((_, i) => meta.variants![i].tag === tag);
+  const derived = (t: ts.Type): boolean =>
+    declaresDerive(ctx, t, fieldTypeclassRef(tc)) !== undefined;
+  if (alike.length > 1 && alike.every(derived)) return undefined;
+  return fieldInstanceRef(ctx, tc, types[index]);
+}
+
 /**
  * The `case`s of a sum derivation, one per tag, from the code for each member
  * after its `case …:`. Members that share a tag must have the same code.
@@ -2093,14 +2158,18 @@ registerBuiltinDerivation("Eq", {
       const vt = variantTypes[vi];
       // An Eq instance for the variant type in scope wins; otherwise compare
       // the variant's fields inline (no per-variant companion is generated).
-      const ref = fieldInstanceRef(ctx, STD_EQ, vt);
+      const ref = memberInstanceRef(ctx, STD_EQ, meta, variantTypes, vi);
       if (ref) {
         cases.push(`return ${ref}.equals(a as any, b as any);`);
         continue;
       }
       // The variant's fields, through locals of the variant's type, so each
       // comparison is type-checked (and array callbacks are typed).
-      const fields = [...variantFields(ctx, vt, disc), ...functionProperties(ctx, vt)];
+      const fieldsOf = (t: ts.Type) => [
+        ...variantFields(ctx, t, disc),
+        ...functionProperties(ctx, t),
+      ];
+      const fields = inOrderOf(fieldsOf(vt), fieldsOf(firstAlike(meta, variantTypes, vi)));
       const checks: string[] = [];
       for (const f of fields) {
         const c = eqExpr(ctx, f.type, accessField("__a", f), accessField("__b", f));
@@ -2235,13 +2304,14 @@ registerBuiltinDerivation("Hash", {
       const v = meta.variants[vi];
       const vt = variantTypes[vi];
       const seed = meta.variants.findIndex((m) => m.tag === v.tag) * 2654435761;
-      const ref = fieldInstanceRef(ctx, STD_HASH, vt);
+      const ref = memberInstanceRef(ctx, STD_HASH, meta, variantTypes, vi);
       if (ref) {
         cases.push(`return (${seed} ^ ${ref}.hash(a as any)) >>> 0;`);
         continue;
       }
       const steps: string[] = [];
-      for (const f of variantFields(ctx, vt, disc)) {
+      const like = variantFields(ctx, firstAlike(meta, variantTypes, vi), disc);
+      for (const f of inOrderOf(variantFields(ctx, vt, disc), like)) {
         const e = primitiveHashExpr(
           ctx.typeChecker.typeToString(f.type),
           accessField("(a as any)", f),
@@ -2313,6 +2383,8 @@ interface CloneGen {
   helperRefs: Map<string, number>;
   /** Helper name per type: discriminated unions, and types that contain themselves. */
   helperNames: Map<ts.Type, string>;
+  /** For a union's member, the first with the same tag: its fields come in that one's order. */
+  alike: Map<ts.Type, ts.Type>;
   /** Product types whose inline clone is being generated (recursion detection). */
   inProgress: ts.Type[];
   /** Names that a generated name must not shadow (the user file's identifiers). */
@@ -2670,10 +2742,39 @@ function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | un
   const checker = g.ctx.typeChecker;
   const members = unionMembers(checker, t);
   const unique = unionDiscriminant(checker, members);
-  const found = "problem" in unique ? sharedDiscriminant(checker, members, false) : unique;
-  if (!found) return undefined;
+  if (!("problem" in unique)) return cloneSwitch(g, t, path, members, unique).name;
+  let refused: string | undefined;
+  for (const shared of sharedDiscriminants(checker, members, false)) {
+    const before = {
+      helpers: [...g.helpers],
+      helperRefs: new Map(g.helperRefs),
+      helperNames: new Map(g.helperNames),
+      taken: new Set(g.taken),
+    };
+    const result = cloneSwitch(g, t, path, members, shared);
+    if (result.name) return result.name;
+    refused ??= result.problem ?? unique.problem;
+    Object.assign(g, before);
+  }
+  if (refused === undefined) return undefined;
+  throw new DerivationRefused(
+    `values of type '${checker.typeToString(t)}' can't be cloned: ${refused}, and the ` +
+      `members' fields are not cloned alike. ${DISCRIMINANT_HELP}`,
+    t === g.root ? refused : undefined
+  );
+}
+
+/** {@link cloneSumHelper} by the tags of `found`: no `name` if members that share one differ. */
+function cloneSwitch(
+  g: CloneGen,
+  t: ts.UnionType,
+  path: string,
+  members: readonly ts.Type[],
+  found: Discriminant & { readonly optional?: boolean }
+): { readonly name?: string; readonly problem?: string } {
+  const checker = g.ctx.typeChecker;
   // A value may lack the tag, so nothing can switch on it.
-  const untagged = "optional" in found && found.optional;
+  const untagged = found.optional === true;
   const disc = found.name;
   const name = cloneHelperName(g, t, path);
   g.helperNames.set(t, name);
@@ -2681,24 +2782,19 @@ function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | un
   const savedDepth = g.depth;
   g.depth = 0;
   const groups: Array<{ tags: string[]; body: string }> = [];
-  const tagged = new Set<string>();
   try {
     for (const [i, v] of members.entries()) {
       const tag = found.tags[i];
+      const first = untagged ? 0 : found.tags.indexOf(tag);
+      g.alike.set(v, members[first]);
       const vPath = untagged
         ? typeText
         : `Extract<${typeText}, { ${objKey(disc)}: ${JSON.stringify(tag)} }>`;
       const body = cloneProduct(g, v, "a", vPath);
       const group = groups.find((gr) => gr.body === body);
-      if (untagged ? !group && groups.length > 0 : group === undefined && tagged.has(tag)) {
-        const problem = "problem" in unique ? unique.problem : "";
-        throw new DerivationRefused(
-          `values of type '${checker.typeToString(t)}' can't be cloned: ${problem}, and the ` +
-            `members' fields are not cloned alike. ${DISCRIMINANT_HELP}`,
-          t === g.root ? problem : undefined
-        );
+      if (first < i && !(untagged ? group : group?.tags.includes(tag))) {
+        return untagged ? {} : { problem: sameTag(checker, disc, tag, members[first], v) };
       }
-      tagged.add(tag);
       if (!group) groups.push({ tags: [tag], body });
       else if (!group.tags.includes(tag)) group.tags.push(tag);
     }
@@ -2717,7 +2813,7 @@ function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | un
       ? `${signature} (${groups[0].body})`
       : `${signature} { switch (${access("a", disc)}) { ${cases} } }`,
   });
-  return name;
+  return { name };
 }
 
 /**
@@ -2865,7 +2961,8 @@ function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): str
     );
   }
   const props = dataProperties(ctx, t, false);
-  for (const p of [...props, ...symbolFields(ctx, t)]) {
+  const fieldsOf = (t: ts.Type) => [...dataProperties(ctx, t, false), ...symbolFields(ctx, t)];
+  for (const p of inOrderOf(fieldsOf(t), fieldsOf(g.alike.get(t) ?? t))) {
     // The copy has the class's prototype, which computes it.
     if (p.computed) continue;
     const acc = accessField(x, p);
@@ -2974,6 +3071,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
     helpers: [],
     helperRefs: new Map(),
     helperNames: new Map(),
+    alike: new Map(),
     inProgress: [],
     taken: identifiersOf(ctx.sourceFile),
     depth: 0,

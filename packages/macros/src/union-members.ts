@@ -284,28 +284,28 @@ export function sameTag(
 }
 
 /**
- * The string-literal field that divides `members` into the most groups, for a
- * union that {@link unionDiscriminant} finds nothing for. Code that switches
- * on it must be right for every member of a group. `optional`: a value may
- * lack the field, though its type doesn't say so without `strictNullChecks`;
- * undefined for one when `required`.
+ * The string-literal fields of all `members`, the one that divides them into
+ * the most groups first, for a union that {@link unionDiscriminant} finds
+ * nothing for. Code that switches on one must be right for every member of a
+ * group. `optional`: a value may lack the field, though its type doesn't say
+ * so without `strictNullChecks`; left out when `required`.
  */
-export function sharedDiscriminant(
+export function sharedDiscriminants(
   checker: ts.TypeChecker,
   members: readonly ts.Type[],
   required = true
-): (Discriminant & { readonly optional: boolean }) | undefined {
-  let best: (Discriminant & { readonly optional: boolean }) | undefined;
+): Array<Discriminant & { readonly optional: boolean }> {
+  const found: Array<Discriminant & { readonly optional: boolean }> = [];
   for (const field of members[0]?.getProperties() ?? []) {
     const tags = members.map((m) => stringLiteralField(checker, m, field, required));
     if (tags.includes(undefined)) continue;
-    if (best && new Set(tags).size <= new Set(best.tags).size) continue;
     const optional = members.some(
       (m) => (m.getProperty(field.name)!.flags & ts.SymbolFlags.Optional) !== 0
     );
-    best = { name: field.name, tags: tags as string[], optional };
+    found.push({ name: field.name, tags: tags as string[], optional });
   }
-  return best;
+  const groups = (d: Discriminant): number => new Set(d.tags).size;
+  return found.sort((a, b) => groups(b) - groups(a));
 }
 
 /** The value of `field` in `member` when it is a (`required`) string literal there. */

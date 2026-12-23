@@ -207,6 +207,61 @@ const result = [
     ).toEqual([true, false, false, true, false]);
   });
 
+  it("members that share a tag may list their fields in another order, or derive on their own", () => {
+    expect(
+      outcome(
+        "shared-order",
+        `interface A { kind: "held"; a: number[]; b: string; by: "x" }
+interface B { by: "y"; kind: "held"; b: string; a: number[] }
+/** @derive(Eq) */ interface C { kind: "sent"; from: "x"; n: number }
+/** @derive(Eq) */ interface D { kind: "sent"; from: "y"; n: number }
+/** @derive(Eq, Clone) */ type U = A | B | C | D;
+const b = (n: number): U => ({ by: "y", kind: "held", b: "", a: [n] });
+const d = (n: number, from: "x" | "y" = "y"): U => ({ kind: "sent", from, n });
+const from = b(1);
+const copy = U.Clone.clone(from);
+const result = [
+  U.Eq.equals(b(1), b(1)), U.Eq.equals(b(1), b(2)), U.Eq.equals(d(1), d(1)), U.Eq.equals(d(1), d(2)),
+  U.Eq.equals(d(1), d(1, "x")), copy, (copy as B).a === (from as B).a,
+];`
+      )
+    ).toEqual([true, false, true, false, false, { by: "y", kind: "held", b: "", a: [1] }, false]);
+  });
+
+  it("members that share a tag may be told apart by any field that does", () => {
+    expect(
+      outcome(
+        "shared-other-field",
+        `interface A1 { status: "x"; kind: "a"; ns: number[] }
+interface A2 { status: "y"; kind: "a"; ns: number[] }
+interface B1 { status: "x"; kind: "b"; s: string }
+interface B2 { status: "z"; kind: "b"; s: string }
+/** @derive(Eq, Clone) */ type U = A1 | A2 | B1 | B2;
+/** @derive(Clone) */ interface Doc { u: U; all: U[] }
+const a = (n: number): U => ({ status: "x", kind: "a", ns: [n] });
+const b = (s: string): U => ({ status: "x", kind: "b", s });
+const doc: Doc = { u: a(1), all: [a(2), b("s")] };
+const copy = Doc.Clone.clone(doc);
+const result = [
+  U.Eq.equals(a(1), a(1)), U.Eq.equals(a(1), a(2)), U.Eq.equals(b("1"), b("2")),
+  copy, (copy.all[0] as A1).ns === (doc.all[0] as A1).ns,
+];`
+      )
+    ).toEqual([
+      true,
+      false,
+      false,
+      {
+        u: { status: "x", kind: "a", ns: [1] },
+        all: [
+          { status: "x", kind: "a", ns: [2] },
+          { status: "x", kind: "b", s: "s" },
+        ],
+      },
+      false,
+    ]);
+  });
+
   it("a union may have a union as a member, and members in any form", () => {
     expect(
       outcome(
