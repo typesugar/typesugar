@@ -46,7 +46,6 @@
     "@typesugar/units": "workspace:*"
   },
   "devDependencies": {
-    "tsup": "^8.0.0",
     "vitest": "^3.0.0"
   },
   "files": [
