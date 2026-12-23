@@ -1464,6 +1464,39 @@ function filterMatches(
 }
 
 /**
+ * The in-scope instance of `tc` that TypeScript accepts where a `wanted` is
+ * asked for, among the instances {@link resolveInstance} can't compare: the
+ * scanner has no single type for `@impl Conv<number, string>`. Undefined when
+ * there is none, `"ambiguous"` (reported) when there are two.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): through
+ * {@link findScannedInScope}, which reads the live same-pass table too.
+ */
+export function findInstanceAcceptedAs(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  wanted: ts.Type,
+  at: ts.Node
+): ts.Expression | "ambiguous" | undefined {
+  const checker = ctx.typeChecker;
+  const hit = findScannedInScope(ctx, ({ forType, origin, ...inst }) => {
+    if (forType || !origin || isSyntheticNode(origin) || !isSameTypeclass(inst, tc)) return false;
+    const type = checker.getTypeAtLocation(origin);
+    return !(type.flags & ts.TypeFlags.Any) && checker.isTypeAssignableTo(type, wanted);
+  });
+  if (isAmbiguous(hit)) {
+    reportAmbiguousScopeHits(ctx, at, tc.name, checker.typeToString(wanted), hit.ambiguous);
+    return "ambiguous";
+  }
+  // Another module's non-exported instance can't be named from here.
+  if (!hit || hit.exported === false) return undefined;
+  const { exportName } = hit.instance;
+  return hit.specifier
+    ? buildImportedReference(ctx, exportName, hit.specifier)
+    : buildModuleReferenceAt(ctx, exportName, at);
+}
+
+/**
  * Build the expression a macro should emit to reference a resolved instance
  * from `ctx.sourceFile`:
  *

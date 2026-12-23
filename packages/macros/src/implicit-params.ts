@@ -42,7 +42,7 @@ const IMPLICIT_PACKAGES: ReadonlySet<string | undefined> = new Set([
   "@typesugar/typeclass",
 ]);
 
-function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
+function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0): boolean {
   const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
   const decls = target.declarations ?? [];
   if (decls.length === 0) {
@@ -56,14 +56,47 @@ function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
       IMPLICIT_PACKAGES.has(packageNameOfSpecifier(from.text))
     );
   }
-  if (target.name !== "implicit") return false;
-  const file = decls[0].getSourceFile();
-  // `declare function implicit<T>(): T;` in a source file has no code of its
-  // own to run, so it can only stand for typesugar's.
-  if (!file.isDeclarationFile && decls.every((d) => ts.isFunctionDeclaration(d) && !d.body)) {
-    return true;
+  const forwarded = decls.length === 1 && depth < 5 ? forwardedCallee(decls[0]) : undefined;
+  if (forwarded && !isSyntheticNode(forwarded)) {
+    const to = checker.getSymbolAtLocation(forwarded);
+    return to !== undefined && isImplicitSymbol(checker, to, depth + 1);
   }
-  return IMPLICIT_PACKAGES.has(packageNameOfSourceFile(file));
+  if (target.name !== "implicit") return false;
+  return (
+    IMPLICIT_PACKAGES.has(packageNameOfSourceFile(decls[0].getSourceFile())) ||
+    decls.every(isAmbientStandIn)
+  );
+}
+
+/** `real` in `const implicit = real` and `function implicit<T>(): T { return real<T>(); }`. */
+function forwardedCallee(decl: ts.Declaration): ts.Identifier | undefined {
+  const value = ts.isVariableDeclaration(decl) ? decl.initializer : decl;
+  if (!value || ts.isIdentifier(value)) return value;
+  if (!ts.isFunctionDeclaration(value) && !ts.isArrowFunction(value)) return undefined;
+  let returned: ts.Node | undefined = value.body;
+  if (returned && ts.isBlock(returned)) {
+    const [first] = returned.statements;
+    returned = first && ts.isReturnStatement(first) ? first.expression : undefined;
+  }
+  return returned && ts.isCallExpression(returned) && ts.isIdentifier(returned.expression)
+    ? returned.expression
+    : undefined;
+}
+
+/**
+ * A declaration that says `implicit` exists but gives no module that has it
+ * (`declare function implicit<T>(): T;`, or a global in a `.d.ts`): nothing
+ * could run there, so it can only stand for typesugar's.
+ */
+function isAmbientStandIn(decl: ts.Declaration): boolean {
+  const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+  if (ts.isModuleBlock(statement.parent)) {
+    return (statement.parent.parent.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
+  }
+  const file = decl.getSourceFile();
+  return file.isDeclarationFile
+    ? !ts.isExternalModule(file)
+    : (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0;
 }
 
 const implicitNames = new WeakMap<ts.SourceFile, ReadonlySet<string>>();

@@ -8,5 +8,5 @@
 - A nested call gets the enclosing function's instance only for the same type. Two functions that both name their type parameter `A` used to share it, so `inner({ v: 42 })` could print a number with a `Show<string>`.
 - An instance for another module's type of the same name is no longer used. The call is TS9001, or TS9009 when the instance can be derived.
 - A call that gives TypeScript nothing to infer the type from (`empty()` for `empty<A>(M: Monoid<A> = implicit())`) is TS9001 for `unknown`. Write `empty<A>()`.
-- A function of your own called `implicit` runs as written.
-- A call whose implicit parameter can't be filled is an error at the call: the parameter's type is not a typeclass applied to a type, or a spread argument has an unknown length.
+- A function of your own called `implicit` runs as written, unless it only forwards to typesugar's.
+- Two kinds of call that can't be filled are errors at the call: the parameter's type is not a typeclass applied to a type, or a spread argument of unknown length leaves two or more parameters open.

@@ -87,6 +87,40 @@ describe.skipIf(!fs.existsSync(cliPath))("companions under isolatedDeclarations"
     return { status: r.status, output: r.stdout + r.stderr, outDir: path.join(dir, outDir) };
   }
 
+  it("an annotation that would mean something else in the namespace is not copied", () => {
+    // `Eq` would be the companion itself, and `base` the namespace's own export.
+    const source = `import "typesugar/required";
+import { Eq } from "./eq.js";
+export interface P { x: number }
+/** @impl Eq<P> */
+export const eqP: typeof Eq.forX = Eq.forX;
+
+/** @typeclass */
+export interface Show<A> { show(a: A): string }
+const base = { show: (a: { y: number }): string => "" + a.y };
+export interface Q { y: number }
+export namespace Q { export const base = 5; }
+/** @impl Show<Q> */
+export const showQ: typeof base = base;
+`;
+    fs.writeFileSync(
+      path.join(dir, "src", "eq.ts"),
+      `export interface Eq<A> { eq(a: A, b: A): boolean }
+export const Eq = {
+  forX: { eq: (a: { x: number }, b: { x: number }): boolean => a.x === b.x },
+};
+`
+    );
+    fs.writeFileSync(path.join(dir, "src", "typeof.ts"), source);
+    try {
+      const r = build(false);
+      expect(r.status, r.output).toBe(0);
+    } finally {
+      fs.rmSync(path.join(dir, "src", "typeof.ts"));
+      fs.rmSync(path.join(dir, "src", "eq.ts"));
+    }
+  });
+
   it("build, with the declarations they have without the option, and run", async () => {
     const isolated = build(true);
     expect(isolated.status, isolated.output).toBe(0);

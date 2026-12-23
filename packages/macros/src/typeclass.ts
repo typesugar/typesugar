@@ -1093,7 +1093,8 @@ function generateCompanionConst(
  * A copy of an instance's annotation for its companion, in the namespace
  * merged with `host`. Undefined (the type is inferred, as TypeScript would
  * without it) when a copy could mean something else there: a union, which the
- * initializer narrows, or a name that an export of that namespace shadows.
+ * initializer narrows, a type that an export of that namespace shadows, or
+ * `typeof x`, where `x` could be such an export or the companion itself.
  */
 function companionAnnotation(
   ctx: MacroContext,
@@ -1107,10 +1108,11 @@ function companionAnnotation(
     if (!isSyntheticNode(type) && checker.getTypeFromTypeNode(type).isUnion()) return undefined;
     const inside = checker.getSymbolAtLocation(host.name)?.exports;
     const typeLike = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
-    const shadowed = (n: ts.Node): boolean =>
-      ts.isIdentifier(n)
-        ? ((inside?.get(n.escapedText)?.flags ?? 0) & typeLike) !== 0
-        : ts.forEachChild(n, (c) => shadowed(c) || undefined) === true;
+    const shadowed = (n: ts.Node): boolean => {
+      if (ts.isTypeQueryNode(n)) return true;
+      if (ts.isIdentifier(n)) return ((inside?.get(n.escapedText)?.flags ?? 0) & typeLike) !== 0;
+      return ts.forEachChild(n, (c) => shadowed(c) || undefined) === true;
+    };
     return shadowed(type) ? undefined : cloneWithoutPositions(type);
   } catch (e) {
     ctx.reportWarning(

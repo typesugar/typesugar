@@ -131,6 +131,55 @@ export const r = [one(1), alias(1)];
     expect(r).toEqual(["nums:1", "nums:2"]);
   });
 
+  it("an explicit type argument, for a typeclass the host can't resolve", () => {
+    const r = results(`import { implicit } from "typesugar";
+import type { Monoid } from "not-installed";
+/** @impl Monoid<number> */
+export const sum: Monoid<number> = { empty: 0 };
+function empty<A>(M: Monoid<A> = implicit()): A { return M.empty; }
+export const r = empty<number>();
+`);
+    expect(r).toBe(0);
+  });
+
+  it("a typeclass with two type parameters", () => {
+    const r = results(`${HEAD}
+interface Conv<A, B> { conv(a: A): B }
+/** @impl Conv<number, string> */
+export const text: Conv<number, string> = { conv: (a) => "text:" + a };
+/** @impl Conv<number, boolean> */
+export const truthy = { conv: (a: number) => a !== 0 };
+function conv<A, B>(a: A, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+function both<A, B, C>(a: A, X: Conv<A, B> = implicit(), Y: Conv<A, C> = implicit()): [B, C] {
+  const b: B = conv(a), c: C = conv(a);
+  return [b, c];
+}
+const s: string = conv(1);
+export const r = [s, conv<number, boolean>(1), both<number, string, boolean>(2)];
+`);
+    expect(r).toEqual(["text:1", true, ["text:2", true]]);
+  });
+
+  it("a typeclass over a generic type named without its arguments", () => {
+    const r = results(`import { implicit } from "typesugar";
+interface Box<T> { value: T }
+interface Pair<T> { a: T; b: T }
+/** @typeclass */
+interface Mapper<F> { map<A, B>(fa: F<A>, f: (a: A) => B): F<B> }
+/** @impl Mapper<Box> */
+export const mapBox = { map: (fa: any, f: any) => ({ value: f(fa.value) }) };
+/** @impl Mapper<Pair> */
+export const mapPair = { map: (fa: any, f: any) => ({ a: f(fa.a), b: f(fa.b) }) };
+function lift<F>(fa: any, M: Mapper<F> = implicit()) { return M.map(fa, (x: number) => x + 1); }
+function pair(p: Pair<number>, M: Mapper<Pair> = implicit()) { return M.map(p, (x) => x + 1); }
+function both(b: Box<number>, p: Pair<number>, M: Mapper<Box> = implicit()) {
+  return [M.map(b, (x) => x + 1), pair(p)];
+}
+export const r = [lift<Box>({ value: 1 }), ...both({ value: 1 }, { a: 1, b: 2 })];
+`);
+    expect(r).toEqual([{ value: 2 }, { value: 2 }, { a: 2, b: 3 }]);
+  });
+
   it("a typeclass reached through a namespace import", () => {
     const r = results(`${HEAD}import type * as T from "./show";
 function f<A>(a: A, S: T.Show<A> = implicit()): string { return S.show(a); }
@@ -237,7 +286,16 @@ export const r = f(...args);
     expect(r).toBe("mine:1");
   });
 
-  it("a spread of unknown length is an error", () => {
+  it("a spread that may pass the instance itself", () => {
+    const r = results(`${HEAD}
+const o = { f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); } };
+const wrap = (...args: [number, Show<number>?]): string => o.f(...args);
+export const r = [wrap(1), wrap(2, { show: () => "mine" })];
+`);
+    expect(r).toEqual(["num:1", "mine"]);
+  });
+
+  it("a spread that leaves two or more parameters open is an error", () => {
     const t = transform({
       "main.ts": `${HEAD}
 function f(a: number, b?: number, S: Show<number> = implicit()): string { return S.show(a); }
@@ -259,6 +317,34 @@ function outer<A>(a: A, S: Show<A> = given()): string { return f(a); }
 export const r = [f(1), g(2), outer(3), outer(4, { show: (a) => "mine:" + a })];
 `);
     expect(r).toEqual(["num:1", "num:2", "num:3", "mine:4"]);
+  });
+
+  it.each([
+    ["an ambient function", "declare function implicit<T = any>(): T;"],
+    ["an ambient const", "declare const implicit: <T>() => T;"],
+    ["a function that calls it", "function implicit<T>(): T { return given<T>(); }"],
+    ["a const that names it", "const implicit = given;"],
+  ])("%s is", (_what, declaration) => {
+    const r = results(`import { implicit as given } from "typesugar";
+import type { Show } from "./show";
+/** @impl Show<number> */
+export const showNumber: Show<number> = { show: (a) => "num:" + a };
+${declaration}
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export const r = f(1);
+`);
+    expect(r).toBe("num:1");
+  });
+
+  it("a global declared in the project's .d.ts is", () => {
+    const r = results(
+      `${HEAD.replace(`import { implicit } from "typesugar";\n`, "")}
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export const r = f(1);
+`,
+      { "globals.d.ts": "declare function implicit<T = any>(): T;\n" }
+    );
+    expect(r).toBe("num:1");
   });
 
   it("a function of the file's own with that name isn't", () => {
