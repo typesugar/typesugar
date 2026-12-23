@@ -16,6 +16,7 @@ export function moduleSpecifiersIn(file: ts.SourceFile): readonly ts.StringLiter
   const known = specifiersIn.get(file);
   if (known) return known;
   const found: ts.StringLiteralLike[] = [];
+  const isJs = /\.[cm]?jsx?$/.test(file.fileName);
   // Explicit stack, not recursion: a deeply nested expression (e.g. a
   // 10k-term `1 + 1 + ...` chain) would overflow the call stack.
   const stack: ts.Node[] = [file];
@@ -27,6 +28,8 @@ export function moduleSpecifiersIn(file: ts.SourceFile): readonly ts.StringLiter
     ts.forEachChild(node, (child) => {
       children.push(child);
     });
+    // In JavaScript the types are in the comments: `@type {import("./t").T}`, `@import`.
+    if (isJs) children.push(...((node as { jsDoc?: readonly ts.JSDoc[] }).jsDoc ?? []));
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
   }
   specifiersIn.set(file, found);
@@ -34,7 +37,9 @@ export function moduleSpecifiersIn(file: ts.SourceFile): readonly ts.StringLiter
 }
 
 function specifierOf(node: ts.Node): ts.Node | undefined {
-  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return node.moduleSpecifier;
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node) || ts.isJSDocImportTag(node)) {
+    return node.moduleSpecifier;
+  }
   if (ts.isExternalModuleReference(node)) return node.expression;
   if (ts.isImportTypeNode(node)) {
     return ts.isLiteralTypeNode(node.argument) ? node.argument.literal : undefined;
@@ -52,8 +57,9 @@ export function declaresForOthers(file: ts.SourceFile): boolean {
   const { commonJsModuleIndicator } = file as { commonJsModuleIndicator?: ts.Node } & ts.SourceFile;
   if (commonJsModuleIndicator || file.fileName.endsWith(".json")) return false;
   const isPart = (s: ts.Statement): boolean =>
-    ts.isModuleDeclaration(s) &&
-    (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0);
+    ts.isNamespaceExportDeclaration(s) || // `export as namespace Lib`
+    (ts.isModuleDeclaration(s) &&
+      (ts.isStringLiteral(s.name) || (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0));
   return !ts.isExternalModule(file) || file.statements.some(isPart);
 }
 

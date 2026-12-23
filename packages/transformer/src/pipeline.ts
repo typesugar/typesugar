@@ -6,6 +6,7 @@
  */
 
 import * as ts from "typescript";
+import * as fs from "fs";
 import * as path from "path";
 import {
   globalExpansionTracker,
@@ -2535,8 +2536,14 @@ export class TransformationPipeline {
 
   private getContentHash(fileName: string, fresh = false): string | undefined {
     // Check cache first
-    const cached = fresh ? undefined : this.contentHashes.get(fileName);
-    if (cached) return cached;
+    const cached = this.contentHashes.get(fileName);
+    if (cached && !fresh) return cached;
+    // Many files may each depend on all the others, so one that is as it was
+    // isn't read again for every one of them.
+    const stamp = fresh ? this.stampOf(fileName) : undefined;
+    if (cached && stamp !== undefined && this.hashed.get(fileName) === `${stamp} ${cached}`) {
+      return cached;
+    }
 
     // Compute and cache
     const content = this.customReadFile(fileName);
@@ -2544,7 +2551,25 @@ export class TransformationPipeline {
 
     const hash = hashContent(content);
     this.contentHashes.set(fileName, hash);
+    if (stamp === undefined) this.hashed.delete(fileName);
+    else this.hashed.set(fileName, `${stamp} ${hash}`);
     return hash;
+  }
+
+  /** The {@link stampOf} and the hash of each file as last read afresh. */
+  private readonly hashed = new Map<string, string>();
+
+  /**
+   * What the file system says of a file, which differs once it has been written.
+   * Undefined where that proves nothing: for a host's own `readFile` (an editor's
+   * buffers), and for a file written so recently that another write could get the
+   * same time.
+   */
+  private stampOf(fileName: string): string | undefined {
+    if (this.customReadFile !== ts.sys.readFile) return undefined;
+    const stat = fs.statSync(fileName, { throwIfNoEntry: false });
+    if (!stat || Date.now() - Math.max(stat.mtimeMs, stat.ctimeMs) < 2000) return undefined;
+    return `${stat.mtimeMs} ${stat.ctimeMs} ${stat.size} ${stat.ino}`;
   }
 
   /**
