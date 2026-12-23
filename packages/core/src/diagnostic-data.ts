@@ -475,7 +475,7 @@ export function removeImportEdit(
   const file = sf.fileName;
   if (elements.length === 1) {
     if (clause.name) return undefined;
-    const removal = removeStatementEdits(sf, [clause.parent])?.[0];
+    const removal = removeStatementEdits(sf, [clause.parent as ts.ImportDeclaration])?.[0];
     if (!removal || sf.statements.some((s) => s !== clause.parent && makesModule(s))) {
       return removal;
     }
@@ -561,7 +561,10 @@ export function removeStatementEdits(
   return runs.map(({ start, end, first, last }) => {
     const edit = removeRunEdit(sf, start, end);
     const list = (first.parent as Partial<ts.BlockLike>).statements ?? ts.factory.createNodeArray();
-    const before = list.slice(0, list.indexOf(first)).findLast((s) => !removed.has(s));
+    const before = list
+      .slice(0, list.indexOf(first))
+      .filter((s) => !removed.has(s))
+      .at(-1);
     const after = list.slice(list.indexOf(last) + 1).find((s) => !removed.has(s));
     // Without a semicolon of its own, the statement before would go on in the next.
     const joins =

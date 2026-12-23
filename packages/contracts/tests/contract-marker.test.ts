@@ -140,14 +140,24 @@ describe("the marker @contract", () => {
     expect(warning.fixes.map((f) => f.safe)).toEqual([false]);
   });
 
-  it("goes from a method as a tag, and from each import", () => {
-    const method = half("er").replace("export function ", "");
+  it("goes from each import", () => {
     same(
       check(
-        `${MARKER}import { contract as c } from "@typesugar/contracts";\nexport class A {\n  /** @contract */\n  ${method}}\n@contract\n${half()}@c\n${half("2")}`,
-        `${SYNTAX}export class A {\n  ${method}}\n${half()}${half("2")}`
+        `${MARKER}import { contract as c } from "@typesugar/contracts";\n@contract\n${half()}@c\n${half("2")}`,
+        `${SYNTAX}${half()}${half("2")}`
       )
     );
+  });
+
+  it("goes from a method, where a tag did nothing", () => {
+    const method = `${half("er").replace("export function ", "")}}\n`;
+    const [before, after] = [
+      `/** @contract */\n${half()}export class A {\n  /** @contract */\n  ${method}`,
+      `${half()}export class A {\n  ${method}`,
+    ];
+    same(check(SYNTAX + before, SYNTAX + after));
+    // With the import that the function needs, the method has a contract as well.
+    check(before, `${SYNTAX}\n${after}`, false);
   });
 
   it("is not what the blocks alone are, or another package's decorator", () => {

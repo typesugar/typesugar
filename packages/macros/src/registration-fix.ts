@@ -67,6 +67,13 @@ function isImport(declaration: ts.Declaration | undefined): boolean {
   );
 }
 
+/** Something that gives methods, and the names that say where in the file: `now`, and with the fix. */
+interface Provider {
+  provider: LocalExtensionDeclaration;
+  now: ts.Node;
+  then: ts.Node;
+}
+
 /** Tags what each call of `name` in the file registers, and deletes the calls. */
 function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix | undefined {
   if (!isProgramFile(ctx)) return undefined;
@@ -74,8 +81,7 @@ function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix |
   const tags = new Map<ts.Node, FixEdit>();
   const removed = new Set<ts.Node>();
   const calls: ts.Statement[] = [];
-  // The providers a call can use, each with the name that says where it is found then.
-  const providers: Array<{ provider: LocalExtensionDeclaration; now: ts.Node; then: ts.Node }> = [];
+  const providers: Provider[] = [];
   for (const provider of localExtensionDeclarations(sourceFile)) {
     const { registeredBy, registeredAs, name: arg } = provider;
     if (registeredBy && !isTypesugarRegistrationCallee(typeChecker, registeredBy, registeredAs!)) {
@@ -84,7 +90,7 @@ function registrationFix(ctx: MacroContext, name: Registration): DiagnosticFix |
     const declaration = declarationOf(ctx, arg);
     // The call does nothing: a file gets another file's extensions from its imports.
     const isImported = isImport(declaration);
-    const entry = { provider, now: arg, then: arg };
+    const entry: Provider = { provider, now: arg, then: arg };
     if (!isImported) providers.push(entry);
     if (!registeredBy || registeredAs !== name || !declaration) continue;
     if (!isImported) {

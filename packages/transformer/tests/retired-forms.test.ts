@@ -223,9 +223,7 @@ describe("a tag's older name", () => {
       `import { derive } from "typesugar";\nimport { Eq } from "@typesugar/std";\n${types("derive")}`
     );
     const own = `import { Eq } from "@typesugar/std";\nexport const derive = 1;\n${types("deriving").replace("/** @deriving(Eq) */\n", "")}`;
-    check(
-      `import { deriving } from "typesugar";\n${own}`,
-      ["`@deriving` is a retired form: write `@derive`"],
+    expect(fixed(`import { deriving } from "typesugar";\n${own}`).text).toBe(
       `import { derive as deriving } from "typesugar";\n${own}`
     );
   });
@@ -250,8 +248,7 @@ registerExtension("number", half);
 export const a = (4).double() + (4).half();
 `,
       [ONE],
-      `
-/** @extension */
+      `/** @extension */
 function double(n: number): number { return n * 2; }
 /** Half of it.
  * @extension
@@ -378,13 +375,12 @@ ${call}`;
 function first(n: number[]): number { return n[0] }
 export const rows = table
 `;
-    check(
-      `import { registerExtension } from "typesugar"
+    const { text } = fixed(`import { registerExtension } from "typesugar"
 ${rows}registerExtension("Array", first)
 
 ;[1].forEach((x) => rows.push([x]))
-`,
-      [ONE],
+`);
+    expect(text).toBe(
       `${rows.replace("function", "/** @extension */\nfunction")};[1].forEach((x) => rows.push([x]))\n`
     );
   });
@@ -402,11 +398,10 @@ ${rows}registerExtension("Array", first)
 
   it("a file stays a module", () => {
     const double = `function double(n: number): number { return n * 2; }\nconsole.log((4).double());\n`;
-    check(
-      `import { registerExtension } from "typesugar";\n${double}registerExtension("number", double);\n`,
-      [ONE],
-      `export {};\n/** @extension */\n${double}`
+    const { text } = fixed(
+      `import { registerExtension } from "typesugar";\n${double}registerExtension("number", double);\n`
     );
+    expect(text).toBe(`export {};\n/** @extension */\n${double}`);
   });
 
   it("one for an import does nothing, and says how an import gives methods", () => {

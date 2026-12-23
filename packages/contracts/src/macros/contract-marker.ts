@@ -64,7 +64,8 @@ function removeMarkersFix(ctx: MacroContext): DiagnosticFix | undefined {
   const tags = tagsNamed(sourceFile, "contract");
   const marked = new Set<ts.Node>([
     ...decorators.map((d) => d.parent),
-    ...tags.map((t) => t.parent.parent),
+    // On a class member the tag does nothing.
+    ...tags.map((t) => t.parent.parent).filter((node) => !ts.isClassElement(node)),
   ]);
 
   const edits: FixEdit[] = decorators.map((d) => {
