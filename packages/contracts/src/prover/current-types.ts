@@ -59,6 +59,14 @@ export class CurrentTypes {
     return [checker.getTypeAtLocation(node)];
   }
 
+  /** The one type that `e` is declared with, whatever a test on the way to it said. */
+  declared(e: ts.Expression): ts.Type | undefined {
+    const node = unwrap(e);
+    const variable = ts.isIdentifier(node) && variableOf(this.checker, node);
+    const types = variable ? [this.checker.getTypeOfSymbol(variable)] : this.of(node);
+    return types.length === 1 ? types[0] : undefined;
+  }
+
   /** What `e.name` may read: a property for each type of `e` that has one. */
   propertiesOf(node: ts.PropertyAccessExpression): readonly ts.Symbol[] {
     if (!ts.isIdentifier(node.name)) {

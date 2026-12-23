@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 4 implemented
+**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 5 implemented
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -153,20 +153,22 @@ time but never becomes a fact (Wave 3).
 Removing a check trusts everything the proof used. Today the trust is implicit. Each fact gets a
 `source`, carried through `ProofStep.usedFacts` (`prover/certificate.ts`):
 
-| Source                    | Trusted to hold because                                                                                                                            | Fails when                                                                                                                                                    |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`       | the value was built by a checked constructor or `unsafeRefine`, and cannot have changed since: it is a primitive, or its type is `@frozen` (below) | one of the unchecked routes below was used, a constructor of a `@frozen` type does not freeze, or a JavaScript caller passes it                               |
-| `object-state` (Wave 3)   | reading a property or element twice with no effect in between gives the same value                                                                 | the property is a getter behind a plain-looking type, or the object is a `Proxy`                                                                              |
-| `body` (Wave 3)           | control flow or a check that ran, about stable names only                                                                                          | never, if the prover is right                                                                                                                                 |
-| `callee-ensures` (Wave 4) | the callee's check is emitted or proven                                                                                                            | the callee is replaced at run time (a static method patched from a third file, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies |
-| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                                                                                                                | the rule is unsound                                                                                                                                           |
-| `plugin:<name>`           | a `registerProverPlugin` prover                                                                                                                    | the plugin is unsound                                                                                                                                         |
+| Source                     | Trusted to hold because                                                                                                                            | Fails when                                                                                                                                                       |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`        | the value was built by a checked constructor or `unsafeRefine`, and cannot have changed since: it is a primitive, or its type is `@frozen` (below) | one of the unchecked routes below was used, a constructor of a `@frozen` type does not freeze, or a JavaScript caller passes it                                  |
+| `object-state` (Wave 3)    | reading a property or element twice with no effect in between gives the same value                                                                 | the property is a getter behind a plain-looking type, the object is a `Proxy`, or (Wave 5) an array's class has an iterator of its own behind a plain array type |
+| `refined-element` (Wave 5) | the `@frozen` type of an array parameter says that each element was built by a checked constructor                                                 | an element was changed through a wider alias, or was a hole, before the frozen array was made; one of the unchecked routes below was used                        |
+| `body` (Wave 3)            | control flow or a check that ran, about stable names only                                                                                          | never, if the prover is right                                                                                                                                    |
+| `callee-ensures` (Wave 4)  | the callee's check is emitted or proven                                                                                                            | the callee is replaced at run time (a static method patched from a third file, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies    |
+| `custom-rule:<name>`       | a rule from `registerAlgebraicRule`                                                                                                                | the rule is unsound                                                                                                                                              |
+| `plugin:<name>`            | a `registerProverPlugin` prover                                                                                                                    | the plugin is unsound                                                                                                                                            |
 
 A fact about a property or an element carries `object-state` as well as the source it came from.
 
 **Mutation.** A refined type describes the value when it was checked. A primitive cannot change
 afterwards; an object or array can, with no cast (`xs.pop()` on a `NonEmptyArray`), and an alias can
 change it before the function is even called. So a refinement of a mutable value gives no facts at all,
+and neither does the refined type of an array's elements (Wave 5),
 unless its type says `@frozen`: every constructor freezes its values, as `Vec`'s do. Freezing is
 shallow, so such a type gives only the facts about the value's own properties (`$.length`, not
 `$.items.length`), and only where those hold primitives: `r.start.setTime(0)` moves a frozen range's
@@ -507,12 +509,11 @@ function normalise(weights: readonly number[]): number[] {
 }
 ```
 
-- **Run time.** Expression macros, recognised by symbol (imported from `@typesugar/contracts`,
-  renames allowed). `forall(xs, (x) => P(x))` expands to `xs.findIndex((x) => !P(x)) === -1` and `exists`
-  to `xs.findIndex((x) => P(x)) !== -1`. `every` would be wrong: it skips the holes in a sparse array, so
-  `[, 5].every((x) => x >= 0)` is true while `for…of` yields `undefined`; `findIndex` visits them. The
-  `range(lo, hi)` forms become a counted loop built with `ts.factory`. The predicate must be pure
-  (Wave 1). A check over an array costs O(n) per call; the guide says so beside the example.
+- **Run time.** Ordinary functions, exported by `@typesugar/contracts`. They read every index from 0 up to
+  the length, so a hole in a sparse array counts as `undefined`, as `for…of` reads it. `every` would be wrong:
+  it skips holes, so `[, 5].every((x) => x >= 0)` is true. `range(lo, hi)` is the integers from `lo` up to
+  `hi`. The predicate must be pure (Wave 1). A check over an array costs O(n) per call; the guide says so
+  beside the example.
 - **As a fact.** `forall(xs, (x) => P(x))` gives `P(e)` for an element `e` read as:
   - the binding of `for (const e of xs)`;
   - `xs[i]` with `i` proven an integer in `[0, xs.length)`. This covers a `const` index; a counted
@@ -522,12 +523,67 @@ function normalise(weights: readonly number[]): number[] {
   body has an effect, and it carries `object-state`.
 
 - **As a goal.** `forall(xs, (x) => P(x))` is proven when `P(x)` follows from the facts of `xs`'s
-  element type (`readonly Positive[]` gives `x > 0`, with `object-state`), or from another `forall` fact
+  element type when `xs` is `@frozen` (`Vec<Positive, 3>` gives `x > 0`, with `refined-element`), or from another `forall` fact
   over the same `xs`. `exists` as a goal is rarely provable and is usually a runtime check.
-- **In the prover.** Facts are strings today (`TypeFact.predicate`, parsed by `prover/expr.ts`), so a
-  `forall` fact is recognised from the AST when the fact is collected (resolving the callee symbol) and
-  stored as a quantifier node in the parsed form, never matched by its printed name. Quantified
-  conditions are not written to the `.d.ts`: summaries cover primitives only (Wave 4).
+- **In the prover.** Facts are strings (`TypeFact.predicate`, parsed by `prover/expr.ts`), so a `forall` is
+  recognised from the AST when the fact is collected (resolving the callee symbol). It is stored under a name
+  of its own, with what it says of an element, and never matched by its printed name. Quantified conditions are
+  not written to the `.d.ts`: summaries cover primitives only (Wave 4).
+
+**Decided while building.**
+
+_Functions, not macros._ A macro would expand to `xs.findIndex(...)`, which a subclass can override with one that lies or
+has effects, and the prover would then rely on it. One function gives the meaning the prover assumes, with or without
+the transformer. It also works under any name with nothing to expand, and for `result`, which has no type
+in the source: the element type is `any` where there is nothing to infer it from. It costs about 1.5 ns per element where `findIndex` or a loop in place costs about 0.95 (1,000 numbers, Node).
+
+_What they accept._ A `range`, or anything with a length and indexes: an array, a tuple, a typed array or a string.
+A `Map` that reaches one through the untyped `result` throws a `TypeError`: read as an array of no elements, it would pass every
+`forall`. A `range` has only integers (`range(0.5, 3)` is 1 and 2), is empty unless `lo < hi`, and throws a `RangeError` for a
+bound past the safe integers, where the loop would never end.
+
+_Which quantifiers give facts._
+
+- The predicate is an arrow function or a function expression written in the call, that only returns an expression. It has at
+  most two plain parameters, and is not `async` or a generator (their results are always truthy).
+- The array is declared an array or a tuple, or one that a type only adds properties to, such as `NonEmptyArray` or `Vec`.
+  A type that declares an iterator or an element of its own (`number[] & { get 0(): number }`) gives nothing.
+  One of a class that extends `Array` gives nothing. An array of `any` given to a predicate that says `(x: number)` gives nothing.
+- A `forall` over a `range` proves only the same condition again, and so does an `exists`. The opposite of a `forall` gives nothing.
+- A `forall` whose predicate has a part the prover can't read (`x.toFixed(2) !== "1.00"`) still gives the other parts.
+  One that calls a function of the user's gives nothing, `@pure` or not: such a call is an effect (Wave 3).
+
+_When a `forall` fact ends._ With the next effect, or when a variable that its predicate names is assigned. A predicate
+is part of the condition, so one with an effect ends the facts, as any condition does.
+
+_The loop._ `for (const x of xs)` gives `P(x)` only when neither `xs` nor the body of the loop has an effect or assigns a
+variable that the `forall` uses. An array's own iterator is an effect in Wave 3. Here it is trusted to give the elements and do
+nothing else, because no fact could reach a loop otherwise; the guide lists that with `object-state`. The same holds for a loop
+inside the loop. No fact comes from `for await`, from a pattern (`const { n } of xs`), or from a loop over an existing variable. With `let`, the
+fact ends when the variable is assigned.
+
+_An index in bounds._ `0 <= i`, `i < xs.length` and `Number.isInteger(i)` must each be proven. A length is never `NaN` or negative, so
+`if (i < 0 || i >= xs.length) return` and `if (xs.length === 0) return` count.
+
+_The element type_ is proof only when the array's own type is `@frozen` (Dean, 23 Dec 2026). `readonly Positive[]` gives
+nothing, not even on entry: `const ns: number[] = ps; ns[0] = -5; total(ps)` compiles with no cast, and `total` can't
+see it. A type guard does the same the other way round (`ns.every(isPositive)` makes `ns` a `Positive[]`). With the
+check removed, such a program would do something else than with proving off. Tracking aliases was rejected because it
+can't see through a call, and an error for the widening because it would refuse ordinary code.
+What the type of a frozen array says of its elements lasts for the whole function. The removal has a source of its own,
+`refined-element`, since freezing the array didn't check them: `Vec.from(ps, 2)` copies a wrong element, or a hole
+(`new Array<Positive>(3)`). A copy that isn't frozen may have the type too (`structuredClone(v)`); the guide lists both.
+
+_Two additions to Wave 3._ A goal `a || b` is proven when either side is: a search promises `result === -1 || result >= 0`. And a
+`requires:` is tried against the facts of the parameters' element types.
+
+_A proof skips nothing that can throw._ `os[0].n > 0 || ok` throws for an empty `os` even when `ok` is true, because its left side
+comes first. So `a || b` is proven from `b` only where reading `a` can't throw. Reading a property of a value that may be missing can
+(an element, or the `o` of `o!.n`), and so can `range`, `BigInt`, the methods of a string and a predicate with a part the prover can't read. A
+`forall` over an array that may be missing (`rows[0]`) is proven only from another one over it.
+
+_The message_ of a failed `forall` is that of any condition; it doesn't name the element. Naming it would need a second pass over the
+array after a failure, or another form of every check that contains a quantifier.
 
 ### Wave 6: a call that violates a `requires` is a compile error
 
@@ -591,7 +647,7 @@ never removes a check.
 | 2    | Fact `source`; `--contracts-report`; cast, `any` and `widen` rules as a per-file pass; `unsafeRefine` export; guide threat-model section | L    | –          |
 | 3    | Body facts by symbol; joins and effects; per-exit postconditions; `assert:` label and placement errors; two prover rules                 | L    | 1, 2       |
 | 4    | Callee summaries, call-site facts, `@contractEnsures`/`@contractStatus` in `.d.ts`, watch re-emit                                        | M    | 2, 3       |
-| 5    | `forall`/`exists`/`range` macros, prover quantifier facts and goals                                                                      | M    | 1, 3       |
+| 5    | `forall`/`exists`/`range`, prover quantifier facts and goals                                                                             | M    | 1, 3       |
 | 6    | `requires` summaries and `@contractRequires` tags; negation query at call sites; errors; optional warning; report counts                 | S    | 3, 4       |
 
 Each wave extends `tests/prover-soundness.test.ts`: for every proof it adds, values that satisfy the
@@ -695,8 +751,7 @@ export function volumePercent(level) {
 }
 
 export function firstAbove(levels, threshold) {
-  if (!(levels.findIndex((l) => !(l >= 0 && l <= 100)) === -1))
-    throw new PreconditionError("level out of range");
+  if (!forall(levels, (l) => l >= 0 && l <= 100)) throw new PreconditionError("level out of range");
   for (const l of levels) {
     if (l >= threshold) return l;
   }
@@ -780,4 +835,4 @@ export function setVolume(raw: string): number {
   release can ship D2's warning option if the typesugar case-study forks (Turf, neverthrow, dinero,
   remeda) show many hits.
 - **Quantifier checks cost O(n).** A `forall` in a hot function's postcondition can dominate. The
-  guide shows `mode: "assertions"` beside the example.
+  guide gives the cost beside the example, and says how to strip the check.

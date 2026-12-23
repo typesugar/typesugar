@@ -19,6 +19,13 @@ import { A_STRING, callsBuiltin, isLibSymbol, returnTypeOfBuiltin } from "./buil
 import { membersOf } from "./current-types.js";
 import { exprKey, type BinaryOp, type Expr } from "./expr.js";
 import { STANDARD_GLOBALS } from "./predicate-scope.js";
+import {
+  elementTypeOf,
+  quantifierCall,
+  rangeCall,
+  takesElement,
+  type QuantifierCall,
+} from "./quantifiers.js";
 import { resolveRefinement } from "./refinement-index.js";
 import { fixedPropertyType, isField } from "./stability.js";
 import type { ValueType } from "./type-facts.js";
@@ -40,6 +47,24 @@ export interface Term {
   readonly mayBeMissing: boolean;
   /** The paths in it that do not hold numbers, for the rules that need them to. */
   readonly valueTypes: Readonly<Record<string, ValueType>>;
+  /** Set for `forall` over an array: what it being true says of one element. */
+  readonly forEach?: ForEach;
+}
+
+/** `forall(array, predicate)`. */
+export interface ForEach {
+  readonly array: Term;
+  /** Does the predicate read the index? */
+  readonly takesIndex: boolean;
+  /**
+   * What the predicate being true of `element` says, as {@link Terms.condition}
+   * gives it. Without an `index`, the parts that read it have no term.
+   */
+  of(
+    element: Term,
+    index: Term | undefined,
+    holds: Place["holds"]
+  ): ReadonlyArray<Term | undefined>;
 }
 
 /** Where a condition is read. */
@@ -59,6 +84,8 @@ export interface Place {
    * The checker is not asked about such a condition: it may be of no file.
    */
   readonly names?: ReadonlyMap<string, Term | undefined>;
+  /** The parameters of the predicates around the condition (`x` in `forall(xs, (x) => ...)`). */
+  readonly bound?: ReadonlyMap<ts.Symbol, Term | undefined>;
 }
 
 const NOTHING: ReadonlySet<ts.Symbol> = new Set();
@@ -107,6 +134,14 @@ export class Terms {
   private readonly names = new Map<ts.Symbol, string>();
   /** The path of each element read (`xs[i]`), and the name standing for it. */
   private readonly elements = new Map<string, string>();
+  /** The element that each of those names stands for. */
+  private readonly reads = new Map<string, ElementRead>();
+  /** What may be missing, whatever its type says: elements by name, and the `o` of `o!.n`. */
+  private readonly absent = new Set<string>();
+  /** The names standing for an element, a `forall` or an `exists` that may throw when it is read. */
+  private readonly throwing = new Set<string>();
+  /** The name standing for each `forall` and `exists`, by what it says, and for what it is about. */
+  private readonly quantifiers = new Map<string, string>();
   /** A standard global keeps its name, so no variable may have it. */
   private readonly taken = new Set<string>(STANDARD_GLOBALS);
   private readonly constants = new Map<ts.Symbol, Expr | undefined>();
@@ -131,7 +166,8 @@ export class Terms {
     return name;
   }
 
-  private unused(name: string): string {
+  /** `name`, or one like it that nothing has yet. It has it from now on. */
+  unused(name: string): string {
     let candidate = name;
     for (let n = 2; this.taken.has(candidate); n++) candidate = `${name}$${n}`;
     this.taken.add(candidate);
@@ -173,6 +209,7 @@ export class Terms {
     const op = expr.kind === "binary" ? UNEQUAL[expr.op] : undefined;
     return {
       ...term,
+      forEach: undefined,
       kind: "boolean",
       type: this.checker.getBooleanType(),
       expr: expr.kind === "binary" && op ? { ...expr, op } : { kind: "unary", op: "!", arg: expr },
@@ -194,7 +231,10 @@ export class Terms {
       return expr && this.term(expr, this.checker.getStringType(), [of!]);
     }
     if (ts.isBinaryExpression(node)) return this.readBinary(node, place);
-    if (ts.isCallExpression(node)) return this.readCall(node, place);
+    if (ts.isCallExpression(node)) {
+      const quantifier = place.names ? undefined : quantifierCall(this.checker, node);
+      return quantifier ? this.readQuantifier(quantifier, place) : this.readCall(node, place);
+    }
     return undefined;
   }
 
@@ -330,6 +370,13 @@ export class Terms {
   }
 
   private readName(node: ts.Identifier, place: Place): Term | undefined {
+    if (place.bound?.size) {
+      const parameter = variableOf(this.checker, node);
+      if (parameter && place.bound.has(parameter)) {
+        const value = place.bound.get(parameter);
+        return value && this.asNarrowed(value, place);
+      }
+    }
     // By text: inside the condition the name is bound around everything else.
     if (node.text === place.result?.name) return place.result.value;
     if (place.names) {
@@ -358,6 +405,14 @@ export class Terms {
     return this.withValueType({ ...term, type: current, variables: new Set([variable]) });
   }
 
+  /** `term`, a name, with the type that the facts at `place` give it. */
+  private asNarrowed(term: Term, place: Place): Term {
+    const type = this.narrowed(term.expr, term.type, place);
+    const valueTypes = { ...term.valueTypes };
+    delete valueTypes[exprKey(term.expr)];
+    return this.withValueType({ ...term, type, kind: kindOf(this.checker, type), valueTypes });
+  }
+
   /** The globals that are values: `undefined`, `NaN` and `Infinity`. */
   private namedValue(name: string): Term | undefined {
     if (name === "undefined") {
@@ -380,6 +435,7 @@ export class Terms {
     if (ts.isOptionalChain(node) || !ts.isIdentifier(node.name)) return undefined;
     const object = this.read(node.expression, place);
     if (!object) return undefined;
+    this.noteAbsent(object);
     const name = node.name.text;
     const expr: Expr = { kind: "member", object: object.expr, name };
     if (object.kind === "string") {
@@ -417,13 +473,25 @@ export class Terms {
     const type = this.checker.getNonNullableType(object.type);
     const isPlain =
       isString ||
-      this.checker.isArrayType(type) ||
-      this.checker.isTupleType(type) ||
+      elementTypeOf(this.checker, type) !== undefined ||
       (index.expr.kind === "str" && isField(type, index.expr.value));
     if (!isPlain || this.checker.getTypeAtLocation(node).flags & ts.TypeFlags.Any) return undefined;
+    return this.elementAt(object, index, place);
+  }
+
+  /** The element of `object`, an array, a string or an object with that key, at `index`. */
+  elementAt(object: Term, index: Term, place: Place): Term | undefined {
+    const isString = object.kind === "string";
+    const type = this.checker.getNonNullableType(object.type);
     const path = `${exprKey(object.expr)}[${exprKey(index.expr)}]`;
-    let name = this.elements.get(path);
-    if (name === undefined) this.elements.set(path, (name = this.unused("element")));
+    const name = nameFor(this.elements, path, () => this.unused("element"));
+    this.absent.add(name);
+    this.noteAbsent(object);
+    // `rows[0][1]` throws when there is no `rows[0]`.
+    if (this.mayBeAbsent(object.expr) || [object, index].some((t) => this.mayThrow(t.expr))) {
+      this.throwing.add(name);
+    }
+    this.reads.set(name, { object, index });
     const expr: Expr = { kind: "id", name };
     const key = index.expr.kind === "num" || index.expr.kind === "str" ? index.expr : undefined;
     if (index.kind === "string" && !key) return undefined; // `xs[k]`: any property
@@ -440,6 +508,11 @@ export class Terms {
       untilEffect: !isString || object.untilEffect || index.untilEffect,
       mayBeMissing: true,
     });
+  }
+
+  /** The array and the index of the element that `name` stands for in a term. */
+  elementNamed(name: string): ElementRead | undefined {
+    return this.reads.get(name);
   }
 
   private readUnary(node: ts.PrefixUnaryExpression, place: Place): Term | undefined {
@@ -493,12 +566,14 @@ export class Terms {
     }
     if (LOGICAL[kind]) {
       if (left.kind !== "boolean" || right.kind !== "boolean") return undefined;
-      // `true || x` is true, and `false || x` is `x`.
+      // `true || x` is true, and `false || x` is `x`. `x || true` is true if `x` doesn't throw.
       for (const [side, other] of [
         [left, right],
         [right, left],
       ]) {
-        if (side.expr.kind === "bool") return side.expr.value === (op === "||") ? side : other;
+        if (side.expr.kind !== "bool") continue;
+        if (side.expr.value !== (op === "||")) return other;
+        if (side === left || !this.mayThrow(left.expr)) return side;
       }
       return this.term(expr, boolean, [left, right]);
     }
@@ -551,6 +626,219 @@ export class Terms {
   }
 
   // -------------------------------------------------------------------------
+  // `forall` and `exists`
+  // -------------------------------------------------------------------------
+
+  /**
+   * A `forall` or `exists`, under a name of its own: the prover has none. Two
+   * that say the same of the same values have one name, so either proves the
+   * other. The name lasts as long as the elements do: until an effect.
+   */
+  private readQuantifier(call: QuantifierCall, place: Place): Term | undefined {
+    const { kind, body } = call;
+    const bounds = rangeCall(this.checker, unwrap(call.over));
+    const [over, elementType] = bounds
+      ? [bounds.map((b) => this.read(b, place)), this.checker.getNumberType()]
+      : this.readArray(call.over, place);
+    if (!elementType || !over.every((t) => t !== undefined)) return undefined;
+    if (bounds && over.some((t) => t.kind !== "number")) return undefined;
+    if (!takesElement(this.checker, call.parameters[0], elementType)) return undefined;
+
+    const parameters = call.parameters.map((p) => this.checker.getSymbolAtLocation(p));
+    const of = (element: Term, index: Term | undefined, holds: Place["holds"]) => {
+      const bound = new Map(place.bound);
+      for (const [i, value] of [element, index].entries()) {
+        const parameter = parameters[i];
+        if (parameter) bound.set(parameter, value);
+      }
+      return this.condition(body, true, { ...place, bound, holds });
+    };
+
+    // What it says, in terms of names that depend only on how deep it is.
+    const depth = place.bound?.size ?? 0;
+    const value = this.unknownElement(over, elementType, `each${depth}`);
+    const index = this.unknownIndex(over, `at${depth}`);
+    const parts = of(value, index, place.holds);
+    const read = parts.flatMap((part) => (part ? [part] : []));
+    if (read.length === 0 || (kind === "exists" && read.length < parts.length)) return undefined;
+    const says =
+      read.length === parts.length
+        ? read.map((part) => exprKey(part.expr)).join("&&")
+        : `at ${body.pos}`; // like no other
+    const what = `${kind}(${over.map((t) => exprKey(t.expr)).join()};${says})`;
+    const name = nameFor(this.quantifiers, what, () => this.unused(kind));
+    // `range` rejects a bound that is not finite. A part that is not read may do anything.
+    if (
+      bounds ||
+      read.length < parts.length ||
+      this.mayBeAbsent(over[0].expr) ||
+      [...over, ...read].some((t) => this.mayThrow(t.expr))
+    ) {
+      this.throwing.add(name);
+    }
+    const variables = new Set([
+      ...[...over, ...read].flatMap((t) => [...t.variables]),
+      ...this.variablesIn(body),
+    ]);
+    return this.withValueType({
+      ...this.term({ kind: "id", name }, this.checker.getBooleanType(), []),
+      variables,
+      readsObject: true,
+      untilEffect: true,
+      ...(kind === "forall" &&
+        !bounds && { forEach: { array: over[0], takesIndex: parameters.length > 1, of } }),
+    });
+  }
+
+  /** An array that is not of a class of its own, and the type of its elements. */
+  private readArray(
+    node: ts.Expression,
+    place: Place
+  ): readonly [ReadonlyArray<Term | undefined>, ts.Type | undefined] {
+    const array = this.read(node, place);
+    const type = array?.kind === "other" ? elementTypeOf(this.checker, array.type) : undefined;
+    return [[array], type];
+  }
+
+  /** The variables that `node` names, whether or not a term can say how it uses them. */
+  private variablesIn(node: ts.Node): ts.Symbol[] {
+    const own = ts.isIdentifier(node) ? variableOf(this.checker, node) : undefined;
+    const variables = own && this.variables.lasting(own) ? [own] : [];
+    ts.forEachChild(node, (child) => void variables.push(...this.variablesIn(child)));
+    return variables;
+  }
+
+  /** Has `term` the type that the elements of `array` have? */
+  isElementOf(term: Term, array: Term): boolean {
+    const type = elementTypeOf(this.checker, array.type);
+    if (!type || kindOf(this.checker, type) !== term.kind) return false;
+    return term.kind !== "other" || type === term.type;
+  }
+
+  /** Some element of `array`, no matter which: known only by its type, and it may be missing. */
+  anyElement(array: Term): Term | undefined {
+    const type = elementTypeOf(this.checker, array.type);
+    return type && this.unknownElement([array], type, this.unused("each"));
+  }
+
+  /** The index of it. */
+  anyIndex(array: Term): Term {
+    return this.unknownIndex([array], this.unused("at"));
+  }
+
+  private unknownElement(over: readonly Term[], type: ts.Type, name: string): Term {
+    const own = this.reserved(name);
+    this.absent.add(own);
+    return this.withValueType({
+      ...this.term({ kind: "id", name: own }, type, over),
+      readsObject: true,
+      untilEffect: true,
+      mayBeMissing: true,
+    });
+  }
+
+  private unknownIndex(over: readonly Term[], name: string): Term {
+    return this.term({ kind: "id", name: this.reserved(name) }, this.checker.getNumberType(), over);
+  }
+
+  /** `o!.n` reads a property of what may be `undefined`. */
+  private noteAbsent({ expr, type }: Term): void {
+    const nullish = ts.TypeFlags.Undefined | ts.TypeFlags.Null | ts.TypeFlags.Void;
+    if (membersOf(type).some((m) => m.flags & nullish)) this.absent.add(exprKey(expr));
+  }
+
+  /** May `expr` be `undefined` or `null`, so that reading a property of it throws? */
+  mayBeAbsent(expr: Expr): boolean {
+    return this.absent.has(exprKey(expr));
+  }
+
+  /**
+   * Can evaluating `expr` throw? Reading a property of a missing element does,
+   * and so do `range` and some of a string's methods (`s.repeat(-1)`).
+   */
+  mayThrow(expr: Expr): boolean {
+    switch (expr.kind) {
+      case "id":
+        return this.throwing.has(expr.name);
+      case "member":
+        return this.mayBeAbsent(expr.object) || this.mayThrow(expr.object);
+      case "call": {
+        const { callee, args } = expr;
+        const isSafe =
+          callee.kind === "member"
+            ? callee.object.kind === "id" && NEVER_THROW.has(callee.object.name)
+            : callee.kind === "id" && callee.name !== "BigInt";
+        return !isSafe || args.some((a) => this.mayThrow(a));
+      }
+      case "unary":
+        return this.mayThrow(expr.arg);
+      case "binary":
+        return this.mayThrow(expr.left) || this.mayThrow(expr.right);
+      case "cond":
+        return [expr.test, expr.whenTrue, expr.whenFalse].some((e) => this.mayThrow(e));
+      default:
+        return false;
+    }
+  }
+
+  /** `name`, which no variable has now, and none will get. */
+  private reserved(name: string): string {
+    return nameFor(this.quantifiers, name, () => this.unused(name));
+  }
+
+  /**
+   * What the length of an array always is: at least 0, so not `NaN`, and more
+   * than 0 where the facts at a point say that it is not 0.
+   */
+  lengthOf(array: Term, holds: (predicate: string) => boolean): Term {
+    const length = this.lengthTerm(array);
+    const zero: Expr = { kind: "num", value: 0 };
+    const isNotZero =
+      holds(exprKey(length.expr)) || // `if (xs.length)`
+      (["!==", "!="] as const).some(
+        (op) =>
+          holds(exprKey({ kind: "binary", op, left: length.expr, right: zero })) ||
+          holds(exprKey({ kind: "binary", op, left: zero, right: length.expr }))
+      );
+    return this.compare(isNotZero ? ">" : ">=", length, this.zero());
+  }
+
+  private lengthTerm(array: Term): Term {
+    const expr: Expr = { kind: "member", object: array.expr, name: "length" };
+    return {
+      ...this.term(expr, this.checker.getNumberType(), [array]),
+      readsObject: true,
+      untilEffect: true,
+    };
+  }
+
+  private zero(): Term {
+    return this.term({ kind: "num", value: 0 }, this.checker.getNumberType(), []);
+  }
+
+  private compare(op: BinaryOp, left: Term, right: Term): Term {
+    const expr: Expr = { kind: "binary", op, left: left.expr, right: right.expr };
+    return this.term(expr, this.checker.getBooleanType(), [left, right]);
+  }
+
+  /** What makes `index` the index of an element of `array`: an integer from 0 up to its length. */
+  isIndexOf(index: Term, array: Term): readonly Term[] {
+    const isInteger: Expr = {
+      kind: "call",
+      callee: { kind: "member", object: { kind: "id", name: "Number" }, name: "isInteger" },
+      args: [index.expr],
+    };
+    const [variable] = index.expr.kind === "id" ? index.variables : [];
+    const value = (variable && this.constant(variable)) ?? index.expr;
+    const isLiteral = value.kind === "num" && Number.isInteger(value.value);
+    return [
+      ...(isLiteral ? [] : [this.term(isInteger, this.checker.getBooleanType(), [index])]),
+      this.compare(">=", index, this.zero()),
+      this.compare("<", index, this.lengthTerm(array)),
+    ];
+  }
+
+  // -------------------------------------------------------------------------
   // Constants
   // -------------------------------------------------------------------------
 
@@ -598,6 +886,22 @@ export class Terms {
     }
     return this.literal(node);
   }
+}
+
+/** The global objects none of whose listed functions throws when given primitives. */
+const NEVER_THROW: ReadonlySet<string> = new Set(["Math", "Number"]);
+
+/** Where an element was read from. */
+interface ElementRead {
+  readonly object: Term;
+  readonly index: Term;
+}
+
+/** The name that `names` has for `key`, or a new one. */
+function nameFor(names: Map<string, string>, key: string, make: () => string): string {
+  let name = names.get(key);
+  if (name === undefined) names.set(key, (name = make()));
+  return name;
 }
 
 const LITERAL_KINDS: Partial<Record<Expr["kind"], Kind>> = {

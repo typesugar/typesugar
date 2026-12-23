@@ -367,13 +367,13 @@
           tag: "Wave 5",
           wave: "Wave 5 (M)",
           today: "None; no quantifiers.",
-          prop: "<code>forall(xs, p)</code> gives <code>p(e)</code> for a <code>for…of</code> binding or <code>xs[i]</code> with <code>i</code> proven in bounds. Recognised by symbol, stored as a quantifier node.",
+          prop: "<code>forall(xs, p)</code> gives <code>p(e)</code> for a <code>for…of</code> binding or <code>xs[i]</code> with <code>i</code> proven in bounds. The three are ordinary functions, recognised by symbol; a <code>forall</code> fact keeps what it says of an element.",
           inputs:
-            "Conditions using <code>forall</code> / <code>exists</code>; element-type refinements.",
+            "Conditions using <code>forall</code> / <code>exists</code>; the refined element type of a <code>@frozen</code> array.",
           outputs: "Element facts; quantifier goals.",
           decisions: "D6: wave order.",
           checks:
-            "Ends where a property fact about <code>xs</code> ends (Wave 3 rules), and carries <code>object-state</code>.",
+            "Ends at the next effect, or when a variable its predicate names is assigned. Carries <code>object-state</code>; what the element type of a frozen array says carries <code>refined-element</code> and lasts for the whole function. <code>readonly Positive[]</code> proves nothing of its elements.",
         },
         {
           id: "prover",
@@ -387,7 +387,7 @@
           wave: "Today, extended",
           today:
             "Constant evaluation, type facts, algebraic rules, Fourier-Motzkin linear arithmetic, then plugins. Facts are strings parsed by <code>prover/expr.ts</code>.",
-          prop: "Same layers; facts carry a <code>source</code>; adds quantifier nodes and per-return goals.",
+          prop: "Same layers; facts carry a <code>source</code>; adds quantifier facts and per-return goals.",
           inputs: "A goal and the facts at its program point.",
           outputs: "Proven or not, with a certificate listing used facts.",
           decisions: "D4 (decided): report only, no new gate on rules and plugins.",
@@ -405,7 +405,7 @@
           tag: "assumptions recorded (Wave 2)",
           wave: "Wave 2 (L)",
           today: "The check disappears with no record of what the proof trusted.",
-          prop: "Each removal records its fact sources: <code>refined-parameter</code>, <code>object-state</code>, <code>body</code>, <code>callee-ensures</code>, <code>custom-rule:…</code>, <code>plugin:…</code>.",
+          prop: "Each removal records its fact sources: <code>refined-parameter</code>, <code>refined-element</code>, <code>object-state</code>, <code>body</code>, <code>callee-ensures</code>, <code>custom-rule:…</code>, <code>plugin:…</code>.",
           inputs: "Proof certificate.",
           outputs: "Report rows; nothing in the emitted JavaScript.",
           decisions: "D4 and D5 (decided).",

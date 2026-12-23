@@ -911,14 +911,16 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
-     * TS9228: the reads of an erased type that are still in the JavaScript, in
-     * a file with nothing expanded as well: what its imports declare can be
-     * erased elsewhere.
+     * TS9228, the reads of an erased type that are still in the JavaScript, and
+     * TS9230, its values used as a structural type. In a file with nothing
+     * expanded as well: what its imports declare can be erased elsewhere.
+     * `answered`: the unused `@ts-expect-error`s that are for one of them.
      */
     function missedErasures(
       program: ts.Program | undefined,
       fileName: string,
-      reported: readonly ts.Diagnostic[]
+      reported: readonly ts.Diagnostic[],
+      answered: Set<ts.Diagnostic>
     ): ts.Diagnostic[] {
       if (!program) return [];
       return survivingMemberDiagnostics(
@@ -926,7 +928,8 @@ function init(modules: { typescript: typeof ts }) {
         program,
         (f) => path.normalize(f) === fileName,
         reported,
-        (f) => expandedResult(f)?.checked?.erasedReads
+        (f) => expandedResult(f)?.checked?.erasedReads,
+        answered
       );
     }
 
@@ -960,8 +963,10 @@ function init(modules: { typescript: typeof ts }) {
       }
 
       // Map remaining diagnostics back to original positions
+      const answered = new Set<ts.Diagnostic>();
+      const missed = missedErasures(program, normalizedFileName, diagnostics, answered);
       const mapped = mapDiagnostics(
-        [...suppressionFiltered, ...missedErasures(program, normalizedFileName, diagnostics)],
+        [...suppressionFiltered.filter((d) => !answered.has(d)), ...missed],
         fileName
       );
 

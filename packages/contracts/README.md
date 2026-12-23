@@ -44,6 +44,9 @@ labels: the checks don't run, and the compiler only warns (TS9224).
 check that follows from the parameter types, from the branches and checks before it, or from
 what a called function's `ensures:` promises, leaves no code.
 
+`forall(xs, (x) => x >= 0)` and `exists` check the elements of an array, in O(n), and tell the prover about each element
+that a `for…of` or an index in bounds then reads.
+
 Conditions must be pure: one that assigns, or calls a function not marked `@pure`, is a compile error.
 
 ## Documentation

@@ -10,6 +10,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "@typesugar/core";
+import { quantifierNamed } from "../prover/quantifiers.js";
 
 /**
  * A name the checker gives no type, and the type it stands for: `result` in a
@@ -220,7 +221,7 @@ export class ConditionTypes {
     return this.parameter(declaration);
   }
 
-  /** `s` in `result.every((s) => ...)`: what `every` passes it. */
+  /** `s` in `result.every((s) => ...)` or `forall(result, (s) => ...)`: what it is passed. */
   private parameter(declaration: ts.ParameterDeclaration): ts.Type | undefined {
     const fn = declaration.parent;
     if (!isInlineFunction(fn) || declaration.dotDotDotToken) return undefined;
@@ -230,6 +231,10 @@ export class ConditionTypes {
     if (!ts.isCallExpression(call)) return undefined;
     const at = call.arguments.indexOf(argument as ts.Expression);
     const index = fn.parameters.indexOf(declaration);
+    if (at === 1 && quantifierNamed(this.checker, call.expression)) {
+      const over = this.fromSubject(call.arguments[0]);
+      return over && (index === 0 ? this.element(over) : this.checker.getNumberType());
+    }
     const passed = this.signatures(call).flatMap((signature) => {
       const parameter = signature.parameters[at];
       if (!parameter) return [];

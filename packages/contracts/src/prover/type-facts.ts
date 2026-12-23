@@ -44,11 +44,18 @@ export type ProofStrategy = "constant" | "type" | "algebra" | "linear";
  * - `body`: a branch taken, a check that ran, or a constant, about names
  *   nothing has assigned since.
  * - `object-state`: a property or element, read again with nothing in between
- *   that could change it.
+ *   that could change it, or read by a `for…of` over the array.
+ * - `refined-element`: the refined type of the elements of a parameter that is a
+ *   `@frozen` array.
  * - `callee-ensures`: what a function called earlier in the body promises. Its
  *   check ran, or was proven, in the build that made the function.
  */
-export type FactSource = "refined-parameter" | "body" | "object-state" | "callee-ensures";
+export type FactSource =
+  | "refined-parameter"
+  | "refined-element"
+  | "body"
+  | "object-state"
+  | "callee-ensures";
 
 /**
  * What kind of value a variable or property holds. The order rules hold for

@@ -32,8 +32,12 @@ import {
 import type { ContractLabelKind } from "../parser/contract-block.js";
 import type { ContractCondition } from "../parser/predicate.js";
 import { Effects, isUsing, type Changes } from "./effects.js";
-import { exprKey, showExpr, type Expr } from "./expr.js";
-import { extractParameterRefinements } from "./extract.js";
+import { exprKey, freeRoots, showExpr, type Expr } from "./expr.js";
+import {
+  extractElementRefinements,
+  extractParameterRefinements,
+  type ElementRefinement,
+} from "./extract.js";
 import { proveWithTrust, trustOf, type ProofResult } from "./index.js";
 import {
   callsBack,
@@ -43,7 +47,7 @@ import {
   type SummarisedFunction,
 } from "./callee-summary.js";
 import type { TypeFact } from "./type-facts.js";
-import { Terms, type Place, type Term } from "./terms.js";
+import { Terms, type ForEach, type Place, type Term } from "./terms.js";
 import { kindOf, unwrap } from "./values.js";
 import { FunctionVariables } from "./variables.js";
 
@@ -52,6 +56,15 @@ interface Fact {
   readonly fact: TypeFact;
   readonly variables: ReadonlySet<ts.Symbol>;
   readonly untilEffect: boolean;
+  /** Set when it is about every element of an array. */
+  readonly forEach?: ElementFacts;
+}
+
+/** What is known of every element of an array, holes included. */
+interface ElementFacts {
+  readonly array: Term;
+  /** What that says of `element`, which is one of them (at `index`, if that is known). */
+  of(element: Term, index: Term | undefined, holds: Place["holds"]): readonly Fact[];
 }
 
 /** The facts at a point, by predicate; undefined where no path gets there. */
@@ -74,8 +87,6 @@ export interface HeldCondition {
 }
 
 export interface BodyHooks {
-  /** Conditions checked before the body starts. */
-  readonly preconditions: readonly HeldCondition[];
   readonly labelKind: ContractLabelKind;
   /**
    * An `assert:` block was reached. Decides what each of its conditions
@@ -103,7 +114,8 @@ export class BodyFacts {
     private readonly body: ts.Block,
     private readonly variables: FunctionVariables,
     private readonly terms: Terms,
-    private readonly hooks: BodyHooks
+    private readonly hooks: BodyHooks,
+    private readonly fn: ContractFunction
   ) {
     this.checker = ctx.typeChecker;
     this.effects = new Effects(ctx, body, variables, hooks.labelKind);
@@ -112,8 +124,11 @@ export class BodyFacts {
     );
   }
 
+  /** What the types of the parameters say. */
+  private entry: ReadonlyMap<string, Fact> = new Map();
+
   /**
-   * Walk the body of `fn`. Undefined when it can't be read: made or changed by
+   * The body of `fn`, to {@link walk}. Undefined when it can't be read: made or changed by
    * another macro, able to assign its variables by other means (`eval`), or in
    * a file whose operators may run a typeclass instance's methods.
    */
@@ -131,8 +146,8 @@ export class BodyFacts {
       return symbol ? [symbol] : [];
     });
     const terms = new Terms(ctx, variables, parameters);
-    const facts = new BodyFacts(ctx, body, variables, terms, hooks);
-    facts.walk(written);
+    const facts = new BodyFacts(ctx, body, variables, terms, hooks, written);
+    facts.entry = facts.entryFacts();
     return facts;
   }
 
@@ -140,14 +155,19 @@ export class BodyFacts {
   // Proving
   // -------------------------------------------------------------------------
 
+  /** Prove a precondition from the types of the parameters. */
+  provePrecondition(condition: ts.Expression): ProofResult | undefined {
+    const place: Place = { outside: this.body, holds: (predicate) => this.entry.has(predicate) };
+    return this.prove(this.terms.condition(condition, true, place), this.entry);
+  }
+
   /** Prove a postcondition at every exit, or say nothing. */
   provePostcondition(
     condition: ContractCondition,
     resultName: string | undefined
   ): ProofResult | undefined {
     if (!this.exits?.length) return undefined;
-    let proof: ProofResult | undefined;
-    const trusts = new Map<string, TrustedFact>();
+    const proofs: ProofResult[] = [];
     for (const { value, state, isLast } of this.exits) {
       const place: Place = {
         outside: this.body,
@@ -159,10 +179,9 @@ export class BodyFacts {
       if (!settled && !goal.every((term) => term && this.isFixed(term))) return undefined;
       const here = this.prove(goal, state);
       if (!here) return undefined;
-      proof ??= here;
-      for (const trust of here.trusts ?? []) trusts.set(JSON.stringify(trust), trust);
+      proofs.push(here);
     }
-    return proof && { ...proof, trusts: [...trusts.values()] };
+    return together(proofs);
   }
 
   /** Is `term` the same whenever it is read? */
@@ -178,9 +197,96 @@ export class BodyFacts {
   ): ProofResult | undefined {
     const terms = goal.flatMap((term) => (term ? [term] : []));
     if (terms.length === 0 || terms.length < goal.length) return undefined;
-    const text = exprKey(terms.map((t) => t.expr).reduce(and));
-    const proof = proveWithTrust(text, this.relevant(terms, state));
-    return proof.proven ? proof : undefined;
+    const plain = terms.filter((term) => !term.forEach);
+    const proofs = [
+      ...(plain.length > 0 ? [this.provePlain(plain, state)] : []),
+      ...terms.flatMap((term) =>
+        term.forEach
+          ? [this.provePlain([term], state) ?? this.proveForEach(term.forEach, state)]
+          : []
+      ),
+    ];
+    return proofs.every((proof) => proof !== undefined) ? together(proofs) : undefined;
+  }
+
+  private provePlain(
+    terms: readonly Term[],
+    state: ReadonlyMap<string, Fact>
+  ): ProofResult | undefined {
+    return follows(
+      terms.map((t) => t.expr).reduce(and),
+      this.relevant(terms, this.withElementsOf(terms, state)),
+      (expr) => this.terms.mayThrow(expr)
+    );
+  }
+
+  /**
+   * Prove a `forall` for an element known only by the array's type and by what
+   * is known of every element: then it is true of each.
+   */
+  private proveForEach(
+    { array, takesIndex, of }: ForEach,
+    state: ReadonlyMap<string, Fact>
+  ): ProofResult | undefined {
+    // `forall(rows[0], ...)` throws when there is no `rows[0]`, unless another did not.
+    const mayThrow = this.terms.mayBeAbsent(array.expr) || this.terms.mayThrow(array.expr);
+    if (mayThrow && !this.isAboutElementsOf(state, array)) return undefined;
+    const element = this.terms.anyElement(array);
+    if (!element) return undefined;
+    const index = this.terms.anyIndex(array);
+    const known = new Map(state);
+    if (takesIndex) {
+      for (const term of this.terms.isIndexOf(index, array))
+        this.add(known, this.byDefinition(term));
+    }
+    for (const fact of this.elementFacts(state, array, element, index)) this.add(known, fact);
+    return this.prove(
+      of(element, index, (predicate) => known.has(predicate)),
+      known
+    );
+  }
+
+  /** `state` with what it says of the elements that `terms` read, where they are in bounds. */
+  private withElementsOf(
+    terms: readonly Term[],
+    state: ReadonlyMap<string, Fact>
+  ): ReadonlyMap<string, Fact> {
+    const known = new Map(state);
+    for (const name of new Set(terms.flatMap((term) => [...freeRoots(term.expr)]))) {
+      const read = this.terms.elementNamed(name);
+      if (!read || !this.isAboutElementsOf(state, read.object)) continue;
+      const { object: array, index } = read;
+      const holds = (predicate: string): boolean => state.has(predicate);
+      const here = new Map(state);
+      this.add(here, this.byDefinition(this.terms.lengthOf(array, holds)));
+      const isInBounds = this.prove(this.terms.isIndexOf(index, array), here);
+      const element = isInBounds && this.terms.elementAt(array, index, { holds });
+      if (!element) continue;
+      for (const { fact, ...rest } of this.elementFacts(state, array, element, index)) {
+        const trusts = [...trustOf(fact), ...(isInBounds.trusts ?? [])];
+        this.add(known, { ...rest, fact: { ...fact, trusts } });
+      }
+    }
+    return known;
+  }
+
+  private isAboutElementsOf(state: ReadonlyMap<string, Fact>, array: Term): boolean {
+    const key = exprKey(array.expr);
+    return [...state.values()].some((f) => f.forEach && exprKey(f.forEach.array.expr) === key);
+  }
+
+  /** What `state` says of `element`, one of `array`'s. */
+  private elementFacts(
+    state: ReadonlyMap<string, Fact>,
+    array: Term,
+    element: Term,
+    index: Term | undefined
+  ): Fact[] {
+    const key = exprKey(array.expr);
+    const holds = (predicate: string): boolean => state.has(predicate);
+    return [...state.values()].flatMap(({ forEach }) =>
+      forEach && exprKey(forEach.array.expr) === key ? forEach.of(element, index, holds) : []
+    );
   }
 
   /** The facts connected to the goal through the variables they share. */
@@ -224,26 +330,53 @@ export class BodyFacts {
     if (!state) return undefined;
     const next = new Map(state);
     const here: Place = { ...place, holds: (predicate) => state.has(predicate) };
+    const text = condition.getText();
     for (const term of this.terms.condition(condition, truth, here)) {
       if (!term || term.variables.size === 0) continue;
-      const text = condition.getText();
-      const [variable] = term.variables;
-      const fact: Fact = {
-        fact: bodyFact(
-          this.terms.nameOf(variable),
-          term.expr,
-          truth ? text : `!(${text})`,
-          term.readsObject,
-          trusts,
-          term.valueTypes
-        ),
-        variables: term.variables,
-        untilEffect: term.untilEffect,
-      };
-      // Known already: what is known without this condition relies on less.
-      if (!next.has(fact.fact.predicate)) next.set(fact.fact.predicate, fact);
+      this.add(next, this.factOf(term, truth ? text : `!(${text})`, trusts));
     }
     return this.without(next, this.effects.of(condition));
+  }
+
+  /** A fact known already stays: it relies on less. */
+  private add(state: Map<string, Fact>, fact: Fact): void {
+    if (!state.has(fact.fact.predicate)) state.set(fact.fact.predicate, fact);
+  }
+
+  /** `term`, which is true whatever the code does. */
+  private byDefinition(term: Term): Fact {
+    const { fact, ...rest } = this.factOf(term, "", []);
+    return { ...rest, fact: { ...fact, trusts: [] } };
+  }
+
+  /** `term` as a fact from the code itself. `shown` is the condition as it is written. */
+  private factOf(term: Term, shown: string, trusts: readonly TrustedFact[]): Fact {
+    const [variable] = term.variables;
+    const { forEach } = term;
+    return {
+      fact: bodyFact(
+        this.terms.nameOf(variable),
+        term.expr,
+        shown,
+        term.readsObject,
+        trusts,
+        term.valueTypes
+      ),
+      variables: term.variables,
+      untilEffect: term.untilEffect,
+      ...(forEach && {
+        forEach: {
+          array: forEach.array,
+          of: (element, index, holds) =>
+            forEach.of(element, index, holds).flatMap((part) =>
+              // It relies on the `forall`, which read the array.
+              part?.variables.size
+                ? [this.factOf({ ...part, readsObject: true }, shown, trusts)]
+                : []
+            ),
+        },
+      }),
+    };
   }
 
   private without(state: State, changes: Changes): State {
@@ -273,21 +406,65 @@ export class BodyFacts {
   // The walk
   // -------------------------------------------------------------------------
 
-  private walk(fn: ContractFunction): void {
-    let state: State = new Map(
-      extractParameterRefinements(this.ctx, fn).flatMap(({ parameter, name, facts }) => {
-        const symbol = this.checker.getSymbolAtLocation(parameter.name);
-        // The facts are text about `name`: usable only where terms call it that.
-        if (!symbol || !this.variables.lasting(symbol) || this.terms.nameOf(symbol) !== name) {
-          return [];
-        }
-        return facts.map((fact): [string, Fact] => [
-          fact.predicate,
-          { fact, variables: new Set([symbol]), untilEffect: false },
-        ]);
-      })
-    );
-    const { preconditions } = this.hooks;
+  /** What the parameters' types say when the function is entered. */
+  private entryFacts(): ReadonlyMap<string, Fact> {
+    const facts = new Map<string, Fact>();
+    for (const { parameter, name, facts: stated } of extractParameterRefinements(
+      this.ctx,
+      this.fn
+    )) {
+      const symbol = this.checker.getSymbolAtLocation(parameter.name);
+      // The facts are text about `name`: usable only where terms call it that.
+      if (!symbol || !this.variables.lasting(symbol) || this.terms.nameOf(symbol) !== name) {
+        continue;
+      }
+      for (const fact of stated) {
+        this.add(facts, { fact, variables: new Set([symbol]), untilEffect: false });
+      }
+    }
+    for (const refined of extractElementRefinements(this.ctx, this.fn)) {
+      const fact = this.elementsOf(refined);
+      if (fact) this.add(facts, fact);
+    }
+    return facts;
+  }
+
+  /** `v: Vec<Positive, 3>` as a fact about every element of `v`. */
+  private elementsOf({ parameter, type, facts }: ElementRefinement): Fact | undefined {
+    const array = this.terms.read(parameter.name as ts.Identifier);
+    if (!array) return undefined;
+    const variable = parameter.name.getText();
+    const of: ElementFacts["of"] = ({ expr, variables, untilEffect }) => {
+      if (expr.kind !== "id") return [];
+      const named = [...variables].find((v) => this.terms.nameOf(v) === expr.name);
+      const shown = facts(named?.name ?? "element");
+      return facts(expr.name).map((fact, i) => {
+        const { predicate } = shown[i];
+        const trusts: TrustedFact[] = [
+          { source: "refined-element", variable, type, predicate },
+          { source: "object-state", predicate },
+        ];
+        return {
+          fact: { ...fact, source: "refined-element", trusts },
+          variables,
+          untilEffect,
+        };
+      });
+    };
+    return {
+      // As a predicate it says nothing: `each` is a name that no condition has.
+      fact: { variable, predicate: this.terms.unused("each"), trusts: [] },
+      variables: array.variables,
+      // The array is frozen, and its elements are primitives.
+      untilEffect: false,
+      forEach: { array, of },
+    };
+  }
+
+  /** Read the body. `preconditions` are the conditions checked before it starts. */
+  walk(preconditions: readonly HeldCondition[]): void {
+    const { fn } = this;
+    let state: State = this.entry;
     // A precondition runs outside the body, so a name the body declares
     // (`var n`) is another variable there.
     const place: Place = { outside: this.body };
@@ -366,7 +543,7 @@ export class BodyFacts {
       ts.isLabeledStatement(s)
     ) {
       const base = this.without(state, this.effects.of(s));
-      this.blocksOf(s, base, isLast);
+      this.blocksOf(s, state, base, isLast);
       return base;
     }
     const changes = this.effects.of(s);
@@ -471,9 +648,13 @@ export class BodyFacts {
     return isDeclared ? term : undefined;
   }
 
-  /** Walk each block of a statement whose blocks may run in another order, or again. */
+  /**
+   * Walk each block of a statement whose blocks may run in another order, or
+   * again. `base` is what of `before` nothing in the statement can end.
+   */
   private blocksOf(
     s: ts.IterationStatement | ts.SwitchStatement | ts.TryStatement | ts.LabeledStatement,
+    before: ReadonlyMap<string, Fact>,
     base: State,
     isLast: boolean
   ): void {
@@ -496,10 +677,38 @@ export class BodyFacts {
     } else if (ts.isForOfStatement(s)) {
       // Returning closes the iterator, which runs its code.
       const closes = s.awaitModifier !== undefined || !this.effects.iteratesQuietly(s.expression);
-      this.statement(s.statement, base, isLast && !closes && !disposesOf(s.initializer));
+      const start = this.withLoopElement(s, before, base);
+      this.statement(s.statement, start, isLast && !closes && !disposesOf(s.initializer));
     } else {
       this.statement(s.statement, base, isLast);
     }
+  }
+
+  /**
+   * `base` with what is known of every element of `xs`, for the `x` of
+   * `for (const x of xs)`. Nothing in the loop's body may end it, or the next
+   * pass would rely on it wrongly. That an array's iterator gives its elements,
+   * and does nothing else, is trusted: `object-state` in the guide.
+   */
+  private withLoopElement(
+    { initializer, expression, statement, awaitModifier }: ts.ForOfStatement,
+    before: ReadonlyMap<string, Fact>,
+    base: State
+  ): State {
+    if (!base || awaitModifier || !ts.isVariableDeclarationList(initializer)) return base;
+    const [{ name }] = initializer.declarations;
+    if (!ts.isIdentifier(name)) return base;
+    // The initializer too: `for (var m of xs)` may assign an `m` the `forall` uses.
+    const during = [initializer, expression, statement].reduce<State>(
+      (state, part) => this.without(state, this.effects.of(part, { trustsArrays: true })),
+      before
+    );
+    const array = during && this.terms.read(expression, { holds: (p) => during.has(p) });
+    const element = this.terms.read(name);
+    if (!during || !array || !element || !this.terms.isElementOf(element, array)) return base;
+    const next = new Map(base);
+    for (const fact of this.elementFacts(during, array, element, undefined)) this.add(next, fact);
+    return next;
   }
 
   /** `return expression`: one exit for each arm of a ternary. */
@@ -572,6 +781,28 @@ const EFFECT: Changes = { variables: new Set(), effect: true, mayReturn: false }
 
 const and = (left: Expr, right: Expr): Expr => ({ kind: "binary", op: "&&", left, right });
 
+/**
+ * Prove `goal` from `facts`. One side of an `||` is enough, but the right one
+ * only where reading the left, which comes first, can't throw.
+ */
+function follows(
+  goal: Expr,
+  facts: TypeFact[],
+  mayThrow: (expr: Expr) => boolean
+): ProofResult | undefined {
+  const proof = proveWithTrust(exprKey(goal), facts);
+  if (proof.proven) return proof;
+  if (goal.kind !== "binary") return undefined;
+  if (goal.op === "||") {
+    const left = follows(goal.left, facts, mayThrow);
+    return left ?? (mayThrow(goal.left) ? undefined : follows(goal.right, facts, mayThrow));
+  }
+  if (goal.op !== "&&") return undefined;
+  const left = follows(goal.left, facts, mayThrow);
+  const right = left && follows(goal.right, facts, mayThrow);
+  return right && together([left, right]);
+}
+
 /** A fact from the code itself. `shown` is the condition as it is written. */
 function bodyFact(
   variable: string,
@@ -596,8 +827,14 @@ function bodyFact(
 
 /** One fact found on two paths relies on whatever either path did. */
 function relyingOnBoth(a: TypeFact, b: TypeFact): TypeFact {
-  const trusts = new Map(
-    [...trustOf(a), ...trustOf(b)].map((trust) => [JSON.stringify(trust), trust])
-  );
-  return { ...a, trusts: [...trusts.values()] };
+  return { ...a, trusts: withoutRepeats([...trustOf(a), ...trustOf(b)]) };
 }
+
+/** One proof of all that `proofs` prove. */
+function together(proofs: readonly ProofResult[]): ProofResult {
+  return { ...proofs[0], trusts: withoutRepeats(proofs.flatMap((proof) => proof.trusts ?? [])) };
+}
+
+const withoutRepeats = (trusts: readonly TrustedFact[]): TrustedFact[] => [
+  ...new Map(trusts.map((trust) => [JSON.stringify(trust), trust])).values(),
+];
