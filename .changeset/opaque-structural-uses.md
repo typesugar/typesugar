@@ -9,6 +9,8 @@ New error TS9230, under `--check=expanded`: an `@opaque` value used as a structu
 
 **Breaking:** a `value` accessor that only some of the underlying type's values have, such as `value: string` on `@opaque { value: string } | string`, is an error where it is declared, in every build. No read of it could be right for all of them. Declare the whole type (`value: { value: string } | string`), or use another name and export a function that reads it.
 
+TS9228 no longer reports a member of a mapped type (`Readonly<Point>`) that the run-time value does have.
+
 An `@ts-expect-error` over a TS9228 or TS9230 counts as used in the editor, and in a file that the macros don't change.
 
 `@typesugar/core` adds `programWithInsertions`, and `askMember` and `hasMember` take `copied`, to ask about a copy of the value. `survivingMemberDiagnostics` of `@typesugar/transformer-core` takes a set for the `@ts-expect-error`s it answers.
