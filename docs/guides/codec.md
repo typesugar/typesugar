@@ -16,7 +16,7 @@ Serialization formats evolve. Fields get added, removed, renamed. Old data store
 npm install @typesugar/codec
 ```
 
-The schema builder and codecs are plain runtime code. Only the `@codec` macro needs the typesugar transformer.
+The schema builder and codecs are plain runtime code. Only `@codec` and `codecSchema` need the typesugar transformer.
 
 ```typescript
 import { schema } from "@typesugar/codec";
@@ -51,7 +51,7 @@ const bob = userCodec.decodeAny(old);
 | `defaultValue: V`               | Default for older versions  | Required for non-optional fields added after v1 |
 | `optional: true`                | Field may be null/undefined | No default needed                               |
 
-`buildCodec()`, `build()` and `createJsonCodec()` check these rules and throw, listing every violation. `@codec` checks them when it expands, and reports each as a compile error. `defineSchema` and `createBinaryCodec` don't check; call `validateSchema(schema)` yourself.
+`buildCodec()`, `build()` and `createJsonCodec()` check these rules and throw, listing every violation. `@codec` and `codecSchema` check them when they expand, and report each as a compile error. `defineSchema` and `createBinaryCodec` don't check; call `validateSchema(schema)` yourself.
 
 ### Evolution example
 
@@ -103,7 +103,7 @@ rejected.
 
 ### What JSON can hold
 
-Only a field's own `Date` or `bigint` is converted. Everything else is written as `JSON.stringify` writes it, so `@codec` reports an error for a field that holds one of these:
+Only a field's own `Date` or `bigint` is converted. Everything else is written as `JSON.stringify` writes it, so `@codec` and `codecSchema` report an error for a field that holds one of these:
 
 | Field value                                        | What JSON would do to it |
 | -------------------------------------------------- | ------------------------ |
@@ -225,40 +225,99 @@ const v1Fields = fieldsAtVersion(s, 1); // fields active at v1
 
 ## The `@codec` Macro
 
-The `@codec` decorator supports field-level decorators (`@since`, `@removed`,
-`@renamed`, `@defaultValue`) for schema evolution. Use a class: TypeScript
-cannot parse decorators on interface members.
+`@codec` generates the schema of an interface or class from its members. Write
+the annotations as JSDoc tags:
 
 ```typescript
-import { defineSchema } from "@typesugar/codec"; // the generated code calls it
+import "@typesugar/codec";
 
-@codec({ version: 3 }) // or @codec(3)
+/** @codec(3) */
+interface UserProfile {
+  name: string;
+  /** @since(2) @defaultValue("") */
+  email: string;
+  /** @since(3) @defaultValue({ theme: "light" }) */
+  preferences: object;
+  /** @removed(3) */
+  legacyField?: string;
+  /** @renamed(3, "mail") */
+  contact: string;
+}
+// generates: const UserProfileSchema = defineSchema("UserProfile", { version: 3, fields: [...] });
+```
+
+TypeScript doesn't know the generated constant: `tsc`, `typesugar check` and the editor report TS2304 ("Cannot find name") where your code uses it. To use the schema in checked code, declare it yourself with [`codecSchema`](#naming-the-schema-and-computed-defaults).
+
+On a class, decorators do the same:
+
+```typescript
+@codec(3) // or @codec({ version: 3 })
 class UserProfile {
   name!: string;
   @since(2) @defaultValue("") email!: string;
   @since(3) @defaultValue({}) preferences!: object;
   @removed(3) legacyField?: string;
 }
-// generates: const UserProfileSchema = defineSchema("UserProfile", { version: 3, fields: [...] });
 ```
 
-`codec`, `since`, `removed`, `renamed` and `defaultValue` are not exported from any module: the transformer recognizes them by name and removes them. Plain `tsc` and editors therefore report TS2304 ("Cannot find name") on each one.
+`codec`, `since`, `removed`, `renamed` and `defaultValue` are not exported from any module: the transformer recognizes them by name and removes the decorators. Plain `tsc` therefore reports TS2304 on each decorator. It accepts the tags.
 
-`@since`/`@removed`/`@renamed` need literal arguments (a non-literal one is a
-compile error). `@defaultValue(expr)` accepts any expression; it is emitted
-as written. Optional properties (`x?: T`) are recorded as `optional: true`,
+`@since`, `@removed` and `@renamed` need literal arguments. In a tag, so does
+`@defaultValue`; the decorator accepts any expression and emits it as written.
+Without parentheses, a field's `@since 1.4` or `@defaultValue the light theme` is
+documentation and changes nothing. `@since 2`, a whole number alone on the line, is an error, because
+it reads as a forgotten `@since(2)`. For `@codec`, words alone mean version 1; text on its line that starts with a
+version or a bracket, such as `@codec v2` or `@codec {version: 2}`, is an error.
+
+In a package's `.d.ts`, only annotations with a valid list count, and nothing else in its comments is
+reported. A field whose annotation doesn't count is a plain field: a mistyped `@renamed` in a library's base
+interface loses the old data without a message. Check the generated schema when you extend a type from a package.
+
+Start the comment's line with the annotation, or put it directly after another one. After a sentence
+(`/** The address. @since(2) */`) it is ignored with a warning, and so is one in a comment above the last one before the member. Start each member on a line of its own: TypeScript
+doesn't attach a comment that follows the `{` on the same line, so its annotations are ignored without one.
+
+A field has at most one annotation of each kind, and a type one `@codec`. A
+second one, as a tag or a decorator, is an error.
+
+Optional properties (`x?: T`) are recorded as `optional: true`,
 and `Date` / `bigint` properties get the `"date"` / `"bigint"` types.
+
+### Naming the schema, and computed defaults
+
+`codecSchema` replaces the type's `@codec`, and the members keep their tags. It returns the schema
+for a constant you declare, and takes the defaults a tag can't hold, such as a constant, a call or a `Date`:
+
+```typescript
+import { codecSchema, createJsonCodec } from "@typesugar/codec";
+
+const DEFAULT_THEME = process.env.THEME ?? "light";
+
+interface Settings {
+  name: string;
+  /** @since(2) */
+  theme: string;
+  /** @since(2) @defaultValue(12) */
+  fontSize: number;
+}
+
+const SettingsSchema = codecSchema<Settings>(2, { theme: DEFAULT_THEME });
+const settingsCodec = createJsonCodec<Settings>(SettingsSchema);
+```
+
+The first argument is the version, or `{ version, format }`. Pass `{}` when every default is in a tag. Each default is checked against its member's type by plain `tsc`, `typesugar check` and the editor. The exception is `undefined` for a field that doesn't
+allow it: only `typesugar check --check=expanded` reports that. A default for a field that has a `@defaultValue`, and a call for a type that has a `@codec`, are errors.
 
 `@codec` also:
 
-- includes inherited fields, with the annotations their base class gives them. A base class from a package's `.d.ts` file has none left. A default inherited from another file can only use literals, globals and names it declares itself.
+- includes inherited fields, with the annotations their base class gives them. A package's `.d.ts` file keeps the tags but not the decorators. A decorator's default inherited from another file can only use literals, globals and names it declares itself.
 - marks a field `optional` when its type admits `undefined`, or is `any` or `unknown`.
 - reports an error for a `private` or `protected` field, which would otherwise be written to the data. Name it `#field` to leave it out.
 - reports an error when a value of this file called `<Name>Schema`, the constant it generates, is already in scope.
 
 ## Zero-Cost Guarantee
 
-The `@codec` macro extracts type structure at build time and emits a small `defineSchema(...)` constant with the field metadata — there is no runtime reflection. The JSON codec has minimal runtime overhead: just property access plus a version field on each encoded object. The binary codec uses fixed-layout `DataView` reads and writes with no dynamic dispatch. There are no external dependencies beyond `@typesugar/core`.
+`@codec` and `codecSchema` read the type at build time and emit a small `defineSchema(...)` constant with the field metadata — there is no runtime reflection. The JSON codec has minimal runtime overhead: just property access plus a version field on each encoded object. The binary codec uses fixed-layout `DataView` reads and writes with no dynamic dispatch. There are no external dependencies beyond `@typesugar/core`.
 
 ## Integration
 

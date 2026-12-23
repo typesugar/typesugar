@@ -24,6 +24,8 @@ npm install --save-dev @typesugar/transformer @typesugar/testing
 
 ### Step 2: Configure tsconfig.json
 
+On TypeScript 7, leave `plugins` out: [it can't run them](./troubleshooting.md#typescript-7).
+
 ```json
 {
   "compilerOptions": {
@@ -342,10 +344,16 @@ my-macros/
   },
   "peerDependencies": {
     "@typesugar/core": ">=0.4.0",
-    "typescript": ">=5.9.0 <7.0.0"
+    "typescript": "*"
+  },
+  "peerDependenciesMeta": {
+    "typescript": { "optional": true }
   }
 }
 ```
+
+The project's `typescript` can be 7: typesugar gives your macros
+[its own TypeScript 6](../writing-macros/publishing-macros.md#your-macros-typescript).
 
 ### Key Points
 

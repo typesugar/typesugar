@@ -20,6 +20,9 @@
  * versions this checkout has. The packages must already be built
  * (`pnpm build`, or CI's build-dist artifact).
  *
+ * The macro package that `typesugar create macro-plugin` makes is then installed
+ * in a project on TypeScript 7, which must check, build and run.
+ *
  * Usage:
  *   node scripts/build-standalone-examples.mjs          # every standalone example and template
  *   node scripts/build-standalone-examples.mjs hello-world create-app   # only these
@@ -54,6 +57,8 @@ function run(cmd, args, cwd) {
 const packed = new Map();
 /** package name → its version in this checkout */
 const versions = new Map();
+/** package name → its package.json in this checkout */
+const manifests = new Map();
 for (const dir of fs.readdirSync(path.join(repo, "packages"))) {
   const pkgDir = path.join(repo, "packages", dir);
   const manifest = path.join(pkgDir, "package.json");
@@ -68,8 +73,27 @@ for (const dir of fs.readdirSync(path.join(repo, "packages"))) {
   }
   packed.set(pkg.name, `file:${file}`);
   versions.set(pkg.name, pkg.version);
+  manifests.set(pkg.name, pkg);
 }
 console.log(`packed ${packed.size} packages`);
+
+/**
+ * npm `overrides` that give every typesugar package its tarball. The packages' `typescript` is
+ * `npm:@typesugar/typescript@…` (core's is the real one), and an override by the package's own
+ * name doesn't reach an alias, so each package that has the alias gets its own entry.
+ */
+const overrides = Object.fromEntries(
+  [...packed].map(([name, file]) => {
+    const { dependencies } = manifests.get(name);
+    const typescript = dependencies?.typescript;
+    if (!typescript) return [name, file];
+    const isShim = typescript.includes("@typesugar/typescript");
+    return [
+      name,
+      { ".": file, typescript: isShim ? packed.get("@typesugar/typescript") : typescript },
+    ];
+  })
+);
 
 // The CLI as a user gets it: only what the published package contains.
 const cliDir = path.join(tmp, "cli");
@@ -93,7 +117,7 @@ function buildProject(name, dir, scripts, verify) {
       if (packed.has(dep)) pkg[field][dep] = packed.get(dep);
     }
   }
-  pkg.overrides = { ...pkg.overrides, ...Object.fromEntries(packed) };
+  pkg.overrides = { ...pkg.overrides, ...overrides };
   fs.writeFileSync(manifest, JSON.stringify(pkg, null, 2) + "\n");
 
   console.log(`\n▶ ${name}`);
@@ -193,7 +217,60 @@ buildTemplate("macro-plugin", ["typecheck", "test", "build"], (dir) => {
   for (const line of ["Result: 3", "fib(50) = 12586269025", "[ 'age must be a number' ]"]) {
     if (!output.includes(line)) throw new Error(`the example didn't print ${line}:\n${output}`);
   }
+  useOnTypeScript7(dir);
 });
+
+/** A project on TypeScript 7 that uses the macro package in `pluginDir`, built, from its tarball. */
+function useOnTypeScript7(pluginDir) {
+  const name = "typescript-7";
+  const dir = path.join(tmp, name);
+  const write = (file, text) => {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  };
+  const plugin = JSON.parse(read(pluginDir, "package.json"));
+  // npm prints the tarball's name last.
+  const packing = run("npm", ["pack", "--ignore-scripts", "--loglevel=error"], pluginDir);
+  const tarball = packing.trim().split("\n").pop();
+  const dependencies = {
+    [plugin.name]: `file:${path.join(pluginDir, tarball)}`,
+    typescript: "7.1.2",
+    typesugar: "*",
+  };
+  for (const dep of ["core", "derive", "macros", "transformer"]) {
+    dependencies[`@typesugar/${dep}`] = "*";
+  }
+  const manifest = {
+    name,
+    private: true,
+    type: "module",
+    // The default check doesn't see a function that a package's own derive generates.
+    scripts: {
+      check: "typesugar check --check=expanded",
+      build: "typesugar build --check=expanded",
+    },
+    dependencies,
+    typesugar: { security: { allowedMacroPackages: [plugin.name] } },
+  };
+  write("package.json", JSON.stringify(manifest));
+  const compilerOptions = {
+    target: "ES2026", // TypeScript 6 has no such target, nor `Math.sumPrecise`.
+    module: "NodeNext",
+    rootDir: "src",
+    outDir: "out",
+    types: [],
+  };
+  write("tsconfig.json", JSON.stringify({ compilerOptions, include: ["src"] }));
+  const usage = read(pluginDir, "examples/usage.ts").replace("../src/index.js", plugin.name);
+  write("src/main.ts", `${usage}\nexport const total = (): number => Math.sumPrecise([1, 2]);\n`);
+
+  buildProject(name, dir, ["check", "build"], () => {
+    const versions = run("npx", ["--no", "--", "tsc", "--version"], dir);
+    if (!versions.includes("7.1.2")) throw new Error(`the project's tsc is ${versions}`);
+    const output = run(process.execPath, ["out/main.js"], dir);
+    if (!output.includes("fib(50) = 12586269025")) throw new Error(`out/main.js:\n${output}`);
+  });
+}
 
 if (keep) console.log(`\nkept ${tmp}`);
 else fs.rmSync(tmp, { recursive: true, force: true });

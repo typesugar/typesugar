@@ -150,12 +150,54 @@ function isLabelSyntax(statement: ts.Node, offers: readonly LabelMacro[]): boole
 }
 
 function isFollowedByLabel(stmt: ts.LabeledStatement, labels: readonly string[]): boolean {
-  const parent = stmt.parent;
-  if (!parent || !(ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isModuleBlock(parent))) {
-    return false;
+  return labelAfter(stmt, labels) !== undefined;
+}
+
+/** The statement after `stmt` in the list it is in, when it has one of `labels`. */
+function labelAfter(
+  stmt: ts.Statement,
+  labels: readonly string[]
+): ts.LabeledStatement | undefined {
+  const { parent } = stmt;
+  if (
+    !parent ||
+    !(
+      ts.isBlock(parent) ||
+      ts.isSourceFile(parent) ||
+      ts.isModuleBlock(parent) ||
+      ts.isCaseOrDefaultClause(parent)
+    )
+  ) {
+    return undefined;
   }
   const next = parent.statements[parent.statements.indexOf(stmt) + 1];
-  return !!next && ts.isLabeledStatement(next) && labels.includes(next.label.text);
+  return next && ts.isLabeledStatement(next) && labels.includes(next.label.text) ? next : undefined;
+}
+
+/**
+ * The continuation that `stmt`, a `macro` label with no braces round it, looks
+ * to have and hasn't: in `if (c) seq: { ... } yield: { ... }` the `if` ends
+ * after the first block, so `yield:` is the statement after the `if`. A label
+ * on anything but a block or an expression (`pure: for (...)`) is an ordinary one.
+ */
+export function detachedContinuation(
+  stmt: ts.LabeledStatement,
+  macro: LabeledBlockMacro
+): ts.LabeledStatement | undefined {
+  let outer: ts.Statement = stmt;
+  while (
+    outer.parent &&
+    (ts.isIfStatement(outer.parent) ||
+      ts.isIterationStatement(outer.parent, /* lookInLabeledStatements */ false) ||
+      ts.isLabeledStatement(outer.parent) ||
+      ts.isWithStatement(outer.parent))
+  ) {
+    outer = outer.parent;
+  }
+  if (outer === stmt) return undefined;
+  const next = labelAfter(outer, macro.continuationLabels ?? []);
+  const yields = next && (ts.isBlock(next.statement) || ts.isExpressionStatement(next.statement));
+  return yields ? next : undefined;
 }
 
 /**

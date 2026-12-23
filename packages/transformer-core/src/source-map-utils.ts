@@ -6,7 +6,6 @@
  */
 
 import remapping from "@ampproject/remapping";
-import type { SourceMapLoader } from "@ampproject/remapping";
 import type { RawSourceMap } from "@typesugar/core";
 
 /**
@@ -22,36 +21,14 @@ export function composeSourceMaps(
   preprocessMap: RawSourceMap | null,
   transformMap: RawSourceMap | null
 ): RawSourceMap | null {
-  if (!preprocessMap && !transformMap) return null;
-  if (!preprocessMap) return transformMap;
-  if (!transformMap) return preprocessMap;
-
-  const loader: SourceMapLoader = (file: string) => {
-    if (file === preprocessMap.sources?.[0]) {
-      return preprocessMap;
-    }
-    return null;
-  };
-
-  const composed = remapping(transformMap, loader);
-
-  return {
-    version: 3,
-    file: composed.file ?? undefined,
-    sourceRoot: composed.sourceRoot ?? "",
-    sources: composed.sources.filter((s): s is string => s !== null),
-    sourcesContent: composed.sourcesContent,
-    names: composed.names,
-    mappings: composed.mappings as string,
-  };
+  return composeSourceMapChain([transformMap, preprocessMap]);
 }
 
 /**
  * Compose a chain of source maps (outermost first, innermost last).
  *
- * Unlike composeSourceMaps (which uses a loader and breaks when all maps
- * reference the same source file), this uses remapping's array form which
- * handles same-source chains correctly.
+ * Uses remapping's array form: with a loader, maps that name the same source
+ * file would be applied again and again.
  *
  * @param maps - Source maps from outermost (closest to final output) to innermost
  *               (closest to original source). Nulls are filtered out.

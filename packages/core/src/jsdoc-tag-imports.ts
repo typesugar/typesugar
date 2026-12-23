@@ -98,7 +98,7 @@ const tagNamesByFile = new WeakMap<ts.SourceFile, TagNames>();
 
 /**
  * {@link TagNames} of `sourceFile`, on any declaration (a local function takes
- * `@tailrec` too), at a real tag position only: prose or a fenced example that
+ * `@tailrec` too) or class member, at a real tag position only: prose or a fenced example that
  * mentions `@derive Eq` uses nothing. Cached per file, since it reads the file
  * as written.
  */
@@ -107,7 +107,7 @@ function tagNamesOf(sourceFile: ts.SourceFile): TagNames {
   if (cached) return cached;
   const names = new Map<string, "tag" | "text">();
   const visit = (node: ts.Node): void => {
-    if (ts.isStatement(node)) {
+    if (ts.isStatement(node) || ts.isClassElement(node)) {
       for (const tag of ts.getJSDocTags(node)) {
         if (!isJSDocTagAtLineStart(tag)) continue;
         const [macro, ...inText] = jsDocTagSpelledNames(tag);

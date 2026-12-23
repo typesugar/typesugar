@@ -66,6 +66,7 @@ compiler.
 | [TS9228](./TS9228.md) | Error | `'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time` |
 | [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
 | [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
+| [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
 
 ## Derive
 
