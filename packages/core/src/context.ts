@@ -17,6 +17,8 @@ import {
   type DiagnosticDescriptor,
   richToLegacyDiagnostic,
 } from "./diagnostics.js";
+import { globalResolutionScope } from "./resolution-scope.js";
+import type { LabelBinding } from "./label-scope.js";
 
 /**
  * Unwrap expressions that do not change a value at runtime -- parentheses,
@@ -1021,6 +1023,10 @@ export class MacroContextImpl implements MacroContext {
       at,
       (node, message) => this.reportWarning(node, message)
     );
+  }
+
+  labelBinding(label: string): LabelBinding | undefined {
+    return globalResolutionScope.getLabelBinding(this.sourceFile.fileName, label);
   }
 
   // -------------------------------------------------------------------------

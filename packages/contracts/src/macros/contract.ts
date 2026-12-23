@@ -31,7 +31,7 @@ import {
   type AttributeTarget,
 } from "@typesugar/core";
 import { shouldEmitCheck, getContractConfig } from "../config.js";
-import { parseContractBlocks } from "../parser/contract-block.js";
+import { parseContractBlocks, contractLabelKindIn, bodyLabels } from "../parser/contract-block.js";
 import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { tryProve } from "../prover/index.js";
 import type { ContractCondition } from "../parser/predicate.js";
@@ -66,8 +66,11 @@ export const contractAttribute = defineAttributeMacro({
     const config = getContractConfig();
 
     // Parse requires:/ensures: blocks from the function body
-    const parsed = parseContractBlocks(fn.body, (node, message, severity) =>
-      severity === "error" ? ctx.reportError(node, message) : ctx.reportWarning(node, message)
+    const parsed = parseContractBlocks(
+      fn.body,
+      (node, message, severity) =>
+        severity === "error" ? ctx.reportError(node, message) : ctx.reportWarning(node, message),
+      contractLabelKindIn(ctx, ["requires", "ensures", ...bodyLabels(fn.body)])
     );
 
     if (fn.asteriskToken && (parsed.requires.length > 0 || parsed.ensures.length > 0)) {
