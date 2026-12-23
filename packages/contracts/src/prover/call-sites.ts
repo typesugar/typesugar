@@ -44,7 +44,7 @@ import {
 } from "./callee-summary.js";
 import { contradict, neededFor } from "./contradiction.js";
 import type { Changes } from "./effects.js";
-import { exprKey, parsePredicate } from "./expr.js";
+import { exprKey } from "./expr.js";
 import { mayThrowAsWritten, partsOf, Terms, type Place, type Term } from "./terms.js";
 import { trustOf, type TypeFact } from "./type-facts.js";
 import { unwrap } from "./values.js";
@@ -538,15 +538,7 @@ class CallSiteWalk extends BodyFacts {
       return text === parameter.name ? [] : [`${parameter.name} is ${text}`];
     });
     const facts = needed.filter((f) => !shown.has(f));
-    return [...new Set([...said, ...facts.map((f) => this.asWritten(f))])];
-  }
-
-  /** What `fact` says, with the names that the user wrote. */
-  private asWritten(fact: TypeFact): string {
-    const [trust] = trustOf(fact);
-    // Of whichever element, there: "element > 0".
-    const expr = trust?.source === "refined-element" ? parsePredicate(fact.predicate) : undefined;
-    return expr ? this.terms.show(expr) : (trust?.predicate ?? fact.predicate);
+    return [...new Set([...said, ...facts.map((f) => trustOf(f)[0]?.predicate ?? f.predicate)])];
   }
 }
 

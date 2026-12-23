@@ -712,7 +712,7 @@ describe("what the error says", () => {
         = note: this relies on the \`ensures\` of abs, for size >= 0 (callee-ensures): if that is wrong, so is this error
         = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
         "[typesugar] [TS9901] This call breaks a precondition of below: it requires n < 0, but n is x and x > 0 && Number.isFinite(x)
-        = note: this relies on the type of the elements of v, Vec<Positive, number>, for element > 0 && Number.isFinite(element) (refined-element): if that is wrong, so is this error
+        = note: this relies on the type of the elements of v, Vec<Positive, number>, for x > 0 && Number.isFinite(x) (refined-element) and nothing else changing the object read in x > 0 && Number.isFinite(x) (object-state): if that is wrong, so is this error
         = help: pass arguments that meet the condition, or, if the call is meant to fail (in a test, say), write \`// @ts-expect-error\` on the line above it",
       ]
     `);
@@ -738,9 +738,9 @@ describe("configuration", () => {
   });
 
   it.each([
-    [{ strip: { preconditions: true } }, 5],
+    [{ strip: { preconditions: true } }, 6],
     // Without the check of its `ensures`, nothing is known of what `abs` returns.
-    [{ mode: "none" }, 4],
+    [{ mode: "none" }, 5],
   ] as const)("an error with %o, though the check is not in the build", (options, errors) => {
     configure(options);
     expect(callErrors("messages.ts")).toHaveLength(errors);
