@@ -98,6 +98,21 @@ describe("deeply nested source", () => {
     expect(result.diagnostics).toEqual([]);
   });
 
+  it("an inlined method whose body is a 900-term chain", () => {
+    const code =
+      "interface Has<A> { f(x: A): number }\n" +
+      "const log = (n: number) => n;\n" +
+      "const o = { v: 1 };\n" +
+      "/** @impl Has<number> */\n" +
+      "const has: Has<number> = { f: (x) => " +
+      "log(1) + ".repeat(900) +
+      "x };\n" +
+      "export const r = has.f(o.v);\n";
+    const result = transformCode(code, { fileName: "body.ts" });
+    expect(result.diagnostics).toEqual([]);
+    expect(result.code).not.toContain("has.f(");
+  });
+
   it("transforms a 400-term arithmetic chain and a 300-term comparison chain quickly, cleanly", () => {
     const sum = "const y = " + "1 + ".repeat(400) + "1;";
     const cmp = "const z = " + "(1 < 2) === ".repeat(300) + "true;";

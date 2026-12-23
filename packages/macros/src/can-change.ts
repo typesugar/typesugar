@@ -147,7 +147,8 @@ function isAssigned(ctx: MacroContext, d: ts.Declaration): boolean {
 /**
  * Can the object that `d` declares be another one later, or have other
  * members? Yes for a `let`, and where its file writes a member of it or gives
- * it to a method such as `Object.assign`.
+ * it to a method such as `Object.assign`. A change through another variable
+ * that holds the object is not seen, nor one in another file.
  */
 export function objectCanChange(ctx: MacroContext, d: ts.VariableDeclaration): boolean {
   return (ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const) === 0 || changesOf(ctx, d).length > 0;

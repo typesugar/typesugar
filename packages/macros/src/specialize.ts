@@ -945,6 +945,11 @@ function isAssignmentOperatorKind(kind: ts.SyntaxKind): boolean {
   return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
 }
 
+/** Evaluates its left operand, then its right one, always both. */
+function isPlainOperator(kind: ts.SyntaxKind): boolean {
+  return !LOGICAL_OPERATORS.has(kind) && !isAssignmentOperatorKind(kind);
+}
+
 function walkBindingName(name: ts.BindingName, st: WalkState, h: WalkHooks): void {
   if (ts.isIdentifier(name)) {
     h.binding?.(name.text);
@@ -1105,8 +1110,15 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
       h.effect?.(st, node);
       return;
     }
-    go(node.left);
-    go(node.right);
+    // Down the left side in a loop: `a + b + c + ...` nests once per term.
+    const rights: ts.Expression[] = [];
+    let left: ts.Expression = node;
+    while (ts.isBinaryExpression(left) && isPlainOperator(left.operatorToken.kind)) {
+      rights.push(left.right);
+      left = left.left;
+    }
+    go(left);
+    for (const right of rights.reverse()) go(right);
     return;
   }
   if (ts.isConditionalExpression(node)) {
