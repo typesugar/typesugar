@@ -48,6 +48,7 @@ import {
   TS9104,
   isJSDocTagAtLineStart,
   deriveTagNames,
+  jsDocTagSpelledNames,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -59,8 +60,9 @@ export { isJSDocTagAtLineStart };
 
 import { safeGetNodeText, isPrimitiveType, type VisitFn } from "./transformer-utils.js";
 import {
-  lookupMacroByName,
   isMacroModuleSpecifier,
+  lookupMacroByName,
+  isMacroModuleImport,
   isMacroNameRegistered,
 } from "./import-resolution.js";
 
@@ -201,6 +203,13 @@ export function checkTaggedMember(ctx: MacroContextImpl, node: ts.Node): void {
 // JSDoc macro expansion
 // ---------------------------------------------------------------------------
 
+export interface JSDocExpansionOut {
+  /** Statements to visit: macros in them have not expanded yet. */
+  visitExtras?: ReadonlySet<ts.Statement>;
+  /** File-local names the applied tags spelled, for cleanupMacroImports. */
+  appliedTagNames?: readonly string[];
+}
+
 export function tryExpandJSDocMacros(
   ctx: MacroContextImpl,
   verbose: boolean,
@@ -209,9 +218,10 @@ export function tryExpandJSDocMacros(
   recordExpansion?: AttributeDispatchHooks["recordExpansion"],
   /**
    * Receives the extra statements macros returned (not derive output), which
-   * the caller visits so macros inside them expand, as for a decorator.
+   * the caller visits so macros inside them expand, as for a decorator, and
+   * the names the applied tags spelled (`jsDocTagSpelledNames`).
    */
-  out?: { visitExtras?: ReadonlySet<ts.Statement> }
+  out?: JSDocExpansionOut
 ): ts.Node | ts.Node[] | undefined {
   if (isInOptedOutScope(ctx.sourceFile, node, globalResolutionScope, "macros")) {
     return undefined;
@@ -238,6 +248,8 @@ export function tryExpandJSDocMacros(
   // The tags, as sources for the shared dispatcher (attribute-dispatch.ts).
   const sources: AttributeSource[] = [];
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
+  // A derive that did not apply used no import.
+  const inactiveDerives = new Set<string>();
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
@@ -255,6 +267,7 @@ export function tryExpandJSDocMacros(
         (a) => !ts.isIdentifier(a) || isJSDocDeriveActive(ctx.sourceFile, a.text)
       );
       const inactive = tagArgs.filter((a) => !args.includes(a));
+      for (const a of inactive) if (ts.isIdentifier(a)) inactiveDerives.add(a.text);
       prose = isDeriveProse(tag);
       if (
         inactive.length > 0 &&
@@ -326,7 +339,13 @@ export function tryExpandJSDocMacros(
 
   const currentNode = expansion.target as ts.Declaration;
   const results = expansion.extras;
-  if (out) out.visitExtras = expansion.visitExtras;
+  if (out) {
+    out.visitExtras = expansion.visitExtras;
+    out.appliedTagNames = sources
+      .filter((source) => !expansion.unhandled.includes(source))
+      .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
+      .filter((name) => !inactiveDerives.has(name));
+  }
   const wasExpanded = currentNode !== targetDecl || results.length > 0;
   if (!wasExpanded) {
     return undefined;
@@ -349,12 +368,7 @@ export function tryExpandJSDocMacros(
 /** Does `sourceFile` import typesugar or another registered macro package? */
 function importsMacroModule(sourceFile: ts.SourceFile): boolean {
   return sourceFile.statements.some(
-    (stmt) =>
-      ts.isImportDeclaration(stmt) &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      (stmt.moduleSpecifier.text === "typesugar" ||
-        stmt.moduleSpecifier.text.startsWith("typesugar/") ||
-        isMacroModuleSpecifier(stmt.moduleSpecifier.text))
+    (stmt) => ts.isImportDeclaration(stmt) && isMacroModuleImport(stmt)
   );
 }
 

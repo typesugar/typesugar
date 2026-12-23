@@ -245,6 +245,7 @@ export {
   appliedDeriveTagNames,
   fileImportsModule,
 } from "./derive-activation.js";
+export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
 
 // JSDoc tags left behind by an attribute macro
 export { hasJsDocTag, withJsDocTag, withJsDocTags } from "./jsdoc-tags.js";

@@ -104,6 +104,7 @@ import {
   tryExpandJSDocMacros as tryExpandJSDocMacrosFn,
   isJSDocTagAtLineStart,
   parseDecorator,
+  type JSDocExpansionOut,
 } from "./macro-helpers.js";
 import { expandAttributeSources, type AttributeSource } from "./attribute-dispatch.js";
 
@@ -193,6 +194,9 @@ class MacroTransformer {
     ts.ImportDeclaration,
     Set<ts.ImportSpecifier | "namespace" | "default">
   >();
+
+  /** Names the applied JSDoc tags spelled, whose imports the map above cannot see. */
+  private appliedTagNames = new Set<string>();
 
   /** Qualifiers of the object extension calls this file's rewrite emitted (PEP-064). */
   private extensionQualifiersUsed = new Set<string>();
@@ -1268,6 +1272,7 @@ class MacroTransformer {
           this.macroImportSpecifiers,
           collapsed,
           this.verbose,
+          this.appliedTagNames,
           (decl, macros) =>
             runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros)
         )
@@ -1521,7 +1526,7 @@ class MacroTransformer {
     }
 
     if (hasJSDocMacroTagsFn(node) && !this.isJSDocExpanded(node)) {
-      const jsdocOut: { visitExtras?: ReadonlySet<ts.Statement> } = {};
+      const jsdocOut: JSDocExpansionOut = {};
       const result = tryExpandJSDocMacrosFn(
         this.ctx,
         this.verbose,
@@ -1529,6 +1534,7 @@ class MacroTransformer {
         this.attributeExpansionRecorder(node),
         jsdocOut
       );
+      jsdocOut.appliedTagNames?.forEach((name) => this.appliedTagNames.add(name));
       // Mark even when nothing changed: a VariableDeclaration inherits its
       // statement's JSDoc tags, so a failed `/** @impl */ const x = ...`
       // would otherwise be dispatched again on the descent and report every

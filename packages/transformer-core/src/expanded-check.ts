@@ -39,7 +39,7 @@
 
 import * as ts from "typescript";
 import {
-  appliedDeriveTagNames,
+  isImportUsedByJSDocTag,
   type ErasedReads,
   isOwnSourceFile,
   isSyntheticNode,
@@ -1050,13 +1050,12 @@ function bindingUsedAsWritten(
   };
   collect(aFile);
   if (names.length === 0 || names.some(isSyntheticNode)) return false;
-  // Each binding the diagnostic reports must be used: by an applied JSDoc
-  // `@derive` tag (an import the tag activates, F23: TypeScript doesn't count
-  // a comment as a use), or by a reference that resolves to its symbol.
-  const tagged = appliedJSDocDeriveNames(aFile);
+  // Each binding the diagnostic reports must be used: by a JSDoc
+  // macro tag (F23: TypeScript doesn't count a comment as a use), or by a
+  // reference that resolves to its symbol.
   const pending = new Map<ts.Symbol, ts.Identifier>();
   for (const n of names) {
-    if (tagged.has(n.text) && isNamedImportBinding(n)) continue;
+    if (isImportUsedByJSDocTag(n)) continue;
     const s = checker.getSymbolAtLocation(n);
     if (!s) return false;
     pending.set(s, n);
@@ -1077,45 +1076,6 @@ function bindingUsedAsWritten(
   };
   search(aFile);
   return pending.size === 0;
-}
-
-/** An import binding a JSDoc `@derive` tag can name (not a namespace import). */
-function isNamedImportBinding(id: ts.Identifier): boolean {
-  const p = id.parent;
-  return (
-    (ts.isImportSpecifier(p) && p.name === id) ||
-    (ts.isImportClause(p) && p.name === id) ||
-    (ts.isImportEqualsDeclaration(p) && p.name === id)
-  );
-}
-
-/**
- * The names the file's applied `@derive` / `@deriving` JSDoc tags list
- * (`appliedDeriveTagNames`, the activation every reader of the tag shares),
- * on declarations at the top level or inside namespaces. The tag's syntax,
- * not a type: which names a comment lists.
- */
-const appliedDeriveNamesByFile = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
-function appliedJSDocDeriveNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
-  let names = appliedDeriveNamesByFile.get(sourceFile);
-  if (names) return names;
-  const found = new Set<string>();
-  const visit = (statements: readonly ts.Statement[]): void => {
-    for (const stmt of statements) {
-      if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
-        visit(stmt.body.statements);
-        continue;
-      }
-      for (const tag of ts.getJSDocTags(stmt)) {
-        const tagName = tag.tagName.text;
-        if (tagName !== "derive" && tagName !== "deriving") continue;
-        for (const n of appliedDeriveTagNames(tag)) found.add(n);
-      }
-    }
-  };
-  visit(sourceFile.statements);
-  appliedDeriveNamesByFile.set(sourceFile, (names = found));
-  return names;
 }
 
 function isBindingName(id: ts.Identifier): boolean {
