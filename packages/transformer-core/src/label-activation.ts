@@ -329,7 +329,7 @@ export function reportLabelImportProblems(ctx: GateContext): void {
 }
 
 /** Warn when the label at `use`, which `binding` gives its meaning, is an older spelling. */
-export function reportRetiredLabel(
+function reportRetiredLabel(
   ctx: Pick<MacroContext, "sourceFile" | "diagnostic" | "program">,
   use: ts.Node,
   macro: LabeledBlockMacro,
@@ -360,15 +360,20 @@ function renameLabelEdits(
     isInOptedOutScope(sourceFile, node, globalResolutionScope, "macros");
   const labels: ts.Identifier[] = [];
   const exported: ts.Identifier[] = [];
+  const fits = (node: ts.LabeledStatement) => statementFitsLabelMacro(node.statement, macro);
+  const isLoopCalledTo = (node: ts.Node) =>
+    ts.isLabeledStatement(node) && node.label.text === to && !fits(node);
   forEachDescendant(sourceFile, (node) => {
     if (ts.isLabeledStatement(node)) {
-      const isUse = node.label.text === label && statementFitsLabelMacro(node.statement, macro);
-      if (isUse && !isOff(node)) labels.push(node.label);
+      if (node.label.text !== label || !fits(node) || isOff(node)) return;
+      labels.push(node.label);
     } else if (ts.isExportSpecifier(node)) {
       const local = node.propertyName ?? node.name;
       if (ts.isIdentifier(local) && local.text === label) exported.push(local);
     }
   });
+  // A block inside a loop can't have the loop's name.
+  if (labels.some((l) => ts.findAncestor(l, isLoopCalledTo))) return [];
   if (via === "named") {
     const specifier = importSpecifierAt(sourceFile, specifierSpan?.start);
     if (!specifier) return [];

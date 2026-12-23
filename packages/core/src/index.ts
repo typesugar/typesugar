@@ -254,8 +254,10 @@ export {
 export {
   isJSDocDeriveActive,
   appliedDeriveTagNames,
+  deriveNamesOf,
   fileImportsModule,
 } from "./derive-activation.js";
+export { decoratorMacro, isDeriveName, type DecoratorMacro } from "./decorator-macro.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
 
 // The literal arguments of a JSDoc macro tag

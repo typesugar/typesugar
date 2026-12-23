@@ -24,7 +24,7 @@ import { defineExpressionMacro, defineAttributeMacro } from "@typesugar/core";
 import { globalRegistry } from "@typesugar/core";
 import { TS9206, TS9402, TS9403 } from "@typesugar/core";
 import { buildStandaloneExtensionCall } from "@typesugar/core";
-import { isDefaultLibMember } from "./extension-imports.js";
+import { extensionObjectProblem } from "./extension-imports.js";
 import { reportRetiredRegistration } from "./registration-fix.js";
 
 export type { StandaloneExtensionInfo } from "@typesugar/core";
@@ -136,42 +136,6 @@ export const extensionAttribute: AttributeMacro = defineAttributeMacro({
     return target;
   },
 });
-
-/**
- * What is wrong with an `@extension` variable that is not a function, or
- * undefined for a `const` object with at least one function that takes a
- * receiver. The rewrite reads the same declaration (`variableShape`).
- */
-function extensionObjectProblem(
-  ctx: MacroContext,
-  target: ts.VariableDeclaration,
-  type: ts.Type
-): string | undefined {
-  const name = (target.name as ts.Identifier).text;
-  const functions = type
-    .getProperties()
-    // An array's or a Date's own methods are not extensions, as at the call.
-    .filter((p) => !isDefaultLibMember(p, ctx.program))
-    .flatMap((p) => ctx.typeChecker.getTypeOfSymbolAtLocation(p, target).getCallSignatures());
-  if (functions.length === 0) {
-    const what = "@extension variable must be a function or an object of functions";
-    // `const Ops: Record<string, F> = { ... }`: the type hides the names.
-    return type.getStringIndexType()
-      ? `${what}. The type annotation of '${name}' hides the names of its functions: ` +
-          `write \`{ ... } satisfies T\` instead of \`${name}: T\``
-      : what;
-  }
-  if (!functions.some((sig) => sig.getParameters().length > 0)) {
-    return `No function of the @extension object '${name}' has a parameter (the receiver type)`;
-  }
-  if ((ts.getCombinedNodeFlags(target) & ts.NodeFlags.Const) === 0) {
-    return (
-      `An @extension object must be declared with const: '${name}' could hold another ` +
-      `object when an extension method is called. Write \`const ${name} = ...\``
-    );
-  }
-  return undefined;
-}
 
 // ============================================================================
 // registerExtensions / registerExtension (deprecated) — same-file providers

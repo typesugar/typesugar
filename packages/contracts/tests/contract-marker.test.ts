@@ -91,6 +91,26 @@ describe("the marker @contract", () => {
     );
   });
 
+  it("leaves the other names of its import when the file needs the labels", () => {
+    const rest = `export const o = old;\n`;
+    same(
+      check(
+        `import { contract, old } from "@typesugar/contracts";\n${rest}@contract\n${half()}`,
+        `import { old } from "@typesugar/contracts";\n${SYNTAX}${rest}${half()}`
+      )
+    );
+  });
+
+  it("goes alone where the file imports the labels that it uses, by name", () => {
+    const named = `import { requires } from "@typesugar/contracts/syntax";\n`;
+    same(check(`${named}/** @contract */\n${half()}`, `${named}${half()}`));
+  });
+
+  it("goes for sure where the file's other labels are no contract blocks", () => {
+    const loop = `export function g(): void {\n  outer: for (;;) break outer;\n}\n`;
+    same(check(`${MARKER}@contract\n${half()}${loop}`, `${SYNTAX}${half()}${loop}`));
+  });
+
   it("leaves what another module calls contract, or invariant", () => {
     // Outside this package: a module in it would be the package's own.
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "contract-marker-"));
@@ -117,6 +137,73 @@ describe("the marker @contract", () => {
     expect([before, after].map((r) => r.code.match(/Precondition failed/g)?.length)).toEqual([
       1, 2,
     ]);
+  });
+
+  it.each([
+    [
+      "a renamed block's neighbour",
+      `import { requires as pre } from "@typesugar/contracts/syntax";\n`,
+      `export function g(x: number): number {\n  pre: { x > 0; }\n  ensures: { x > 5; }\n  return x;\n}\n`,
+    ],
+    [
+      "one in an arrow function",
+      "",
+      `export const g = (x: number): number => {\n  requires: { x > 0; }\n  return x;\n};\n`,
+    ],
+    [
+      "one that a marked function has beside its own",
+      `import { requires as pre } from "@typesugar/contracts/syntax";\n`,
+      `/** @contract */\nexport function g(x: number): number {\n  pre: { x > 0; }\n  ensures: { x > 5; }\n  return x;\n}\n`,
+    ],
+  ])("is only offered to go where the import would make a contract of %s", (_, imports, g) => {
+    const [warning] = transform(`${imports}/** @contract */\n${half()}${g}`).retired;
+    expect(warning.fixes.map((f) => f.safe)).toEqual([false]);
+  });
+
+  it("goes from each import", () => {
+    same(
+      check(
+        `${MARKER}import { contract as c } from "@typesugar/contracts";\n@contract\n${half()}@c\n${half("2")}`,
+        `${SYNTAX}${half()}${half("2")}`
+      )
+    );
+  });
+
+  it("goes from an import that names it twice", () => {
+    const marked = `@contract\n${half()}@c\n${half("2")}`;
+    const twice = `import { contract, contract as c } from "@typesugar/contracts";\n`;
+    same(check(twice + marked, `${SYNTAX}${half()}${half("2")}`));
+    same(check(SYNTAX + twice + marked, `${SYNTAX}${half()}${half("2")}`));
+    same(
+      check(
+        twice.replace(" }", ", old }") + marked,
+        `import { old } from "@typesugar/contracts";\n${SYNTAX}${half()}${half("2")}`
+      )
+    );
+  });
+
+  it("leaves an import that has a comment, or that the file also uses elsewhere", () => {
+    const commented = MARKER.replace("contract", "/* for tests */ contract");
+    same(check(`${commented}@contract\n${half()}`, `${commented}${SYNTAX}${half()}`));
+    const use = "export const own = contract;\n";
+    same(check(`${MARKER}${use}@contract\n${half()}`, `${MARKER}${SYNTAX}${use}${half()}`));
+  });
+
+  it("leaves a module when the last import goes", () => {
+    const one = MARKER.replace("contract", "contract as c");
+    const code = "function one(): number {\n  return 1;\n}\none();\n";
+    check(`${MARKER}${one}@contract\n@c\n${code}`, `export {};\n${code}`);
+  });
+
+  it("goes from a method, where a tag did nothing", () => {
+    const method = `${half("er").replace("export function ", "")}}\n`;
+    const [before, after] = [
+      `/** @contract */\n${half()}export class A {\n  /** @contract */\n  ${method}`,
+      `${half()}export class A {\n  ${method}`,
+    ];
+    same(check(SYNTAX + before, SYNTAX + after));
+    // With the import that the function needs, the method has a contract as well.
+    check(before, `${SYNTAX}\n${after}`, false);
   });
 
   it("is not what the blocks alone are, or another package's decorator", () => {
