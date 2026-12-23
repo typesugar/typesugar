@@ -356,7 +356,9 @@ export function checkExpandedProgram(
   // B's declared types accept. Not filtered: no suppression rule is for them.
   const unbroken = (fileName: string) => inScope(fileName) && !syntaxBroken.has(key(fileName));
   const erasedReads = (fileName: string) => params.expanded.get(key(fileName))?.erasedReads?.();
-  raw.push(...survivingMemberDiagnostics(A, B, unbroken, raw, erasedReads));
+  const answered = new Set<ts.Diagnostic>();
+  const left = survivingMemberDiagnostics(A, B, unbroken, raw, erasedReads, answered);
+  raw = [...raw.filter((d) => !answered.has(d)), ...left];
 
   if (!mapPositions) {
     // B's own diagnostics in the expanded text (strictOutput), nothing of A's.

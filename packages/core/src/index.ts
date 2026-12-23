@@ -418,7 +418,9 @@ export {
   askMember,
   hasMember,
   isOwnSourceFile,
+  programWithInsertions,
   type HasMember,
+  type Insertions,
   type ValueAccessor,
 } from "./representation-probe.js";
 
