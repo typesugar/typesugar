@@ -950,17 +950,16 @@ export function extractTypeInfo(
 
   let isRecursive = false;
   for (const prop of properties) {
-    const declarations = prop.getDeclarations();
-    if (!declarations || declarations.length === 0) continue;
-
-    const decl = declarations[0];
+    // `Record<"n", T>`'s have none.
+    const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
 
     // Skip method declarations and accessors — only derive for data fields
     if (
-      ts.isMethodDeclaration(decl) ||
-      ts.isMethodSignature(decl) ||
-      ts.isGetAccessorDeclaration(decl) ||
-      ts.isSetAccessorDeclaration(decl)
+      decl &&
+      (ts.isMethodDeclaration(decl) ||
+        ts.isMethodSignature(decl) ||
+        ts.isGetAccessorDeclaration(decl) ||
+        ts.isSetAccessorDeclaration(decl))
     ) {
       continue;
     }
@@ -968,7 +967,9 @@ export function extractTypeInfo(
     let propType: ts.Type;
     let propTypeString: string;
     try {
-      propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
+      propType = decl
+        ? ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl)
+        : ctx.typeChecker.getTypeOfSymbol(prop);
       propTypeString = ctx.typeChecker.typeToString(propType);
     } catch {
       propType = type;
@@ -981,7 +982,7 @@ export function extractTypeInfo(
 
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
     const readonly =
-      ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
+      decl && (ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl))
         ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
         : false;
 
@@ -1018,14 +1019,13 @@ function extractSumTypeInfo(
       for (const prop of props) {
         if (prop.name === sumInfo.discriminant) continue;
 
-        const declarations = prop.getDeclarations();
-        if (!declarations || declarations.length === 0) continue;
-
-        const decl = declarations[0];
+        const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
         let propType: ts.Type;
         let propTypeString: string;
         try {
-          propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
+          propType = decl
+            ? ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl)
+            : ctx.typeChecker.getTypeOfSymbol(prop);
           propTypeString = ctx.typeChecker.typeToString(propType);
         } catch {
           propType = memberType;
@@ -1038,7 +1038,7 @@ function extractSumTypeInfo(
 
         const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
         const readonly =
-          ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
+          decl && (ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl))
             ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
             : false;
 
