@@ -293,6 +293,92 @@ const result = [copy.n, copy === box];`
     ).toEqual([3, false]);
   });
 
+  it("an instance declared for another type never drops part of a union's member", () => {
+    const [clone, , eq] = outcome(
+      "another-types-instance",
+      `import { derived } from "typesugar";
+interface Draft { kind: "doc"; title: string }
+interface Doc { kind: "doc"; title: string; tags?: string[] }
+/** @impl Clone<Draft> */
+export const cloneDraft: Clone<Draft> = { clone: (d) => ({ kind: "doc", title: d.title }) };
+/** @impl Eq<Draft> */
+export const eqDraft: Eq<Draft> = { equals: (a, b) => a.title === b.title, notEquals: (a, b) => a.title !== b.title };
+/** @derive(Clone) */ type Item = Doc | { kind: "link" };
+interface Note { kind: "note"; n: number }
+interface Memo { kind: "note"; n: number; by?: string }
+/** @derive(Eq) */ interface Plain { kind: "note"; n: number }
+/** @derive(Eq) */ type Entry = Memo | { kind: "link" };
+const memo = (by: string): Memo => ({ kind: "note", n: 1, by });
+type Both = Note | Memo;
+const cloneBoth = derived<Clone<Both>>();
+const result = [
+  Item.Clone.clone({ kind: "doc", title: "t", tags: ["x"] }),
+  cloneBoth.clone(memo("me")),
+  Entry.Eq.equals(memo("me"), memo("you")),
+];`
+    ) as unknown[];
+    expect([clone, eq]).toEqual([{ kind: "doc", title: "t", tags: ["x"] }, false]);
+    expect(
+      outcome(
+        "same-shaped-class",
+        `class A { readonly kind = "a"; constructor(public n: number) {} }
+class Other { readonly kind = "a"; constructor(public n: number) {} }
+/** @impl Clone<Other> */
+export const cloneOther: Clone<Other> = { clone: (o) => new Other(o.n) };
+/** @derive(Clone) */ type U = A | { kind: "b" };
+const result = U.Clone.clone(new A(1)) instanceof A;`
+      )
+    ).toBe(true);
+    expect(
+      outcome(
+        "the-unions-own",
+        `import { derived } from "typesugar";
+interface A { kind: "a"; n: number }
+interface B { kind: "a"; n: number }
+type U = A | B;
+const hashU = derived<Hash<U>>();
+const cloneU: Clone<U> = derived();
+const result = [hashU.hash({ kind: "a", n: 1 }) === hashU.hash({ kind: "a", n: 1 }), cloneU.clone({ kind: "a", n: 1 })];`
+      )
+    ).toEqual([true, { kind: "a", n: 1 }]);
+    expect(
+      errorsOf(`/** @derive(Eq) */ interface A { kind: "a"; n: number }
+interface B { kind: "a"; n: number; note?: string }
+/** @derive(Eq) */ type U = A | B | { kind: "b" };`)[0]
+    ).toContain('`kind` is "a" in both A and B, which differ');
+  });
+
+  it("members that share a tag may have derived instances from any file", () => {
+    const from = (tag: string, more = "") =>
+      `import type { Eq } from "typesugar";
+${more}/** @derive(Eq) */ export interface ${tag} { kind: "held"; from: "${tag}"; xs: number[] }`;
+    const union = (b: string) => {
+      fs.writeFileSync(path.join(dir, "paid.ts"), from("Paid"));
+      fs.writeFileSync(path.join(dir, "packed.ts"), b);
+      return errorsOf(`import { Paid } from "./paid.js";
+import { Packed } from "./packed.js";
+/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };`);
+    };
+    expect(union(from("Packed"))).toEqual([]);
+    const own = `/** @impl Eq<number[]> */
+export const byLength: Eq<number[]> = { equals: (a, b) => a.length === b.length, notEquals: (a, b) => a.length !== b.length };
+`;
+    expect(union(from("Packed", own))[0]).toContain('`kind` is "held" in both Paid and Packed');
+    expect(
+      outcome(
+        "derived-consts",
+        `import { derived } from "typesugar";
+interface Paid { kind: "held"; from: "paid"; xs: "a"[] }
+interface Packed { kind: "held"; from: "packed"; xs: "a"[] }
+export const eqPaid = derived<Eq<Paid>>();
+export const eqPacked: Eq<Packed> = derived();
+/** @derive(Eq) */ type U = Paid | Packed | { kind: "open" };
+const u = (from: "paid" | "packed", ...xs: "a"[]): U => ({ kind: "held", from, xs }) as U;
+const result = [U.Eq.equals(u("packed", "a"), u("packed", "a")), U.Eq.equals(u("packed", "a"), u("packed"))];`
+      )
+    ).toEqual([true, false]);
+  });
+
   it("members that share a tag may be told apart by any field that does", () => {
     expect(
       outcome(

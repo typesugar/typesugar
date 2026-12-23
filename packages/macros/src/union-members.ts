@@ -276,17 +276,19 @@ export function unionDiscriminant(
   };
 }
 
-/** Why `field` doesn't tell two members apart. */
+/** Why `field` doesn't tell two members apart, and, with `differ`, why that matters. */
 export function sameTag(
   checker: ts.TypeChecker,
   field: string,
   tag: string,
   first: ts.Type,
-  second: ts.Type
+  second: ts.Type,
+  differ = false
 ): string {
   return (
     `\`${field}\` is ${JSON.stringify(tag)} in both ` +
-    `${memberName(checker, first)} and ${memberName(checker, second)}`
+    `${memberName(checker, first)} and ${memberName(checker, second)}` +
+    (differ ? ", which differ in their fields or in an instance written for one of them" : "")
   );
 }
 

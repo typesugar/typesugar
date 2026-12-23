@@ -165,7 +165,7 @@ export interface Shape {
 // }) }
 ```
 
-A discriminated union becomes a `switch` on its discriminant, in which a member with an `@impl Clone` of its own is copied through that instance, and a type that contains itself (a tree, or GeoJSON's `GeometryCollection` inside `Geometry`) becomes a local helper that calls itself; derivation itself never loops. A _value_ that contains itself (a cycle such as `node.parent.child === node`) is cloned until the stack overflows, as any field-wise clone would be; give such a type a hand-written `Clone`.
+A discriminated union becomes a `switch` on its discriminant, in which a member with an `@impl Clone` of its own is copied through that instance (which must not hand the same value back to the union's `Clone`), and a type that contains itself (a tree, or GeoJSON's `GeometryCollection` inside `Geometry`) becomes a local helper that calls itself; derivation itself never loops. A _value_ that contains itself (a cycle such as `node.parent.child === node`) is cloned until the stack overflows, as any field-wise clone would be; give such a type a hand-written `Clone`.
 
 ```typescript
 @derive(Clone)
@@ -381,9 +381,9 @@ class Point {
 type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; height: number };
 ```
 
-That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. A member can itself be a union, whose members then count one by one.
+That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. A member can itself be a union, whose members then count one by one: an instance written for the inner union isn't used.
 
-Two members may share a value when the derive needs the same code for both: `Eq`, for example, when their fields have the same names and types. When they need different code, the derive is an error that names the two. `Ord` always needs a value per member, because the value decides which member comes first.
+Two members may share a value when the derive needs the same code for both: `Eq`, for example, when their fields have the same names and types, and neither has an instance written by hand. When they need different code, the derive is an error that names the two. `Ord` always needs a value per member, because the value decides which member comes first.
 
 The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
 

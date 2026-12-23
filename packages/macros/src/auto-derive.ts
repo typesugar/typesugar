@@ -93,7 +93,7 @@ import {
   type TypeclassArg,
   type TypeclassRef,
 } from "./typeclass-identity.js";
-import { derivedTypeclassesOf } from "./instance-scanner.js";
+import { derivedCallOf, derivedTypeclassesOf } from "./instance-scanner.js";
 import type { TryDerive } from "./instance-fixes.js";
 import {
   DISCRIMINANT_HELP,
@@ -1751,24 +1751,41 @@ function fieldInstanceRef(
   return fieldInstance(ctx, tc, t, probe, exact)?.ref;
 }
 
-/** {@link fieldInstanceRef}, with the file of the derive that made the instance, if one did. */
+/** What {@link fieldInstance} found. */
+interface FieldInstance {
+  readonly ref: string;
+  /** The file of the derive that made the instance, if one did. */
+  readonly derivedIn?: ts.SourceFile;
+  /** What declares it. None for a companion made in this pass. */
+  readonly origin?: ts.Node;
+  /** The type it is declared for, if that isn't the type asked for. */
+  readonly otherType?: ts.Type;
+}
+
+/** {@link fieldInstanceRef}, with where the instance comes from. */
 function fieldInstance(
   ctx: MacroContext,
   tc: TypeclassKey,
   t: ts.Type,
   probe = false,
   exact = false
-): { readonly ref: string; readonly derivedIn?: ts.SourceFile } | undefined {
+): FieldInstance | undefined {
   const base = exact ? t : splitNullable(ctx, t).base;
   try {
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
-      // One without an origin is a companion made in this pass.
-      const origin = r.origin ?? ctx.sourceFile;
-      const derivedIn = ts.isVariableDeclaration(origin) ? undefined : origin.getSourceFile();
-      if (probe) return { ref: r.localName ?? r.exportName, derivedIn };
+      const { origin } = r;
+      const from = {
+        origin,
+        derivedIn:
+          origin && ts.isVariableDeclaration(origin) && !derivedCallOf(origin)
+            ? undefined
+            : (origin ?? ctx.sourceFile).getSourceFile(),
+        otherType: r.sameTypeIdentity ? undefined : r.declaredFor,
+      };
+      if (probe) return { ref: r.localName ?? r.exportName, ...from };
       deriveState.scopeDependence++;
-      return { ref: printRef(buildInstanceReference(ctx, r)), derivedIn };
+      return { ref: printRef(buildInstanceReference(ctx, r)), ...from };
     }
   } catch (e) {
     ctx.reportWarning(
@@ -1780,10 +1797,10 @@ function fieldInstance(
   const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
   const name = (base.aliasSymbol ?? base.symbol)?.name;
   if (derive && name && IDENT_RE.test(name)) {
-    const sameFile = derive.decl.getSourceFile().fileName === ctx.sourceFile.fileName;
-    if (sameFile || valueImportOf(ctx.sourceFile, name)) {
+    const derivedIn = derive.decl.getSourceFile();
+    if (derivedIn.fileName === ctx.sourceFile.fileName || valueImportOf(ctx.sourceFile, name)) {
       if (!probe) deriveState.scopeDependence++;
-      return { ref: `${name}.${derive.member}`, derivedIn: derive.decl.getSourceFile() };
+      return { ref: `${name}.${derive.member}`, derivedIn, origin: derive.decl };
     }
   }
   return undefined;
@@ -1953,9 +1970,27 @@ function firstAlike(meta: GenericMeta, types: readonly ts.Type[], index: number)
 }
 
 /**
- * The instance in scope for a union's member. Members that share a tag can't
- * call two instances: they all call the first companion that a derive made for
- * one of them, when derived code is the same for each of them.
+ * The instance in scope for a union's member. The resolver also finds one
+ * declared for another type that values can pass between: that one doesn't
+ * serve if it is the union's own, or if the member has a field it can't read.
+ */
+function memberInstance(
+  ctx: MacroContext,
+  tc: TypeclassKey,
+  member: ts.Type
+): FieldInstance | undefined {
+  const found = fieldInstance(ctx, tc, member, true);
+  const other = found?.otherType;
+  if (!other) return found;
+  if (other.isUnion()) return undefined;
+  const read = new Set(other.getProperties().map((p) => p.escapedName));
+  return member.getProperties().every((p) => read.has(p.escapedName)) ? found : undefined;
+}
+
+/**
+ * The reference to a union's member's instance. Members that share a tag can't
+ * call two instances: they all call the first that a derive made for one of
+ * them, when derived code is the same for each of them.
  */
 function memberInstanceRef(
   ctx: MacroContext,
@@ -1966,31 +2001,30 @@ function memberInstanceRef(
 ): string | undefined {
   const { tag } = meta.variants![index];
   const alike = types.filter((_, i) => meta.variants![i].tag === tag);
-  const instances = alike.map((t) => fieldInstance(ctx, tc, t, true));
+  const instances = alike.map((t) => memberInstance(ctx, tc, t));
   const first = instances.findIndex((i) => i !== undefined);
+  if (first < 0) return undefined;
   // One written by hand may do anything.
   const derived = instances.every((i) => !i || i.derivedIn);
-  // A field's instance comes from the file of the derive.
-  const files = new Set(instances.map((i) => i?.derivedIn ?? ctx.sourceFile));
+  const fileOf = (i: number) => instances[i]?.derivedIn ?? ctx.sourceFile;
   const same =
-    first >= 0 &&
     derived &&
-    alike.every((t) => sameFields(ctx, tc, t, alike[first], files.size === 1));
-  return fieldInstanceRef(ctx, tc, same ? alike[first] : types[index]);
+    alike.every((t, i) => sameFields(ctx, tc, t, fileOf(i), alike[first], fileOf(first)));
+  const own = same ? first : alike.indexOf(types[index]);
+  return instances[own] && fieldInstanceRef(ctx, tc, alike[own]);
 }
 
 /**
- * Do `a` and `b` have the same fields, so that a derive of `tc` generates the
- * same code for both? By the checker's types, except that `Eq` compares every
- * primitive with `===`. With `nested` false, a field that isn't a primitive
- * may be read by another instance in each.
+ * Do `a`, derived in `fileA`, and `b`, derived in `fileB`, have the same
+ * fields, so that a derive of `tc` generates the same code for both?
  */
 function sameFields(
   ctx: MacroContext,
   tc: TypeclassKey,
   a: ts.Type,
+  fileA: ts.SourceFile,
   b: ts.Type,
-  nested: boolean
+  fileB: ts.SourceFile
 ): boolean {
   const checker = ctx.typeChecker;
   const fieldsOf = (t: ts.Type) =>
@@ -2000,6 +2034,26 @@ function sameFields(
         .filter((p) => !(p.flags & ts.SymbolFlags.Method) && !isComputedProperty(p))
         .map((p) => [p.escapedName, p])
     );
+  // An instance for a field is looked up from the file of the derive.
+  const instanceIn = (file: ts.SourceFile, t: ts.Type) => {
+    const there: MacroContext = Object.create(ctx, { sourceFile: { value: file } });
+    return fieldInstance(there, tc, t, true, true) ?? fieldInstance(there, tc, t, true);
+  };
+  const alike = (x: ts.Type, y: ts.Type): boolean => {
+    // `Eq` compares every primitive with `===`.
+    if (isPrimitiveLike(x) && isPrimitiveLike(y)) return x === y || tc === STD_EQ;
+    if (x === y && fileA === fileB) return true;
+    // A declaration file doesn't say which instances its derives found.
+    if (fileA !== fileB && (fileA.isDeclarationFile || fileB.isDeclarationFile)) return false;
+    const [ofX, ofY] = [instanceIn(fileA, x), instanceIn(fileB, y)];
+    if (ofX || ofY) return x === y && ofX?.origin !== undefined && ofX.origin === ofY?.origin;
+    const [p, q] = [splitNullable(ctx, x), splitNullable(ctx, y)];
+    if (p.nullable !== q.nullable) return false;
+    if (!checker.isArrayType(p.base) || !checker.isArrayType(q.base)) return false;
+    const [ofP] = checker.getTypeArguments(p.base as ts.TypeReference);
+    const [ofQ] = checker.getTypeArguments(q.base as ts.TypeReference);
+    return alike(ofP, ofQ);
+  };
   const ofA = fieldsOf(a);
   const ofB = fieldsOf(b);
   if (ofA.size !== ofB.size) return false;
@@ -2007,10 +2061,8 @@ function sameFields(
     const y = ofB.get(name);
     if (!y) return false;
     const [tx, ty] = [checker.getTypeOfSymbol(x), checker.getTypeOfSymbol(y)];
-    const primitive = isPrimitiveLike(tx) && isPrimitiveLike(ty);
-    if (primitive && tc === STD_EQ) return true;
-    const same = tx === ty && ((x.flags ^ y.flags) & ts.SymbolFlags.Optional) === 0;
-    return same && (primitive || nested);
+    const optional = ((x.flags ^ y.flags) & ts.SymbolFlags.Optional) !== 0;
+    return alike(tx, ty) && (!optional || (tc === STD_EQ && isPrimitiveLike(tx)));
   });
 }
 
@@ -2031,7 +2083,7 @@ function casesByTag(
     if (other === undefined) {
       first.set(tag, i);
     } else if (codes[i] !== codes[other]) {
-      const problem = sameTag(ctx.typeChecker, discriminant, tag, types[other], types[i]);
+      const problem = sameTag(ctx.typeChecker, discriminant, tag, types[other], types[i], true);
       throw new DerivationRefused(problem, problem);
     }
   });
@@ -2815,13 +2867,12 @@ function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | un
     };
     const result = cloneSwitch(g, t, path, members, shared);
     if (result.name) return result.name;
-    refused ??= result.problem ?? unique.problem;
+    refused ??= result.problem ?? `${unique.problem}, and the members' fields are not cloned alike`;
     Object.assign(g, before);
   }
   if (refused === undefined) return undefined;
   throw new DerivationRefused(
-    `values of type '${checker.typeToString(t)}' can't be cloned: ${refused}, and the ` +
-      `members' fields are not cloned alike. ${DISCRIMINANT_HELP}`,
+    `values of type '${checker.typeToString(t)}' can't be cloned: ${refused}. ` + DISCRIMINANT_HELP,
     t === g.root ? refused : undefined
   );
 }
@@ -2853,14 +2904,15 @@ function cloneSwitch(
         ? typeText
         : `Extract<${typeText}, { ${objKey(disc)}: ${JSON.stringify(tag)} }>`;
       const own = fieldInstance(g.ctx, STD_CLONE, v, true);
-      // One written by hand may do more than copy the fields.
+      // One written by hand may do more than copy the fields. One for another
+      // type makes a value of that type.
       const body =
-        own && !own.derivedIn
+        own && !own.derivedIn && !own.otherType
           ? cloneInstanceCall(g, v, "a", false)!
           : cloneProduct(g, v, "a", vPath);
       const group = groups.find((gr) => gr.body === body);
       if (first < i && !(untagged ? group : group?.tags.includes(tag))) {
-        return untagged ? {} : { problem: sameTag(checker, disc, tag, members[first], v) };
+        return untagged ? {} : { problem: sameTag(checker, disc, tag, members[first], v, true) };
       }
       if (!group) groups.push({ tags: [tag], body });
       else if (!group.tags.includes(tag)) group.tags.push(tag);

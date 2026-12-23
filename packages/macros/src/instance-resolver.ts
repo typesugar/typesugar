@@ -91,6 +91,8 @@ export interface ResolvedInstance {
    * a tie between structurally identical types (see {@link pickResult}).
    */
   sameTypeIdentity?: boolean;
+  /** The type the instance is declared for, which `forType` only has to match. */
+  declaredFor?: ts.Type;
   /** The declaration the instance comes from ({@link ScannedInstance.origin}). */
   origin?: ts.Node;
   /**
@@ -1456,6 +1458,7 @@ function filterMatches(
       source,
       importSpecifier,
       sameTypeIdentity,
+      declaredFor: inst.forType,
       origin: inst.origin,
     });
   }
