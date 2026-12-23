@@ -69,6 +69,8 @@ function expand(files: Files, order = Object.keys(files), effect?: string): Expa
     const result = pipeline.transform(path.join(DIR, rel));
     out.code[rel] = result.code;
     for (const d of result.diagnostics ?? []) {
+      // The warning that `@layer` is a retired form, which is still tested here.
+      if (d.code === 9232) continue;
       const list = d.severity === "error" ? out.errors : out.warnings;
       list.push(String(d.message ?? d.messageText));
     }

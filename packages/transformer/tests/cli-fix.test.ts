@@ -429,7 +429,7 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
       expect(document.applied).toMatchObject([{ code: "TS9232", id: "decorator-to-jsdoc" }]);
       expect(output).toBe("false\n");
       expect(read(dir, "src/main.ts")).toContain(
-        `/** A point.\n * @derive(Eq)\n */\nexport interface P`
+        `/**\n * A point.\n * @derive(Eq)\n */\nexport interface P`
       );
     },
     TIMEOUT

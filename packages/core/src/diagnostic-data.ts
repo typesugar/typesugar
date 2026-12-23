@@ -412,9 +412,15 @@ export function jsDocTagEdit(
     const comment = tags.length === 1 ? `/** ${tags[0]} */` : `/**${lines}${nl}${indent} */`;
     return { file, start: at, end: at, newText: `${comment}${nl}${indent}` };
   }
-  // Before the closing `*/`, replacing only the whitespace in front of it.
   const text = sourceFile.text;
   const close = doc.end - 2;
+  const content = text.slice(doc.pos + 3, close).trim();
+  if (content && !text.slice(doc.pos, close).includes("\n")) {
+    // `/** Text. */`: the text gets a line of its own, too.
+    const newText = `${nl}${indent} * ${content}${lines}${nl}${indent} `;
+    return { file, start: doc.pos + 3, end: close, newText };
+  }
+  // Before the closing `*/`, replacing only the whitespace in front of it.
   let contentEnd = close;
   while (contentEnd > doc.pos + 3 && /\s/.test(text[contentEnd - 1])) contentEnd--;
   return {

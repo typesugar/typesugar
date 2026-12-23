@@ -29,7 +29,7 @@ describe("a decorator that has a tag", () => {
     check(
       `${EQ}/** A point. */\n@derive(Eq) ${P}/**\n * Another.\n */\n@derive(Eq)\n${P.replace("P", "Q")}`,
       [DERIVE, DERIVE],
-      `${EQ}/** A point.\n * @derive(Eq)\n */\n${P}/**\n * Another.\n * @derive(Eq)\n */\n${P.replace("P", "Q")}`
+      `${EQ}/**\n * A point.\n * @derive(Eq)\n */\n${P}/**\n * Another.\n * @derive(Eq)\n */\n${P.replace("P", "Q")}`
     );
   });
 
@@ -125,7 +125,8 @@ export class User {
       [SINCE, retired("renamed", '@renamed(2, "nick")'), retired("codec", "@codec(2)")],
       `${CODEC}/** @codec(2) */
 export class User {
-  /** Mail.
+  /**
+   * Mail.
    * @since(2)
    * @defaultValue("none")
    */
