@@ -34,6 +34,7 @@
 import * as ts from "typescript";
 import { defineExpressionMacro, globalRegistry, MacroContext } from "@typesugar/core";
 import { runtimeRef } from "./derive-common.js";
+import { scanSql } from "./sql-text.js";
 
 // ============================================================================
 // SQL Macro Definition
@@ -64,10 +65,7 @@ export const sqlMacro = defineExpressionMacro({
     // -----------------------------------------------------------------------
     if (ts.isNoSubstitutionTemplateLiteral(template)) {
       const sqlText = template.text;
-      const validationError = validateSqlFragment(sqlText);
-      if (validationError) {
-        ctx.reportWarning(callExpr, `SQL warning: ${validationError}`);
-      }
+      warnAboutSql(ctx, callExpr, sqlText);
 
       // new Fragment(["SELECT 1"], [])
       return createFragmentConstructor(ctx, [sqlText], []);
@@ -86,11 +84,7 @@ export const sqlMacro = defineExpressionMacro({
       }
 
       // Validate the combined SQL text (with placeholders)
-      const combinedSql = segments.join("?");
-      const validationError = validateSqlFragment(combinedSql);
-      if (validationError) {
-        ctx.reportWarning(callExpr, `SQL warning: ${validationError}`);
-      }
+      warnAboutSql(ctx, callExpr, segments.join("?"));
 
       // Generate: __sql_build(["seg0", "seg1", ...], [expr0, expr1, ...])
       // The runtime helper handles Fragment vs plain value interpolations
@@ -162,28 +156,27 @@ function createSqlBuildCall(
 // Compile-Time SQL Validation
 // ============================================================================
 
+/** Report what looks wrong with a macro's SQL text, as a warning on `node`. */
+export function warnAboutSql(ctx: MacroContext, node: ts.Node, sql: string): void {
+  const problem = validateSqlFragment(sql);
+  if (problem) ctx.reportWarning(node, `SQL warning: ${problem}`);
+}
+
 function validateSqlFragment(sql: string): string | null {
-  const normalized = sql.toLowerCase().trim();
+  const { code, hasLineComment } = scanSql(sql);
 
-  if (!normalized) return null;
-
-  // Check for unbalanced parentheses
   let depth = 0;
-  for (const char of sql) {
+  for (const char of code) {
     if (char === "(") depth++;
     if (char === ")") depth--;
     if (depth < 0) return "Unbalanced parentheses";
   }
   if (depth !== 0) return "Unbalanced parentheses";
 
-  // Check for unbalanced single quotes (basic string literal check)
-  const singleQuotes = (sql.match(/'/g) || []).length;
-  if (singleQuotes % 2 !== 0) return "Unbalanced single quotes";
+  // Every closed string literal is gone from `code`, so a quote left is unclosed.
+  if (code.includes("'")) return "Unbalanced single quotes";
 
-  // Warn about SQL comments
-  if (normalized.includes("--")) {
-    return "SQL comment detected — ensure this is intentional";
-  }
+  if (hasLineComment) return "SQL comment detected — ensure this is intentional";
 
   return null;
 }

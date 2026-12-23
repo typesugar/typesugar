@@ -475,6 +475,10 @@ importers:
       typescript:
         specifier: '>=5.9.0 <7.0.0'
         version: 5.9.3
+    devDependencies:
+      '@typesugar/test-host':
+        specifier: workspace:*
+        version: link:../../tests/host
 
   packages/derive:
     dependencies:
@@ -650,6 +654,10 @@ importers:
       typescript:
         specifier: '>=5.9.0 <7.0.0'
         version: 5.9.3
+    devDependencies:
+      '@typesugar/test-host':
+        specifier: workspace:*
+        version: link:../../tests/host
 
   packages/mapper:
     dependencies:
@@ -947,18 +955,9 @@ importers:
       '@typesugar/core':
         specifier: workspace:*
         version: link:../core
-      '@typesugar/derive':
-        specifier: workspace:*
-        version: link:../derive
-      '@typesugar/fp':
-        specifier: workspace:*
-        version: link:../fp
       '@typesugar/macros':
         specifier: workspace:*
         version: link:../macros
-      '@typesugar/reflect':
-        specifier: workspace:*
-        version: link:../reflect
       '@typesugar/std':
         specifier: workspace:*
         version: link:../std
@@ -968,15 +967,16 @@ importers:
       '@typesugar/type-system':
         specifier: workspace:*
         version: link:../type-system
-      '@typesugar/typeclass':
-        specifier: workspace:*
-        version: link:../typeclass
       typescript:
         specifier: '>=5.9.0 <7.0.0'
         version: 5.9.3
       unplugin-typesugar:
         specifier: workspace:*
         version: link:../unplugin-typesugar
+    devDependencies:
+      '@typesugar/fp':
+        specifier: workspace:*
+        version: link:../fp
 
   packages/units:
     dependencies:
@@ -1076,6 +1076,12 @@ importers:
       vitest:
         specifier: ^3.0.0
         version: 3.2.4(@edge-runtime/vm@3.2.0)(@types/node@22.19.13)(tsx@4.21.0)(yaml@2.8.2)
+
+  tests/host:
+    devDependencies:
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
 
 packages:
 

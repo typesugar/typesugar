@@ -41,7 +41,7 @@ export {
   sccG,
 } from "./generic-algorithms.js";
 
-// Backward-compatible concrete algorithms (for Graph type)
+// Algorithms on the Graph type
 export type { PathCostConfig } from "./algorithms.js";
 
 export {
@@ -56,7 +56,6 @@ export {
   dijkstra,
   dijkstraWith,
   numberMonoid,
-  numberOrd,
   stronglyConnectedComponents,
   isDAG,
   transitiveClosure,
@@ -71,7 +70,7 @@ export {
   toMermaid,
   reachableStates,
   deadEndStates,
-  isNondeterministic,
+  nondeterministicTransitions,
 } from "./state-machine.js";
 
 export { parseDigraph, parseStateMachine } from "./dsl.js";
@@ -85,6 +84,5 @@ export {
   graph,
   stateMachine,
   __typesugar_createStateMachine,
-  __typesugar_createStateMachineInstance,
   __typesugar_stateMachineRuntime,
 } from "./templates.js";

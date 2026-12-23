@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   Unit,
+  dimensionless,
   meters,
   kilometers,
   centimeters,
@@ -58,6 +59,7 @@ import * as unitsModule from "../src/index.js";
  * atmosphere. [constructor, SI size, symbol, SI value of zero]
  */
 const DEFINITIONS: [(v: number) => Unit<any>, number, string, number?][] = [
+  [dimensionless, 1, ""],
   [meters, 1, "m"],
   [kilometers, 1000, "km"],
   [centimeters, 0.01, "cm"],
@@ -110,11 +112,11 @@ describe("Unit Constructors", () => {
       expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1e-15 * Math.abs(expected) * 2);
     for (const n of [0, 1, 250]) near(unit(n).value, zero + n * size);
     expect(unit(1).symbol).toBe(symbol);
-    expect(unit(12.5).toString()).toBe(`12.5 ${symbol}`);
+    expect(unit(12.5).toString()).toBe(`12.5 ${symbol}`.trim());
   });
 
   it("covers every constructor the package exports", () => {
-    const { Unit: _u, units: _t, assertSameDimensions: _a, ...constructors } = unitsModule as any;
+    const { Unit: _u, units: _t, ...constructors } = unitsModule as any;
     expect(Object.values(constructors).filter((c) => typeof c === "function").length).toBe(
       DEFINITIONS.length
     );
@@ -190,61 +192,61 @@ describe(".to() conversion", () => {
   describe("Length conversions", () => {
     it("meters to kilometers", () => {
       const result = meters(1000).to(kilometers);
-      expect(result.value).toBeCloseTo(1, 6);
+      expect(result.in(kilometers)).toBeCloseTo(1, 6);
       expect(result.symbol).toBe("km");
     });
 
     it("kilometers to meters", () => {
       const result = kilometers(2.5).to(meters);
-      expect(result.value).toBeCloseTo(2500, 6);
+      expect(result.in(meters)).toBeCloseTo(2500, 6);
       expect(result.symbol).toBe("m");
     });
 
     it("meters to centimeters", () => {
       const result = meters(1).to(centimeters);
-      expect(result.value).toBeCloseTo(100, 6);
+      expect(result.in(centimeters)).toBeCloseTo(100, 6);
       expect(result.symbol).toBe("cm");
     });
 
     it("meters to millimeters", () => {
       const result = meters(1).to(millimeters);
-      expect(result.value).toBeCloseTo(1000, 6);
+      expect(result.in(millimeters)).toBeCloseTo(1000, 6);
       expect(result.symbol).toBe("mm");
     });
 
     it("meters to feet", () => {
       const result = meters(1).to(feet);
-      expect(result.value).toBeCloseTo(3.28084, 4);
+      expect(result.in(feet)).toBeCloseTo(3.28084, 4);
       expect(result.symbol).toBe("ft");
     });
 
     it("meters to inches", () => {
       const result = meters(1).to(inches);
-      expect(result.value).toBeCloseTo(39.3701, 3);
+      expect(result.in(inches)).toBeCloseTo(39.3701, 3);
       expect(result.symbol).toBe("in");
     });
 
     it("miles to kilometers", () => {
       const result = miles(1).to(kilometers);
-      expect(result.value).toBeCloseTo(1.609344, 6);
+      expect(result.in(kilometers)).toBeCloseTo(1.609344, 6);
       expect(result.symbol).toBe("km");
     });
 
     it("kilometers to miles", () => {
       const result = kilometers(10).to(miles);
-      expect(result.value).toBeCloseTo(6.21371, 4);
+      expect(result.in(miles)).toBeCloseTo(6.21371, 4);
       expect(result.symbol).toBe("mi");
     });
 
     it("feet to inches", () => {
       const result = feet(1).to(inches);
-      expect(result.value).toBeCloseTo(12, 6);
+      expect(result.in(inches)).toBeCloseTo(12, 6);
       expect(result.symbol).toBe("in");
     });
 
     it("inches to centimeters", () => {
       const result = inches(1).to(centimeters);
-      expect(result.value).toBeCloseTo(2.54, 6);
+      expect(result.in(centimeters)).toBeCloseTo(2.54, 6);
       expect(result.symbol).toBe("cm");
     });
   });
@@ -252,37 +254,37 @@ describe(".to() conversion", () => {
   describe("Mass conversions", () => {
     it("kilograms to grams", () => {
       const result = kilograms(1).to(grams);
-      expect(result.value).toBeCloseTo(1000, 6);
+      expect(result.in(grams)).toBeCloseTo(1000, 6);
       expect(result.symbol).toBe("g");
     });
 
     it("grams to kilograms", () => {
       const result = grams(500).to(kilograms);
-      expect(result.value).toBeCloseTo(0.5, 6);
+      expect(result.in(kilograms)).toBeCloseTo(0.5, 6);
       expect(result.symbol).toBe("kg");
     });
 
     it("kilograms to milligrams", () => {
       const result = kilograms(1).to(milligrams);
-      expect(result.value).toBeCloseTo(1e6, 0);
+      expect(result.in(milligrams)).toBeCloseTo(1e6, 0);
       expect(result.symbol).toBe("mg");
     });
 
     it("kilograms to pounds", () => {
       const result = kilograms(1).to(pounds);
-      expect(result.value).toBeCloseTo(2.20462, 4);
+      expect(result.in(pounds)).toBeCloseTo(2.20462, 4);
       expect(result.symbol).toBe("lb");
     });
 
     it("pounds to kilograms", () => {
       const result = pounds(10).to(kilograms);
-      expect(result.value).toBeCloseTo(4.53592, 4);
+      expect(result.in(kilograms)).toBeCloseTo(4.53592, 4);
       expect(result.symbol).toBe("kg");
     });
 
     it("pounds to grams", () => {
       const result = pounds(1).to(grams);
-      expect(result.value).toBeCloseTo(453.592, 3);
+      expect(result.in(grams)).toBeCloseTo(453.592, 3);
       expect(result.symbol).toBe("g");
     });
   });
@@ -290,43 +292,43 @@ describe(".to() conversion", () => {
   describe("Time conversions", () => {
     it("hours to minutes", () => {
       const result = hours(2).to(minutes);
-      expect(result.value).toBeCloseTo(120, 6);
+      expect(result.in(minutes)).toBeCloseTo(120, 6);
       expect(result.symbol).toBe("min");
     });
 
     it("minutes to seconds", () => {
       const result = minutes(5).to(seconds);
-      expect(result.value).toBeCloseTo(300, 6);
+      expect(result.in(seconds)).toBeCloseTo(300, 6);
       expect(result.symbol).toBe("s");
     });
 
     it("hours to seconds", () => {
       const result = hours(1).to(seconds);
-      expect(result.value).toBeCloseTo(3600, 6);
+      expect(result.in(seconds)).toBeCloseTo(3600, 6);
       expect(result.symbol).toBe("s");
     });
 
     it("days to hours", () => {
       const result = days(1).to(hours);
-      expect(result.value).toBeCloseTo(24, 6);
+      expect(result.in(hours)).toBeCloseTo(24, 6);
       expect(result.symbol).toBe("h");
     });
 
     it("seconds to milliseconds", () => {
       const result = seconds(1).to(milliseconds);
-      expect(result.value).toBeCloseTo(1000, 6);
+      expect(result.in(milliseconds)).toBeCloseTo(1000, 6);
       expect(result.symbol).toBe("ms");
     });
 
     it("milliseconds to seconds", () => {
       const result = milliseconds(2500).to(seconds);
-      expect(result.value).toBeCloseTo(2.5, 6);
+      expect(result.in(seconds)).toBeCloseTo(2.5, 6);
       expect(result.symbol).toBe("s");
     });
 
     it("days to minutes", () => {
       const result = days(1).to(minutes);
-      expect(result.value).toBeCloseTo(1440, 6);
+      expect(result.in(minutes)).toBeCloseTo(1440, 6);
       expect(result.symbol).toBe("min");
     });
   });
@@ -334,31 +336,31 @@ describe(".to() conversion", () => {
   describe("Velocity conversions", () => {
     it("metersPerSecond to kilometersPerHour", () => {
       const result = metersPerSecond(10).to(kilometersPerHour);
-      expect(result.value).toBeCloseTo(36, 6);
+      expect(result.in(kilometersPerHour)).toBeCloseTo(36, 6);
       expect(result.symbol).toBe("km/h");
     });
 
     it("kilometersPerHour to metersPerSecond", () => {
       const result = kilometersPerHour(108).to(metersPerSecond);
-      expect(result.value).toBeCloseTo(30, 6);
+      expect(result.in(metersPerSecond)).toBeCloseTo(30, 6);
       expect(result.symbol).toBe("m/s");
     });
 
     it("milesPerHour to kilometersPerHour", () => {
       const result = milesPerHour(60).to(kilometersPerHour);
-      expect(result.value).toBeCloseTo(96.5606, 3);
+      expect(result.in(kilometersPerHour)).toBeCloseTo(96.5606, 3);
       expect(result.symbol).toBe("km/h");
     });
 
     it("kilometersPerHour to milesPerHour", () => {
       const result = kilometersPerHour(100).to(milesPerHour);
-      expect(result.value).toBeCloseTo(62.1371, 3);
+      expect(result.in(milesPerHour)).toBeCloseTo(62.1371, 3);
       expect(result.symbol).toBe("mph");
     });
 
     it("metersPerSecond to milesPerHour", () => {
       const result = metersPerSecond(1).to(milesPerHour);
-      expect(result.value).toBeCloseTo(2.23694, 4);
+      expect(result.in(milesPerHour)).toBeCloseTo(2.23694, 4);
       expect(result.symbol).toBe("mph");
     });
   });
@@ -366,37 +368,37 @@ describe(".to() conversion", () => {
   describe("Energy conversions", () => {
     it("joules to kilojoules", () => {
       const result = joules(5000).to(kilojoules);
-      expect(result.value).toBeCloseTo(5, 6);
+      expect(result.in(kilojoules)).toBeCloseTo(5, 6);
       expect(result.symbol).toBe("kJ");
     });
 
     it("kilojoules to joules", () => {
       const result = kilojoules(3).to(joules);
-      expect(result.value).toBeCloseTo(3000, 6);
+      expect(result.in(joules)).toBeCloseTo(3000, 6);
       expect(result.symbol).toBe("J");
     });
 
     it("joules to calories", () => {
       const result = joules(4.184).to(calories);
-      expect(result.value).toBeCloseTo(1, 6);
+      expect(result.in(calories)).toBeCloseTo(1, 6);
       expect(result.symbol).toBe("cal");
     });
 
     it("calories to joules", () => {
       const result = calories(100).to(joules);
-      expect(result.value).toBeCloseTo(418.4, 6);
+      expect(result.in(joules)).toBeCloseTo(418.4, 6);
       expect(result.symbol).toBe("J");
     });
 
     it("kilocalories to joules", () => {
       const result = kilocalories(1).to(joules);
-      expect(result.value).toBeCloseTo(4184, 6);
+      expect(result.in(joules)).toBeCloseTo(4184, 6);
       expect(result.symbol).toBe("J");
     });
 
     it("kilocalories to calories", () => {
       const result = kilocalories(1).to(calories);
-      expect(result.value).toBeCloseTo(1000, 6);
+      expect(result.in(calories)).toBeCloseTo(1000, 6);
       expect(result.symbol).toBe("cal");
     });
   });
@@ -404,13 +406,13 @@ describe(".to() conversion", () => {
   describe("Power conversions", () => {
     it("watts to kilowatts", () => {
       const result = watts(5000).to(kilowatts);
-      expect(result.value).toBeCloseTo(5, 6);
+      expect(result.in(kilowatts)).toBeCloseTo(5, 6);
       expect(result.symbol).toBe("kW");
     });
 
     it("kilowatts to watts", () => {
       const result = kilowatts(2.5).to(watts);
-      expect(result.value).toBeCloseTo(2500, 6);
+      expect(result.in(watts)).toBeCloseTo(2500, 6);
       expect(result.symbol).toBe("W");
     });
   });
@@ -418,25 +420,25 @@ describe(".to() conversion", () => {
   describe("Pressure conversions", () => {
     it("pascals to kilopascals", () => {
       const result = pascals(101325).to(kilopascals);
-      expect(result.value).toBeCloseTo(101.325, 6);
+      expect(result.in(kilopascals)).toBeCloseTo(101.325, 6);
       expect(result.symbol).toBe("kPa");
     });
 
     it("atmospheres to pascals", () => {
       const result = atmospheres(1).to(pascals);
-      expect(result.value).toBeCloseTo(101325, 6);
+      expect(result.in(pascals)).toBeCloseTo(101325, 6);
       expect(result.symbol).toBe("Pa");
     });
 
     it("atmospheres to kilopascals", () => {
       const result = atmospheres(1).to(kilopascals);
-      expect(result.value).toBeCloseTo(101.325, 6);
+      expect(result.in(kilopascals)).toBeCloseTo(101.325, 6);
       expect(result.symbol).toBe("kPa");
     });
 
     it("kilopascals to atmospheres", () => {
       const result = kilopascals(101.325).to(atmospheres);
-      expect(result.value).toBeCloseTo(1, 6);
+      expect(result.in(atmospheres)).toBeCloseTo(1, 6);
       expect(result.symbol).toBe("atm");
     });
   });
@@ -444,65 +446,63 @@ describe(".to() conversion", () => {
   describe("Temperature conversions (offset-based)", () => {
     it("celsius to kelvin", () => {
       const result = celsius(0).to(kelvin);
-      expect(result.value).toBeCloseTo(273.15, 6);
+      expect(result.in(kelvin)).toBeCloseTo(273.15, 6);
       expect(result.symbol).toBe("K");
     });
 
     it("kelvin to celsius", () => {
       const result = kelvin(373.15).to(celsius);
-      expect(result.value).toBeCloseTo(100, 6);
+      expect(result.in(celsius)).toBeCloseTo(100, 6);
       expect(result.symbol).toBe("°C");
     });
 
     it("celsius to fahrenheit", () => {
       const result = celsius(100).to(fahrenheit);
-      expect(result.value).toBeCloseTo(212, 4);
+      expect(result.in(fahrenheit)).toBeCloseTo(212, 4);
       expect(result.symbol).toBe("°F");
     });
 
     it("fahrenheit to celsius", () => {
       const result = fahrenheit(32).to(celsius);
-      expect(result.value).toBeCloseTo(0, 6);
+      expect(result.in(celsius)).toBeCloseTo(0, 6);
       expect(result.symbol).toBe("°C");
     });
 
     it("kelvin to fahrenheit", () => {
       const result = kelvin(273.15).to(fahrenheit);
-      expect(result.value).toBeCloseTo(32, 4);
+      expect(result.in(fahrenheit)).toBeCloseTo(32, 4);
       expect(result.symbol).toBe("°F");
     });
 
     it("fahrenheit to kelvin", () => {
       const result = fahrenheit(212).to(kelvin);
-      expect(result.value).toBeCloseTo(373.15, 4);
+      expect(result.in(kelvin)).toBeCloseTo(373.15, 4);
       expect(result.symbol).toBe("K");
     });
 
     it("body temperature roundtrip", () => {
-      const bodyF = fahrenheit(98.6);
-      const bodyC = bodyF.to(celsius);
-      expect(bodyC.value).toBeCloseTo(37, 4);
-      const backToF = celsius(bodyC.value).to(fahrenheit);
-      expect(backToF.value).toBeCloseTo(98.6, 4);
+      const body = fahrenheit(98.6).to(celsius);
+      expect(body.toString()).toBe("37 °C");
+      expect(body.to(fahrenheit).toString()).toBe("98.6 °F");
     });
   });
 
   describe("Frequency conversions", () => {
     it("hertz to kilohertz", () => {
       const result = hertz(1000).to(kilohertz);
-      expect(result.value).toBeCloseTo(1, 6);
+      expect(result.in(kilohertz)).toBeCloseTo(1, 6);
       expect(result.symbol).toBe("kHz");
     });
 
     it("megahertz to hertz", () => {
       const result = megahertz(1).to(hertz);
-      expect(result.value).toBeCloseTo(1e6, 0);
+      expect(result.in(hertz)).toBeCloseTo(1e6, 0);
       expect(result.symbol).toBe("Hz");
     });
 
     it("gigahertz to megahertz", () => {
       const result = gigahertz(2.4).to(megahertz);
-      expect(result.value).toBeCloseTo(2400, 6);
+      expect(result.in(megahertz)).toBeCloseTo(2400, 6);
       expect(result.symbol).toBe("MHz");
     });
   });
@@ -510,13 +510,13 @@ describe(".to() conversion", () => {
   describe("Voltage conversions", () => {
     it("volts to millivolts", () => {
       const result = volts(1).to(millivolts);
-      expect(result.value).toBeCloseTo(1000, 6);
+      expect(result.in(millivolts)).toBeCloseTo(1000, 6);
       expect(result.symbol).toBe("mV");
     });
 
     it("kilovolts to volts", () => {
       const result = kilovolts(1).to(volts);
-      expect(result.value).toBeCloseTo(1000, 6);
+      expect(result.in(volts)).toBeCloseTo(1000, 6);
       expect(result.symbol).toBe("V");
     });
   });
@@ -524,19 +524,19 @@ describe(".to() conversion", () => {
   describe("Resistance conversions", () => {
     it("ohms to kilohms", () => {
       const result = ohms(4700).to(kilohms);
-      expect(result.value).toBeCloseTo(4.7, 6);
+      expect(result.in(kilohms)).toBeCloseTo(4.7, 6);
       expect(result.symbol).toBe("kΩ");
     });
 
     it("megohms to ohms", () => {
       const result = megohms(1).to(ohms);
-      expect(result.value).toBeCloseTo(1e6, 0);
+      expect(result.in(ohms)).toBeCloseTo(1e6, 0);
       expect(result.symbol).toBe("Ω");
     });
 
     it("kilohms to megohms", () => {
       const result = kilohms(1000).to(megohms);
-      expect(result.value).toBeCloseTo(1, 6);
+      expect(result.in(megohms)).toBeCloseTo(1, 6);
       expect(result.symbol).toBe("MΩ");
     });
   });
@@ -544,18 +544,41 @@ describe(".to() conversion", () => {
   describe("Roundtrip conversions", () => {
     it("converting back and forth preserves the value", () => {
       const original = kilometers(42);
-      const inMiles = original.to(miles);
-      const backToKm = miles(inMiles.value).to(kilometers);
-      expect(backToKm.value).toBeCloseTo(42, 6);
+      const back = original.to(miles).to(kilometers);
+      expect(back.value).toBe(original.value);
+      expect(miles(original.in(miles)).in(kilometers)).toBeCloseTo(42, 6);
     });
 
     it("chain of conversions is consistent", () => {
-      const start = meters(1000);
-      const inKm = start.to(kilometers);
-      const inMiles = kilometers(inKm.value).to(miles);
-      const backToMeters = miles(inMiles.value).to(meters);
-      expect(backToMeters.value).toBeCloseTo(1000, 6);
+      const end = meters(1000).to(kilometers).to(miles).to(meters);
+      expect(end.toString()).toBe("1000 m");
     });
+  });
+});
+
+describe("arithmetic after .to()", () => {
+  it("keeps the quantity and changes only the displayed unit", () => {
+    const km = meters(1000).to(kilometers);
+    expect(km.value).toBe(1000);
+    expect(km.toString()).toBe("1 km");
+    expect(km.add(meters(1)).toString()).toBe("1.001 km");
+    expect(km.equals(meters(1000))).toBe(true);
+    expect(miles(1).to(kilometers).to(meters).value).toBe(1609.344);
+    expect(kilometers(36).to(meters).div(hours(1).to(minutes)).value).toBe(10);
+    expect(celsius(100).to(fahrenheit).toString()).toBe("212 °F");
+    expect(celsius(100).to(fahrenheit).to(kelvin).value).toBe(373.15);
+  });
+
+  it("prints any unit's own number", () => {
+    for (const [unit, , symbol] of DEFINITIONS) {
+      const plain = new Unit(unit(12.5).value) as ReturnType<typeof unit>;
+      expect(plain.to(unit).toString()).toBe(`12.5 ${symbol}`.trim());
+    }
+  });
+
+  it("displays a caller's own unit that sets no display factor", () => {
+    const yards = (v: number) => new Unit(v * 0.9144, "yd") as ReturnType<typeof meters>;
+    expect(meters(9.144).to(yards).toString()).toBe("10 yd");
   });
 });
 
@@ -640,21 +663,52 @@ describe("equals", () => {
     expect(meters(1000).equals(kilometers(1))).toBe(true);
   });
 
-  it("respects default tolerance (1e-10)", () => {
-    const a = meters(1);
-    const b = new Unit(1 + 1e-11, "m") as typeof a;
-    expect(a.equals(b)).toBe(true);
+  it("absorbs float rounding at any size by default", () => {
+    expect(meters(0.1).add(meters(0.2)).equals(meters(0.3))).toBe(true);
+    for (let i = 1; i <= 1000; i++) {
+      const km = i * 1000.1;
+      expect(kilometers(km).equals(miles(km / 1.609344))).toBe(true);
+    }
   });
 
-  it("values beyond default tolerance are not equal", () => {
-    const a = meters(1);
-    const b = new Unit(1 + 1e-9, "m") as typeof a;
-    expect(a.equals(b)).toBe(false);
+  it("allows one part in 10¹², at any size", () => {
+    for (const size of [1e-9, 1, 1e9]) {
+      expect(meters(size).equals(meters(size * (1 + 1e-13)))).toBe(true);
+      expect(meters(size).equals(meters(size * (1 + 1e-11)))).toBe(false);
+    }
   });
 
-  it("custom tolerance", () => {
-    expect(meters(10).equals(meters(10.05), 0.1)).toBe(true);
-    expect(meters(10).equals(meters(10.2), 0.1)).toBe(false);
+  it("counts a difference of exactly the tolerance, in any unit", () => {
+    for (const [unit] of DEFINITIONS) {
+      for (let n = 0; n <= 100; n++) {
+        expect(unit(n).equals(unit(n + 1), unit(1))).toBe(true);
+        expect(unit(n).equals(unit(n + 1), unit(0.999))).toBe(false);
+      }
+    }
+  });
+
+  it("tells small quantities apart", () => {
+    expect(milligrams(0.00005).equals(milligrams(0.00001))).toBe(false);
+    expect(meters(1e-12).equals(meters(0))).toBe(false);
+  });
+
+  it("takes an explicit tolerance as a quantity", () => {
+    expect(meters(10).equals(meters(10.05), centimeters(10))).toBe(true);
+    expect(meters(10).equals(meters(10.2), centimeters(10))).toBe(false);
+    expect(meters(1e-12).equals(meters(0), millimeters(1))).toBe(true);
+  });
+
+  it("reads a temperature tolerance as a number of degrees", () => {
+    expect(celsius(20).equals(celsius(20.4), celsius(0.5))).toBe(true);
+    expect(celsius(20).equals(celsius(21), celsius(0.5))).toBe(false);
+    expect(celsius(20).equals(celsius(21), fahrenheit(2))).toBe(true);
+  });
+
+  it("handles infinities and NaN", () => {
+    expect(meters(Infinity).equals(meters(Infinity))).toBe(true);
+    expect(meters(Infinity).equals(meters(1))).toBe(false);
+    expect(meters(Infinity).equals(meters(-Infinity))).toBe(false);
+    expect(meters(NaN).equals(meters(NaN))).toBe(false);
   });
 });
 
@@ -806,44 +860,44 @@ describe("units tagged template", () => {
 describe("Edge cases", () => {
   it("zero value conversions", () => {
     const result = meters(0).to(kilometers);
-    expect(result.value).toBe(0);
+    expect(result.in(kilometers)).toBe(0);
     expect(result.symbol).toBe("km");
   });
 
   it("very large values", () => {
     const result = meters(1e12).to(kilometers);
-    expect(result.value).toBeCloseTo(1e9, 0);
+    expect(result.in(kilometers)).toBeCloseTo(1e9, 0);
   });
 
   it("very small values", () => {
     const result = meters(1e-9).to(millimeters);
-    expect(result.value).toBeCloseTo(1e-6, 12);
+    expect(result.in(millimeters)).toBeCloseTo(1e-6, 12);
   });
 
   it("converting to the same unit returns equivalent value", () => {
     const result = meters(42).to(meters);
-    expect(result.value).toBeCloseTo(42, 6);
+    expect(result.in(meters)).toBeCloseTo(42, 6);
     expect(result.symbol).toBe("m");
   });
 
   it("arithmetic result can be converted", () => {
     const sum = meters(500).add(kilometers(1));
     const inKm = sum.to(kilometers);
-    expect(inKm.value).toBeCloseTo(1.5, 6);
+    expect(inKm.in(kilometers)).toBeCloseTo(1.5, 6);
   });
 
   it("negative values convert correctly", () => {
     const result = meters(-1000).to(kilometers);
-    expect(result.value).toBeCloseTo(-1, 6);
+    expect(result.in(kilometers)).toBeCloseTo(-1, 6);
   });
 
   it("conversion preserves precision for simple ratios", () => {
-    expect(kilograms(1).to(grams).value).toBe(1000);
-    expect(hours(1).to(minutes).value).toBe(60);
-    expect(days(1).to(hours).value).toBe(24);
-    expect(kilowatts(1).to(watts).value).toBe(1000);
-    expect(kilojoules(1).to(joules).value).toBe(1000);
-    expect(kilopascals(1).to(pascals).value).toBe(1000);
+    expect(kilograms(1).in(grams)).toBe(1000);
+    expect(hours(1).in(minutes)).toBe(60);
+    expect(days(1).in(hours)).toBe(24);
+    expect(kilowatts(1).in(watts)).toBe(1000);
+    expect(kilojoules(1).in(joules)).toBe(1000);
+    expect(kilopascals(1).in(pascals)).toBe(1000);
   });
 
   it("mul then div by same unit returns original dimensions", () => {

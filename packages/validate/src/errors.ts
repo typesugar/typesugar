@@ -1,0 +1,12 @@
+import type { ValidationError } from "./types.js";
+
+/** Thrown by `assert<T>()` and `assertType<T>()`, with every problem found. */
+export class ValidationFailedError extends Error {
+  override readonly name = "ValidationFailedError";
+  readonly errors: readonly ValidationError[];
+
+  constructor(errors: readonly ValidationError[]) {
+    super(`Validation failed: ${errors.map((e) => `${e.path}: ${e.message}`).join("; ")}`);
+    this.errors = errors;
+  }
+}

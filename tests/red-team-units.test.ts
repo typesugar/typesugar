@@ -335,36 +335,10 @@ describe("Units Edge Cases", () => {
   // Attack 6: Equality and Comparison Edge Cases
   // ==========================================================================
   describe("Equality and comparison edge cases", () => {
-    it("should consider equal values within default tolerance", () => {
-      const a = meters(1.0);
-      const b = meters(1.0 + 1e-11); // Within 1e-10 tolerance
-      expect(a.equals(b)).toBe(true);
-    });
-
-    it("should consider different values outside tolerance", () => {
-      const a = meters(1.0);
-      const b = meters(1.0 + 1e-9); // Outside 1e-10 tolerance
-      expect(a.equals(b)).toBe(false);
-    });
-
-    it("should respect custom tolerance", () => {
-      const a = meters(1.0);
-      const b = meters(1.01);
-      expect(a.equals(b, 0.001)).toBe(false);
-      expect(a.equals(b, 0.1)).toBe(true);
-    });
-
     it("should handle NaN comparison (NaN !== NaN)", () => {
       const a = meters(NaN);
       const b = meters(NaN);
       // NaN is never equal to NaN, even with tolerance
-      expect(a.equals(b)).toBe(false);
-    });
-
-    it("should handle Infinity comparison", () => {
-      const a = meters(Infinity);
-      const b = meters(Infinity);
-      // Infinity - Infinity = NaN, so abs(NaN) < tolerance is false
       expect(a.equals(b)).toBe(false);
     });
 
@@ -375,12 +349,9 @@ describe("Units Edge Cases", () => {
       expect(a.equals(b)).toBe(true);
     });
 
-    it("should fail equality check for values just outside tolerance boundary", () => {
-      const a = meters(0);
-      const tolerance = 1e-10;
-      const b = meters(tolerance); // Exactly at boundary
-      // abs(0 - 1e-10) = 1e-10, which is NOT < 1e-10
-      expect(a.equals(b, tolerance)).toBe(false);
+    it("includes the tolerance boundary", () => {
+      expect(meters(0).equals(meters(0.5), meters(0.5))).toBe(true);
+      expect(meters(0).equals(meters(0.51), meters(0.5))).toBe(false);
     });
   });
 

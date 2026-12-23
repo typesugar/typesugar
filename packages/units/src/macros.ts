@@ -131,12 +131,7 @@ function parseAndCreateUnit(ctx: MacroContext, text: string, errorNode: ts.Node)
 
   const { value, unit } = parsed;
 
-  // If no unit specified, just return the number
-  if (!unit) {
-    return numberLiteral(factory, value);
-  }
-
-  const fnName = lookupUnitAlias(unit);
+  const fnName = unit ? lookupUnitAlias(unit) : "dimensionless";
 
   if (!fnName) {
     ctx.reportError(errorNode, `Unknown unit: ${unit}`);

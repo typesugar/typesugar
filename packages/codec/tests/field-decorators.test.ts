@@ -3,13 +3,13 @@
  * @since, @removed, @renamed, @defaultValue
  *
  * These tests verify:
- * 1. collectFieldMeta extracts decorator arguments from AST nodes
+ * 1. readFieldMeta extracts decorator arguments from AST nodes
  * 2. The generated schema metadata drives correct migration behaviour
  * 3. End-to-end decode scenarios with versioned data
  */
 import { describe, expect, it } from "vitest";
 import * as ts from "typescript";
-import { codecMacro, collectFieldMeta } from "../src/macros.js";
+import { codecMacro, readFieldMeta } from "../src/macros.js";
 import { defineSchema, generateMigrations, fieldsAtVersion } from "../src/schema.js";
 import { createJsonCodec } from "../src/json-codec.js";
 
@@ -26,15 +26,24 @@ function parseClass(source: string): ts.ClassDeclaration {
   throw new Error("No class declaration found");
 }
 
+/** The metadata of every member that has any. */
+function metaByName(cls: ts.ClassDeclaration): Map<string, ReturnType<typeof readFieldMeta>> {
+  return new Map(
+    cls.members
+      .map((m) => [m.name!.getText(), readFieldMeta(m)] as const)
+      .filter(([, meta]) => Object.keys(meta).length > 0)
+  );
+}
+
 // ---------------------------------------------------------------------------
-// collectFieldMeta — unit tests for decorator extraction
+// readFieldMeta — unit tests for decorator extraction
 // ---------------------------------------------------------------------------
 
 it("registers @codec under its public name and module", () => {
   expect([codecMacro.name, codecMacro.module]).toEqual(["codec", "@typesugar/codec"]);
 });
 
-describe("collectFieldMeta", () => {
+describe("readFieldMeta", () => {
   it("extracts @since(version) from a decorated property", () => {
     const cls = parseClass(`
       class Foo {
@@ -42,7 +51,7 @@ describe("collectFieldMeta", () => {
         email: string;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.get("email")?.since).toBe(2);
   });
 
@@ -53,7 +62,7 @@ describe("collectFieldMeta", () => {
         legacy: string;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.get("legacy")?.removed).toBe(3);
   });
 
@@ -64,7 +73,7 @@ describe("collectFieldMeta", () => {
         displayName: string;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     const renamed = meta.get("displayName")?.renamed;
     expect(renamed).toEqual({ version: 2, oldName: "userName" });
   });
@@ -76,7 +85,7 @@ describe("collectFieldMeta", () => {
         tag: string;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.get("tag")?.defaultValueExpr?.getText()).toBe('"fallback"');
   });
 
@@ -87,7 +96,7 @@ describe("collectFieldMeta", () => {
         count: number;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.get("count")?.defaultValueExpr?.getText()).toBe("42");
   });
 
@@ -98,7 +107,7 @@ describe("collectFieldMeta", () => {
         active: boolean;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.get("active")?.defaultValueExpr?.getText()).toBe("false");
   });
 
@@ -110,7 +119,7 @@ describe("collectFieldMeta", () => {
         email: string;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.get("email")?.since).toBe(2);
     expect(meta.get("email")?.defaultValueExpr?.getText()).toBe('"none"');
   });
@@ -122,7 +131,7 @@ describe("collectFieldMeta", () => {
         age: number;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.size).toBe(0);
   });
 
@@ -133,7 +142,7 @@ describe("collectFieldMeta", () => {
         name: string;
       }
     `);
-    const meta = collectFieldMeta(cls);
+    const meta = metaByName(cls);
     expect(meta.size).toBe(0);
   });
 });

@@ -86,6 +86,18 @@ describe("units macro expansion (executed)", () => {
     expect(String(h(1))).toBe("5 m");
   });
 
+  it("a literal without a unit is a dimensionless quantity", () => {
+    const { code, messages } = expand(
+      `import { units, meters } from "@typesugar/units";\n` +
+        `export const n = units\`42\`;\nexport const m = n.mul(meters(2));\n`
+    );
+    expect(messages).toEqual([]);
+    const out = run(code);
+    expect(out.n).toBeInstanceOf(unitsRuntime.Unit);
+    expect((out.n as unitsRuntime.Unit<unitsRuntime.Dimensionless>).value).toBe(42);
+    expect(String(out.m)).toBe("84");
+  });
+
   it("negative literals expand and run (prefix-minus, not a negative numeric literal)", () => {
     const { code, messages } = expand(
       `import { units } from "@typesugar/units";\n` +
@@ -96,7 +108,7 @@ describe("units macro expansion (executed)", () => {
     expect((out.a as unitsRuntime.Unit<unitsRuntime.Length>).value).toBe(-5);
     expect((out.a as unitsRuntime.Unit<unitsRuntime.Length>).toString()).toBe("-5 m");
     expect((out.b as unitsRuntime.Unit<unitsRuntime.Mass>).value).toBe(-2.5);
-    expect(out.c).toBe(-3);
+    expect(String(out.c)).toBe("-3");
   });
 
   it("leaves another module's function named `units` alone (math's modUnits)", () => {

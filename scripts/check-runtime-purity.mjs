@@ -14,8 +14,8 @@
  * Run: node scripts/check-runtime-purity.mjs   (exits 1 on any leak)
  * Requires packages to be built first (CI builds before checking).
  */
-import { readFileSync, readdirSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 
 const ROOT = process.cwd();
@@ -40,16 +40,33 @@ const ALLOWLIST = new Set([
   "unplugin-typesugar", // bundler plugin (Vite/Rollup/Webpack/esbuild) — build-time
 ]);
 
-const TS_IMPORT_RE = /(?:from\s*["']typescript["']|require\(\s*["']typescript["']\s*\))/;
+const TS_IMPORT_RE = /(?:from\s*|import\s*|(?:require|import)\(\s*)["']typescript(?:\/[^"']*)?["']/;
+
+/** The entry's code plus that of every sibling chunk it reaches through relative imports. */
+function bundledCode(entry, seen = new Set()) {
+  if (seen.has(entry)) return "";
+  seen.add(entry);
+  const code = readFileSync(entry, "utf8");
+  const chunks = [
+    ...code.matchAll(/(?:from\s*|import\s*\(?\s*|require\(\s*)["'](\.\.?\/[^"']+)["']/g),
+  ]
+    .map(([, specifier]) => join(dirname(entry), specifier))
+    .filter((file) => existsSync(file) && statSync(file).isFile());
+  return [code, ...chunks.map((chunk) => bundledCode(chunk, seen))].join("\n");
+}
 
 const leaks = [];
+const unbuilt = [];
 for (const name of readdirSync(PKGS_DIR)) {
   if (ALLOWLIST.has(name)) continue;
   const pkgDir = join(PKGS_DIR, name);
-  const entries = [join(pkgDir, "dist/index.js"), join(pkgDir, "dist/index.cjs")];
+  if (!existsSync(join(pkgDir, "package.json"))) continue;
+  const entries = [join(pkgDir, "dist/index.js"), join(pkgDir, "dist/index.cjs")].filter(
+    existsSync
+  );
+  if (entries.length === 0) unbuilt.push(name);
   for (const entry of entries) {
-    if (!existsSync(entry)) continue;
-    const code = readFileSync(entry, "utf8");
+    const code = bundledCode(entry);
     // Ignore the sourcemap comment line; only count real import/require.
     if (TS_IMPORT_RE.test(code)) {
       const count = (code.match(new RegExp(TS_IMPORT_RE.source, "g")) || []).length;
@@ -57,6 +74,11 @@ for (const name of readdirSync(PKGS_DIR)) {
       break; // one report per package
     }
   }
+}
+
+if (unbuilt.length > 0) {
+  console.error(`✗ Nothing to check: no dist/index.js in ${unbuilt.join(", ")}. Build first.`);
+  process.exit(1);
 }
 
 /**

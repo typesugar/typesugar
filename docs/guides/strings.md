@@ -18,7 +18,7 @@ import { regex, html, raw } from "@typesugar/strings";
 // Validated at compile time
 const email = regex`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$`;
 
-// Escapes the value for text and quoted attributes
+// Escapes the value, or refuses to compile if it can't be made safe there
 const markup = html`<div>${userInput}</div>`;
 ```
 
@@ -71,31 +71,54 @@ orderEmail({
 // <ul><li>2 x 12&quot; pan</li></ul>   (one string, split here to fit)
 ```
 
-The result is a plain string, so `html` can't tell markup from text. A nested `html` or an array of them is escaped again.
-Join the parts outside the template, as `orderEmail` does. `null`, `undefined` and `false` print as those words.
+The result is a plain string, so `html` can't tell markup from text, and escapes a nested `html` again. Join the parts
+outside the template, as `orderEmail` does.
 
 #### What it protects
 
-`html` escapes `&`, `<`, `>`, `"` and `'` in every value, wherever the value lands. That is enough in two places:
+`html` reads the literal markup when the file compiles, and works out where each value lands:
 
-- in text: `<p>${value}</p>`
-- in a quoted attribute that holds plain text: `<p title="${value}">`
+| Position                                                                        | What happens                                                                                                               |
+| ------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| Text, including `<title>` and `<textarea>`                                      | `&`, `<`, `>`, `"` and `'` are escaped                                                                                     |
+| A quoted attribute known to hold plain text, such as `title`, `class`, `data-*` | the same                                                                                                                   |
+| `href` on a link, `src` on an image, audio or video, `poster`, `cite`           | escaped, and replaced by `about:invalid#blocked` unless the scheme is `http`, `https`, `mailto` or `tel`, or there is none |
+| Anywhere else                                                                   | a compile error at the value                                                                                               |
 
-It does **not** protect these positions, and reports nothing when you use them:
+```typescript
+html`<a title=${name}></a>`;
+// Error: html can't make a value safe in the unquoted attribute 'title': add quotes
+html`<a onclick="go('${name}')"></a>`;
+// Error: html can't make a value safe in the event handler 'onclick', which runs as script
+```
 
-| Position                                        | Example                           | A value that gets through              |
-| ----------------------------------------------- | --------------------------------- | -------------------------------------- |
-| Unquoted attribute                              | `<a title=${v}>`                  | `x onmouseover=alert(1)`               |
-| Tag name                                        | `<${v}>`                          | `img src=x onerror=alert(1)`           |
-| Attribute name                                  | `<img ${v}>`                      | `src=x onerror=alert(1)`               |
-| URL (`href`, `src`, `action`, `<meta>` refresh) | `<a href="${v}">`                 | `javascript:alert(1)`                  |
-| Event handler                                   | `<a onclick="go('${v}')">`        | `');alert(1)//`                        |
-| `srcdoc`                                        | `<iframe srcdoc="${v}">`          | `<script>alert(1)</script>`            |
-| Script                                          | `<script>const a = ${v}</script>` | `alert(1)`                             |
-| Style element, attribute                        | `<style>a{color:${v}}</style>`    | `red}*{background:url(//evil.example)` |
+"Anywhere else" includes scripts, styles, comments, tag and attribute names, every attribute of elements that load something
+(`<script>`, `<iframe>`, `<link>` and others), and attributes `html` doesn't know. It also includes positions that browsers
+don't always read the same way, such as after a `<noscript>` or `<style>` that contains markup, and tags the template doesn't
+close.
 
-Don't put a value you don't control in any of them. For a URL, check the scheme and the host yourself:
-in the `src` of a script, an ordinary `https:` address runs someone else's code in your page.
+For a harmless value in a refused position, such as `rel`, a form's `action`, a `nonce` or an optional `selected`, build that tag
+outside the template and check the value yourself.
+
+A URL is one value, or literal text followed by values: `href="${url}"`, `href="${base}/orders/${id}"` and
+`href="/orders/${id}"` work, and `href="${scheme}:${rest}"` is an error.
+
+**The guarantee:** when the browser parses the result as HTML, a value in an accepted position stays text, an attribute's
+value or a URL. It can't add an element, an attribute, a script or a style. These are outside it:
+
+- **The literal markup.** It isn't validated, and its own scripts run.
+- **What surrounds the template.** `html` assumes the result is inserted as element content. Inside an attribute, a script or a
+  comment, the result isn't safe.
+- **Where a URL leads.** The scheme is checked, not the host, and values aren't URL-encoded: use `encodeURIComponent` for a
+  part of a path or query.
+- **Names.** An `id` or `name` can hide a global variable of the same name from the page's own scripts.
+- **Scripts that treat text as code**, such as a client-side template library that reads `{{ }}` or a `data-` attribute.
+
+#### Values it accepts
+
+A value must be a string, a number or a bigint. Any other type is a compile error, because it would print as `undefined`,
+`[object Object]` or a comma-separated list: use `name ?? ""`, `String(date)` or `rows.join("")`. A value of type `any` isn't
+checked. `null` and `undefined` are found only with TypeScript's `strictNullChecks` (part of `strict`).
 
 ### fmt — String Formatting
 
@@ -143,15 +166,16 @@ const pattern = raw`\d+\.\d+`;
 ### Tagged Template Macros
 
 - `regex` — Compile-time validated regular expressions
-- `html` — HTML with values escaped for text and quoted attributes ([limits](#what-it-protects))
+- `html` — HTML with each value escaped for its position, or refused ([what it protects](#what-it-protects))
 - `fmt` — String formatting with printf-style specifiers
 - `raw` — Raw strings without escape processing
 
-### Runtime Helper
+### Runtime Helpers
 
 ```typescript
-// Used internally by html macro
+// Used internally by the html macro
 function __typesugar_escapeHtml(str: unknown): string;
+function __typesugar_escapeUrl(value: unknown): string;
 ```
 
 ## Compile-Time Benefits
@@ -159,7 +183,7 @@ function __typesugar_escapeHtml(str: unknown): string;
 | Macro   | Compile-Time Feature                        |
 | ------- | ------------------------------------------- |
 | `regex` | Syntax validation, catches invalid patterns |
-| `html`  | An escape call around every value           |
+| `html`  | Position and type of each value checked     |
 | `fmt`   | Specifiers become conversion calls          |
 | `raw`   | Escape sequence preservation                |
 

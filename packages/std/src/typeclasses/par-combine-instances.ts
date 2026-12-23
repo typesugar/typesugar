@@ -91,7 +91,7 @@ function cartesianProduct(arrays: unknown[][]): unknown[][] {
 
 export const parCombineArray: ParCombine<_ArrayTag> = {
   all: (effects) => cartesianProduct(effects as unknown[][]),
-  map: (combined, f) => (combined as unknown[][]).map(f),
+  map: (combined, f) => (combined as unknown[][]).map((results) => f(results)),
 };
 
 export const parCombineIterable: ParCombine<_IterableTag> = {
@@ -99,5 +99,5 @@ export const parCombineIterable: ParCombine<_IterableTag> = {
     const arrays = (effects as Iterable<unknown>[]).map((it) => Array.from(it));
     return cartesianProduct(arrays);
   },
-  map: (combined, f) => (combined as unknown[][]).map(f),
+  map: (combined, f) => (combined as unknown[][]).map((results) => f(results)),
 };

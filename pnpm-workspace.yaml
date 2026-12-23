@@ -1,5 +1,7 @@
 packages:
   - "packages/*"
+  # Test-only helpers, private and never built.
+  - "tests/host"
   - "examples/*"
   - "examples/dry-runs/*"
   # NOT examples/standalone/* — those install typesugar from the REGISTRY

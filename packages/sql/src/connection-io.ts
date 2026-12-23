@@ -9,25 +9,18 @@
  * - Testability (mock interpreters)
  * - Resource safety (connection handling)
  *
- * ## Zero-Cost Implementation
+ * ## Do-notation
  *
- * Unlike Doobie's runtime free monad, typesugar's ConnectionIO is specialized
- * at compile time (always-on specialization, no explicit call needed):
+ * With `import "@typesugar/std/syntax/do"`, a `let:` block chains programs with
+ * `flatMap` (see do-instances.ts):
  *
  * ```typescript
- * // Before (generic monadic composition):
- * const program: ConnectionIO<User> = for$ {
- *   user <- findUser(userId);
- *   _ <- auditLog("Fetched user", userId);
- *   return user;
- * }
- *
- * // After (specialized - direct async code):
- * const program = async (conn: DbConnection) => {
- *   const user = await conn.query("SELECT ...", [userId]);
- *   await conn.execute("INSERT INTO audit_log ...", ["Fetched user", userId]);
- *   return user;
- * };
+ * const program =
+ *   let: {
+ *     user << findUser(userId);
+ *     _ << auditLog("Fetched user", userId);
+ *   }
+ *   yield: { user }
  * ```
  *
  * ## Operations
@@ -55,8 +48,15 @@
 import type { TypedQuery, TypedUpdate } from "./typed-fragment.js";
 import { Read, SqlRow } from "./meta.js";
 import { Queryable } from "./queryable.js";
-import { Query, Update, type SqlParam } from "./types.js";
-import { type DialectLike, assertSafeIdentifier, renderFragment } from "./dialect.js";
+import {
+  type Identifier,
+  Query,
+  Update,
+  type SqlParam,
+  identifierFragment,
+  withReturning,
+} from "./types.js";
+import { type DialectLike, type FragmentLike, renderFragment } from "./dialect.js";
 
 /**
  * A query accepted by `ConnectionIO.query`/`queryMany`: a typed query
@@ -136,7 +136,7 @@ export type ConnectionOp<A> =
   | {
       readonly _tag: "ExecuteWithKeys";
       readonly update: AnyUpdate;
-      readonly columns: string[];
+      readonly columns: readonly Identifier[];
     }
   | { readonly _tag: "Raw"; readonly sql: string; readonly params: unknown[] }
   | { readonly _tag: "Delay"; readonly thunk: () => A }
@@ -275,8 +275,10 @@ export class ConnectionIO<A> {
   // --------------------------------------------------------------------------
 
   /**
-   * Run this operation in a transaction.
-   * If any operation fails, the entire transaction is rolled back.
+   * Run this operation in a transaction: if any part of it fails, all of it is
+   * rolled back. Inside another transaction it is a nested one: it commits only
+   * when the outer one does, and it fails on its own only if the connection has
+   * savepoints (see {@link DbConnection.savepoint}).
    */
   transact(): ConnectionIO<A> {
     return new ConnectionIO({ _tag: "Transact", cio: this });
@@ -363,13 +365,14 @@ export class ConnectionIO<A> {
   }
 
   /**
-   * Execute an update returning generated keys.
+   * Execute an update returning generated keys. A column is a plain identifier
+   * or a `Fragment.ident(...)`.
    */
   static executeWithKeys<K extends string>(
     update: AnyUpdate,
-    columns: K[]
+    columns: readonly (K | FragmentLike)[]
   ): ConnectionIO<Record<K, unknown>[]> {
-    for (const c of columns) assertSafeIdentifier(c, "RETURNING column");
+    for (const c of columns) identifierFragment(c, "RETURNING column");
     return new ConnectionIO({
       _tag: "ExecuteWithKeys",
       update,
@@ -413,30 +416,53 @@ export interface DbConnection {
   begin(): Promise<void>;
   commit(): Promise<void>;
   rollback(): Promise<void>;
+  /**
+   * Set a savepoint in the open transaction (`SAVEPOINT name`). Optional: a
+   * nested `transact()` uses it to undo only its own work when it fails.
+   * Without it a nested `transact()` joins the outer transaction, which can then
+   * no longer commit once the nested one has failed. `name` is a plain identifier.
+   */
+  savepoint?(name: string): Promise<Savepoint>;
+}
+
+/** A savepoint set by {@link DbConnection.savepoint}. */
+export interface Savepoint {
+  /** Keep the work done since the savepoint (`RELEASE SAVEPOINT name`). */
+  release(): Promise<void>;
+  /** Undo the work done since the savepoint (`ROLLBACK TO SAVEPOINT name`). */
+  rollback(): Promise<void>;
+}
+
+/** The transaction a program is running in, shared by every `transact()` nested in it. */
+interface OpenTransaction {
+  savepoints: number;
+  /** Set when a nested failure could not be undone on its own: COMMIT would keep half of it. */
+  failed?: { readonly error: unknown };
 }
 
 /**
- * Run `body` between BEGIN and COMMIT, with a ROLLBACK if it or the COMMIT
- * fails. The caller always gets the error that caused the rollback; if the
- * ROLLBACK fails too, its error is attached to that one as `rollbackError`.
+ * Run `body`, then `keep`; if either fails, run `undo` and rethrow. The caller
+ * always gets the error that caused the undo; if `undo` fails too, its error is
+ * attached to that one as `rollbackError`, and `onUndoFailed` is called.
  */
-async function inTransaction<A>(
-  conn: DbConnection,
-  begin: () => Promise<void>,
-  body: () => Promise<A>
+async function keepOrUndo<A>(
+  body: () => Promise<A>,
+  keep: () => Promise<void>,
+  undo: () => Promise<void>,
+  onUndoFailed?: (error: unknown) => void
 ): Promise<A> {
-  await begin();
   try {
     const result = await body();
-    await conn.commit();
+    await keep();
     return result;
   } catch (error) {
     try {
-      await conn.rollback();
+      await undo();
     } catch (rollbackError) {
       if (error instanceof Error && Object.isExtensible(error)) {
         Object.assign(error, { rollbackError });
       }
+      onUndoFailed?.(error);
     }
     throw error;
   }
@@ -457,6 +483,56 @@ async function beginOrReset(conn: DbConnection): Promise<void> {
     }
     throw error;
   }
+}
+
+/**
+ * Run `body` in a transaction: BEGIN and COMMIT when none is open, else a
+ * savepoint in the open one, else (no savepoints) as part of the open one.
+ */
+async function inTransaction<A>(
+  conn: DbConnection,
+  outer: OpenTransaction | undefined,
+  body: (tx: OpenTransaction) => Promise<A>,
+  begin = () => conn.begin()
+): Promise<A> {
+  if (!outer) {
+    const tx: OpenTransaction = { savepoints: 0 };
+    await begin();
+    return keepOrUndo(
+      () => body(tx),
+      async () => {
+        if (tx.failed) {
+          throw new Error(
+            "A nested transact() failed and could not be undone on its own, so the whole " +
+              "transaction was rolled back; give the DbConnection a savepoint() method to " +
+              "undo only the nested part",
+            { cause: tx.failed.error }
+          );
+        }
+        await conn.commit();
+      },
+      () => conn.rollback()
+    );
+  }
+
+  const fail = (error: unknown): void => {
+    outer.failed ??= { error };
+  };
+  if (!conn.savepoint) {
+    try {
+      return await body(outer);
+    } catch (error) {
+      fail(error);
+      throw error;
+    }
+  }
+  const savepoint = await conn.savepoint(`typesugar_${++outer.savepoints}`);
+  return keepOrUndo(
+    () => body(outer),
+    () => savepoint.release(),
+    () => savepoint.rollback(),
+    fail
+  );
 }
 
 /** Options for a {@link Transactor}. */
@@ -527,8 +603,9 @@ export class Transactor {
     try {
       return await inTransaction(
         conn,
-        () => (this.ownsConnection ? beginOrReset(conn) : conn.begin()),
-        () => this.interpret(cio, conn)
+        undefined,
+        (tx) => this.interpret(cio, conn, tx),
+        () => (this.ownsConnection ? beginOrReset(conn) : conn.begin())
       );
     } finally {
       await this.releaseConnection(conn);
@@ -544,7 +621,11 @@ export class Transactor {
    * stack. Only the scoped operations (`Attempt`, `HandleError`, `Transact`)
    * recurse, once per nesting level of those scopes.
    */
-  private async interpret<A>(program: ConnectionIO<A>, conn: DbConnection): Promise<A> {
+  private async interpret<A>(
+    program: ConnectionIO<A>,
+    conn: DbConnection,
+    tx?: OpenTransaction
+  ): Promise<A> {
     const conts: Array<(a: unknown) => ConnectionIO<unknown>> = [];
     let current: ConnectionIO<unknown> = program as ConnectionIO<unknown>;
 
@@ -555,7 +636,7 @@ export class Transactor {
         current = op.source;
         continue;
       }
-      const value = await this.step(op, conn);
+      const value = await this.step(op, conn, tx);
       const k = conts.pop();
       if (!k) return value as A;
       current = k(value);
@@ -563,7 +644,11 @@ export class Transactor {
   }
 
   /** Execute one non-FlatMap operation. */
-  private async step(op: ConnectionOp<unknown>, conn: DbConnection): Promise<unknown> {
+  private async step(
+    op: ConnectionOp<unknown>,
+    conn: DbConnection,
+    tx: OpenTransaction | undefined
+  ): Promise<unknown> {
     switch (op._tag) {
       case "Pure":
         return op.value;
@@ -592,13 +677,11 @@ export class Transactor {
       }
 
       case "ExecuteWithKeys": {
-        const { sql, params } = renderStatement(op.update, this.dialect);
-        // Append RETURNING clause if not present (case-insensitive check).
-        const returningClause = op.columns
-          .map((c) => assertSafeIdentifier(c, "RETURNING column"))
-          .join(", ");
-        const fullSql = /\bRETURNING\b/i.test(sql) ? sql : `${sql} RETURNING ${returningClause}`;
-        return await conn.query(fullSql, params);
+        const { text, params } = renderFragment(
+          withReturning(op.update.fragment, op.columns),
+          this.dialect
+        );
+        return await conn.query(text, params);
       }
 
       case "Raw":
@@ -606,7 +689,7 @@ export class Transactor {
 
       case "Attempt": {
         try {
-          const result = await this.interpret(op.cio, conn);
+          const result = await this.interpret(op.cio, conn, tx);
           return Right(result);
         } catch (error) {
           return Left(error instanceof Error ? error : new Error(String(error)));
@@ -615,10 +698,10 @@ export class Transactor {
 
       case "HandleError": {
         try {
-          return await this.interpret(op.cio, conn);
+          return await this.interpret(op.cio, conn, tx);
         } catch (error) {
           const e = error instanceof Error ? error : new Error(String(error));
-          return await this.interpret(op.handler(e), conn);
+          return await this.interpret(op.handler(e), conn, tx);
         }
       }
 
@@ -626,15 +709,11 @@ export class Transactor {
         return await op.queryable.execute(op.query, conn);
 
       case "Transact":
-        return await inTransaction(
-          conn,
-          () => conn.begin(),
-          () => this.interpret(op.cio, conn)
-        );
+        return await inTransaction(conn, tx, (inner) => this.interpret(op.cio, conn, inner));
 
       case "FlatMap":
         // Handled by interpret()'s loop; unreachable here.
-        return this.interpret(op as unknown as ConnectionIO<unknown>, conn);
+        return this.interpret(op as unknown as ConnectionIO<unknown>, conn, tx);
     }
   }
 
@@ -698,22 +777,6 @@ export function sequence<A>(cios: readonly ConnectionIO<A>[]): ConnectionIO<A[]>
  */
 export function traverse<A, B>(as: readonly A[], f: (a: A) => ConnectionIO<B>): ConnectionIO<B[]> {
   return sequence(as.map(f));
-}
-
-/**
- * Run two ConnectionIO operations in parallel.
- */
-export function parZip<A, B>(cioA: ConnectionIO<A>, cioB: ConnectionIO<B>): ConnectionIO<[A, B]> {
-  // Note: True parallelism requires the interpreter to support it
-  // This is a sequential fallback
-  return cioA.zip(cioB);
-}
-
-/**
- * Run multiple ConnectionIO operations in parallel.
- */
-export function parSequence<A>(cios: readonly ConnectionIO<A>[]): ConnectionIO<A[]> {
-  return sequence(cios);
 }
 
 /**

@@ -19,7 +19,7 @@ const SEED = 1;
 const GRAMMARS = 150;
 const INPUTS_PER_GRAMMAR = 12;
 const RULE_NAMES = ["r0", "r1", "r2"];
-const INPUT_CHARS = ["a", "b", "c", "é", "😀"];
+const INPUT_CHARS = ["a", "b", "c", "é", "😀", "'", "\\", "\n"];
 
 let state = SEED;
 function random(below: number): number {
@@ -41,7 +41,7 @@ function randomRule(depth: number): GrammarRule {
   const sub = () => randomRule(depth - 1);
   switch (depth === 0 ? random(4) : random(11)) {
     case 0:
-      return literal(pick(["a", "b", "ab", "", "é", "😀"]));
+      return literal(pick(["a", "b", "ab", "", "é", "😀", "'", '"', "\\", "\n"]));
     case 1:
       return pick([range("a", "b"), range("b", "c")]);
     case 2:
@@ -55,9 +55,13 @@ function randomRule(depth: number): GrammarRule {
     case 7:
       return { type: "alternation", rules: listOf(2 + random(2), sub) };
     case 8:
-      return random(2) === 0
-        ? { type: "repetition", rule: sub(), min: 0, max: null }
-        : { type: "repetition", rule: plusOperand(sub), min: 1, max: null };
+      // Half of them repeat something that can match nothing.
+      return {
+        type: "repetition",
+        rule: random(2) === 0 ? sub() : { type: "optional", rule: sub() },
+        min: random(2),
+        max: null,
+      };
     case 9:
       return { type: "optional", rule: sub() };
     default:
@@ -65,16 +69,6 @@ function randomRule(depth: number): GrammarRule {
         ? { type: "negation", rule: sub(), then: literal("") }
         : { type: "lookahead", rule: sub() };
   }
-}
-
-/**
- * An operand for `+` that always consumes input. `e+` where `e` can match
- * nothing is left out: the parsers reject an empty match there, and PEG
- * (`e+` is `e e*`) accepts it.
- */
-function plusOperand(sub: () => GrammarRule): GrammarRule {
-  const first = pick([literal("a"), literal("ab"), range("a", "b"), any]);
-  return random(2) === 0 ? first : { type: "sequence", rules: [first, sub()] };
 }
 
 /** How tightly each form binds, loosest first. */
@@ -88,14 +82,17 @@ const enum Level {
 
 /** `rule` as grammar text, with varied spacing, quotes, comments and choice operators. */
 function print(rule: GrammarRule, level: Level, inGroup: boolean): string {
-  const quote = (s: string) => pick([`'${s}'`, `"${s}"`]);
+  const quote = (s: string) => {
+    const q = pick([`'`, `"`]);
+    return q + s.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replaceAll(q, `\\${q}`) + q;
+  };
   const at = (own: Level, body: (inGroup: boolean) => string) =>
     level > own ? `(${body(true)})` : body(inGroup);
   switch (rule.type) {
     case "literal":
       return quote(rule.value);
     case "charRange":
-      return `${quote(rule.from)}..${quote(rule.to)}`;
+      return quote(rule.from) + pick(["..", " .. ", inGroup ? "\n.. " : ".. "]) + quote(rule.to);
     case "any":
       return ".";
     case "reference":
@@ -166,9 +163,16 @@ function interpret(rules: Rules, start: string, input: string): Match {
         return null;
       case "repetition": {
         const values: unknown[] = [];
+        if (rule.min === 1) {
+          // `e+` is `e e*`: the first match is required, and may be empty.
+          const first = match(rule.rule, pos);
+          if (!first) return null;
+          values.push(first[0]);
+          pos = first[1];
+        }
         for (;;) {
           const m = match(rule.rule, pos);
-          if (!m || m[1] === pos) return values.length >= rule.min ? [values, pos] : null;
+          if (!m || m[1] === pos) return [values, pos];
           values.push(m[0]);
           pos = m[1];
         }
