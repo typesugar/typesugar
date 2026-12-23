@@ -18,6 +18,7 @@ import {
   receiverMatchesFirstParam,
   packageNameOfFile,
   cloneNodeDeep,
+  isProjectSource,
 } from "@typesugar/core";
 import {
   chooseExtensionMatch,
@@ -29,6 +30,28 @@ import {
 // ---------------------------------------------------------------------------
 // Import tracking
 // ---------------------------------------------------------------------------
+
+/**
+ * Is `symbol` (a name resolved at a call site) bound there only as a TYPE? A
+ * `type` import specifier, an `import type` declaration, or an alias chain
+ * through a type-only re-export (`export type { Pt } from "./ord.js"`) still
+ * resolves under value meaning (the checker reports TS1361 only under
+ * `--strict` checking of the output), but emits no binding: a body that uses
+ * `Pt` as a value there throws a ReferenceError (review 8). So does a name
+ * whose target has no value side at all. Decided on the alias declarations
+ * the checker resolves through (`isTypeOnlyImportOrExportDeclaration`), not
+ * by name.
+ */
+export function isTypeOnlyBinding(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
+  let current: ts.Symbol | undefined = symbol;
+  const seen = new Set<ts.Symbol>();
+  while (current && current.flags & ts.SymbolFlags.Alias && !seen.has(current)) {
+    seen.add(current);
+    if (current.declarations?.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return true;
+    current = checker.getImmediateAliasedSymbol(current);
+  }
+  return !!current && !(current.flags & ts.SymbolFlags.Value);
+}
 
 /** Get-or-create a Set for the given import declaration and add a value. */
 function trackMacroImport(
@@ -325,7 +348,7 @@ export function runsReexportingFile(
   if (!isNodeInProgram(program, decl.moduleSpecifier)) return false;
   const own = resolveModuleSpecifier(decl.getSourceFile().fileName);
   const inProject = (file: ts.SourceFile): boolean => {
-    if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) return false;
+    if (!isProjectSource(program, file)) return false;
     const pkg = resolveModuleSpecifier(file.fileName);
     return !pkg || pkg === own || !isMacroModuleSpecifier(pkg);
   };
@@ -1108,47 +1131,6 @@ const STUB_PACKAGES: ReadonlySet<string> = new Set([
   "@typesugar/macros",
   "@typesugar/testing",
 ]);
-
-/**
- * Does `node` name the user's OWN implementation — a function, class or
- * initialized variable declared in a source file of the program, reached
- * without an import? Such a name is never a macro, so a caller must not
- * fall back to a bare-name registry lookup for it: a local
- * `function reflect(t) {…}` used as `@reflect` is the user's decorator, not
- * the `reflect` macro (arch review 2026-11 B2).
- *
- * Ambient declarations (`declare function derive(…)`, a `.d.ts`) are NOT
- * implementations: they are how a file types a macro name it doesn't import,
- * so they keep the fallback. A synthetic node, or one outside the program's
- * own copy of the file, is outside the checker's contract (CLAUDE.md) and
- * answers false.
- */
-export function isLocalImplementationName(
-  typeChecker: ts.TypeChecker,
-  program: ts.Program,
-  node: ts.Node
-): boolean {
-  if (isSyntheticNode(node) || !isNodeInProgram(program, node)) return false;
-  let symbol: ts.Symbol | undefined;
-  try {
-    symbol = typeChecker.getSymbolAtLocation(node);
-  } catch {
-    return false;
-  }
-  if (!symbol || symbol.flags & ts.SymbolFlags.Alias) return false;
-  const declarations = symbol.getDeclarations();
-  if (!declarations || declarations.length === 0) return false;
-  return declarations.some((decl) => {
-    if (decl.getSourceFile().isDeclarationFile) return false;
-    if (ts.getCombinedModifierFlags(decl as ts.Declaration) & ts.ModifierFlags.Ambient)
-      return false;
-    return (
-      (ts.isFunctionDeclaration(decl) && decl.body !== undefined) ||
-      ts.isClassDeclaration(decl) ||
-      (ts.isVariableDeclaration(decl) && decl.initializer !== undefined)
-    );
-  });
-}
 
 /**
  * Per program, per SourceFile: is the file the program's own copy? Keyed by

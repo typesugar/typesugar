@@ -8,15 +8,17 @@
  * loads at build time and bundlers tree-shake out of the app.
  *
  * This check inspects each package's built `.` entry (dist/index.js[.cjs]) and
- * fails if it imports/requires `typescript`. Build-time/infra packages (compiler,
- * transformer, plugins, macro provider) are exempt via ALLOWLIST.
+ * fails if it imports/requires `typescript`. It also loads every CommonJS entry
+ * the package exports, each in its own node: all have to load, and only build
+ * entries such as `./macros` may load TypeScript, directly or through a dependency. Build-time/infra packages
+ * (compiler, transformer, plugins, macro provider) are exempt via ALLOWLIST.
  *
  * Run: node scripts/check-runtime-purity.mjs   (exits 1 on any leak)
  * Requires packages to be built first (CI builds before checking).
  */
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 
 const ROOT = process.cwd();
 const PKGS_DIR = join(ROOT, "packages");
@@ -35,6 +37,7 @@ const ALLOWLIST = new Set([
   "eslint-plugin",
   "prettier-plugin",
   "ts-plugin",
+  "typescript", // the TypeScript that the packages in this list share
   "vscode",
   "testing", // test harness (MacroContext mocks)
   "playground",
@@ -82,46 +85,88 @@ if (unbuilt.length > 0) {
   process.exit(1);
 }
 
-/**
- * PEP-060 item 1: a package that marks its `typescript` peer optional
- * (`peerDependenciesMeta.typescript.optional`) promises its `.` runtime entry
- * never loads TypeScript — not directly (checked above) and not transitively
- * through a dependency such as `@typesugar/core`. Load the built CJS entry in a
- * fresh node and fail if `typescript` ends up in `require.cache`.
- */
-const optionalPeerLeaks = [];
-for (const name of readdirSync(PKGS_DIR)) {
-  const pkgDir = join(PKGS_DIR, name);
-  const pkgJson = join(pkgDir, "package.json");
-  if (!existsSync(pkgJson)) continue;
-  const pkg = JSON.parse(readFileSync(pkgJson, "utf8"));
-  if (!pkg.peerDependenciesMeta?.typescript?.optional) continue;
-  const entry = join(pkgDir, "dist/index.cjs");
-  if (!existsSync(entry)) continue;
-  const probe =
-    `require(${JSON.stringify(entry)});` +
-    `const hit = Object.keys(require.cache).find((k) => /[\\\\/]node_modules[\\\\/]typescript[\\\\/]/.test(k));` +
-    `if (hit) { console.log(hit); process.exit(3); }`;
-  const r = spawnSync(process.execPath, ["-e", probe], { encoding: "utf8" });
-  if (r.status !== 0) {
-    optionalPeerLeaks.push({
-      name,
-      detail:
-        r.status === 3
-          ? `loads ${r.stdout.trim()}`
-          : `failed to load: ${r.stderr.trim().split("\n")[0]}`,
+/** What of the `typesugar` package only a build imports, beside `./macros`. */
+const TYPESUGAR_BUILD_ENTRIES = new Set([
+  ...["./core", "./transformer"],
+  ...["./vite", "./webpack", "./esbuild", "./tsup", "./rollup", "./rolldown"],
+]);
+
+const isBuildEntry = (name, entry) =>
+  /^\.\/macros($|\/)/.test(entry) || (name === "typesugar" && TYPESUGAR_BUILD_ENTRIES.has(entry));
+
+/** The file that `require` gets for a target in `exports`. */
+const requiredFile = (target) =>
+  typeof target === "object" ? requiredFile(target?.require ?? target?.default) : target;
+
+/** Has a target in `exports` only declarations (`./required`), or is it `null`? */
+const isTypesOnly = (target) =>
+  typeof target === "object" &&
+  Object.entries(target ?? {}).every(([condition, t]) => condition === "types" || isTypesOnly(t));
+
+/** Each entry of the package `name` with its CommonJS file, `./*` written out. */
+function commonJsEntries(name) {
+  const dir = join(PKGS_DIR, name);
+  const { exports, main } = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  const targets = typeof exports === "object" ? exports : { ".": exports ?? main };
+  const entries = Object.entries(targets)
+    .filter(([, target]) => !isTypesOnly(target))
+    .flatMap(([entry, target]) => {
+      const file = requiredFile(target);
+      if (!file?.includes("*")) return [{ entry, file }];
+      const [before, after] = file.split("*");
+      return readdirSync(dir, { recursive: true })
+        .map((path) => `./${path.replaceAll("\\", "/")}`)
+        .filter((path) => path.startsWith(before) && path.endsWith(after))
+        .map((path) => ({
+          entry: entry.replace("*", path.slice(before.length, -after.length)),
+          file: path,
+        }));
     });
-  }
+  return entries.map(({ entry, file }) => ({
+    label: `${name} ${entry}`,
+    file: file && join(dir, file),
+    build: isBuildEntry(name, entry),
+  }));
 }
-if (optionalPeerLeaks.length > 0) {
-  console.error(
-    "✗ Runtime-purity check failed — these packages mark `typescript` an optional peer, but their `.` entry loads it:"
-  );
-  for (const l of optionalPeerLeaks) console.error(`  - ${l.name}: ${l.detail}`);
-  console.error(
-    "\nEither keep the runtime entry TypeScript-free or drop the `optional` flag from\n" +
-      "its `peerDependenciesMeta.typescript` (PEP-060 item 1)."
-  );
+
+/** What is wrong with an entry, found by loading it in a fresh node, or undefined. */
+function problemWith({ file, build }) {
+  if (!file) return "has no file for `require`";
+  // Not 0: an entry may end the process itself.
+  const [CLEAN, HAS_TYPESCRIPT] = [40, 41];
+  const probe =
+    `require(${JSON.stringify(file)});` +
+    `const isTypeScript = (k) => /[\\\\/]node_modules[\\\\/]typescript[\\\\/]/.test(k);` +
+    `process.exit(Object.keys(require.cache).some(isTypeScript) ? ${HAS_TYPESCRIPT} : ${CLEAN});`;
+  return new Promise((resolve) => {
+    execFile(process.execPath, ["-e", probe], { timeout: 60_000 }, (error, _stdout, stderr) => {
+      const code = error?.code;
+      if (code === CLEAN || (code === HAS_TYPESCRIPT && build)) resolve(undefined);
+      else if (code === HAS_TYPESCRIPT) resolve("loads TypeScript");
+      else {
+        const why = stderr.match(/^\w*Error\b.*/m)?.[0] ?? `node ended with ${code ?? "code 0"}`;
+        resolve(`fails to load: ${why}`);
+      }
+    });
+  });
+}
+
+const entries = readdirSync(PKGS_DIR)
+  .filter((name) => !ALLOWLIST.has(name) && existsSync(join(PKGS_DIR, name, "package.json")))
+  .flatMap(commonJsEntries);
+const broken = [];
+const queue = [...entries];
+const worker = async () => {
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const problem = await problemWith(next);
+    if (problem) broken.push(`${next.label} ${problem}`);
+  }
+};
+await Promise.all([worker(), worker(), worker(), worker()]);
+if (broken.length > 0) {
+  console.error("✗ Runtime-purity check failed: these CommonJS entries are wrong:");
+  for (const line of broken.sort()) console.error(`  - ${line}`);
+  console.error("\nWhat needs TypeScript belongs in the `./macros` entry.");
   process.exit(1);
 }
 
@@ -141,6 +186,5 @@ if (leaks.length > 0) {
 }
 
 console.log(
-  "✓ Runtime-purity check passed — no runtime library leaks `typescript` into its `.` entry," +
-    " and every optional-typescript-peer package's entry stays TypeScript-free."
+  `✓ Runtime-purity check passed: all ${entries.length} CommonJS entries load, and only build entries load TypeScript.`
 );

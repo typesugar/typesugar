@@ -46,10 +46,11 @@ their code (e.g. `regex\`...\``→`new RegExp("...")`). Macros import `typescrip
    Without this field your `./macros` entry exists but is never `require()`'d —
    nothing discovers it. See "Getting discovered" below for what happens next,
    which differs depending on whether you publish under the `@typesugar/` scope.
-4. **Keep `typescript` a peer dependency**, never a runtime dependency. `@typesugar/core`
-   is imported only by the `./macros` entry, so it can be a regular dependency (as in the
-   strings example below) or a peer dependency; either way, the `.` runtime entry must not
-   import it.
+4. **Keep `typescript` an optional peer dependency** (`"*"`), never a runtime dependency:
+   typesugar gives your macros [its own TypeScript 6](../writing-macros/publishing-macros.md#your-macros-typescript).
+   `@typesugar/core` is imported only by the `./macros` entry, so it can be a regular
+   dependency (as in the strings example below) or a peer dependency; either way, the `.`
+   runtime entry must not import it.
 5. **Emit references to runtime symbols, don't inline them.** If your macro needs a
    helper at runtime, put the helper in the `.` runtime entry and have the macro emit
    an import to it (use `ctx.ensureImport(symbol, "your-pkg")`, or emit a bare
@@ -178,12 +179,12 @@ wrong: a pattern-bound name in a `match()` is undeclared, and an exported functi
 returns one is typed from the stub types instead of the result. Emit them through
 typesugar:
 
-| Build             | Declarations                                                                                                                                                |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| tsup              | `defineConfig(withTypesugar({ …, dts: true }))` from `unplugin-typesugar/tsup` ([esbuild/tsup guide](../getting-started/environments/esbuild.md#with-tsup)) |
-| `tsc` / ts-patch  | `typesugar build` with `declaration: true` ([tsc guide](../getting-started/environments/tsc.md#declarations))                                               |
-| any other bundler | `typesugar build --emitDeclarationOnly --declarationDir dist` after it                                                                                      |
-| a script          | `emitDeclarations({ project, declarationDir })` from `@typesugar/transformer`                                                                               |
+| Build             | Declarations                                                                                                                                                                                   |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| tsup              | `defineConfig(withTypesugar({ …, dts: true }))` from `unplugin-typesugar/tsup` ([esbuild/tsup guide](../getting-started/environments/esbuild.md#with-tsup)); needs TypeScript 6 in the project |
+| `tsc` / ts-patch  | `typesugar build` with `declaration: true` ([tsc guide](../getting-started/environments/tsc.md#declarations))                                                                                  |
+| any other bundler | `typesugar build --emitDeclarationOnly --declarationDir dist` after it                                                                                                                         |
+| a script          | `emitDeclarations({ project, declarationDir })` from `@typesugar/transformer`                                                                                                                  |
 
 An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`). The expanded code
 the declarations come from still has `Some(3)`, so TypeScript infers an exported
@@ -209,8 +210,12 @@ The transformer's macro-loader `require()`s exactly the specifier your
 `typesugar.macros` field names — `"./macros"` resolves to `your-pkg/macros`
 through your own `exports` map, so the split above is what actually gets
 loaded, no guessing involved. Verify with
-`node scripts/check-runtime-purity.mjs` — it fails if a runtime `.` entry
-imports `typescript`.
+`node scripts/check-runtime-purity.mjs` — it loads every CommonJS entry, and fails
+if one doesn't load or a runtime entry loads `typescript`.
+
+The field can also name another package's macros (`typesugar` itself has
+`"@typesugar/macros"`). List that package in your `dependencies`: it is looked up from
+your package, and with pnpm or Yarn Plug'n'Play the project can't see it.
 
 ---
 
@@ -374,6 +379,17 @@ const r2 = Some(42).map((x) => x + 1); // → map(42, (x) => x + 1)
 
 ---
 
+## One spelling for each job
+
+Give each job one spelling, whether it is a macro, a label, a tag, an option or a function:
+
+- Add a second only for a job the first can't do, and say in the docs which job that is.
+- Don't add aliases. Each one is another thing for people and coding agents to choose between, and another path for you to keep correct.
+- When you find a better spelling, replace the old one: deprecate it and offer an automatic fix in the same release, and remove it in a
+  later one.
+
+typesugar follows [the same rule](https://github.com/typesugar/typesugar/blob/main/peps/PEP-070-one-form-per-feature.md).
+
 ## Consumer tiers (what your users get)
 
 |                                                             | Standalone (plain `tsc`)                                    | With the typesugar transformer |
@@ -394,13 +410,14 @@ and document that dot-syntax requires the transformer.
       it, the compiler never discovers your macros at all (PEP-055).
 - [ ] If publishing outside the `@typesugar/` scope, your README mentions the
       one-time `typesugar approve-macros` step consumers will hit.
-- [ ] `typescript`/`@typesugar/core` are peer/dev deps, not runtime deps.
+- [ ] `typescript` (optional) and `@typesugar/core` are peer/dev deps, not runtime deps.
 - [ ] If you ship `@opaque` types: each type's companions are exported under the
       method names from the entry or subpath that declares the type (per-module output
       when two types' methods share a name).
 - [ ] If the source uses macros, the declarations come from the expanded program
       (`withTypesugar` for tsup, `typesugar build` otherwise) and import nothing from
       typesugar.
+- [ ] Each job has one spelling; a form you replaced is deprecated with a fix.
 - [ ] Relative imports in source use `.js` extensions (NodeNext-safe `.d.ts`).
 - [ ] Companions are importable from a collision-free subpath/namespace.
 - [ ] No host-global types (`NodeJS.*`) leak into the public `.d.ts`.

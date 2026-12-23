@@ -88,7 +88,6 @@ function createProgram(
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     strict: true,
     noEmit: true,
-    baseUrl: tmpDir,
   };
 
   return { program: ts.createProgram(filePaths, options), mainFile };

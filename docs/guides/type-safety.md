@@ -142,7 +142,7 @@ typesugar({
 | Type errors in macro output | Not caught until `typesugar check` | Caught; the build fails          |
 | Recommended for             | Development                        | CI, production builds            |
 
-With `strict: true` (or `strict: "incremental"`, which only re-checks files whose macro output changed), type errors in the expanded output fail the build: Vite/Rollup report them through the plugin's error, and webpack and esbuild fail the build too.
+With `strict: true` (or `strict: "incremental"`, which only re-checks files whose text or macro output changed, and what depends on that output), type errors in the expanded output fail the build: Vite/Rollup report them through the plugin's error, and webpack and esbuild fail the build too.
 
 **Rule of thumb:** Use `strict: false` for development (fast iteration), `strict: true` or `typesugar check` for CI.
 

@@ -23,39 +23,54 @@ approve them.
 **Fix:** Run `npx typesugar approve-macros` and commit the `typesugar.config.ts` it
 writes (see [End User Guide](./end-user.md#step-4-approve-the-library-s-macros)).
 
-### "TypeScript 7.x is not supported" {#typescript-7}
+### TypeScript 7, and "typesugar needs TypeScript 6" {#typescript-7}
 
-The full message starts `[typesugar] TypeScript 7.0.2 is not supported: TypeScript 7 removed
-the JavaScript compiler API that typesugar's transformer needs.` Version 0.4.0 crashes before
-it can print that:
+typesugar brings its own TypeScript 6 and runs on that: TypeScript 7 (the native port,
+`typescript@latest` since July 2026) has no JavaScript compiler API for macros to use. Your
+project can have either version:
 
-```
-TypeError: Cannot read properties of undefined (reading 'NoTruncation')
-```
+|                                                                                                                   | Project on TypeScript 6 | Project on TypeScript 7                                                                          |
+| ----------------------------------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `typesugar` commands, bundler plugins, `node --import`                                                            | Yes                     | Yes, with version 7's library files, targets and options (`"target": "es2026"`)                  |
+| Macro packages from outside typesugar                                                                             | Yes                     | Yes, from Node.js 22.15                                                                          |
+| Editors                                                                                                           | Yes                     | If the editor runs a TypeScript 6 of its own: [VS Code or vtsls](./editor-setup.md#typescript-7) |
+| Tools that use the compiler API of the project's `typescript`: `tspc`, ts-loader, tsup's `dts`, typescript-eslint | Yes                     | No                                                                                               |
 
-npm may refuse the install first, with `ERESOLVE`.
+So use TypeScript 6 if you need one of those tools, or if your editor runs the project's TypeScript.
+`npx typesugar doctor` looks for ts-patch, ts-loader and an editor plugin in `tsconfig.json`, not for
+the others. Without tsup's `dts`, `typesugar build --emitDeclarationOnly` writes the declarations.
 
-**Cause:** typesugar's transformer, bundler plugin, language-service plugin and
-ESLint plugin are built on TypeScript's JavaScript compiler API (`ts.factory`,
-`ts.createProgram`, transformers, the type checker). TypeScript 5.x and 6.x have it.
-TypeScript 7 (the native port, `typescript@latest` since July 2026) does not: its package
-root exports only the version. The same message, with different wording, appears for a `typescript` older
-than 5.9 or a module missing `ts.factory` / `ts.createProgram`. (Before 5.5, Node's ESM
-loader sees none of TypeScript's named exports; 5.5 to 5.8 lack checker methods typesugar
-uses to resolve `@impl X<object>` and `@impl X<unknown>` instances.)
+Whichever you have, check your code with `npx typesugar check`: `tsc` reports errors on typesugar's
+operators and extension methods. A few other errors can also differ between 6 and 7.
 
-**Fix:** install TypeScript 6 (or 5.9) as the project's `typescript`:
+**"The editor runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there"** (or "ts-patch
+runs …"): typesugar works inside the TypeScript that your editor or `tspc` runs. Install
+TypeScript 6 in the project, and
+[make the editor use it](./editor-setup.md):
 
 ```bash
 npm install --save-dev typescript@6
 ```
 
-typesugar supports `typescript` `>=5.9.0 <7.0.0`. If you also want TypeScript 7's compiler
-for your own type-checking, install it under an npm alias (for example
-`"typescript-7": "npm:typescript@^7"`) so that the name `typescript` still resolves to 6.x.
-Note that typesugar's suppression of sugar-specific diagnostics (operators, extension
-methods) only runs inside the TypeScript that typesugar hosts, not inside TypeScript 7's
-compiler; use `npx typesugar check` for the type-check that understands typesugar.
+**"The build tool that runs typesugar (such as ts-loader) uses another TypeScript":** the same
+command fixes it. Or use [typesugar's own bundler plugin](./environments/webpack.md) instead of
+ts-loader: it runs on typesugar's TypeScript.
+
+**"typesugar needs its own TypeScript 6 but got TypeScript 7.1.2":** an `overrides` or
+`resolutions` entry for `typescript` in your `package.json` also replaces typesugar's copy.
+Remove it, or limit it to the package it is for.
+
+**"Macro expansion failed: TypeError: Cannot read properties of undefined", or "The requested module
+'typescript' does not provide an export named …", in a project on TypeScript 7:** a macro package
+found the project's TypeScript, which has no compiler API. typesugar gives macro packages its own
+TypeScript 6, except:
+
+- before Node.js 22.15, and in 23.0 to 23.4: update Node.js;
+- in the VS Code extension: use TypeScript 6 as the project's `typescript`;
+- for a library that the macro package loads: its author has to bundle one that uses `typescript`;
+- for a file of the macro package that something else loaded first, such as your bundler's
+  configuration, and for the CommonJS files in the same folder: there, import only files that don't
+  load `typescript`.
 
 ### "Cannot find module '@typesugar/transformer'"
 

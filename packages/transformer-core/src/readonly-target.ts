@@ -8,6 +8,7 @@
  */
 
 import * as ts from "typescript";
+import { isComputedReadonly } from "@typesugar/core";
 
 /** `x`, `a.b` or `a[b]`, without the casts around it. False for anything unresolved. */
 export function isReadonlyTarget(checker: ts.TypeChecker, target: ts.Expression): boolean {
@@ -81,13 +82,10 @@ function isReadonlyProperty(
 
 /**
  * `readonly`, as declared or as a mapped type, a tuple or `as const` gives it:
- * there it is only on the checker's symbol (`getCheckFlags` is internal;
- * without it such a write isn't reported).
+ * there it is only on the checker's symbol.
  */
 function hasReadonlyModifier(symbol: ts.Symbol): boolean {
-  const { getCheckFlags } = ts as unknown as { getCheckFlags?: (symbol: ts.Symbol) => number };
-  const CHECK_FLAGS_READONLY = 1 << 3;
-  if (getCheckFlags && getCheckFlags(symbol) & CHECK_FLAGS_READONLY) return true;
+  if (isComputedReadonly(symbol)) return true;
   return (
     symbol.valueDeclaration !== undefined &&
     (ts.getCombinedModifierFlags(symbol.valueDeclaration) & ts.ModifierFlags.Readonly) !== 0

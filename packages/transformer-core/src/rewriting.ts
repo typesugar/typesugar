@@ -36,6 +36,7 @@ import {
 
 import {
   cloneNodeDeep,
+  isLabelValueWrapper,
   MacroContextImpl,
   globalRegistry,
   tagParts,
@@ -66,8 +67,10 @@ import {
   type KeptImport,
   TypeclassRefSet,
   type TypeclassRef,
+  isLinkedSource,
 } from "@typesugar/core";
 
+import { getLabelBinding, statementFitsLabelMacro } from "./label-activation.js";
 import { createMacroErrorExpression, type VisitFn } from "./transformer-utils.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 import { moduleSpecifierFor } from "./module-specifier.js";
@@ -313,7 +316,10 @@ export function tryRewriteExtensionMethod(
   }
 
   if (!ctx.isTypeReliable(receiverType)) {
-    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName);
+    const couldBeExtension = mayHaveLocalExtension(ctx.sourceFile, methodName, {
+      checker: ctx.typeChecker,
+      program: ctx.program,
+    });
     if (couldBeExtension) {
       ctx.reportWarning(
         node,
@@ -651,7 +657,13 @@ function resolveLocalExtension(
   /** Where the declaration must be in scope; by default the call. */
   scopeAt?: ts.Node
 ): StandaloneExtensionInfo | undefined {
-  if (!mayHaveLocalExtension(ctx.sourceFile, methodName)) return undefined;
+  if (
+    !mayHaveLocalExtension(ctx.sourceFile, methodName, {
+      checker: ctx.typeChecker,
+      program: ctx.program,
+    })
+  )
+    return undefined;
   // The scope is the call's own: a call rebuilt by `factory.update*`
   // (`extend(x).m()`'s fallback) is asked at the parse-tree call it came
   // from, so a parameter or local of the extension's name there shadows it,
@@ -674,7 +686,103 @@ function resolveLocalExtension(
     receiverType,
     rewrittenArgumentCount(node)
   );
-  return matches[0]?.ext;
+  const match = matches[0];
+  const declaration = match?.declaration.declaration;
+  if (
+    match?.ext.qualifier !== undefined &&
+    declaration &&
+    ts.isVariableDeclaration(declaration) &&
+    parsed &&
+    isProgramNode(parsed) &&
+    runsBeforeInitialized(ctx, parsed, declaration)
+  ) {
+    const { qualifier } = match.ext;
+    ctx.reportError(
+      node,
+      `.${methodName}() is \`${qualifier}.${methodName}(...)\`, and it runs before '${qualifier}' ` +
+        `is initialized. Move the @extension object '${qualifier}' above this call.`
+    );
+  }
+  return match?.ext;
+}
+
+/**
+ * Does `call` run before the module-level `const` `declaration` has its value,
+ * as far as the syntax decides it? TypeScript reports that (TS2448) only where
+ * the name is written, and in `(5).double()` it isn't.
+ *
+ * It does when it is above the declaration and runs with the module's own
+ * statements: not in a function, unless one called on the spot, and not in an
+ * instance member of a class, unless one instantiated on the spot. A class's
+ * computed names and decorators run where the class is. A callback
+ * (`xs.map((n) => n.double())`) and a function called by name may run early or
+ * late, so they are not reported: `companionAssignedBefore` counts both as
+ * early, which is right for its hint but would make this error a false one.
+ * A comprehension (`let: { … } yield: …`) is a callback too: its expansion puts
+ * all but the first bind in one.
+ */
+function runsBeforeInitialized(
+  ctx: MacroContextImpl,
+  call: ts.Node,
+  declaration: ts.VariableDeclaration
+): boolean {
+  if (call.pos >= declaration.end || isAmbient(declaration)) return false;
+  for (let n = call.parent; n; n = n.parent) {
+    if (ts.isDecorator(n)) n = ts.findAncestor(n, ts.isClassLike) ?? n;
+    else if (ts.isComputedPropertyName(n)) n = n.parent;
+    else if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) {
+      // An async function's body may go on after an `await`; a generator's hasn't begun.
+      const later = !!n.asteriskToken || !!n.modifiers?.length;
+      if (!isLabelValueWrapper(n) && (later || !isCalledOnTheSpot(n))) return false;
+    } else if (ts.isConstructorDeclaration(n) || isInstanceField(n)) {
+      if (!isCalledOnTheSpot(n.parent)) return false;
+    } else if (ts.isFunctionLike(n)) return false;
+    else if (ts.isLabeledStatement(n) && isInComprehension(ctx, n)) return false;
+  }
+  return true;
+}
+
+/**
+ * Is `node` the block or the continuation of a comprehension: a block macro
+ * that takes a continuation (`yield:`), by what the file's imports bind its
+ * label to?
+ */
+function isInComprehension(ctx: MacroContextImpl, node: ts.LabeledStatement): boolean {
+  const continuationsOf = (statement: ts.Statement | undefined): readonly string[] => {
+    if (!statement || !ts.isLabeledStatement(statement)) return [];
+    const macro = getLabelBinding(ctx, statement.label.text)?.macro;
+    return macro?.kind === "labeled-block" && statementFitsLabelMacro(statement.statement, macro)
+      ? (macro.continuationLabels ?? [])
+      : [];
+  };
+  if (continuationsOf(node).length > 0) return true;
+  const { parent } = node;
+  if (!ts.isSourceFile(parent) && !ts.isBlock(parent) && !ts.isModuleBlock(parent)) return false;
+  const previous = parent.statements[parent.statements.indexOf(node) - 1];
+  return continuationsOf(previous).includes(node.label.text);
+}
+
+/** `(() => …)()` or `new (class { … })()`. */
+function isCalledOnTheSpot(node: ts.Node): boolean {
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const { parent } = node;
+  return (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node;
+}
+
+function isInstanceField(node: ts.Node): boolean {
+  return (
+    ts.isPropertyDeclaration(node) && !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Static)
+  );
+}
+
+/** Declared with `declare`, or in something that is: its value exists before the file runs. */
+function isAmbient(node: ts.Node): boolean {
+  return !!ts.findAncestor(
+    node,
+    (n) =>
+      ts.canHaveModifiers(n) &&
+      !!ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -1807,7 +1915,7 @@ function isAbsolutePath(p: string): boolean {
 
 /**
  * The module specifier the file being transformed imports `entry`'s companion
- * functions from, by module resolution (PR #116 review): this file's own
+ * function `name` from, by module resolution (PR #116 review): this file's own
  * import of the declaring file; else the entry's `sourceModule` when it is a
  * package specifier that resolves to the declaring file from here; else the
  * subpath of another package whose `exports` resolves to it; else, for a
@@ -1816,7 +1924,8 @@ function isAbsolutePath(p: string): boolean {
  */
 function companionModuleSpecifier(
   ctx: MacroContextImpl,
-  entry: TypeRewriteEntry
+  entry: TypeRewriteEntry,
+  name: string
 ): string | undefined {
   const declaringFile = entry.declarationFile
     ? ctx.program.getSourceFile(entry.declarationFile)
@@ -1828,7 +1937,7 @@ function companionModuleSpecifier(
       ? entry.sourceModule
       : undefined;
   }
-  return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, entry.sourceModule);
+  return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, name, entry.sourceModule);
 }
 
 /** Can `import { name }` bind it? `export { within as in }` gives a name that can't be. */
@@ -1974,7 +2083,17 @@ export function tryRewriteOpaqueMethodCall(
   // uses the shared reference-hygiene mechanism (ctx.ensureImport) and the
   // identifier IT RETURNS (which may be a conflict-safe alias), matching the
   // pattern already used by method-sugar.ts / tryRewriteTypeclassOperator.
-  const companionModule = companionModuleSpecifier(ctx, entry);
+  const companionModule = companionModuleSpecifier(ctx, entry, standaloneFnName);
+  const declaredIn = entry.declarationFile && ctx.program.getSourceFile(entry.declarationFile);
+  if (!companionModule && declaredIn && isLinkedSource(ctx.program, declaredIn)) {
+    ctx.reportError(
+      node,
+      `'.${methodName}()' becomes a call of '${standaloneFnName}', which this file can't import: no ` +
+        `module that it imports exports it, nor does an entry of the package of '${typeName}' that ` +
+        `it could import and the project loads. Export it next to '${typeName}', or import a module that exports it.`
+    );
+    return undefined;
+  }
   const resolvedFnName = companionModule
     ? ctx.ensureImport(standaloneFnName, companionModule).text
     : standaloneFnName;
@@ -2299,8 +2418,8 @@ export function keptConstructorsOf(
     return undefined;
   }
   const f = ctx.factory;
-  const module = companionModuleSpecifier(ctx, entry);
   const nameOf = (name: string): { as: string; imports: KeptImport[] } => {
+    const module = companionModuleSpecifier(ctx, entry, name);
     if (!module) return { as: name, imports: [] };
     const as = checkedAlias(ctx.sourceFile, name, module);
     return { as, imports: [{ name, as, module }] };

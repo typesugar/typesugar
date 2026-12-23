@@ -232,7 +232,7 @@ describe("@service / @layer are resolved by declaration identity", () => {
   it("a renamed service import builds the layer on that service's own Tag", () => {
     const outputs = transformInOrder(DEFINING);
     expect(outputs["src/repo.ts"].code).toMatch(
-      /const userRepoLive = Layer\.effect\(UserRepo\.Tag,/
+      /const userRepoLive = Layer\.scoped\(UserRepo\.Tag,/
     );
     expect(outputs["src/a/db.ts"].code).toMatch(
       /const databaseLive = Layer\.succeed\(Database\.Tag,/
@@ -278,6 +278,21 @@ export const keep = userRepoLive;
       expect(errors).toMatch(/databaseLive \(.*[\\/]a[\\/]db\.ts\)/);
       expect(errors).not.toMatch(/[\\/]b[\\/]db\.ts/);
     }
+  });
+
+  it("another module's resolveLayer and layerMake stay calls", () => {
+    const calls = ["layerMake", "resolveLayer"].map((n) => `export const ${n}d = ${n}<Db>();`);
+    const { code, errors } = transformInOrder(["src/app.ts"], {
+      ...FILES,
+      "src/own.ts": `export const layerMake = <T>() => 1;\nexport const resolveLayer = <T>() => 2;\n`,
+      "src/app.ts": `import { layerMake, resolveLayer } from "./own.js";
+import { type Database as Db, databaseLive } from "./a/db.js";
+${calls.join("\n")}
+void databaseLive;
+`,
+    })["src/app.ts"];
+    expect(errors).toEqual([]);
+    for (const call of calls) expect(code).toContain(call);
   });
 });
 

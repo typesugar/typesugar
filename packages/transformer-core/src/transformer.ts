@@ -27,6 +27,7 @@ import {
 
 import {
   tagParts,
+  decoratorMacro,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -34,6 +35,7 @@ import {
   ExpressionMacro,
   AttributeMacro,
   globalResolutionScope,
+  isDeriveName,
   isInOptedOutScope,
   isMacroOptedOut,
   isSyntheticNode,
@@ -48,6 +50,7 @@ import {
 } from "@typesugar/core";
 
 import {
+  detachedContinuation,
   getActivatedLabeledBlock,
   getActivatedTriggerLabel,
   emitLabelSyntaxNotActivatedHint,
@@ -83,7 +86,6 @@ import {
   moduleMatchesMacro,
   fallbackNameLookupWithImports,
   lookupMacroByName,
-  isLocalImplementationName,
   resolveSymbolToMacro,
   resolveMacroFromSymbol as resolveMacroFromSymbolFn,
   isNodeInProgram,
@@ -100,7 +102,7 @@ import {
 } from "./specialization.js";
 
 import {
-  checkTaggedMember,
+  applyMemberTags,
   hasJSDocMacroTags as hasJSDocMacroTagsFn,
   tryExpandJSDocMacros as tryExpandJSDocMacrosFn,
   isJSDocTagAtLineStart,
@@ -610,6 +612,15 @@ class MacroTransformer {
       return preVisited;
     }
 
+    if (ts.isCaseOrDefaultClause(node) && node.statements.some(ts.isLabeledStatement)) {
+      return this.visitClause(node);
+    }
+    // A synthetic one is output: `match:` keeps its label on a switch that is left by name.
+    if (ts.isLabeledStatement(node) && !isSyntheticNode(node) && !this.dispatchedLabels.has(node)) {
+      const visited = this.visitUnbracedLabel(node);
+      if (visited) return visited;
+    }
+
     // Skip synthetic subtrees (pos === -1) entirely.  These come from macro
     // expansion output (e.g. assert IIFE, derive companions).  The type checker
     // crashes on their unbound symbols, and they don't contain further macros.
@@ -733,6 +744,10 @@ class MacroTransformer {
 
   /** Tags of labeled blocks whose expansion failed, and reported it. */
   private failedLabelValues = new Set<string>();
+  /** The labeled statements dispatched so far: one that a macro gave back is not tried again. */
+  private dispatchedLabels = new WeakSet<ts.LabeledStatement>();
+  /** The detached continuations reported: `if (c) seq: … else seq: … yield: …` has one. */
+  private detachedLabels = new WeakSet<ts.LabeledStatement>();
 
   /**
    * Simplify arrow bodies of the shape
@@ -805,7 +820,7 @@ class MacroTransformer {
     stmt: ts.Statement,
     out: ts.Node,
     first: ts.Statement,
-    container: ts.SourceFile | ts.Block | ts.ModuleBlock
+    container: ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause
   ): void {
     if (isSyntheticNode(stmt) || isSyntheticNode(out)) return;
     if (ts.isSourceFile(container) && container.statements[0] === stmt) return;
@@ -829,9 +844,55 @@ class MacroTransformer {
     ts.setCommentRange(out, { pos: from, end: out.end });
   }
 
+  /**
+   * A `case` or `default` clause with labels among its statements: they are
+   * dispatched as in a block, so that a macro finds its continuation. A clause
+   * is no scope of its own, so its statements don't get braces.
+   */
+  private visitClause(clause: ts.CaseOrDefaultClause): ts.CaseOrDefaultClause {
+    const { factory } = this.ctx;
+    if (!ts.isCaseClause(clause)) return this.visitStatementContainer(clause);
+    const value = ts.visitNode(clause.expression, this.visit.bind(this), ts.isExpression)!;
+    const { statements } = this.visitStatementContainer(clause);
+    return factory.updateCaseClause(clause, value, statements);
+  }
+
+  /**
+   * A labeled-block macro where the grammar takes one statement (`if (c) match:
+   * switch (x) { ... }`, a loop's body, after another label): expanded in a
+   * block, since a macro may return several statements. Undefined when the
+   * label is no macro's.
+   */
+  private visitUnbracedLabel(stmt: ts.LabeledStatement): ts.Node | ts.Node[] | undefined {
+    this.dispatchedLabels.add(stmt);
+    const label = stmt.label.text;
+    const macro = getActivatedLabeledBlock(this.ctx, label, stmt.statement, stmt)?.macro;
+    if (!macro) return undefined;
+    if (isInOptedOutScope(this.ctx.sourceFile, stmt, globalResolutionScope, "macros")) {
+      return undefined;
+    }
+    const detached = detachedContinuation(stmt, macro);
+    if (detached) {
+      if (!this.detachedLabels.has(detached)) {
+        this.detachedLabels.add(detached);
+        this.ctx.reportError(
+          detached,
+          `'${detached.label.text}:' is not part of the '${label}:' block before it, which ends the ` +
+            `statement it is in. Put braces round both: ` +
+            `{ ${label}: { ... } ${detached.label.text}: { ... } }`
+        );
+      }
+      return undefined;
+    }
+    return this.visit(this.ctx.factory.createBlock([stmt], true));
+  }
+
+  private visitStatementContainer<
+    T extends ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause,
+  >(node: T): T;
   private visitStatementContainer(
-    node: ts.SourceFile | ts.Block | ts.ModuleBlock
-  ): ts.SourceFile | ts.Block | ts.ModuleBlock {
+    node: ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause
+  ): ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause {
     const statements = Array.from(node.statements);
     const newStatements: ts.Statement[] = [];
     let modified = false;
@@ -1055,6 +1116,7 @@ class MacroTransformer {
       }
 
       if (ts.isLabeledStatement(stmt)) {
+        this.dispatchedLabels.add(stmt);
         const labelName = stmt.label.text;
         // The macro the file's imports bind this label to (PEP-066 §6), and
         // only on the statement that macro expects (a block, or a switch for
@@ -1159,9 +1221,10 @@ class MacroTransformer {
               }
             }
             // The invocation spans the labeled block, its continuation and a
-            // merged `const x = let` before it (origin-tags.ts).
+            // merged `const x = let` before it (origin-tags.ts). `stmt` may be one
+            // that `assert:` or `@tailrec` rebuilt, which no parent leads to its file.
             tagMacroOutput(newStatements.slice(firstOut), stmt, `${labelName}:`, {
-              start: (invocationFrom ?? stmt).getStart(),
+              start: (invocationFrom ?? stmt).getStart(this.ctx.sourceFile),
               end: (continuation ?? stmt).end,
             });
 
@@ -1417,6 +1480,10 @@ class MacroTransformer {
       return factory.updateSourceFile(node, cleanedStatements);
     } else if (ts.isBlock(node)) {
       return factory.updateBlock(node, cleanedStatements);
+    } else if (ts.isCaseClause(node)) {
+      return factory.updateCaseClause(node, node.expression, cleanedStatements);
+    } else if (ts.isDefaultClause(node)) {
+      return factory.updateDefaultClause(node, cleanedStatements);
     } else {
       return factory.updateModuleBlock(node, cleanedStatements);
     }
@@ -1508,7 +1575,18 @@ class MacroTransformer {
     // Before a decorator or a contract block rebuilds the member.
     if ((ts.isClassElement(node) || ts.isPropertyAssignment(node)) && !this.isJSDocExpanded(node)) {
       this.markJSDocExpanded(node);
-      checkTaggedMember(this.ctx, node);
+      const replaced = applyMemberTags(
+        this.ctx,
+        this.verbose,
+        node,
+        this.appliedTagNames,
+        this.attributeExpansionRecorder(node)
+      );
+      // Its decorators, and the macros inside it, are still to expand.
+      if (replaced) {
+        this.markJSDocExpanded(replaced);
+        return this.visit(replaced);
+      }
     }
 
     if (this.hasDecorators(node)) {
@@ -2415,36 +2493,41 @@ class MacroTransformer {
     }
     const declaration: ts.Node = varStmt ? varStmt.declarationList.declarations[0] : node;
 
-    // The decorators, as sources for the shared dispatcher (attribute-dispatch.ts).
-    const sources: AttributeSource[] = decorators.map((decorator) => ({
-      ...parseDecorator(decorator),
-      decorator,
-      reportAt: decorator,
-      optOutAt: decorator,
-    }));
+    // The decorators that name a macro, as sources for the shared dispatcher
+    // (attribute-dispatch.ts). The others stay.
+    const sources = new Map<ts.Decorator, AttributeSource>();
+    for (const decorator of decorators) {
+      const { macroName, args, identNode } = parseDecorator(decorator);
+      const macro =
+        identNode && isNodeInProgram(this.ctx.program, identNode)
+          ? decoratorMacro(this.ctx.typeChecker, identNode)
+          : { name: macroName, isDerive: isDeriveName(macroName) };
+      if (!macro) continue;
+      sources.set(decorator, {
+        macroName: macro.name,
+        isDerive: macro.isDerive,
+        args,
+        identNode,
+        decorator,
+        reportAt: decorator,
+        optOutAt: decorator,
+      });
+    }
     const expansion = expandAttributeSources(
       this.ctx,
       this.verbose,
       declaration,
       declaration,
-      sources,
+      [...sources.values()],
       {
         // The bare-name fallback picks among same-named macros of several
         // modules by the file's imports (lookupMacroByName), as every other
-        // bare-name site does. Never for a name the file implements itself
-        // (`function reflect(t) {…}  @reflect class A`): that is the user's
-        // decorator, kept as is.
+        // bare-name site does.
         resolve: ({ macroName, identNode }) => {
           const resolved = identNode
-            ? this.resolveMacroFromSymbol(identNode, macroName, "attribute")
+            ? this.resolveMacroFromSymbol(identNode, identNode.text, "attribute")
             : undefined;
           if (resolved) return resolved as AttributeMacro;
-          if (
-            identNode &&
-            isLocalImplementationName(this.ctx.typeChecker, this.ctx.program, identNode)
-          ) {
-            return undefined;
-          }
           return lookupMacroByName(this.ctx.sourceFile, macroName, "attribute") as
             | AttributeMacro
             | undefined;
@@ -2457,9 +2540,10 @@ class MacroTransformer {
     let currentNode = expansion.target;
     const extraStatements = expansion.extras;
     const attributeExtras = expansion.visitExtras;
-    const remainingDecorators = decorators.filter((d) =>
-      expansion.unhandled.some((u) => u.decorator === d)
-    );
+    const remainingDecorators = decorators.filter((d) => {
+      const source = sources.get(d);
+      return !source || expansion.unhandled.includes(source);
+    });
     const wasTransformed = expansion.transformed;
 
     if (!wasTransformed) return undefined;

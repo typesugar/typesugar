@@ -27,13 +27,23 @@ import {
   AttributeTarget,
   assignmentTargets,
   isConstVariable,
+  fileImportsModule,
+  isJSDocTagAtLineStart,
+  isJSDocTagDecorator,
+  isJSDocTagWithoutList,
   isOwnTarget,
   isSyntheticNode,
+  readJSDocTagArguments,
   registerFileCheck,
   withJsDocTag,
 } from "@typesugar/core";
 import { checkRefinedRoutes } from "./refined-routes.js";
-import { checkEffectAnnotations, type EffectAnnotation, type EffectKind } from "./effects.js";
+import {
+  BUILT_IN_EFFECTS,
+  checkEffectAnnotations,
+  type EffectAnnotation,
+  type EffectKind,
+} from "./effects.js";
 
 /**
  * Every macro in this file is scoped to this module (TSP-1): it only fires on an
@@ -1559,13 +1569,32 @@ export const effectAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description: "Declare the side effects of a function. Enables compile-time effect checking.",
   validTargets: ["function", "method"] as AttributeTarget[],
+  expandsTaggedMembers: true,
+  takesTagArguments: true,
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
+    // `@effect Clears the cache.` is documentation; `@effect()` lacks a name.
+    if (args.length === 0 && isJSDocTagWithoutList(decorator, ctx.sourceFile)) {
+      const names = effectNamesWithoutList(decorator, ctx.sourceFile);
+      if (names.length > 0) {
+        ctx.reportWarning(
+          decorator,
+          `Write @effect(${names.map((name) => `"${name}"`).join(", ")}). ` +
+            `Without parentheses it is documentation.`
+        );
+      }
+      return target;
+    }
+    // TypeScript checks that a decorator's arguments are strings, and nothing in a
+    // comment. Any name is allowed in both: an effect can be the user's own.
+    if (isJSDocTagDecorator(decorator) && !args.every(ts.isStringLiteral)) {
+      ctx.reportError(decorator, '@effect takes effect names as strings, e.g. @effect("io")');
+    }
     if (!ts.isFunctionDeclaration(target) && !ts.isMethodDeclaration(target)) {
       ctx.reportError(target, "@effect can only be applied to functions and methods");
       return target;
@@ -1589,6 +1618,18 @@ export const effectAttribute = defineAttributeMacro({
   },
 });
 
+/**
+ * The effects of `@effect io, "async"`, a tag that reads as a forgotten list:
+ * all of its text is names of built-in effects. Otherwise none.
+ */
+function effectNamesWithoutList(tag: ts.Decorator, file: ts.SourceFile): string[] {
+  const builtIn: readonly string[] = BUILT_IN_EFFECTS;
+  // `*` starts the comment's next line, which the tag runs into.
+  const [, ...words] = file.text.slice(tag.pos, tag.end).split(/[\s,*]+/);
+  const names = words.filter(Boolean).map((word) => word.replace(/^(["'`])(.*)\1$/, "$2"));
+  return names.every((name) => builtIn.includes(name)) ? names : [];
+}
+
 function declName(decl: PureTarget | HeldFunction): string {
   if (!decl.name) return "anonymous";
   return ts.isIdentifier(decl.name) ? decl.name.text : decl.name.getText();
@@ -1607,7 +1648,10 @@ function effectKindsFromArgs(args: readonly ts.Expression[]): EffectKind[] {
 /**
  * Read the `@pure` / `@effect(...)` annotation written on a declaration's own
  * decorators (TypeScript keeps decorators on function declarations in
- * `modifiers`). Returns undefined for an unannotated declaration.
+ * `modifiers`) or JSDoc tags. Returns undefined for an unannotated declaration.
+ *
+ * A tag counts where it runs the macro, in a file that imports this package,
+ * and in a `.d.ts`, which keeps the tag but may have lost that import.
  */
 function readEffectAnnotation(decl: ts.Declaration): EffectAnnotation | undefined {
   if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return undefined;
@@ -1629,6 +1673,13 @@ function readEffectAnnotation(decl: ts.Declaration): EffectAnnotation | undefine
         return { name: declName(decl), pure: true, effects: new Set() };
       }
     }
+  }
+  const file = decl.getSourceFile();
+  if (!file.isDeclarationFile && !fileImportsModule(file, TYPE_SYSTEM_MODULE)) return undefined;
+  for (const tag of ts.getJSDocTags(decl)) {
+    if (tag.tagName.text !== "effect" || !isJSDocTagAtLineStart(tag)) continue;
+    const effects = effectKindsFromArgs(readJSDocTagArguments(tag).args);
+    if (effects.length > 0) return { name: declName(decl), pure: false, effects: new Set(effects) };
   }
   return undefined;
 }

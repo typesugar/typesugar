@@ -11,6 +11,7 @@ import {
   isSyntheticNode,
   portableTypeNode,
   PORTABLE_NODE_BUILDER_FLAGS,
+  symbolOfPrintedName,
   typeToPortableTypeNode,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
@@ -412,7 +413,7 @@ export function namesResolveAt(
     if (id && !bound.has(id.text)) {
       try {
         const found = ctx.typeChecker.resolveName(id.text, at, meaning, false);
-        const printed = (id as { symbol?: ts.Symbol }).symbol;
+        const printed = symbolOfPrintedName(id);
         ok = !!found && (!printed || sameDeclaration(ctx.typeChecker, found, printed));
       } catch (err) {
         ctx.reportWarning(
