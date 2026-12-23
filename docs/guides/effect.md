@@ -7,7 +7,7 @@ Zero-boilerplate services, automatic layer wiring, and compile-time optimization
 Effect-TS provides structured concurrency, typed errors, and dependency injection. `@typesugar/effect` makes it easier to use and faster at runtime:
 
 - **`@service`** — Define services without `Context.Tag` boilerplate
-- **`layer<Service, [Requires]>(…)` / `@layer`** — Declare dependencies; the compiler wires them
+- **`layer<Service, [Requires]>(…)`** — Declare dependencies; the compiler wires them
 - **`layerMake` / `resolveLayer`** — ZIO-style layer composition with clear errors when something's missing
 - **`@compiled`** _(experimental)_ — Eliminate generator overhead in `Effect.gen` at compile time
 - **`@fused`** _(experimental)_ — Fuse consecutive pipeline operations
@@ -55,20 +55,20 @@ interface UserRepo {
   findById(id: string): Effect.Effect<User | undefined>;
 }
 
-// @layer — declare what a layer provides and what it needs
-@layer(Database)
-const databaseLive = {
-  query: (sql: string) => Effect.succeed([{ id: "1", name: "Ada" }]),
-};
-
-@layer(UserRepo, { requires: [Database] })
-const userRepoLive = Effect.gen(function* () {
-  const db = yield* DatabaseTag; // the Tag @service generated
-  return {
-    findById: (id: string) =>
-      Effect.map(db.query(`SELECT * FROM users WHERE id = '${id}'`), (rows) => rows[0]),
-  };
+// layer — declare what a layer provides and what it needs
+const databaseLive = layer<Database>({
+  query: (sql) => Effect.succeed([{ id: "1", name: "Ada" }]),
 });
+
+const userRepoLive = layer<UserRepo, [Database]>(
+  Effect.gen(function* () {
+    const db = yield* DatabaseTag; // the Tag @service generated
+    return {
+      findById: (id: string) =>
+        Effect.map(db.query(`SELECT * FROM users WHERE id = '${id}'`), (rows) => rows[0]),
+    };
+  })
+);
 
 // layerMake — you list layers, typesugar composes them
 const appLayer = layerMake<UserRepo | Database>(userRepoLive, databaseLive);
@@ -91,7 +91,7 @@ const program = new UserService().getName("1");
 Effect.runPromise(Effect.provide(program, appLayer)).then(console.log); // "Ada"
 ```
 
-A layer that needs another service gets it with `yield* <Service>Tag` inside `Effect.gen`. Inside a `let:` block (with `import "@typesugar/effect/syntax/do"`) you can bind the Tag directly, even when `@service` generated it in the same file: `db << DatabaseTag` compiles to `Effect.flatMap(DatabaseTag, (db) => …)`.
+A layer that needs another service gets it with `yield* <Service>Tag` inside `Effect.gen`. Inside a `seq:` block (with `import "@typesugar/effect/syntax/do"`) you can bind the Tag directly, even when `@service` generated it in the same file: `db << DatabaseTag` compiles to `Effect.flatMap(DatabaseTag, (db) => …)`.
 
 When a layer is missing, you get a compile error naming it. Leaving `databaseLive` out of `layerMake` above gives:
 
@@ -167,10 +167,8 @@ const userRepoLive = layer<UserRepo, [Database]>(
 | `[Requires]`  | The services the implementation uses: `[Database, typeof Clock]`                 | It uses none                  |
 | `Error`       | What building the layer can fail with: `layer<UserRepo, [Database], DbError>(…)` | The implementation can't fail |
 
-The call makes the layer that `@layer(UserRepo, { requires: [Database] })` makes, and the two mix in
-one graph. It is also valid TypeScript, which a decorator on a `const` is not, so the compiler checks
-that the names exist, that the implementation has the service's members, and that no required service
-or error is left out.
+The compiler checks that the names exist, that the implementation has the service's members, and that
+no required service or error is left out.
 
 | Implementation                                                                                  | Compiles to     |
 | ----------------------------------------------------------------------------------------------- | --------------- |
@@ -194,31 +192,19 @@ and `build` check the expanded code, where the tag exists, and compare the Effec
 and the error you listed. With a `Context.Tag` you wrote, all of them pass.
 :::
 
-### `@layer` — Declarative Dependencies
+The layer is built on `HttpClient.Tag`, the tag in the namespace `@service` generates, reached through the name you wrote, so `layer<Http>(…)` after `import { HttpClient as Http }` works too. For a `Context.Tag` class or tag value you wrote yourself (`layer<typeof Clock>(…)`), it is built on that tag directly.
+
+What a layer provides and requires is read from its type arguments, and services are matched through the type checker, by the declaration each name resolves to. A renamed import names the same service; two unrelated `Database` interfaces in different modules are two services, and each layer provides only its own.
+
+A decorator on the `const` makes the same layer, and the two mix in one graph. TypeScript allows no
+decorator on a `const`, so write the call:
+
+<!-- retired-form: the one place that shows how @layer maps to the call -->
 
 ```typescript
-import { layer } from "@typesugar/effect";
-
-@layer(HttpClient)
-const httpClientLive = {
-  get: (url: string) => request(url),
-  post: (url: string, body: unknown) =>
-    request(url, { method: "POST", body: JSON.stringify(body) }),
-};
-
 @layer(UserRepo, { requires: [Database] })
-const userRepoLive = Effect.gen(function* () {
-  const db = yield* DatabaseTag;
-  return {
-    findById: (id: string) =>
-      Effect.map(db.query(`SELECT * FROM users WHERE id = '${id}'`), (rows) => rows[0]),
-  };
-});
+const userRepoLive = impl; // const userRepoLive = layer<UserRepo, [Database]>(impl);
 ```
-
-A plain object becomes `Layer.succeed(HttpClient.Tag, { ... })`; an `Effect` body becomes `Layer.effect(UserRepo.Tag, ...)` or `Layer.scoped(UserRepo.Tag, ...)`, as in the table above. `HttpClient.Tag` is the tag in the namespace `@service` generates, reached through the name you wrote, so `@layer(Http)` after `import { HttpClient as Http }` works too. The service can also be a `Context.Tag` class or tag value you wrote yourself (`@layer(Clock)`): the layer is built on it directly.
-
-What a layer provides and requires is read from its decorator or type arguments, and services are matched through the type checker, by the declaration each name resolves to. A renamed import names the same service; two unrelated `Database` interfaces in different modules are two services, and each layer provides only its own.
 
 Two tags are two services, even when they share a type: with `GenericTag<Pool>("Primary")` and
 `GenericTag<Pool>("Replica")`, name the tag: `[typeof Primary]`, `resolveLayer<typeof Primary>()`.
@@ -232,7 +218,7 @@ Inspired by ZIO's `ZLayer.make`, `@typesugar/effect` offers two ways to compose 
 
 #### `layerMake<R>(...)` — Explicit (ZIO-style)
 
-List the layers explicitly, as `layer<…>(…)` or `@layer` consts or ordinary `Layer` values. The compiler resolves the dependency graph:
+List the layers explicitly, as `layer<…>(…)` consts or ordinary `Layer` values. The compiler resolves the dependency graph:
 
 ```typescript
 import { layerMake } from "@typesugar/effect";
@@ -261,7 +247,7 @@ error: [EFFECT001] No layer provides `Database`
 
 #### `resolveLayer<R>()` — Implicit (from the layers in scope)
 
-The compiler finds the layers itself, among the `layer<…>(…)` and `@layer` consts declared in this file or imported into it:
+The compiler finds the layers itself, among the `layer<…>(…)` consts declared in this file or imported into it:
 
 ```typescript
 import { resolveLayer } from "@typesugar/effect";
@@ -277,7 +263,7 @@ name; the composition uses the name you imported it as). If the only layer for a
 declared in a file you don't import, that is a compile error naming the layer and its file. A layer
 declared in this file wins over imported ones for the same service, the way a local declaration
 shadows an import. When several imported layers provide one service the composition needs (say
-`prodLive` and `testLive`, both `@layer(Database)`), that is an [EFFECT003](../errors/EFFECT003.md)
+`prodLive` and `testLive`, both `layer<Database>(…)`), that is an [EFFECT003](../errors/EFFECT003.md)
 error listing them: import only the one you want, or wire them explicitly with
 `layerMake<R>(prodLive, ...)`.
 
@@ -321,7 +307,8 @@ You can also format a resolved graph yourself with `formatDebugTree()` from `@ty
 > **Experimental.** `@compiled`, `compileGen()`, `@fused`, `fusePipeline()` and `specializeSchema()`
 > rewrite your code's structure; read the limits below before relying on them.
 
-The `@compiled` decorator transforms `Effect.gen` calls into direct `flatMap` chains. Only
+The `@compiled` decorator transforms `Effect.gen` calls into direct `flatMap` chains. On a method, write it as a
+decorator: a `/** @compiled */` or `/** @fused */` tag there does nothing. Only
 straight-line generator bodies are supported: top-level `const x = yield* e`, `yield* e`,
 `return ...`, and ordinary statements (kept, in order). A `yield*` inside `if`/loops/`try` or an
 expression, `this`/`arguments`, or a generator with parameters is a compile error and the
@@ -498,10 +485,10 @@ Enhanced do-notation with proper E/R type inference. One import is the whole set
 import "@typesugar/effect/syntax/do";
 ```
 
-This activates the `let:/seq:/par:/all:` label syntax (PEP-052) AND brings the Effect `FlatMap`/`ParCombine` instances into scope — instance resolution is scope-based, so this marker replaces the old global registration. (It re-exports the std builtin instances too, so mixed Effect + Promise files need only this one import.) Error and requirement types accumulate correctly:
+This activates the `seq:`/`par:` label syntax (PEP-052) AND brings the Effect `FlatMap`/`ParCombine` instances into scope — instance resolution is scope-based, so this marker replaces the old global registration. (It re-exports the std builtin instances too, so mixed Effect + Promise files need only this one import.) Error and requirement types accumulate correctly:
 
 ```typescript
-let: {
+seq: {
   user << getUserById(id); // Effect<User, NotFound, UserRepo>
   posts << getPosts(user.id); // Effect<Post[], DbError, PostRepo>
 }
@@ -568,7 +555,6 @@ recursive types work; a discriminated union must be declared from named variant 
 | ------------------------- | ------------------------------------------------------------------ |
 | `@service`                | Generate Context.Tag and accessors                                 |
 | `layer<S, [R], E>(impl)`  | Create a layer for `S` that requires `R` and can fail with `E`     |
-| `@layer(Service, opts?)`  | The same, as a decorator on the implementation                     |
 | `layerMake<R>(...layers)` | ZIO-style explicit wiring from listed layers                       |
 | `resolveLayer<R>(opts?)`  | Implicit wiring from the layer consts in scope                     |
 | `formatDebugTree()`       | Format resolved graph as a tree string (`/macros` only)            |

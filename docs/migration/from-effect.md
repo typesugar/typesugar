@@ -6,14 +6,14 @@ This guide shows how to enhance Effect-TS with typesugar's compile-time macros.
 
 typesugar doesn't replace Effect — it makes Effect more ergonomic:
 
-| Effect Pattern            | typesugar Enhancement                                                 |
-| ------------------------- | --------------------------------------------------------------------- |
-| `Context.Tag` boilerplate | `@service` auto-generates it                                          |
-| `Layer.succeed/effect`    | `layer<Service, [Requires]>(…)` or `@layer`, with dependency tracking |
-| Manual layer composition  | `resolveLayer<R>()` auto-composes                                     |
-| `Effect.gen`              | `let:/yield:` with E/R inference                                      |
-| Manual Schema/Equal/Hash  | `@derive(EffectSchema)` etc.                                          |
-| Method chaining           | `EffectExt` extension methods                                         |
+| Effect Pattern            | typesugar Enhancement                                     |
+| ------------------------- | --------------------------------------------------------- |
+| `Context.Tag` boilerplate | `@service` auto-generates it                              |
+| `Layer.succeed/effect`    | `layer<Service, [Requires]>(…)`, with dependency tracking |
+| Manual layer composition  | `resolveLayer<R>()` auto-composes                         |
+| `Effect.gen`              | `seq:/yield:` with E/R inference                          |
+| Manual Schema/Equal/Hash  | `@derive(EffectSchema)` etc.                              |
+| Method chaining           | `EffectExt` extension methods                             |
 
 ## Quick Start
 
@@ -22,7 +22,7 @@ npm install @typesugar/effect effect
 ```
 
 ```typescript
-import "@typesugar/effect/syntax/do"; // activate let:/yield: labels + Effect instances
+import "@typesugar/effect/syntax/do"; // activate seq:/yield: labels + Effect instances
 import { service, layer, resolveLayer } from "@typesugar/effect";
 import { Effect } from "effect";
 
@@ -46,24 +46,23 @@ interface EmailService {
 }
 
 // Define layers with automatic dependency tracking
-@layer(Database)
-const databaseLive = {
-  query: (sql: string) => Effect.succeed({ id: sql, email: "a@example.com" }),
-};
-
-@layer(UserRepo, { requires: [Database] })
-const userRepoLive = Effect.gen(function* () {
-  const db = yield* DatabaseTag;
-  return { findById: (id: string) => db.query(id) };
+const databaseLive = layer<Database>({
+  query: (sql) => Effect.succeed({ id: sql, email: "a@example.com" }),
 });
 
-@layer(EmailService)
-const emailServiceLive = {
-  send: (to: string, body: string) => Effect.succeed(`sent "${body}" to ${to}`),
-};
+const userRepoLive = layer<UserRepo, [Database]>(
+  Effect.gen(function* () {
+    const db = yield* DatabaseTag;
+    return { findById: (id: string) => db.query(id) };
+  })
+);
+
+const emailServiceLive = layer<EmailService>({
+  send: (to, body) => Effect.succeed(`sent "${body}" to ${to}`),
+});
 
 // Use do-notation for your program logic
-const program = let: {
+const program = seq: {
   user << UserRepo.findById("42");
   sent << EmailService.send(user.email, "Welcome!");
 }
@@ -77,12 +76,11 @@ Effect.runSync(runnable);
 // → { user: { id: "42", email: "a@example.com" }, sent: 'sent "Welcome!" to a@example.com' }
 ```
 
-::: warning Layer bodies: use `Effect.gen`, not `let:`
+::: warning Layer bodies: bind the tag, not the service
 Inside a layer body, get a dependency with `yield* DatabaseTag` in `Effect.gen`, as
-above. Binding the tag in a `let:` block (`db << DatabaseTag` or `db << Database`)
-fails with "Could not infer type constructor", because the tag is generated in the
-same compilation pass and the type checker hasn't seen it yet. Service accessors
-such as `UserRepo.findById(...)` do work inside `let:`.
+above, or bind it with `db << DatabaseTag` in a `seq:` block. Binding the service name (`db << Database`)
+fails with "Could not infer type constructor". Service accessors
+such as `UserRepo.findById(...)` do work inside `seq:`.
 :::
 
 ## @service — Zero-Boilerplate Services
@@ -143,41 +141,31 @@ const userRepoLive = layer<UserRepo, [Database]>(
     return { findById: (id: string) => db.query(id) };
   })
 );
-```
-
-Or as a decorator, which makes the same layer:
-
-```typescript
-@layer(UserRepo, { requires: [Database] })
-const userRepoLive = Effect.gen(function* () {
-  const db = yield* DatabaseTag;
-  return { findById: (id: string) => db.query(id) };
-});
 // → const userRepoLive = Layer.scoped(UserRepo.Tag, Effect.gen(...))
-
-// resolveLayer reads what it provides and requires from the type arguments, or from the decorator.
-// A plain object becomes Layer.succeed(Tag, object).
 ```
+
+`resolveLayer` reads what a layer provides and requires from the type arguments. A plain object
+becomes `Layer.succeed(Tag, object)`.
 
 `layerMake<R>(...layers)` is the explicit form: it takes the layers to use (`layer<…>(…)`
-and `@layer` consts, and ordinary `Layer` values) and wires them for `R`.
+consts and ordinary `Layer` values) and wires them for `R`.
 
 ## resolveLayer\<R\>() — Automatic Layer Composition
 
 The `resolveLayer<R>()` macro:
 
 1. Resolves the services in the type parameter to their declarations
-2. Finds the `layer<…>(…)` and `@layer` consts in scope (declared in the file or imported) that provide them
+2. Finds the `layer<…>(…)` consts in scope (declared in the file or imported) that provide them
 3. Builds a dependency graph from their requirements
 4. Topologically sorts to get correct provision order
 5. Generates `Layer.provideMerge` calls
 
 ```typescript
 // Given these layers:
-@layer(Database) const dbLive = ...
-@layer(Logger) const loggerLive = ...
-@layer(UserRepo, { requires: [Database] }) const userRepoLive = ...
-@layer(EmailService, { requires: [Logger] }) const emailServiceLive = ...
+const dbLive = layer<Database>(...);
+const loggerLive = layer<Logger>(...);
+const userRepoLive = layer<UserRepo, [Database]>(...);
+const emailServiceLive = layer<EmailService, [Logger]>(...);
 
 // This:
 resolveLayer<UserRepo | EmailService>()
@@ -192,11 +180,11 @@ A service with no provider is a compile error: `[EFFECT001] No layer provides
 
 ## Do-Notation with E/R Inference
 
-typesugar's `let:/yield:` syntax has special handling for Effect that tracks error and requirement types:
+typesugar's `seq:/yield:` syntax has special handling for Effect that tracks error and requirement types:
 
 ```typescript
 // Types are correctly accumulated:
-let: {
+seq: {
   user << getUserById(id); // Effect<User, NotFound, UserRepo>
   posts << getPostsForUser(user.id); // Effect<Post[], DbError, PostRepo>
 }
@@ -216,7 +204,7 @@ const program = Effect.gen(function* () {
 });
 
 // typesugar — alternative syntax, same semantics
-let: {
+seq: {
   user << getUserById(id);
   posts << getPostsForUser(user.id);
 }
@@ -356,16 +344,16 @@ This is not implemented. See [Effect Integration Vision](../vision/effect-integr
 
 ## Summary
 
-| Feature                                       | What It Does                               |
-| --------------------------------------------- | ------------------------------------------ |
-| `@service`                                    | Generates Context.Tag and accessors        |
-| `layer<S, [R]>(…)`, `@layer(S, { requires })` | Generates Layer with dependency tracking   |
-| `resolveLayer<R>()`                           | Auto-composes layers from dependency graph |
-| `let:/yield:`                                 | Do-notation with E/R type inference        |
-| `@derive(EffectSchema)`                       | Auto-generates Schema.Struct               |
-| `@derive(EffectEqual)`                        | Auto-generates Equal instance              |
-| `@derive(EffectHash)`                         | Auto-generates Hash instance               |
-| `EffectExt`                                   | Fluent extension methods                   |
-| Typeclass instances                           | Bridge to generic FP                       |
+| Feature                 | What It Does                               |
+| ----------------------- | ------------------------------------------ |
+| `@service`              | Generates Context.Tag and accessors        |
+| `layer<S, [R]>(…)`      | Generates Layer with dependency tracking   |
+| `resolveLayer<R>()`     | Auto-composes layers from dependency graph |
+| `seq:/yield:`           | Do-notation with E/R type inference        |
+| `@derive(EffectSchema)` | Auto-generates Schema.Struct               |
+| `@derive(EffectEqual)`  | Auto-generates Equal instance              |
+| `@derive(EffectHash)`   | Auto-generates Hash instance               |
+| `EffectExt`             | Fluent extension methods                   |
+| Typeclass instances     | Bridge to generic FP                       |
 
 All of these are compile-time — no runtime overhead beyond what Effect itself requires.

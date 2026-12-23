@@ -167,7 +167,7 @@ import "@typesugar/std/syntax/clone"; // .clone()
 import "@typesugar/std/syntax/debug"; // .debug()
 import "@typesugar/std/syntax/json"; // .toJson() / User.fromJson()
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   constructor(
     public id: number,

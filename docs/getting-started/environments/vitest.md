@@ -84,7 +84,7 @@ describe("comptime", () => {
   });
 });
 
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class Point {
   constructor(
     public x: number,

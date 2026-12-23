@@ -94,9 +94,9 @@ Available features:
 | Feature       | What it disables                                                                                    |
 | ------------- | --------------------------------------------------------------------------------------------------- |
 | `macros`      | Every macro: expression macros, attribute macros, tagged templates, type macros, labeled blocks     |
-| `derive`      | `@derive(...)`, both as a decorator and as a JSDoc `/** @derive ... */` tag                         |
+| `derive`      | `/** @derive(...) */`                                                                               |
 | `extensions`  | Standalone extension method rewriting, typeclass instance-method sugar (`a.equals(b)`), operators\* |
-| `typeclasses` | `@typeclass`, `@impl` / `@instance` (decorator or JSDoc tag), `summon()`, `summonAll()`             |
+| `typeclasses` | `/** @typeclass */`, `/** @impl */`, `summon()`, `summonAll()`                                      |
 | `operators`   | Typeclass operator rewriting (`a === b` → `eq.equals(a, b)`)                                        |
 
 \* `extensions` also turns off operator rewriting, which it gated before `operators` was its own
@@ -131,10 +131,7 @@ function buggyCode() {
   "use no typesugar";
 
   // See exactly what TypeScript sees without transformations
-  const result = match(option, {
-    Some: (x) => x,
-    None: () => defaultValue,
-  });
+  const result = match(option).case(Some(v)).then(v).else(defaultValue);
 
   // Check if the bug is in the macro or your logic
   console.log(result);

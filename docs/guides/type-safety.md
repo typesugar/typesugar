@@ -77,7 +77,7 @@ If you've used `@derive(Eq)` on a class, the `.equals()` method doesn't exist in
 import { derive, Eq } from "typesugar";
 import "@typesugar/std/syntax/eq";
 
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(
     public x: number,

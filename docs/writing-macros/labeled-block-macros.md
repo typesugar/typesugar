@@ -78,11 +78,11 @@ import { myLabel as mine } from "my-pkg/syntax"; // mine: { ... }
 - The `@syntax-labels` tag marks the module as a syntax module, which is what lets a
   side-effect import bring in all its labels. It must sit on a real exported
   declaration (not a bare `export {}`) so it survives `.d.ts` generation.
-- A label that is a reserved word (`let`) is exported from a local binding:
-  `const letLabel = ...; export { letLabel as let };`.
+- A label that is a reserved word (`do`) is exported from a local binding:
+  `const doLabel = ...; export { doLabel as do };`.
 - Continuation labels (`yield:`) are not exported; they come with the main label.
 - Labels are found through the checker, re-exports followed, so a package can
-  re-export another's labels (`export { let } from "@typesugar/std/syntax/do"`).
+  re-export another's labels (`export { seq } from "@typesugar/std/syntax/do"`).
   Where the checker cannot resolve an import, an import whose specifier is exactly
   `syntaxModule` still works.
 - Inside `expand`, `ctx.labelBinding(label)` says which macro and export a label
@@ -326,8 +326,8 @@ own where you can.
 
 ## Do-Notation Implementation
 
-The `let:`/`yield:` comprehensions in `@typesugar/std` are a labeled block macro
-(`letYield`, labels `let` and `seq`, continuation labels `yield`, `pure` and `return`).
+The `seq:`/`yield:` comprehensions in `@typesugar/std` are a labeled block macro
+(`letYield`, continuation labels `yield`, `pure` and `return`).
 Its source, in `packages/std/src/macros/let-yield.ts`, is a full worked example of parsing
 bindings out of a block and building a `flatMap`/`map` chain. See the
 [Do-Notation Guide](../guides/do-notation.md) for how it is used.

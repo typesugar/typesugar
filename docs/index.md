@@ -106,11 +106,11 @@ _Custom language features that compile away_
 typesugar provides 6 kinds of macros, each triggered differently:
 
 - **Expression macros** — `myMacro(...)` function calls
-- **Attribute macros** — `@myDecorator` on classes, methods, properties
-- **Derive macros** — `@derive(Eq, Clone)` generates implementations from type structure
+- **Attribute macros** — `/** @myMacro */` on classes, interfaces, functions, type aliases
+- **Derive macros** — `/** @derive(Eq, Clone) */` generates implementations from type structure
 - **Tagged template macros** — `` sql`SELECT * FROM users` `` with compile-time validation
 - **Type macros** — `Refined<number, Positive>` at the type level
-- **Labeled block macros** — `let: { } yield: { }` for custom control flow
+- **Labeled block macros** — `seq: { } yield: { }` for custom control flow
 
 ```typescript
 // In your macro package (loaded through its package.json "typesugar.macros" entry)
@@ -143,14 +143,14 @@ If you're into FP, typesugar has you covered:
 
 - **Typeclasses** with implicit resolution and zero-cost specialization — Eq, Ord, Show, Functor, Monad, and more
 - **Data types** — Option (null-based, zero-cost), Either, IO, Validated, List
-- **Do-notation** via `let:/yield:` labeled blocks — works with any monad
+- **Do-notation** via `seq:/yield:` labeled blocks — works with any monad
 - **HKT** with `F<A>` syntax — write generic code over type constructors
 - **Refined types** — `Positive`, `Port`, `Email`, `NonEmpty<T>` with compile-time validation
 - **Design by Contract** — `requires()`, `ensures()`, `@invariant` with compile-time proof elimination
 
 ```typescript
 // Label syntax is opt-in per file, like operator syntax above
-import "@typesugar/std/syntax/do"; // let:/yield: comprehensions
+import "@typesugar/std/syntax/do"; // seq:/yield: comprehensions
 import "@typesugar/contracts/syntax"; // requires:/ensures:/assert: blocks
 
 // HKT with F<A> syntax (the transformer rewrites F<A> to Kind<F, A>)
@@ -159,7 +159,7 @@ interface Functor<F> {
 }
 
 // Do-notation for any monad (here: Promise)
-const result = let: {
+const result = seq: {
   user  << fetchUser(id);
   posts << fetchPosts(user.id);
   stats << computeStats(posts);
@@ -236,7 +236,7 @@ Batteries included for everyday TypeScript:
 
 ```typescript
 import { match, clamp, words, chunk } from "@typesugar/std";
-import { derive, Eq, Clone, Debug, Json } from "typesugar";
+import { Eq, Clone, Debug, Json } from "typesugar";
 
 // Pattern matching with exhaustiveness checking
 type Result<T, E> = { tag: "Ok"; value: T } | { tag: "Err"; error: E };
@@ -253,7 +253,7 @@ const ws = "hello world".words(); // ["hello", "world"]
 const pairs = [1, 2, 3, 4, 5].chunk(2); // [[1, 2], [3, 4], [5]]
 
 // Auto-derive common implementations
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class Point {
   constructor(
     public x: number,
@@ -300,7 +300,7 @@ typesugar integrates deeply with popular frameworks:
 
 ### Effect-TS
 
-Reduce Effect boilerplate with macros. The `let:/yield:` do-notation works with Effect values.
+Reduce Effect boilerplate with macros. The `seq:/yield:` do-notation works with Effect values.
 
 ```typescript
 import "@typesugar/std/syntax/do";
@@ -312,13 +312,12 @@ interface UserRepo {
   findById(id: string): Effect.Effect<string>;
 }
 
-@layer(UserRepo)
-const userRepoLive = { findById: (id: string) => Effect.succeed("user " + id) };
+const userRepoLive = layer<UserRepo>({ findById: (id) => Effect.succeed("user " + id) });
 
 const getPosts = (user: string) => Effect.succeed([`${user}'s post`]);
 
 // Do-notation with Effect (compiles to Effect.flatMap / Effect.map)
-const countPosts = (repo: UserRepo) => let: {
+const countPosts = (repo: UserRepo) => seq: {
   user  << repo.findById("123");
   posts << getPosts(user);
 }

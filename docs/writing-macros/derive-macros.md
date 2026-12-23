@@ -32,12 +32,11 @@ globalRegistry.register(
 );
 ```
 
-Users write `@derive(MyDerive)` with `derive` imported from `typesugar` (or
-`@typesugar/derive`). The JSDoc form, `/** @derive(MyDerive) */`, applies only
+Users write `/** @derive(MyDerive) */`. It applies only
 when the file imports `MyDerive`, or the package your macro names as its
 `module`. Export a `MyDerive` token from your package so users can import it,
 as `@typesugar/effect` does for `EffectSchema` (`export const EffectSchema =
-"EffectSchema"`); it also lets the decorator form's argument resolve.
+"EffectSchema"`).
 
 ## DeriveTypeInfo Structure
 
@@ -130,9 +129,9 @@ globalRegistry.register(
 Usage:
 
 ```typescript
-import { derive } from "typesugar";
+import type { Printable } from "my-macros";
 
-@derive(Printable)
+/** @derive(Printable) */
 interface User {
   name: string;
   age: number;
@@ -155,7 +154,7 @@ export function printUser(value: User): string {
 ```
 
 Passing `typeInfo.typeParameters` through makes the generated function generic for a
-generic type: `@derive(Printable) interface Box<T> { value: T }` generates
+generic type: `/** @derive(Printable) */ interface Box<T> { value: T }` generates
 `function printBox<T>(value: Box<T>): string`.
 
 ## Handling Different Field Types
@@ -255,10 +254,17 @@ globalRegistry.register(
 ```
 
 ```typescript
-interface Circle { kind: "circle"; radius: number }
-interface Rect { kind: "rect"; w: number; h: number }
+interface Circle {
+  kind: "circle";
+  radius: number;
+}
+interface Rect {
+  kind: "rect";
+  w: number;
+  h: number;
+}
 
-@derive(Guards)
+/** @derive(Guards) */
 type Shape = Circle | Rect;
 
 // Generates isCircle(value: Shape): value is Circle and isRect(value: Shape): value is Rect
@@ -364,9 +370,9 @@ import "../src/macros"; // registers Printable
 it("generates printPoint", () => {
   const result = transformCode(
     `
-    import { derive } from "typesugar";
+    import type { Printable } from "my-macros";
 
-    @derive(Printable)
+    /** @derive(Printable) */
     interface Point { x: number; y: number }
     `,
     { fileName: "test.ts" }
