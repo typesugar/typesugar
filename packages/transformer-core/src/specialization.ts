@@ -3064,7 +3064,7 @@ function recursivelyInlineInstanceCalls(
         : undefined;
     if (
       method &&
-      ![...bound].some((name) => method.freeSymbols?.has(name) || name === ownNameOf(method)) &&
+      ![...bound].some((name) => method.freeSymbols?.has(name) || callsByOwnName(method, name)) &&
       !callsItself(ctx, method, n as ts.CallExpression, instanceNamed) &&
       methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
@@ -3089,6 +3089,15 @@ function ownNameOf({ node }: DictMethod): string | undefined {
   return node && (ts.isFunctionExpression(node) || ts.isFunctionDeclaration(node))
     ? node.name?.text
     : undefined;
+}
+
+/** Is `name` the method's own function name, and does its body read it? */
+function callsByOwnName(method: DictMethod, name: string): boolean {
+  return (
+    name === ownNameOf(method) &&
+    method.node !== undefined &&
+    collectMethodFreeNames(method.node).has(name)
+  );
 }
 
 /** Add every name a variable, parameter, function, class or enum within `node` declares. */

@@ -453,6 +453,19 @@ const cases: Record<string, Case> = {
       export const result = useList.use(list(1, 2, 3)!);`,
     result: "[123]",
   },
+  // Its name means nothing to a body that never reads it.
+  "a local named like a called method's function that doesn't call itself": {
+    source: `interface Use<A> { use(a: A): string }
+      /** @impl Show<number> */
+      const showNumber: Show<number> = { show: function show(n) { return "n" + n; } };
+      /** @impl Use<number> */
+      const useNumber: Use<number> = {
+        use: (a) => { const show = a > 1; return showNumber.show(a) + show; },
+      };
+      export const result = useNumber.use(3);`,
+    result: "n3true",
+    uses: { "showNumber.show(": 0 },
+  },
   "an instance of another file": {
     source: `import { showList } from "./list.js";
       interface Box { l: List }
