@@ -22,7 +22,6 @@ import {
   countContractCalls,
   isSyntheticNode,
   recordContractCall,
-  recordCrossFileFact,
   registerFileCheck,
   type MacroContext,
   type TrustedFact,
@@ -39,10 +38,8 @@ import {
 export function checkCalls(ctx: MacroContext): void {
   const { proveAtCompileTime, warnOnUnprovenCallSite } = getContractConfig();
   if (!proveAtCompileTime) return;
-  const { sourceFile, program } = ctx;
+  const { sourceFile } = ctx;
   for (const site of callSitesIn(ctx)) {
-    // Look again when the callee's file changes, whatever the answer was.
-    recordCrossFileFact(program, sourceFile, site.declaration.getSourceFile());
     for (const verdict of site.verdicts) {
       record(ctx, site, verdict);
       if (verdict.outcome === "violated") {

@@ -791,7 +791,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        `Has(3).map(f).getOrElse(g)` is a type error and throws, so the fp guide now says to run
        it only when no consumer uses typesugar.
      - `typesugar watch` emits a file again when a constructor's body, its mark or a constant
-       that the file may have erased changes (`module-graph.ts`): it emits every file that
+       that the file may have erased changes (`cross-file-emit.ts`): it emits every file that
        reaches the changed one through imports, erased uses or not.
 
      _Later work, the same on main._

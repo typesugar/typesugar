@@ -25,7 +25,7 @@ import * as ts from "typescript";
 import {
   globalResolutionScope,
   isSyntheticNode,
-  recordCrossFileFact,
+  recordCrossFileRead,
   type MacroContext,
   type TrustedFact,
 } from "@typesugar/core";
@@ -596,7 +596,6 @@ export class BodyFacts {
     if (!ts.isCallExpression(call) || ts.isOptionalChain(call)) return [];
     const { program } = this.ctx;
     const callee = resolveCallee(program, unwrap(call.expression));
-    const { sourceFile } = this.ctx;
     const summary =
       callee && usableSummary(program, callee, call, () => this.hooks.areEnsuresChecked());
     if (!summary || summary.isAwaited !== isAwaited) return [];
@@ -627,7 +626,7 @@ export class BodyFacts {
       })
     );
     if (facts.length > 0) {
-      recordCrossFileFact(program, sourceFile, summary.declaration.getSourceFile());
+      recordCrossFileRead(program, summary.declaration.getSourceFile(), "used");
     }
     return facts;
   }
