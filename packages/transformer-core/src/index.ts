@@ -80,7 +80,12 @@ export { MacroTransformer } from "./transformer.js";
 export {
   getActivatedLabeledBlock,
   emitLabelSyntaxNotActivatedHint,
-  isLabeledBlockShaped,
+  getActivatedTriggerLabel,
+  getLabelBinding,
+  statementFitsLabelMacro,
+  unimportedTriggerLabelOffers,
+  namedLabelImports,
+  reportLabelImportProblems,
 } from "./label-activation.js";
 export {
   emitOperatorSyntaxNotActivatedHint,

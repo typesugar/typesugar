@@ -59,10 +59,11 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `macro-decorator.ts`     | MacroDecorator                                             | new                                     |
 | `unused-imports.ts`      | ExtensionImport, JSDocDeriveImport                         | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
+| `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 
-Every one of the thirteen rules hides something in today's check, and the runner checks that it
+Every one of the fourteen rules hides something in today's check, and the runner checks that it
 does. The rest of the suites PEP-060 item 3 lists (the rule unit tests, `diagnostic-suppression-*.test.ts`,
 `strict-output`, `language-service-generated-diagnostics` and the others) move here in W1, case
 by case, as each runs against the new checker. Rule tests that build their input by hand

@@ -275,6 +275,7 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
       "ExtensionImport",
       "ExtensionMethodCall",
       "JSDocDeriveImport",
+      "LabelImport",
       "MacroCallChain",
       "MacroDecorator",
       "MatchSwitch",
