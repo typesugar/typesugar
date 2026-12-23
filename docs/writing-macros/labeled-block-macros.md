@@ -101,6 +101,53 @@ module has nothing else to run, set `erasableSyntaxModule: true`: the side-effec
 import is then removed from the output of every file the transformer changes, so the
 label syntax costs no runtime import.
 
+## Returning a value
+
+`expand` returns statements, so the label works only as a statement. To let users write
+`const r = myLabel: { ... }`, define `expandExpression` instead and return a `ts.Expression`:
+
+```typescript
+// sum: { a; b; }  →  a + b
+globalRegistry.register(
+  defineLabeledBlockMacro({
+    name: "sum",
+    label: "sum",
+    syntaxModule: "my-pkg/syntax",
+    expandExpression(ctx, mainBlock) {
+      const terms = ts.isBlock(mainBlock.statement)
+        ? mainBlock.statement.statements.filter(ts.isExpressionStatement).map((s) => s.expression)
+        : [];
+      if (terms.length === 0) {
+        ctx.reportError(mainBlock, "sum: needs at least one expression");
+        return undefined;
+      }
+      return terms.reduce((a, b) =>
+        ctx.factory.createBinaryExpression(a, ts.SyntaxKind.PlusToken, b)
+      );
+    },
+  })
+);
+```
+
+The transformer puts the expression where the block was. The macro needs no code for positions:
+
+| Position               | Written                          | Output                  |
+| ---------------------- | -------------------------------- | ----------------------- |
+| `const` / `let`        | `const r = sum: { a; b; }`       | `const r = a + b;`      |
+| `return`               | `return sum: { a; b; }`          | `return a + b;`         |
+| Arrow body             | `const f = () => sum: { a; b; }` | `() => a + b`           |
+| `export default`       | `export default sum: { a; b; }`  | `export default a + b;` |
+| A statement on its own | `sum: { a; b; }`                 | `a + b;` and TS9222     |
+
+- On failure, report an error and return `undefined`. Throw only for bugs.
+- With both `expand` and `expandExpression`, `expand` handles the block as a statement on its
+  own and `expandExpression` handles it as a value.
+- Other positions (a call argument, an array element) do not parse, and an operand
+  (`sum: { a; } + 1`) is error TS9229. Assign the block to a `const` first.
+- The rewrite happens before parsing, so `tsc` with ts-patch can't do it: use `typesugar build`
+  or a bundler plugin.
+- `expandExpression` is for labels on a block, not `statement: "switch"`.
+
 ### Labels on a `switch`
 
 A macro applies to a label on a block by default. Set `statement: "switch"` for a

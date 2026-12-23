@@ -39,6 +39,7 @@ import {
   appliedDeriveTagNames,
   deriveTagNames,
   isJSDocTagAtLineStart,
+  isLabelValueTag,
   packageNameOfFile,
   packageOfSpecifier,
 } from "@typesugar/core";
@@ -2885,10 +2886,10 @@ function diagnosticSubject(node: ts.Node): ts.Identifier | undefined {
 /**
  * Is `id` the tag the expression-position preprocessor reads a
  * comprehension's value through (arrow-comprehension-preprocess.ts:
- * `(x) => { COMP; return __letyield_N; }`, `COMP; const r = __letyield_N;`),
- * in the statement right after that comprehension? The let:/par: macros
- * declare it (`const __letyield_N = <chain>`). `typesugar check`/`build`
- * drop diagnostics on it when they map positions back (comprehension-gate.ts
+ * `(x) => { COMP; return __labelvalue_N; }`, `COMP; const r = __labelvalue_N;`),
+ * in the statement right after that comprehension? The transformer
+ * declares it (`const __labelvalue_N = <chain>`). `typesugar check`/`build`
+ * drop diagnostics on it when they map positions back (label-expression-gate.ts
  * mapRewrittenDiagnostic); `typesugar watch` serves the rewritten text
  * without that mapping, and reported TS2304 on it.
  */
@@ -2897,7 +2898,7 @@ function isComprehensionValueTag(
   sourceFile: ts.SourceFile,
   act: ComprehensionActivation
 ): boolean {
-  if (!/^__letyield_\d+$/.test(id.text)) return false;
+  if (!isLabelValueTag(id.text)) return false;
   let stmt: ts.Node = id;
   while (stmt.parent && !siblingStatements(stmt)) stmt = stmt.parent;
   const siblings = siblingStatements(stmt);
@@ -2937,7 +2938,7 @@ function isComprehensionValueTag(
  *   `name` or `top`, an outer variable), TypeScript checks its uses as that
  *   declaration: the errors that come from its type there
  *   (SHADOWED_NAME_CODES), on the name or a member/call chain starting at it.
- * - TS2304 on the expression-position preprocessor's `__letyield_N` tag in
+ * - TS2304 on the expression-position preprocessor's `__labelvalue_N` tag in
  *   the statement right after the comprehension (isComprehensionValueTag).
  *
  * Nothing else is hidden, so an error in a step's own expression is still

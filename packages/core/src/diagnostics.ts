@@ -1056,13 +1056,13 @@ export const TS9223: DiagnosticDescriptor = {
 collides with the \`yield\` keyword inside a generator function (\`function*\` or
 method generator), so TypeScript cannot parse it as a label.
 
-Use \`pure:\` or \`return:\` as the continuation instead:
+Use \`pure:\` as the continuation instead:
 
   function* g() {
     const result = let: {
       x << effect1()
     }
-    pure: { x + 1 }   // or  return: { x + 1 }
+    pure: { x + 1 }
     yield result
   }`,
   seeAlso: "https://typesugar.org/errors/TS9223",
@@ -1167,6 +1167,24 @@ A named import of a label always beats a side-effect import of the same
 label. Nothing is checked across files: two packages offering the same label
 conflict only in a file that imports both under one name.`,
   seeAlso: "https://typesugar.org/errors/TS9227",
+};
+
+export const TS9229: DiagnosticDescriptor = {
+  code: 9229,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "'{label}:' cannot be used as a value here: {why}",
+  explanation: `A labeled block can be a value as an initializer, after \`return\`, as
+an arrow function's body, and after \`export default\`. In each it must be the
+whole expression. As an operand it is not supported:
+
+  const r = let: { x << load() } yield: { x } + 1;
+
+Assign the block to a \`const\` first:
+
+  const loaded = let: { x << load() } yield: { x };
+  const r = loaded + 1;`,
+  seeAlso: "https://typesugar.org/errors/TS9229",
 };
 
 export const TS9226: DiagnosticDescriptor = {
@@ -1773,6 +1791,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9226, TS9226],
   [9227, TS9227],
   [9228, TS9228],
+  [9229, TS9229],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

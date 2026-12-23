@@ -47,14 +47,14 @@ import {
 import { initHasher, DiskTransformCache, hashContent } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
-  isComprehensionSyntaxActivatedIn,
+  labelExpressionSyntaxOf,
   mapRewrittenDiagnostic,
-  mayContainComprehension,
+  mayContainLabelExpression,
   preprocessorDiagnostics,
-  rewriteComprehensions,
-  rewriteProgramComprehensions,
-  type ProgramComprehensionRewrite,
-} from "./comprehension-gate.js";
+  rewriteLabelExpressions,
+  rewriteProgramLabelExpressions,
+  type ProgramLabelRewrite,
+} from "./label-expression-gate.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
@@ -497,7 +497,7 @@ function notReportedAsWritten(
  * written. Cached per file and layer set.
  */
 function writtenTextOf(
-  comprehension: (resolved: string) => ProgramComprehensionRewrite | undefined,
+  comprehension: (resolved: string) => ProgramLabelRewrite | undefined,
   hktSource: (resolved: string) => string | undefined
 ): (resolved: string, hkt: boolean) => WrittenText | undefined {
   const cache = new Map<string, WrittenText | undefined>();
@@ -806,13 +806,13 @@ function build(options: CliOptions): void {
   let program = ts.createProgram(config.fileNames, compilerOptions, host);
   profiler.end("cli.build.createProgram");
 
-  // Stage 2b: expression-position comprehensions (`(id) => let: {...} yield:
-  // ...`), the pipeline's text rewrite (comprehension-gate.ts): it needs the
+  // Stage 2b: expression-position labeled blocks (`(id) => let: {...} yield:
+  // ...`), the pipeline's text rewrite (label-expression-gate.ts): it needs the
   // file's activation scan, so it runs on the parsed program, and the
   // rewritten text is served through the host to a rebuilt program, whose
   // diagnostics are mapped back to the positions the user wrote.
   profiler.start("cli.build.comprehensions");
-  const comprehensionRewrites = rewriteProgramComprehensions(
+  const comprehensionRewrites = rewriteProgramLabelExpressions(
     program,
     (f) => path.resolve(f),
     options.verbose
@@ -1296,7 +1296,7 @@ function watch(options: CliOptions): void {
     const resolved = path.resolve(fileName);
     return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase();
   };
-  const comprehensionRewrites = new Map<string, ProgramComprehensionRewrite>();
+  const comprehensionRewrites = new Map<string, ProgramLabelRewrite>();
   const originalSourceFiles = new Map<string, ts.SourceFile>();
   const originalFile = (fileName: string, text: string): ts.SourceFile => {
     let sf = originalSourceFiles.get(fileName);
@@ -1427,13 +1427,14 @@ function watch(options: CliOptions): void {
       const source = ts.sys.readFile(fileName, encoding);
       if (source === undefined) return undefined;
       const hkt = preprocessForProgram(fileName, source) ?? source;
-      // Expression-position comprehensions, as `build` rewrites them
-      // (comprehension-gate.ts).
+      // Expression-position labeled blocks, as `build` rewrites them
+      // (label-expression-gate.ts).
       comprehensionRewrites.delete(canonical(fileName));
-      if (!mayContainComprehension(hkt) || !/\.[jt]sx?$/.test(fileName)) return hkt;
+      if (!mayContainLabelExpression(hkt) || !/\.[jt]sx?$/.test(fileName)) return hkt;
       const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
-      if (!isComprehensionSyntaxActivatedIn(scanFile, undefined, options.verbose)) return hkt;
-      const rewrite = rewriteComprehensions(hkt, fileName);
+      const syntax = labelExpressionSyntaxOf(scanFile, undefined, options.verbose);
+      if (syntax.size === 0) return hkt;
+      const rewrite = rewriteLabelExpressions(hkt, fileName, syntax);
       if (!rewrite) return hkt;
       comprehensionRewrites.set(canonical(fileName), rewrite);
       return rewrite.source;
@@ -1769,8 +1770,8 @@ function transformFile(
   }
 
   let program = ts.createProgram(allFiles, config.options, host);
-  // Expression-position comprehensions, as `build` rewrites them.
-  const rewrites = rewriteProgramComprehensions(program, (f) => path.resolve(f), options.verbose);
+  // Expression-position labeled blocks, as `build` rewrites them.
+  const rewrites = rewriteProgramLabelExpressions(program, (f) => path.resolve(f), options.verbose);
   if ([...rewrites.values()].some((rw) => rw.source !== rw.original)) {
     for (const sf of program.getSourceFiles()) {
       const rw = rewrites.get(path.resolve(sf.fileName));

@@ -755,7 +755,7 @@ main();
     const b = cli(dir, "build");
     expect(b.status, b.output).toBe(0);
     const out = fs.readFileSync(path.join(dir, "out", "comp.js"), "utf-8");
-    expect(out).not.toMatch(/=> let,|= let,|__letyield/);
+    expect(out).not.toMatch(/=> let,|= let,|__labelvalue/);
     const r = run(dir, "comp.js");
     expect(r.status, r.output).toBe(0);
     expect(r.output).toBe("u7 is 40 3\n");

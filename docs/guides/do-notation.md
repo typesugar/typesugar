@@ -34,7 +34,7 @@ yield: {
 }
 ```
 
-The continuations (`yield:`, `pure:`, `return:`) come with their main label. A named import beats a side-effect import of the same label, and two packages offering the same label conflict only in a file that imports both (TS9227). Renamed labels work in statement position; the expression-position form (`const f = (x) => let: { ... } yield: { ... }`) still needs the labels under their own names until PEP-066 Wave 1.
+The continuations (`yield:`, `pure:`) come with their main label. A named import beats a side-effect import of the same label, and two packages offering the same label conflict only in a file that imports both (TS9227). A renamed label works in every position the label does ([Using the Result](#using-the-result)).
 
 The imports are removed from the compiled output, so do-notation adds no runtime dependency on `@typesugar/std`. When a comprehension calls one of std's instances (the static-style `Iterable` and `AsyncIterable` ones), the output imports that instance by name.
 

@@ -101,6 +101,13 @@ export {
   importSpanOf,
   type FileLabelScope,
 } from "./label-scope.js";
+export { labelsOfMacro } from "./types.js";
+export {
+  labelValueTag,
+  isLabelValueTag,
+  mayContainLabelValueTag,
+  startsWithLabelValueTag,
+} from "./label-value.js";
 
 // Syntax Marker Fallback (PEP-052 Wave 6)
 // `clearSyntaxMarkerFallbackRegistry` is deliberately NOT re-exported here:

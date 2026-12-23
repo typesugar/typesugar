@@ -193,12 +193,10 @@ par: {
       expect(fixesOf(PAR)).toEqual([{ text: ADD_DO, isApplied: true }]);
     });
 
-    it("is one of several, for a comprehension used as an expression", () => {
+    it("is one whose macro gives a value, for a comprehension used as an expression", () => {
       const code = `export const f = () => par: {\n  a << [1];\n}\nyield: { a }\n`;
-      expect(fixesOf(code)).toEqual([
-        { text: ADD_DO, isApplied: false },
-        { text: `import "${OTHER_MODULE}";`, isApplied: false },
-      ]);
+      // The other package's par: only makes statements.
+      expect(fixesOf(code)).toEqual([{ text: ADD_DO, isApplied: true }]);
     });
   });
 

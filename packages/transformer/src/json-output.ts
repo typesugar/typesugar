@@ -5,7 +5,7 @@
  * Positions are in the source as written. A diagnostic carries the text it is
  * positioned in (`d.file.text`), and its data the program's text; each is one
  * of the file on disk, that text after the HKT rewrite, or after the
- * comprehension rewrite too, and is mapped back through the rewrites between.
+ * label rewrite too, and is mapped back through the rewrites between.
  */
 
 import * as fs from "fs";
@@ -21,7 +21,7 @@ import {
   type DiagnosticFix,
 } from "@typesugar/core";
 import { createPositionMapper, filesToGuard } from "@typesugar/transformer-core";
-import type { ProgramComprehensionRewrite } from "./comprehension-gate.js";
+import type { ProgramLabelRewrite } from "./label-expression-gate.js";
 import { rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { FIXABLE_TS_CODES, parseWritten, tsErrorFixes, tsErrorHelp } from "./ts-error-fixes.js";
 
@@ -88,7 +88,7 @@ export interface JsonDocument {
 /** What a run knows about its files, to read positions back to them. */
 export interface JsonSources {
   program: ts.Program;
-  comprehensions: ReadonlyMap<string, ProgramComprehensionRewrite>;
+  comprehensions: ReadonlyMap<string, ProgramLabelRewrite>;
   /** Text as written of the files the HKT rewrite changed. */
   hktSources: ReadonlyMap<string, string>;
 }

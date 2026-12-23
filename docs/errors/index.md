@@ -64,6 +64,7 @@ compiler.
 | [TS9226](./TS9226.md) | Error | `Non-exhaustive match — missing {what}: {missing}` |
 | [TS9227](./TS9227.md) | Error | `{message}` |
 | [TS9228](./TS9228.md) | Error | `'{member}' of {kind} type '{type}' was not erased, and the value it is read from has no '{member}' at run time` |
+| [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
 
 ## Derive
 
