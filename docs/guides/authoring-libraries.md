@@ -374,6 +374,17 @@ const r2 = Some(42).map((x) => x + 1); // → map(42, (x) => x + 1)
 
 ---
 
+## One spelling for each job
+
+Give each job one spelling, whether it is a macro, a label, a tag, an option or a function:
+
+- Add a second only for a job the first can't do, and say in the docs which job that is.
+- Don't add aliases. Each one is another thing for people and coding agents to choose between, and another path for you to keep correct.
+- When you find a better spelling, replace the old one: deprecate it and offer an automatic fix in the same release, and remove it in a
+  later one.
+
+typesugar follows [the same rule](https://github.com/typesugar/typesugar/blob/main/peps/PEP-070-one-form-per-feature.md).
+
 ## Consumer tiers (what your users get)
 
 |                                                             | Standalone (plain `tsc`)                                    | With the typesugar transformer |
@@ -401,6 +412,7 @@ and document that dot-syntax requires the transformer.
 - [ ] If the source uses macros, the declarations come from the expanded program
       (`withTypesugar` for tsup, `typesugar build` otherwise) and import nothing from
       typesugar.
+- [ ] Each job has one spelling; a form you replaced is deprecated with a fix.
 - [ ] Relative imports in source use `.js` extensions (NodeNext-safe `.d.ts`).
 - [ ] Companions are importable from a collision-free subpath/namespace.
 - [ ] No host-global types (`NodeJS.*`) leak into the public `.d.ts`.
