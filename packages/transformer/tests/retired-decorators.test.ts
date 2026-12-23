@@ -224,7 +224,7 @@ export class User {
       `${CODEC}/** @codec(2) */\nexport class User {\n  @since("2") email!: string;\n}\n`
     );
     expect(all).toEqual([]);
-    expect(others).toEqual(["@since(version) requires a numeric literal version"]);
+    expect(others).toEqual(["[typesugar] @since(version) requires a numeric literal version"]);
   });
 
   it("keep a default that isn't a literal, and the fix writes the others", () => {
