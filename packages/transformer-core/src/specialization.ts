@@ -2133,13 +2133,12 @@ export function tryAutoSpecialize(
     realLocation(node),
     new Set(instanceArgs.map((a) => a.index))
   );
+  const typeParamNames = new Set(fnBody.typeParameters?.map((tp) => tp.name.text));
   const untyped = fnBody.parameters.find(
     (p, i) =>
       !instanceArgs.some((a) => a.index === i) &&
-      !p.initializer &&
-      p.type &&
-      typeNodeRefsAny(p.type, new Set(fnBody.typeParameters?.map((tp) => tp.name.text))) &&
-      !instantiated?.params.has(i)
+      !instantiated?.params.has(i) &&
+      (p.type ? typeNodeRefsAny(p.type, typeParamNames) : !p.initializer)
   );
   // A label macro's block (`let: { … }`) is checked again after expansion, where
   // `noImplicitAny` reports the parameter whose annotation the copy drops.

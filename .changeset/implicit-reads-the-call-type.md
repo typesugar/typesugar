@@ -24,4 +24,4 @@ These calls are filled in now, instead of failing with TS9001 or throwing "impli
 - A type parameter that comes from a callback's return type, an object's property, a `Map`, a `readonly` array or the type the result is assigned to; `Show<A[]>`; a typeclass behind a namespace import (`S.Show<A>`); and a call that spreads a tuple.
 - `import { implicit as given }`, a re-export under another name, and an object's property or a static method that stands for it (`given.get()`).
 - An instance that a call passes through a spread (`f(...args)`) is used. A specialized `f` used to ignore it.
-- A call in a `let:` block to a function with a parameter such as `o: { v: A }`, gets the instance as an argument. It could be called through a specialized copy of the function, for which TypeScript reported TS7006.
+- A call in a `let:` block to a function with a parameter such as `o: { v: A }`. It gets the instance as an argument. Before, it could go through a specialized copy of the function, for which TypeScript reported TS7006.

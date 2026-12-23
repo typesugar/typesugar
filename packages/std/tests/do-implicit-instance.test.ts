@@ -161,6 +161,33 @@ function outer(xs: string[]) {
     expect(code).toContain('item({ v: b + "!" }, showString)');
   });
 
+  it.each([
+    [
+      "a parameter with a default",
+      `function fn<A>(o: { v?: A } = {}, S: Show<A> = implicit()): string {
+  return o.v === undefined ? "none" : S.show(o.v);
+}`,
+    ],
+    [
+      "a parameter typed by its variable",
+      "const fn: <A>(o: { v: A }, S: Show<A>) => string = (o, S) => S.show(o.v);",
+    ],
+  ])(
+    "a call in the block isn't specialized when the copy would lose the type of %s",
+    (_what, fn) => {
+      const { code, diagnostics } = transformShared(`${NO_ANY}
+/** @impl Show<string> */
+const showString: Show<string> = { show: (a) => "str:" + a };
+${fn}
+function outer(xs: string[]) {
+  return let: { b << xs; } yield: { fn({ v: b + "!" }, showString) }
+}
+`);
+      expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
+      expect(code).toContain('fn({ v: b + "!" }, showString)');
+    }
+  );
+
   it("bindings of two type parameters each get their own instance", () => {
     const { code, diagnostics } = transformShared(`${HEAD}
 function outer<A, B>(xs: A[], ys: B[], S: Show<A> = implicit(), T: Show<B> = implicit()) {
