@@ -451,6 +451,35 @@ const result = [
     ]);
   });
 
+  it("a type whose values are functions, and a copy without a #private member, are refused", () => {
+    const callable = `interface H { (e: string): void; id: number }\n`;
+    for (const tc of ["Eq", "Ord", "Hash", "Clone", "TypeGuard", "Default"]) {
+      const imported = tc === "Eq" || tc === "Ord" || tc === "Hash" || tc === "Clone";
+      const [error] = errorsOf(
+        `${imported ? "" : `import type { ${tc} } from "typesugar";\n`}/** @derive(${tc}) */ ${callable}`
+      );
+      expect(error).toContain("its values are functions");
+    }
+    // They say what a function's fields are, or leave functions out.
+    expect(errorsOf(`/** @derive(Json) */ ${callable}`)).toEqual([]);
+    // A field that holds one is shared, as any function is.
+    expect(errorsOf(`${callable}/** @derive(Clone) */ interface Doc { id: number; h: H }`)).toEqual([]);
+    expect(
+      errorsOf(
+        `/** @derive(Clone) */ type U = { kind: "a"; (e: string): void } | { kind: "b"; n: number };`
+      )[0]
+    ).toContain("its values are functions");
+
+    const acc = `class Acc { #n = 1; tags: string[] = []; n() { return this.#n; } }\n`;
+    for (const source of [
+      `/** @derive(Clone) */ interface Tagged extends Acc { extra: number[] }`,
+      `type Tagged = Acc & { extra: number[] };\nexport const c = derived<Clone<Tagged>>();`,
+      `interface Tagged extends Acc { extra: number[] }\n/** @derive(Clone) */ interface Doc { t: Tagged }`,
+    ]) {
+      expect(errorsOf(acc + source)[0]).toMatch(/'#n' is #private/);
+    }
+  });
+
   it("reads a field by its symbol key when the file has a name for the symbol", () => {
     expect(
       outcome(

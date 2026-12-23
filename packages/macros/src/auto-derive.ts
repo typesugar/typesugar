@@ -178,9 +178,10 @@ export interface DerivationResult {
  * when the file has a name for the symbol), and what an index signature
  * allows (`open-index` when its values can be anything, so a check of them has
  * nothing to look at). A strategy that handles `symbol` or `index` handles the
- * narrower one too.
+ * narrower one too. `call`: the values are functions themselves, which may
+ * have fields as well.
  */
-export type UnnamedPart = "private" | "symbol" | "named-symbol" | "index" | "open-index";
+export type UnnamedPart = "private" | "symbol" | "named-symbol" | "index" | "open-index" | "call";
 
 /**
  * A strategy for deriving a typeclass instance from a type mirror.
@@ -1211,6 +1212,12 @@ function unnamedPartsOf(
           : `its field '${name}' has a unique symbol as its key, which derived code can't name`,
     });
   }
+  if (isFunctionType(type)) {
+    out.push({
+      part: "call",
+      reason: "its values are functions, and derived code reads only a function's fields",
+    });
+  }
   const indexes = checker.getIndexInfosOfType(type);
   if (indexes.length > 0) {
     const open = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
@@ -1941,7 +1948,7 @@ registerBuiltinDerivation("Show", {
   fieldTypeclass: STD_SHOW,
   sharesTags: true,
   // A union's member is shown whole, with JSON.stringify, which leaves symbol keys out.
-  handles: { product: ["named-symbol"], variant: ["index"] },
+  handles: { product: ["named-symbol", "call"], variant: ["index"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
@@ -2759,8 +2766,21 @@ function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): str
       );
     }
   }
+  if (isFunctionType(t)) {
+    throw new DerivationRefused(
+      `Clone<${checker.typeToString(t)}> can't be derived: its values are functions, and a ` +
+        `field-wise copy of one can't be called. Write the instance by hand.`
+    );
+  }
   const parts: string[] = [`...${x}`];
   for (const part of t.getProperties()) {
+    if (!isClass && unnamedProperty(part) === "private") {
+      throw new DerivationRefused(
+        `Clone<${checker.typeToString(t)}> can't be derived: its member ` +
+          `'${checker.symbolToString(part)}' is #private, and a copy made outside the class ` +
+          `can't have it. Write the instance by hand.`
+      );
+    }
     // Copied with the rest, but derived code can't always name it to clone its value.
     if (unnamedProperty(part) !== "symbol") continue;
     if (isCopiedAsIs(checker.getTypeOfSymbol(part)) || isBrandField(checker, part)) continue;
@@ -2940,7 +2960,7 @@ registerBuiltinDerivation("Debug", {
   fieldTypeclass: null,
   sharesTags: true,
   // A union's member is shown whole, with JSON.stringify, which leaves symbol keys out.
-  handles: { product: ["named-symbol"], variant: ["index"] },
+  handles: { product: ["named-symbol", "call"], variant: ["index"] },
   hasFieldInstance: () => true,
 
   deriveProduct(ctx, typeName, meta) {
@@ -3010,7 +3030,7 @@ registerBuiltinDerivation("Json", {
   fieldTypeclass: null,
   sharesTags: true,
   // A union's member is copied whole.
-  handles: { variant: ["index"] },
+  handles: { product: ["call"], variant: ["index"] },
   hasFieldInstance: () => true,
 
   deriveProduct(ctx, typeName, meta) {
