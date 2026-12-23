@@ -953,13 +953,13 @@ export function extractTypeInfo(
     // `Record<"n", T>`'s have none.
     const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
 
-    // Skip method declarations and accessors — only derive for data fields
+    // Skip methods, and a class's accessors, which hold nothing of their own.
+    // An interface's `get x(): T` declares a field.
     if (
       decl &&
       (ts.isMethodDeclaration(decl) ||
         ts.isMethodSignature(decl) ||
-        ts.isGetAccessorDeclaration(decl) ||
-        ts.isSetAccessorDeclaration(decl))
+        (ts.isAccessor(decl) && ts.isClassLike(decl.parent)))
     ) {
       continue;
     }
