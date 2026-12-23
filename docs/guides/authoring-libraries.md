@@ -213,6 +213,10 @@ loaded, no guessing involved. Verify with
 `node scripts/check-runtime-purity.mjs` — it fails if a runtime `.` entry
 imports `typescript`.
 
+The field can also name another package's macros (`typesugar` itself has
+`"@typesugar/macros"`). List that package in your `dependencies`: it is looked up from
+your package, and with pnpm or Yarn Plug'n'Play the project can't see it.
+
 ---
 
 ## Case 2 — Shipping runtime library code

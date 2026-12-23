@@ -335,6 +335,56 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
   });
 });
 
+describe("a facade's macros are found from the facade", () => {
+  const [facade, provider] = ["@typesugar/fixture-facade", "@typesugar/fixture-provider"];
+  const provides = (macro: string): [object, Record<string, string>] => [
+    { typesugar: { macros: "./macros" } },
+    {
+      "macros.js":
+        `exports.__typesugar_macros__ = [{ kind: "expression", name: "${macro}", ` +
+        `module: "${provider}", description: "", expand: (_c, call) => call }];`,
+    },
+  ];
+  const registered = (macro: string) =>
+    globalRegistry.getByModuleExport(provider, macro, "expression") !== undefined;
+  let dir: string;
+
+  beforeEach(() => {
+    resetLoadedPackages();
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-facade-")));
+    // As pnpm does it: only the facade sees the provider.
+    const store = path.join(dir, "node_modules/.pnpm/facade/node_modules");
+    writeFixturePackage(store, facade, { typesugar: { macros: `${provider}/macros` } });
+    fs.mkdirSync(path.join(dir, "node_modules/@typesugar"));
+    fs.symlinkSync(path.join(store, facade), path.join(dir, "node_modules", facade), "dir");
+  });
+  afterEach(() => {
+    resetLoadedPackages();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const provide = (nodeModules: string, macro: string) =>
+    writeFixturePackage(path.join(dir, nodeModules), provider, ...provides(macro));
+  const load = () => {
+    const text = `import { x } from "${facade}";\n`;
+    const file = path.join(dir, "main.ts");
+    return loadMacroPackagesFromFile(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true));
+  };
+
+  it("when the project can't see them", () => {
+    provide("node_modules/.pnpm/facade/node_modules", "fromFacade");
+    expect(load()).toEqual([]);
+    expect(registered("fromFacade")).toBe(true);
+  });
+
+  it("when the project has another copy", () => {
+    provide("node_modules/.pnpm/facade/node_modules", "fromFacadesCopy");
+    provide("node_modules", "fromProjectsCopy");
+    expect(load()).toEqual([]);
+    expect(registered("fromFacadesCopy")).toBe(true);
+    expect(registered("fromProjectsCopy")).toBe(false);
+  });
+});
+
 describe("a macro package imported by a relative path (its own examples, a workspace sibling)", () => {
   // `packages/mapper/examples/showcase.ts` imports transformInto from
   // "../src/index.js": the loader only looked at bare specifiers, so
