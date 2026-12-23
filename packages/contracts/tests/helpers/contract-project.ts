@@ -1,9 +1,10 @@
 /**
  * A small on-disk project, transformed by the real pipeline and executed.
  *
- * One `ts.Program` per project, shared by every test that uses it. Output is
- * cached per file AND contract configuration, so a test may call `load` and
- * `transform` freely.
+ * One pipeline (and `ts.Program`) per contract configuration, shared by every
+ * test that uses it: a pipeline caches its output by file content and takes
+ * the configuration as fixed, as it is in a build. So a test may change the
+ * configuration, and call `load` and `transform` freely.
  */
 
 import * as ts from "typescript";
@@ -28,8 +29,7 @@ export interface Transformed {
 
 export class ContractProject {
   private readonly dir: string;
-  private readonly pipeline: TransformationPipeline;
-  private readonly outputs = new Map<string, Transformed>();
+  private readonly pipelines = new Map<string, TransformationPipeline>();
   readonly options: ts.CompilerOptions;
 
   constructor(
@@ -52,27 +52,31 @@ export class ContractProject {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, content);
     }
-    this.pipeline = new TransformationPipeline(
-      this.options,
-      Object.keys(files).map((r) => path.join(this.dir, r)),
-      { cacheDir: false }
-    );
+  }
+
+  /** The pipeline for the configuration that is set now. */
+  private get pipeline(): TransformationPipeline {
+    const { mode, proveAtCompileTime, strip } = contracts.getContractConfig();
+    const key = JSON.stringify([mode, proveAtCompileTime, strip]);
+    let pipeline = this.pipelines.get(key);
+    if (!pipeline) {
+      pipeline = new TransformationPipeline(
+        this.options,
+        Object.keys(this.files).map((r) => path.join(this.dir, r)),
+        { cacheDir: false }
+      );
+      this.pipelines.set(key, pipeline);
+    }
+    return pipeline;
   }
 
   transform(rel: string): Transformed {
-    const { mode, proveAtCompileTime, strip } = contracts.getContractConfig();
-    const key = JSON.stringify([rel, mode, proveAtCompileTime, strip]);
-    let out = this.outputs.get(key);
-    if (!out) {
-      const result = this.pipeline.transform(path.join(this.dir, rel));
-      const of = (severity: string) =>
-        (result.diagnostics ?? [])
-          .filter((d) => d.severity === severity)
-          .map((d) => String(d.message));
-      out = { code: result.code, errors: of("error"), warnings: of("warning") };
-      this.outputs.set(key, out);
-    }
-    return out;
+    const result = this.pipeline.transform(path.join(this.dir, rel));
+    const of = (severity: string) =>
+      (result.diagnostics ?? [])
+        .filter((d) => d.severity === severity)
+        .map((d) => String(d.message));
+    return { code: result.code, errors: of("error"), warnings: of("warning") };
   }
 
   /** Transform, transpile to CommonJS and evaluate against the real runtimes. */

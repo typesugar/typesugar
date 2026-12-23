@@ -22,10 +22,28 @@
  *   (counter.value === __old_0__ + 1) || (() => { throw ... })();
  * }
  * ```
+ *
+ * The argument runs once, at entry, even where the condition would not have
+ * reached it: `x === null || old(x.n) > 0` with a null `x`. So one that may
+ * throw is captured with its error, which appears only where the condition
+ * reads the value:
+ *
+ * ```typescript
+ * const __old_0__ = captureOld(() => x.n);
+ * // ...
+ * x === null || __old_0__() > 0
+ * ```
  */
 
 import * as ts from "typescript";
-import { defineExpressionMacro, globalRegistry, MacroContext } from "@typesugar/core";
+import {
+  declaredExportOf,
+  defineExpressionMacro,
+  globalRegistry,
+  isSyntheticNode,
+  MacroContext,
+} from "@typesugar/core";
+import { canBeNullish, isField } from "../prover/stability.js";
 
 /**
  * Collected old() captures for the current function being processed.
@@ -38,48 +56,160 @@ export interface OldCapture {
   variableName: ts.Identifier;
   /** The source text of the expression (for error messages) */
   sourceText: string;
+  /** May it throw at entry? Then the variable is a function that gives the value or throws. */
+  mayThrow: boolean;
 }
 
 /**
  * Scan an expression tree for old() calls and collect captures.
  * Returns the expression with old(expr) replaced by variable references,
- * and the list of captures that need to be hoisted.
+ * and the list of captures that need to be hoisted. `result` is the name the
+ * postcondition gives the returned value.
+ *
+ * The argument runs once, when the function is entered. An `old()` that reads
+ * what exists only later is reported.
  */
 export function extractOldCaptures(
   ctx: MacroContext,
-  expression: ts.Expression
+  expression: ts.Expression,
+  result?: string
 ): { rewritten: ts.Expression; captures: OldCapture[] } {
   const captures: OldCapture[] = [];
 
-  function visit(node: ts.Node): ts.Node {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === "old"
-    ) {
+  /** `guarded`: the condition evaluates it only for some values, so the types there are narrower. */
+  function visit(node: ts.Node, guarded: boolean): ts.Node {
+    if (ts.isCallExpression(node) && isOld(ctx, node.expression)) {
       if (node.arguments.length !== 1) {
         ctx.reportError(node, "old() expects exactly one argument");
         return node;
       }
 
       const arg = node.arguments[0];
+      const late = findLateName(ctx, arg, expression, result);
+      if (late) {
+        ctx.reportError(
+          node,
+          `old() is evaluated when the function is entered, and \`${late}\` does not exist yet. ` +
+            `Take the old value of the whole array or object instead: old(xs.slice())[i].`
+        );
+        return arg;
+      }
       const varName = ctx.generateUniqueName("old");
       const sourceText = arg.getText?.() ?? "expr";
+      const mayThrow = !(guarded ? isName(arg) : onlyReadsFields(ctx, arg));
 
       captures.push({
         expression: arg,
         variableName: varName,
         sourceText,
+        mayThrow,
       });
 
-      return varName;
+      return mayThrow ? ctx.factory.createCallExpression(varName, undefined, []) : varName;
     }
 
-    return ts.visitEachChild(node, visit, ctx.transformContext);
+    return ts.visitEachChild(
+      node,
+      (child) => visit(child, guarded || isGuarded(node, child)),
+      ctx.transformContext
+    );
   }
 
-  const rewritten = ts.visitNode(expression, visit) as ts.Expression;
+  const rewritten = ts.visitNode(expression, (node) => visit(node, false)) as ts.Expression;
   return { rewritten, captures };
+}
+
+/** Does `parent` evaluate `child` only for some values, or not at all? */
+function isGuarded(parent: ts.Node, child: ts.Node): boolean {
+  // `xs.every((v) => ...)`: not called for an empty array.
+  if (ts.isFunctionLike(parent)) return true;
+  // `x?.has(old(y.n))`
+  if (ts.isOptionalChain(parent)) return child !== parent.expression;
+  if (ts.isConditionalExpression(parent)) return child !== parent.condition;
+  return (
+    ts.isBinaryExpression(parent) &&
+    child === parent.right &&
+    [
+      ts.SyntaxKind.AmpersandAmpersandToken,
+      ts.SyntaxKind.BarBarToken,
+      ts.SyntaxKind.QuestionQuestionToken,
+    ].includes(parent.operatorToken.kind)
+  );
+}
+
+/** A name in `argument` for something the condition declares, or for the result. */
+function findLateName(
+  ctx: MacroContext,
+  argument: ts.Expression,
+  condition: ts.Expression,
+  result: string | undefined
+): string | undefined {
+  const within = (node: ts.Node, outer: ts.Node) => {
+    for (let n: ts.Node = node; n; n = n.parent) if (n === outer) return true;
+    return false;
+  };
+  const visit = (node: ts.Node): string | undefined => {
+    if (ts.isTypeNode(node)) return undefined;
+    // `this` of a `function` the condition calls, not of the method.
+    if (node.kind === ts.SyntaxKind.ThisKeyword) {
+      let owner: ts.Node | undefined = node.parent;
+      while (owner && (ts.isArrowFunction(owner) || !ts.isFunctionLike(owner))) {
+        owner = owner.parent;
+      }
+      return owner && !within(owner, argument) && within(owner, condition) ? "this" : undefined;
+    }
+    if (ts.isIdentifier(node) && !isSyntheticNode(node) && !isPropertyName(node)) {
+      const symbol = ts.isShorthandPropertyAssignment(node.parent)
+        ? ctx.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
+        : ctx.typeChecker.getSymbolAtLocation(node);
+      const declarations = (symbol?.declarations ?? []).filter((d) => !within(d, argument));
+      if (declarations.some((d) => within(d, condition))) return node.text;
+      if (node.text === result && declarations.length === (symbol?.declarations ?? []).length) {
+        return node.text;
+      }
+    }
+    return ts.forEachChild(node, visit);
+  };
+  return visit(argument);
+}
+
+/** `p` in `o.p`, `{ p: 1 }` or `({ p: q }) => q`: not a variable. */
+function isPropertyName(node: ts.Identifier): boolean {
+  const { parent } = node;
+  return (
+    (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+    (ts.isPropertyAssignment(parent) && parent.name === node) ||
+    (ts.isBindingElement(parent) && parent.propertyName === node)
+  );
+}
+
+/** Is `node` a variable or `this`, which reading cannot make throw? */
+function isName(node: ts.Expression): boolean {
+  return ts.isIdentifier(node) || node.kind === ts.SyntaxKind.ThisKeyword;
+}
+
+/**
+ * Is `argument` a variable, `this`, or a field of one (`this.log.size`), read
+ * from values whose type rules out null and undefined? Anything else may throw.
+ */
+function onlyReadsFields(ctx: MacroContext, argument: ts.Expression): boolean {
+  if (isName(argument)) return true;
+  if (!ts.isPropertyAccessExpression(argument) || isSyntheticNode(argument)) return false;
+  const holder = argument.expression;
+  if (!onlyReadsFields(ctx, holder)) return false;
+  const checker = ctx.typeChecker;
+  const type = checker.getTypeAtLocation(holder);
+  return (
+    !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) &&
+    !canBeNullish(checker, type) &&
+    isField(type, argument.name.text)
+  );
+}
+
+/** Is `callee` this package's `old`, under whatever name the file imports it? */
+function isOld(ctx: MacroContext, callee: ts.Expression): boolean {
+  const target = declaredExportOf(ctx.typeChecker, ts.getOriginalNode(callee) as ts.Expression);
+  return target?.module === oldMacro.module && target?.name === oldMacro.name;
 }
 
 /**
@@ -90,16 +220,35 @@ export function generateOldCaptureStatements(
   ctx: MacroContext,
   captures: OldCapture[]
 ): ts.Statement[] {
+  const { factory } = ctx;
+  const read = ({ expression, mayThrow }: OldCapture): ts.Expression =>
+    mayThrow
+      ? factory.createCallExpression(
+          ctx.ensureImport("captureOld", "@typesugar/contracts"),
+          undefined,
+          [
+            factory.createArrowFunction(
+              undefined,
+              undefined,
+              [],
+              undefined,
+              undefined,
+              // `() => ({ n: 1 })`: the factory adds the parentheses.
+              expression
+            ),
+          ]
+        )
+      : expression;
   return captures.map((capture) =>
-    ctx.factory.createVariableStatement(
+    factory.createVariableStatement(
       undefined,
-      ctx.factory.createVariableDeclarationList(
+      factory.createVariableDeclarationList(
         [
-          ctx.factory.createVariableDeclaration(
+          factory.createVariableDeclaration(
             capture.variableName,
             undefined,
             undefined,
-            capture.expression
+            read(capture)
           ),
         ],
         ts.NodeFlags.Const

@@ -435,6 +435,14 @@ export interface AttributeMacro extends MacroDefinitionBase {
     target: ts.Node,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[];
+
+  /**
+   * Check a class member or object-literal property that carries this macro as
+   * a JSDoc tag (`/** @pure *\/ size() {...}`). A JSDoc tag on a member expands
+   * nothing: only declarations dispatch `expand`. So a macro whose tag is a
+   * promise about the member checks it here, and reports what it finds.
+   */
+  checkMember?(ctx: MacroContext, member: ts.Node): void;
 }
 
 export type AttributeTarget =

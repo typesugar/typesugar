@@ -397,6 +397,7 @@ function binarySearch(arr: readonly number[], target: number): number {
   return -1;
 }
 
+/** @pure */ // a contract condition may call only functions marked @pure
 function isSorted(arr: readonly number[]): boolean {
   for (let i = 1; i < arr.length; i++) {
     if (arr[i] < arr[i - 1]) return false;

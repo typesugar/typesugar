@@ -246,6 +246,17 @@ export {
   fileImportsModule,
 } from "./derive-activation.js";
 
+// JSDoc tags left behind by an attribute macro
+export { hasJsDocTag, withJsDocTag } from "./jsdoc-tags.js";
+
+// What an assignment, `++` or loop header writes to
+export {
+  assignmentTargets,
+  isConstVariable,
+  isOwnTarget,
+  isStructuredClone,
+} from "./assignment-targets.js";
+
 // Receiver vs. an extension function's first parameter (transformer + suppression)
 export {
   receiverMatchesFirstParam,

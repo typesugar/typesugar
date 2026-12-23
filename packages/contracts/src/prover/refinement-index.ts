@@ -45,6 +45,8 @@
 
 import * as ts from "typescript";
 import { isJSDocTagAtLineStart, isSyntheticNode, numberToExpression } from "@typesugar/core";
+import { predicateImpurity } from "../parser/purity.js";
+import { parsePredicate } from "./expr.js";
 import type { Decidability, ProofStrategy, TypeFact, ValueType } from "./type-facts.js";
 import { valueTypeOf } from "./stability.js";
 import {
@@ -403,6 +405,15 @@ function parsePredicateTemplate(
         `@refinement names ${[...others].join(", ")}, which can mean something else in a file that ` +
         `uses the type, so it gives no facts. A predicate may name only $ (the value), a type ` +
         `parameter as \${N}, and standard globals the file does not redeclare: ${text}`,
+    };
+  }
+  const impurity = predicateImpurity(expression);
+  if (impurity) {
+    // One the prover cannot read (`Url`'s calls `new URL($)`) never proves
+    // anything, so there is nothing to tell its author.
+    if (!parsePredicate(rewritten)) return {};
+    return {
+      problem: `@refinement must be pure, but this one ${impurity}, so it gives no facts: ${text}`,
     };
   }
   return { template: { sourceFile, expression, placeholders, globals: [...globals] } };

@@ -379,11 +379,29 @@ function bad(): void {
 assertPure(() => add(1, 2));
 ```
 
-`@pure` is checked by the macro (it must be imported from `@typesugar/type-system`): it
-reports an error for every call to a function declared `@effect(...)`. There is no `@io`
+`@pure` goes on a function, method or accessor, and is checked by the macro (it must be imported from
+`@typesugar/type-system`). These are errors in a `@pure` function:
+
+- a call to a function declared `@effect(...)`;
+- an assignment to a variable the function does not declare;
+- a write to a property or element (`o.n = 1`, `xs[0] = 1`, `delete o.n`), unless the function created
+  the object and holds it in a `const` (`const seen = {}`, `const copy = xs.slice()`,
+  `const o = Object.assign({}, p)`, `new Uint8Array(n)`). A write one level down (`table[i][j] = 1`,
+  `groups[k].n++`) is allowed when everything the function puts in the `const` is new too.
+
+An instance of your own class does not count as created, since its constructor and setters can do anything.
+Nor does an object held in a `let`. Build the value first and pass it to the constructor, or use a `const`.
+
+A call to a function with neither mark is allowed, so `@pure` stays a promise you make. There is no `@io`
 or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`, `io` and
 `async` exports are value wrappers that tag a value with the `Pure<T>`, `IO<T>` and
 `Async<T>` types.
+
+The macro replaces `@pure` with the JSDoc tag `/** @pure */`, which a published `.d.ts` keeps. You can
+write the tag yourself, also on a `const`, a class member or an object property: the macro checks a function
+written there, and takes the tag as a promise when it holds a call's result (`const isEven = memo(...)`). A
+[contract condition](/guides/contracts#conditions-must-be-pure) may call only functions marked either
+way.
 
 ## API Reference
 

@@ -93,10 +93,16 @@ export interface Refinement<Base, Brand extends string> {
   /** Validate and refine a value. Throws if the predicate fails. */
   readonly refine: (value: Base) => Refined<Base, Brand>;
 
-  /** Check if a value satisfies the refinement without throwing. */
+  /**
+   * Check if a value satisfies the refinement without throwing.
+   * @pure
+   */
   readonly is: (value: Base) => value is Refined<Base, Brand>;
 
-  /** Refine a value, returning undefined if validation fails. */
+  /**
+   * Refine a value, returning undefined if validation fails.
+   * @pure
+   */
   readonly from: (value: Base) => Refined<Base, Brand> | undefined;
 
   /** Refine a value, returning a Result-like object. */

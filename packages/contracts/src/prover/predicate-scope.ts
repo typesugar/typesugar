@@ -184,6 +184,7 @@ export function ownPropertiesRead(root: ts.Expression): ReadonlySet<string> | un
     ) {
       ok = false;
     }
+    names.add(read.name.text);
   });
   return ok ? names : undefined;
 }

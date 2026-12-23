@@ -379,7 +379,9 @@ console.log("Top:", stack.peek()); // 2
 // -----------------------------------------------------------------------------
 
 /**
- * Helper to check if an array is sorted.
+ * Helper to check if an array is sorted. A contract condition may call only
+ * functions marked @pure:
+ * @pure
  */
 function isSorted(arr: readonly number[]): boolean {
   for (let i = 1; i < arr.length; i++) {

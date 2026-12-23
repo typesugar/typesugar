@@ -7,7 +7,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import { assignmentTargets, isSyntheticNode } from "@typesugar/core";
 import type { ValueType } from "./type-facts.js";
 
 const PRIMITIVE =
@@ -43,13 +43,51 @@ export function isRedeclared(checker: ts.TypeChecker, param: ts.ParameterDeclara
 }
 
 /**
+ * The variables `roots` may assign, by name (nested functions included; a name
+ * they declare for themselves counts too, which can only lose a fact).
+ * Undefined when anything may be assigned: a direct `eval`, or a use of
+ * `arguments`, whose elements are the parameters themselves in sloppy mode.
+ */
+export function namesAssignedIn(roots: Iterable<ts.Node>): ReadonlySet<string> | undefined {
+  const names = new Set<string>();
+  let anything = false;
+  const visit = (node: ts.Node): void => {
+    for (const target of assignmentTargets(node)) {
+      if (ts.isIdentifier(target)) names.add(target.text);
+      // `o.p = v` assigns no variable.
+      else if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) {
+        anything = true;
+      }
+    }
+    if (ts.isIdentifier(node) && (node.text === "eval" || node.text === "arguments")) {
+      anything = true;
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const root of roots) visit(root);
+  return anything ? undefined : names;
+}
+
+/** Is property `name` of `type` a plain field, not a getter or an `accessor` field? */
+export function isField(type: ts.Type, name: string): boolean {
+  const declarations = type.getProperty(name)?.declarations;
+  return (
+    declarations !== undefined &&
+    !declarations.some(
+      (d) => ts.isGetAccessorDeclaration(d) || ts.isAutoAccessorPropertyDeclaration(d)
+    )
+  );
+}
+
+/**
  * The type of property `name` of a frozen value of `type`, if freezing the
  * value fixes it; undefined if it can still change:
  *
  * - it holds an object (`r.start.setTime(0)` on a frozen `{ start: Date }`);
  * - it is a getter, an `accessor` field (which is stored privately), or a
- *   standard class's property (`Map`'s `size`), which reads state that freezing does not touch. An array's or a string's own
- *   `length` is the exception.
+ *   standard class's property (`Map`'s `size`), which reads state that
+ *   freezing does not touch. An array's or a string's own `length` is the
+ *   exception.
  */
 export function fixedPropertyType(
   program: ts.Program,
@@ -60,13 +98,10 @@ export function fixedPropertyType(
   const checker = program.getTypeChecker();
   const property = checker.getPropertyOfType(type, name);
   if (!property) return undefined;
-  const isStored = (property.declarations ?? []).every(
-    (d) =>
-      !ts.isGetAccessorDeclaration(d) &&
-      !ts.isAutoAccessorPropertyDeclaration(d) &&
-      (!program.isSourceFileDefaultLibrary(d.getSourceFile()) ||
-        (name === "length" && hasStoredLength(checker, type)))
-  );
+  const isStored =
+    isField(type, name) &&
+    ((name === "length" && hasStoredLength(checker, type)) ||
+      !property.declarations?.some((d) => program.isSourceFileDefaultLibrary(d.getSourceFile())));
   const held = checker.getTypeOfSymbolAtLocation(property, location);
   return isStored && isImmutablePrimitive(held) ? held : undefined;
 }

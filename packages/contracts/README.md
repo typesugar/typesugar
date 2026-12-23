@@ -40,6 +40,8 @@ withdraw(acc, 100 as Positive); // throws PreconditionError: Insufficient funds
 Without the `@typesugar/contracts/syntax` import, `requires:` and `ensures:` are plain
 labels: the checks don't run, and the compiler only warns (TS9224).
 
+Conditions must be pure: one that assigns, or calls a function not marked `@pure`, is a compile error.
+
 ## Documentation
 
 - [Design by Contract guide](https://typesugar.org/guides/contracts) — full reference
