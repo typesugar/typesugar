@@ -6,7 +6,7 @@
  *
  * This single source of truth is consumed by:
  *   - index.ts  (runtime fallback `units` tagged-template function)
- *   - macro.ts  (compile-time macro expansion)
+ *   - macros.ts (compile-time macro expansion)
  */
 export const UNIT_ALIASES: Record<string, string> = {
   // Length

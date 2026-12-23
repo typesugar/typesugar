@@ -14,6 +14,10 @@ import {
   KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES,
   LANGUAGE_SERVICE_PLUGIN_NAME,
   LEGACY_BROKEN_LANGUAGE_SERVICE_PLUGIN_NAME,
+  detectStack,
+  findBuildConfigs,
+  findConfig,
+  loadsTypesugarPlugin,
 } from "./init.js";
 
 type TsConfigPlugin = { name?: string; transform?: string; type?: string };
@@ -39,33 +43,75 @@ function readTsConfigPlugins(
   return { plugins };
 }
 
-function readPackageDeps(cwd: string): Record<string, string> {
+type PackageJson = {
+  version?: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+  scripts?: Record<string, string>;
+};
+
+function readPackageJson(dir: string): PackageJson | undefined {
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf-8"));
-    return { ...pkg.dependencies, ...pkg.devDependencies };
+    return JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8"));
   } catch {
-    return {};
+    return undefined;
+  }
+}
+
+/** `cwd` and every directory above it, nearest first. */
+function* selfAndAncestors(cwd: string): Generator<string> {
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    yield dir;
+    if (dir === path.dirname(dir)) return;
   }
 }
 
 /**
- * Does the project compile through a patched tsc? ts-patch installed, or the
- * tsconfig's `{ "transform": "@typesugar/transformer" }` plugin together with
- * a script that runs `tsc`/`tspc`. Only then do the ts-patch checks apply: a
- * project that builds with `typesugar build`, runs under `node --import
- * typesugar/register` or uses a bundler plugin expands macros without it.
+ * The directory of package `name` as Node finds it from `cwd`. In a workspace
+ * it is often in the root's `node_modules`, declared only by the root.
+ */
+function findInstalledPackage(cwd: string, name: string): string | undefined {
+  for (const dir of selfAndAncestors(cwd)) {
+    const candidate = path.join(dir, "node_modules", name);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** Can the project use package `name`: declared in its package.json, or installed where Node finds it? */
+function hasPackage(cwd: string, name: string): boolean {
+  const pkg = readPackageJson(cwd);
+  return (
+    name in { ...pkg?.dependencies, ...pkg?.devDependencies } ||
+    findInstalledPackage(cwd, name) !== undefined
+  );
+}
+
+/**
+ * Does the project compile through a patched tsc? Only then do the ts-patch
+ * checks apply: a project that builds with `typesugar build`, runs under
+ * `node --import typesugar/register` or uses a bundler plugin expands macros
+ * without it. A script that runs `tspc` says so, and so does one that runs
+ * `tsc` with the `{ "transform": "@typesugar/transformer" }` plugin in the
+ * tsconfig. ts-patch as a dependency says so too, except beside a bundler
+ * plugin: `typesugar init` installs both.
  */
 function usesPatchedTsc(cwd: string): boolean {
-  if (readPackageDeps(cwd)["ts-patch"]) return true;
-  if (!hasTransformPlugin(cwd)) return false;
-  let scripts: Record<string, string> = {};
-  try {
-    scripts = JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf-8")).scripts ?? {};
-  } catch {
-    return false;
-  }
-  return Object.values(scripts).some(
-    (script) => typeof script === "string" && /(^|[\s;&|(])(tsc|tspc)(?=$|[\s;&|)])/.test(script)
+  const pkg = readPackageJson(cwd);
+  const runs = (command: RegExp) =>
+    Object.values(pkg?.scripts ?? {}).some(
+      (script) => typeof script === "string" && command.test(script)
+    );
+  if (runs(/(^|[\s;&|(])tspc(?=$|[\s;&|)])/)) return true;
+  if (runs(/(^|[\s;&|(])tsc(?=$|[\s;&|)])/) && hasTransformPlugin(cwd)) return true;
+  return "ts-patch" in { ...pkg?.dependencies, ...pkg?.devDependencies } && !usesBundlerPlugin(cwd);
+}
+
+function usesBundlerPlugin(cwd: string): boolean {
+  const pkg = readPackageJson(cwd);
+  return (
+    "unplugin-typesugar" in { ...pkg?.dependencies, ...pkg?.devDependencies } ||
+    findBuildConfigs(cwd).some((file) => loadsTypesugarPlugin(cwd, file))
   );
 }
 
@@ -164,23 +210,17 @@ export function checkTypeScript(cwd: string): DiagnosticCheck {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
-    if (!allDeps.typescript) {
+    const installedDir = findInstalledPackage(cwd, "typescript");
+    const installed = installedDir && readPackageJson(installedDir)?.version;
+    // Not installed yet: judge the declared range.
+    const version = installed ?? allDeps.typescript;
+    if (!version) {
       return {
         name,
         status: "fail",
         message: "TypeScript is not listed in dependencies",
         fix,
       };
-    }
-
-    let version = String(allDeps.typescript);
-    try {
-      const installed = JSON.parse(
-        fs.readFileSync(path.join(cwd, "node_modules", "typescript", "package.json"), "utf-8")
-      );
-      if (typeof installed.version === "string") version = installed.version;
-    } catch {
-      // Not installed yet: judge the declared range.
     }
 
     // `latest` (and `next`) install TypeScript 7 since July 2026.
@@ -289,6 +329,59 @@ export function checkTransformerPlugin(cwd: string): DiagnosticCheck {
   }
 }
 
+/** `<package>` or `@scope/<package>` of a module name. */
+function packageOf(moduleName: string): string {
+  return moduleName
+    .split("/")
+    .slice(0, moduleName.startsWith("@") ? 2 : 1)
+    .join("/");
+}
+
+/**
+ * When an editor running the project's own TypeScript can't find `plugin`: how
+ * to fix it. tsserver looks in the `node_modules` holding
+ * the real TypeScript and in those above it, never from the project. pnpm keeps
+ * the real one in the workspace root's store, or in a store shared by every
+ * project. Undefined when the plugin is found, or when the project's
+ * TypeScript isn't.
+ */
+function fixForUnfindableEditorPlugin(cwd: string, plugin: string): string | undefined {
+  // Yarn Plug'n'Play has no node_modules to look in.
+  if (process.versions.pnp) return undefined;
+  let typescriptDir: string;
+  try {
+    const manifest = createRequire(path.join(cwd, "package.json")).resolve(
+      "typescript/package.json"
+    );
+    typescriptDir = path.dirname(fs.realpathSync(manifest));
+  } catch {
+    return undefined;
+  }
+  const name = packageOf(plugin);
+  let installDir = cwd;
+  for (let dir = path.dirname(typescriptDir); ; dir = path.dirname(dir)) {
+    if (path.basename(dir) === "node_modules") {
+      if (fs.existsSync(path.join(dir, name, "package.json"))) return undefined;
+      installDir = path.dirname(dir);
+    } else if (fs.existsSync(path.join(dir, "node_modules", name, "package.json"))) {
+      return undefined;
+    }
+    if (dir === path.dirname(dir)) break;
+  }
+  const fromInstallDir = path.relative(installDir, fs.realpathSync(cwd));
+  const inProject = !path.isAbsolute(fromInstallDir) && fromInstallDir.split(path.sep)[0] !== "..";
+  if (inProject) return `Install ${name} as a devDependency in ${installDir}`;
+
+  const location = `the plugin's location, ${cwd}: https://typesugar.org/getting-started/editor-setup#other-editors`;
+  for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, "node_modules", name, "package.json"))) {
+      return `Give the editor ${location}`;
+    }
+    if (dir === path.dirname(dir)) break;
+  }
+  return `Install ${name} as a devDependency in ${cwd}, then give the editor ${location}`;
+}
+
 export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
   const tsconfigPath = path.join(cwd, "tsconfig.json");
 
@@ -321,16 +414,26 @@ export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
       };
     }
 
-    const hasLSPlugin = read.plugins.some(
-      (p) => p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name)
+    const listed = read.plugins.flatMap((p) =>
+      p.name !== undefined && KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name) ? [p.name] : []
     );
 
-    if (!hasLSPlugin) {
+    if (listed.length === 0) {
       return {
         name: "Language service plugin configured",
         status: "warn",
         message: "Language service plugin not found (optional but recommended)",
         fix: `Add { "name": "${LANGUAGE_SERVICE_PLUGIN_NAME}" } to compilerOptions.plugins for IDE support`,
+      };
+    }
+
+    const fixes = listed.map((plugin) => fixForUnfindableEditorPlugin(cwd, plugin));
+    if (fixes.every((fix) => fix !== undefined)) {
+      return {
+        name: "Language service plugin configured",
+        status: "warn",
+        message: `tsconfig.json lists "${listed[0]}", but editors that run the project's TypeScript won't find it (the VS Code extension has its own copy)`,
+        fix: fixes[0],
       };
     }
 
@@ -360,10 +463,10 @@ export function checkTsPatch(cwd: string): DiagnosticCheck {
   }
 
   try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
+    JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
+    const hasTsPatch = hasPackage(cwd, "ts-patch");
 
-    if (!allDeps["ts-patch"] && !usesPatchedTsc(cwd)) {
+    if (!hasTsPatch && !usesPatchedTsc(cwd)) {
       return {
         name: "ts-patch installed",
         status: "skip",
@@ -371,7 +474,7 @@ export function checkTsPatch(cwd: string): DiagnosticCheck {
       };
     }
 
-    if (!allDeps["ts-patch"]) {
+    if (!hasTsPatch) {
       return {
         name: "ts-patch installed",
         status: "fail",
@@ -395,9 +498,10 @@ export function checkTsPatch(cwd: string): DiagnosticCheck {
 }
 
 export function checkTsPatchActive(cwd: string): DiagnosticCheck {
-  const tsPath = path.join(cwd, "node_modules", "typescript", "lib", "typescript.js");
+  const tsDir = findInstalledPackage(cwd, "typescript");
+  const tsPath = tsDir && path.join(tsDir, "lib", "typescript.js");
 
-  if (!fs.existsSync(tsPath)) {
+  if (!tsPath || !fs.existsSync(tsPath)) {
     return {
       name: "ts-patch active",
       status: "skip",
@@ -462,7 +566,11 @@ export function checkPrepareScript(cwd: string): DiagnosticCheck {
 
   try {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    const prepareScript = pkg.scripts?.prepare ?? "";
+    // A workspace runs its root's prepare script for every package in it.
+    const patchesTypeScript = [
+      pkg,
+      ...[...selfAndAncestors(path.dirname(cwd))].map(readPackageJson),
+    ].some((p) => p?.scripts?.prepare?.includes("ts-patch"));
 
     if (!usesPatchedTsc(cwd)) {
       return {
@@ -472,7 +580,7 @@ export function checkPrepareScript(cwd: string): DiagnosticCheck {
       };
     }
 
-    if (!prepareScript.includes("ts-patch")) {
+    if (!patchesTypeScript) {
       return {
         name: "prepare script configured",
         status: "warn",
@@ -495,7 +603,7 @@ export function checkPrepareScript(cwd: string): DiagnosticCheck {
   }
 }
 
-function checkTransformerPackage(cwd: string): DiagnosticCheck {
+export function checkTransformerPackage(cwd: string): DiagnosticCheck {
   const pkgPath = path.join(cwd, "package.json");
 
   if (!fs.existsSync(pkgPath)) {
@@ -507,12 +615,9 @@ function checkTransformerPackage(cwd: string): DiagnosticCheck {
   }
 
   try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
+    JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
 
-    const hasTransformer = allDeps["@typesugar/transformer"] || allDeps["typesugar"];
-
-    if (!hasTransformer) {
+    if (!hasPackage(cwd, "@typesugar/transformer") && !hasPackage(cwd, "typesugar")) {
       return {
         name: "@typesugar/transformer installed",
         status: "fail",
@@ -535,7 +640,7 @@ function checkTransformerPackage(cwd: string): DiagnosticCheck {
   }
 }
 
-function checkUnplugin(cwd: string): DiagnosticCheck {
+export function checkUnplugin(cwd: string): DiagnosticCheck {
   const pkgPath = path.join(cwd, "package.json");
 
   if (!fs.existsSync(pkgPath)) {
@@ -550,31 +655,46 @@ function checkUnplugin(cwd: string): DiagnosticCheck {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
     const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 
-    const hasBundler =
-      allDeps["vite"] || allDeps["webpack"] || allDeps["esbuild"] || allDeps["rollup"];
-    const hasUnplugin = allDeps["unplugin-typesugar"];
+    const name = "unplugin-typesugar (for bundlers)";
+    const tsupConfig = findConfig(cwd, "tsup.config");
+    const hasConfig =
+      tsupConfig !== undefined || ["vite", "webpack", "rollup"].some((bundler) => allDeps[bundler]);
 
-    if (hasBundler && !hasUnplugin) {
-      return {
-        name: "unplugin-typesugar (for bundlers)",
-        status: "warn",
-        message: "Bundler detected but unplugin-typesugar not installed",
-        fix: "npm install --save-dev unplugin-typesugar",
-      };
+    // Declared or installed is no sign of use: a config has to load the plugin.
+    // Vitest's only runs tests, so it counts when nothing else can answer.
+    const configs = findBuildConfigs(cwd);
+    const vitestConfig = findConfig(cwd, "vitest.config");
+    if (configs.length === 0 && vitestConfig) configs.push(vitestConfig);
+    const scripts = Object.values<unknown>(pkg.scripts ?? {})
+      .flatMap((script) => String(script).match(/[\w./-]+\.[cm]?[jt]s\b/g) ?? [])
+      .filter((file) => fs.statSync(path.join(cwd, file), { throwIfNoEntry: false })?.isFile());
+    if ([...configs, ...scripts].some((file) => loadsTypesugarPlugin(cwd, file))) {
+      return { name, status: "pass", message: "" };
     }
 
-    if (!hasBundler) {
+    if (!hasConfig && !allDeps["esbuild"]) {
+      return { name, status: "skip", message: "No bundler detected" };
+    }
+    if (!hasConfig) {
       return {
-        name: "unplugin-typesugar (for bundlers)",
+        name,
         status: "skip",
-        message: "No bundler detected",
+        message: "Can't tell: esbuild has no config file, and no script in package.json loads it",
       };
     }
-
+    // `typesugar init` patches the detected bundler's own config, no other.
+    const { configFile } = detectStack(cwd);
+    let use = "run typesugar init";
+    if (configFile) use = `add it to \`plugins\` in ${configFile} (or run typesugar init)`;
+    else if (tsupConfig) use = `wrap the config in ${tsupConfig} in withTypesugar()`;
+    else if (vitestConfig) use = `add it to \`plugins\` in ${vitestConfig}`;
     return {
-      name: "unplugin-typesugar (for bundlers)",
-      status: "pass",
-      message: "",
+      name,
+      status: "warn",
+      message: "Bundler detected but it doesn't use unplugin-typesugar",
+      fix: hasPackage(cwd, "unplugin-typesugar")
+        ? use[0].toUpperCase() + use.slice(1)
+        : `npm install --save-dev unplugin-typesugar, then ${use}`,
     };
   } catch {
     return {
@@ -670,66 +790,6 @@ export function checkMacroRegistration(cwd: string): DiagnosticCheck {
       name: "Macro registration",
       status: "warn",
       message: `Could not load @typesugar/core: ${e instanceof Error ? e.message : String(e)}`,
-    };
-  }
-}
-
-function checkVersionMismatch(cwd: string): DiagnosticCheck {
-  const pkgPath = path.join(cwd, "package.json");
-
-  if (!fs.existsSync(pkgPath)) {
-    return {
-      name: "Package version consistency",
-      status: "skip",
-      message: "No package.json",
-    };
-  }
-
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-    const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
-
-    const typesugarPackages = Object.keys(allDeps).filter(
-      (name) =>
-        name.startsWith("@typesugar/") || name === "typesugar" || name === "unplugin-typesugar"
-    );
-
-    if (typesugarPackages.length === 0) {
-      return {
-        name: "Package version consistency",
-        status: "skip",
-        message: "No typesugar packages found",
-      };
-    }
-
-    const versions = new Set<string>();
-    for (const pkg of typesugarPackages) {
-      const version = allDeps[pkg];
-      if (version && !version.includes("workspace:")) {
-        const cleanVersion = version.replace(/[\^~]/g, "").split(".").slice(0, 2).join(".");
-        versions.add(cleanVersion);
-      }
-    }
-
-    if (versions.size > 1) {
-      return {
-        name: "Package version consistency",
-        status: "warn",
-        message: `Multiple typesugar versions detected: ${[...versions].join(", ")}`,
-        fix: "Update all @typesugar/* packages to the same version",
-      };
-    }
-
-    return {
-      name: "Package version consistency",
-      status: "pass",
-      message: "",
-    };
-  } catch {
-    return {
-      name: "Package version consistency",
-      status: "warn",
-      message: "Could not parse package.json",
     };
   }
 }
@@ -854,7 +914,6 @@ export async function runDoctor(verbose: boolean): Promise<void> {
     checkUnplugin(cwd),
     checkSkipLibCheck(cwd),
     checkMacroRegistration(cwd),
-    checkVersionMismatch(cwd),
     tryMacroExpansion(cwd, verbose),
   ];
 

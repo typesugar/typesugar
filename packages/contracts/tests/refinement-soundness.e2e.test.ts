@@ -42,10 +42,10 @@ import { decidable } from "@typesugar/contracts";
 /** @refinement $.startsWith("$") */
 export type Dollars = Refined<string, "Dollars">;
 /**
- * @refinement $.every((v) => v > 0)
+ * @refinement ["a", "b"].includes($)
  * @decidable compile-time
  */
-export type AllPositive = Refined<number[], "AllPositive">;
+export type AorB = Refined<string, "AorB">;
 /**
  * A negative number.
  * @refinement $ < 0
@@ -60,7 +60,7 @@ export type LowerNonEmpty = Refined<string, "LowerNonEmpty">;
 `,
   "src/consumer.ts": `import "@typesugar/contracts/syntax";
 import type { Positive, Port, Email } from "@typesugar/type-system";
-import type { Dollars, AllPositive, Neg, LowerNonEmpty } from "./types.js";
+import type { Dollars, AorB, Neg, LowerNonEmpty } from "./types.js";
 
 export function dollars(s: Dollars): string {
   requires: { s.startsWith("s"); }
@@ -82,9 +82,9 @@ export function email(e: Email): string {
   requires: { e.length > 3; }
   return e;
 }
-export function allPositive(xs: AllPositive): number[] {
-  requires: { xs.every((v) => v > 0); }
-  return xs;
+export function aOrB(s: AorB): string {
+  requires: { ["a", "b"].includes(s); }
+  return s;
 }
 export function neg(x: Neg): number {
   requires: { x < 0; }
@@ -210,14 +210,14 @@ describe("refinement facts are sound (executed)", () => {
   it("warns once, as a diagnostic, when a compile-time claim is not proven", () => {
     setContractConfig({ proveAtCompileTime: true });
     const out = transform("src/consumer.ts");
-    // AllPositive says `$.every((v) => v > 0)` is decidable at compile time;
-    // the prover does not read arrow functions, so its own claim fell back.
+    // AorB says its predicate is decidable at compile time; the prover does
+    // not read array literals, so its own claim fell back.
     expect(decidabilityWarnings(out)).toEqual([
-      "[typesugar] Refined type AllPositive (parameter 'xs') is @decidable compile-time, but the prover " +
-        "could not prove xs.every((v) => v > 0), which the type states; a runtime check was emitted",
+      "[typesugar] Refined type AorB (parameter 's') is @decidable compile-time, but the prover " +
+        'could not prove ["a", "b"].includes(s), which the type states; a runtime check was emitted',
     ]);
     expect(out.console).toEqual([]);
-    expect(() => load(out.code).allPositive([-1])).toThrow(contracts.PreconditionError);
+    expect(() => load(out.code).aOrB("c")).toThrow(contracts.PreconditionError);
   });
 
   it("reports an error instead when warnOnFallback is error", () => {
@@ -226,8 +226,8 @@ describe("refinement facts are sound (executed)", () => {
       decidabilityWarnings: { warnOnFallback: "error", warnOnSMT: "info", ignoreBrands: [] },
     });
     const out = transform("src/consumer.ts");
-    expect(out.errors.filter((m) => m.includes("AllPositive"))).toHaveLength(1);
-    expect(out.warnings.filter((m) => m.includes("AllPositive"))).toEqual([]);
+    expect(out.errors.filter((m) => m.includes("AorB"))).toHaveLength(1);
+    expect(out.warnings.filter((m) => m.includes("AorB"))).toEqual([]);
   });
 
   it("ignoreBrands names a refined type as the consumer's file sees it", () => {
@@ -236,17 +236,17 @@ describe("refinement facts are sound (executed)", () => {
       decidabilityWarnings: {
         warnOnFallback: "warn",
         warnOnSMT: "info",
-        ignoreBrands: ["AllPositive"],
+        ignoreBrands: ["AorB"],
       },
     });
     expect(decidabilityWarnings(transform("src/consumer.ts"))).toEqual([]);
 
-    // Imported under another name, `AllPositive` resolves to nothing there.
+    // Imported under another name, `AorB` resolves to nothing there.
     const renamed = {
       ...FILES,
       "src/consumer.ts": FILES["src/consumer.ts"]
-        .replace("AllPositive, Neg", "AllPositive as AP, Neg")
-        .replace("xs: AllPositive", "xs: AP"),
+        .replace("AorB, Neg", "AorB as AP, Neg")
+        .replace("s: AorB", "s: AP"),
     };
     expect(decidabilityWarnings(transform("src/consumer.ts", renamed))).toHaveLength(1);
     setContractConfig({

@@ -109,6 +109,7 @@ export {
   type Refinement,
   refinement,
   composeRefinements,
+  unsafeRefine,
   Positive,
   NonZero,
   ValidDivisor,

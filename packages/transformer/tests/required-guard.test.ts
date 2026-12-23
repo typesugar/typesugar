@@ -14,7 +14,7 @@ import { config } from "@typesugar/core";
 import "@typesugar/macros";
 import { TransformationPipeline } from "../src/pipeline.js";
 import tsPatchTransformer from "../src/index.js";
-import { transformCode } from "@typesugar/transformer-core";
+import { filesToGuard, transformCode } from "@typesugar/transformer-core";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const GUARD = `import "typesugar/required";\n`;
@@ -218,5 +218,35 @@ describe("TS9705", () => {
       "main.ts": `import "./a";\n${USES}`,
     });
     expect(warnings).toHaveLength(1);
+  });
+});
+
+describe("filesToGuard", () => {
+  /** The files chosen, from `imports`: what each file of a project imports. */
+  function chosen(imports: Record<string, string[]>): string[] {
+    const files = Object.keys(imports).map((name) => path.join(dir, `${name}.ts`));
+    for (const [name, targets] of Object.entries(imports)) {
+      const text = targets.map((t) => `import "./${t}";\n`).join("") + "export {};\n";
+      fs.writeFileSync(path.join(dir, `${name}.ts`), text);
+    }
+    const program = ts.createProgram(files, {
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      types: [],
+    });
+    const uncovered = new Set(files.map((f) => program.getSourceFile(f)!));
+    return [...filesToGuard(uncovered, program)].map((f) => path.basename(f.fileName, ".ts"));
+  }
+
+  it("chooses the leaves", () => {
+    expect(
+      chosen({ main: ["a", "b"], a: ["leaf"], b: ["leaf"], leaf: [], alone: [] }).sort()
+    ).toEqual(["alone", "leaf"]);
+  });
+
+  it("chooses one file of a cycle, and none when the cycle loads a leaf", () => {
+    expect(chosen({ main: ["a"], a: ["b"], b: ["a"] })).toHaveLength(1);
+    expect(chosen({ main: ["a"], a: ["b", "leaf"], b: ["a"], leaf: [] })).toEqual(["leaf"]);
+    expect(chosen({ a: ["b", "leaf"], b: ["a"], leaf: [], main: ["b"] })).toEqual(["leaf"]);
   });
 });

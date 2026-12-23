@@ -18,7 +18,7 @@ import {
   IdentityPositionMapper,
   type PositionMapper,
 } from "./position-mapper.js";
-import type { TransformDiagnostic, TransformResult } from "./types.js";
+import type { CheckedText, TransformDiagnostic, TransformResult } from "./types.js";
 import {
   MacroContextImpl,
   globalExpansionTracker,
@@ -27,8 +27,9 @@ import {
   globalResolutionScope,
   assertSupportedTypeScript,
   type RawSourceMap,
-  opaqueTypesAsUnderlying,
   registerProgramHost,
+  runFileChecks,
+  withKeptForms,
 } from "@typesugar/core";
 
 /**
@@ -268,15 +269,26 @@ export function transformCode(
       }
     }
 
+    // Unchanged code too: a member an erasure missed (TS9228) can be the only
+    // error in the file.
+    const checkOutput = (done: TransformCodeResult): TransformCodeResult => {
+      if (!options.strictOutput) return done;
+      const output = done.checked ?? { code: done.code };
+      const errors = typecheckOutputCode(output, fileName, compilerOptions, program);
+      return errors.length > 0 ? { ...done, diagnostics: [...done.diagnostics, ...errors] } : done;
+    };
+
     if (transformedSourceFile === sourceFile) {
       result.dispose();
-      return createUnchangedResult(code, fileName, diagnostics);
+      return checkOutput(createUnchangedResult(code, fileName, diagnostics));
     }
 
     // Print once, recording a source map from the printer itself, so the
     // returned code and map describe the same text (deep-review core #41).
     const printed = printWithSourceMap(transformedSourceFile, code, fileName);
     const transformedCode = printed.code;
+    const kept = withKeptForms(transformedSourceFile);
+    const checkedText = kept && printWithSourceMap(kept.file, code, fileName);
 
     result.dispose();
 
@@ -313,6 +325,14 @@ export function transformCode(
     const coreResult: TransformCodeResult = {
       original: code,
       code: transformedCode,
+      checked: checkedText && {
+        code: checkedText.code,
+        sourceMap: checkedText.map,
+        mapper: checkedText.map
+          ? createPositionMapper(checkedText.map, code, checkedText.code)
+          : new IdentityPositionMapper(),
+        erasedReads: kept.erasedReads(),
+      },
       sourceMap,
       mapper,
       changed,
@@ -320,14 +340,7 @@ export function transformCode(
       expansions,
     };
 
-    if (options.strictOutput && changed) {
-      const outputDiags = typecheckOutputCode(transformedCode, fileName, compilerOptions, program);
-      if (outputDiags.length > 0) {
-        coreResult.diagnostics = [...coreResult.diagnostics, ...outputDiags];
-      }
-    }
-
-    return coreResult;
+    return checkOutput(coreResult);
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     globalExpansionTracker.clear();
@@ -428,6 +441,7 @@ function createTransformerFactory(
       // typeclass definitions) so the operator path is import-scoped.
       scanImportsForScope(sourceFile, globalResolutionScope, program);
 
+      runFileChecks(ctx);
       const transformer = new MacroTransformer(ctx, verbose, expansionTracker);
 
       const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));
@@ -484,6 +498,7 @@ function createTransformerFactory(
                 replacement: diag.suggestion,
               }
             : undefined,
+          data: diag.data,
         });
       }
 
@@ -548,15 +563,16 @@ function createUnchangedResult(
 }
 
 /**
- * Typecheck a transformed output string to verify it's valid TypeScript.
+ * Typecheck a transformed output to verify it's valid TypeScript.
  * Browser-compatible: uses an in-memory host with no filesystem access.
  *
- * The expanded-program check (expanded-check.ts) over this one file, served
- * in the runtime view of `@opaque` types; diagnostics stay in the expanded
- * text (`mapPositions: false`), as `strictOutput` has always reported them.
+ * The expanded-program check (expanded-check.ts) over this one file,
+ * `@opaque` types as declared (PEP-060 item 3 Q1 (b)); diagnostics stay in
+ * the checked text (`mapPositions: false`), as `strictOutput` has always
+ * reported them.
  */
 function typecheckOutputCode(
-  outputCode: string,
+  output: Pick<CheckedText, "code"> & Partial<CheckedText>,
   fileName: string,
   baseCompilerOptions: ts.CompilerOptions,
   program: ts.Program
@@ -567,14 +583,15 @@ function typecheckOutputCode(
     skipLibCheck: true,
   };
 
-  const host = createInMemoryCompilerHost(outputCode, fileName, checkOptions);
+  const host = createInMemoryCompilerHost(output.code, fileName, checkOptions);
   const { diagnostics: allDiags } = checkExpandedProgram({
     program,
     host,
     rootNames: [fileName],
     options: checkOptions,
-    expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
-    serve: opaqueTypesAsUnderlying,
+    expanded: new Map([
+      [fileName, { text: output.code, map: () => null, erasedReads: () => output.erasedReads }],
+    ]),
     files: new Set([fileName]),
     mapPositions: false,
   });

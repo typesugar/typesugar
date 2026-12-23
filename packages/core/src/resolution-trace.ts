@@ -72,17 +72,14 @@ export interface FileSummary {
  */
 export class ResolutionTracer {
   private records: ResolutionRecord[] = [];
-  private enabled: boolean;
-
-  constructor() {
-    this.enabled = config.get<boolean>("tracing") ?? false;
-  }
+  /** Unset until first asked: reading the config runs the project's config file. */
+  private enabled: boolean | undefined;
 
   /**
    * Check if tracing is enabled.
    */
   isEnabled(): boolean {
-    return this.enabled;
+    return (this.enabled ??= config.get<boolean>("tracing") ?? false);
   }
 
   /**
@@ -109,7 +106,7 @@ export class ResolutionTracer {
     resolvedTo: ResolutionRecord["resolvedTo"],
     source: ResolutionRecord["source"]
   ): void {
-    if (!this.enabled) return;
+    if (!this.isEnabled()) return;
 
     this.records.push({
       kind,

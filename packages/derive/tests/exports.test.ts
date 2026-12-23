@@ -2,8 +2,7 @@
  * Tests for @typesugar/derive exports
  *
  * Verifies that all expected exports are accessible and prevents accidental breakage.
- * Comprehensive derive functionality is tested in root-level tests/derive.test.ts
- * and tests/red-team-derive.test.ts.
+ * Comprehensive derive functionality is tested in root-level tests/derive.test.ts.
  */
 
 import { describe, it, expect } from "vitest";

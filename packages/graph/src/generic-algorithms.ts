@@ -38,34 +38,34 @@ export function topoSortG<G, N, E>(
 ): { ok: true; order: N[] } | { ok: false; cycle: N[] } {
   requireDirected(g, GL, "topoSort");
   const inDeg = new HashMap<N, number>(eq, hash);
+  // An edge may name a node that `nodes()` leaves out (an adjacency map keyed by
+  // source has no entry for a sink), so edge endpoints count as nodes too.
   const allNodes: N[] = [];
-  for (const n of GL.nodes(g)) {
-    allNodes.push(n);
+  const declare = (n: N): void => {
+    if (inDeg.has(n)) return;
     inDeg.set(n, 0);
-  }
+    allNodes.push(n);
+  };
+  for (const n of GL.nodes(g)) declare(n);
   for (const e of GL.edges(g)) {
     const target = GL.edgeTarget(e);
+    declare(GL.edgeSource(e));
+    declare(target);
     inDeg.set(target, inDeg.getOrElse(target, 0) + 1);
   }
 
-  const queue: N[] = [];
-  for (const n of allNodes) {
-    if (inDeg.getOrElse(n, 0) === 0) queue.push(n);
-  }
-
-  const order: N[] = [];
-  while (queue.length > 0) {
-    const node = queue.shift()!;
-    order.push(node);
+  // `order` is also the work queue: iteration reaches the nodes pushed below.
+  const order = allNodes.filter((n) => inDeg.get(n) === 0);
+  for (const node of order) {
     for (const neighbor of GL.successors(g, node)) {
       const nd = inDeg.getOrElse(neighbor, 1) - 1;
       inDeg.set(neighbor, nd);
-      if (nd === 0) queue.push(neighbor);
+      if (nd === 0) order.push(neighbor);
     }
   }
 
   if (order.length !== allNodes.length) {
-    const cycle = findOneCycleG(g, GL, eq, hash);
+    const cycle = findOneCycleG(g, allNodes, GL, eq, hash);
     return { ok: false, cycle: cycle ?? [] };
   }
   return { ok: true, order };
@@ -73,6 +73,7 @@ export function topoSortG<G, N, E>(
 
 function findOneCycleG<G, N, E>(
   g: G,
+  allNodes: readonly N[],
   GL: GraphLike<G, N, E>,
   eq: Eq<N>,
   hash: Hash<N>
@@ -81,12 +82,6 @@ function findOneCycleG<G, N, E>(
     GRAY = 1,
     BLACK = 2;
   const color = new HashMap<N, number>(eq, hash);
-  const allNodes: N[] = [];
-
-  for (const n of GL.nodes(g)) {
-    allNodes.push(n);
-    color.set(n, WHITE);
-  }
 
   for (const startNode of allNodes) {
     if (color.getOrElse(startNode, WHITE) !== WHITE) continue;
@@ -187,17 +182,15 @@ export function bfsG<G, N, E>(
   hash: Hash<N>
 ): N[] {
   const visited = new HashSet<N>(eq, hash);
-  const order: N[] = [];
-  const queue: N[] = [start];
   visited.add(start);
 
-  while (queue.length > 0) {
-    const node = queue.shift()!;
-    order.push(node);
+  // `order` is also the work queue: iteration reaches the nodes pushed below.
+  const order: N[] = [start];
+  for (const node of order) {
     for (const neighbor of GL.successors(g, node)) {
       if (!visited.has(neighbor)) {
         visited.add(neighbor);
-        queue.push(neighbor);
+        order.push(neighbor);
       }
     }
   }
@@ -288,8 +281,8 @@ export function shortestPathG<G, N, E>(
   const parent = new HashMap<N, N>(eq, hash);
   const queue: N[] = [from];
 
-  while (queue.length > 0) {
-    const node = queue.shift()!;
+  // Iteration reaches the nodes pushed below.
+  for (const node of queue) {
     for (const neighbor of GL.successors(g, node)) {
       if (visited.has(neighbor)) continue;
       parent.set(neighbor, node);
@@ -340,6 +333,22 @@ export function dijkstraWithG<G, N, E, W>(
   for (const n of WGL.nodes(g)) dist.set(n, null);
   dist.set(from, identity);
 
+  // Edges leaving each node, with the node each leads to. An undirected edge
+  // leaves both of its endpoints.
+  const directed = WGL.isDirected(g);
+  const outgoing = new HashMap<N, { edge: E; neighbor: N }[]>(eq, hash);
+  const addOutgoing = (source: N, edge: E, neighbor: N): void => {
+    const list = outgoing.get(source);
+    if (list) list.push({ edge, neighbor });
+    else outgoing.set(source, [{ edge, neighbor }]);
+  };
+  for (const e of WGL.edges(g)) {
+    const source = WGL.edgeSource(e);
+    const target = WGL.edgeTarget(e);
+    addOutgoing(source, e, target);
+    if (!directed) addOutgoing(target, e, source);
+  }
+
   while (true) {
     let minNode: N | null = null;
     let minDist: W | null = null;
@@ -357,13 +366,8 @@ export function dijkstraWithG<G, N, E, W>(
     const currentDist = dist.get(minNode);
     if (currentDist === null || currentDist === undefined) continue;
 
-    for (const e of edgesFrom(g, minNode, WGL, eq)) {
-      // For an undirected graph `edgesFrom` also returns edges stored as
-      // (neighbor -> minNode); the far endpoint is then the edge's source.
-      const neighbor = eq.equals(WGL.edgeSource(e), minNode)
-        ? WGL.edgeTarget(e)
-        : WGL.edgeSource(e);
-      const weight = WGL.edgeWeight(e);
+    for (const { edge, neighbor } of outgoing.get(minNode) ?? []) {
+      const weight = WGL.edgeWeight(edge);
       const alt = monoid.combine(currentDist, weight);
       const neighborDist = dist.get(neighbor);
       if (neighborDist === undefined || neighborDist === null || ord.lessThan(alt, neighborDist)) {
@@ -378,15 +382,6 @@ export function dijkstraWithG<G, N, E, W>(
 
   const path = reconstructPathG(prev, from, to, eq);
   return { path, weight: totalWeight };
-}
-
-function edgesFrom<G, N, E>(g: G, node: N, GL: GraphLike<G, N, E>, eq: Eq<N>): E[] {
-  const result: E[] = [];
-  for (const e of GL.edges(g)) {
-    if (eq.equals(GL.edgeSource(e), node)) result.push(e);
-    if (!GL.isDirected(g) && eq.equals(GL.edgeTarget(e), node)) result.push(e);
-  }
-  return result;
 }
 
 // ============================================================================
@@ -446,10 +441,14 @@ export function sccG<G, N, E>(g: G, GL: GraphLike<G, N, E>, eq: Eq<N>, hash: Has
     }
   }
 
-  for (const n of GL.nodes(g)) {
-    if (!nodeIndex.has(n)) {
-      strongconnect(n);
-    }
+  const start = (n: N): void => {
+    if (!nodeIndex.has(n)) strongconnect(n);
+  };
+  for (const n of GL.nodes(g)) start(n);
+  // `nodes()` may leave out a node that only an edge names.
+  for (const e of GL.edges(g)) {
+    start(GL.edgeSource(e));
+    start(GL.edgeTarget(e));
   }
 
   return sccs;

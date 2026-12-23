@@ -14,6 +14,7 @@ import { Some, None, isSome } from "./option.js";
 import type { Eq, Ord, Ordering } from "../typeclasses/eq.js";
 import type { Show } from "../typeclasses/show.js";
 import type { Semigroup, Monoid } from "../typeclasses/semigroup.js";
+import { fromTheRight, withCombineMany } from "../internal/combine-many.js";
 
 // ============================================================================
 // List Type Definition
@@ -563,7 +564,9 @@ export function findIndex<A>(list: List<A>, predicate: (a: A) => boolean): Optio
  * Check if any element satisfies the predicate
  */
 export function exists<A>(list: List<A>, predicate: (a: A) => boolean): boolean {
-  return isSome(find(list, predicate));
+  // Not isSome(find(…)): a matching element may itself be null.
+  for (let c = list; c !== null; c = c.tail) if (predicate(c.head)) return true;
+  return false;
 }
 
 /**
@@ -716,6 +719,8 @@ export function getShow<A>(S: Show<A>): Show<List<A>> {
     show: (list) => `List(${toArray(list).map(S.show).join(", ")})`,
   };
 }
+
+withCombineMany(append, fromTheRight(append));
 
 /**
  * Semigroup instance for List (concatenation)

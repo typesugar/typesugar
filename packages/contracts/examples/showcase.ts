@@ -305,8 +305,9 @@ console.log("8. Proof certificates: auditable traces with steps and outcomes");
 type CompileTimeConst = Refined<number, "CompileTimeConst">;
 
 /**
- * @refinement validateExternal($)
- * @decidable runtime type
+ * No `@refinement`: a predicate may name only `$`, `${N}` and standard
+ * globals, and this type's check is a function of our own.
+ * @decidable runtime
  */
 type RuntimeOnly = Refined<string, "RuntimeOnly">;
 
@@ -396,6 +397,7 @@ function binarySearch(arr: readonly number[], target: number): number {
   return -1;
 }
 
+/** @pure */ // a contract condition may call only functions marked @pure
 function isSorted(arr: readonly number[]): boolean {
   for (let i = 1; i < arr.length; i++) {
     if (arr[i] < arr[i - 1]) return false;

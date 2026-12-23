@@ -117,8 +117,6 @@ interface FieldDecoratorMeta {
   since?: number;
   removed?: number;
   renamed?: { version: number; oldName: string };
-  defaultValue?: unknown;
-  hasDefaultValue?: boolean;
   /** The `@defaultValue(...)` argument as written (emitted as-is, so non-literal defaults work). */
   defaultValueExpr?: ts.Expression;
 }
@@ -173,8 +171,6 @@ function extractFieldDecoratorMeta(
       }
       case "defaultValue": {
         if (args[0]) {
-          meta.defaultValue = evalLiteral(args[0]);
-          meta.hasDefaultValue = true;
           meta.defaultValueExpr = args[0];
         } else {
           onError?.(dec, "@defaultValue(value) requires an argument");
@@ -210,7 +206,7 @@ export function collectFieldMeta(
       meta.since !== undefined ||
       meta.removed !== undefined ||
       meta.renamed !== undefined ||
-      meta.hasDefaultValue
+      meta.defaultValueExpr !== undefined
     ) {
       map.set(propName, meta);
     }
