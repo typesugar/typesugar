@@ -34,6 +34,8 @@ import * as ts from "typescript";
 import {
   defineExpressionMacro,
   globalRegistry,
+  isErrorType,
+  mappedTypeKeys,
   isSyntheticNode,
   MacroContext,
 } from "@typesugar/core";
@@ -123,24 +125,10 @@ const PRIMITIVE_LIKE =
   ts.TypeFlags.BooleanLike |
   ts.TypeFlags.ESSymbolLike;
 
-/**
- * Whether `type` is what the checker returns for a type it could not resolve.
- * It carries the `Any` flag, and only its intrinsic name tells it from a
- * written `any`; the public API has no test for it.
- */
-function isUnresolved(type: ts.Type): boolean {
-  return (
-    (type.flags & ts.TypeFlags.Any) !== 0 &&
-    (type as ts.Type & { intrinsicName?: string }).intrinsicName === "error"
-  );
-}
-
 /** Whether `type` maps over keys known only when a type parameter is (`Partial<T>`). */
 function hasUnknownKeys(g: Gen, type: ts.Type): boolean {
-  const mapped = (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped;
-  // Internal in TypeScript's declarations, but on the checker in every supported version.
-  const checker = g.ctx.typeChecker as ts.TypeChecker & { getIndexType(type: ts.Type): ts.Type };
-  return mapped !== 0 && isInstantiable(checker.getIndexType(type));
+  const keys = mappedTypeKeys(g.ctx.typeChecker, type);
+  return keys !== undefined && isInstantiable(keys);
 }
 
 function isInstantiable(type: ts.Type): boolean {
@@ -183,7 +171,7 @@ function hasUnresolvedBase(g: Gen, type: ts.Type): boolean {
       const bases = d.heritageClauses?.find((c) => c.token === ts.SyntaxKind.ExtendsKeyword);
       // A class extends a value, which may legitimately be `any`.
       return bases?.types.some((base) =>
-        isUnresolved(
+        isErrorType(
           g.ctx.typeChecker.getTypeAtLocation(ts.isInterfaceDeclaration(d) ? base : base.expression)
         )
       );
@@ -225,7 +213,7 @@ function classify(g: Gen, type: ts.Type, optional = false): Kind {
     t !== checker.getUndefinedType();
   if (isAbsentMarker(type)) return { k: "never" };
 
-  if (isUnresolved(type)) {
+  if (isErrorType(type)) {
     return { k: "unsupported", why: "the type could not be resolved (is its import missing?)" };
   }
   if (flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) return { k: "any" };

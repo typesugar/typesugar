@@ -210,6 +210,18 @@ export {
 
 export { getOrCreateWeak } from "./weak-cache.js";
 
+// What the checker knows and its public API doesn't tell (PEP-072)
+export {
+  arrayTypeOf,
+  booleanLiteralValue,
+  isComputedReadonly,
+  isErrorType,
+  isShortCircuitUndefined,
+  mappedTypeConstraint,
+  mappedTypeKeys,
+  typeArgumentsOfCall,
+} from "./checker-internals.js";
+
 // Files macros read during expansion (PEP-067 Wave 1)
 export { tagParts, type TagParts } from "./member-tag.js";
 export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
