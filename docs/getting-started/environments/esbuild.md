@@ -119,6 +119,10 @@ export default defineConfig(
 );
 ```
 
+For several builds, pass `withTypesugar` an array of configs. `defineConfig([withTypesugar(a),
+withTypesugar(b)])` doesn't work, because tsup calls only a function passed to `defineConfig`
+itself.
+
 ### Declarations (`dts`)
 
 tsup's `dts` step runs TypeScript over the **unexpanded** source. Names bound by a

@@ -248,7 +248,13 @@ export default defineConfig({
   `exclude`, unless an `include` pattern names `node_modules`.
 - Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are always skipped: they hold no
   code for a macro to expand.
+- Imports that ask for a file's text, URL or worker (`./user.ts?raw`, `?url`, `?worker`) are
+  always skipped.
 - `include: []` transforms nothing.
+
+In watch mode and in dev servers, an edit to the tsconfig, a config it extends or the
+typesugar config file takes effect on the next build. Restart after creating a typesugar config
+file. With `diskCache` on, also delete the cache directory after an edit to the typesugar config.
 
 **Webpack** (CommonJS config) needs `.default`:
 
@@ -285,6 +291,11 @@ export default {
   plugins: [typesugar()],
 };
 ```
+
+The plugin gives Rollup JavaScript for every TypeScript file it transforms, so don't add
+`@rollup/plugin-typescript`: it removes the types before a macro can read them. Rollup resolves
+imports as written, so name the extension (`./user.ts`, which needs `allowImportingTsExtensions` and
+`noEmit` in the tsconfig) or add `@rollup/plugin-node-resolve` with its `extensions` option. JSX is left as it is: set Rollup's `jsx` option.
 
 **Rolldown / tsdown:**
 
