@@ -3,4 +3,6 @@
 "@typesugar/transformer-core": patch
 ---
 
-Inlining an instance method no longer changes what an argument is. With `two: (x, b) => [bump(b), x]`, `inst.two(b.v, b)` read `b.v` after `bump` had changed it; it is now read first, as in the call. The same goes for a variable the body or a callback assigns. A call compiles to the same code as before where the compiler can tell that nothing writes in between: it looks into other instances' methods, functions of the same file and most built-in methods. After a call it can't look into, such as an imported function's, the argument is bound first.
+Inlining an instance method no longer changes what an argument is. With `two: (x, b) => [bump(b), x]`, `inst.two(b.v, b)` read `b.v` after `bump` had changed it; it is now read first, as in the call. The same goes for a variable the body or a callback assigns, and for an argument used as a default or a computed key in a destructuring pattern. An argument is read first when it can change and the body may call or assign something before it uses the argument. A call of another instance's method doesn't count if that method does neither, so an `Eq` built from other `Eq`s compiles to the same comparison as before.
+
+A function given as an argument keeps its own `this` and `arguments` when the body calls it inside a `function` or an object's method, and stays one function when the body hands it out more than once.

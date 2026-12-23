@@ -49,6 +49,7 @@ import { MacroContext } from "@typesugar/core";
 import {
   stripCommentsDeep,
   cloneNodeDeep,
+  assignmentTargets,
   isSyntheticNode,
   skipErasures,
   getProgramTypeRewrites,
@@ -57,7 +58,7 @@ import {
 import { HygieneContext } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
 import * as primitives from "./primitives.js";
-import { canChange, constantName, mayWrite, type InstanceMethodsOf } from "./writes.js";
+import { canChange, constantName } from "./can-change.js";
 
 // ============================================================================
 // Specialization Deduplication Cache
@@ -871,8 +872,8 @@ loadPrimitiveIntrinsicsFromReflection();
 // Known residuals (documented, not checked):
 // - A getter, or a conversion (`valueOf`) an operator runs, that has an effect
 //   is taken for a plain read, so its effect can move, repeat or not happen.
-// - What a value's type hides is not seen: a setter, or a subclass of a
-//   built-in type whose methods write.
+// - What a value's type hides is not seen: an array whose
+//   iterator writes.
 // - An effectful argument is evaluated after what the body reads before its
 //   parameter: `(o, x) => [o.v, x]` called with `(b, ++b.v)` reads `b.v`
 //   first. Evaluating every such argument first would put a `const` or a
@@ -903,15 +904,22 @@ interface WalkState {
   nonArrow: boolean;
   /** Possibly not evaluated (short-circuit RHS, ?: branch, optional chain, after an `if`). */
   cond: boolean;
+  /** The reference is what a call calls: `f` in `f(x)`. */
+  callee?: boolean;
+}
+
+interface Alternative {
+  walk(): void;
+  leaves: boolean;
 }
 
 interface WalkHooks {
   /** An identifier in a reference (read or write) position. */
   ref?(id: ts.Identifier, st: WalkState, isWrite: boolean): void;
-  /** A potentially side-effecting operation, `node`, completed (post-order). */
+  /** `node`, which can have an effect or run other code, completed (post-order). */
   effect?(st: WalkState, node: ts.Node): void;
-  /** `node` took values from an iterator, which can run code (post-order). */
-  iterate?(st: WalkState, node: ts.Node): void;
+  /** Only one of `first` and `second`, which walk them, runs. `leaves`: does nothing after them run then? */
+  either?(first: Alternative, second: Alternative): void;
   /** `this`/`super`/`arguments`/`new.target` bound to the inlined function. */
   receiver?(): void;
   /** `await`/`yield` belonging to the inlined function. */
@@ -940,6 +948,7 @@ function walkBindingName(name: ts.BindingName, st: WalkState, h: WalkHooks): voi
     h.binding?.(name.text);
     return;
   }
+  if (ts.isArrayBindingPattern(name)) h.effect?.(st, name);
   for (const element of name.elements) {
     if (ts.isBindingElement(element)) walkNode(element, st, h);
   }
@@ -972,6 +981,14 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     if (n) walkNode(n, s, h);
   };
   const condSt: WalkState = { ...st, cond: true };
+  const either = (...branches: [ts.Node, ts.Node | undefined]): void => {
+    const [first, second] = branches.map((n) => ({
+      walk: () => go(n, condSt),
+      leaves: !!n && ts.isStatement(n) && !canCompleteNormally([n]),
+    }));
+    if (h.either) h.either(first, second);
+    else for (const branch of [first, second]) branch.walk();
+  };
 
   if (ts.isTypeNode(node)) return; // erased
   if (
@@ -1027,14 +1044,13 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
   }
   if (ts.isBindingElement(node)) {
     if (node.propertyName && ts.isComputedPropertyName(node.propertyName)) go(node.propertyName);
-    walkBindingName(node.name, st, h);
     go(node.initializer, condSt);
+    walkBindingName(node.name, st, h);
     return;
   }
   if (ts.isVariableDeclaration(node) || ts.isParameter(node)) {
-    walkBindingName(node.name, st, h);
     go(node.initializer);
-    if (ts.isArrayBindingPattern(node.name)) h.iterate?.(st, node);
+    walkBindingName(node.name, st, h);
     return;
   }
   if (ts.isCatchClause(node)) {
@@ -1049,7 +1065,7 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
   if (ts.isBreakStatement(node) || ts.isContinueStatement(node)) return;
   if (ts.isSpreadElement(node)) {
     go(node.expression);
-    h.iterate?.(st, node);
+    h.effect?.(st, node);
     return;
   }
   if (ts.isJsxAttribute(node)) {
@@ -1065,6 +1081,15 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
       return;
     }
     if (isAssignmentOperatorKind(op)) {
+      if (ts.isArrayLiteralExpression(node.left) || ts.isObjectLiteralExpression(node.left)) {
+        // A pattern's defaults and computed keys are evaluated after the
+        // value, with assignments and an iterator's steps between them.
+        go(node.right);
+        h.effect?.(st, node);
+        for (const t of assignmentTargets(node)) if (ts.isIdentifier(t)) h.ref?.(t, st, true);
+        go(node.left);
+        return;
+      }
       if (ts.isIdentifier(node.left)) {
         h.ref?.(node.left, st, true);
       } else {
@@ -1080,8 +1105,7 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
   }
   if (ts.isConditionalExpression(node)) {
     go(node.condition);
-    go(node.whenTrue, condSt);
-    go(node.whenFalse, condSt);
+    either(node.whenTrue, node.whenFalse);
     return;
   }
   if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
@@ -1102,7 +1126,7 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     return;
   }
   if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-    go(node.expression);
+    go(node.expression, ts.isIdentifier(node.expression) ? { ...st, callee: true } : st);
     const argSt = ts.isOptionalChain(node) ? condSt : st;
     for (const a of node.arguments ?? []) go(a, argSt);
     h.effect?.(st, node);
@@ -1127,8 +1151,7 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
   }
   if (ts.isIfStatement(node)) {
     go(node.expression);
-    go(node.thenStatement, condSt);
-    go(node.elseStatement, condSt);
+    either(node.thenStatement, node.elseStatement);
     return;
   }
   if (ts.isBlock(node)) {
@@ -1137,11 +1160,25 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
       go(stmt, s);
       if (ts.isIfStatement(stmt)) s = { ...s, cond: true };
     }
+    // Leaving the block disposes of what it holds.
+    if (node.statements.some(isUsingStatement)) h.effect?.(st, node);
+    return;
+  }
+  if (ts.isForOfStatement(node) || ts.isForInStatement(node)) {
+    go(node.expression);
+    h.effect?.(st, node);
+    for (const t of assignmentTargets(node)) if (ts.isIdentifier(t)) h.ref?.(t, st, true);
+    go(node.initializer);
+    go(node.statement);
     return;
   }
   ts.forEachChild(node, (child) => {
     walkNode(child, st, h);
   });
+}
+
+function isUsingStatement(s: ts.Statement): boolean {
+  return ts.isVariableStatement(s) && (s.declarationList.flags & ts.NodeFlags.Using) !== 0;
 }
 
 const TOP_LEVEL_STATE: WalkState = { nestedFn: false, nonArrow: false, cond: false };
@@ -1240,6 +1277,13 @@ export function methodDependsOnReceiver(methodNode: ts.Node): boolean {
   for (const p of fn.parameters) walkNode(p, TOP_LEVEL_STATE, hooks);
   if (fn.body) walkNode(fn.body, TOP_LEVEL_STATE, hooks);
   return depends;
+}
+
+/** Does this function use the `this` or `arguments` of where it is written? */
+function usesReceiver(fn: ts.Node): boolean {
+  let uses = false;
+  walkNode(fn, TOP_LEVEL_STATE, { receiver: () => (uses = true) });
+  return uses;
 }
 
 type ArgClass = "literal" | "pure" | "stable" | "effectful";
@@ -1352,6 +1396,8 @@ interface RefEvent {
   kind: "ref";
   param: number;
   nested: boolean;
+  nonArrow: boolean;
+  callee: boolean;
   cond: boolean;
 }
 interface EffectEvent {
@@ -1359,40 +1405,102 @@ interface EffectEvent {
 }
 
 /**
- * Can one of the body's first `count` operations with an effect write to what
- * an argument reads? Taking values from an iterator is one. They are counted in
- * evaluation order, nested functions left out: the body that is inlined is a
- * copy, and no step before substitution adds an operation or takes one away.
+ * Can the body's `index`-th operation with an effect write to what an argument
+ * reads? They are counted as {@link walkNode} gives them, nested functions
+ * left out: the body that is inlined is a copy, and no step before
+ * substitution adds an operation or takes one away.
  */
-type WritesWithin = (count: number) => boolean;
+type WritesAt = (index: number) => boolean;
 
-/** Read from the method's declaration, where the checker knows what each name is. */
+/**
+ * Any operation can, except a call of a known instance's method that has none
+ * that can (most instances are built from others), and spreading an array.
+ * Read from the method's declaration, where the checker knows what each name
+ * is.
+ */
 function writesOf(
   ctx: MacroContext,
   method: ts.Node,
-  callArgs: readonly ts.Expression[],
-  methodsOf: InstanceMethodsOf | undefined
-): WritesWithin {
-  const fn = asInlineableFunction(method);
-  let operations: ts.Node[] | undefined;
-  let checked = 0;
-  let writes = false;
-  return (count) => {
-    if (!operations) {
-      const found: ts.Node[] = (operations = []);
-      if (fn?.body) {
-        const operation = (st: WalkState, node: ts.Node): void => {
-          if (!st.nestedFn) found.push(node);
-        };
-        walkNode(fn.body, TOP_LEVEL_STATE, { effect: operation, iterate: operation });
-      }
+  methodsOf: InlineOptions["methodsOf"]
+): WritesAt {
+  let known = methodWrites.get(ctx);
+  if (!known) methodWrites.set(ctx, (known = new Map()));
+  const answers = known;
+  const canWrite = (operation: ts.Node): boolean => {
+    if (ts.isSpreadElement(operation)) return !isArray(ctx, operation.expression);
+    const callee = ts.isCallExpression(operation) && skipErasures(operation.expression);
+    if (!callee || !ts.isPropertyAccessExpression(callee) || isSyntheticNode(callee)) return true;
+    const receiver = skipErasures(callee.expression);
+    const called = ts.isIdentifier(receiver)
+      ? methodsOf?.(receiver)?.methods.get(callee.name.text)
+      : undefined;
+    const fn = called && (called.declaration ?? called.node);
+    if (!fn) return true;
+    let answer = answers.get(fn);
+    if (answer === undefined) {
+      // Until there is an answer: a method that can reach itself is not followed.
+      answers.set(fn, true);
+      answers.set(fn, (answer = operationsOf(fn, true)?.some(canWrite) ?? true));
     }
-    for (; checked < count && !writes; checked++) {
-      const operation = operations[checked];
-      writes = !fn || !operation || mayWrite(ctx, operation, { fn, args: callArgs }, methodsOf);
-    }
-    return writes;
+    return answer;
   };
+  let operations: readonly ts.Node[] | undefined;
+  const writes: boolean[] = [];
+  return (index) => {
+    operations ??= operationsOf(method, false) ?? [];
+    return (writes[index] ??= index >= operations.length || canWrite(operations[index]));
+  };
+}
+
+/** Follows a walk over the body: has something run by now that can write? */
+class WriteTracker {
+  written = false;
+  private operations = 0;
+  constructor(private readonly writesAt: WritesAt) {}
+
+  readonly hooks: Pick<WalkHooks, "effect" | "either"> = {
+    effect: (st) => {
+      if (!st.nestedFn && this.writesAt(this.operations++)) this.written = true;
+    },
+    either: (first, second) => {
+      const before = this.written;
+      let after = before;
+      for (const branch of [first, second]) {
+        this.written = before;
+        branch.walk();
+        if (!branch.leaves) after ||= this.written;
+      }
+      this.written = after;
+    },
+  };
+}
+
+/** Spreading an array only reads it; another iterable can run code. */
+function isArray(ctx: MacroContext, e: ts.Expression): boolean {
+  const { typeChecker } = ctx as Partial<MacroContext>;
+  if (!typeChecker || isSyntheticNode(e)) return false;
+  const type = typeChecker.getTypeAtLocation(e);
+  return typeChecker.isArrayType(type) || typeChecker.isTupleType(type);
+}
+
+/** Per context (one per file): can calling this instance method write? */
+const methodWrites = new WeakMap<MacroContext, Map<ts.Node, boolean>>();
+
+/** The operations with an effect that a call of `method` runs; undefined for a body not understood. */
+function operationsOf(method: ts.Node, withParameters: boolean): ts.Node[] | undefined {
+  const fn = asInlineableFunction(method);
+  if (!fn?.body || fn.asteriskToken) return undefined;
+  const found: ts.Node[] = [];
+  let understood = true;
+  const hooks: WalkHooks = {
+    effect: (st, node) => {
+      if (!st.nestedFn) found.push(node);
+    },
+    unsupported: () => (understood = false),
+  };
+  if (withParameters) for (const p of fn.parameters) walkNode(p, TOP_LEVEL_STATE, hooks);
+  walkNode(fn.body, TOP_LEVEL_STATE, hooks);
+  return understood ? found : undefined;
 }
 
 /**
@@ -1404,21 +1512,17 @@ function argumentsReadLate(
   body: ts.Node,
   names: readonly string[],
   callArgs: readonly ts.Expression[],
-  writesWithin: WritesWithin
+  writesAt: WritesAt
 ): Set<number> {
   const late = new Set<number>();
-  let operations = 0;
-  const operation = (st: WalkState): void => {
-    if (!st.nestedFn) operations++;
-  };
+  const changing = callArgs.map((a) => classifyArgument(a) === "stable" && canChange(ctx, a));
+  if (!changing.includes(true)) return late;
+  const tracker = new WriteTracker(writesAt);
   walkNode(body, TOP_LEVEL_STATE, {
-    effect: operation,
-    iterate: operation,
+    ...tracker.hooks,
     ref: (id) => {
       const i = names.indexOf(id.text);
-      if (operations === 0 || i < 0 || late.has(i)) return;
-      if (classifyArgument(callArgs[i]) !== "stable" || !canChange(ctx, callArgs[i])) return;
-      if (writesWithin(operations)) late.add(i);
+      if (changing[i] && tracker.written) late.add(i);
     },
   });
   return late;
@@ -1434,7 +1538,7 @@ function checkInlineSafety(
   fn: InlineableFunction,
   body: ts.Node,
   callArgs: readonly ts.Expression[],
-  writesWithin: WritesWithin
+  writesAt: WritesAt
 ): string[] | undefined {
   if (methodDependsOnReceiver(fn)) return undefined;
 
@@ -1452,18 +1556,17 @@ function checkInlineSafety(
   let unsafe = false;
   let operations = 0;
   walkNode(body, TOP_LEVEL_STATE, {
-    iterate: (st) => {
-      if (!st.nestedFn && writesWithin(++operations)) events.push({ kind: "effect" });
-    },
     ref: (id, st, isWrite) => {
       const i = paramIndex.get(id.text);
       if (i === undefined) return;
       if (isWrite) unsafe = true;
-      events.push({ kind: "ref", param: i, nested: st.nestedFn, cond: st.cond });
+      const { nestedFn: nested, nonArrow, callee = false, cond } = st;
+      events.push({ kind: "ref", param: i, nested, nonArrow, callee, cond });
     },
-    effect: (st) => {
+    effect: (st, node) => {
       if (st.nestedFn) return;
-      operations++;
+      const index = operations++;
+      if (ts.isSpreadElement(node) && !writesAt(index)) return;
       events.push({ kind: "effect" });
     },
     binding: (n) => bound.add(n),
@@ -1481,7 +1584,7 @@ function checkInlineSafety(
   const argIdents = new Set<string>();
   for (const a of callArgs) collectIdentifierTexts(a, argIdents);
   for (const n of argIdents) if (bound.has(n)) return undefined;
-  if (argumentsReadLate(ctx, body, names, callArgs, writesWithin).size > 0) return undefined;
+  if (argumentsReadLate(ctx, body, names, callArgs, writesAt).size > 0) return undefined;
 
   const classes = callArgs.map(classifyArgument);
   const refsOf = (i: number): number[] =>
@@ -1495,6 +1598,10 @@ function checkInlineSafety(
     if (cls === "literal") continue;
     if (cls === "pure") {
       if (refs.length > 1) return undefined;
+      // In a nested function: made again each time that runs, and bound to
+      // that function's own `this` and `arguments`.
+      if (refs.some((r) => r.nested && !r.callee)) return undefined;
+      if (refs.some((r) => r.nonArrow) && usesReceiver(callArgs[i])) return undefined;
       continue;
     }
     if (cls === "stable") {
@@ -1564,6 +1671,12 @@ function checkInlineSafety(
 // renamed to fresh names first, so an initializer's identifiers can never be
 // mistaken for a remaining parameter (`add({ x: b.x }, a)` with params
 // `a, b`).
+
+/**
+ * The values that projection gave a parameter of their own only because the
+ * body reads them too late.
+ */
+const boundBecauseLate = new WeakSet<ts.Expression>();
 
 function isEffectFreeInitializer(e: ts.Expression): boolean {
   e = unwrapParens(e);
@@ -1778,7 +1891,7 @@ function projectObjectLiteralArguments(
   body: ts.Node,
   callArgs: readonly ts.Expression[],
   options: InlineOptions | undefined,
-  writesWithin: WritesWithin
+  writesAt: WritesAt
 ): { fn: ts.ArrowFunction; args: ts.Expression[] } | undefined {
   if (typeof (ctx as Partial<MacroContext>).generateUniqueName !== "function") return undefined;
   const names: string[] = [];
@@ -1848,14 +1961,10 @@ function projectObjectLiteralArguments(
   const bound = new Set<string>();
   // The initializers that would be read too late (see argumentsReadLate).
   const late = new Set<ts.Expression>();
-  let operations = 0;
-  const operation = (st: WalkState): void => {
-    if (!st.nestedFn) operations++;
-  };
+  const tracker = new WriteTracker(writesAt);
   let unsafe = false;
   walkNode(body, TOP_LEVEL_STATE, {
-    effect: operation,
-    iterate: operation,
+    ...tracker.hooks,
     ref: (id, st) => {
       const i = paramIndex.get(id.text);
       if (i === undefined || !projectable[i]) return;
@@ -1866,8 +1975,7 @@ function projectObjectLiteralArguments(
       }
       reads[i].set(use.prop, (reads[i].get(use.prop) ?? 0) + 1);
       const init = literalProps[i]!.get(use.prop)!;
-      if (operations === 0 || late.has(init) || !canChange(ctx, init)) return;
-      if (writesWithin(operations)) late.add(init);
+      if (tracker.written && canChange(ctx, init)) late.add(init);
     },
     binding: (n) => bound.add(n),
     unsupported: () => (unsafe = true),
@@ -1911,7 +2019,10 @@ function projectObjectLiteralArguments(
       tempOf.set(key, temp);
       const value = cloneNodeDeep(withoutParens(init));
       if (options?.hoistConst) options.hoistConst(temp, value);
-      else temps.push({ name: temp, init: value });
+      else {
+        temps.push({ name: temp, init: value });
+        if (late.has(init)) boundBecauseLate.add(value);
+      }
     }
     return f.createIdentifier(temp.text);
   };
@@ -2130,13 +2241,8 @@ export function inlineMethod(
 ): ts.Expression | undefined {
   if (!method.node) return undefined;
   if (readsOpaqueMember(ctx, method.declaration ?? method.node)) return undefined;
-  const writesWithin = writesOf(
-    ctx,
-    method.declaration ?? method.node,
-    callArgs,
-    options?.methodsOf
-  );
-  return inlineFromNode(ctx, method.node, callArgs, options, writesWithin);
+  const writesAt = writesOf(ctx, method.declaration ?? method.node, options?.methodsOf);
+  return inlineFromNode(ctx, method.node, callArgs, options, writesAt);
 }
 
 /** Per program: the method bodies {@link readsOpaqueMember} has looked at. */
@@ -2278,8 +2384,7 @@ export function inlineMethodAsStatements(
       structural = true;
       return;
     }
-    // Writes walkNode doesn't report as such: `for (p of ...)`, `for (p in
-    // ...)`, and destructuring assignment `[p] = ...` / `({ p } = ...)`.
+    // Patterns and loops that assign, which statements can't take over as they are.
     if (
       (ts.isForOfStatement(n) || ts.isForInStatement(n)) &&
       !ts.isVariableDeclarationList(n.initializer)
@@ -2466,11 +2571,11 @@ function canCompleteNormally(statements: readonly ts.Statement[]): boolean {
 /** How {@link inlineMethod} may bind a value it must not compute twice. */
 export interface InlineOptions {
   /**
-   * The methods of the instance that a name in the source refers to. The body
-   * of a method called there says whether the call can write to an argument;
-   * without this, any such call is taken to.
+   * The methods of the instance that a name in the source refers to. Whether
+   * a call of one can write to an argument is read from its body; without
+   * this, any call is taken to.
    */
-  methodsOf?: InstanceMethodsOf;
+  methodsOf?: (name: ts.Identifier) => DictMethodMap | undefined;
   /**
    * Declare `const <name> = <init>;` just before the statement the call is
    * in, which the caller has checked evaluates the call unconditionally,
@@ -2484,9 +2589,9 @@ export interface InlineOptions {
    * `mk() + mk()`): the caller has checked that nothing at all in the
    * statement is evaluated before the call, not even a read of mutable state
    * (a `let`, a property). Without it, only effect-free values (a projected
-   * literal's reread property, an argument read too late) are hoisted, and an effectful argument the
-   * body can't take directly makes the call an IIFE, which evaluates it in
-   * place, after whatever the statement read first.
+   * literal's reread property, an argument read too late) are hoisted, and an
+   * effectful argument the body can't take directly makes the call an IIFE,
+   * which evaluates it in place, after whatever the statement read first.
    */
   hoistEffects?: boolean;
 }
@@ -2499,7 +2604,7 @@ function inlineFromNode(
   methodNode: ts.Expression | ts.Node,
   callArgs: ts.Expression[],
   options: InlineOptions | undefined,
-  writesWithin: WritesWithin
+  writesAt: WritesAt
 ): ts.Expression | undefined {
   const fn = asInlineableFunction(methodNode);
   const body = fn?.body;
@@ -2519,7 +2624,7 @@ function inlineFromNode(
   // Default / rest / destructured parameters: rewritten to plain ones with
   // equivalent arguments when that is exact, then inlined by the rules below.
   const normalized = normalizeParameterShapes(ctx, fn, body, callArgs);
-  if (normalized) return inlineFromNode(ctx, normalized.fn, normalized.args, options, writesWithin);
+  if (normalized) return inlineFromNode(ctx, normalized.fn, normalized.args, options, writesAt);
   // A `this` parameter normalization couldn't drop (extra arguments, say)
   // would misalign every rule below, which map parameters to arguments by
   // index; the IIFE drops it and evaluates every argument.
@@ -2531,10 +2636,10 @@ function inlineFromNode(
   // `add(add(a, b), c)`, whose inner call inlined to `{ x: ..., y: ... }`):
   // read each property's initializer directly instead of building the object
   // and applying the method as an IIFE (see projectObjectLiteralArguments).
-  const projected = projectObjectLiteralArguments(ctx, fn, body, callArgs, options, writesWithin);
-  if (projected) return inlineFromNode(ctx, projected.fn, projected.args, options, writesWithin);
+  const projected = projectObjectLiteralArguments(ctx, fn, body, callArgs, options, writesAt);
+  if (projected) return inlineFromNode(ctx, projected.fn, projected.args, options, writesAt);
 
-  let names = checkInlineSafety(ctx, fn, body, callArgs, writesWithin);
+  let names = checkInlineSafety(ctx, fn, body, callArgs, writesAt);
   if (!names && options?.hoistConst) {
     // In statement position, the arguments direct substitution can't take
     // (`mk() + mk()`: each read twice) are evaluated, in order, into `const`s
@@ -2547,7 +2652,7 @@ function inlineFromNode(
       body,
       callArgs,
       options.hoistEffects ?? false,
-      writesWithin
+      writesAt
     );
     if (hoisted) {
       for (const h of hoisted.consts) options.hoistConst(h.name, h.init);
@@ -2560,7 +2665,21 @@ function inlineFromNode(
   // body as an IIFE instead — the arguments are evaluated exactly once, in
   // order, into the body's own parameter scope, which is exactly the call's
   // semantics without the dictionary lookup.
-  if (!names) return isInlineableShape(fn.body) ? applyAsIIFE(ctx, fn, callArgs) : undefined;
+  if (!names) {
+    if (!isInlineableShape(body)) return undefined;
+    // Where the only reason is an argument read too late, just that one is
+    // bound. The others stay where the body uses them, so that a function's
+    // parameters and a literal get their types from there.
+    const inTime = callArgs.map((a) =>
+      boundBecauseLate.has(a) ? constantName(ctx.factory.createIdentifier("")) : a
+    );
+    const bound =
+      checkInlineSafety(ctx, fn, body, inTime, () => false) &&
+      hoistArguments(ctx, fn, body, callArgs, true, writesAt);
+    return bound && bound.consts.length < callArgs.length
+      ? applyToBound(ctx, body, bound)
+      : applyAsIIFE(ctx, fn, callArgs);
+  }
 
   // Strip comments from the template body to prevent the printer from emitting
   // stray comments (e.g. JSDoc from the typeclass definition) into inlined code.
@@ -2630,7 +2749,7 @@ function hoistArguments(
   body: ts.Node,
   callArgs: readonly ts.Expression[],
   hoistEffects: boolean,
-  writesWithin: WritesWithin
+  writesAt: WritesAt
 ):
   | {
       args: ts.Expression[];
@@ -2648,7 +2767,7 @@ function hoistArguments(
   if (last >= 0 && !hoistEffects) return undefined;
   const parameters = fn.parameters.map((p) => (ts.isIdentifier(p.name) ? p.name.text : ""));
   if (parameters.length !== callArgs.length) return undefined;
-  const late = argumentsReadLate(ctx, body, parameters, callArgs, writesWithin);
+  const late = argumentsReadLate(ctx, body, parameters, callArgs, writesAt);
   if (last < 0 && late.size === 0) return undefined;
   const consts: { name: ts.Identifier; init: ts.Expression }[] = [];
   const args = callArgs.map((a, i) => {
@@ -2659,8 +2778,43 @@ function hoistArguments(
     consts.push({ name, init: cloneNodeDeep(withoutParens(a)) });
     return constantName(ctx.factory.createIdentifier(name.text));
   });
-  const names = checkInlineSafety(ctx, fn, body, args, writesWithin);
+  const names = checkInlineSafety(ctx, fn, body, args, writesAt);
   return names ? { args, consts, names } : undefined;
+}
+
+/** `((arg0) => <body>)(a0)`: the body applied to the arguments that {@link hoistArguments} bound. */
+function applyToBound(
+  ctx: MacroContext,
+  body: ts.Node,
+  { args, consts, names }: NonNullable<ReturnType<typeof hoistArguments>>
+): ts.Expression {
+  const f = ctx.factory;
+  return applyArrow(
+    ctx,
+    undefined,
+    consts.map((c) => f.createParameterDeclaration(undefined, undefined, c.name)),
+    substituteParamRefs(ctx, stripCommentsDeep(cloneNodeDeep(body)), names, args) as ts.ConciseBody,
+    consts.map((c) => c.init)
+  );
+}
+
+function applyArrow(
+  ctx: MacroContext,
+  modifiers: ts.Modifier[] | undefined,
+  params: ts.ParameterDeclaration[],
+  body: ts.ConciseBody,
+  args: readonly ts.Expression[]
+): ts.Expression {
+  const f = ctx.factory;
+  const arrow = f.createArrowFunction(
+    modifiers,
+    undefined,
+    params,
+    undefined,
+    f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+    ts.isObjectLiteralExpression(body) ? f.createParenthesizedExpression(body) : body
+  );
+  return f.createCallExpression(f.createParenthesizedExpression(arrow), undefined, args);
 }
 
 /** Expression body, or a block simple enough to inline/flatten (no loops, try, …). */
@@ -2696,22 +2850,13 @@ function applyAsIIFE(
         p.initializer ? cloneNodeDeep(p.initializer) : undefined
       )
     );
-  const body = stripCommentsDeep(cloneNodeDeep(fn.body));
-  const arrow = f.createArrowFunction(
+  return applyArrow(
+    ctx,
     fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
       ? [f.createModifier(ts.SyntaxKind.AsyncKeyword)]
       : undefined,
-    undefined,
     params,
-    undefined,
-    f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-    ts.isBlock(body) || !ts.isObjectLiteralExpression(body)
-      ? (body as ts.ConciseBody)
-      : f.createParenthesizedExpression(body)
-  );
-  return f.createCallExpression(
-    f.createParenthesizedExpression(arrow),
-    undefined,
+    stripCommentsDeep(cloneNodeDeep(fn.body)),
     callArgs.map((a) => cloneNodeDeep(a))
   );
 }

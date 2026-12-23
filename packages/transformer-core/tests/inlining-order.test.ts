@@ -22,6 +22,8 @@ interface Case {
   result: unknown;
   /** The source means something else until it is transformed (an operator). */
   onlyTransformed?: boolean;
+  /** The output has no type error, as the source has none. */
+  typed?: boolean;
   /** Texts the output has from `result` on, and texts it doesn't have. */
   has?: string[];
   hasNot?: string[];
@@ -37,6 +39,11 @@ const instance = (type: string, body: string): string =>
   /** @impl Has<number> */
   const has: Has = { f: ${body} };
 `;
+
+const POKE = `const poke = (o: Box): { a?: number } => { o.v = 9; return {}; };
+`;
+const LOG = `export type Level = "info" | "map";
+export const log = (level: Level): string => level;`;
 
 const readLate: Record<string, Case> = {
   "a property read after a call that writes it": {
@@ -200,6 +207,11 @@ const readLate: Record<string, Case> = {
       export const result = has.f({ p: from }, b.v);`,
     result: [1, 1],
   },
+  "written in one branch, read after both": {
+    source: `${BOX}${instance("(c: boolean, x: number, o: Box): number", "(c, x, o) => { if (c) { if (++o.v > 100) return 5; } else return 7; return x; }")}
+      export const result = [has.f(true, b.v, b), has.f(false, b.v, b)];`,
+    result: [1, 7],
+  },
   "written by a function with a built-in's type": {
     source: `${BOX}${instance("(g: typeof Math.abs, x: number): number[]", "(g, x) => [g(1), x]")}
       export const result = has.f((n) => (b.v = n + 7), b.v);`,
@@ -272,6 +284,110 @@ const readLate: Record<string, Case> = {
       export const change = () => { n = 2; };`,
     result: [1, 2],
   },
+  "in the right operand of an operator, after the left one's method": {
+    source: `import type { Numeric } from "@typesugar/std";
+      import "@typesugar/std/syntax/numeric/ops";
+      interface Box { v: number }
+      const one: Box = { v: 1 };
+      const holder = { box: { v: 4 } };
+      const load = () => { holder.box = { v: 100 }; return 0; };
+      /** @impl Numeric<Box> */
+      const numericBox = { add: (x, y) => ({ v: load() + x.v + y.v }) } as Numeric<Box>;
+      export const result = (one + one) + (one + holder.box);`,
+    result: { v: 103 },
+    onlyTransformed: true,
+    hasNot: ["numericBox.add("],
+  },
+  "as the default of a destructured property": {
+    source: `${BOX}${POKE}${instance("(x: number, o: Box): number", "(x, o) => { const { a = x } = poke(o); return a; }")}
+      export const result = has.f(b.v, b);`,
+    result: 1,
+  },
+  "as a default in a nested pattern with its own default": {
+    source: `${BOX}${POKE}${instance("(x: number, o: Box): number", "(x, o) => { const { p: { a = x } = poke(o) } = {} as { p?: { a?: number } }; return a; }")}
+      export const result = has.f(b.v, b);`,
+    result: 1,
+  },
+  "as the default of an array's element": {
+    source: `${BOX}function* writer(): Generator<number> { b.v = 9; }
+      const from = writer();
+      ${instance("(x: number, g: Iterable<number>): number", "(x, g) => { const [a = x] = g; return a; }")}
+      export const result = has.f(b.v, from);`,
+    result: 1,
+  },
+  "as a computed key of a pattern": {
+    source: `${BOX}const poke = (o: Box): Record<number, string> => { o.v = 9; return { 1: "one", 9: "nine" }; };
+      ${instance("(x: number, o: Box): string", "(x, o) => { const { [x]: a } = poke(o); return a; }")}
+      export const result = has.f(b.v, b);`,
+    result: "one",
+  },
+  "with an effect, as a computed key of a pattern": {
+    source: `${BOX}const poke = (o: Box): Record<number, string> => { o.v *= 10; return { 2: "two", 11: "eleven" }; };
+      ${instance("(x: number, o: Box): string", "(x, o) => { const { [x]: a } = poke(o); return a; }")}
+      export const result = has.f(bump(b), b);`,
+    result: "two",
+  },
+  "a property of an object literal, as a default": {
+    source: `${BOX}${POKE}${instance("(p: { n: number }, o: Box): number", "(p, o) => { const { a = p.n } = poke(o); return a; }")}
+      export const result = has.f({ n: b.v }, b);`,
+    result: 1,
+  },
+  "as a default in a pattern that is assigned": {
+    source: `${BOX}${POKE}const to: Box = { v: 0 };
+      ${instance("(x: number, o: Box, t: Box): number", "(x, o, t) => (({ a: t.v = x } = poke(o)), t.v)")}
+      export const result = has.f(b.v, b, to);`,
+    result: 1,
+  },
+  "a global of the standard library": {
+    source: `const page = globalThis as unknown as { scrollY: number };
+      page.scrollY = 1;
+      const down = () => { page.scrollY = 5; return 0; };
+      ${instance("(x: number): number[]", "(x) => [down(), x]")}
+      export const result = has.f(scrollY);`,
+    result: [0, 1],
+  },
+  "written by a setter in the body": {
+    source: `${BOX}${instance("(x: number, o: Box): number", "(x, o) => { const view = { set v(n: number) { o.v = n; } }; view.v = 7; return x; }")}
+      export const result = has.f(b.v, b);`,
+    result: 1,
+  },
+  "beside a callback, which keeps its parameter's type": {
+    source: `import { log } from "./other.js";
+      interface Mapper<F> { map<A, B>(xs: A[], f: (a: A) => B): B[] }
+      /** @impl Mapper<Array> */
+      const arr: Mapper<unknown> = { map: (xs, f) => { log("map"); return xs.map(f); } };
+      const state = { items: [1, 2] };
+      export const result = arr.map(state.items, (n) => n + 1);`,
+    other: LOG,
+    result: [2, 3],
+    typed: true,
+    hasNot: ["arr.map("],
+  },
+  "beside a literal, which keeps its type": {
+    source: `import { log, type Level } from "./other.js";
+      ${BOX}${instance("(level: Level, x: number): unknown[]", "(level, x) => [log(level), x]")}
+      export const result = has.f("info", b.v);`,
+    other: LOG,
+    result: ["info", 1],
+    typed: true,
+    hasNot: ["has.f("],
+  },
+  "beside a literal that the body compares, with an effect of its own": {
+    source: `${instance("(x: number, base: number): number", "(x, base) => (base === 10 ? x + x : x * base)")}
+      const three = () => 3;
+      export const result = [has.f(three(), 2)];`,
+    result: [6],
+    typed: true,
+  },
+  "beside a callback, in an object literal": {
+    source: `import { log } from "./other.js";
+      ${BOX}${instance("(p: { n: number }, g: (n: number) => number): unknown[]", '(p, g) => [log("info"), g(p.n)]')}
+      export const result = has.f({ n: b.v + 1 }, (n) => n * 2);`,
+    other: LOG,
+    result: ["info", 4],
+    typed: true,
+    hasNot: ["has.f("],
+  },
 };
 
 const keptDirect: Record<string, Case> = {
@@ -287,39 +403,52 @@ const keptDirect: Record<string, Case> = {
     result: true,
     has: ["one.at.x === two.at.x && one.at.y === two.at.y"],
   },
-  "built-in methods that only read": {
-    source: `interface Money { amount: number; code: string }
-      ${instance("(m: Money, xs: string[]): string", '(m, xs) => m.amount.toFixed(2) + xs.map((x) => x.trim()).join("") + m.code')}
-      const item = { price: { amount: 1, code: "AUD" }, tags: [" a", "b "] };
-      export const result = has.f(item.price, item.tags);`,
-    result: "1.00abAUD",
-    has: ['item.price.amount.toFixed(2) + item.tags.map(x => x.trim()).join("") + item.price.code'],
+  "a read in one branch, and a call in the other": {
+    source: `type Opt = { some: true; value: number } | { some: false };
+      interface Has { fold(o: Opt, f: () => string, g: (n: number) => string): string; or(o: Opt, d: () => number): number }
+      /** @impl Has<number> */
+      const has: Has = {
+        fold: (o, f, g) => (!o.some ? f() : g(o.value)),
+        or: (o, d) => { if (!o.some) return d(); return o.value; },
+      };
+      const state: { opt: Opt } = { opt: { some: true, value: 3 } };
+      export const result = [has.fold(state.opt, () => "none", (n) => n.toFixed(1)), has.or(state.opt, () => 0)];`,
+    result: ["3.0", 3],
+    typed: true,
+    has: ["!state.opt.some ?"],
+    hasNot: ["(state.opt)", "has."],
   },
-  "built-in functions to which a package adds methods": {
-    source: `import type { Show } from "@typesugar/std";
-      ${BOX}${instance("(x: number, y: number, ys: number[]): unknown[]", "(x, y, ys) => [String(y), new Date(y).getTime(), new Map([[y, y]]).size, ys.map(String), x]")}
-      const all = [4];
-      export const result = has.f(b.v, 3, all);`,
-    result: ["3", 3, 1, ["4"], 1],
-    has: ["[String(3), new Date(3).getTime(), new Map([[3, 3]]).size, all.map(String), b.v]"],
-  },
-  "values held by arrays and maps": {
-    source: `const keysOf = (m: Map<string, number>) => { let t = ""; for (const [k] of m) t += k; return t; };
-      ${instance("(xs: number[], m: Map<string, number>): unknown[]", "(xs, m) => [...xs, ...m.values(), Math.max(...xs), keysOf(m), xs.length]")}
-      const holder = { xs: [1, 2], m: new Map([["a", 3]]) };
-      export const result = has.f(holder.xs, holder.m);`,
-    result: [1, 2, 3, 2, "a", 2],
-    has: [
-      "[...holder.xs, ...holder.m.values(), Math.max(...holder.xs), keysOf(holder.m), holder.xs.length]",
+  "arrays that the body spreads": {
+    source: `${instance("(xs: number[], ys: number[]): number[]", "(xs, ys) => [...xs, ...ys]")}
+      const make = () => [3];
+      const holder = { xs: [1, 2] };
+      export const result = [has.f(holder.xs, holder.xs), has.f(holder.xs, make())];`,
+    result: [
+      [1, 2, 1, 2],
+      [1, 2, 3],
     ],
+    has: ["[...holder.xs, ...holder.xs]", "[...holder.xs, ...make()]"],
   },
-  "functions of the file that only read": {
-    source: `${BOX}const twice = (n: number) => { let out = n; out += n; return out; };
-      ${instance("(o: Box): number[]", "(o) => [twice(o.v), o.v]")}
-      const holder = { box: b };
-      export const result = has.f(holder.box);`,
-    result: [2, 1],
-    has: ["[twice(holder.box.v), holder.box.v]"],
+};
+
+const functionArgument: Record<string, Case> = {
+  "keeps its `this` in a method of the body's object": {
+    source: `${instance("(x: number, g: () => number): number", "(x, g) => ({ q: 100, run() { return g(); } }).run() + x")}
+      class Holder { q = 5; one() { return 1; } go() { return [has.f(this.one(), () => this.q), has.f(1, () => this.q)]; } }
+      export const result = new Holder().go();`,
+    result: [6, 6],
+  },
+  "keeps its `arguments` in a function of the body": {
+    source: `${instance("(g: (n: number) => number): number[]", "(g) => [1].map(function (k) { return g(k); })")}
+      function go(..._all: number[]) { return has.f((n) => arguments.length + n); }
+      export const result = go(1, 2, 3, 4, 5);`,
+    result: [6],
+  },
+  "is one function, however often the body gives it": {
+    source: `${instance("(g: () => number): (() => number)[]", "(g) => [1, 2].map(() => g)")}
+      const made = has.f(() => 1);
+      export const result = made[0] === made[1];`,
+    result: true,
   },
 };
 
@@ -372,6 +501,7 @@ const changedInstance: Record<string, Case> = {
 const groups: Record<string, Record<string, Case>> = {
   "an argument the body reads after it is written": readLate,
   "an ordinary call is substituted as it was": keptDirect,
+  "a function given as an argument": functionArgument,
   "an instance that changes": changedInstance,
 };
 const cases = Object.values(groups).flatMap((group) => Object.values(group));
@@ -419,6 +549,14 @@ function run(main: string, other: string | undefined): unknown {
   return load(main).result;
 }
 
+function typeErrors(code: string, fileName: string): string[] {
+  fs.writeFileSync(fileName, code);
+  const output = ts.createProgram([fileName], program.getCompilerOptions(), undefined, program);
+  return output
+    .getSemanticDiagnostics(output.getSourceFile(fileName))
+    .map((d) => ts.flattenDiagnosticMessageText(d.messageText, " "));
+}
+
 describe.each(Object.keys(groups))("%s", (group) => {
   it.each(Object.keys(groups[group]))("%s", (name) => {
     const c = groups[group][name];
@@ -434,21 +572,6 @@ describe.each(Object.keys(groups))("%s", (group) => {
     const use = code.slice(code.indexOf("const result"));
     for (const text of c.has ?? []) expect(use).toContain(text);
     for (const text of c.hasNot ?? []) expect(use).not.toContain(text);
+    if (c.typed) expect(typeErrors(code, fileOf(c, "output.ts"))).toEqual([]);
   });
 });
-
-it("looks into functions that pass a callback on, each twice, without following every path", () => {
-  const depth = 40;
-  const passOn = Array.from(
-    { length: depth },
-    (_, i) => `const p${i + 1} = (g: () => number): number => (b.v > 5 ? p${i}(g) : p${i}(g) + 0);`
-  ).join("\n");
-  const source = `${BOX}const p0 = (g: () => number): number => g();
-    ${passOn}
-    ${instance("(g: () => number, x: number): number[]", `(g, x) => [p${depth}(g), x]`)}
-    export const result = has.f(() => 1, b.v);`;
-  const fileName = path.join(dir, "fan-out.ts");
-  fs.writeFileSync(fileName, source);
-  const own = ts.createProgram([fileName], { ...program.getCompilerOptions() });
-  expect(run(transformCode(source, { program: own, fileName }).code, undefined)).toEqual([1, 1]);
-}, 20_000);

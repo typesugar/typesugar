@@ -952,9 +952,22 @@ function resolveDictForIdentifier(
   return allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
 }
 
+/** {@link instanceMethodsOf}'s answers, per file being transformed: each reads a whole instance. */
+const instanceMethods = new WeakMap<MacroContextImpl, Map<ts.Symbol, DictMethodMap | undefined>>();
+
 /** How `inlineMethod` finds the instances that a method's declaration names. */
 function instanceMethodsOf(ctx: MacroContextImpl): InlineOptions["methodsOf"] {
-  return (name) => resolveDictForIdentifier(ctx, name, undefined, true);
+  let known = instanceMethods.get(ctx);
+  if (!known) instanceMethods.set(ctx, (known = new Map()));
+  const answers = known;
+  return (name) => {
+    const symbol = valueSymbolOf(ctx, name);
+    if (!symbol) return undefined;
+    if (!answers.has(symbol)) {
+      answers.set(symbol, resolveDictForIdentifier(ctx, name, undefined, true));
+    }
+    return answers.get(symbol);
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -2833,7 +2846,7 @@ export interface StatementTemps {
  * an effect-free value it computes can be bound to a `const` declared just
  * before `anchor` instead. Walks up through parentheses and the operands of
  * non-short-circuit, non-assignment binary operators (a right operand only
- * when its left one has no effect: `a + b + c`, `(a + b) + (c + d)`), to the
+ * when its left one has no effect: `a + b + c`, `a + (b + c)`), to the
  * expression of an expression or `return` statement, or the initializer of
  * the FIRST declaration of a variable statement (a later one would run after
  * the earlier declarators, which may have effects or declare a name it reads).
@@ -2880,8 +2893,7 @@ export function evaluatedFirstOnceIn(anchor: ts.Statement, node: ts.Node): boole
  * time `anchor` runs, except values no effect can change? The left operands
  * passed on the way up are effect-free; this asks more: that each is
  * constant -- literals, `this`, and names bound by `const` (checker:
- * the symbol's declaration is a `const` variable declaration), combined by
- * operators. A read of a `let`, a parameter, an import (a live binding) or a
+ * the symbol's declaration is a `const` variable declaration). A read of a `let`, a parameter, an import (a live binding) or a
  * property (`pv`, `this.pos`, `a.x`) is evaluated before `node`, so an effect
  * `node` has must not be moved in front of the statement: it could change
  * what that read sees. Unresolvable or synthetic names are not constant.
@@ -2947,26 +2959,13 @@ function isConstantSyntax(
       (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) !== 0
     );
   }
-  if (ts.isBinaryExpression(e)) {
-    const op = e.operatorToken.kind;
-    if (op === ts.SyntaxKind.CommaToken) return false;
-    if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) return false;
-    return (
-      isConstantSyntax(e.left, checker, onCheckerFailure) &&
-      isConstantSyntax(e.right, checker, onCheckerFailure)
-    );
-  }
-  if (ts.isPrefixUnaryExpression(e)) {
-    return (
-      e.operator !== ts.SyntaxKind.PlusPlusToken &&
-      e.operator !== ts.SyntaxKind.MinusMinusToken &&
-      isConstantSyntax(e.operand, checker, onCheckerFailure)
-    );
-  }
   return false;
 }
 
-/** Literals, names and reads combined by operators: no call, assignment or update. */
+/**
+ * Literals, names and property reads. Not an operator on them: that can be a
+ * call of an instance's method.
+ */
 function isEffectFreeSyntax(e: ts.Expression): boolean {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   if (
@@ -2983,19 +2982,6 @@ function isEffectFreeSyntax(e: ts.Expression): boolean {
   }
   if (ts.isPropertyAccessExpression(e)) {
     return !e.questionDotToken && isEffectFreeSyntax(e.expression);
-  }
-  if (ts.isBinaryExpression(e)) {
-    const op = e.operatorToken.kind;
-    if (op === ts.SyntaxKind.CommaToken) return false;
-    if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) return false;
-    return isEffectFreeSyntax(e.left) && isEffectFreeSyntax(e.right);
-  }
-  if (ts.isPrefixUnaryExpression(e)) {
-    return (
-      e.operator !== ts.SyntaxKind.PlusPlusToken &&
-      e.operator !== ts.SyntaxKind.MinusMinusToken &&
-      isEffectFreeSyntax(e.operand)
-    );
   }
   return false;
 }
