@@ -191,6 +191,10 @@ the expanded check needs no rules, so what it reports is what the emitted code g
   (`const o: Option<number> = maybeNull`): write `fromNullable(maybeNull)` or an
   assertion. The default check still accepts most implicit conversions; inside `match`,
   `let:` and contracts it reads the expanded code and can report one.
+- **What an erased value lacks at run time** is reported too, since the declared types accept it:
+  a member that wasn't erased (`const { value } = m`, [TS9228](../errors/TS9228.md)), and an
+  `@opaque` value given to a type that requires a member of it (`total([m])` for
+  `{ value: number }[]`, [TS9230](../errors/TS9230.md)).
 
 `--verbose` lists every error of the expanded program that was not reported, with the
 reason.

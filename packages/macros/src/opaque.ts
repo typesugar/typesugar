@@ -349,6 +349,18 @@ function reportRepresentation(
     );
     return;
   }
+  if (value.problem === "partial") {
+    ctx.reportError(
+      at,
+      `'value' of @opaque type '${name}' is declared as the 'value' of the type in the tag, '${type}', ` +
+        `but not every value of that type has one: reading it from the others gives undefined, or throws. ` +
+        (more.length > 0
+          ? `Declare 'value' with the whole type in the tag`
+          : `Write 'value: ${type}'`) +
+        `, or give the property another name and export a function that reads it.`
+    );
+    return;
+  }
   const write = more.length > 0 ? "Declare it with the type in the tag" : `Write 'value: ${type}'`;
   ctx.reportError(
     at,

@@ -1222,14 +1222,49 @@ The uses typesugar doesn't rewrite:
    exports leave out the module that declares it. Export the companions from an
    entry of the library, next to the type.
 
-Not reported: a value used as a structural type. TypeScript accepts a Box where
-{ value: number } is expected, for T extends { value: number }, and in a spread
-({ ...box }), but at run time it has no such member, so the code that receives
-it reads undefined or throws. Pass an object that has the member:
-  total([{ value: box.value }])
-or write the function for the type itself:
-  (xs: Box<number>[]) => xs.reduce((sum, x) => sum + x.value, 0)`,
+A value given to a type that asks for one of these members, or copied by a
+spread, is TS9230.`,
   seeAlso: "https://typesugar.org/errors/TS9228",
+};
+
+export const TS9230: DiagnosticDescriptor = {
+  code: 9230,
+  severity: "error",
+  category: DiagnosticCategory.MacroSyntax,
+  messageTemplate: "A value of {kind} type '{type}' has no '{member}' at run time, {consequence}",
+  explanation: `A value of an @opaque type is its underlying value at run time: the members
+its interface declares don't exist on it. The same goes for the methods of an
+@adt type's variants. typesugar rewrites a member where the code reads it from
+the type itself (box.value becomes box). It can't where the value was given to
+another type that asks for the member, so the code there reads undefined or
+throws. TypeScript accepts the value, because the interface has the member.
+
+Reported when the expanded code is checked (typesugar check --check=expanded,
+and the checks that use it), at the value or at the type argument:
+
+  const total = (xs: { value: number }[]) => ...;
+  total([meters]);                       // an argument, or anything in one
+  const v: { value: number } = meters;   // an assignment, a field, a return
+  class Repo<Id extends { value: string }> { ... }
+  new Repo<Slug>();                      // a constraint, or T extends Comparable<T>
+  inc(Some(1));                          // inc takes anything with a map
+  const copy = { ...meters };            // a spread, or const { ...rest } = meters
+
+Fix one of:
+1. Pass an object that has the member:
+     total([{ value: meters.value }])
+2. Write the code for the type itself, where the member is rewritten:
+     const total = (xs: Meters[]) => xs.reduce((sum, x) => sum + x.value, 0);
+3. For a method, pass the function: min(a, b, (x, y) => x.lt(y)), or use a
+   typeclass (T with an Ord instance) instead of a constraint.
+4. If the code never reads the member, make it optional in that type, or say
+   so with a cast: meters as { value: number }.
+
+Not reported: a type that takes the member as optional, a cast, a type argument
+that is only in a type (const r: Repo<Slug>), a member the interface inherits
+from another (interface Meters extends HasValue<number>), a copy that keeps some
+of the members, and Object.assign({}, meters).`,
+  seeAlso: "https://typesugar.org/errors/TS9230",
 };
 
 // ============================================================================
@@ -1728,6 +1763,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9226, TS9226],
   [9227, TS9227],
   [9228, TS9228],
+  [9230, TS9230],
 
   // HKT Issues (9300-9399)
   [9301, TS9301],

@@ -311,17 +311,23 @@ error where it is declared. TypeScript decides what the type in the tag means, s
 type that is in scope at the interface, another `@opaque` type included. Name an `@opaque` type
 inside another type as the tag does: `readonly value: Meters[]` on `@opaque Meters[]`, not `number[]`.
 
+If only some of the underlying type's values have a `value`, declaring it with that field's type
+is an error too: with `readonly value: string` on `@opaque { value: string } | string`, no read is
+right for both. Declare the whole type (`readonly value: { value: string } | string`), or give the
+property another name and export a function that reads it.
+
 A description can follow the type: `/** @opaque number - the distance in metres */`.
 
 #### An `@opaque` value as a structural type
 
 TypeScript sees the interface, so it accepts an `@opaque` value wherever an object with those
-members is expected. The run-time value doesn't have them, and nothing reports it yet:
+members is expected. The run-time value doesn't have them. `typesugar check --check=expanded`
+reports each such use as [TS9230](../errors/TS9230.md):
 
 ```ts
 const total = (xs: { value: number }[]) => xs.reduce((sum, x) => sum + x.value, 0);
-total([Meters(5)]); // NaN: at run time, 5 has no `value`
-const copy = { ...Meters(5) }; // {}
+total([Meters(5)]); // TS9230. NaN: at run time, 5 has no `value`
+const copy = { ...Meters(5) }; // TS9230. {}
 ```
 
 The same goes for a constraint (`T extends { value: number }`) and for a method the constraint
