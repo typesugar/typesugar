@@ -362,18 +362,6 @@ Extends the `= implicit()` pattern beyond typeclass instances to general context
 - [ ] Compile error when context is missing (not silently `undefined`)
 - [ ] Scope boundaries: where does implicit resolution stop?
 
-### Erased Type Auto-Resolution (Phase 2)
-
-**Difficulty: 4 · Impact: 4**
-
-Phase 1 has explicit vtables. Phase 2 auto-resolves vtables from the typeclass registry at compile time. `dyn Trait` for TypeScript. Note: `@typesugar/erased` is **Frozen** ([PEP-048](peps/PEP-048-package-triage.md)) — Phase 2 is unscheduled.
-
-- [ ] `erased(value)` inspects type and resolves typeclass instances
-- [ ] Auto-generate vtable from resolved instances
-- [ ] Vtable deduplication across module
-
-**Where:** `packages/erased/`
-
 ### State Machine Verification → [PEP-046](peps/PEP-046-zero-cost-state-machines.md)
 
 **Difficulty: 3 · Impact: 4**

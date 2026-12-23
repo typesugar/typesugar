@@ -467,7 +467,6 @@ Not under active development ([PEP-048](https://github.com/typesugar/typesugar/b
 | [@typesugar/parser](/reference/packages#parser)           | PEG parser generation                              |
 | [@typesugar/codec](/reference/packages#codec)             | Versioned codecs, schema evolution                 |
 | [@typesugar/collections](/reference/packages#collections) | HashSet/HashMap (`@typesugar/graph` depends on it) |
-| [@typesugar/erased](/reference/packages#erased)           | Type erasure / dyn Trait                           |
 | [@typesugar/strings](/reference/packages#strings)         | `regex`, `html`, `raw` tagged templates            |
 
 [Full Package Reference](/reference/packages)

@@ -30,7 +30,6 @@ import "@typesugar/graph";
 import "@typesugar/parser";
 import "@typesugar/strings";
 import "@typesugar/testing/macros";
-import "@typesugar/erased";
 import "@typesugar/effect";
 import "@typesugar/type-system";
 import "@typesugar/contracts";

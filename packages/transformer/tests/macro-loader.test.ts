@@ -215,7 +215,6 @@ describe("manifest discovery against the real workspace packages (PEP-055 Phase 
       "@typesugar/codec",
       "@typesugar/contracts",
       "@typesugar/effect",
-      "@typesugar/erased",
       "@typesugar/fusion",
       "@typesugar/graph",
       "@typesugar/mapper",
