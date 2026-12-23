@@ -252,6 +252,10 @@ export { f };
       "const d = xs.map((x) => [x]); d.sort((a, b) => a[0] - b[0]); (d.reverse()); d.copyWithin(0, 1); d[0][0] = 1; return d.reverse();",
     ],
     [
+      "a table that is read as it is sorted",
+      "const d = xs.map((x) => [x]); const s = d.sort((a, b) => a[0] - b[0]).map((r) => r[0]); d.reverse().push([1]); d[0][0] = d.sort().reverse().length; return s;",
+    ],
+    [
       "a table that callbacks read",
       "const last = (row: number[]) => row[0]; const d = xs.map((x) => [x]); d.forEach((row, i) => { d[i][0] = row[0]; }); const s = d.map(last).concat(d.reduce((n, row, i) => n + row[i], 0)); d[0][0] = d.filter(Boolean).length + d.map(function (this: void, row) { return row[0]; })[0]; return s;",
     ],
@@ -313,12 +317,19 @@ export { f };
       ["const e = d.sort(); e.push(xs)", "what sort returns, by name"],
       ["(d.valueOf() as number[][]).push(xs)", "what valueOf returns"],
       ["((d.reverse)()).push(xs)", "what reverse returns, in parentheses"],
+      ["d.sort().reverse().push(xs)", "what a chain returns"],
+      ["[d.sort()[0]] = [xs]", "what sort returns, in a pattern"],
+      ["d.sort().forEach((_, i, all) => all.push(xs))", "a callback after sort"],
       ["const g = () => d.reverse(); g().push(xs)", "what an arrow returns"],
       ["const g = () => { return d.reverse(); }; g().push(xs)", "what a closure returns"],
       // Methods that hand it to their callback.
       ["d.forEach((_, i, all) => all.push(xs))", "a third parameter"],
       ["d.map((...a) => a[2].push(xs))", "a rest parameter"],
       ["d.some(function () { return arguments[2].push(xs); })", "arguments"],
+      [
+        "d.forEach(function (_, { [arguments[2].push(xs)]: n }: any) {})",
+        "arguments, in a parameter",
+      ],
       ["d.reduce((n, _, i, all) => all.push(xs), 0)", "a fourth parameter of reduce"],
       [
         "const g = (_: number[], i: number, all: number[][]) => all.push(xs); d.forEach(g)",

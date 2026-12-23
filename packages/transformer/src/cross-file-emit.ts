@@ -116,9 +116,10 @@ export class CrossFileEmitter {
     this.current = undefined;
   }
 
-  /** What the last expansion of each of the program's files reported. */
+  /** What the last expansion of each of the program's files reported, in the program's order. */
   diagnostics(): ts.Diagnostic[] {
-    return [...this.expansions.values()].flatMap((e) => e.diagnostics);
+    const names = [...(this.last?.files.keys() ?? [])];
+    return names.flatMap((name) => this.expansions.get(name)?.diagnostics ?? []);
   }
 
   /**
@@ -231,7 +232,7 @@ export class CrossFileEmitter {
 
   /** Those of `changes.typed` that may give another type, which an edit of a body often doesn't. */
   private otherTypes(
-    { text, typed, stated }: Changes,
+    { text, typed, stated, isReshaped }: Changes,
     files: ReadonlyMap<string, ts.SourceFile>,
     checker: ts.TypeChecker
   ): ReadonlySet<string> {
@@ -239,8 +240,14 @@ export class CrossFileEmitter {
     const other = [...typed].filter(
       (name) => stated.has(name) || this.inferred.get(name) !== now.get(name)
     );
-    // The bodies elsewhere may give other types now.
-    if (other.length > 0) this.inferred.clear();
+    // The bodies elsewhere may give other types now. Who sees those also sees what changed.
+    if (other.length > 0 || isReshaped) {
+      for (const name of this.inferred.keys()) {
+        const file = files.get(name);
+        if (file) this.inferred.set(name, now.get(name) ?? inferredTypes(file, checker));
+        else this.inferred.delete(name);
+      }
+    }
     for (const [name, types] of now) this.inferred.set(name, types);
     return new Set(other);
   }
