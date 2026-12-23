@@ -210,8 +210,8 @@ The transformer's macro-loader `require()`s exactly the specifier your
 `typesugar.macros` field names — `"./macros"` resolves to `your-pkg/macros`
 through your own `exports` map, so the split above is what actually gets
 loaded, no guessing involved. Verify with
-`node scripts/check-runtime-purity.mjs` — it fails if a runtime `.` entry
-imports `typescript`.
+`node scripts/check-runtime-purity.mjs` — it loads every CommonJS entry, and fails
+if one doesn't load or a runtime entry loads `typescript`.
 
 The field can also name another package's macros (`typesugar` itself has
 `"@typesugar/macros"`). List that package in your `dependencies`: it is looked up from

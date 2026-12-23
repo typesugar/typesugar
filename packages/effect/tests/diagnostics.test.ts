@@ -122,17 +122,14 @@ describe("EffectDiagnosticCategory enum", () => {
   });
 });
 
-describe("Diagnostics from main index", () => {
-  it("should export all diagnostic symbols from main index", async () => {
-    const index = await import("../src/index.js");
+describe("Entry points", () => {
+  it("exports the diagnostics from ./macros, and not from the main entry, which must not load TypeScript", async () => {
+    const macros = await import("../src/macros.js");
+    const main = await import("../src/index.js");
+    const names = ["reportEffectDiagnostic", "getEffectDiagnostic", "effectDiagnostics"];
 
-    expect(index.EFFECT001).toBeDefined();
-    expect(index.EFFECT020).toBeDefined();
-    expect(index.effectDiagnostics).toBeDefined();
-    expect(index.getEffectDiagnostic).toBeDefined();
-    expect(index.EffectDiagnosticBuilder).toBeDefined();
-    expect(index.EffectDiagnosticCategory).toBeDefined();
-    expect(index.formatEffectDiagnosticCLI).toBeDefined();
-    expect(index.toTsDiagnostic).toBeDefined();
+    expect(names.filter((name) => name in macros)).toEqual(names);
+    expect(Object.keys(macros)).toEqual(expect.arrayContaining(Object.keys(effectDiagnostics)));
+    expect(names.filter((name) => name in main)).toEqual([]);
   });
 });
