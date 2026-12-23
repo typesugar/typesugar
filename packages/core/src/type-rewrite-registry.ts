@@ -201,6 +201,15 @@ export interface TypeRewriteProvider {
    * whatever order they were registered in.
    */
   readonly fallback?: boolean;
+  /**
+   * The type an `@opaque` interface's tag names, as its comment has it. Read
+   * before any entry is derived: what one type's tag means can depend on
+   * another's (`representation-probe.ts`).
+   */
+  readonly representation?: (
+    declaration: ts.InterfaceDeclaration,
+    program: ts.Program
+  ) => string | undefined;
   /** The entry `declaration` makes, or `undefined` when it makes none. */
   readonly derive: (
     declaration: TypeRewriteDeclaration,
@@ -306,6 +315,26 @@ function candidateDeclarations(sourceFile: ts.SourceFile): TypeRewriteDeclaratio
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
+  return out;
+}
+
+/** Every `@opaque` interface of `program`, with the type its tag names. */
+export function declaredRepresentations(
+  program: ts.Program
+): ReadonlyMap<ts.InterfaceDeclaration, string> {
+  const out = new Map<ts.InterfaceDeclaration, string>();
+  const active = providers.filter((p) => p.representation);
+  for (const sourceFile of program.getSourceFiles()) {
+    const relevant = active.filter((p) => !p.mayDeclareIn || p.mayDeclareIn(sourceFile, program));
+    if (relevant.length === 0) continue;
+    for (const declaration of candidateDeclarations(sourceFile)) {
+      if (!ts.isInterfaceDeclaration(declaration)) continue;
+      for (const provider of relevant) {
+        const text = provider.representation!(declaration, program);
+        if (text) out.set(declaration, text);
+      }
+    }
+  }
   return out;
 }
 

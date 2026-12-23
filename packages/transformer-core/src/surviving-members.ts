@@ -19,11 +19,13 @@ import * as ts from "typescript";
 import {
   TS9228,
   type ErasedReads,
+  type HasMember,
   type TypeRewriteEntry,
+  askMember,
   findErasedReads,
   forEachTypeWithin,
   getTypeRewriteDeclarations,
-  underlyingTypeOf,
+  hasMember,
 } from "@typesugar/core";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
 
@@ -35,9 +37,17 @@ interface ErasedType {
   readonly entry: TypeRewriteEntry;
   readonly declaration: ts.InterfaceDeclaration | ts.TypeAliasDeclaration;
   readonly kind: "@opaque" | "@adt";
-  /** The members a value doesn't have at run time, or may not (`unmapped`). */
-  readonly members: ReadonlyMap<string, "rewritten" | "unmapped">;
+  readonly members: ReadonlyMap<string, Member>;
 }
+
+/**
+ * A member that a value of an erased type may not have at run time:
+ *
+ * - `rewritten`: a companion function or the value itself was meant;
+ * - `unmapped`: declared, and rewritten to nothing. The representation may
+ *   have one of its own.
+ */
+type Member = "rewritten" | "unmapped";
 
 /**
  * The diagnostics for `B`'s files that `inScope` accepts. `reported` are the
@@ -58,6 +68,65 @@ export function survivingMemberDiagnostics(
   const checker = B.getTypeChecker();
   const typeOfDeclaration = matchDeclarations(A, erased.byDeclaration);
   const out: ts.Diagnostic[] = [];
+
+  /** The erased type that `t`, a type of B's, is a reference to. */
+  const erasedTypeOf = (t: ts.Type): ErasedType | undefined =>
+    [t.aliasSymbol, t.symbol]
+      .flatMap((s) => s?.declarations ?? [])
+      .map(typeOfDeclaration)
+      .find((e) => e !== undefined);
+
+  /**
+   * Has a value of `t` a member `name` at run time? What an erased type is
+   * represented by is A's to say; its type arguments here are B's.
+   */
+  const hasAtRunTime = (t: ts.Type, name: string, depth = 0): HasMember => {
+    if (depth > 20) return undefined;
+    const every = (parts: readonly HasMember[]): HasMember => {
+      if (parts.includes(false)) return false;
+      if (parts.includes(undefined)) return undefined;
+      return parts.includes("open") ? "open" : true;
+    };
+    if (t.isUnion()) return every(t.types.map((u) => hasAtRunTime(u, name, depth + 1)));
+    const type = erasedTypeOf(t);
+    if (!type || !ts.isInterfaceDeclaration(type.declaration)) return hasMember(checker, t, name);
+    const args =
+      (t as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+        ? checker.getTypeArguments(t as ts.TypeReference)
+        : [];
+    const parts = askMember(A, type.declaration, type.entry.underlyingTypeText, name);
+    return (
+      parts &&
+      every(
+        parts.map((p) =>
+          typeof p === "number" ? args[p] && hasAtRunTime(args[p], name, depth + 1) : p
+        )
+      )
+    );
+  };
+
+  /**
+   * Is `name` missing from `t`, a value of `type`? A rewritten member outside
+   * the type's module always counts: its companion function was meant.
+   * Otherwise the representation may have one of its own (`length` of an
+   * `@opaque string`). Not reported when that can't be told.
+   */
+  const isMissing = (
+    type: ErasedType,
+    member: Member,
+    name: string,
+    t: ts.Type,
+    file: ts.SourceFile
+  ): boolean => {
+    if (type.kind === "@adt") return true;
+    // Its accessor reads the value itself, whatever the value has.
+    if (type.entry.accessors?.has(name)) return true;
+    if (member === "rewritten" && file.fileName !== type.declaration.getSourceFile().fileName) {
+      return true;
+    }
+    const has = hasAtRunTime(t, name);
+    return member === "rewritten" ? has !== true : has === false;
+  };
 
   for (const sf of B.getSourceFiles()) {
     if (sf.isDeclarationFile || B.isSourceFileFromExternalLibrary(sf) || !inScope(sf.fileName)) {
@@ -92,13 +161,10 @@ export function survivingMemberDiagnostics(
               .find((owner) => owner?.members.has(name));
             return true;
           }
-          const declaration = [t.aliasSymbol, t.symbol]
-            .flatMap((s) => s?.declarations ?? [])
-            .find((d) => typeOfDeclaration(d) !== undefined);
-          const candidate = declaration && typeOfDeclaration(declaration);
+          const candidate = erasedTypeOf(t);
           if (!candidate) return false;
           const member = candidate.members.get(name);
-          if (member && isMissing(checker, candidate, declaration, member, name, t, sf)) {
+          if (member && isMissing(candidate, member, name, t, sf)) {
             found = candidate;
           }
           // An @adt alias' own variants are looked at as well.
@@ -213,6 +279,13 @@ function erasedTypesOf(A: ts.Program): {
     for (const name of type.members.keys()) names.add(name);
     for (const d of declarations) if (!byDeclaration.has(d)) byDeclaration.set(d, type);
   };
+  // An interface's members, wherever they are declared: an augmentation's and
+  // an inherited one (`extends HasValue<number>`) aren't there either.
+  const memberNames = (symbol: ts.Symbol): string[] =>
+    checker
+      .getPropertiesOfType(checker.getDeclaredTypeOfSymbol(symbol))
+      .filter((p) => !/^__[@#]/.test(String(p.escapedName)))
+      .map((p) => p.name);
   const methodNames = (d: ts.InterfaceDeclaration): string[] =>
     d.members.flatMap((m) =>
       ts.isMethodSignature(m) && ts.isIdentifier(m.name) ? [m.name.text] : []
@@ -222,16 +295,9 @@ function erasedTypesOf(A: ts.Program): {
     const declaration = node as ts.InterfaceDeclaration | ts.TypeAliasDeclaration;
     const symbol = checker.getSymbolAtLocation(declaration.name);
     const declarations = symbol?.declarations ?? [declaration];
-    const members = new Map<string, "rewritten" | "unmapped">();
+    const members = new Map<string, Member>();
     if (ts.isInterfaceDeclaration(declaration)) {
-      // Every declaration of it: an augmentation's members aren't there either.
-      for (const d of declarations) {
-        if (!ts.isInterfaceDeclaration(d)) continue;
-        for (const m of d.members) {
-          const name = m.name && literalKey(m.name as ts.PropertyName);
-          if (name !== undefined) members.set(name, "unmapped");
-        }
-      }
+      if (symbol) for (const name of memberNames(symbol)) members.set(name, "unmapped");
       for (const name of entry.accessors?.keys() ?? []) members.set(name, "rewritten");
       for (const name of entry.methods?.keys() ?? []) members.set(name, "rewritten");
       add(declarations, { entry, declaration, kind: "@opaque", members });
@@ -348,182 +414,6 @@ function isUnchecked(file: ts.SourceFile): boolean {
   const directive = (file as unknown as { checkJsDirective?: { enabled: boolean } })
     .checkJsDirective;
   return directive?.enabled === false;
-}
-
-// ---------------------------------------------------------------------------
-// Does the representation have the member?
-// ---------------------------------------------------------------------------
-
-/**
- * Is `name` missing from a value of `type.entry` at run time? A rewritten
- * member outside the type's module always counts: its companion function was
- * meant. Otherwise the representation may have one of its own (`length` of an
- * `@opaque string`), read from the tag's type; a representation this can't
- * read (a conditional type) isn't reported.
- */
-function isMissing(
-  checker: ts.TypeChecker,
-  type: ErasedType,
-  /** B's declaration of it. */
-  declaration: ts.Node,
-  member: "rewritten" | "unmapped",
-  name: string,
-  receiver: ts.Type,
-  file: ts.SourceFile
-): boolean {
-  if (type.kind === "@adt") return true;
-  if (member === "rewritten" && file.fileName !== type.declaration.getSourceFile().fileName) {
-    return true;
-  }
-  const representation = underlyingTypeOf(type.entry);
-  if (!representation) return member === "rewritten";
-  const argument = (i: number): ts.Type | undefined =>
-    (receiver.aliasTypeArguments ??
-      ((receiver as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
-        ? checker.getTypeArguments(receiver as ts.TypeReference)
-        : []))[i];
-  const has = representationHas(checker, representation, name, {
-    declaration,
-    has: (i) => {
-      const type = argument(i);
-      return type && typeHas(checker, type, name);
-    },
-    isKey: () => undefined,
-  });
-  return member === "rewritten" ? has !== true : has === false;
-}
-
-/** Where a type node is read: what its names mean, and what its type parameters stand for. */
-interface TypeScope {
-  readonly declaration: ts.Node;
-  /** Does a value of type parameter `i`'s argument have the property? */
-  has(i: number): boolean | undefined;
-  /** Is the property's name in type parameter `i`'s argument (`Record<"a" | "b", V>`)? */
-  isKey(i: number): boolean | undefined;
-}
-
-function typeHas(checker: ts.TypeChecker, t: ts.Type, name: string): boolean | undefined {
-  return t.flags & ts.TypeFlags.Any ? undefined : checker.getPropertyOfType(t, name) !== undefined;
-}
-
-/** Whether a value of the type `node` has a property `name`; undefined when that isn't known. */
-function representationHas(
-  checker: ts.TypeChecker,
-  node: ts.TypeNode,
-  name: string,
-  scope: TypeScope,
-  depth = 0
-): boolean | undefined {
-  if (depth > 20) return undefined;
-  const recur = (n: ts.TypeNode): boolean | undefined =>
-    representationHas(checker, n, name, scope, depth + 1);
-  const inType = (t: ts.Type): boolean | undefined => typeHas(checker, t, name);
-  const inGlobal = (global: string): boolean | undefined => {
-    const symbol = checker.resolveName(global, undefined, ts.SymbolFlags.Type, false);
-    return symbol && inType(checker.getDeclaredTypeOfSymbol(symbol));
-  };
-  if (ts.isParenthesizedTypeNode(node)) return recur(node.type);
-  if (ts.isUnionTypeNode(node)) {
-    const parts = node.types.map(recur);
-    return parts.includes(false) ? false : parts.includes(undefined) ? undefined : true;
-  }
-  if (ts.isIntersectionTypeNode(node)) {
-    const parts = node.types.map(recur);
-    return parts.includes(true) ? true : parts.includes(undefined) ? undefined : false;
-  }
-  if (ts.isTypeOperatorNode(node)) {
-    return node.operator === ts.SyntaxKind.ReadonlyKeyword ? recur(node.type) : undefined;
-  }
-  if (ts.isArrayTypeNode(node) || ts.isTupleTypeNode(node)) return inGlobal("Array");
-  if (ts.isFunctionTypeNode(node) || ts.isConstructorTypeNode(node)) return inGlobal("Function");
-  if (ts.isTypeLiteralNode(node)) {
-    if (node.members.some(ts.isIndexSignatureDeclaration)) return undefined;
-    return node.members.some((m) => m.name && literalKey(m.name as ts.PropertyName) === name);
-  }
-  if (ts.isLiteralTypeNode(node)) {
-    if (node.literal.kind === ts.SyntaxKind.NullKeyword) return false;
-    return inGlobal(
-      ts.isStringLiteralLike(node.literal)
-        ? "String"
-        : node.literal.kind === ts.SyntaxKind.TrueKeyword ||
-            node.literal.kind === ts.SyntaxKind.FalseKeyword
-          ? "Boolean"
-          : "Number"
-    );
-  }
-  switch (node.kind) {
-    case ts.SyntaxKind.StringKeyword:
-      return inGlobal("String");
-    case ts.SyntaxKind.NumberKeyword:
-      return inGlobal("Number");
-    case ts.SyntaxKind.BooleanKeyword:
-      return inGlobal("Boolean");
-    case ts.SyntaxKind.BigIntKeyword:
-      return inGlobal("BigInt");
-    case ts.SyntaxKind.SymbolKeyword:
-      return inGlobal("Symbol");
-    case ts.SyntaxKind.NullKeyword:
-    case ts.SyntaxKind.UndefinedKeyword:
-    case ts.SyntaxKind.UnknownKeyword:
-      return false;
-  }
-  if (ts.isMappedTypeNode(node)) {
-    const keys = node.typeParameter.constraint;
-    if (node.nameType || !keys) return undefined;
-    return ts.isTypeOperatorNode(keys) && keys.operator === ts.SyntaxKind.KeyOfKeyword
-      ? recur(keys.type)
-      : namesKey(keys, name, scope);
-  }
-  if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName)) {
-    const index = parameterIndex(node, scope);
-    if (index >= 0) return scope.has(index);
-    // The names the tag uses mean what they do at the declaration.
-    const { text } = node.typeName;
-    const symbol = checker.resolveName(text, scope.declaration, ts.SymbolFlags.Type, false);
-    if (!symbol) return undefined;
-    const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-    const alias = target.declarations?.find(ts.isTypeAliasDeclaration);
-    if (alias?.typeParameters && node.typeArguments) {
-      // `Readonly<Point>`: the alias's own type, with its argument's members.
-      const args = node.typeArguments;
-      return representationHas(
-        checker,
-        alias.type,
-        name,
-        {
-          declaration: alias,
-          has: (i) => args[i] && recur(args[i]),
-          isKey: (i) => args[i] && namesKey(args[i], name, scope),
-        },
-        depth + 1
-      );
-    }
-    return inType(checker.getDeclaredTypeOfSymbol(target));
-  }
-  return undefined;
-}
-
-/** Which of the scope's type parameters `node` is, or -1. */
-function parameterIndex(node: ts.TypeReferenceNode, scope: TypeScope): number {
-  const { typeName } = node;
-  const { typeParameters } = scope.declaration as ts.InterfaceDeclaration;
-  return ts.isIdentifier(typeName)
-    ? (typeParameters ?? []).findIndex((p) => p.name.text === typeName.text)
-    : -1;
-}
-
-/** Is `name` in the type of keys `node`? Undefined when that isn't known. */
-function namesKey(node: ts.TypeNode, name: string, scope: TypeScope): boolean | undefined {
-  if (ts.isParenthesizedTypeNode(node)) return namesKey(node.type, name, scope);
-  if (ts.isUnionTypeNode(node)) {
-    const parts = node.types.map((t) => namesKey(t, name, scope));
-    return parts.includes(true) ? true : parts.includes(undefined) ? undefined : false;
-  }
-  if (ts.isLiteralTypeNode(node) && ts.isStringLiteral(node.literal)) {
-    return node.literal.text === name;
-  }
-  const index = ts.isTypeReferenceNode(node) ? parameterIndex(node, scope) : -1;
-  return index >= 0 ? scope.isKey(index) : undefined;
 }
 
 // ---------------------------------------------------------------------------
