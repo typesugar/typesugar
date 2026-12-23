@@ -2,13 +2,20 @@
  * Mock function and mock object types for @typesugar/testing.
  */
 
+/** Looks past `undefined` to mock an optional method; any other union is one member. */
+type MockMember<F> = [NonNullable<F>] extends [(...args: infer A) => infer R]
+  ? (MockFn<A, R> & NonNullable<F>) | Extract<F, null | undefined>
+  : F;
+
 /**
  * Type representing a mock implementation of T with call tracking and stubbing.
  */
 export type MockOf<T> = {
-  [K in keyof T]: T[K] extends (...args: infer A) => infer R ? MockFn<A, R> & T[K] : T[K];
+  [K in keyof T]: MockMember<T[K]>;
 } & {
-  _calls: { [K in keyof T]: T[K] extends (...args: any[]) => any ? Parameters<T[K]>[] : never };
+  _calls: {
+    [K in keyof T]-?: NonNullable<T[K]> extends (...args: infer A) => any ? A[] : never;
+  };
   _reset: () => void;
 };
 
