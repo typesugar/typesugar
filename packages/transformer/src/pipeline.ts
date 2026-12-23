@@ -107,6 +107,7 @@ import {
   diagnosticDataFromDescriptor,
   diagnosticDataOf,
   importEdit,
+  isLinkedSource,
   mapDiagnosticData,
   mapUnchangedSpan,
   resolveModuleFileName,
@@ -780,6 +781,12 @@ export interface TransformResult {
    * macros generated.
    */
   unerasable?: readonly ts.TextSpan[];
+  /**
+   * Why the file couldn't be expanded, if it couldn't (`diagnostics` has it too). The cause can be in a
+   * file that isn't one of its `dependencies`, so ask the pipeline again before using this after any
+   * other change.
+   */
+  failed?: string;
 }
 
 /**
@@ -1329,6 +1336,8 @@ interface StrictTypecheckCache {
 export class TransformationPipeline {
   private host: VirtualCompilerHost;
   private program: ts.Program | null = null;
+  /** The program that a failed result comes from. In another one the file is tried again. */
+  private readonly failedIn = new WeakMap<TransformResult, WeakRef<ts.Program>>();
   private cache: TransformCache;
   private diskCache: DiskTransformCache | null = null;
   private verbose: boolean;
@@ -1341,8 +1350,8 @@ export class TransformationPipeline {
   private outOfProject: TransformationPipeline | undefined;
   /** True for such a side pipeline (it never spawns further ones). */
   private isOutOfProjectPipeline = false;
-  /** Cached transformer factory - reused across all file transforms */
-  private cachedTransformerFactory: ts.TransformerFactory<ts.SourceFile> | null = null;
+  /** Gives the transformer factory, reused across all file transforms, or throws what stopped it */
+  private cachedTransformerFactory: (() => ts.TransformerFactory<ts.SourceFile>) | null = null;
   /** What each file imports itself, for the Program it was read from */
   private imports:
     | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
@@ -1401,6 +1410,8 @@ export class TransformationPipeline {
               !!this.transformerConfig.warnMissingGuard && setting("requiredGuard") !== "off",
             // Which checks are emitted, removed or stripped.
             contracts: setting("contracts"),
+            // Whose macros an entry can be from. Only an expansion reports an unapproved package.
+            macroPackages: setting("security.allowedMacroPackages"),
           },
         }),
       });
@@ -1703,6 +1714,7 @@ export class TransformationPipeline {
         diagnostics: rawMacroDiagnostics,
         printMs,
         expansions,
+        failed,
       },
       files: macroReadFiles,
     } = collectFileDependencies(
@@ -1786,6 +1798,7 @@ export class TransformationPipeline {
       expansions,
       ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
       ...(unerasable ? { unerasable } : {}),
+      ...(failed !== undefined ? { failed } : {}),
     };
 
     // Transpile to JS if requested
@@ -1793,14 +1806,16 @@ export class TransformationPipeline {
       this.applyTranspileStep(result, normalizedFileName, composedMap);
     }
 
-    // Cache the result with dependencies
+    // Cache the result with dependencies. The cause of a failure can be in a file
+    // that isn't one of them: an import of an unapproved package stops every file.
+    if (failed !== undefined && this.program) this.failedIn.set(result, new WeakRef(this.program));
     this.cacheResult(
       normalizedFileName,
       result,
       contentHash,
       dependencies,
       imports,
-      true,
+      failed === undefined,
       readHashes
     );
 
@@ -2010,6 +2025,17 @@ export class TransformationPipeline {
   }
 
   /**
+   * The files whose expansion the strict check looks at: the project's, and the source of
+   * linked packages, which TypeScript checks with them.
+   */
+  private checkedFiles(): string[] {
+    this.ensureProgram();
+    const program = this.program!;
+    const linked = program.getSourceFiles().filter((file) => isLinkedSource(program, file));
+    return [...new Set([...this.fileNames, ...linked.map((file) => file.fileName)])];
+  }
+
+  /**
    * The expanded files of this pipeline's current transforms, for the
    * expanded-program check, keyed by normalized path; each map goes to the
    * text as written (the pipeline composes the preprocessing layers into it).
@@ -2026,7 +2052,7 @@ export class TransformationPipeline {
     const effective = new Map<string, string>();
     const usedDirectives = new Map<string, readonly number[]>();
     const unerasable = new Map<string, readonly ts.TextSpan[]>();
-    for (const fileName of this.fileNames) {
+    for (const fileName of this.checkedFiles()) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
       if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
@@ -2146,8 +2172,7 @@ export class TransformationPipeline {
     }
     const allDiagnostics: ts.Diagnostic[] = [];
     const newFileDiagnostics = new Map<string, readonly ts.Diagnostic[]>();
-    for (const fileName of this.fileNames) {
-      const normalized = path.normalize(fileName);
+    for (const normalized of currentEffectiveHashes.keys()) {
       const fileDiags =
         isFirstRun || filesToCheck.has(normalized)
           ? (byFile.get(normalized) ?? [])
@@ -2334,22 +2359,31 @@ export class TransformationPipeline {
 
   /**
    * The transformer factory for the current program (created once per
-   * program; creating it loads the program's macro packages).
+   * program; creating it loads the program's macro packages, and throws
+   * when one of them isn't approved).
    */
   private ensureTransformerFactory(): ts.TransformerFactory<ts.SourceFile> {
     this.ensureProgram();
     if (!this.cachedTransformerFactory) {
       profiler.start("macroTransformerFactory");
-      this.cachedTransformerFactory = macroTransformerFactory(
-        this.program!,
-        this.transformerConfig
-      );
+      try {
+        const factory = macroTransformerFactory(this.program!, this.transformerConfig);
+        this.cachedTransformerFactory = () => factory;
+      } catch (error) {
+        if (!(error instanceof UnapprovedMacroPackagesError)) throw error;
+        const { packages, message } = error;
+        // The same for every file of this program, and finding it again reads all their imports.
+        // Each file gets its own copy, since Vite writes the file's name on it.
+        this.cachedTransformerFactory = () => {
+          throw Object.assign(new UnapprovedMacroPackagesError(packages), { message });
+        };
+      }
       const factoryMs = profiler.end("macroTransformerFactory");
       if (PROFILING_ENABLED && factoryMs > 100) {
         console.log(`[profiler] macroTransformerFactory: ${factoryMs.toFixed(1)}ms`);
       }
     }
-    return this.cachedTransformerFactory;
+    return this.cachedTransformerFactory();
   }
 
   private getSourceFile(fileName: string, code: string): ts.SourceFile | undefined {
@@ -2390,6 +2424,8 @@ export class TransformationPipeline {
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
+    /** Why the macros didn't run, if they didn't. */
+    failed?: string;
   } {
     return this.runTypescriptTransformer(sourceFile, originalCode);
   }
@@ -2410,6 +2446,8 @@ export class TransformationPipeline {
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
+    /** Why the macros didn't run, if they didn't. */
+    failed?: string;
   } {
     // Clear expansion tracker before transformation
     globalExpansionTracker.clear();
@@ -2557,6 +2595,7 @@ export class TransformationPipeline {
       if (this.verbose) {
         console.error(`[typesugar] Transform error for ${sourceFile.fileName}:\n${stack}`);
       }
+      const failed = `Transform failed: ${error}${stackOverflowHint(error)}`;
       return {
         code: originalCode,
         map: null,
@@ -2565,11 +2604,12 @@ export class TransformationPipeline {
             file: sourceFile.fileName,
             start: 0,
             length: 0,
-            message: `Transform failed: ${error}${stackOverflowHint(error)}`,
+            message: failed,
             severity: "error",
           },
         ],
         printMs: 0,
+        failed,
       };
     }
   }
@@ -2602,8 +2642,10 @@ export class TransformationPipeline {
       return null;
     }
 
-    const entry = this.cache.getTransformed(fileName);
-    return entry?.result ?? null;
+    const result = this.cache.getTransformed(fileName)?.result;
+    if (result?.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
+      return null;
+    return result ?? null;
   }
 
   /**
