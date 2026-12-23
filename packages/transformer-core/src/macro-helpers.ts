@@ -45,6 +45,7 @@ import {
   isSyntheticNode,
   topLevelNames,
   TS9060,
+  TS9101,
   TS9102,
   TS9104,
   isJSDocTagAtLineStart,
@@ -774,20 +775,40 @@ export function expandDeriveDecorator(
 
     // Diagnostic checks for typeclass derivation (applies to both builtin and generic paths)
 
+    const typeclass = typeclassOf(arg);
+    const strategy = typeclass ? getGenericDerivation(typeclass) : undefined;
+    // Clone's checks go by the fields that a declaration writes without `get`.
+    const fields = typeInfo.fields.filter((f) => {
+      const decl = f.symbol?.declarations?.[0];
+      return !strategy?.readsType || (decl && !ts.isAccessor(decl));
+    });
+
     // Check for empty types (no fields to derive from)
-    if (typeInfo.fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
+    if (fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
       ctx.diagnostic(TS9104).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
       continue;
     }
 
-    const typeclass = typeclassOf(arg);
+    if (strategy?.readsType) {
+      for (const field of fields) {
+        if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
+          ctx
+            .diagnostic(TS9101)
+            .at(at)
+            .withArgs({
+              typeclass: deriveName,
+              type: typeName,
+              field: field.name,
+              fieldType: field.typeString,
+            })
+            .emit();
+        }
+      }
+    }
 
     // Check for a union whose members nothing tells apart
     // (a strategy that reads only the tag takes members that share one).
-    if (
-      ts.isTypeAliasDeclaration(node) &&
-      !(typeclass && getGenericDerivation(typeclass)?.readsOnlyTag)
-    ) {
+    if (ts.isTypeAliasDeclaration(node) && !strategy?.readsOnlyTag) {
       const problem = describeSumTypeProblem(ctx, node);
       if (problem) {
         reportUnionProblem(ctx, at, deriveName, typeName, problem);

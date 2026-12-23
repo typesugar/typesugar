@@ -98,7 +98,7 @@ import {
   type TypeclassArg,
   type TypeclassRef,
 } from "./typeclass-identity.js";
-import { derivedCallOf, derivedTypeclassesOf } from "./instance-scanner.js";
+import { derivedTypeclassesOf } from "./instance-scanner.js";
 import type { TryDerive } from "./instance-fixes.js";
 import {
   DISCRIMINANT_HELP,
@@ -239,6 +239,13 @@ export interface GenericDerivation {
    * one. For the others, a union's tags all differ. @internal
    */
   readonly readsOnlyTag?: boolean;
+
+  /**
+   * The strategy (Clone's) reads the type itself, so no type is refused for
+   * what `meta` leaves out. Only `@derive` refuses a function field, going by
+   * the text of its type. @internal
+   */
+  readonly readsType?: boolean;
 
   /**
    * Check whether an element-level instance exists for a given type.
@@ -807,15 +814,17 @@ function deriveViaGeneric(
       meta = extractMetaFromSymbol(ctx, typeName, typeSymbol, concreteType);
       caches.mirror.set(mirrorKey!, meta ?? false);
     }
-    // Every field is a function, and each has an instance: only for a strategy
-    // that takes them, so not in the mirror, which all of them share.
-    if (!meta && strategy.rejectsFunctionFields) {
-      const self = concreteType ?? ctx.typeChecker.getDeclaredTypeOfSymbol(typeSymbol);
-      if (
-        !self.isUnion() &&
-        functionProperties(ctx, self).length > 0 &&
-        functionFieldsIn(ctx, strategy, self).length === 0
-      ) {
+    // Every field is a function with an instance, or one that `meta` can't
+    // name: only for a strategy that takes them, so not in the mirror, which
+    // all of them share.
+    const self = concreteType ?? ctx.typeChecker.getDeclaredTypeOfSymbol(typeSymbol);
+    if (!meta && !self.isUnion()) {
+      const takesFields = strategy.readsType
+        ? dataProperties(ctx, self, false, true).length > 0
+        : strategy.rejectsFunctionFields &&
+          functionProperties(ctx, self).length > 0 &&
+          functionFieldsIn(ctx, strategy, self).length === 0;
+      if (takesFields) {
         meta = { kind: "product", fieldNames: [], fieldTypes: [] };
         mirrorTypes.set(meta, { fieldTypes: [], optional: [], self });
       }
@@ -845,7 +854,7 @@ function deriveViaGeneric(
     trace.push(genericMetaAttempt);
     return { expression: null, trace, unionProblem: types.unionProblem };
   }
-  const unnamed = types && unnamedPartProblem(ctx, strategy, meta, types);
+  const unnamed = types && !strategy.readsType && unnamedPartProblem(ctx, strategy, meta, types);
   if (unnamed) {
     genericMetaAttempt.result = "rejected";
     genericMetaAttempt.reason = unnamed;
@@ -936,7 +945,7 @@ function deriveViaGeneric(
     let allFieldsOk = true;
     types.variantTypes.forEach((vt, vi) => {
       const passedOver = deriveState.passedOver.length;
-      if (fieldInstance(ctx, strategy.fieldTypeclass!, vt, true)) return;
+      if (fieldInstanceRef(ctx, strategy.fieldTypeclass!, vt, true)) return;
       const variant = meta.variants?.[vi]?.typeName;
       const missing = variantFields(ctx, vt, meta.discriminant!).filter(
         (f) => !checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, variant)
@@ -1163,16 +1172,22 @@ interface DataProperty {
   readonly key?: string;
   readonly type: ts.Type;
   readonly optional: boolean;
-  /** A class's getter: read through the prototype, unless a value has a field of that name. */
-  readonly computed: boolean;
 }
 
-/** Data properties of a type that `value.name` reads, with their types. */
-function dataProperties(ctx: MacroContext, type: ts.Type, warn: boolean): DataProperty[] {
+/**
+ * Data properties of a type that `value.name` reads, with their types; with
+ * `unnamed`, also the others, by the checker's own names for them.
+ */
+function dataProperties(
+  ctx: MacroContext,
+  type: ts.Type,
+  warn: boolean,
+  unnamed = false
+): DataProperty[] {
   const checker = ctx.typeChecker;
   const out: DataProperty[] = [];
   for (const prop of type.getProperties()) {
-    if (unnamedProperty(prop)) continue;
+    if (!unnamed && unnamedProperty(prop)) continue;
     const propType = checker.getTypeOfSymbolAtLocation(
       prop,
       prop.valueDeclaration ?? ctx.sourceFile
@@ -1189,7 +1204,6 @@ function dataProperties(ctx: MacroContext, type: ts.Type, warn: boolean): DataPr
       name: prop.name,
       type: propType,
       optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
-      computed: isComputedProperty(prop),
     });
   }
   return out;
@@ -1404,7 +1418,6 @@ function symbolFields(ctx: MacroContext, type: ts.Type): DataProperty[] {
       key,
       type: checker.getTypeOfSymbol(prop),
       optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
-      computed: false,
     });
   }
   return out;
@@ -1424,7 +1437,7 @@ function hasVariantInstance(
 ): boolean {
   return (
     strategy.fieldTypeclass !== null &&
-    fieldInstance(ctx, strategy.fieldTypeclass, variant, true) !== undefined
+    fieldInstanceRef(ctx, strategy.fieldTypeclass, variant, true) !== undefined
   );
 }
 
@@ -1782,14 +1795,50 @@ function fieldInstanceRef(
   /** Look up `t` as written, `null`/`undefined` included (default: its non-nullish part). */
   exact = false
 ): string | undefined {
-  return fieldInstance(ctx, tc, t, probe, exact)?.ref;
-}
-
-/** What {@link fieldInstance} found. */
-interface FieldInstance {
-  readonly ref: string;
-  /** Did a derive make the instance? */
-  readonly derived: boolean;
+  const checker = ctx.typeChecker;
+  const base = exact ? t : splitNullable(ctx, t).base;
+  const companion = (): string | undefined => {
+    const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
+    const symbol = base.aliasSymbol ?? base.symbol;
+    const name = derive && symbol && valueNameOf(ctx, symbol);
+    if (!name || !IDENT_RE.test(name)) return undefined;
+    if (!probe) deriveState.scopeDependence++;
+    return `${name}.${derive.member}`;
+  };
+  try {
+    const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
+    if (r && r.kind === "resolved") {
+      const { declaredFor } = r;
+      if (declaredFor && declaredFor !== base) {
+        // The type's own derive goes first. The resolver doesn't see one that
+        // comes later in the file, which isn't expanded yet.
+        const own = companion();
+        if (own) return own;
+        // The resolver takes an instance for any type that values can pass to
+        // and from, which may not read all of this one's fields.
+        const isSame = (a: ts.Type, b: ts.Type) => isOneType(checker, a, b);
+        const why = !isSame(base, declaredFor) && difference(checker, base, declaredFor);
+        if (why && !isDefaultInstantiation(checker, base, declaredFor, scanWarnings(ctx), isSame)) {
+          deriveState.passedOver.push(
+            `\`${r.localName ?? r.exportName}\` is for ${checker.typeToString(declaredFor)}, ` +
+              `which ${isLibType(ctx, base) ? "is another type" : why()}. ` +
+              `Derive ${tc.name} for ${checker.typeToString(base)}, or write an instance for it.`
+          );
+          return undefined;
+        }
+      }
+      if (probe) return r.localName ?? r.exportName;
+      deriveState.scopeDependence++;
+      return printRef(buildInstanceReference(ctx, r));
+    }
+  } catch (e) {
+    ctx.reportWarning(
+      ctx.sourceFile,
+      `derive: instance lookup for ${tc.name}<${checker.typeToString(base)}> failed ` +
+        `(${e instanceof Error ? e.message : String(e)}); trying the @derive companion instead.`
+    );
+  }
+  return companion();
 }
 
 /** What {@link isOneType} is in the middle of comparing, and how many more comparisons it may start. */
@@ -1912,6 +1961,13 @@ function difference(
   return others.length > indexes.length ? () => "also has an index signature" : undefined;
 }
 
+/** Is `p` declared in a class, also when the type is made from the class, as `Pick<C, "x">` is? */
+function isClassMember(p: ts.Symbol): boolean {
+  const isIn = (d: ts.Declaration) =>
+    ts.isClassLike(d.parent) || ts.isParameterPropertyDeclaration(d, d.parent);
+  return p.declarations?.some(isIn) ?? false;
+}
+
 function isOptional(field: ts.Symbol): boolean {
   return (field.flags & ts.SymbolFlags.Optional) !== 0;
 }
@@ -1923,63 +1979,6 @@ function fieldsOf(t: ts.Type): ReadonlyMap<ts.__String, ts.Symbol> | undefined {
     return undefined;
   }
   return new Map(t.getProperties().map((p) => [p.escapedName, p]));
-}
-
-/** {@link fieldInstanceRef}, with where the instance comes from. */
-function fieldInstance(
-  ctx: MacroContext,
-  tc: TypeclassKey,
-  t: ts.Type,
-  probe = false,
-  exact = false
-): FieldInstance | undefined {
-  const checker = ctx.typeChecker;
-  const base = exact ? t : splitNullable(ctx, t).base;
-  const companion = (): FieldInstance | undefined => {
-    const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
-    const symbol = base.aliasSymbol ?? base.symbol;
-    const name = derive && symbol && valueNameOf(ctx, symbol);
-    if (!name || !IDENT_RE.test(name)) return undefined;
-    if (!probe) deriveState.scopeDependence++;
-    return { ref: `${name}.${derive.member}`, derived: true };
-  };
-  try {
-    const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
-    if (r && r.kind === "resolved") {
-      const { origin, declaredFor } = r;
-      const isSame = (a: ts.Type, b: ts.Type) => isOneType(checker, a, b);
-      // The resolver takes an instance for any type that values can pass to
-      // and from, which may not read all of this one's fields.
-      const why =
-        declaredFor && !isSame(base, declaredFor) && difference(checker, base, declaredFor);
-      if (why && !isDefaultInstantiation(checker, base, declaredFor, scanWarnings(ctx), isSame)) {
-        // The type's own derive may not be expanded yet.
-        const own = companion();
-        if (!own) {
-          const type = checker.typeToString(base);
-          deriveState.passedOver.push(
-            `\`${r.localName ?? r.exportName}\` is for ${checker.typeToString(declaredFor)}, ` +
-              `which ${isLibType(ctx, base) ? "is another type" : why()}. ` +
-              `Derive ${tc.name} for ${type}, or write an instance for it.`
-          );
-        }
-        return own;
-      }
-      const from = {
-        derived: !origin || !ts.isVariableDeclaration(origin) || !!derivedCallOf(origin),
-      };
-      if (probe) return { ref: r.localName ?? r.exportName, ...from };
-      deriveState.scopeDependence++;
-      return { ref: printRef(buildInstanceReference(ctx, r)), ...from };
-    }
-  } catch (e) {
-    ctx.reportWarning(
-      ctx.sourceFile,
-      `derive: instance lookup for ${tc.name}<${ctx.typeChecker.typeToString(base)}> failed ` +
-        `(${e instanceof Error ? e.message : String(e)}); trying the @derive companion instead.`
-    );
-  }
-  return companion();
 }
 
 function printRef(e: ts.Expression): string {
@@ -2524,8 +2523,7 @@ const ENTITY_NAME_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 /** State for generating one Clone instance. */
 interface CloneGen {
   ctx: MacroContext;
-  /** What the derivation is for, and its name as the user wrote it (`Feature`). */
-  root: ts.Type;
+  /** What the derivation is for, as the user wrote it (`Feature`). */
   rootTypeName: string;
   /** Hoisted helpers (`const cloneGeometry = <fn>;`), in creation order. */
   helpers: Array<{ name: string; fn: string }>;
@@ -2599,16 +2597,6 @@ function typeOfText(x: string, path: string): string {
   return ENTITY_NAME_RE.test(x) ? `typeof ${x}` : path;
 }
 
-/** Copying a value of this type is cloning it (or there is no type to clone it by). */
-function isCopiedAsIs(t: ts.Type): boolean {
-  if (t.isUnion()) return t.types.every(isCopiedAsIs);
-  return (
-    isPrimitiveLike(t) ||
-    (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0 ||
-    isFunctionType(t)
-  );
-}
-
 /** Every constituent is an object (so `x && f(x)` guards exactly null/undefined). */
 function isObjectOnly(t: ts.Type): boolean {
   const notObject =
@@ -2632,15 +2620,47 @@ function isLibType(ctx: MacroContext, t: ts.Type): boolean {
 }
 
 /**
+ * {@link fieldInstanceRef} for Clone, which takes any instance the resolver
+ * finds, also one for a type that lacks some of `t`'s fields, and knows the
+ * companion of an imported type by the type's name.
+ */
+function cloneInstanceRef(ctx: MacroContext, t: ts.Type, exact: boolean): string | undefined {
+  const base = exact ? t : splitNullable(ctx, t).base;
+  try {
+    const r = resolveInstance(ctx, fieldTypeclassRef(STD_CLONE), base);
+    if (r && r.kind === "resolved") {
+      deriveState.scopeDependence++;
+      return printRef(buildInstanceReference(ctx, r));
+    }
+  } catch (e) {
+    ctx.reportWarning(
+      ctx.sourceFile,
+      `derive: instance lookup for Clone<${ctx.typeChecker.typeToString(base)}> failed ` +
+        `(${e instanceof Error ? e.message : String(e)}); trying the @derive companion instead.`
+    );
+  }
+  const derive = declaresDerive(ctx, base, fieldTypeclassRef(STD_CLONE));
+  const name = (base.aliasSymbol ?? base.symbol)?.name;
+  if (derive && name && IDENT_RE.test(name)) {
+    const sameFile = derive.decl.getSourceFile().fileName === ctx.sourceFile.fileName;
+    if (sameFile || valueImportOf(ctx.sourceFile, name)) {
+      deriveState.scopeDependence++;
+      return `${name}.${derive.member}`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * `Clone` instance call for `t` from scope, or undefined. Registry shape
- * (CLAUDE.md "Resolving things a macro just generated"): fieldInstanceRef goes
+ * (CLAUDE.md "Resolving things a macro just generated"): cloneInstanceRef goes
  * through resolveInstance, which reads the live same-pass `getSynthesized`
  * table, so a `@derive(Clone)` companion generated earlier in this pass is
  * found; its `@derive` fallback reads the type's own declaration, which exists
  * before the pass.
  */
 function cloneInstanceCall(g: CloneGen, t: ts.Type, x: string, exact: boolean): string | undefined {
-  const ref = fieldInstanceRef(g.ctx, STD_CLONE, t, false, exact);
+  const ref = cloneInstanceRef(g.ctx, t, exact);
   return ref ? `${ref}.clone(${x})` : undefined;
 }
 
@@ -2657,30 +2677,20 @@ function cloneValue(g: CloneGen, t: ts.Type, x: string, path: string): string | 
   }
   if (isPrimitiveLike(t)) return undefined;
   const { base, nullable } = splitNullable(ctx, t);
-  if (!nullable && !nullsHidden(ctx)) return cloneNonNull(g, t, x, path);
+  if (!nullable) return cloneNonNull(g, t, x, path);
   // An instance for the type as written, null included (`Clone<GeoJsonProperties>`
   // for `{ [k: string]: any } | null`), wins over cloning the non-null part.
-  const passedOver = deriveState.passedOver.length;
-  if (nullable && !isArrayLike(ctx, base)) {
+  if (!isArrayLike(ctx, base)) {
     const exact = cloneInstanceCall(g, t, x, true);
     if (exact) return exact;
   }
-  const inner = cloneNonNull(g, base, x, nullable ? `NonNullable<${path}>` : path, passedOver);
+  const inner = cloneNonNull(g, base, x, `NonNullable<${path}>`);
   if (inner === undefined) return undefined;
   return isObjectOnly(base) ? `${x} && ${inner}` : `${x} == null ? ${x} : ${inner}`;
 }
 
-/**
- * {@link cloneValue} for a type that includes neither `null` nor `undefined`.
- * `passedOver`: how many instances had been passed over before `x`'s own.
- */
-function cloneNonNull(
-  g: CloneGen,
-  t: ts.Type,
-  x: string,
-  path: string,
-  passedOver = deriveState.passedOver.length
-): string | undefined {
+/** {@link cloneValue} for a type that includes neither `null` nor `undefined`. */
+function cloneNonNull(g: CloneGen, t: ts.Type, x: string, path: string): string | undefined {
   const { ctx } = g;
   const checker = ctx.typeChecker;
   if (isPrimitiveLike(t)) return undefined;
@@ -2697,7 +2707,7 @@ function cloneNonNull(
       ? cloneInstanceCall(g, t, x, true)
       : undefined;
   }
-  if (isFunctionType(t)) return undefined; // functions: shared, like Rc
+  if (t.getCallSignatures().length > 0) return undefined; // functions: shared, like Rc
 
   // Arrays and tuples: element-wise, through the element type's Clone.
   const elem = arrayElementType(ctx, t);
@@ -2707,18 +2717,17 @@ function cloneNonNull(
   }
   if (checker.isTupleType(t)) return cloneTuple(g, t as ts.TupleTypeReference, x, path);
 
-  // A Clone instance in scope (`@impl`, a `@derive` companion) clones any
-  // other type, a union or a built-in too. If the only one is for another
-  // type, nothing says that a copy by field does the same: the instance may
-  // call a constructor, or copy what this type calls `any`.
-  const viaInstance = cloneInstanceCall(g, t, x, false);
-  const [reason] = deriveState.passedOver.splice(passedOver);
-  if (viaInstance) return viaInstance;
-  if (reason) throw new DerivationRefused(reason);
+  if (t.isUnion()) {
+    // A union with an instance in scope (`derived<Clone<Geometry>>()`) is
+    // cloned through it, like any other type that has one.
+    return cloneInstanceCall(g, t, x, false) ?? cloneUnion(g, t, x, path);
+  }
 
-  if (t.isUnion()) return cloneUnion(g, t, x, path);
-
+  // Built-in object types — after a Clone instance in scope, which clones
+  // them like any other type (`@impl Clone<Map<string, Item>>`, derive guide).
   if (isLibType(ctx, t)) {
+    const viaInstance = cloneInstanceCall(g, t, x, false);
+    if (viaInstance) return viaInstance;
     const name = t.symbol.name;
     if (name === "Date") return `new Date(${x}.getTime())`;
     // `new RegExp(re)` copies source and flags but resets lastIndex (a
@@ -2751,13 +2760,16 @@ function cloneNonNull(
     return undefined; // Promise, Error, WeakMap, ...: copied as is
   }
 
+  // A Clone instance in scope (`@impl`, `@derive` companion) clones the type.
+  const viaInstance = cloneInstanceCall(g, t, x, false);
+  if (viaInstance) return viaInstance;
+
   const sym = t.aliasSymbol ?? t.symbol;
   if (sym && sym.flags & ts.SymbolFlags.Class) {
     cloneWarn(
       g,
       `'${checker.typeToString(t)}' is a class with no Clone instance in scope, so it is ` +
-        `copied by reference. Give it one (@derive(Clone), or an @impl Clone<${sym.name}>) to ` +
-        `clone it.`
+        `copied by reference. Give it one (@derive(Clone), or an @impl Clone<${sym.name}>) to clone it.`
     );
     return undefined;
   }
@@ -2798,6 +2810,24 @@ function cloneTuple(
   return `${x}.map(${fn}) as ${cast}`;
 }
 
+/** The property every member of `t` has with a string-literal type, if any. */
+function cloneDiscriminant(ctx: MacroContext, members: readonly ts.Type[]): string | undefined {
+  const checker = ctx.typeChecker;
+  const first = members[0];
+  if (!first) return undefined;
+  for (const p of first.getProperties()) {
+    const ok = members.every((m) => {
+      const prop = m.getProperty(p.name);
+      if (!prop) return false;
+      return checker
+        .getTypeOfSymbolAtLocation(prop, prop.valueDeclaration ?? ctx.sourceFile)
+        .isStringLiteral();
+    });
+    if (ok) return p.name;
+  }
+  return undefined;
+}
+
 /** A union without null/undefined that has at least one non-primitive member. */
 function cloneUnion(g: CloneGen, t: ts.UnionType, x: string, path: string): string | undefined {
   const { ctx } = g;
@@ -2824,12 +2854,10 @@ function cloneUnion(g: CloneGen, t: ts.UnionType, x: string, path: string): stri
     const helper = cloneSumHelper(g, t, path);
     if (helper) return helperCall(g, helper, x);
   }
-  const found = unionDiscriminant(ctx.typeChecker, unionMembers(ctx.typeChecker, t));
-  const why = "problem" in found && prims.length === 0 ? ` ${found.problem}.` : "";
   cloneWarn(
     g,
     `values of type '${ctx.typeChecker.typeToString(t)}' (a union of object types with no ` +
-      `string-literal discriminant) are copied by reference.${why}`
+      `string-literal discriminant) are copied by reference.`
   );
   return undefined;
 }
@@ -2892,27 +2920,15 @@ function cloneHelperName(g: CloneGen, t: ts.Type, path: string): string {
  * Registered before its body is generated, so a variant that contains the
  * union (a GeometryCollection's `geometries`) calls the helper.
  */
-function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | undefined {
+function cloneSumHelper(
+  g: CloneGen,
+  t: ts.UnionType,
+  path: string,
+  disc = cloneDiscriminant(g.ctx, t.types)
+): string | undefined {
   const existing = g.helperNames.get(t);
   if (existing) return existing;
-  const checker = g.ctx.typeChecker;
-  const members = unionMembers(checker, t);
-  const found = unionDiscriminant(checker, members);
-  if ("problem" in found) {
-    // Without `strictNullChecks` a type doesn't say that its tag may be missing.
-    const tagged = members[0].getProperties().some((field) =>
-      members.every((m) => {
-        const own = m.getProperty(field.name);
-        return own !== undefined && checker.getTypeOfSymbol(own).isStringLiteral();
-      })
-    );
-    if (!tagged) return undefined;
-    throw new DerivationRefused(
-      `values of type '${checker.typeToString(t)}' can't be cloned: ${found.problem}. ` +
-        DISCRIMINANT_HELP
-    );
-  }
-  const disc = found.name;
+  if (!disc) return undefined;
   const name = cloneHelperName(g, t, path);
   g.helperNames.set(t, name);
   const typeText = cloneTypeText(g, t, path);
@@ -2920,15 +2936,16 @@ function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | un
   g.depth = 0;
   const groups: Array<{ tags: string[]; body: string }> = [];
   try {
-    for (const [i, v] of members.entries()) {
-      const tag = found.tags[i];
+    for (const v of t.types) {
+      const prop = v.getProperty(disc)!;
+      const tag = (
+        g.ctx.typeChecker.getTypeOfSymbolAtLocation(
+          prop,
+          prop.valueDeclaration ?? g.ctx.sourceFile
+        ) as ts.StringLiteralType
+      ).value;
       const vPath = `Extract<${typeText}, { ${objKey(disc)}: ${JSON.stringify(tag)} }>`;
-      const passedOver = deriveState.passedOver.length;
-      const own = fieldInstance(g.ctx, STD_CLONE, v, true);
-      deriveState.passedOver.length = passedOver;
-      // One written by hand may do more than copy the fields.
-      const body =
-        own && !own.derived ? cloneInstanceCall(g, v, "a", false)! : cloneProduct(g, v, "a", vPath);
+      const body = cloneProduct(g, v, "a", vPath);
       const group = groups.find((gr) => gr.body === body);
       if (group) group.tags.push(tag);
       else groups.push({ tags: [tag], body });
@@ -2995,151 +3012,111 @@ function cloneProduct(g: CloneGen, t: ts.Type, x: string, path: string): string 
 }
 
 /**
- * Why a value of `t` can't be copied field by field, or undefined when it
- * can. Decided by where each member is declared, so also for a type made from
- * another (`extends`, `&`, `Readonly<T>`, `Pick<T, K>`). A built-in (`Map`,
- * `Date`, `Error`, an array) keeps state in internal slots, which no copy of
- * its properties has. A class's method or getter may use what the copy
- * lacks (a `#private` member, also the storage of an `accessor` field) or
- * would share (a field that `t` leaves out).
+ * Why a class's instances can't be cloned field-wise, or undefined when they
+ * can: a `#private` member (field, method or accessor; also an `accessor`
+ * field, whose storage is one) is brand-checked, so a copy made outside the
+ * class has none and every use of it throws; a class that extends a built-in
+ * (`Map`, `Date`, `Error`, ...) keeps its state in internal slots that no
+ * property copy reaches. Checked through the class and all its base classes.
  */
-function copyProblem(
-  ctx: MacroContext,
-  t: ts.Type,
-  shown = t,
-  seen = new Set<ts.Node>()
-): string | undefined {
+function classCloneProblem(ctx: MacroContext, t: ts.Type): string | undefined {
   const checker = ctx.typeChecker;
-  for (const p of t.getProperties()) {
-    for (const decl of p.declarations ?? []) {
-      const owner = ts.isParameter(decl) ? decl.parent.parent : decl.parent;
-      const isClass = ts.isClassLike(owner);
-      if (!isClass && !ts.isInterfaceDeclaration(owner)) continue;
-      const symbol = checker.getTypeAtLocation(owner).symbol;
-      const inClass = `(in class ${owner.name?.text ?? "without a name"})`;
-      const name = checker.symbolToString(p);
-      if (unnamedProperty(p) === "private") {
-        return `its member '${name}' ${inClass} is #private, and a copy made outside the class can't have it`;
-      }
-      if (ts.isAutoAccessorPropertyDeclaration(decl)) {
-        return (
-          `its 'accessor' field '${name}' ${inClass} is stored in a #private slot, which a copy ` +
-          `made outside the class can't have`
-        );
-      }
-      if (isStatefulBuiltin(ctx, symbol)) {
-        return (
-          `it is built on the built-in '${symbol.name}', whose values can hold state that ` +
-          `no field shows`
-        );
-      }
-      if (!isClass) continue;
-      if (t !== shown && !shown.getProperty(p.name) && !isCopiedAsIs(checker.getTypeOfSymbol(p))) {
-        return `its class keeps data in '${name}', which this type leaves out, so the copy would share it`;
-      }
-      if (!ts.isMethodDeclaration(decl) && !ts.isAccessor(decl)) continue;
-      if (seen.has(owner)) continue;
-      seen.add(owner);
-      const problem = copyProblem(ctx, checker.getDeclaredTypeOfSymbol(symbol), shown, seen);
-      if (problem) return problem;
+  const seen = new Set<ts.Type>();
+  let cls: ts.Type | undefined = t;
+  while (cls && !seen.has(cls)) {
+    seen.add(cls);
+    const sym = cls.symbol;
+    if (!sym) break;
+    // Before the class check: the lib declares `Map`, `Error`, ... as an
+    // interface plus a constructor variable, not as a class.
+    if (isLibType(ctx, cls)) {
+      return (
+        `it extends the built-in '${sym.name}', whose state lives in internal slots ` +
+        `that a field-wise copy can't reproduce`
+      );
     }
+    if (!(sym.flags & ts.SymbolFlags.Class)) break;
+    for (const decl of sym.declarations ?? []) {
+      if (!ts.isClassLike(decl)) continue;
+      for (const m of decl.members) {
+        const isStatic = ts.getCombinedModifierFlags(m as ts.Declaration) & ts.ModifierFlags.Static;
+        if (isStatic) continue;
+        if (m.name && ts.isPrivateIdentifier(m.name)) {
+          return (
+            `its member '${m.name.text}' (in class ${sym.name}) is #private, and a copy made ` +
+            `outside the class can't have it`
+          );
+        }
+        if (
+          ts.isPropertyDeclaration(m) &&
+          m.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.AccessorKeyword)
+        ) {
+          return (
+            `its 'accessor' field '${m.name.getText()}' (in class ${sym.name}) is stored in a ` +
+            `#private slot, which a copy made outside the class can't have`
+          );
+        }
+      }
+    }
+    const bases: ts.BaseType[] = cls.isClassOrInterface() ? checker.getBaseTypes(cls) : [];
+    cls = bases[0];
   }
   return undefined;
 }
 
-/**
- * A built-in whose values are more than their properties: it has a
- * constructor or methods. A dictionary such as `RequestInit` has neither.
- */
-function isStatefulBuiltin(ctx: MacroContext, symbol: ts.Symbol): boolean {
-  if (!isBuiltinObjectSymbol(ctx.program, symbol)) return false;
-  const isRequiredMethod = (p: ts.Symbol) =>
-    (p.flags & ts.SymbolFlags.Method) !== 0 && !isOptional(p);
-  return (
-    (symbol.flags & ts.SymbolFlags.Value) !== 0 ||
-    ctx.typeChecker.getDeclaredTypeOfSymbol(symbol).getProperties().some(isRequiredMethod)
-  );
-}
-
-/** Is `p` declared in a class, also when the type is made from the class, as `Pick<C, "x">` is? */
-function isClassMember(p: ts.Symbol): boolean {
-  const isIn = (d: ts.Declaration) =>
-    ts.isClassLike(d.parent) || ts.isParameterPropertyDeclaration(d, d.parent);
-  return p.declarations?.some(isIn) ?? false;
+/** `t` is the instance type of a (non-lib) class: its clone keeps the prototype. */
+function isClassInstanceType(ctx: MacroContext, t: ts.Type): boolean {
+  const sym = t.symbol;
+  return !!sym && (sym.flags & ts.SymbolFlags.Class) !== 0 && !isLibType(ctx, t);
 }
 
 function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): string {
   const { ctx } = g;
   const checker = ctx.typeChecker;
-  const problem = copyProblem(ctx, t);
-  if (problem) {
-    const name = checker.typeToString(t);
-    throw new DerivationRefused(
-      `Clone<${name}> can't be derived field-wise: ${problem}. ` +
-        `Write it by hand with /** @impl Clone<${name}> */ (for example with a copy constructor).`
-    );
-  }
-  if (isFunctionType(t)) {
-    throw new DerivationRefused(
-      `Clone<${checker.typeToString(t)}> can't be derived: its values are functions, and a ` +
-        `field-wise copy of one can't be called. Write the instance by hand.`
-    );
-  }
-  // Also one without members: `class Marker {}`.
-  const isClassInstance =
-    ((t.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0 || t.getProperties().some(isClassMember);
-  const parts: string[] = [`...${x}`];
-  for (const part of t.getProperties()) {
-    // Copied with the rest, but derived code can't always name it to clone its value.
-    if (unnamedProperty(part) !== "symbol") continue;
-    if (isCopiedAsIs(checker.getTypeOfSymbol(part)) || isBrandField(checker, part)) continue;
-    if (symbolKey(ctx, part)) continue;
-    throw new DerivationRefused(
-      `Clone<${checker.typeToString(t)}> can't be derived: its field ` +
-        `'${checker.symbolToString(part)}' has a unique symbol as its key, so derived code ` +
-        `can't name it to clone its value. Write the instance by hand.`
-    );
-  }
-  const props = dataProperties(ctx, t, false);
-  for (const p of [...props, ...symbolFields(ctx, t)]) {
-    const acc = accessField(x, p);
-    const pKey = p.key === undefined ? objKey(p.name) : `[${p.key}]`;
-    const pPath = `${path}[${p.key === undefined ? JSON.stringify(p.name) : `typeof ${p.key}`}]`;
-    const present = checker.getNonNullableType(p.type);
-    const c = p.optional
-      ? cloneNonNull(g, present, acc, `NonNullable<${pPath}>`)
-      : cloneValue(g, p.type, acc, pPath);
-    if (c === undefined) continue;
-    const guards: string[] = [];
-    // The prototype computes a getter, unless the value has a field of that
-    // name (a subclass's, or plain data typed as the class).
-    if (p.computed) {
-      guards.push(`Object.prototype.hasOwnProperty.call(${x}, ${JSON.stringify(p.name)})`);
+  const isClass = isClassInstanceType(ctx, t);
+  if (isClass) {
+    const problem = classCloneProblem(ctx, t);
+    if (problem) {
+      const name = checker.typeToString(t);
+      throw new DerivationRefused(
+        `Clone<${name}> can't be derived field-wise: ${problem}. ` +
+          `Write it by hand with /** @impl Clone<${name}> */ (for example with a copy constructor).`
+      );
     }
-    // Overridden only when present, so an absent field stays absent.
-    if (p.optional) guards.push(isObjectOnly(present) ? acc : `${acc} != null`);
-    const field = `${pKey}: ${c}`;
-    parts.push(guards.length > 0 ? `...(${guards.join(" && ")} && { ${field} })` : field);
   }
-  const indexes = checker.getIndexInfosOfType(t);
-  // A class instance, or a value that may be one (`Readonly<Point>`, `Point &
-  // Tagged`), keeps its prototype: methods, accessors, `instanceof`, a
-  // subclass's overrides. Set on a finished copy, because assigning to an
-  // object that has it would run the class's setters.
-  const copy = (code: string) =>
-    isClassInstance ? `Object.setPrototypeOf(${code}, Object.getPrototypeOf(${x}))` : code;
+  const parts: string[] = [`...${x}`];
+  const props = dataProperties(ctx, t, false, true);
+  for (const p of props) {
+    const acc = access(x, p.name);
+    const pPath = `${path}[${JSON.stringify(p.name)}]`;
+    if (p.optional) {
+      // Overridden only when present, so an absent field stays absent.
+      const present = checker.getNonNullableType(p.type);
+      const inner = cloneValue(g, present, acc, `NonNullable<${pPath}>`);
+      if (inner === undefined) continue;
+      const guard = isObjectOnly(present) ? acc : `${acc} != null`;
+      parts.push(`...(${guard} && { ${objKey(p.name)}: ${inner} })`);
+      continue;
+    }
+    const c = cloneValue(g, p.type, acc, pPath);
+    if (c !== undefined) parts.push(`${objKey(p.name)}: ${c}`);
+  }
+  if (isClass) {
+    // A class instance: a new object with the same prototype (methods,
+    // accessors, `instanceof`, a subclass's overrides), then its own fields,
+    // with the cloned ones set on top. Object.create returns `any`; the
+    // instance's `clone` is annotated with the class type.
+    const proto = `Object.create(Object.getPrototypeOf(${x}))`;
+    const overrides = parts.slice(1);
+    return overrides.length > 0
+      ? `Object.assign(${proto}, ${x}, { ${overrides.join(", ")} })`
+      : `Object.assign(${proto}, ${x})`;
+  }
   // `{ [k: string]: V }` / `Record<string, V>`: values cloned through V's
   // Clone. Beside declared properties (`{ id: string; [k: string]: V }`) the
   // index-signature entries are the keys the type doesn't declare: those are
   // cloned through V, the declared ones are left to their own clone above.
-  const index = indexes.find((i) => i.keyType.flags & ts.TypeFlags.String);
-  if (!index && indexes.some((i) => !isCopiedAsIs(i.type))) {
-    cloneWarn(
-      g,
-      `the values of the index signature of '${checker.typeToString(t)}' are copied by ` +
-        `reference: only one with 'string' keys is cloned.`
-    );
-  }
+  const index = checker.getIndexInfosOfType(t).find((i) => i.keyType.flags & ts.TypeFlags.String);
   if (index) {
     const k = lambdaName(g, "k");
     const v = lambdaName(g, "v");
@@ -3156,16 +3133,12 @@ function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): str
           ? cv
           : `${JSON.stringify(checker.getPropertiesOfType(t).map((p) => p.name))}.includes(${k}) ? ${v} : ${cv}`;
       const entries = `Object.fromEntries(Object.entries(${x}).map(([${k}, ${v}]) => [${k}, ${value}]))`;
-      // Object.entries leaves symbol keys out.
-      const onlyIndexed = t
-        .getProperties()
-        .every((p) => unnamedProperty(p) === "symbol" && isBrandField(checker, p));
-      if (onlyIndexed) return copy(entries);
+      if (props.length === 0) return entries;
       // After `...x`, which keeps the declared fields' types for the checker.
       parts.splice(1, 0, `...${entries}`);
     }
   }
-  return copy(`{ ${parts.join(", ")} }`);
+  return `{ ${parts.join(", ")} }`;
 }
 
 /** Field-wise clone from type STRINGS (a GenericMeta without ts.Types: a strategy called directly). */
@@ -3202,7 +3175,6 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
 
   const g: CloneGen = {
     ctx,
-    root: types.self,
     rootTypeName: typeName,
     helpers: [],
     helperRefs: new Map(),
@@ -3217,7 +3189,8 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
   let member: string;
   if (meta.kind === "sum") {
     if (!root.isUnion()) return null;
-    const helper = cloneSumHelper(g, root, typeName);
+    // By the field that the union was accepted for: another may not tell all members apart.
+    const helper = cloneSumHelper(g, root, typeName, meta.discriminant);
     if (!helper) return null;
     member = helper;
   } else {
@@ -3243,8 +3216,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
 registerBuiltinDerivation("Clone", {
   typeclassName: "Clone",
   fieldTypeclass: null,
-  // cloneProductBody copies them, or refuses the type and says why.
-  handles: { product: ["private", "symbol", "index"], variant: ["private", "symbol", "index"] },
+  readsType: true,
 
   hasFieldInstance: () => true,
 

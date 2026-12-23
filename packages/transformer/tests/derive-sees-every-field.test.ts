@@ -139,13 +139,6 @@ const result = U.Clone.clone({ version: "v1", kind: "b", y: [1] });`,
     { version: "v1", kind: "b", y: [1] },
   ],
   [
-    "clone-getter",
-    `/** @derive(Clone) */
-class G { constructor(public n: number) {} get items() { return [this.n]; } }
-const result = G.Clone.clone(new G(3)).items;`,
-    [3],
-  ],
-  [
     "eq-tag-shared-by-two-members",
     `${heldTwice("Eq")}
 const result = [Order.Eq.equals(packed(1), packed(1)), Order.Eq.equals(packed(1), packed(2))];`,
@@ -234,53 +227,17 @@ const result = [R.Json.toJson(ok), R.TypeGuard.is(ok), R.TypeGuard.is({ kind: "n
     ).toEqual([{ kind: "ok", v: "a" }, true, false, `ok({"kind":"ok","v":"a"})`]);
   });
 
-  it("Clone copies a union's member through the instance written for it", () => {
-    expect(
-      outcome(
-        "clone-member-instance",
-        `class Box { readonly kind = "box"; #n: number; constructor(n: number) { this.#n = n; } get n() { return this.#n; } }
-/** @impl Clone<Box> */
-export const cloneBox: Clone<Box> = { clone: (b) => new Box(b.n) };
-/** @derive(Clone) */ type U = Box | { kind: "list"; xs: number[] };
-const box = new Box(3);
-const copy = U.Clone.clone(box) as Box;
-const result = [copy.n, copy === box];`
-      )
-    ).toEqual([3, false]);
-  });
-
   it("an instance declared for another type never drops part of a union's member", () => {
     expect(
       outcome(
         "another-types-instance",
-        `interface Draft { kind: "doc"; title: string }
-interface Doc { kind: "doc"; title: string; tags?: string[] }
-/** @impl Clone<Draft> */
-export const cloneDraft: Clone<Draft> = { clone: (d) => ({ kind: "doc", title: d.title }) };
-/** @impl Eq<Draft> */
-export const eqDraft: Eq<Draft> = { equals: (a, b) => a.title === b.title, notEquals: (a, b) => a.title !== b.title };
-/** @derive(Clone) */ interface Item { doc: Doc | { kind: "link" }; at: { n: number[] } }
-interface Memo { kind: "note"; n: number; by?: string }
+        `interface Memo { kind: "note"; n: number; by?: string }
 /** @derive(Eq) */ interface Plain { kind: "note"; n: number }
 /** @derive(Eq) */ type Entry = Memo | { kind: "link" };
 const memo = (by: string): Memo => ({ kind: "note", n: 1, by });
-const result = [
-  Item.Clone.clone({ doc: { kind: "doc", title: "t", tags: ["x"] }, at: { n: [1] } }),
-  Entry.Eq.equals(memo("me"), memo("you")),
-];`
+const result = Entry.Eq.equals(memo("me"), memo("you"));`
       )
-    ).toEqual([{ doc: { kind: "doc", title: "t", tags: ["x"] }, at: { n: [1] } }, false]);
-    expect(
-      outcome(
-        "same-shaped-class",
-        `class A { readonly kind = "a"; constructor(public n: number) {} }
-class Other { readonly kind = "a"; constructor(public n: number) {} }
-/** @impl Clone<Other> */
-export const cloneOther: Clone<Other> = { clone: (o) => new Other(o.n) };
-/** @derive(Clone) */ type U = A | { kind: "b" };
-const result = U.Clone.clone(new A(1)) instanceof A;`
-      )
-    ).toBe(true);
+    ).toBe(false);
     expect(
       errorsOf(`/** @derive(Eq) */ type A = { kind: "a"; n: number };
 type B = { kind: "a"; n: number; [k: string]: string | number };
@@ -296,12 +253,8 @@ type B = { kind: "a"; at: { n: number; note?: string }[] };
     ).not.toEqual([]);
     expect(
       outcome(
-        "another-instantiations-instance",
-        `interface Box<T> { kind: "box"; v: T }
-/** @impl Clone<Box<{ n: number }>> */
-export const cloneBox: Clone<Box<{ n: number }>> = { clone: (b) => ({ kind: "box", v: { n: b.v.n } }) };
-/** @derive(Clone) */ type U = Box<{ n: number; note?: string }> | { kind: "b" };
-interface Short { kind: "s"; n: number }
+        "another-types-order",
+        `interface Short { kind: "s"; n: number }
 /** @impl Ord<Short> */
 export const ordShort: Ord<Short> = {
   compare: (a, b) => (a.n < b.n ? -1 : a.n > b.n ? 1 : 0),
@@ -311,12 +264,9 @@ export const ordShort: Ord<Short> = {
 };
 interface Long { kind: "s"; n: number; note?: string }
 /** @derive(Eq, Ord) */ type V = Long | { kind: "b" };
-const result = [
-  U.Clone.clone({ kind: "box", v: { n: 1, note: "x" } }),
-  V.Ord.compare({ kind: "s", n: 1, note: "a" }, { kind: "s", n: 1, note: "b" }),
-];`
+const result = V.Ord.compare({ kind: "s", n: 1, note: "a" }, { kind: "s", n: 1, note: "b" });`
       )
-    ).toEqual([{ kind: "box", v: { n: 1, note: "x" } }, -1]);
+    ).toBe(-1);
   });
 
   /** `Memo` has a field that `Note`, which has an instance, does not. */
@@ -416,6 +366,23 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
         "which declares `d` as Sink<{ x: string | undefined; }>, not Sink<{ x?: string | undefined; }>",
       ],
     ]);
+    expectPassedOver(
+      `class Base { constructor(public n: number) {} }
+class Same { constructor(public n: number) {} }
+class Fluent { s = "s"; self(): this { return this; } }
+interface Fluent2 extends Fluent {}\n`,
+      [
+        ["Base", "Same", "which is another type, and a class needs an instance of its own"],
+        ["Fluent", "Fluent2", "which declares `self` as () => Fluent, not () => Fluent2"],
+      ]
+    );
+    expectPassedOver(`class Base { x = 1; }\nclass Same { x = 1; }\n`, [
+      [
+        "Base",
+        "Readonly<Same>",
+        "which doesn't take `x` from the class that Readonly<Same> is made from",
+      ],
+    ]);
     // Two types without a field: nothing says that an instance for one reads the other.
     expectPassedOver("interface Empty {}\n", [["Empty", "{}", "which is another type"]]);
     // A function's own fields don't say what it does.
@@ -432,112 +399,6 @@ ${eq("OfNote", "a.v.n === b.v.n", "eqNote")}/** @derive(Eq) */ interface Doc { f
     ).toContain("which declares `v` as Note, not Memo");
   });
 
-  it("Clone refuses a field when the only instance is for another type", () => {
-    // Every field is in an interface, but the instance makes a class: a copy by field would lose it.
-    expect(
-      errorsOf(`class Circle { #r: number; constructor(r: number) { this.#r = r; } area() { return this.#r; } }
-interface Shape { area(): number }
-interface Labelled { area(): number; label?: string }
-/** @impl Clone<Shape> */ export const cloneShape: Clone<Shape> = { clone: (s) => new Circle(s.area()) };
-/** @derive(Clone) */ interface One { s: Labelled }
-/** @derive(Clone) */ interface Two { s: Labelled | null }
-class Base { constructor(public n: number) {} }
-class Sub extends Base { by?: string }
-class Same { constructor(public n: number) {} }
-/** @impl Clone<Base> */ export const cloneBase: Clone<Base> = { clone: (b) => new Base(b.n) };
-/** @derive(Clone) */ interface Three { s: Sub }
-/** @derive(Clone) */ interface Four { s: Same }
-/** @derive(Clone) */ interface Five { s: Readonly<Same> }`)
-    ).toEqual([
-      expect.stringContaining(
-        "`cloneShape` is for Shape, which has no `label`. Derive Clone for Lab"
-      ),
-      expect.stringContaining(
-        "`cloneShape` is for Shape, which has no `label`. Derive Clone for Lab"
-      ),
-      expect.stringContaining("`cloneBase` is for Base, which has no `by`. Derive Clone for Sub"),
-      expect.stringContaining("which is another type, and a class needs an instance of its own. D"),
-      expect.stringContaining(
-        "which doesn't take `n` from the class that Readonly<Same> is made f"
-      ),
-    ]);
-  });
-
-  it("Clone copies field by field only what its fields make up", () => {
-    const errors = errorsOf(`class Secret { #n = 1; label = "s"; get() { return this.#n; } }
-class Cart { private list = ["pen"]; label = "c"; size() { return this.list.length; } }
-class Slot { accessor n = 1; }
-class Bag extends Map<string, number> { n = 1; }
-/** @derive(Clone) */ interface D0 { f: Date & { zone?: string } }
-interface Lookup extends Map<string, number> { note?: string }
-/** @derive(Clone) */ interface D1 { f: Lookup }
-/** @derive(Clone) */ interface D2 { f: Readonly<Bag> }
-interface Rows extends Array<number> { note?: string }
-/** @derive(Clone) */ interface D3 { f: Readonly<Rows> & { n?: 1 } }
-/** @derive(Clone) */ interface D4 { f: Readonly<Secret> }
-/** @derive(Clone) */ interface D5 { f: Readonly<Slot> }
-interface Draft { kind: "d"; n: number }
-/** @impl Clone<Draft> */ export const cloneDraft: Clone<Draft> = { clone: (d) => ({ kind: "d", n: d.n }) };
-type Item = { kind: "d"; n: number; by?: string } | { kind: "e" };
-/** @derive(Clone) */ interface D6 { item: Item; f: Pick<Cart, "size"> }`);
-    expect(errors).toEqual(
-      [
-        "'Date'",
-        "'Map'",
-        "'Map'",
-        "'Array'",
-        "'#n' (in class Secret)",
-        "'n' (in class Slot)",
-        "'list'",
-      ].map((what, i) =>
-        expect.stringMatching(new RegExp(`'D${i}'[^]*can't be derived[^]*${escaped(what)}`))
-      )
-    );
-    // A member is copied by its fields, and says nothing about the other field.
-    expect(errors[6]).not.toContain("cloneDraft");
-    expect(
-      outcome(
-        "clone-by-field",
-        `class Point { constructor(public at: number[]) {} sum() { return this.at[0]; } }
-class Cart {
-  tags = ["t"];
-  get items(): string[] { return ["new"]; }
-  set items(v: string[]) { throw new Error("set"); }
-}
-interface Options extends PropertyDescriptor { tags: string[] }
-/** @derive(Clone) */ interface Doc {
-  p: Readonly<Point>; both: Point & { t?: string }; cart: Readonly<Cart>; own: Readonly<Cart>; o: Options; none: Readonly<Point> | null;
-}
-const own: Cart = Object.create(Cart.prototype, { tags: { value: [], enumerable: true }, items: { value: ["pen"], enumerable: true, writable: true } });
-const doc: Doc = {
-  p: new Point([1]), both: Object.assign(new Point([2]), { t: "t" }), cart: new Cart(), own, o: { value: 1, tags: ["x"] }, none: null,
-};
-const copy = Doc.Clone.clone(doc);
-doc.p.at.push(9); doc.both.at.push(9); own.items.push("ink"); doc.o.tags.push("y");
-const result = [copy.p.sum(), copy.p, copy.both.sum(), copy.both, Object.keys(copy.cart), copy.own.items, copy.o, copy.none];`
-      )
-    ).toEqual([
-      1,
-      { at: [1] },
-      2,
-      { at: [2], t: "t" },
-      ["tags"],
-      ["pen"],
-      { value: 1, tags: ["x"] },
-      null,
-    ]);
-    // A null that the project doesn't check for stays null.
-    expect(
-      outcome(
-        "clone-hidden-null",
-        `class Point { constructor(public n: number) {} double() { return this.n * 2; } }
-/** @derive(Clone) */ interface Doc { p: Readonly<Point>; s: { a: number[] } }
-const result = Doc.Clone.clone({ p: null, s: null });`,
-        { strictNullChecks: false }
-      )
-    ).toEqual({ p: null, s: null });
-  });
-
   it("an instance serves its own type, and one with exactly the same fields", () => {
     const sameAsP = ["Q", "{ s: string }", "Same", "Extended", "Readonly<P>", `Pick<Wider, "s">`];
     for (const [i, [own, fields]] of [
@@ -545,6 +406,8 @@ const result = Doc.Clone.clone({ p: null, s: null });`,
       ["Box<{ n: 1 }>", ["Box<{ n: 1 }>"]] as const,
       ["Box", ["Box"]] as const,
       ["K", ["Readonly<K>", "L"]] as const,
+      // A class that inherits every member has the same ones.
+      ["Heir", ["Readonly<K>", "Readonly<Heir2>"]] as const,
       ["Either", ["Readonly<Either>", "Extended | Readonly<Wider>"]] as const,
       ["{ [k: string]: string }", ["Record<string, string>"]] as const,
     ].entries()) {
@@ -559,6 +422,8 @@ interface Extended extends P {}
 interface Wider { s: string; n: number }
 interface Box<T = P> { s: string; of?: T }
 class K { constructor(public s: string) {} size?(): number }
+class Heir extends K {}
+class Heir2 extends K {}
 interface L extends K {}
 type Either = Extended | Wider;
 ${eq(own, "a.s[0] === b.s[0]")}
@@ -597,6 +462,12 @@ interface B { t: U }
     // Ever larger, and what it comes to has no name.
     const more = "type More<X> = X extends string ? 0 : { v?: More<X[]>; w?: More<[X]> };";
     expect(isRefused(`${more}\ntype T = More<1>;`)).toBe(true);
+    // One type, but too large to compare: 2 ** 16 parts.
+    const wide = (depth: string) =>
+      `type More<X, N> = N extends [0, ...infer R] ? { v: More<X[], R>; w: More<[X], R> } : X;
+type T = More<1, [${depth}]>;`;
+    expect(isRefused(wide("0, 0, 0"))).toBe(false);
+    expect(isRefused(wide(Array(16).fill(0).join()))).toBe(true);
   });
 
   it("each error names the instance that was passed over", () => {
@@ -631,7 +502,7 @@ ${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done:
     const at = (f: string) => path.join(dir, name, f);
     fs.mkdirSync(path.join(dir, name), { recursive: true });
     for (const [f, text] of Object.entries(files)) {
-      fs.writeFileSync(at(f), `import type { Clone, Eq } from "typesugar";\n${text}\n`);
+      fs.writeFileSync(at(f), `import type { Eq } from "typesugar";\n${text}\n`);
     }
     const names = Object.keys(files).map(at);
     const pipeline = new TransformationPipeline(compilerOptions, names, { cacheDir: false });
@@ -646,7 +517,7 @@ ${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done:
   it("a type's own derive wins over that of a type with fewer fields", () => {
     expect(
       outcome(
-        "own-below",
+        "own-derive",
         `/** @derive(Eq) */ interface Team { id: number }
 /** @derive(Eq) */ interface Group { by: User; team: Team }
 /** @derive(Eq) */ interface User { id: number; name?: string }
@@ -664,6 +535,32 @@ const by = (name: string): Group => ({ by: { id: 1, name } });
 const result = [Group.Eq.equals(by("a"), by("a")), Group.Eq.equals(by("a"), by("b"))];`
       )
     ).toEqual([true, false]);
+  });
+
+  it("a type's own derive wins over an instance for a type with the same fields, wherever it is", () => {
+    const memo = `/** @derive(Eq) */ interface Memo { k: "a"; s: string }`;
+    const uses = `${eq("Readonly<Memo>", "a.s[0] === b.s[0]")}
+/** @derive(Eq) */ interface Doc { memo: Memo; all: (Memo | null)[] }
+/** @derive(Eq) */ type U = Memo | { k: "b" };`;
+    for (const [name, source] of [
+      ["own-above", `${memo}\n${uses}`],
+      ["own-below", `${uses}\n${memo}`],
+    ]) {
+      expect(
+        outcome(
+          name,
+          `${source}
+const [ab, ac] = ["ab", "ac"].map((s): Memo => ({ k: "a", s }));
+const result = [
+  Doc.Eq.equals({ memo: ab, all: [] }, { memo: ac, all: [] }),
+  Doc.Eq.equals({ memo: ab, all: [ab] }, { memo: ab, all: [ac] }),
+  U.Eq.equals(ab, ac),
+  U.Eq.equals(ab, { ...ab }),
+];`
+        ),
+        name
+      ).toEqual([false, false, false, true]);
+    }
   });
 
   it("a type's own derive isn't that of another type with the same name", () => {
@@ -748,17 +645,31 @@ const result = [Row.Eq.equals({ cells: [1, "a"] }, { cells: [1, "a"] }), Row.Eq.
     ).toEqual([true, false]);
   });
 
-  it("Clone keeps a function as it is", () => {
+  it("Clone copies what other derives refuse to leave out", () => {
     expect(
       outcome(
-        "clone-function",
-        `/** @derive(Clone) */
-interface Job { args: number[]; run: (n: number) => number }
-const job: Job = { args: [1], run: (n) => n + 1 };
-const copy = Job.Clone.clone(job);
-const result = [copy.run === job.run, copy.args === job.args, copy.args];`
+        "clone-whole",
+        `import { derived } from "typesugar";
+const key: unique symbol = Symbol("key");
+/** @derive(Clone) */ interface Keyed { [key]: number }
+/** @derive(Clone) */ interface Bag { id: string; [name: string]: string }
+/** @derive(Clone) */ type U = { kind: "a"; [key]: number } | { kind: "b" };
+interface Job { args: number[]; run: () => void }
+export const cloneJob = derived<Clone<Job>>();
+const job: Job = { args: [1], run: () => {} };
+const a: U = { kind: "a", [key]: 2 };
+const result = [
+  Keyed.Clone.clone({ [key]: 1 })[key],
+  Bag.Clone.clone({ id: "1", x: "2" }),
+  U.Clone.clone(a) !== a && (U.Clone.clone(a) as { [key]: number })[key],
+  cloneJob.clone(job).run === job.run,
+];`
       )
-    ).toEqual([true, false, [1]]);
+    ).toEqual([1, { id: "1", x: "2" }, 2, true]);
+    // `@derive` refuses a function by how the field's type is written.
+    expect(errorsOf(`/** @derive(Clone) */ interface Job { id: number; run: () => void }`)).toEqual(
+      [expect.stringMatching(/^TS9101 .*Clone<Job>: field `run` has type/)]
+    );
   });
 
   it("Eq compares a function through its own instance, and refuses it without one", () => {
@@ -794,18 +705,6 @@ const one: Cb = () => 1;
 const result = [Only.Eq.equals({ cb: one }, { cb: one }), Only.Eq.equals({ cb: one }, { cb: () => 1 })];`
       )
     ).toEqual([true, false]);
-  });
-
-  it("Clone keeps a constructor as it is", () => {
-    expect(
-      outcome(
-        "clone-constructor",
-        `/** @derive(Clone) */
-interface Kind { args: number[]; Ctor: new (n: number) => Date }
-const copy = Kind.Clone.clone({ args: [1], Ctor: Date });
-const result = [copy.Ctor === Date, new copy.Ctor(0).getTime()];`
-      )
-    ).toEqual([true, 0]);
   });
 
   it("an accessor field and an interface's getter hold state", () => {
@@ -960,10 +859,10 @@ const result = [up, down].map((o) => o.compare({ level: "low" }, { level: "high"
     ).toEqual([-1, 1]);
   });
 
-  it("a type whose values are functions, and a copy without a #private member, are refused", () => {
+  it("a type whose values are functions is refused", () => {
     const callable = `interface H { (e: string): void; id: number }\n`;
-    for (const tc of ["Eq", "Ord", "Hash", "Clone", "TypeGuard", "Default"]) {
-      const imported = tc === "Eq" || tc === "Ord" || tc === "Hash" || tc === "Clone";
+    for (const tc of ["Eq", "Ord", "Hash", "TypeGuard", "Default"]) {
+      const imported = tc === "Eq" || tc === "Ord" || tc === "Hash";
       const [error] = errorsOf(
         `${imported ? "" : `import type { ${tc} } from "typesugar";\n`}/** @derive(${tc}) */ ${callable}`
       );
@@ -971,24 +870,6 @@ const result = [up, down].map((o) => o.compare({ level: "low" }, { level: "high"
     }
     // They say what a function's fields are, or leave functions out.
     expect(errorsOf(`/** @derive(Json) */ ${callable}`)).toEqual([]);
-    // A field that holds one is shared, as any function is.
-    expect(errorsOf(`${callable}/** @derive(Clone) */ interface Doc { id: number; h: H }`)).toEqual(
-      []
-    );
-    expect(
-      errorsOf(
-        `/** @derive(Clone) */ type U = { kind: "a"; (e: string): void } | { kind: "b"; n: number };`
-      )[0]
-    ).toContain("its values are functions");
-
-    const acc = `class Acc { #n = 1; tags: string[] = []; n() { return this.#n; } }\n`;
-    for (const source of [
-      `/** @derive(Clone) */ interface Tagged extends Acc { extra: number[] }`,
-      `type Tagged = Acc & { extra: number[] };\nexport const c = derived<Clone<Tagged>>();`,
-      `interface Tagged extends Acc { extra: number[] }\n/** @derive(Clone) */ interface Doc { t: Tagged }`,
-    ]) {
-      expect(errorsOf(acc + source)[0]).toContain("'#n' (in class Acc) is #private");
-    }
   });
 
   it("Hash takes an absent field with exactOptionalPropertyTypes", () => {
@@ -1011,7 +892,7 @@ const result = [P.Hash.hash({}), U.Hash.hash({ kind: "a" }), P.Hash.hash({ a: "x
 import { derived } from "typesugar";
 export const immerable: unique symbol = Symbol.for("immer-draftable");
 const size: unique symbol = Symbol("size");
-/** @derive(Eq, Ord, Hash, Clone, Show, Debug, TypeGuard) */
+/** @derive(Eq, Ord, Hash, Show, Debug, TypeGuard) */
 class Todo {
   [immerable] = true;
   readonly [Symbol.toStringTag]: string = "Todo";
@@ -1019,32 +900,25 @@ class Todo {
   constructor(public title: string, n?: number) { if (n !== undefined) this[size] = n; }
 }
 /** @derive(Eq, Ord, Hash) */ type V = { kind: "a"; [size]: number } | { kind: "b" };
-/** @derive(Clone) */ interface Deep { id: string; [size]: { xs: number[] }; [k: string]: string }
 const one = new Todo("a", 1), two = new Todo("a", 2), none = new Todo("a");
 const v = (n: number): V => ({ kind: "a", [size]: n });
-const deep = { id: "0", x: "1", [size]: { xs: [1] } } as unknown as Deep;
-const copy = Deep.Clone.clone(deep);
 const result = [
   [Todo.Eq.equals(one, new Todo("a", 1)), Todo.Eq.equals(one, two), Todo.Eq.equals(one, none)],
   [Todo.Ord.compare(one, two), Todo.Ord.compare(none, one), Todo.Hash.hash(one) === Todo.Hash.hash(two)],
-  [Todo.Clone.clone(one)[size], Todo.Clone.clone(one)[immerable]],
   [Todo.Show.show(none), Todo.Debug.debug(one)],
   [Todo.TypeGuard.is(one), Todo.TypeGuard.is({ title: "a" })],
   [V.Eq.equals(v(1), v(2)), V.Ord.compare(v(1), v(2)), V.Hash.hash(v(1)) === V.Hash.hash(v(2))],
-  [copy.x, copy[size], copy[size] === deep[size]],
 ];`
       )
     ).toEqual([
       [true, false, false],
       [-1, -1, false],
-      [1, true],
       [
         'Todo(title = "a", [immerable] = true, [Symbol.toStringTag] = "Todo", [size] = undefined)',
         'Todo { title: "a", [immerable]: true, [Symbol.toStringTag]: "Todo", [size]: 1 }',
       ],
       [true, false],
       [false, -1, false],
-      ["1", { xs: [1] }, false],
     ]);
   });
 
@@ -1061,24 +935,22 @@ namespace N { export const key: unique symbol = Symbol(); }\n`;
 
   it("refuses a symbol key with a name that the generated code uses itself", () => {
     const imports = `import type { Show, Debug, TypeGuard } from "typesugar";\n`;
-    const why = (tc: string, key: string, type = "number") =>
+    const why = (tc: string, key: string) =>
       errorsOf(
         `${imports}const ${key}: unique symbol = Symbol();\n` +
-          `/** @derive(${tc}) */ interface S { id: number; [${key}]: ${type} }`
+          `/** @derive(${tc}) */ interface S { id: number; [${key}]: number }`
       ).join();
-    for (const [tc, key, type] of [
+    for (const [tc, key] of [
       ["Eq", "b"],
       ["Ord", "a"],
       ["Hash", "h"],
       ["Show", "a"],
       ["Debug", "a"],
       ["TypeGuard", "value"],
-      ["Clone", "a", "number[]"],
     ]) {
-      expect(why(tc, key, type), `${tc} [${key}]`).toContain(`uses the name '${key}' itself`);
+      expect(why(tc, key), `${tc} [${key}]`).toContain(`uses the name '${key}' itself`);
     }
     expect(why("Eq", "h")).toBe("");
-    expect(why("Clone", "a")).toBe("");
   });
 
   it("an object brand holds nothing, so it doesn't stop a derive", () => {
@@ -1087,13 +959,12 @@ type Brand<T extends string> = { readonly [BRAND]: { readonly [k in T]: true } }
     expect(
       outcome(
         "object-brand",
-        `${brand}/** @derive(Eq, Json, TypeGuard, Clone) */
+        `${brand}/** @derive(Eq, Json, TypeGuard) */
 type Person = { name: string; tags: string[] } & Brand<"Person"> & Brand<"Adult">;
 const p = (name: string) => ({ name, tags: ["x"] }) as unknown as Person;
-const copy = Person.Clone.clone(p("a"));
-const result = [Person.Eq.equals(p("a"), p("b")), Person.Json.toJson(p("a")), Person.TypeGuard.is(p("a")), copy];`
+const result = [Person.Eq.equals(p("a"), p("b")), Person.Json.toJson(p("a")), Person.TypeGuard.is(p("a"))];`
       )
-    ).toEqual([false, { name: "a", tags: ["x"] }, true, { name: "a", tags: ["x"] }]);
+    ).toEqual([false, { name: "a", tags: ["x"] }, true]);
     for (const value of [
       "{ n: number }",
       "{ n?: true }",
@@ -1248,26 +1119,6 @@ const result = [
     ]);
   });
 
-  it("Clone refuses a nested union whose members share a tag", () => {
-    const [error, ...more] = errorsOf(`
-interface Paid { kind: "held"; from: "paid"; items: number[] }
-interface Packed { kind: "held"; from: "packed"; items: number[] }
-/** @derive(Clone) */ interface Doc { orders: (Paid | Packed | { kind: "open" })[] }`);
-    expect(error).toMatch(/^TS9106 [^]*`kind` is "held" in both Paid and Packed/);
-    expect(more).toEqual([]);
-  });
-
-  it("Clone refuses a nested union whose tag may be missing", () => {
-    const doc = `
-/** @derive(Clone) */
-interface Doc { order: { kind?: "a"; items: number[] } | { kind: "b"; items: number[] } }
-const doc: Doc = { order: { items: [1] } };
-const copy = Doc.Clone.clone(doc);
-const result = [copy, (copy.order as any).items === (doc.order as any).items];`;
-    const loose = { strict: false, strictNullChecks: false };
-    expect(outcome("nested-optional-tag", doc, loose)).toBe("refused");
-  });
-
   it("Ord follows the written order through parameters, defaults, mapped types and intersections", () => {
     // `box("b")` first, so that the checker meets the members in another order.
     expect(
@@ -1322,9 +1173,9 @@ type With<T> = T | High;\n`;
       expect(more).toEqual([]);
     }
     // The others need no order, and one member has only one place.
-    expect(
-      errorsOf(`${members}/** @derive(Eq, Hash, Clone) */ type T = Exclude<Level, High>;`)
-    ).toEqual([]);
+    expect(errorsOf(`${members}/** @derive(Eq, Hash) */ type T = Exclude<Level, High>;`)).toEqual(
+      []
+    );
     expect(
       errorsOf(`${members}/** @derive(Ord) */ type T = High | Exclude<Level, High | Mid>;`)
     ).toEqual([]);

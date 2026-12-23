@@ -1,6 +1,6 @@
 /**
  * The members of a union and the field that tells them apart: one rule for
- * `@derive`, `derived<…>()` and the unions inside a cloned value.
+ * `@derive` and `derived<…>()`.
  */
 
 import * as ts from "typescript";

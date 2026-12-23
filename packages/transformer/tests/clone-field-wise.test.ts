@@ -676,7 +676,7 @@ export const subXsShared = sc.xs === s.xs;
     });
     expect(t.diagnostics["money.ts"]).toEqual([]);
     expect(typecheck(t.code)).toEqual([]);
-    expect(t.code["money.ts"]).toContain("Object.setPrototypeOf({ ...a, ");
+    expect(t.code["money.ts"]).toContain("Object.create(Object.getPrototypeOf(a))");
     const m = run(t.code, "money.ts");
     expect(m.isMoney).toBe(true);
     expect(m.shown).toBe("1AUD");

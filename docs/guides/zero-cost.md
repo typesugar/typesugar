@@ -81,7 +81,7 @@ class Point {
 })(Point || (Point = {}));
 (function (Point) {
   Point.Clone = {
-    clone: (a) => Object.setPrototypeOf({ ...a }, Object.getPrototypeOf(a)),
+    clone: (a) => Object.assign(Object.create(Object.getPrototypeOf(a)), a),
   };
 })(Point || (Point = {}));
 const a = new Point(1, 2);
