@@ -116,6 +116,18 @@ describe("a pipeline notices that an import leads to another file", () => {
       },
       after: () => write({ "src/floor.ts": floor("result >= -1") }),
     },
+    "a declaration file beside the source, by a `.js` name": {
+      before: { "src/app.ts": appOf("./floor.js"), "src/floor.ts": floor("result >= 0") },
+      after: () => write({ "src/floor.d.ts": tagged("result >= -1") }),
+    },
+    "the source where a declaration file was, by a `.js` name": {
+      before: {
+        "src/app.ts": appOf("./floor.js"),
+        "src/floor.d.ts": tagged("result >= 0"),
+        "src/floor.ts": floor("result >= -1"),
+      },
+      after: () => fs.rmSync(at("src/floor.d.ts")),
+    },
     "a `paths` entry's first folder": {
       before: { "src/app.ts": appOf("@/floor"), "src/base/floor.ts": floor("result >= 0") },
       after: () => write({ "src/own/floor.ts": floor("result >= -1") }),
@@ -192,6 +204,60 @@ describe("a pipeline notices that an import leads to another file", () => {
     expect(appIn(pipeline)).toBe(false);
     move.after();
     pipeline.invalidate(at("src/floor.ts"));
+    expect(appIn(pipeline)).toBe(true);
+  });
+
+  it("and an empty file that isn't empty any more", () => {
+    write({ "src/app.ts": `import "./more";\n${floor("result >= 0")}`, "src/more.ts": "" });
+    const pipeline = pipelineOf();
+    const first = pipeline.transform(APP());
+    expect(pipeline.transform(APP())).toBe(first);
+    write({ "src/more.ts": "declare global { type Amount = number }\nexport {};\n" });
+    expect(pipeline.transform(APP())).not.toBe(first);
+  });
+
+  it("before a file that uses no fact is first expanded", () => {
+    const strict = (lines: string): string =>
+      `${LABELS}export function floor(x: number): number {\n${lines}  return x;\n}\n`;
+    write({
+      "src/first.ts": `import "./app";\n`,
+      "src/app.ts": `import { floor } from "./floor";\nexport const zero = floor(0);\n`,
+      "src/floor/index.ts": strict(""),
+    });
+    const pipeline = new TransformationPipeline(OPTIONS, [at("src/first.ts"), APP()], {
+      cacheDir: false,
+    });
+    pipeline.transform(at("src/first.ts"));
+    write({ "src/floor.ts": strict("  requires: { x > 0; }\n") });
+    expect(pipeline.transform(APP()).diagnostics.map((d) => d.code)).toEqual([9901]);
+  });
+
+  it("and files of one name in two folders", () => {
+    write({
+      "src/app.ts": `import "./a/m";\nimport "./b/m";\nexport {};\n`,
+      "src/a/m.ts": `export * from "./x";\n`,
+      "src/a/x.ts": "export const a = 1;\n",
+      "src/b/m.ts": `export * from "./x";\n`,
+      "src/b/x.ts": "export const b = 1;\n",
+    });
+    const pipeline = pipelineOf();
+    for (const rel of ["src/a/x.ts", "src/b/x.ts"]) {
+      const before = pipeline.transform(APP());
+      edit(rel, "1", "2");
+      expect(pipeline.transform(APP())).not.toBe(before);
+    }
+  });
+
+  it("and a type that a package's promise rests on", () => {
+    write({
+      "src/app.ts": appOf("lib"),
+      "src/node_modules/lib/package.json": PACKAGE,
+      "src/node_modules/lib/index.d.ts": `import type { Amount } from "./amount";\n${tagged("result >= 0").replace("): number", "): Amount")}`,
+      "src/node_modules/lib/amount.d.ts": "export type Amount = number;\n",
+    });
+    const pipeline = pipelineOf();
+    expect(appIn(pipeline)).toBe(false);
+    write({ "src/node_modules/lib/amount.d.ts": "export type Amount = any;\n" });
     expect(appIn(pipeline)).toBe(true);
   });
 
@@ -366,9 +432,9 @@ describe("typesugar watch looks at a call again", () => {
   const REQUIRES = "  requires: { lo <= hi; }\n";
   const BODY = "  return Math.min";
   const CALL = `import { clamp } from "./lib";\nexport const level = (x: number): number => clamp(x, 100, 0);\n`;
-  const begin = (files: Record<string, string>): WatchProgram => {
+  const begin = (files: Record<string, string>, options = OPTIONS): WatchProgram => {
     write(files);
-    const watch = new WatchProgram([APP()], OPTIONS);
+    const watch = new WatchProgram(Object.keys(files).map(at), options);
     watch.cycle();
     for (const rel of Object.keys(files)) fs.appendFileSync(at(rel), "// edited\n");
     watch.cycle();
@@ -400,12 +466,65 @@ describe("typesugar watch looks at a call again", () => {
   it("when a re-export leads to another function", () => {
     const watch = begin({
       "src/app.ts": CALL,
-      "src/lib.ts": `import "./strict";\nexport * from "./more";\n`,
+      "src/lib.ts": `export * from "./more";\n`,
       "src/more.ts": `export * from "./clamp";\n`,
       "src/clamp.ts": CLAMP,
       "src/strict.ts": CLAMP.replace(BODY, REQUIRES + BODY),
     });
     edit("src/more.ts", "./clamp", "./strict");
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+
+  const STRICT = CLAMP.replace(BODY, REQUIRES + BODY);
+  const FAR = {
+    "src/app.ts": CALL,
+    "src/lib.ts": `export * from "./far";\n`,
+    "src/far.ts": `export * from "./more";\n`,
+  };
+  it.each<[string, Record<string, string>, () => void]>([
+    [
+      "a re-export further away",
+      {
+        "src/more.ts": `export * from "./clamp";\n`,
+        "src/clamp.ts": CLAMP,
+        "src/strict.ts": STRICT,
+      },
+      () => edit("src/more.ts", `* from "./clamp"`, `* from "./strict"`),
+    ],
+    [
+      "an import that is exported again",
+      {
+        "src/more.ts": `import { clamp } from "./clamp";\nexport { clamp };\n`,
+        "src/clamp.ts": CLAMP,
+        "src/strict.ts": STRICT,
+      },
+      () => edit("src/more.ts", `clamp } from "./clamp"`, `clamp } from "./strict"`),
+    ],
+    [
+      "a file that is gone",
+      { "src/more.ts": CLAMP, "src/more/index.ts": STRICT },
+      () => fs.rmSync(at("src/more.ts")),
+    ],
+    ["a file that is new", { "src/more/index.ts": CLAMP }, () => write({ "src/more.ts": STRICT })],
+  ])("when %s gives another function", (_, files, change) => {
+    const watch = begin({ ...FAR, ...files });
+    change();
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+
+  it("when the options give another function", () => {
+    const watch = begin(
+      {
+        ...FAR,
+        "src/far.ts": `export * from "@/more";\n`,
+        "src/one/more.ts": CLAMP,
+        "src/two/more.ts": STRICT,
+      },
+      { ...OPTIONS, paths: { "@/*": [at("src/one/*")] } }
+    );
+    watch.options = { ...OPTIONS, paths: { "@/*": [at("src/two/*")] } };
     watch.cycle();
     expect(watch.reported).toEqual(["app: TS9901"]);
   });

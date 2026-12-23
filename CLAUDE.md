@@ -161,8 +161,10 @@ body (`prover/body-facts.ts`): read from the statements the user wrote, and none
 another macro has rebuilt the body. So is what a function's `ensures:` promises its callers
 (`prover/callee-summary.ts`): read from its declaration, or from the tags in its `.d.ts`, and
 none when another macro is on it. So is what its `requires:` asks of them, and whether each call
-in a file meets it (`prover/call-sites.ts`, before any macro in the file expands). A file that used one from another file records it
-(`recordCrossFileFact`), so that `watch` and the pipeline expand it again when that changes. So is which typeclass a
+in a file meets it (`prover/call-sites.ts`, before any macro in the file expands). What a file's
+expansion read in other files is recorded (`recordCrossFileRead` in `@typesugar/core`: a log, not a
+lookup), so that `watch` and the pipeline expand it again when that changes; a new cross-file read
+that output or an error rests on must record itself too. So is which typeclass a
 `@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
 resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
 declaration emit dropped, read from the companion member's own `@impl

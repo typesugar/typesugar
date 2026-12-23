@@ -479,13 +479,22 @@ follow `checked` as well as `proven`, since some of its conditions may be proven
 not exactly one status, when a word of it is unknown, or, one condition at a time, when the text can't be read.
 A condition whose text a comment can't carry (a backtick, `@`, `*/`, a line break) is not written.
 
-_Rebuilds._ The macros record which files used a promise from another file (`cross-file-facts.ts` in
-`@typesugar/core`).
+_Rebuilds._ While a file expands, the macros record which other files they read (`cross-file-facts.ts` in
+`@typesugar/core`): a function's `ensures:`, `requires:` or `@pure`, and the tags of a refined type. A file is
+_used_ when the output or an error rests on what it says, and _seen_ when something declared there was looked at and
+says nothing yet, such as a called function without a `requires:`. The record is a log. Each fact still comes from its declaration.
 
-- The pipeline (bundler plugins, the editor) adds the declaration files such a file imports to its dependencies,
-  and checks that the program it used is up to date. The key of the disk cache includes the contracts settings.
-- `typesugar watch` emits such a file again when anything it imports, directly or not, has changed. With
-  `incremental` or `composite`, its first cycle emits every file, because `.tsbuildinfo` doesn't say which files
+- The pipeline (bundler plugins, the editor) depends on the project files a file imports, directly or not. For a
+  fact from a package it adds the declaration files on the way to the fact and those that they import. A cached result, in
+  memory or on disk, also names the imports that could lead to another file, and is used only while each leads to
+  the same one. If the program itself holds an outdated import, the file is expanded with a new program.
+  The key of the disk cache includes the contracts settings.
+- `typesugar watch` emits a file again when a used file has changed, when a seen file has changed what it
+  declares, or when a name may now come from another file. What a file declares is its text without the bodies of
+  functions that state their return type, except for the contract blocks in them. A file that used a
+  fact is also emitted when anything it imports, directly or not, has changed what it declares, and when a file that
+  imports it back has changed at all, since a promise doesn't hold for a caller that the function itself may call. With
+  `incremental` or `composite`, the first cycle emits every file, because `.tsbuildinfo` doesn't say which files
   relied on what.
 - A ts-patched `tsc` that keeps its output (`--incremental`, `composite`, `--watch`, `--build`) can do neither. It uses
   only the promises of functions in the caller's own file.
@@ -679,8 +688,9 @@ violated. A condition of this program's is counted where it is written; one of a
 program, is listed under the package's name. The text report leaves out a
 condition that no call is about; the JSON has it.
 
-_A `requires` that a callee gains_ is not a fact its caller used, so `typesugar watch` finds the calls it breaks only when
-their file is emitted again. A build and `typesugar check` always find them.
+_A `requires` that a callee gains_ is found by `typesugar watch` too: the caller has _seen_ the callee's file (Wave 4,
+Rebuilds). The pipeline does this for the project's files, not for a package's that was only seen: when an installed
+package's new version adds a `requires:`, a cached file reports the calls it breaks once it is expanded again.
 
 ## No-gos
 

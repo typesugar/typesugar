@@ -19,7 +19,8 @@ export class WatchProgram {
 
   constructor(
     private readonly roots: readonly string[],
-    private readonly options: ts.CompilerOptions
+    /** Another object is what the CLI gives after an edit of `tsconfig.json`. */
+    public options: ts.CompilerOptions
   ) {}
 
   /** One cycle; the names of the files it emitted, in order. */
