@@ -34,16 +34,27 @@ export interface CrossFileReads {
    * could matter: a called function without a `requires:`, or one that never returns.
    */
   readonly seen: ReadonlySet<string>;
+  /**
+   * A macro changed the file, or reported something in it. That can rest on any type
+   * the checker gave it, of anything the file imports, directly or not.
+   */
+  readonly isExpanded: boolean;
+}
+
+interface RecordedReads {
+  readonly used: Set<string>;
+  readonly seen: Set<string>;
+  isExpanded: boolean;
 }
 
 interface CrossFileFacts {
   followed: boolean;
   /** The file being expanded. A program's files are expanded one at a time. */
   reader?: ts.SourceFile;
-  readonly byReader: Map<string, { readonly used: Set<string>; readonly seen: Set<string> }>;
+  readonly byReader: Map<string, RecordedReads>;
 }
 
-const byProgram = sharedAcrossBuilds("crossFileFacts@2", () => {
+const byProgram = sharedAcrossBuilds("crossFileFacts@3", () => {
   return new WeakMap<ts.Program, CrossFileFacts>();
 });
 
@@ -80,13 +91,25 @@ export function startCrossFileReads(program: ts.Program, reader: ts.SourceFile):
 export function recordCrossFileRead(
   program: ts.Program,
   source: ts.SourceFile,
-  as: keyof CrossFileReads
+  as: "used" | "seen"
 ): void {
-  const { reader, byReader } = factsOf(program);
+  const { reader } = factsOf(program);
   if (!reader || reader === source) return;
-  let reads = byReader.get(reader.fileName);
-  if (!reads) byReader.set(reader.fileName, (reads = { used: new Set(), seen: new Set() }));
-  reads[as].add(source.fileName);
+  readsOf(program, reader)[as].add(source.fileName);
+}
+
+/** Record that a macro changed `file`, or reported something in it. */
+export function recordExpanded(program: ts.Program, file: ts.SourceFile): void {
+  readsOf(program, file).isExpanded = true;
+}
+
+function readsOf(program: ts.Program, { fileName }: ts.SourceFile): RecordedReads {
+  const { byReader } = factsOf(program);
+  let reads = byReader.get(fileName);
+  if (!reads) {
+    byReader.set(fileName, (reads = { used: new Set(), seen: new Set(), isExpanded: false }));
+  }
+  return reads;
 }
 
 /** What the expansion of `file` read in other files, or undefined if nothing. */

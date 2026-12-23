@@ -15,6 +15,7 @@ import * as path from "path";
 import { fileURLToPath } from "url";
 import { TransformationPipeline, type PipelineOptions } from "../../transformer/src/pipeline.js";
 import { declaredText } from "../../transformer/src/cross-file-emit.js";
+import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/contracts/macros";
 import "@typesugar/type-system/macros";
 import * as contracts from "@typesugar/contracts";
@@ -546,6 +547,17 @@ export function level(x: number): number {
     expect(watch.reported).toEqual(["app: TS9901"]);
   });
 
+  it("when a constant becomes a function with a requires", () => {
+    const watch = begin({
+      "src/app.ts": CALL,
+      "src/lib.ts": `export * from "./clamp";\n`,
+      "src/clamp.ts": `export const clamp = (x: number, lo: number, hi: number): number => x + lo + hi;\n`,
+    });
+    write({ "src/clamp.ts": STRICT });
+    watch.cycle();
+    expect(watch.reported).toEqual(["app: TS9901"]);
+  });
+
   it("when a new file is what the import leads to", () => {
     const watch = begin({ "src/app.ts": CALL, "src/lib/index.ts": CLAMP });
     write({ "src/lib.ts": CLAMP.replace(BODY, REQUIRES + BODY) });
@@ -554,7 +566,217 @@ export function level(x: number): number {
   });
 });
 
+describe("a type that a proof rests on has changed", () => {
+  const appOfBox = (from?: string): string =>
+    `${LABELS}${from ? `import type { Box } from "${from}";\n` : ""}export function app(b: Box): number {
+  requires: { b.size > 0; }
+  ensures: { result > 0; }
+  return b.size;
+}
+`;
+  const box = (type: string): string => `export interface Box { size: ${type} }\n`;
+  const NAMED = "export interface Box { name: string }\n";
+  const SIZE = "export type Size = number;\n";
+  const part = (type: string): string =>
+    `import "./box";\ndeclare module "./box" { interface Box { size: ${type} } }\n`;
+  const BARREL = { "src/app.ts": appOfBox("./index"), "src/index.ts": `export * from "./box";\n` };
+  const OF_OTHERS = `import type { Size } from "./size";\ndeclare global { interface Box { size: Size } }\n`;
+
+  /** Each edit makes one `number` an `any`, so that the proof falls. */
+  interface Change {
+    readonly files: Record<string, string>;
+    readonly edited: string;
+    /** `packages/lib` is a workspace package. */
+    readonly isLinked?: boolean;
+  }
+  const LINKED = { "src/app.ts": appOfBox("lib") };
+  const CHANGES: Record<string, Change> = {
+    "behind a re-export": {
+      files: { ...BARREL, "src/box.ts": box("number") },
+      edited: "src/box.ts",
+    },
+    "in a global declaration": {
+      files: { "src/app.ts": appOfBox(), "src/globals.d.ts": "interface Box { size: number }\n" },
+      edited: "src/globals.d.ts",
+    },
+    "in a file that a global declaration takes it from": {
+      files: { "src/app.ts": appOfBox(), "src/globals.ts": OF_OTHERS, "src/size.ts": SIZE },
+      edited: "src/size.ts",
+    },
+    "in a module augmentation": {
+      files: { "src/app.ts": appOfBox("./box"), "src/box.ts": NAMED, "src/aug.ts": part("number") },
+      edited: "src/aug.ts",
+    },
+    "in an augmentation of a module behind a re-export": {
+      files: { ...BARREL, "src/box.ts": NAMED, "src/aug.ts": part("number") },
+      edited: "src/aug.ts",
+    },
+    "in the source of a workspace package": {
+      files: {
+        ...LINKED,
+        "packages/lib/package.json": JSON.stringify({ name: "lib", types: "src/index.ts" }),
+        "packages/lib/src/index.ts": `export * from "./box";\n`,
+        "packages/lib/src/box.ts": box("number"),
+      },
+      edited: "packages/lib/src/box.ts",
+      isLinked: true,
+    },
+    "in the output of a workspace package": {
+      files: {
+        ...LINKED,
+        "packages/lib/package.json": JSON.stringify({ name: "lib", types: "dist/index.d.ts" }),
+        "packages/lib/dist/index.d.ts": box("number"),
+      },
+      edited: "packages/lib/dist/index.d.ts",
+      isLinked: true,
+    },
+  };
+  const each = Object.entries(CHANGES).map(([name, change]) => ({ name, change }));
+
+  const begin = ({ files, isLinked }: Change): string[] => {
+    write(files);
+    if (isLinked) {
+      fs.mkdirSync(at("src/node_modules"));
+      fs.symlinkSync(at("packages/lib"), at("src/node_modules/lib"), "dir");
+    }
+    return Object.keys(files).flatMap((f) => (/^src\/\w+(\.d)?\.ts$/.test(f) ? at(f) : []));
+  };
+  const ask = (pipeline: TransformationPipeline): boolean =>
+    isChecked(pipeline.transform(APP()).code);
+
+  it.each(each)("$name, in a pipeline", ({ change }) => {
+    const roots = begin(change);
+    const pipeline = new TransformationPipeline(OPTIONS, roots, { cacheDir: false });
+    expect(ask(pipeline)).toBe(false);
+    edit(change.edited, "number", "any");
+    expect(ask(pipeline)).toBe(true);
+  });
+
+  it.each(each)("$name, between two processes that share a disk cache", ({ change }) => {
+    const roots = begin(change);
+    const start = (): { isUsed: boolean; checked: boolean } => {
+      const options = { cacheDir: false, diskCache: at("cache") } as const;
+      const pipeline = new TransformationPipeline(OPTIONS, roots, options);
+      const checked = ask(pipeline);
+      pipeline.cleanup();
+      const { diskCache } = pipeline as unknown as { diskCache: { stats: { hits: number } } };
+      return { isUsed: diskCache.stats.hits > 0, checked };
+    };
+    expect(start()).toEqual({ isUsed: false, checked: false });
+    expect(start()).toEqual({ isUsed: true, checked: false });
+    edit(change.edited, "number", "any");
+    expect(start()).toEqual({ isUsed: false, checked: true });
+  });
+
+  it.each(
+    each.flatMap(({ name, change }) => [
+      { name, change, isolatedModules: false },
+      { name, change, isolatedModules: true },
+    ])
+  )("$name, in typesugar watch, isolatedModules: $isolatedModules", (each) => {
+    const watch = new WatchProgram(begin(each.change), {
+      ...OPTIONS,
+      isolatedModules: each.isolatedModules,
+    });
+    watch.cycle();
+    fs.appendFileSync(at(each.change.edited), "// edited\n");
+    watch.cycle();
+    expect(isChecked(watch.codeOf("app"))).toBe(false);
+    edit(each.change.edited, "number", "any");
+    watch.cycle();
+    expect(isChecked(watch.codeOf("app"))).toBe(true);
+  });
+
+  it("and an error that a macro reported without a change goes, in typesugar watch", () => {
+    globalRegistry.register(
+      defineExpressionMacro({
+        name: "wantsNumber",
+        module: "wants-number",
+        description: "reports an argument that is no number",
+        expand(ctx, call, [arg]) {
+          const isNumber = ctx.typeChecker.getTypeAtLocation(arg).flags & ts.TypeFlags.NumberLike;
+          if (!isNumber) ctx.reportError(arg, "not a number");
+          return call;
+        },
+      })
+    );
+    write({
+      ...BARREL,
+      "src/app.ts": `import { wantsNumber } from "wants-number";\nimport type { Box } from "./index";\nexport const app = (b: Box): unknown => wantsNumber(b.size);\n`,
+      "src/box.ts": box("string"),
+      "src/wants.d.ts": `declare module "wants-number" { export function wantsNumber(x: unknown): unknown }\n`,
+    });
+    const watch = new WatchProgram([APP(), at("src/wants.d.ts")], OPTIONS);
+    watch.cycle();
+    expect(watch.reported).toHaveLength(1);
+    edit("src/box.ts", "string", "number");
+    expect(watch.cycle()).toContain("app");
+    expect(watch.reported).toEqual([]);
+  });
+
+  const manifest = (name: string, version: string, types = "index.d.ts"): string =>
+    JSON.stringify({ name, version, types });
+
+  it.each([
+    ["with the same file", "index.d.ts"],
+    ["with another file", "v2.d.ts"],
+  ])("in another version of a package, %s, in a pipeline", (_, types) => {
+    const lib = "src/node_modules/lib";
+    const before = { ...LINKED, [`${lib}/package.json`]: manifest("lib", "1.0.0") };
+    write({ ...before, [`${lib}/index.d.ts`]: box("number") });
+    const pipeline = pipelineOf();
+    expect(ask(pipeline)).toBe(false);
+    write({
+      [`${lib}/package.json`]: manifest("lib", "2.0.0", types),
+      [`${lib}/${types}`]: box("any"),
+    });
+    expect(ask(pipeline)).toBe(true);
+  });
+
+  it("in another version of a package that declares globals, in a pipeline", () => {
+    const lib = "src/node_modules/@types/box";
+    const globals = (version: string, type: string): void =>
+      write({
+        [`${lib}/package.json`]: manifest("@types/box", version),
+        [`${lib}/index.d.ts`]: `interface Box { size: ${type} }\n`,
+      });
+    write({ "src/app.ts": appOfBox() });
+    globals("1.0.0", "number");
+    const pipeline = pipelineOf();
+    pipeline.addRootFile(at(`${lib}/index.d.ts`));
+    expect(ask(pipeline)).toBe(false);
+    globals("2.0.0", "any");
+    expect(ask(pipeline)).toBe(true);
+  });
+
+  it("before the file is first expanded, and nobody reports it", () => {
+    write({
+      "src/app.ts": appOfBox("./box"),
+      "src/box.ts": box("number"),
+      "src/other.ts": "export const other = 1;\n",
+    });
+    const pipeline = pipelineOf();
+    pipeline.addRootFile(at("src/other.ts"));
+    pipeline.transform(at("src/other.ts"));
+    edit("src/box.ts", "number", "any");
+    expect(ask(pipeline)).toBe(true);
+  });
+});
+
 describe("typesugar watch emits no more than it needs to", () => {
+  it("an edit in the body of a function that doesn't say what it returns", () => {
+    write({
+      "src/app.ts": `import { add } from "./add";\nimport "@typesugar/contracts/syntax";\nexport const two = add(1, 1);\n`,
+      "src/add.ts": "export function add(a: number, b: number) {\n  return a + b;\n}\n",
+    });
+    const watch = new WatchProgram([APP()], OPTIONS);
+    watch.cycle();
+    fs.appendFileSync(at("src/add.ts"), "// edited\n");
+    watch.cycle();
+    edit("src/add.ts", "a + b", "b + a");
+    expect(watch.cycle()).toEqual(["add"]);
+  });
+
   const COUNT = 12;
   /** `f0` calls `f1`, and so on: each promises what the next one does. */
   const link = (i: number): string =>

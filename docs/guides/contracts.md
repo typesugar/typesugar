@@ -611,9 +611,13 @@ The words after it are what the proofs [trusted](#what-a-removed-check-trusts). 
 TypeScript leaves the tags out, and callers keep their checks.
 
 **When a promise changes**, the files that relied on it are built again by `typesugar watch`, the bundler plugins
-and the editor. The same goes for a `@refinement`, `@widens`, `@decidable`, `@frozen` or `@pure` tag, for a
-`requires:` that a called function of the project gains, and for an import that now leads to another file. A [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) decides by itself what to
-build again, and doesn't see the change. So with `--incremental`, `composite`, `--watch` or `--build` it uses
+and the editor. The same goes for the types a file uses, for a `@refinement`, `@widens`, `@decidable`, `@frozen` or
+`@pure` tag, for a `requires:` that a called function gains, and for an import that now leads to another file. A
+workspace package counts as part of the project. For an installed package the bundler plugins and the editor look at its
+`package.json`: after editing its files in place, restart them, and delete the folder of the disk cache if you use one.
+
+A [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) decides by itself what to
+build again, and doesn't see such a change. So with `--incremental`, `composite`, `--watch` or `--build` it uses
 only the promises of functions in the caller's own file. It can still miss a changed tag of a refined type that a file
 imports indirectly: build without `--incremental` after such a change. Don't let `typesugar watch` and a ts-patched
 `tsc --incremental` write to the same output folder: `tsc` would leave alone files whose promises have changed.

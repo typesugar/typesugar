@@ -188,7 +188,12 @@ export const x = a;
     ]);
     const p = virtualPipeline(files);
     const deps = [...(p.transform(main).dependencies ?? [])].sort();
-    expect(deps).toEqual([a, b, c, d].sort());
+    // With the versions of the packages that declare globals, such as @types/node.
+    const [installed, own] = [true, false].map((is) =>
+      deps.filter((f) => f.includes("node_modules") === is)
+    );
+    expect(own).toEqual([a, b, c, d].sort());
+    expect(installed.filter((f) => path.basename(f) !== "package.json")).toEqual([]);
   });
 
   it("a transitive dependency's edit invalidates the cached result", () => {
