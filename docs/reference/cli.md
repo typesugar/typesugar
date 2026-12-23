@@ -332,12 +332,19 @@ written; `changedFiles` lists any it couldn't. A fix is skipped if it overlaps a
 next round takes it) or would leave a file that doesn't parse. Text outside the edits,
 comments included, is left as it is.
 
-If a round adds an error, `fix` takes back the fixes that touched the file with the new
-error (all of the round's, if none did) and carries on without them. It prints each as
-`Taken back`, with the error; `--json` lists them in `rolledBack`. An error counts as new
-when its place had none with that code, even if another error went away. So a correct import
-is taken back too when it reveals an error the missing name had hidden. The check can't see
-a change in what the program does, so run your tests after `fix`.
+If a round adds an error, `fix` takes the round back and carries on without the fix to blame.
+That is most likely the one that wrote the text the new error is in. When the error is somewhere
+else, `fix` tries the fixes that touched its file (all of the round's, if none did) in halves,
+until the one to blame is alone. Uses of one name that isn't imported share a fix, so they are
+tried together. Each fix that isn't kept is printed as `Taken back`, with the error, and `--json`
+lists it in `rolledBack`. An error counts as new when its place had none with that code, even if
+another error went away. So a correct import is taken back too when it reveals an error the
+missing name had hidden. The check can't see a change in what the program does, so run your tests
+after `fix`.
+
+Each try is a round. If `--max-rounds` stops the search, the fixes left are printed as `Still to
+try`, and `--json` lists them in `untried`. One that may have added an error has that error. Run `fix` with
+a higher `--max-rounds` to finish the search.
 
 | Diagnostic                                                                                                   | Fix                                                                    | Applied by `fix`                                                                                                   |
 | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
