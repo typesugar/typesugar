@@ -497,13 +497,20 @@ module), with what those import.
   The key of the disk cache includes the contracts settings.
 - `typesugar watch` emits a file again when a used file has changed, when a seen file has changed what it
   declares, or when a name may now come from another file. What a file declares is its text without the bodies of
-  functions that state their return type, except for the contract blocks in them. A file that a macro changed is also
-  emitted when a type may have changed in anything it can reach. TypeScript's own builder stops at a re-export whose
+  functions that state their return type, except for the contract blocks in them. Any file is also
+  emitted when a type may have changed in anything it can reach, whether or not a macro changed it: a check that found nothing
+  wrong, such as that of a cast from `any`, leaves no record. An edit in the body of a function that doesn't state its return
+  type counts only if its signature is another. TypeScript's own builder stops at a re-export whose
   text is the same, and with `isolatedModules` looks at the edited file only. A file that used a
   fact is also emitted when anything it imports, directly or not, has changed what it declares, and when a file that
-  imports it back has changed at all, since a promise doesn't hold for a caller that the function itself may call. With
-  `incremental` or `composite`, the first cycle emits every file, because `.tsbuildinfo` doesn't say which files
-  relied on what.
+  imports it back has changed at all, since a promise doesn't hold for a caller that the function itself may call.
+- `typesugar watch` prints and counts what the macros reported in a file in every cycle, until the file is expanded again
+  or leaves the program. So a file with an error or a used `@ts-expect-error` is also expanded again when anything it
+  imports, directly or not, has changed at all: the cause may be gone. With `incremental` or `composite`, the first cycle
+  emits every file, because `.tsbuildinfo` doesn't say what a file relied on or what was reported in it. With
+  `noEmit` and `emitDeclarationOnly`, for which TypeScript runs no transformers, watch expands the files itself.
+  `noEmitOnError` is decided on what the cycle reports: TypeScript's own decision counts errors that only the
+  expansion resolves, and no macro errors.
 - A ts-patched `tsc` that keeps its output (`--incremental`, `composite`, `--watch`, `--build`) can do neither. It uses
   only the promises of functions in the caller's own file.
 

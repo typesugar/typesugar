@@ -489,9 +489,8 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        them); opacity errors are `it.fails`. (Done in W2.)
      - W3: the unplugin pipeline (`mapsTo: written`) has no origin tags or policies 3, 5 and 8,
        and no HKT layer; it needs W3's single expansion path.
-     - W4: `watch --check=expanded` expands each cycle twice (A's emit and the check), still
-       computes A's semantic diagnostics through `createWatchProgram`, and leaves JS emit
-       under `noEmitOnError` to TypeScript.
+     - W4: `watch --check=expanded` expands each cycle twice (A's emit and the check), and
+       still computes A's semantic diagnostics through `createWatchProgram`.
      - A specialised copy shared by several calls is tagged at its first call, so its errors
        are placed there.
      - Policy 8 skips import declarations, and treats a statement whose expansion has no

@@ -192,7 +192,7 @@ in a file meets it (`prover/call-sites.ts`, before any macro in the file expands
 expansion read in other files is recorded (`recordCrossFileRead` in `@typesugar/core`: a log, not a
 lookup), so that `watch` and the pipeline expand it again when that changes; a new cross-file read
 that output or an error rests on must record itself too. A type the checker gives needs no record: a file that
-a macro changed counts as resting on every type it can reach (`recordExpanded`). So is which typeclass a
+a macro changed counts as resting on every type it can reach (`recordExpanded`; under `watch`, every file does). So is which typeclass a
 `@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
 resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
 declaration emit dropped, read from the companion member's own `@impl

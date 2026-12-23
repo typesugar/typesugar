@@ -117,6 +117,13 @@ expansion of the constructs whose bound names the source can't check (see `check
 `user.nme` in a comprehension is reported on every rebuild, as `check` reports it. With
 `--check=expanded`, each rebuild reports what `check --check=expanded` would.
 
+An error stays in every report until it is fixed, whether the fix is in its own file or in one that
+the file imports, directly or not. So `Found 0 errors` means that `check` would find none either.
+
+- With `noEmitOnError`, watch writes nothing while a rebuild reports an error, a macro's error
+  included. The first rebuild without errors writes all that changed since.
+- With `noEmit` or `emitDeclarationOnly`, watch still expands the macros, to report their errors.
+
 ### check
 
 Type-check with macro expansion, but don't emit files. **Exits non-zero on

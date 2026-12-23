@@ -705,8 +705,7 @@ it("rejects bounds in the wrong order", () => {
 ```
 
 Check such a file with `typesugar check` or in the editor. Plain `tsc` doesn't run the prover, so it calls the comment
-unused, and so do a [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) and `typesugar check` without `proveAtCompileTime`. `typesugar watch` with
-`noEmitOnError` does too, until the comment is gone or `noEmitOnError` is off.
+unused, and so do a [ts-patched `tsc`](/getting-started/environments/tsc#alternative-a-ts-patched-tsc) and `typesugar check` without `proveAtCompileTime`.
 
 **Nothing about the output changes.** The function's check stays, whether the call is proven or not. The error doesn't
 depend on `mode` or `strip`: a call is as wrong in a build without checks.
