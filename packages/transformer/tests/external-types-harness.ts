@@ -103,10 +103,14 @@ function createProgram(files: Files, options: ts.CompilerOptions = compilerOptio
 /**
  * Build ONE program over all files and transform each of them (or only the
  * files named in `only`: a `.d.ts` stands for a published package and is not
- * transformed).
+ * transformed). `options` are added to the harness's compiler options.
  */
-export function transformAll(files: Files, only?: string[]): Transformed {
-  const program = createProgram(files);
+export function transformAll(
+  files: Files,
+  only?: string[],
+  options: ts.CompilerOptions = {}
+): Transformed {
+  const program = createProgram(files, { ...compilerOptions, ...options });
   const out: Transformed = { code: {}, diagnostics: {}, located: {} };
   for (const f of only ?? Object.keys(files)) {
     const r = transformCode(files[f], { fileName: path.join(ROOT, f), program });
