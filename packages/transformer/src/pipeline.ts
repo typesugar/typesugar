@@ -107,6 +107,7 @@ import {
   diagnosticDataFromDescriptor,
   diagnosticDataOf,
   importEdit,
+  isProjectSource,
   mapDiagnosticData,
   mapUnchangedSpan,
   resolveModuleFileName,
@@ -824,7 +825,7 @@ export interface PipelineOptions {
    *
    * - `true`: Full typecheck of all files on every build
    * - `"incremental"`: Only typecheck files whose expanded output changed
-   *   (+ their dependents). Falls back to full on first build.
+   *   (+ their dependents). All files on the first build, and when a file came or went.
    * - `false` / `undefined`: No strict typecheck
    */
   strict?: boolean | "incremental";
@@ -1353,6 +1354,8 @@ export class TransformationPipeline {
   private isOutOfProjectPipeline = false;
   /** Gives the transformer factory, reused across all file transforms, or throws what stopped it */
   private cachedTransformerFactory: (() => ts.TransformerFactory<ts.SourceFile>) | null = null;
+  /** The {@link ambientModules} of the Program they were read from */
+  private ambient: { program: ts.Program | null; names: ReadonlySet<string> } | undefined;
   /** What each file imports itself, for the Program it was read from */
   private imports:
     | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
@@ -2028,19 +2031,19 @@ export class TransformationPipeline {
 
   /**
    * The files the strict check expands and reports on: the ones tsconfig lists, and those that
-   * only an import reaches, in the project and in the source of linked packages. Lazy: expanding
-   * one can lead to more (an import after a labeled block in a template doesn't parse until the
-   * block is rewritten).
+   * only an import reaches, in the project and in the source of linked packages. Lazy: when a
+   * file was created or deleted, expanding one that imports it makes a new Program, which can
+   * reach others.
    */
   private *strictFiles(): Generator<string> {
     const done = new Set<string>();
     for (let hasMore = true; hasMore; ) {
       hasMore = false;
-      const reached = this.getProgram()
+      const program = this.getProgram();
+      const reached = program
         .getSourceFiles()
-        .map((file) => file.fileName)
-        .filter((fileName) => this.shouldTransform(fileName));
-      for (const fileName of [...this.fileNames, ...reached]) {
+        .filter((file) => isProjectSource(program, file) && !ts.isJsonSourceFile(file));
+      for (const fileName of [...this.fileNames, ...reached.map((file) => file.fileName)]) {
         const normalized = path.normalize(fileName);
         if (done.has(normalized)) continue;
         done.add(normalized);
@@ -2149,12 +2152,15 @@ export class TransformationPipeline {
 
     // Those with nothing to expand, such as a `.d.ts` or JSON: others rest on them too.
     const program = this.getProgram();
+    const notExpanded: string[] = [];
     for (const file of program.getSourceFiles()) {
       const { fileName, text } = file;
       const normalized = path.normalize(fileName);
-      if (currentEffectiveHashes.has(normalized) || fileName.includes("node_modules")) continue;
-      if (program.isSourceFileDefaultLibrary(file)) continue;
+      if (currentEffectiveHashes.has(normalized)) continue;
+      if (/[\\/]node_modules[\\/]/.test(fileName) || program.isSourceFileDefaultLibrary(file))
+        continue;
       currentEffectiveHashes.set(normalized, hashContent(text));
+      notExpanded.push(normalized);
     }
 
     // 2. Determine which files changed since the last strict typecheck. When a
@@ -2185,6 +2191,8 @@ export class TransformationPipeline {
     for (const [normalized, text] of input.written) {
       if (this.strictCache.written.get(normalized) !== text) filesToCheck.add(normalized);
     }
+    // What a `.d.ts` imports isn't recorded, since it is never expanded: any edit may be to that.
+    if (filesToCheck.size > 0) for (const file of notExpanded) filesToCheck.add(file);
 
     // 4. Check the changed files (every file on the first run), reusing the
     //    previous expanded program's SourceFiles; the rest keep their last
@@ -2848,6 +2856,8 @@ export class TransformationPipeline {
           if (manifest) dependencies.add(manifest);
           continue;
         }
+        // Node's own modules, mostly. TypeScript takes these before a file of that name.
+        if (given && !given.module && this.ambientModules().has(spec)) continue;
         const asked = placeOf(file, spec, mode);
         let now = resolved.get(asked);
         if (now === undefined) {
@@ -2927,6 +2937,23 @@ export class TransformationPipeline {
       behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
     }
     return found;
+  }
+
+  /** The modules that a file of the Program declares by name (`declare module "fs"`). Found once per Program. */
+  private ambientModules(): ReadonlySet<string> {
+    if (this.ambient?.program !== this.program) {
+      const names = new Set<string>();
+      for (const file of this.program?.getSourceFiles() ?? []) {
+        if (ts.isExternalModule(file)) continue; // There it only adds to a module.
+        for (const statement of file.statements) {
+          if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name)) {
+            names.add(statement.name.text);
+          }
+        }
+      }
+      this.ambient = { program: this.program, names };
+    }
+    return this.ambient!.names;
   }
 
   /** What `file` of the Program imports itself, as the Program has it; looked up once for each. */
