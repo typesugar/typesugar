@@ -11,9 +11,8 @@
 
 import { describe, it, expect, afterEach } from "vitest";
 import * as ts from "typescript";
-import * as fs from "fs";
 import * as path from "path";
-import * as os from "os";
+import { createTestProgram } from "@typesugar/test-host";
 import { ResolutionScopeTracker, scanImportsForScope } from "./resolution-scope.js";
 import type { TypeclassRef } from "./typeclass-ref.js";
 import {
@@ -21,45 +20,13 @@ import {
   clearSyntaxMarkerFallbackRegistry,
 } from "./syntax-marker-fallback.js";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const fn of cleanups) fn();
-  cleanups.length = 0;
-});
-
-/**
- * Write a set of files to a temp dir and build a program over the entry file.
- * Re-parses every fixture with setParentNodes=true so JSDoc tags are visible.
- */
+/** A program over in-memory files; `paths` maps each name to its path in the program. */
 function createProject(files: Record<string, string>, entry: string) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "scope-test-"));
-  const paths: Record<string, string> = {};
-  for (const [name, source] of Object.entries(files)) {
-    const filePath = path.join(tmpDir, name);
-    fs.writeFileSync(filePath, source);
-    paths[name] = filePath;
-  }
-
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2020,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    strict: true,
-    noEmit: true,
-  };
-
-  const host = ts.createCompilerHost(options);
-  const origGetSourceFile = host.getSourceFile.bind(host);
-  host.getSourceFile = (fn, languageVersion, onError, shouldCreate) => {
-    const sf = origGetSourceFile(fn, languageVersion, onError, shouldCreate);
-    if (sf && Object.values(paths).includes(fn)) {
-      return ts.createSourceFile(fn, sf.text, languageVersion, true);
-    }
-    return sf;
-  };
-
-  const program = ts.createProgram(Object.values(paths), options, host);
-  cleanups.push(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+  const paths = Object.fromEntries(Object.keys(files).map((name) => [name, `/virtual/${name}`]));
+  const { program } = createTestProgram(
+    Object.fromEntries(Object.entries(files).map(([name, text]) => [paths[name], text])),
+    { target: ts.ScriptTarget.ES2020 }
+  );
   return { program, entryFile: program.getSourceFile(paths[entry])!, paths };
 }
 
