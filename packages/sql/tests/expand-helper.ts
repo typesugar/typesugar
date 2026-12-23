@@ -42,6 +42,7 @@ function pipelineFor(strict: boolean, files?: Files): TransformationPipeline {
         noImplicitAny: false,
         skipLibCheck: true,
         skipDefaultLibCheck: true,
+        types: ["node"],
       },
       [VIRTUAL_FILE],
       {

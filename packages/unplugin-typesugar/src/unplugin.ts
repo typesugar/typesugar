@@ -309,8 +309,8 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
   options = {},
   meta
 ) => {
-  // PEP-060 item 1: fail at plugin creation (config load), not mid-build, when
-  // the project's TypeScript is 7 (no JS compiler API). Memoized.
+  // Reject an unsupported TypeScript at plugin creation (config load), not
+  // mid-build. Memoized.
   assertSupportedTypeScript(ts);
   warnAboutPlainPatterns(options?.include, options?.exclude);
   /**

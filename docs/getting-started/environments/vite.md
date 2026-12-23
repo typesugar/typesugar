@@ -151,7 +151,8 @@ export default defineConfig({
 
 ## tsconfig.json
 
-Even with the Vite plugin, you should configure `tsconfig.json` for IDE support and type checking:
+Even with the Vite plugin, you should configure `tsconfig.json` for IDE support and type checking.
+On TypeScript 7, leave `plugins` out: [it can't run them](../troubleshooting.md#typescript-7).
 
 ```json
 {

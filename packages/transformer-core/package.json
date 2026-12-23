@@ -48,13 +48,11 @@
   "dependencies": {
     "@ampproject/remapping": "^2.3.0",
     "@typesugar/core": "workspace:*",
-    "@typesugar/macros": "workspace:*"
+    "@typesugar/macros": "workspace:*",
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "vitest": "^3.0.0"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
   },
   "files": [
     "dist",

@@ -232,6 +232,15 @@ const x = seq: {
 yield: x;
 ```
 
+#### `await` in a Block
+
+Most of a block runs in callbacks, where the surrounding function's `await` can't be used: every part of `let:` after its first bind or step, every fallback, and the steps and the result of `par:`. An `await` there is an error that says what to write instead:
+
+- Over promises, bind the promise itself: `posts << fetchPosts(user.id)`.
+- Over anything else, await before the block. If the `await` needs a name from the block, write that part without the block.
+
+The binds of `par:` can use `await`, except after the first one for a type that chains them (`Option`, `Either`, `IO` and `List` of `@typesugar/fp`). All of this goes for a generator's `yield` too.
+
 ### `par:/yield:` — Parallel Comprehensions
 
 All bindings must be independent. Uses `Promise.all` for Promises, `.map()/.ap()` for other applicative types.

@@ -6,6 +6,18 @@
  * - Runtime safety primitives (invariant, unreachable, debugOnly)
  */
 
+// First: it checks which TypeScript this package got, and the modules after it
+// use the compiler API while they load. Every host also checks the TypeScript
+// it is given.
+export {
+  assertSupportedTypeScript,
+  assertProgramOfSupportedTypeScript,
+  getUnsupportedTypeScriptReason,
+  UnsupportedTypeScriptError,
+  SUPPORTED_TYPESCRIPT_RANGE,
+  TYPESCRIPT_SUPPORT_URL,
+} from "./typescript-version.js";
+
 export * from "./types.js";
 export * from "./registry.js";
 export * from "./context.js";
@@ -66,16 +78,6 @@ export {
 export * from "./diagnostics.js";
 export * from "./diagnostic-data.js";
 export * from "./import-fixes.js";
-
-// TypeScript-major guard (PEP-060 item 1): every host calls this once before
-// its first compiler-API access, so TypeScript 7 fails with one clear message.
-export {
-  assertSupportedTypeScript,
-  getUnsupportedTypeScriptReason,
-  UnsupportedTypeScriptError,
-  SUPPORTED_TYPESCRIPT_RANGE,
-  TYPESCRIPT_SUPPORT_URL,
-} from "./typescript-version.js";
 
 // Resolution Scope Tracking
 export {
@@ -210,6 +212,19 @@ export {
 
 export { getOrCreateWeak } from "./weak-cache.js";
 
+// What the checker knows and its public API doesn't tell (PEP-072)
+export {
+  arrayTypeOf,
+  booleanLiteralValue,
+  isComputedReadonly,
+  isErrorType,
+  isMissingMarker,
+  isShortCircuitUndefined,
+  mappedTypeConstraint,
+  mappedTypeKeys,
+  symbolOfPrintedName,
+} from "./checker-internals.js";
+
 // Files macros read during expansion (PEP-067 Wave 1)
 export { tagParts, type TagParts } from "./member-tag.js";
 export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
@@ -285,6 +300,8 @@ export {
   UNUSED_EXPECT_ERROR,
   acceptsError,
   commentDirectives,
+  isUnchecked,
+  parseAsWritten,
   directiveAbove,
   lineCoveredBy,
   usedDirectivesIn,
