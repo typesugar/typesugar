@@ -135,7 +135,7 @@ export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | und
   // Several modules may register an attribute macro of this name (PEP-060
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
-  if (!macro?.module) return undefined;
+  if (macro?.kind !== "attribute" || !macro.module || macro.decoratorOnly) return undefined;
   return sf && fileImportsModule(sf, macro.module) ? name : undefined;
 }
 
@@ -545,7 +545,7 @@ export function createSyntheticDecorator(
 export function parseDecorator(decorator: ts.Decorator): {
   macroName: string;
   args: ts.Expression[];
-  identNode: ts.Node | undefined;
+  identNode: ts.Identifier | undefined;
 } {
   const expr = decorator.expression;
 
@@ -696,14 +696,6 @@ export function expandDeriveDecorator(
   node: ts.Node,
   args: ts.Expression[]
 ): ts.Statement[] | undefined {
-  // Covers both forms: the JSDoc path builds a synthetic `deriving` decorator.
-  const callee = ts.isCallExpression(decorator.expression)
-    ? decorator.expression.expression
-    : decorator.expression;
-  if (ts.isIdentifier(callee) && callee.text === "deriving") {
-    ctx.reportWarning(decorator, "@deriving is deprecated: use @derive(...) (identical behaviour)");
-  }
-
   if (
     !ts.isInterfaceDeclaration(node) &&
     !ts.isClassDeclaration(node) &&

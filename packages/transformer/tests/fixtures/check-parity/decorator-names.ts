@@ -1,5 +1,5 @@
-// This file's own `mock`, not typesugar's: the default check hides TS1206 by
-// the decorator's name.
+// This file's own `mock`, not typesugar's: a decorator like any other, so both
+// checks report TS1206.
 export function mock(x: unknown): void { console.log(x); }
-/*!TS1206@expanded*/@mock function decorated() { return 1; }
+/*!TS1206*/@mock function decorated() { return 1; }
 export const n = decorated();

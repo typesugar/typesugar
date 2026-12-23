@@ -459,6 +459,12 @@ export interface AttributeMacro extends MacroDefinitionBase {
    * promise about the member checks it here, and reports what it finds.
    */
   checkMember?(ctx: MacroContext, member: ts.Node): void;
+
+  /**
+   * This macro has no JSDoc tag, since it needs an argument that a tag can't
+   * pass: `/** @invariant the balance is never negative *\/` is documentation.
+   */
+  decoratorOnly?: boolean;
 }
 
 export type AttributeTarget =

@@ -52,8 +52,6 @@ export interface AttributeSource {
 export interface AttributeDispatchHooks {
   /** The macro a source names, if any (the decorator path resolves by symbol first). */
   resolve(source: AttributeSource): AttributeMacro | undefined;
-  /** Is the source's name something other than a macro in this file? Asked for `@derive`, which `resolve` isn't. */
-  isKnownNonMacro?(source: AttributeSource): boolean;
   /** Whether `macro` applies to `target` from this syntax; reports why not itself. */
   accepts?(source: AttributeSource, macro: AttributeMacro, target: ts.Node): boolean;
   /** A source that failed on an earlier visit of the same node: not retried. */
@@ -106,15 +104,17 @@ export function expandAttributeSources(
     if (macroName === "derive" || macroName === "deriving") {
       // @derive(Eq, Clone, ...) is handled here: no attribute macro named
       // "derive" exists to look up (PEP-032 deleted it); individual derives
-      // are registered under globalRegistry.getDerive. `@deriving(...)` is the
-      // deprecated alias (expandDeriveDecorator warns).
+      // are registered under globalRegistry.getDerive.
       if (
-        hooks.isKnownNonMacro?.(source) ||
         isInOptedOutScope(ctx.sourceFile, source.optOutAt, globalResolutionScope, "derive") ||
         (source.prose && !isTypeDeclaration(declaration))
       ) {
         unhandled.push(source);
         continue;
+      }
+      if (macroName === "deriving") {
+        const replacement = "use @derive(...) (identical behaviour)";
+        ctx.reportWarning(source.decorator, `@deriving is deprecated: ${replacement}`);
       }
       const derives = expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args);
       if (derives) {
