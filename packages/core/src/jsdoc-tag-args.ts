@@ -19,6 +19,8 @@ export interface JSDocTagArguments {
   readonly args: readonly ts.Expression[];
   /** Was an argument list written, `@effect(...)` rather than `@effect` or prose? */
   readonly written: boolean;
+  /** Where the list ends in the file, after its `)`. */
+  readonly end?: number;
   /** What a tag can't hold, and a node at its place in the file to report it at. */
   readonly problem?: { readonly message: string; readonly at: ts.Node };
 }
@@ -55,7 +57,8 @@ export function readJSDocTagArguments(tag: ts.JSDocTag): JSDocTagArguments {
   if (!reader.at(ts.SyntaxKind.OpenParenToken)) return NONE;
   const spaced = text[start] !== "(";
   try {
-    return { args: reader.list(ts.SyntaxKind.CloseParenToken), written: true };
+    const args = reader.list(ts.SyntaxKind.CloseParenToken);
+    return { args, written: true, end: reader.tokenEnd };
   } catch (error) {
     if (!(error instanceof NotLiteral)) throw error;
     if (spaced) return NONE;
@@ -98,6 +101,10 @@ class ArgumentReader {
 
   at(kind: ts.SyntaxKind): boolean {
     return this.scanner.getToken() === kind;
+  }
+
+  get tokenEnd(): number {
+    return this.scanner.getTokenEnd();
   }
 
   private next(): void {

@@ -8,11 +8,21 @@
  *
  * Macros registered with the transformer.
  * @codec extracts type structure and generates defineSchema() call,
- * reading @since, @removed, @renamed, @defaultValue annotations from members.
+ * reading @since, @removed, @renamed, @defaultValue annotations from members,
+ * written as decorators or as JSDoc tags.
  */
 
 import * as ts from "typescript";
-import { cloneWithoutPositions, defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import {
+  cloneWithoutPositions,
+  defineAttributeMacro,
+  defineExpressionMacro,
+  globalRegistry,
+  isJSDocTagAtLineStart,
+  isJSDocTagDecorator,
+  isSyntheticNode,
+  readJSDocTagArguments,
+} from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { validateSchema } from "./schema.js";
 
@@ -176,8 +186,13 @@ function isPrivateName(prop: ts.Symbol): boolean {
 // Decorator argument extraction helpers
 // -------------------------------------------------------------------------
 
-/** Known field-level decorator names. */
-const FIELD_DECORATOR_NAMES = new Set(["since", "removed", "renamed", "defaultValue"]);
+/** The annotations of a field, as decorators or JSDoc tags. By name: none is exported. */
+const FIELD_ANNOTATIONS: ReadonlySet<string> = new Set([
+  "since",
+  "removed",
+  "renamed",
+  "defaultValue",
+]);
 
 /**
  * Extract the name from a decorator expression.
@@ -243,6 +258,54 @@ interface FieldDecoratorMeta {
 /** Called for a field decorator whose arguments are not the required literals. */
 export type FieldMetaErrorReporter = (node: ts.Node, message: string) => void;
 
+/** One annotation of a field: a decorator, or a JSDoc tag with an argument list. */
+interface FieldAnnotation {
+  name: string;
+  node: ts.Node;
+  args: readonly ts.Expression[];
+}
+
+/**
+ * The annotations of `member` in its JSDoc comment. `@since 1.4` and
+ * `@defaultValue the theme` are ordinary documentation: only a tag with an
+ * argument list, `@since(2)`, is codec's. Like decorators, several can stand on
+ * one line, each directly after the list before it.
+ *
+ * Read from the member as the user wrote it, in whichever file that is.
+ */
+function taggedAnnotations(
+  member: ts.Declaration,
+  onError?: FieldMetaErrorReporter
+): FieldAnnotation[] {
+  const found: FieldAnnotation[] = [];
+  let previousEnd: number | undefined;
+  for (const tag of ts.getJSDocTags(member)) {
+    const name = tag.tagName.text;
+    const follows =
+      previousEnd !== undefined &&
+      member.getSourceFile().text.slice(previousEnd, tag.pos).trim() === "";
+    if (!FIELD_ANNOTATIONS.has(name) || !(follows || isJSDocTagAtLineStart(tag))) continue;
+    const { args, written, end, problem } = readJSDocTagArguments(tag);
+    if (problem) {
+      onError?.(
+        problem.at,
+        name === "defaultValue"
+          ? `${problem.message} For an interface, pass it to codecSchema<T>(version, { field: value }).`
+          : problem.message
+      );
+    } else if (written) {
+      found.push({ name, node: tag, args });
+    } else if (name === "since" || name === "removed") {
+      const text = ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
+      if (/^\d+$/.test(text)) {
+        onError?.(tag, `Write @${name}(${text}). Without parentheses it is documentation.`);
+      }
+    }
+    previousEnd = end;
+  }
+  return found;
+}
+
 /**
  * Read a field's `@since`, `@removed`, `@renamed` and `@defaultValue` from its
  * declaration.
@@ -252,16 +315,21 @@ export function readFieldMeta(
   onError?: FieldMetaErrorReporter
 ): FieldDecoratorMeta {
   const meta: FieldDecoratorMeta = {};
-
-  // ts.getDecorators only works on nodes that can have decorators (class elements).
-  // For interface property signatures we check the `modifiers` array directly since
-  // typesugar's attribute macros on interface members are stored as synthetic modifiers.
-  const decorators = memberDecorators(member);
-
-  for (const dec of decorators) {
+  const annotations = taggedAnnotations(member, onError);
+  for (const dec of memberDecorators(member)) {
     const name = getDecoratorName(dec);
-    if (!name || !FIELD_DECORATOR_NAMES.has(name)) continue;
-    const args = getDecoratorArgs(dec);
+    if (name && FIELD_ANNOTATIONS.has(name)) {
+      annotations.push({ name, node: dec, args: getDecoratorArgs(dec) });
+    }
+  }
+
+  const seen = new Set<string>();
+  for (const { name, node: dec, args } of annotations) {
+    if (seen.has(name)) {
+      onError?.(dec, `This field has more than one @${name}. Keep one, as a tag or a decorator.`);
+      continue;
+    }
+    seen.add(name);
 
     switch (name) {
       case "since": {
@@ -365,11 +433,12 @@ function fieldToAst(f: ts.NodeFactory, d: FieldDescriptor): ts.Expression {
 function readCodecOptions(
   ctx: MacroContext,
   node: ts.Node,
-  args: readonly ts.Expression[]
+  args: readonly ts.Expression[],
+  label = "@codec"
 ): { version: number; format?: "json" | "binary" } | undefined {
   if (args.length === 0) return { version: 1 };
   const bad = (msg: string) => {
-    ctx.reportError(node, `@codec: ${msg}`);
+    ctx.reportError(node, `${label}: ${msg}`);
     return undefined;
   };
   if (args.length > 1)
@@ -395,7 +464,7 @@ function readCodecOptions(
     }
     return { version, format: o.format as "json" | "binary" | undefined };
   }
-  return bad("expected @codec(version) or @codec({ version: N }) with literal values");
+  return bad(`expected ${label}(version) or ${label}({ version: N }) with literal values`);
 }
 
 /** What a field loses in JSON, where a field that is itself a `Date` or `bigint` is restored. */
@@ -484,6 +553,190 @@ function declaresValue(ctx: MacroContext, target: ts.Node, name: string): boolea
 // @codec macro
 // -------------------------------------------------------------------------
 
+/** What a schema is generated from. */
+interface SchemaSource {
+  name: string;
+  type: ts.Type;
+  options: { version: number; format?: "json" | "binary" };
+  /** The place the schema is generated beside: names in a default must mean the same there. */
+  scope: ts.Node;
+  /** Where to report what has no better place in this file. */
+  at: ts.Node;
+  /** What the user wrote, to start messages with. */
+  label: string;
+  /** Defaults given in a call, by field. */
+  defaults?: ReadonlyMap<string, ts.Expression>;
+}
+
+/** `defineSchema("Name", { version, fields })` for a type; undefined when its fields can't be read. */
+function schemaCall(
+  ctx: MacroContext,
+  { name, type, options, scope, at, label, defaults }: SchemaSource
+): ts.Expression | undefined {
+  const checker = ctx.typeChecker;
+  let properties: ts.Symbol[];
+  try {
+    properties = checker.getPropertiesOfType(type);
+  } catch (e) {
+    ctx.reportWarning(at, `${label}: Could not extract type for ${name}: ${String(e)}`);
+    return undefined;
+  }
+
+  // An inherited field can be declared in another file, which this file's
+  // diagnostics can't point into.
+  const reportAt = (node: ts.Node, message: string) =>
+    ctx.reportError(node.getSourceFile() === ctx.sourceFile ? node : at, message);
+
+  const fields: FieldDescriptor[] = [];
+  const declarations = new Map<string, ts.Node>();
+  let malformed = false;
+  for (const prop of properties) {
+    const propName = prop.getName();
+    // `__@` starts a symbol key's name; JSON has neither those nor `#name` fields.
+    if (propName.startsWith("__@") || isPrivateName(prop)) continue;
+    if (prop.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Prototype)) continue;
+    const decl = prop.getDeclarations()?.[0];
+
+    // Read from the field's own declaration, not from this class's members, so an
+    // inherited field keeps the annotations its base class gives it.
+    const meta = decl
+      ? readFieldMeta(decl, (node, message) => {
+          malformed = true;
+          reportAt(node, message);
+        })
+      : {};
+
+    const inheritedDefault = meta.defaultValueExpr;
+    // A tag's default is a literal, which names nothing.
+    if (
+      inheritedDefault &&
+      !isSyntheticNode(inheritedDefault) &&
+      decl?.parent !== ts.getOriginalNode(scope)
+    ) {
+      const outside = nameNotAt(ctx, inheritedDefault, scope);
+      if (outside !== undefined) {
+        malformed = true;
+        ctx.reportError(
+          at,
+          `${label}: the default of inherited field '${propName}' uses '${outside}', which can't ` +
+            `be copied here. Use a literal there, or declare the field in this class.`
+        );
+      }
+      // The printer reads a literal's text at its position, in this file.
+      if (inheritedDefault.getSourceFile() !== ctx.sourceFile) {
+        meta.defaultValueExpr = cloneWithoutPositions(inheritedDefault);
+      }
+    }
+
+    const givenDefault = defaults?.get(propName);
+    if (givenDefault) {
+      if (meta.defaultValueExpr) {
+        malformed = true;
+        ctx.reportError(
+          givenDefault,
+          `${label}: field '${propName}' already has a @defaultValue. Keep one of the two.`
+        );
+      }
+      meta.defaultValueExpr = givenDefault;
+    }
+
+    let fieldType: ts.Type | undefined;
+    try {
+      fieldType = checker.getTypeOfSymbolAtLocation(prop, decl ?? scope);
+    } catch (e) {
+      ctx.reportWarning(
+        at,
+        `${label}: could not resolve the type of '${propName}' (${String(e)}); using "unknown"`
+      );
+    }
+
+    const written = meta.removed === undefined || meta.removed > options.version;
+    if (written && decl && isNonPublic(prop)) {
+      reportAt(
+        decl,
+        `${label} would write the non-public field '${propName}' to the encoded data. ` +
+          `Make it public, or name it '#${propName}' to leave it out.`
+      );
+    }
+    if (written && fieldType && options.format !== "binary") {
+      const lost = lostFieldType(ctx, fieldType, decl ?? scope);
+      if (lost) {
+        reportAt(
+          decl ?? at,
+          `${label}: field '${propName}' holds '${checker.typeToString(lost)}', which JSON doesn't ` +
+            `give back. A field can be a Date or a bigint itself, or hold strings, numbers, ` +
+            `booleans, null, and arrays and plain objects of those.`
+        );
+      }
+    }
+
+    if (decl) declarations.set(propName, decl);
+    fields.push({
+      name: propName,
+      type: fieldType ? schemaTypeOf(ctx, fieldType) : "unknown",
+      ...(prop.flags & ts.SymbolFlags.Optional || (fieldType && admitsUndefined(fieldType))
+        ? { optional: true }
+        : {}),
+      ...meta,
+    });
+  }
+
+  for (const [field, value] of defaults ?? []) {
+    if (fields.some((f) => f.name === field)) continue;
+    malformed = true;
+    ctx.reportError(value, `${label}: '${field}' is not a field of ${name}.`);
+  }
+
+  if (!malformed) {
+    const errors = validateSchema({
+      name,
+      version: options.version,
+      format: options.format ?? "json",
+      fields: fields.map(({ defaultValueExpr, ...field }) => ({
+        ...field,
+        defaultValue: defaultValueExpr && defaultToCheck(defaultValueExpr, field.type),
+      })),
+    });
+    for (const e of errors) {
+      reportAt(declarations.get(e.field) ?? at, `${label}: field '${e.field}': ${e.message}`);
+    }
+  }
+
+  const f = ctx.factory;
+  const optionProps: ts.ObjectLiteralElementLike[] = [
+    f.createPropertyAssignment("version", f.createNumericLiteral(options.version)),
+  ];
+  if (options.format) {
+    optionProps.push(f.createPropertyAssignment("format", f.createStringLiteral(options.format)));
+  }
+  optionProps.push(
+    f.createPropertyAssignment(
+      "fields",
+      f.createArrayLiteralExpression(
+        fields.map((d) => fieldToAst(f, d)),
+        true
+      )
+    )
+  );
+  // Import `defineSchema` (or reuse the file's existing binding): a file
+  // can trigger `/** @codec */` with just `import "@typesugar/codec"`.
+  const defineSchemaId = ctx.ensureImport("defineSchema", "@typesugar/codec");
+  return f.createCallExpression(defineSchemaId, undefined, [
+    f.createStringLiteral(name),
+    f.createObjectLiteralExpression(optionProps, true),
+  ]);
+}
+
+/** Every `@codec` on a declaration, as a decorator or a JSDoc tag. */
+function codecAnnotations(declaration: ts.Node): ts.Node[] {
+  return [
+    ...ts
+      .getJSDocTags(declaration)
+      .filter((tag) => tag.tagName.text === "codec" && isJSDocTagAtLineStart(tag)),
+    ...memberDecorators(declaration).filter((d) => getDecoratorName(d) === "codec"),
+  ];
+}
+
 export const codecMacro = defineAttributeMacro({
   name: "codec",
   module: "@typesugar/codec",
@@ -499,22 +752,21 @@ export const codecMacro = defineAttributeMacro({
       return target;
     }
 
-    const options = readCodecOptions(ctx, decorator, args as readonly ts.Expression[]);
-    if (!options) return target;
-
-    const checker = ctx.typeChecker;
-    let properties: ts.Symbol[];
-    try {
-      properties = checker.getPropertiesOfType(checker.getTypeAtLocation(target));
-    } catch (e) {
-      ctx.reportWarning(target, `@codec: Could not extract type for ${name}: ${String(e)}`);
+    const written = codecAnnotations(ts.getOriginalNode(target));
+    if (written.length > 1) {
+      // Each tag runs the macro: report at the first.
+      const tags = written.filter(ts.isJSDocUnknownTag);
+      if (!isJSDocTagDecorator(decorator) || decorator.pos === tags[0]?.pos) {
+        ctx.reportError(
+          decorator,
+          `'${name}' has more than one @codec. Keep one, as a tag or a decorator.`
+        );
+      }
       return target;
     }
 
-    // An inherited field can be declared in another file, which this file's
-    // diagnostics can't point into.
-    const reportAt = (node: ts.Node, message: string) =>
-      ctx.reportError(node.getSourceFile() === ctx.sourceFile ? node : decorator, message);
+    const options = readCodecOptions(ctx, decorator, args as readonly ts.Expression[]);
+    if (!options) return target;
 
     if (declaresValue(ctx, target, `${name}Schema`)) {
       ctx.reportError(
@@ -525,124 +777,17 @@ export const codecMacro = defineAttributeMacro({
       return target;
     }
 
-    const fields: FieldDescriptor[] = [];
-    const declarations = new Map<string, ts.Node>();
-    let malformed = false;
-    for (const prop of properties) {
-      const propName = prop.getName();
-      // `__@` starts a symbol key's name; JSON has neither those nor `#name` fields.
-      if (propName.startsWith("__@") || isPrivateName(prop)) continue;
-      if (prop.flags & (ts.SymbolFlags.Method | ts.SymbolFlags.Prototype)) continue;
-      const decl = prop.getDeclarations()?.[0];
-
-      // Read from the declaration, not from `target`'s members, so an inherited
-      // field keeps the annotations its base class gives it.
-      const meta = decl
-        ? readFieldMeta(decl, (node, message) => {
-            malformed = true;
-            reportAt(node, message);
-          })
-        : {};
-
-      const inheritedDefault = meta.defaultValueExpr;
-      if (inheritedDefault && decl?.parent !== ts.getOriginalNode(target)) {
-        const outside = nameNotAt(ctx, inheritedDefault, target);
-        if (outside !== undefined) {
-          malformed = true;
-          ctx.reportError(
-            decorator,
-            `@codec: the default of inherited field '${propName}' uses '${outside}', which can't ` +
-              `be copied here. Use a literal there, or declare the field in this class.`
-          );
-        }
-        // The printer reads a literal's text at its position, in this file.
-        if (inheritedDefault.getSourceFile() !== ctx.sourceFile) {
-          meta.defaultValueExpr = cloneWithoutPositions(inheritedDefault);
-        }
-      }
-
-      let type: ts.Type | undefined;
-      try {
-        type = checker.getTypeOfSymbolAtLocation(prop, decl ?? target);
-      } catch (e) {
-        ctx.reportWarning(
-          target,
-          `@codec: could not resolve the type of '${propName}' (${String(e)}); using "unknown"`
-        );
-      }
-
-      const written = meta.removed === undefined || meta.removed > options.version;
-      if (written && decl && isNonPublic(prop)) {
-        reportAt(
-          decl,
-          `@codec would write the non-public field '${propName}' to the encoded data. ` +
-            `Make it public, or name it '#${propName}' to leave it out.`
-        );
-      }
-      if (written && type && options.format !== "binary") {
-        const lost = lostFieldType(ctx, type, decl ?? target);
-        if (lost) {
-          reportAt(
-            decl ?? decorator,
-            `@codec: field '${propName}' holds '${checker.typeToString(lost)}', which JSON doesn't ` +
-              `give back. A field can be a Date or a bigint itself, or hold strings, numbers, ` +
-              `booleans, null, and arrays and plain objects of those.`
-          );
-        }
-      }
-
-      if (decl) declarations.set(propName, decl);
-      fields.push({
-        name: propName,
-        type: type ? schemaTypeOf(ctx, type) : "unknown",
-        ...(prop.flags & ts.SymbolFlags.Optional || (type && admitsUndefined(type))
-          ? { optional: true }
-          : {}),
-        ...meta,
-      });
-    }
-
-    if (!malformed) {
-      const errors = validateSchema({
-        name,
-        version: options.version,
-        format: options.format ?? "json",
-        fields: fields.map(({ defaultValueExpr, ...field }) => ({
-          ...field,
-          defaultValue: defaultValueExpr && defaultToCheck(defaultValueExpr, field.type),
-        })),
-      });
-      for (const e of errors) {
-        reportAt(
-          declarations.get(e.field) ?? decorator,
-          `@codec: field '${e.field}': ${e.message}`
-        );
-      }
-    }
+    const defineSchemaCall = schemaCall(ctx, {
+      name,
+      type: ctx.typeChecker.getTypeAtLocation(target),
+      options,
+      scope: target,
+      at: decorator,
+      label: "@codec",
+    });
+    if (!defineSchemaCall) return target;
 
     const f = ctx.factory;
-    const optionProps: ts.ObjectLiteralElementLike[] = [
-      f.createPropertyAssignment("version", f.createNumericLiteral(options.version)),
-    ];
-    if (options.format) {
-      optionProps.push(f.createPropertyAssignment("format", f.createStringLiteral(options.format)));
-    }
-    optionProps.push(
-      f.createPropertyAssignment(
-        "fields",
-        f.createArrayLiteralExpression(
-          fields.map((d) => fieldToAst(f, d)),
-          true
-        )
-      )
-    );
-    // Import `defineSchema` (or reuse the file's existing binding): a file
-    // can trigger `/** @codec */` with just `import "@typesugar/codec"`.
-    const defineSchemaId = ctx.ensureImport("defineSchema", "@typesugar/codec");
-    const defineSchemaCall = f.createCallExpression(defineSchemaId, undefined, [
-      f.createStringLiteral(name),
-      f.createObjectLiteralExpression(optionProps, true),
-    ]);
     const stmt = f.createVariableStatement(
       undefined,
       f.createVariableDeclarationList(
@@ -652,6 +797,73 @@ export const codecMacro = defineAttributeMacro({
     );
 
     return [target, stmt];
+  },
+});
+
+/**
+ * `codecSchema<User>(3, { theme: DEFAULT_THEME })`: the schema `@codec(3)` on
+ * `User` generates, with defaults a comment can't hold. An interface member
+ * can't have a decorator, and TypeScript checks these against its type.
+ */
+export const codecSchemaMacro = defineExpressionMacro({
+  name: "codecSchema",
+  module: "@typesugar/codec",
+  cacheable: false, // reads the type's declaration
+  description: "Generate a versioned schema for a type, with defaults that are expressions",
+  expand(ctx, callExpr, args) {
+    const fail = (at: ts.Node, message: string): ts.Expression => {
+      ctx.reportError(at, `codecSchema: ${message}`);
+      return callExpr;
+    };
+    const typeNode = ts.getOriginalNode(callExpr, ts.isCallExpression).typeArguments?.[0];
+    if (!typeNode || !ts.isTypeReferenceNode(typeNode) || isSyntheticNode(typeNode)) {
+      return fail(callExpr, "name the type, as in codecSchema<User>(2, { email: EMAIL }).");
+    }
+    // Which type it is comes from the checker: a renamed import is the same type.
+    const checker = ctx.typeChecker;
+    let symbol = checker.getSymbolAtLocation(typeNode.typeName);
+    if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+    const declarations = (symbol?.declarations ?? []).filter(
+      (d) => ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d)
+    );
+    const name = declarations[0]?.name?.text;
+    if (!name) return fail(typeNode, "the type must be a named interface or class.");
+    if (declarations.some((d) => codecAnnotations(d).length > 0)) {
+      return fail(callExpr, `'${name}' already has a @codec. Remove it, or this call.`);
+    }
+
+    const [version, given] = args;
+    if (args.length !== 2 || !ts.isObjectLiteralExpression(given)) {
+      return fail(callExpr, "expected a version and an object literal with the defaults.");
+    }
+    const options = readCodecOptions(ctx, callExpr, [version], "codecSchema");
+    if (!options) return callExpr;
+    const defaults = new Map<string, ts.Expression>();
+    for (const property of given.properties) {
+      const key = property.name;
+      const field = key && (ts.isIdentifier(key) || ts.isStringLiteral(key)) ? key.text : undefined;
+      const value = ts.isPropertyAssignment(property)
+        ? property.initializer
+        : ts.isShorthandPropertyAssignment(property)
+          ? property.name
+          : undefined;
+      if (field === undefined || !value) {
+        return fail(property, "write each default as `field: value`.");
+      }
+      defaults.set(field, value);
+    }
+
+    return (
+      schemaCall(ctx, {
+        name,
+        type: checker.getTypeFromTypeNode(typeNode),
+        options,
+        scope: callExpr,
+        at: callExpr,
+        label: "codecSchema",
+        defaults,
+      }) ?? callExpr
+    );
   },
 });
 
@@ -723,6 +935,7 @@ export const defaultValueMacro = fieldDecoratorMacro(
 /** Register all codec macros with the global registry. Called on package import. */
 export function register(): void {
   globalRegistry.register(codecMacro);
+  globalRegistry.register(codecSchemaMacro);
   globalRegistry.register(sinceMacro);
   globalRegistry.register(removedMacro);
   globalRegistry.register(renamedMacro);
