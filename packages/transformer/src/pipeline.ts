@@ -38,6 +38,7 @@ import {
   recordExpanded,
   commentDirectives,
   usedDirectivesIn,
+  acceptsError,
   type ErasedReads,
   withKeptForms,
 } from "@typesugar/core";
@@ -764,7 +765,8 @@ export interface TransformResult {
   expectedErrors?: readonly number[];
   /**
    * With `erasableSyntaxOnly`, where `original` has syntax that it rejects
-   * (TS1294). `code` can't say: it also has what the macros generated.
+   * (TS1294) and no directive accepts. `code` can't say: it also has what the
+   * macros generated.
    */
   unerasable?: readonly ts.TextSpan[];
 }
@@ -1730,13 +1732,14 @@ export class TransformationPipeline {
     const diagnostics = rawMacroDiagnostics.map((d) =>
       mapDiagnosticToOriginal(d, preMapper, codeForTransform, original)
     );
-    const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
-    // Of the text that was expanded: a label in an expression doesn't parse as written.
+    // Of the text that was expanded, and so are the directives that accept it:
+    // a label in an expression doesn't parse as written.
     const unerasable =
       this.compilerOptions.erasableSyntaxOnly &&
-      unerasableSyntax(sourceFile, this.compilerOptions).map((span) =>
-        mapSpanToOriginal(preMapper, span.start, span.length)
-      );
+      unerasableSyntax(sourceFile, this.compilerOptions)
+        .filter((span) => !acceptsError(sourceFile, span.start))
+        .map((span) => mapSpanToOriginal(preMapper, span.start, span.length));
+    const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps

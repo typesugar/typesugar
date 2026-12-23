@@ -1186,11 +1186,8 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string
     ): ts.Diagnostic[] | undefined {
       const result = programTransform(fileName);
-      if (!result?.changed || !result.unerasable) return undefined;
-      const written = parseWritten(fileName, result.original);
-      return result.unerasable
-        .filter((span) => !directiveAbove(written, span.start))
-        .map((span) => notErasable(program?.getSourceFile(fileName), span));
+      if (!result?.changed) return undefined;
+      return result.unerasable?.map((span) => notErasable(program?.getSourceFile(fileName), span));
     }
 
     /**

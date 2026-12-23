@@ -185,14 +185,23 @@ describe.skipIf(!fs.existsSync(cliPath))("erasableSyntaxOnly", () => {
     const inCasts = () => placesOf(pipeline.strictTypecheck()).filter((p) => /casts/.test(p));
     expect(inCasts()).toEqual(expectedIn("casts.ts", text));
     for (const edited of [
-      // The macro discards the cast; the blank line moves the error further down.
-      text.replace("comptime(() => 1 + 2);", "comptime(() => <number>1 + 2); // not erasable\n"),
+      // The macro discards the cast, and the comment; the new lines move the error further down.
+      text.replace("comptime(() => 1 + 2);", "comptime(() =>\n  <number>1 + 2 // not erasable\n);"),
       text,
     ]) {
       text = edited;
       pipeline.invalidate(file);
       expect(inCasts()).toEqual(expectedIn("casts.ts", text));
     }
+  });
+
+  it("a `@ts-expect-error` after a label in a template accepts one", () => {
+    const enums = FILES["template.ts"] + "// @ts-expect-error\nexport enum Accepted {}\n";
+    fs.writeFileSync(path.join(dir, "accepted.ts"), enums);
+    const config = path.join(dir, "tsconfig.accepted.json");
+    fs.writeFileSync(config, `{ "extends": "./tsconfig.json", "files": ["accepted.ts"] }`);
+    const errors = createPipeline(config, { strict: true }).strictTypecheck();
+    expect(placesOf(errors)).toEqual(expectedIn("accepted.ts", enums));
   });
 
   it("the disk cache keeps them", () => {
