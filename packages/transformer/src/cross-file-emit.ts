@@ -10,23 +10,24 @@
  * each file read elsewhere ({@link CrossFileReads}) and compares the program's
  * files with those of the last emit. A file is emitted again when:
  *
- * - a file it imports, directly or not, has changed what it declares, contract
- *   blocks left out: a macro can rest on any type, and one that found nothing wrong
- *   leaves no trace. The builder stops at a re-export, and under `isolatedModules`
- *   at the changed file itself;
+ * - a type may have changed in a file it imports, directly or not, or in one that
+ *   declares something for every file: a macro can rest on any type, and one that
+ *   found nothing wrong leaves no trace. The builder stops at a re-export, whose own
+ *   shape is the same, and under `isolatedModules` at the changed file itself;
  * - a file whose facts it used has changed in any way (an assignment there can
  *   replace the function), or one it only looked at has changed what it declares;
  * - it used a fact, and a file it imports, directly or not, has changed a contract
  *   block: a fact can rest on others further down;
  * - it used a fact, and a file on the way back to it from its imports has changed:
  *   a promise doesn't hold in a function that the promising one calls;
- * - a name in it may lead elsewhere: a file is gone, or a global or the options changed;
+ * - a name in it may lead elsewhere: a file is gone, or the options are others;
  * - a macro reported something in it, and a file it imports, directly or not, has
  *   changed in any way: the cause may be gone.
  *
  * What a file declares is its text without the bodies of functions that say what
  * they return, but with those bodies' contract blocks ({@link declaredText}). So
- * an edit inside a function costs one file, and those that use its facts.
+ * an edit inside a function costs one file, and those that use its facts. In a
+ * function that doesn't say it, an edit counts if the signature is another.
  *
  * What the macros reported in a file stands until it is expanded again or leaves
  * the program ({@link CrossFileEmitter.diagnostics}), as TypeScript's own errors do.
@@ -34,16 +35,22 @@
 
 import * as ts from "typescript";
 import { TS9705, crossFileReadsOf, usedDirectivesIn, type CrossFileReads } from "@typesugar/core";
+import { declaresForOthers, filesForAll } from "./module-graph.js";
 
 type EmitFile = (target?: ts.SourceFile) => ts.EmitResult;
 
-/** The files that differ from the last emit's, by name; a new one is in all three. */
+/** The files that differ from the last emit's, by name; a new one is in every set. */
 interface Changes {
   readonly text: ReadonlySet<string>;
   readonly declared: ReadonlySet<string>;
-  /** As `declared`, but for the contract blocks. */
-  readonly shape: ReadonlySet<string>;
-  /** A file is gone, the options are others or a global changed: any name may lead elsewhere. */
+  /**
+   * As `declared`, but for contract blocks: what TypeScript's types can rest on. A
+   * body that a type comes from counts here, whether or not the type is another.
+   */
+  readonly typed: ReadonlySet<string>;
+  /** As `declared`, but for the types that come from bodies. */
+  readonly stated: ReadonlySet<string>;
+  /** A file is gone or the options are others: any name may lead elsewhere. */
   readonly isReshaped: boolean;
 }
 
@@ -68,6 +75,11 @@ export class CrossFileEmitter {
         readonly files: ReadonlyMap<string, ts.SourceFile>;
       }
     | undefined;
+  /**
+   * For files that were edited, the types that come from bodies ({@link inferredTypes}).
+   * As the builder does, this takes a first edit of such a body for another type.
+   */
+  private readonly inferred = new Map<string, string>();
   private readonly emitted = new Set<string>();
   /** The file being expanded: a program's files are emitted one at a time. */
   private current: { readonly file: ts.SourceFile; readonly expansion: Expansion } | undefined;
@@ -172,8 +184,17 @@ export class CrossFileEmitter {
     isAlone: boolean
   ): (file: ts.SourceFile) => boolean {
     if (!this.last) return () => isAlone;
-    const { text, declared, shape, isReshaped } = changesBetween(this.last, { files, options });
-    if (text.size === 0 && !isReshaped) return () => false;
+    const before = this.last.files;
+    const changes = changesBetween(this.last, { files, options });
+    const { text, declared, stated } = changes;
+    if (text.size === 0 && !changes.isReshaped) return () => false;
+    const typed = this.otherTypes(changes, files, builder.getProgram().getTypeChecker());
+    const isAnywhere =
+      changes.isReshaped ||
+      [...typed].some((name) =>
+        [before.get(name), files.get(name)].some((f) => f && declaresForOthers(f))
+      ) ||
+      (typed.size > 0 && [...filesForAll(builder.getProgram())].some((f) => typed.has(f.fileName)));
 
     const behind = new Map<string, ReadonlySet<string>>();
     /** Everything `name` imports, directly or not, and itself. */
@@ -185,12 +206,12 @@ export class CrossFileEmitter {
     return ({ fileName }) => {
       const expansion = this.expansions.get(fileName);
       if (!expansion) return isAlone;
-      if (isReshaped || (isAlone && text.has(fileName))) return true;
-      if (some(shape, filesBehind(fileName))) return true;
+      if (isAnywhere || (isAlone && text.has(fileName))) return true;
+      if (some(typed, filesBehind(fileName))) return true;
       const { reads, hasErrors } = expansion;
       if (hasErrors && some(text, filesBehind(fileName))) return true;
       if (!reads) return false;
-      if (some(reads.used, text) || some(reads.seen, declared)) return true;
+      if (some(reads.used, text) || some(reads.seen, stated)) return true;
       const usesFacts = reads.used.size > 0;
       if (usesFacts && some(declared, filesBehind(fileName))) return true;
       return (
@@ -198,6 +219,22 @@ export class CrossFileEmitter {
         [...text].some((t) => filesBehind(fileName).has(t) && filesBehind(t).has(fileName))
       );
     };
+  }
+
+  /** Those of `changes.typed` that may give another type, which an edit of a body often doesn't. */
+  private otherTypes(
+    { text, typed, stated }: Changes,
+    files: ReadonlyMap<string, ts.SourceFile>,
+    checker: ts.TypeChecker
+  ): ReadonlySet<string> {
+    const now = new Map([...text].map((name) => [name, inferredTypes(files.get(name)!, checker)]));
+    const other = [...typed].filter(
+      (name) => stated.has(name) || this.inferred.get(name) !== now.get(name)
+    );
+    // The bodies elsewhere may give other types now.
+    if (other.length > 0) this.inferred.clear();
+    for (const [name, types] of now) this.inferred.set(name, types);
+    return new Set(other);
   }
 }
 
@@ -214,29 +251,18 @@ interface Emitted {
 function changesBetween(before: Emitted, now: Emitted): Changes {
   const text = new Set<string>();
   const declared = new Set<string>();
-  const shape = new Set<string>();
+  const typed = new Set<string>();
+  const stated = new Set<string>();
   for (const [name, file] of now.files) {
     const old = before.files.get(name);
     if (old === file) continue;
     text.add(name);
     if (!old || declaredText(old) !== declaredText(file)) declared.add(name);
-    if (!old || shapeText(old) !== shapeText(file)) shape.add(name);
+    if (!old || typedText(old) !== typedText(file)) typed.add(name);
+    if (!old || statedText(old) !== statedText(file)) stated.add(name);
   }
   const isGone = [...before.files.keys()].some((name) => !now.files.has(name));
-  const isGlobal = [...shape].some((name) =>
-    [before.files.get(name), now.files.get(name)].some((f) => f && declaresGlobals(f))
-  );
-  const isReshaped = isGone || isGlobal || before.options !== now.options;
-  return { text, declared, shape, isReshaped };
-}
-
-/** Can a file that doesn't import `file` see what it declares? */
-function declaresGlobals(file: ts.SourceFile): boolean {
-  if (file.fileName.endsWith(".json")) return false;
-  return (
-    !ts.isExternalModule(file) ||
-    file.statements.some((s) => (s.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
-  );
+  return { text, declared, typed, stated, isReshaped: isGone || before.options !== now.options };
 }
 
 /**
@@ -245,34 +271,84 @@ function declaresGlobals(file: ts.SourceFile): boolean {
  * blocks are among them. Any other body stays too, since a type may come from it.
  */
 export function declaredText(file: ts.SourceFile): string {
-  return textOf(file, ts.isLabeledStatement);
+  return textWithoutBodies(file, { inferred: true, blocks: true });
 }
 
-/** {@link declaredText} without the contract blocks: all that a type can come from. */
-function shapeText(file: ts.SourceFile): string {
-  return textOf(file, () => false);
+/** As {@link declaredText}, without the contract blocks. */
+function typedText(file: ts.SourceFile): string {
+  return textWithoutBodies(file, { inferred: true, blocks: false });
 }
 
-function textOf(file: ts.SourceFile, isKept: (s: ts.Statement) => boolean): string {
+/** As {@link declaredText}, without the bodies of the other functions too. */
+function statedText(file: ts.SourceFile): string {
+  return textWithoutBodies(file, { inferred: false, blocks: true });
+}
+
+function textWithoutBodies(
+  file: ts.SourceFile,
+  keep: { readonly inferred: boolean; readonly blocks: boolean }
+): string {
   const kept: string[] = [];
   let end = 0; // of what is kept or left out so far
   const leaveOut = (from: number, to: number): void => {
     kept.push(file.text.slice(end, from));
     end = to;
   };
-  // An explicit stack: a long chain of operators nests too deeply to recurse.
-  const waiting: ts.Node[] = [file];
-  for (let node = waiting.pop(); node; node = waiting.pop()) {
-    const body = ts.isFunctionLike(node) && node.type && (node as ts.FunctionLikeDeclaration).body;
-    if (body && ts.isBlock(body)) {
+  outsideBodies(file, (fn, body) => {
+    if (fn.type !== undefined || !keep.inferred) {
       let from = body.pos;
       for (const s of body.statements) {
-        if (!isKept(s)) continue;
+        if (!keep.blocks || !ts.isLabeledStatement(s)) continue;
         leaveOut(from, s.getStart(file));
         from = s.end;
       }
       leaveOut(from, body.end);
-      continue;
+      return true;
+    }
+    return false;
+  });
+  return kept.join("\0") + file.text.slice(end);
+}
+
+/** The types that come from bodies in `file`, as text: of each function that doesn't state what it returns. */
+function inferredTypes(file: ts.SourceFile, checker: ts.TypeChecker): string {
+  const types: string[] = [];
+  outsideBodies(file, (fn, body) => {
+    if (fn.type) return true;
+    const signature = checker.getSignatureFromDeclaration(fn);
+    // A constructor gives properties their types, and a type that a body declares has only a name.
+    const isNamed = ts.isConstructorDeclaration(fn) || declaresType(body);
+    const { NoTruncation, UseFullyQualifiedType } = ts.TypeFormatFlags;
+    types.push(
+      signature && !isNamed
+        ? checker.signatureToString(signature, undefined, NoTruncation | UseFullyQualifiedType)
+        : body.getText(file)
+    );
+    return true;
+  });
+  return types.join("\0");
+}
+
+function declaresType(node: ts.Node): boolean {
+  const isType =
+    ts.isInterfaceDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node) ||
+    ts.isEnumDeclaration(node) ||
+    ts.isClassLike(node);
+  return isType || (ts.forEachChild(node, declaresType) ?? false);
+}
+
+/** Call `at` for each function in `file` with a block for a body, in order; true leaves out what is in it. */
+function outsideBodies(
+  file: ts.SourceFile,
+  at: (fn: ts.FunctionLikeDeclaration, body: ts.Block) => boolean
+): void {
+  // An explicit stack: a long chain of operators nests too deeply to recurse.
+  const waiting: ts.Node[] = [file];
+  for (let node = waiting.pop(); node; node = waiting.pop()) {
+    if (ts.isFunctionLike(node)) {
+      const fn = node as ts.FunctionLikeDeclaration;
+      if (fn.body && ts.isBlock(fn.body) && at(fn, fn.body)) continue;
     }
     const children: ts.Node[] = [];
     ts.forEachChild(node, (child) => {
@@ -280,5 +356,4 @@ function textOf(file: ts.SourceFile, isKept: (s: ts.Statement) => boolean): stri
     });
     waiting.push(...children.reverse()); // in the order they are written
   }
-  return kept.join("\0") + file.text.slice(end);
 }

@@ -48,7 +48,7 @@ import { exprKey } from "./expr.js";
 import { mayThrowAsWritten, partsOf, Terms, type Place, type Term } from "./terms.js";
 import { trustOf, type TypeFact } from "./type-facts.js";
 import { unwrap } from "./values.js";
-import { FileVariables } from "./variables.js";
+import { FileVariables, variableOf } from "./variables.js";
 
 /** A call of a function that has a `requires`. */
 export interface CallSite {
@@ -81,6 +81,14 @@ export function callSitesIn(ctx: MacroContext): readonly CallSite[] {
       if (declaration) {
         // Judge the call again when the function requires something else, or starts to.
         recordCrossFileRead(program, declaration.getSourceFile(), requires ? "used" : "seen");
+      } else {
+        // Or when what it calls becomes a function whose contract can be read.
+        const callee = unwrap(node.expression);
+        const name = ts.isPropertyAccessExpression(callee) ? callee.expression : callee;
+        const called = ts.isIdentifier(name) ? variableOf(typeChecker, name) : undefined;
+        for (const d of called?.declarations ?? []) {
+          recordCrossFileRead(program, d.getSourceFile(), "seen");
+        }
       }
       if (requires) {
         const verdicts = requires.conditions.map((condition) => notReached(condition));
@@ -251,7 +259,10 @@ class CallSiteWalk extends BodyFacts {
     const isOfLibrary = this.ctx.program.isSourceFileDefaultLibrary(declaration.getSourceFile());
     if (isOfLibrary && declaration.name?.getText() === "reject") return true;
     // Look at what follows again when the function may return: that changes what its file declares.
-    if (!isOfLibrary) recordCrossFileRead(this.ctx.program, declaration.getSourceFile(), "seen");
+    if (!isOfLibrary) {
+      const as = declaration.type ? "seen" : "used"; // without a type, its body says it
+      recordCrossFileRead(this.ctx.program, declaration.getSourceFile(), as);
+    }
     const signature = this.checker.getSignatureFromDeclaration(declaration);
     const isLeft = ts.NodeFlags.HasImplicitReturn | ts.NodeFlags.HasExplicitReturn;
     if (!signature || (!declaration.type && declaration.flags & isLeft)) return false;

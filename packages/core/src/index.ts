@@ -295,6 +295,7 @@ export {
   canUseCrossFileFacts,
   startCrossFileReads,
   recordCrossFileRead,
+  recordExpanded,
   crossFileReadsOf,
   type CrossFileReads,
 } from "./cross-file-facts.js";

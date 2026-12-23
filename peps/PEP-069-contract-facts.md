@@ -484,20 +484,29 @@ _Rebuilds._ While a file expands, the macros record which other files they read 
 _used_ when the output or an error rests on what it says, and _seen_ when something declared there was looked at and
 says nothing yet, such as a called function without a `requires:`, or that a function never returns. The record is a log. Each fact still comes from its declaration.
 
-- The pipeline (bundler plugins, the editor) depends on the project files a file imports, directly or not. For a
-  fact from a package it adds the declaration files on the way to the fact and those that they import. A cached result, in
-  memory or on disk, also names the imports that could lead to another file, and is used only while each leads to
-  the same one. If the program itself holds an outdated import, the file is expanded with a new program.
+Types are not recorded one by one, since a macro can ask the checker for any of them: `result > 0` is proven from the
+parameter's `size: number`, and falls when that becomes `any` three files away. So a file that a macro changed rests on
+every type it can reach. That includes the files that declare something for all files (globals, a script, a part of another
+module), with what those import.
+
+- The pipeline (bundler plugins, the editor) depends on the project files a file imports, directly or not, and on those
+  that declare something for all. A workspace package's files are the project's own. For an installed package it depends on
+  the `package.json`, and for a fact from one also on the declaration files on the way to the fact and those that they
+  import. A cached result, in memory or on disk, also names the imports that could lead to another file, and is used
+  only while each leads to the same one. If the program itself holds an outdated import, the file is expanded with a new program.
   The key of the disk cache includes the contracts settings.
 - `typesugar watch` emits a file again when a used file has changed, when a seen file has changed what it
   declares, or when a name may now come from another file. What a file declares is its text without the bodies of
-  functions that state their return type, except for the contract blocks in them. A file that used a
+  functions that state their return type, except for the contract blocks in them. Any file is also
+  emitted when a type may have changed in anything it can reach, whether or not a macro changed it: a check that found nothing
+  wrong, such as that of a cast from `any`, leaves no record. An edit in the body of a function that doesn't state its return
+  type counts only if its signature is another. TypeScript's own builder stops at a re-export whose
+  text is the same, and with `isolatedModules` looks at the edited file only. A file that used a
   fact is also emitted when anything it imports, directly or not, has changed what it declares, and when a file that
   imports it back has changed at all, since a promise doesn't hold for a caller that the function itself may call.
 - `typesugar watch` prints and counts what the macros reported in a file in every cycle, until the file is expanded again
-  or leaves the program. So it also expands a file again when the cause may be gone: one with an error or a used
-  `@ts-expect-error` when anything it imports, directly or not, has changed at all, and any other when such a file has
-  changed what it declares, contract blocks aside: a check that found nothing wrong leaves no record. With `incremental` or `composite`, the first cycle
+  or leaves the program. So a file with an error or a used `@ts-expect-error` is also expanded again when anything it
+  imports, directly or not, has changed at all: the cause may be gone. With `incremental` or `composite`, the first cycle
   emits every file, because `.tsbuildinfo` doesn't say what a file relied on or what was reported in it. With
   `noEmit` and `emitDeclarationOnly`, for which TypeScript runs no transformers, watch expands the files itself.
   `noEmitOnError` is decided on what the cycle reports: TypeScript's own decision counts errors that only the
@@ -705,8 +714,18 @@ program, is listed under the package's name. The text report leaves out a
 condition that no call is about; the JSON has it.
 
 _A `requires` that a callee gains_ is found by `typesugar watch` too: the caller has _seen_ the callee's file (Wave 4,
-Rebuilds). The pipeline does this for the project's files, not for a package's that was only seen: when an installed
-package's new version adds a `requires:`, a cached file reports the calls it breaks once it is expanded again.
+Rebuilds). The pipeline does this for the project's files, and for an installed package when its `package.json` changes.
+
+_What a rebuild can still miss._
+
+- An installed package edited in place, with the same `package.json`, in the pipeline: its declaration files may be hundreds,
+  and only those behind a fact are looked at.
+- A new refined type with the brand of another, in a file that the reader doesn't import. For a type that has lost its
+  alias the check of a `widen` looks through the whole program, so only a fresh build reports it.
+- A malformed tag is reported in the first file that reads it. When that file stops reading it, the next reader
+  keeps its result without the warning.
+
+Under `watch` a check can also stay in after an edit is undone, until its file is next emitted. That is safe.
 
 ## No-gos
 
