@@ -20,7 +20,6 @@ import {
   type AttributeMacro,
   type MacroContextImpl,
 } from "@typesugar/core";
-import { lookupMacroByName } from "./import-resolution.js";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
 import { reportRenamedMacro } from "./retired-names.js";
@@ -101,7 +100,9 @@ export function expandAttributeSources(
   const unhandled: AttributeSource[] = [];
   let transformed = false;
 
-  for (const source of sortSourcesByDependency(ctx.sourceFile, sources)) {
+  // Resolved before they are sorted: the order is that of the macros that run.
+  const macros = new Map(sources.map((s) => [s, s.isDerive ? undefined : hooks.resolve(s)]));
+  for (const source of sortSourcesByDependency(sources, (s) => macros.get(s)?.expandAfter)) {
     const { macroName, args } = source;
 
     if (source.isDerive) {
@@ -135,7 +136,7 @@ export function expandAttributeSources(
       continue;
     }
 
-    const macro = hooks.resolve(source);
+    const macro = macros.get(source);
     if (
       !macro ||
       isMacroOptedOut(ctx.sourceFile, source.optOutAt, macro) ||
@@ -192,20 +193,13 @@ export function expandAttributeSources(
 
 /**
  * `sources` in `expandAfter` order (a stable topological sort; the written
- * order when there is no dependency or there is a cycle). Expand-order
- * metadata only: the file's imports pick among same-named macros of
- * different modules (PEP-060 item 8).
+ * order when there is no dependency or there is a cycle).
  */
 export function sortSourcesByDependency<S extends { macroName: string }>(
-  sourceFile: ts.SourceFile | undefined,
-  sources: readonly S[]
+  sources: readonly S[],
+  expandAfterOf: (source: S) => readonly string[] | undefined
 ): S[] {
-  const orderingMacro = (name: string) =>
-    lookupMacroByName(sourceFile, name, "attribute") ??
-    lookupMacroByName(sourceFile, name, "derive");
-  const deps = sources.map((s) =>
-    s.macroName ? orderingMacro(s.macroName)?.expandAfter : undefined
-  );
+  const deps = sources.map(expandAfterOf);
   if (!deps.some((d) => d && d.length > 0)) return [...sources];
 
   const nameToIndex = new Map<string, number>();

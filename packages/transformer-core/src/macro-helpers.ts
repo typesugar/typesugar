@@ -676,7 +676,12 @@ export function parseDecorator(decorator: ts.Decorator): {
 export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]): ts.Decorator[] {
   const parsed = decorators.map((decorator) => ({ decorator, ...parseDecorator(decorator) }));
   const sf = decorators.length > 0 ? sourceFileOf(decorators[0]) : undefined;
-  return sortSourcesByDependency(sf, parsed).map((p) => p.decorator);
+  // The file's imports pick among same-named macros of different modules (PEP-060 item 8).
+  const macroOf = (name: string) =>
+    lookupMacroByName(sf, name, "attribute") ?? lookupMacroByName(sf, name, "derive");
+  return sortSourcesByDependency(parsed, ({ macroName }) =>
+    macroName ? macroOf(macroName)?.expandAfter : undefined
+  ).map((p) => p.decorator);
 }
 
 // ---------------------------------------------------------------------------

@@ -106,10 +106,20 @@ function isTypesugarModule(module: string): boolean {
   return packageName === "typesugar" || packageName.startsWith("@typesugar/");
 }
 
+/**
+ * Does the package of `module` have a macro that it exports as `name`? Any
+ * entry point counts: the package's root may pass on what a subpath declares.
+ */
 function hasMacro(module: string, name: string): boolean {
-  return [module, packageOfSpecifier(module)].some(
-    (m) => globalRegistry.getByModuleExport(m, name, "attribute") !== undefined
-  );
+  const packageName = packageOfSpecifier(module);
+  return globalRegistry
+    .getCandidates(name, "attribute")
+    .some(
+      (m) =>
+        (m.exportName ?? m.name) === name &&
+        m.module !== undefined &&
+        packageOfSpecifier(m.module) === packageName
+    );
 }
 
 /** Is `decl` in a declaration file, or in or itself a `declare …`? */
