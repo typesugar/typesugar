@@ -687,6 +687,10 @@ directory, a workspace sibling imported by path) are project code: they load wit
 approval and are never listed (see
 [What typesugar trusts](../SECURITY.md#what-typesugar-trusts)).
 
+A package that names another package's macros is listed with that package:
+`acme-ui (runs the macros of acme-engine)`. Approving `acme-ui` runs the macros of
+`acme-engine`.
+
 **Options:**
 
 - `-p, --project <path>` — Path to tsconfig.json (default: tsconfig.json). The config
