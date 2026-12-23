@@ -68,7 +68,8 @@ export function* codeIn(file, text) {
     } else if (fence) {
       open = { mark: fence[2], language: fence[3], line: i + 1, lines: [], allowed: marked };
       open.isQuoted = fence[1].includes(">");
-      open.indent = /^ */.exec(line)[0].length;
+      // Of what is below it, also when the fence starts a list item.
+      open.indent = open.isQuoted ? /^ */.exec(line)[0].length : fence[1].length;
       marked = false;
     } else if (/<!--\s*retired-form:/.test(line)) marked = true;
     else if (line.trim()) marked = false;

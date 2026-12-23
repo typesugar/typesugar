@@ -149,10 +149,15 @@ describe("one form per feature", () => {
       "  -@derive(Eq) class X {}",
       "  +@derive(Eq) class X {}", // 48
       "  ```",
+      "- ```diff",
+      "  @@ -1 +1 @@",
+      "  -@derive(Eq) class Y {}",
+      "  +@derive(Eq) class Y {}", // 53
+      "  ```",
     ].join("\n");
     const found = [...codeIn("a.md", page)].flatMap(({ line, code }) =>
       retiredForms(code).map((f) => line + f.line)
     );
-    expect(found).toEqual([5, 9, 19, 22, 25, 36, 44, 48]);
+    expect(found).toEqual([5, 9, 19, 22, 25, 36, 44, 48, 53]);
   });
 });
