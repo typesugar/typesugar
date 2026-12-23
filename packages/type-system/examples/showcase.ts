@@ -49,6 +49,8 @@ import {
   type Refined,
   refinement,
   composeRefinements,
+  frozen,
+  type Frozen,
   Positive,
   NonNegative,
   Int,
@@ -200,6 +202,17 @@ const Even = refinement<number, "EvenNumber">(
 );
 assert(Even.refine(4) === 4);
 assert(Even.from(3) === undefined);
+
+// A refinement of an object: frozen once it passes, so it stays true
+type Bounds = { lo: number; hi: number };
+type Interval = Frozen<Refined<Bounds, "Interval">>;
+const Interval = frozen(
+  refinement<Bounds, "Interval">((i) => i.lo <= i.hi, "Interval"),
+);
+const width = (i: Interval): number => i.hi - i.lo;
+const week = Interval.refine({ lo: 0, hi: 6 });
+assert(width(week) === 6);
+assert(Object.isFrozen(week));
 
 // String refinements
 const email = Email.refine("user@example.com");

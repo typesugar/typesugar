@@ -26,7 +26,8 @@ export function grammar(strings: TemplateStringsArray, ...exprs: unknown[]): Gra
         "write the grammar as a plain template, or build it with parseGrammarDef(text)"
     );
   }
-  const source = strings[0];
-  const rules = parseGrammarDef(source);
+  // The raw text: the grammar's string literals have their own escapes, so `'\''` must arrive with
+  // its backslash.
+  const rules = parseGrammarDef(strings.raw[0]);
   return buildParser(rules);
 }

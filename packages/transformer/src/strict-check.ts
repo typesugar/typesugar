@@ -26,32 +26,34 @@ import * as path from "path";
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
-  opaqueTypesAsUnderlying,
   type RawSourceMap,
 } from "@typesugar/core";
-import { decodeSourceMap, ensureTypeRewriteProviders } from "@typesugar/transformer-core";
+import {
+  decodeSourceMap,
+  ensureTypeRewriteProviders,
+  type ExpandedCheckFile,
+} from "@typesugar/transformer-core";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
- * each file the macros changed) in place of the source, every file served in
- * the runtime view of `@opaque` types (`opaqueTypesAsUnderlying`), the view
- * the expanded code is written against. Returns the diagnostics of `files`
- * (absolute paths; every file's, global and option diagnostics included,
- * when absent), suppression-filtered against THAT program: its checker and
- * its source files, the ones the diagnostics' positions refer to.
+ * each file the macros changed) in place of the source, `@opaque` types as
+ * declared (PEP-060 item 3 Q1 (b)). Returns the diagnostics of `files` (absolute paths; every file's,
+ * global and option diagnostics included, when absent), suppression-filtered
+ * against THAT program: its checker and its source files, the ones the
+ * diagnostics' positions refer to.
  *
- * `reuse` is the program the expansion was made from: a file whose served
- * text is the text of its SourceFile there is that SourceFile, not a fresh
- * parse (and `reuse` is the new program's `oldProgram`, so module
- * resolutions carry over too).
+ * `reuse` is the program the expansion was made from: a file whose text is
+ * the text of its SourceFile there is that SourceFile, not a fresh parse (and
+ * `reuse` is the new program's `oldProgram`, so module resolutions carry over
+ * too).
  */
 export function typecheckExpandedProgram(params: {
   rootNames: readonly string[];
   options: ts.CompilerOptions;
   host: ts.CompilerHost;
-  expanded: ReadonlyMap<string, string>;
+  expanded: ReadonlyMap<string, { readonly text: string }>;
   reuse?: ts.Program;
   files?: ReadonlySet<string>;
   /**
@@ -60,20 +62,9 @@ export function typecheckExpandedProgram(params: {
    * registered ("B raw").
    */
   suppress?: boolean;
-  /**
-   * Measurement only (W0): `"declared"` serves `@opaque` interfaces as
-   * written instead of the runtime view, sizing what PEP-060 Q1 (b) makes
-   * the expansion assert.
-   */
-  opaqueView?: "underlying" | "declared";
 }): ts.Diagnostic[] {
   const base = createExpandedHost(params.host, params.expanded);
-  const declaredView = params.opaqueView === "declared";
-  const readFile = (fileName: string): string | undefined => {
-    const text = base.readFile(fileName);
-    if (text === undefined || declaredView) return text;
-    return opaqueTypesAsUnderlying(fileName, text);
-  };
+  const readFile = (fileName: string): string | undefined => base.readFile(fileName);
   const host: ts.CompilerHost = {
     ...base,
     readFile,
@@ -231,7 +222,7 @@ function returnKeywordSite(
 /**
  * Diagnostics of the expanded program (`typecheckExpandedProgram`), moved
  * from the expanded text to the program's own source files (`program`, the
- * one the expansion was made from), through each file's source map (`maps`,
+ * one the expansion was made from), through each file's source map (`map`,
  * from `captureExpandedSource`).
  *
  * A diagnostic is placed at the first token of its span that came from the
@@ -242,7 +233,7 @@ function returnKeywordSite(
  * diagnostic with no source token in its span is in generated code: it is
  * placed at the nearest node around it that has one (an `@impl` instance's
  * generated `satisfies` is reported at the instance's initializer;
- * generated-diagnostic-site.ts, which the editor uses too). Only one whose
+ * generated-diagnostic-site.ts). Only one whose
  * whole statement is generated is `unmapped`: the caller decides (plain
  * check drops it, `--strict` reports it in the expanded text). One in a file
  * the macros didn't change is already at its source position.
@@ -256,17 +247,16 @@ export function mapExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
   params: {
     program: ts.Program;
-    expanded: ReadonlyMap<string, string>;
-    maps: ReadonlyMap<string, () => RawSourceMap | null>;
+    expanded: ReadonlyMap<string, Pick<ExpandedCheckFile, "text" | "map">>;
   }
 ): { mapped: ts.Diagnostic[]; unmapped: ts.Diagnostic[]; generated: Set<ts.Diagnostic> } {
   const fileMaps = new Map<string, ExpandedFileMap | null>();
   const fileMapOf = (resolved: string, original: ts.SourceFile): ExpandedFileMap | null => {
     let fm = fileMaps.get(resolved);
     if (fm === undefined) {
-      const map = params.maps.get(resolved)?.();
-      const text = params.expanded.get(resolved);
-      fm = map && text !== undefined ? buildFileMap(map, text, original.text) : null;
+      const file = params.expanded.get(resolved);
+      const map = file?.map();
+      fm = file && map ? buildFileMap(map, file.text, original.text) : null;
       fileMaps.set(resolved, fm);
     }
     return fm;
@@ -297,11 +287,11 @@ export function mapExpandedDiagnostics(
     const i = lowerBound(fm.generated, d.start);
     if (i >= fm.generated.length || fm.generated[i] >= d.start + length) {
       // Only generated code in its span: at the nearest node around it that
-      // came from the source (the language service does the same).
+      // came from the source.
       const file = d.file;
       const returnSite = returnKeywordSite(fm, file, d.start, original);
       const start =
-        returnSite ?? enclosingSourceSite(ts, file, d.start, (s) => toOriginal(fm, file, s));
+        returnSite ?? enclosingSourceSite(file, d.start, (s) => toOriginal(fm, file, s));
       if (start === undefined) {
         unmapped.push(d);
         continue;
@@ -400,7 +390,8 @@ function enclosingMatchChain(node: ts.Node): ts.CallExpression | undefined {
 /**
  * Where a fluent chain's value meets a declared type, outside the chain: the
  * `return` keyword of the `return` it is the value of, the name of the
- * variable, property or parameter it initializes, and each call argument
+ * variable, property or parameter it initializes, the left side of an
+ * assignment, the start of a comparison, a `satisfies`, and each call argument
  * containing it (TypeScript reports a wrong type there). Followed out
  * through the expressions around the chain (an arrow's expression body
  * included, as in `xs.map((x) => match(x)...)`), not out of a block. The
@@ -437,10 +428,47 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
       sinks.push([n.getStart(sf), n.end]);
       continue;
     }
+    if (ts.isBinaryExpression(p)) {
+      // An assignment's wrong type is reported on its left side, a comparison's
+      // on the whole expression: both start here.
+      const start = p.getStart(sf);
+      sinks.push([start, start + 1]);
+      continue;
+    }
+    if (ts.isSatisfiesExpression(p)) {
+      sinks.push([p.expression.end, p.type.getStart(sf)]);
+      continue;
+    }
     if (ts.isArrowFunction(p) && p.body === n) continue;
     if (!ts.isExpression(p) && !ts.isSpreadAssignment(p) && !ts.isTemplateSpan(p)) break;
   }
   return sinks;
+}
+
+/** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
+const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
+
+/**
+ * The innermost call around `node`, out to the end of the chain it starts:
+ * `(await p.then(f)).items` for an `f` in it.
+ */
+function enclosingCallChain(node: ts.Node): ts.Expression | undefined {
+  let n: ts.Node | undefined = node;
+  while (n && !ts.isCallExpression(n)) n = n.parent;
+  if (!n) return undefined;
+  let chain: ts.Expression = n;
+  for (let p: ts.Node = chain.parent; ; p = p.parent) {
+    const continues =
+      ts.isParenthesizedExpression(p) ||
+      ts.isAwaitExpression(p) ||
+      ts.isNonNullExpression(p) ||
+      ((ts.isPropertyAccessExpression(p) ||
+        ts.isElementAccessExpression(p) ||
+        ts.isCallExpression(p)) &&
+        p.expression === chain);
+    if (!continues) return chain;
+    chain = p as ts.Expression;
+  }
 }
 
 /** Continuation labels: the statement after a comprehension's block that belongs to it. */
@@ -496,6 +524,20 @@ export function blindSpotRegions(
       }
       regions.set(key, list);
       continue;
+    }
+    if (IMPLICIT_ANY_PARAMETER_CODES.has(d.code)) {
+      // A callback's parameter whose type comes from a comprehension's value:
+      // the call the callback is passed to, with the chain it is part of. The
+      // chain may be outside any comprehension.
+      // Its value was `any` as written, so the places that value meets a
+      // declared type are checked there too (chainSinks).
+      const chain = enclosingCallChain(deepestNodeAt(sf, d.start));
+      if (chain) {
+        const key = path.resolve(sf.fileName);
+        const list = regions.get(key) ?? [];
+        list.push([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
+        regions.set(key, list);
+      }
     }
     let labeled: ts.LabeledStatement | undefined;
     for (let n: ts.Node | undefined = deepestNodeAt(sf, d.start); n; n = n.parent) {
@@ -574,6 +616,30 @@ export function expandedCheckRegions(
     regions.set(file, [...(regions.get(file) ?? []), ...spans]);
   }
   return regions;
+}
+
+/**
+ * The suppression rules, for the diagnostics of the EXPANDED program in the
+ * regions the source check can't see. An extension call the source check hides
+ * is one the macros rewrite; one still in the expansion they did not rewrite
+ * (its receiver had no type yet: `all.then(({ a }) => a.twice())`), and it
+ * would throw when run, so it is reported.
+ */
+export function filterExpandedDiagnostics(
+  diagnostics: readonly ts.Diagnostic[],
+  program: ts.Program
+): readonly ts.Diagnostic[] {
+  const unexpanded: ts.Diagnostic[] = [];
+  const rest = filterDiagnostics(
+    diagnostics,
+    program.getTypeChecker(),
+    (fn) => program.getSourceFile(fn),
+    { program },
+    (d, rule) => {
+      if (rule === "ExtensionMethodCall") unexpanded.push(d);
+    }
+  );
+  return [...rest, ...unexpanded];
 }
 
 /** Is `d` (positioned in its file's source text) inside one of `regions`? */

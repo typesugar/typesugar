@@ -193,6 +193,12 @@ Each config can have its own compiler options (`outDir`, `target`, `include`, â€
 2. Verify the file is included in `include`
 3. Run `npx typesugar expand src/file.ts` to see what the macros produce
 
+### The Common Source Directory (TS5011)
+
+With TypeScript 6, `typesugar build` reports TS5011, as `tsc` does, when `outDir` is set,
+`rootDir` isn't, and every source file is in a subdirectory such as `src`. The output is then
+in `dist/src`, not `dist`. Set `"rootDir": "./src"`.
+
 ### IDE Shows Errors
 
 1. Add the language service plugin

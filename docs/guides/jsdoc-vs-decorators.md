@@ -51,7 +51,8 @@ output; the warning only appears in tooling that runs **without** TypeSugar's
 diagnostic filter (see below).
 
 † On a function declaration, JSDoc dispatches only the attribute macros that
-target functions, such as `/** @tailrec */` and `/** @extension */`. Any other
+target functions, such as `/** @tailrec */`, `/** @extension */` and
+`/** @cfgAttr("debug") */`. Any other
 macro tag on a function (`/** @typeclass */`, …) is ignored with the warning
 "JSDoc macro tag @X is not supported on a function declaration and was
 ignored." `@derive` on a function, a `const` or an `enum` is an error,
@@ -97,9 +98,9 @@ function sum(n: number, acc = 0): number {
 }
 ```
 
-**Rule of thumb:** use the decorator form on classes, and the JSDoc form on
-everything else (interfaces, functions, type aliases). When in doubt, JSDoc is
-always portable.
+**Rule of thumb:** use the decorator form on classes and their members, and the
+JSDoc form on everything else (interfaces, functions, type aliases). A tag on a
+method or property runs no macro (`@op`, which `@typeclass` reads, is not one).
 
 ## Why TS1206 happens
 
@@ -166,7 +167,7 @@ interface Show<A> {
   show(a: A): string;
 }
 
-// ✅ Contract on a function — no tag needed: the requires:/ensures: blocks
+// ✅ Contract on a function — no tag needed: the requires:/ensures:/assert: blocks
 //    are auto-detected in files that import "@typesugar/contracts/syntax"
 //    (see the Design by Contract guide)
 import "@typesugar/contracts/syntax";

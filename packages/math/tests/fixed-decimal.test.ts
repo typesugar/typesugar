@@ -243,7 +243,33 @@ describe("FixedDecimal", () => {
     it("div", () => {
       const a = fixed(10, 2);
       const b = fixed(3, 2);
-      expect(I.div(a, b)).toBe(333n); // 3.33
+      expect(I.div(a, b)).toBe(300n); // 3.00
+    });
+
+    it("both quotient and remainder pairs rebuild the dividend, for every sign", () => {
+      const mul = fixedNumeric(2).mul;
+      for (const [a, b] of [
+        [1000n, 300n],
+        [-1000n, 300n],
+        [1000n, -300n],
+        [-1000n, -300n],
+        [1050n, 25n],
+      ].map(([x, y]) => [fixed(x, 2), fixed(y, 2)])) {
+        const [q, r] = I.divMod(a, b);
+        expect([I.div(a, b), I.mod(a, b)]).toEqual([q, r]);
+        expect(fixedAdd(mul(q, b), r)).toBe(a);
+        expect(fixedAdd(mul(I.quot(a, b), b), I.rem(a, b))).toBe(a);
+      }
+      const [a, b] = [fixed(-10, 2), fixed(3, 2)];
+      expect(I.divMod(a, b)).toEqual([-400n, 200n]); // -4.00 remainder 2.00
+      expect([I.quot(a, b), I.rem(a, b)]).toEqual([-300n, -100n]);
+      expect(() => I.div(a, fixed(0, 2))).toThrow("division by zero");
+      expect(() => I.mod(a, fixed(0, 2))).toThrow("division by zero");
+    });
+
+    it("toInteger drops the decimal places", () => {
+      expect(I.toInteger(fixed("12.34", 2))).toBe(12n);
+      expect(I.toInteger(fixed("-12.34", 2))).toBe(-12n);
     });
 
     it("mod", () => {

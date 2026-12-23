@@ -10,8 +10,6 @@
  *
  * **Phase 2 (implemented):** Compile-time fusion via the `fused()` macro eliminates
  * the pipeline class entirely, compiling to hand-optimized for-loops.
- * Typeclass instances (Functor, Filterable, Foldable) are registered with the
- * global typeclass registry for @op integration.
  *
  * @example
  * ```typescript
@@ -56,15 +54,3 @@ export {
   zipVec,
   toArray,
 } from "./vec.js";
-
-export {
-  lazyPipelineFunctor,
-  lazyPipelineFilterable,
-  lazyPipelineFoldable,
-  liftLazy,
-  filterMap,
-  foldLazy,
-  type FunctorLazyPipeline,
-  type FilterableLazyPipeline,
-  type FoldableLazyPipeline,
-} from "./typeclasses.js";

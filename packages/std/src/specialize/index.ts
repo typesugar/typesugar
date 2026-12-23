@@ -97,7 +97,7 @@ export const stdFlatMapAsyncIterable: FlatMap<unknown> = flatMapAsyncIterable;
  * when called with `stdFlatMapArray`.
  */
 export function arrayMap<A, B>(fa: A[], f: (a: A) => B): B[] {
-  return fa.map(f);
+  return fa.map((a) => f(a));
 }
 
 /**
@@ -105,7 +105,7 @@ export function arrayMap<A, B>(fa: A[], f: (a: A) => B): B[] {
  * to when called with `stdFlatMapArray`.
  */
 export function arrayFlatMap<A, B>(fa: A[], f: (a: A) => B[]): B[] {
-  return fa.flatMap(f);
+  return fa.flatMap((a) => f(a));
 }
 
 /**

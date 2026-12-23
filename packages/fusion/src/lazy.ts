@@ -23,7 +23,7 @@ import type { PipelineStep } from "./types.js";
  *   .toArray(); // [20, 40] — single pass, no intermediate arrays
  * ```
  */
-export class LazyPipeline<T> {
+export class LazyPipeline<T> implements Iterable<T> {
   private readonly source: Iterable<unknown>;
   private readonly steps: PipelineStep[];
 
@@ -86,6 +86,14 @@ export class LazyPipeline<T> {
     return this.chain({ type: "distinct", keyFn });
   }
 
+  /**
+   * Run the pipeline one item at a time, for `for...of`, spread and anything
+   * else that takes an iterable, another pipeline included.
+   */
+  [Symbol.iterator](): Iterator<T> {
+    return pull(this.source, this.steps) as Iterator<T>;
+  }
+
   // ---------------------------------------------------------------------------
   // Terminal operations — these drive the single-pass execution
   // ---------------------------------------------------------------------------
@@ -93,99 +101,106 @@ export class LazyPipeline<T> {
   /** Collect all results into an array */
   toArray(): T[] {
     const result: T[] = [];
-    for (const value of this.execute()) {
-      result.push(value);
-    }
+    this.run((value) => {
+      result.push(value as T);
+      return false;
+    });
     return result;
   }
 
   /** Fold elements left-to-right into a single value */
   reduce<Acc>(f: (acc: Acc, value: T) => Acc, init: Acc): Acc {
     let acc = init;
-    for (const value of this.execute()) {
-      acc = f(acc, value);
-    }
+    this.run((value) => {
+      acc = f(acc, value as T);
+      return false;
+    });
     return acc;
   }
 
   /** Find the first element matching the predicate */
   find(predicate: (value: T) => boolean): T | null {
-    for (const value of this.execute()) {
-      if (predicate(value)) return value;
-    }
-    return null;
+    let result: T | null = null;
+    this.run((value) => {
+      if (!predicate(value as T)) return false;
+      result = value as T;
+      return true;
+    });
+    return result;
   }
 
   /** True if any element satisfies the predicate */
   some(predicate: (value: T) => boolean): boolean {
-    for (const value of this.execute()) {
-      if (predicate(value)) return true;
-    }
-    return false;
+    let found = false;
+    this.run((value) => (found = !!predicate(value as T)));
+    return found;
   }
 
   /** True if all elements satisfy the predicate */
   every(predicate: (value: T) => boolean): boolean {
-    for (const value of this.execute()) {
-      if (!predicate(value)) return false;
-    }
-    return true;
+    let failed = false;
+    this.run((value) => (failed = !predicate(value as T)));
+    return !failed;
   }
 
   /** Count the number of elements */
   count(): number {
     let n = 0;
-    for (const _value of this.execute()) {
+    this.run(() => {
       n++;
-    }
+      return false;
+    });
     return n;
   }
 
   /** Execute a side effect for each element */
   forEach(f: (value: T) => void): void {
-    for (const value of this.execute()) {
-      f(value);
-    }
+    this.run((value) => {
+      f(value as T);
+      return false;
+    });
   }
 
   /** First element, or null if empty */
   first(): T | null {
-    for (const value of this.execute()) {
-      return value;
-    }
-    return null;
+    let result: T | null = null;
+    this.run((value) => {
+      result = value as T;
+      return true;
+    });
+    return result;
   }
 
   /** Last element, or null if empty */
   last(): T | null {
     let result: T | null = null;
-    for (const value of this.execute()) {
-      result = value;
-    }
+    this.run((value) => {
+      result = value as T;
+      return false;
+    });
     return result;
   }
 
   /** Collect into a Map using key/value extractors */
   toMap<K, V>(keyFn: (value: T) => K, valueFn: (value: T) => V): Map<K, V> {
     const map = new Map<K, V>();
-    for (const value of this.execute()) {
-      map.set(keyFn(value), valueFn(value));
-    }
+    this.run((value) => {
+      map.set(keyFn(value as T), valueFn(value as T));
+      return false;
+    });
     return map;
   }
 
   /** Group elements by a key function */
   groupBy<K>(keyFn: (value: T) => K): Map<K, T[]> {
     const groups = new Map<K, T[]>();
-    for (const value of this.execute()) {
-      const key = keyFn(value);
+    this.run((value) => {
+      const key = keyFn(value as T);
       const group = groups.get(key);
-      if (group) {
-        group.push(value);
-      } else {
-        groups.set(key, [value]);
-      }
-    }
+      if (group) group.push(value as T);
+      else groups.set(key, [value as T]);
+      return false;
+    });
     return groups;
   }
 
@@ -193,56 +208,43 @@ export class LazyPipeline<T> {
   partition(predicate: (value: T) => boolean): [T[], T[]] {
     const pass: T[] = [];
     const fail: T[] = [];
-    for (const value of this.execute()) {
-      if (predicate(value)) {
-        pass.push(value);
-      } else {
-        fail.push(value);
-      }
-    }
+    this.run((value) => {
+      (predicate(value as T) ? pass : fail).push(value as T);
+      return false;
+    });
     return [pass, fail];
   }
 
   /** Minimum element (uses optional comparator, defaults to < ) */
   min(compare?: (a: T, b: T) => number): T | null {
-    const cmp =
-      compare ?? ((a: T, b: T) => ((a as any) < (b as any) ? -1 : (a as any) > (b as any) ? 1 : 0));
-    let result: T | null = null;
-    let first = true;
-    for (const value of this.execute()) {
-      if (first) {
-        result = value;
-        first = false;
-      } else if (cmp(value, result!) < 0) {
-        result = value;
-      }
-    }
-    return result;
+    const by = compare ?? defaultCompare;
+    return this.best((value, best) => by(value, best) < 0);
   }
 
   /** Maximum element (uses optional comparator, defaults to > ) */
   max(compare?: (a: T, b: T) => number): T | null {
-    const cmp =
-      compare ?? ((a: T, b: T) => ((a as any) < (b as any) ? -1 : (a as any) > (b as any) ? 1 : 0));
-    let result: T | null = null;
+    const by = compare ?? defaultCompare;
+    return this.best((value, best) => by(value, best) > 0);
+  }
+
+  private best(beats: (value: T, best: T) => boolean): T | null {
+    let best: T | null = null;
     let first = true;
-    for (const value of this.execute()) {
-      if (first) {
-        result = value;
-        first = false;
-      } else if (cmp(value, result!) > 0) {
-        result = value;
-      }
-    }
-    return result;
+    this.run((value) => {
+      if (first || beats(value as T, best as T)) best = value as T;
+      first = false;
+      return false;
+    });
+    return best;
   }
 
   /** Sum of numeric elements */
   sum(this: LazyPipeline<number>): number {
     let total = 0;
-    for (const value of this.execute()) {
-      total += value;
-    }
+    this.run((value) => {
+      total += value as number;
+      return false;
+    });
     return total;
   }
 
@@ -250,188 +252,221 @@ export class LazyPipeline<T> {
   join(this: LazyPipeline<string>, separator: string = ","): string {
     let result = "";
     let first = true;
-    for (const value of this.execute()) {
-      if (first) {
-        result = value;
-        first = false;
-      } else {
-        result += separator + value;
-      }
-    }
+    this.run((value) => {
+      result = first ? (value as string) : result + separator + (value as string);
+      first = false;
+      return false;
+    });
     return result;
   }
 
-  // ---------------------------------------------------------------------------
-  // Execution engine — single-pass, fused iteration
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Core execution generator. Iterates the source once, applying all
-   * accumulated steps to each element inline. Steps that can short-circuit
-   * (take, takeWhile) terminate the generator early.
-   */
-  private *execute(): Generator<T> {
-    // Pre-compute per-step mutable state
-    const steps = this.steps;
-    const len = steps.length;
-    const dropCounters = new Array<number>(len);
-    const takeCounters = new Array<number>(len);
-    const dropWhilePassed = new Array<boolean>(len);
-    const zipIterators = new Map<number, Iterator<unknown>>();
-    const scanAccumulators = new Map<number, unknown>();
-    const distinctSeen = new Map<number, Set<unknown>>();
-
-    for (let i = 0; i < len; i++) {
-      const step = steps[i];
-      if (step.type === "drop") dropCounters[i] = itemCount(step.count);
-      if (step.type === "take") takeCounters[i] = itemCount(step.count);
-      if (step.type === "dropWhile") dropWhilePassed[i] = false;
-      if (step.type === "scan") scanAccumulators.set(i, step.init);
-      if (step.type === "distinct") distinctSeen.set(i, new Set());
-    }
-
-    // Set when any take counter reaches zero.
-    let exhausted = false;
-    let stopAfterYield = false;
-    // flatMapAfter[i]: some flatMap step comes after step i.
-    const flatMapAfter = new Array<boolean>(len).fill(false);
-    for (let i = len - 2; i >= 0; i--) {
-      flatMapAfter[i] = flatMapAfter[i + 1] || steps[i + 1].type === "flatMap";
-    }
-
-    for (const raw of this.source) {
-      // Process a single value through the pipeline. FlatMap can produce
-      // multiple values, so we use a stack of pending items.
-      const pending: unknown[] = [raw];
-      // Track which step each pending item starts at
-      const pendingStepIdx: number[] = [0];
-
-      while (pending.length > 0) {
-        let value: unknown = pending.pop()!;
-        let startStep = pendingStepIdx.pop()!;
-        let skip = false;
-
-        for (let i = startStep; i < len; i++) {
-          const step = steps[i];
-          switch (step.type) {
-            case "map":
-              value = step.f(value);
-              break;
-
-            case "filter":
-              if (!step.predicate(value)) {
-                skip = true;
-              }
-              break;
-
-            case "flatMap": {
-              // Push sub-items in reverse order so first comes out first
-              const items: unknown[] = [];
-              for (const item of step.f(value)) {
-                items.push(item);
-              }
-              for (let j = items.length - 1; j >= 0; j--) {
-                pending.push(items[j]);
-                pendingStepIdx.push(i + 1);
-              }
-              skip = true;
-              break;
-            }
-
-            case "take":
-              if (takeCounters[i] <= 0) {
-                // We've already taken enough — stop entirely
-                return;
-              }
-              takeCounters[i]--;
-              if (takeCounters[i] <= 0) {
-                exhausted = true;
-                // With no flatMap after this take, nothing still pending can
-                // pass it: stop right after this value is yielded.
-                if (!flatMapAfter[i]) stopAfterYield = true;
-              }
-              break;
-
-            case "drop":
-              if (dropCounters[i] > 0) {
-                dropCounters[i]--;
-                skip = true;
-              }
-              break;
-
-            case "takeWhile":
-              if (!step.predicate(value)) {
-                return;
-              }
-              break;
-
-            case "dropWhile":
-              if (!dropWhilePassed[i]) {
-                if (step.predicate(value)) {
-                  skip = true;
-                } else {
-                  dropWhilePassed[i] = true;
-                }
-              }
-              break;
-
-            case "zip": {
-              let iter = zipIterators.get(i);
-              if (!iter) {
-                iter = step.other[Symbol.iterator]();
-                zipIterators.set(i, iter);
-              }
-              const next = iter.next();
-              if (next.done) return;
-              value = [value, next.value];
-              break;
-            }
-
-            case "scan": {
-              const acc = scanAccumulators.get(i)!;
-              const nextAcc = step.f(acc, value);
-              scanAccumulators.set(i, nextAcc);
-              value = nextAcc;
-              break;
-            }
-
-            case "distinct": {
-              const key = step.keyFn ? step.keyFn(value) : value;
-              const seen = distinctSeen.get(i)!;
-              if (seen.has(key)) {
-                skip = true;
-              } else {
-                seen.add(key);
-              }
-              break;
-            }
-          }
-
-          if (skip) break;
-        }
-
-        if (!skip) {
-          yield value as T;
-          if (stopAfterYield) return;
-        }
+  /** Send every item that comes out of the steps to `sink`, until it says stop. */
+  private run(sink: Sink): void {
+    const zipped = new Set<Iterator<unknown>>();
+    const first = stages(this.steps, sink, zipped);
+    if (!first) return;
+    let failed = false;
+    try {
+      for (const value of this.source) {
+        if (first(value)) break;
       }
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      closeAll(zipped, failed);
+    }
+  }
+}
 
-      // A take reached zero while processing this source element. Items
-      // still pending (from a flatMap AFTER that take) belong to elements it
-      // already admitted, so they were drained above; now stop pulling the
-      // source. (A take after a flatMap is checked per item at its own step.)
-      if (exhausted) return;
+// ---------------------------------------------------------------------------
+// Execution
+// ---------------------------------------------------------------------------
+
+/** Takes one item; true means "send no more", all the way back to the source. */
+type Sink = (value: unknown) => boolean;
+
+/**
+ * The steps as one function from a source item to `sink`, with state of its
+ * own, so that a pipeline can run any number of times. Undefined when a
+ * `take` lets nothing through: then nothing may be read either. The iterators
+ * `zip` opens are added to `zipped`, for the caller to close.
+ */
+function stages(
+  steps: readonly PipelineStep[],
+  sink: Sink,
+  zipped: Set<Iterator<unknown>>
+): Sink | undefined {
+  let next = sink;
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const step = steps[i];
+    if (step.type === "take" && itemCount(step.count) <= 0) return undefined;
+    next = stage(step, next, zipped);
+  }
+  return next;
+}
+
+/**
+ * One step in front of `next`. A callback is taken out of its step before it
+ * is called, so it gets no `this`.
+ */
+function stage(step: PipelineStep, next: Sink, zipped: Set<Iterator<unknown>>): Sink {
+  switch (step.type) {
+    case "map": {
+      const { f } = step;
+      return (value) => next(f(value));
+    }
+    case "filter": {
+      const { predicate } = step;
+      return (value) => (predicate(value) ? next(value) : false);
+    }
+    case "flatMap": {
+      const { f } = step;
+      return (value) => {
+        for (const item of f(value)) {
+          if (next(item)) return true;
+        }
+        return false;
+      };
+    }
+    case "take": {
+      let left = itemCount(step.count);
+      // The last item goes all the way through (a flatMap may make many items
+      // of it) before the source is told to stop.
+      return (value) => {
+        left--;
+        return next(value) || left <= 0;
+      };
+    }
+    case "drop": {
+      let left = itemCount(step.count);
+      return (value) => {
+        if (left <= 0) return next(value);
+        left--;
+        return false;
+      };
+    }
+    case "takeWhile": {
+      const { predicate } = step;
+      return (value) => (predicate(value) ? next(value) : true);
+    }
+    case "dropWhile": {
+      const { predicate } = step;
+      let dropping = true;
+      return (value) => {
+        if (dropping && predicate(value)) return false;
+        dropping = false;
+        return next(value);
+      };
+    }
+    case "zip": {
+      let other: Iterator<unknown> | undefined;
+      return (value) => {
+        other ??= step.other[Symbol.iterator]();
+        // One that ends or throws has closed itself: it is only listed for
+        // closing between two reads.
+        zipped.delete(other);
+        const item = other.next();
+        if (item.done) return true;
+        zipped.add(other);
+        return next([value, item.value]);
+      };
+    }
+    case "scan": {
+      const { f } = step;
+      let acc = step.init;
+      return (value) => next((acc = f(acc, value)));
+    }
+    case "distinct": {
+      const { keyFn } = step;
+      const seen = new Set<unknown>();
+      return (value) => {
+        const key = keyFn ? keyFn(value) : value;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return next(value);
+      };
     }
   }
 }
 
 /**
+ * The items that come out of the steps, computed as they are asked for. Every
+ * step but flatMap gives at most one item for one it receives, so a run of
+ * those needs no more than one item held back; a flatMap gives the run after
+ * it a source of its own.
+ */
+function* pull(source: Iterable<unknown>, steps: readonly PipelineStep[]): Generator<unknown> {
+  const at = steps.map((step) => step.type).lastIndexOf("flatMap");
+  const last = steps[at];
+  const items =
+    last?.type === "flatMap" ? flatten(pull(source, steps.slice(0, at)), last.f) : source;
+
+  let item: unknown;
+  let arrived = false;
+  const zipped = new Set<Iterator<unknown>>();
+  const first = stages(
+    steps.slice(at + 1),
+    (value) => {
+      item = value;
+      arrived = true;
+      return false;
+    },
+    zipped
+  );
+  if (!first) return;
+  let failed = false;
+  try {
+    for (const value of items) {
+      arrived = false;
+      const stop = first(value);
+      if (arrived) yield item;
+      if (stop) break;
+    }
+  } catch (error) {
+    failed = true;
+    throw error;
+  } finally {
+    closeAll(zipped, failed);
+  }
+}
+
+function* flatten(
+  source: Iterable<unknown>,
+  f: (value: any) => Iterable<unknown>
+): Generator<unknown> {
+  for (const value of source) {
+    // Not `yield*`: when the consumer stops, that carries on unless the inner
+    // iterator's `return()` says it is done.
+    for (const item of f(value)) yield item;
+  }
+}
+
+/**
+ * Close iterators as `for...of` does: when the run has `failed`, its own error
+ * stands; otherwise an error from `return()` is the run's.
+ */
+function closeAll(iterators: Iterable<Iterator<unknown>>, failed: boolean): void {
+  const errors: unknown[] = [];
+  for (const iterator of iterators) {
+    try {
+      iterator.return?.();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (!failed && errors.length > 0) throw errors[0];
+}
+
+/**
  * How many items `take(n)` / `drop(n)` count, as `Array.prototype.slice` reads
  * its bounds: truncated toward zero, `NaN` as 0. `fused()` emits the same
- * conversion, so a chain gives the same result compiled or not (case study
- * F17: `take(NaN)` took every item here and none when fused, and `take(2.5)`
- * took 3).
+ * conversion, so a chain gives the same result compiled or not.
  */
 export function itemCount(n: number): number {
   return Math.trunc(n) || 0;
+}
+
+function defaultCompare(a: unknown, b: unknown): number {
+  return (a as number) < (b as number) ? -1 : (a as number) > (b as number) ? 1 : 0;
 }

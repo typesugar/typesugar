@@ -11,6 +11,7 @@
  */
 
 import type { Applicative } from "./applicative.js";
+import type { FlatMap } from "./monad.js";
 import type { Kind } from "../hkt.js";
 import type { Either } from "../data/either.js";
 import { isLeft } from "../data/either.js";
@@ -66,15 +67,6 @@ export function combineAllK<F>(
   return (head, ...tail) => tail.reduce((acc, fa) => F.combineK(acc, fa), head);
 }
 
-/**
- * Try first, if "empty" use second
- */
-export function orElseK<F>(
-  F: SemigroupK<F>
-): <A>(fa: Kind<F, A>, fb: () => Kind<F, A>) => Kind<F, A> {
-  return (fa, fb) => F.combineK(fa, fb());
-}
-
 // ============================================================================
 // Derived Operations from MonoidK
 // ============================================================================
@@ -88,16 +80,19 @@ export function combineAllOptionK<F>(F: MonoidK<F>): <A>(fas: Kind<F, A>[]) => K
 }
 
 /**
- * Filter and collect values.
- *
- * Note: This function uses `unknown` coercion because the type relationship
- * between `Kind<F, Kind<F, A>>` and `Kind<F, A>` is not directly expressible with the
- * phantom kind marker encoding. A proper implementation would need FlatMap.
+ * Combine every inner value of every structure. For arrays, given both
+ * `arrayMonoidK` and `arrayMonad`, `[[[1], [2]], [[3]]]` becomes `[1, 2, 3]`.
  */
-export function unite<F>(F: MonoidK<F>): <A>(ffa: Kind<F, Kind<F, A>>[]) => Kind<F, A> {
-  return <A>(ffa: Kind<F, Kind<F, A>>[]): Kind<F, A> =>
-    ffa.reduce<Kind<F, A>>(
-      (acc, ffa_i) => F.combineK(acc, ffa_i as unknown as Kind<F, A>),
+export function unite<F>(
+  F: MonoidK<F> & Pick<FlatMap<F>, "flatMap">
+): <A>(ffas: Kind<F, Kind<F, A>>[]) => Kind<F, A> {
+  return <A>(ffas: Kind<F, Kind<F, A>>[]): Kind<F, A> =>
+    ffas.reduce<Kind<F, A>>(
+      (acc, ffa) =>
+        F.combineK(
+          acc,
+          F.flatMap(ffa, (fa: Kind<F, A>) => fa)
+        ),
       F.emptyK<A>()
     );
 }
@@ -115,9 +110,7 @@ export function guard<F>(F: Alternative<F>): (b: boolean) => Kind<F, void> {
 
 /**
  * Keep only elements satisfying predicate.
- * Requires the Alternative to also support flatMap (i.e., be a Monad).
- * Falls back to a map-based approximation if flatMap is not available,
- * which may not filter correctly for all types.
+ * The Alternative must also have `flatMap` (be a Monad): without it, this throws.
  */
 export function filterA<F>(
   F: Alternative<F> & {
@@ -134,49 +127,13 @@ export function filterA<F>(
   };
 }
 
-/**
- * Repeat zero or more times (Kleene star).
- *
- * WARNING: This function requires lazy evaluation semantics to terminate.
- * In TypeScript's strict evaluation, calling this will infinite-loop for
- * most Alternative instances. Only use with explicitly lazy types.
- *
- * @deprecated Unsafe in strict evaluation — will infinite-loop for most types.
- */
-export function many<F>(F: Alternative<F>): <A>(fa: Kind<F, A>) => Kind<F, A[]> {
-  return (_fa) => {
-    throw new Error(
-      "many() requires lazy evaluation and will infinite-loop in TypeScript's strict evaluation. " +
-        "Use an explicit loop or recursion with a termination condition instead."
-    );
-  };
-}
-
-/**
- * Repeat one or more times (Kleene plus).
- *
- * WARNING: This function requires lazy evaluation semantics to terminate.
- * In TypeScript's strict evaluation, calling this will infinite-loop for
- * most Alternative instances. Only use with explicitly lazy types.
- *
- * @deprecated Unsafe in strict evaluation — will infinite-loop for most types.
- */
-export function some<F>(F: Alternative<F>): <A>(fa: Kind<F, A>) => Kind<F, A[]> {
-  return (_fa) => {
-    throw new Error(
-      "some() requires lazy evaluation and will infinite-loop in TypeScript's strict evaluation. " +
-        "Use an explicit loop or recursion with a termination condition instead."
-    );
-  };
-}
-
 // ============================================================================
-// Safe Bounded Alternatives to many/some
+// Bounded Repetition
 // ============================================================================
 
 /**
- * Repeat up to `maxTimes` times, collecting results.
- * This is a safe, bounded alternative to `many` that won't infinite-loop.
+ * Repeat up to `maxTimes` times, collecting results. The bound is needed because
+ * evaluation is strict: with none, repeating a value that succeeds never ends.
  *
  * Requires flatMap support (the Alternative must also be a Monad).
  *
@@ -211,7 +168,6 @@ export function manyBounded<F>(
 
 /**
  * Repeat at least once and up to `maxTimes` times, collecting results.
- * This is a safe, bounded alternative to `some` that won't infinite-loop.
  *
  * Requires flatMap support (the Alternative must also be a Monad).
  *

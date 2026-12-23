@@ -8,7 +8,7 @@ export default defineConfig({
   // for standalone consumers and for the transformer's `opt.map(f)` → `map(opt, f)`
   // rewrite. Bundling collapsed modules into chunks and renamed collisions (`map` →
   // `map$1`), breaking both.
-  entry: ["src/**/*.ts", "!src/**/*.test.ts", "!src/examples/**", "!src/effect/**"],
+  entry: ["src/**/*.ts", "!src/**/*.test.ts"],
   bundle: false,
   format: ["cjs", "esm"],
   // Declarations are emitted per-module by `tsc` (see the build script), NOT bundled

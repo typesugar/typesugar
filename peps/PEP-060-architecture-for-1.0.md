@@ -235,7 +235,9 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        accessors (`m.value` → `m`), payload access after narrowing (match already emits
        `o as unknown as number`), `@adt` null-represented variants, and specialisation
        results (F21's `__half_Option(4)`; result algebras erase `ok(v)` to `v`). Each is
-       `(e satisfies U) as unknown as T`, so the underlying type is still checked.
+       `(e satisfies U) as unknown as T`, so the underlying type is still checked. (W2 built
+       this first, then replaced the assertions: the checked text keeps the call or the read
+       itself, and only the JavaScript erases it. See W2's results.)
        Implicit conversions in user code end: users write `fromNullable`/`toNullable`, and
        defining files use the same helpers or explicit assertions. Breaking for code that
        relies on either; PHILOSOPHY.md's "Implicit conversions" and transparent-scope
@@ -461,10 +463,14 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
        error (W0, Q1), gone in W2. Turf-meta's TS2578 is the real unused directive today's
        model also reports. remeda `stage-2`'s TS2550 (`toReversed`) is real, found by
        policy 8. The other 22 are the macro bugs below.
-     - **W0's errors on correct user code don't reproduce.** W0 found 84 (remeda's TS7006 and
-       TS2349) and 63 remeda errors only in generated code; this run has none of the first and
-       19 of the second. The macros haven't changed since W0, and the fork links W0 used
-       pointed at a worktree since removed, so W0 most likely ran a stale build. Not verified.
+     - **W0's errors on correct user code depend on the remeda tree.** W0 found 84 (remeda's
+       TS7006 and TS2349) and 63 remeda errors only in generated code; this run has none of
+       the first and 19 of the second. Rerun in W2: W0 was right for its layout. With the
+       case-study projects in remeda's stage-2 tree (which ships the macros entry and its
+       approval config), W1 alone gives 71 errors on `stage-1` (31 TS7006, 2 TS2349, 33 on
+       user code); in the stage-1 tree W1 measured, none. W1 with the macro fixes (#136)
+       gives none on correct user code in either tree; the one error left is `stage-2`'s real
+       TS2550.
      - **Rules registered.** None, except 13 on dinero: policy 8 runs A's errors in discarded
        code through the rules, and the generic operator rewrite (macro bug below) makes a
        statement look discarded. B checks that statement clean, so nothing is misreported.
@@ -484,12 +490,11 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
 
      _Known limitations, by the wave that removes them:_
      - W2: B keeps the underlying `@opaque` view (`ServedText` maps offsets where the view moves
-       them); opacity errors are `it.fails`.
+       them); opacity errors are `it.fails`. (Done in W2.)
      - W3: the unplugin pipeline (`mapsTo: written`) has no origin tags or policies 3, 5 and 8,
        and no HKT layer; it needs W3's single expansion path.
-     - W4: `watch --check=expanded` expands each cycle twice (A's emit and the check), still
-       computes A's semantic diagnostics through `createWatchProgram`, and leaves JS emit
-       under `noEmitOnError` to TypeScript.
+     - W4: `watch --check=expanded` expands each cycle twice (A's emit and the check), and
+       still computes A's semantic diagnostics through `createWatchProgram`.
      - A specialised copy shared by several calls is tagged at its first call, so its errors
        are placed there.
      - Policy 8 skips import declarations, and treats a statement whose expansion has no
@@ -504,24 +509,309 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      budget. W6 needs the macro bugs above fixed, and policy 8's "no mapped token" test
      replaced by origin tags on every macro output, so no rule is registered anywhere.
 
-   - **W2, expanded code typed against the declared types (XL).** Q1 (b) (or (c)): every
-     erasure point listed under Q1 asserts its boundary; where the target type can't be
-     named at the site (`declaration-annotations.ts`'s `nameableAt` decides), no
-     assertion is written and B reports the error, so the gap is visible. B is served
-     unmodified text; `opaqueTypesAsUnderlying` leaves the check path; the half of
+   - **W2, expanded code typed against the declared types (XL).** Q1 (b), by erasing late:
+     what the expansion erases (`Some(x)`, `None`, `m.value`) stays in the text B checks and
+     is erased only in the JavaScript. B is served that text unmodified;
+     `opaqueTypesAsUnderlying` leaves the check path; the half of
      `annotateInferredOpaqueTypes` that inference now covers goes, the inlined-call half
      stays. The 74 `strictOutput` uses in 14 test files move to the declared view.
      _Success:_ F21 still passes; the corpus's `@opaque` and `@adt` cases check with
      `TypeRewriteAssignment` unregistered; a library fixture with its own `@opaque` type,
-     built by `typesugar build` and by `withTypesugar`, matches golden `.d.ts` files; JS is
-     byte-identical apart from the conversions Q1 (b) makes explicit; the
+     built by `typesugar build` and by `withTypesugar`, matches golden `.d.ts` files; the JS
+     is unchanged; the
      `build --emit-expanded` output of the corpus, checked by plain `tsc --noEmit` with no
      typesugar in the loop, gives the diagnostics W1 reports before mapping (the TS 7
      readiness check).
-     _Risks:_ a missed erasure point shows as a false error (visible, so the safe
-     direction); `as unknown as` checks nothing beyond its `satisfies`; third-party
-     `ResultAlgebra`s get the assertion from specialisation, not from their own
-     `rewriteOk`/`rewriteErr`, which receive no target type.
+     _Risk:_ a missed erasure is silent: a member left in the code is valid against the
+     declared types, so the check has to look for it (TS9228, below).
+
+     _Design._ One expansion, printed twice. The macro transformer runs once and erases as
+     before. Where it erases, it leaves a `PartiallyEmittedExpression` around the value and
+     records what the value replaced: the constructor call or constant reference with its
+     argument visited, or the accessor read (`erased-expression.ts` in core). TypeScript's
+     printer writes such a node as the value alone, so the JavaScript comes from the tree as it
+     is. The checked text comes from a copy with each recorded form put back
+     (`withKeptForms`), and has its own source map: errors in `Some(path.nope)` map to the
+     user's own tokens.
+
+     ```mermaid
+     flowchart LR
+       S[Source] --> M[Macro expansion<br/>values, each with the form it replaced]
+       M -->|print the values| JS[JavaScript]
+       M -->|put the forms back, print| T[Checked text<br/>and its map]
+       T --> B[Program B]
+       B --> E[Errors: CLI, bundlers, editor]
+       B --> D[.d.ts]
+       T --> X[build --emit-expanded]
+     ```
+
+     - TypeScript infers, narrows and contextually types the kept forms, so the expansion
+       writes no type. An unannotated declaration, and its `.d.ts`, has the type of the
+       expanded code: `Box(half * half)` is a `Box<Rational>`.
+     - A write through an accessor of a `const` or read-only `r` is `(r = r).value = x` in the
+       checked text, so TypeScript reports it (TS2588, TS2540). The JavaScript is `r = x`. Where
+       `r` can be written, the checked text has the write as it is in the source, so what a
+       guard has shown about `r.value` still holds.
+     - Return-type-driven specialisation (F21) calls a constructor the file may not import, so
+       the checked text imports it under an alias the file doesn't use (`__Some_checked`).
+     - `TransformResult.checked` holds the text and its map, for the hosts: `check`, `build`,
+       the pipeline's strict check (the bundlers), `transformCode`'s `strictOutput`, the
+       tsserver plugin, the ESLint processor and the playground.
+       `checked-text-agreement.test.ts` runs the same marked cases through the CLI, the
+       pipeline and a real tsserver, and expects the same errors at the same places.
+
+     _Why not asserted types._ The first implementation of W2 followed Q1 (b)'s text: each
+     erasure wrote `((e satisfies U) as unknown as T)`, with T written by the macro. A's
+     checker doesn't know the types only the expanded code has: names `match` and `let:`
+     bind, narrowing inside an arm, a rewritten operator's result, a callback's contextual
+     types. The code that worked them out from the expression's parts grew through each
+     review and still gave false errors on valid code, in `build` as well, or wrote `any` and
+     hid real ones. B's checker does all of it once the call is still there.
+
+     | Success item                                                               | Result | Evidence                                                                                                                            |
+     | -------------------------------------------------------------------------- | ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+     | F21 still passes                                                           | Pass   | `check-corpus.test.ts`, F21 describe                                                                                                |
+     | `@opaque`/`@adt` corpus cases check with no rule registered                | Pass   | `opaque-*.ts` in the corpus, `opaque-violations.ts` no longer `it.fails`                                                            |
+     | Library fixture: golden `.d.ts` from `typesugar build` and `withTypesugar` | Pass   | `library-opaque-dts.test.ts`; a consumer of each build checks clean with `--check=expanded` and runs                                |
+     | JS unchanged                                                               | Pass   | 154 projects written for W2's reviews (971 files), against the asserted-type build: 12 files differ, 3 of them fixes (listed below) |
+     | Plain `tsc --noEmit` on `build --emit-expanded` gives B's raw diagnostics  | Pass   | `check-corpus.test.ts`, "plain tsc over build --emit-expanded": same file, code and message for every error                         |
+     | The hosts agree                                                            | Pass   | `checked-text-agreement.test.ts`                                                                                                    |
+     - **Cost.** Within noise against the asserted-type build, on the docs examples (33 files, the
+       largest project here; five interleaved runs, median CPU seconds): `build` 8.2 against
+       8.3, `check` 6.4 against 6.2, `check --check=expanded` 6.7 against 6.7. Peak memory is
+       within 1%.
+     - **Library `.d.ts` accessors.** The `.d.ts` provider derived no accessors, so a
+       consumer's `m.value` on a library `@opaque` type was left as written and read
+       `undefined` at run time. It now derives `value` as the source provider does.
+     - **What is erased.** The two kinds of erasure have opposite defaults. A constructor call
+       or a constant left as written is always right, so it is erased only on proof. A read of
+       `value` left as written is `undefined`, so it is erased unless the representation has a
+       `value` of its own. Before, every exported PascalCase function returning an `@opaque`
+       type was replaced by its argument, so `Meters("5")` gave `"5"` where the body is
+       `return parseFloat(s) as unknown as Meters`, and `Percent(200)` skipped the function's
+       check. `representation.ts` in core and `opaque.ts` decide:
+       - a constructor by its body: one `return` of its only parameter, casts aside, with no
+         default. Correctness comes before zero cost: a validating constructor is a call;
+       - a constructor with no body to read, as in a published `.d.ts`, by its author's mark,
+         `/** @opaque-identity */`, on every overload. A signature is no proof:
+         `NonNull<A>(a: A)` can throw, copy or record what it is given. Where typesugar expands
+         the declaring file, in every host, a mark its body doesn't bear out is an error, and so
+         is one that can't work (an arrow function in a `const`, a `let`). A library built by
+         plain `tsc` isn't checked: there the mark is the author's promise, like the `@opaque`
+         tag, and not proof;
+       - a constant by a literal initializer, or in a `.d.ts` by a type with one value
+         (`Option<never>` on `A | null`);
+       - a read of `value` by the tag as declared, not by the instance: `Box<{ value: number }>`
+         on `@opaque A` is still erased. Where the accessor's type is neither the tag's nor that
+         of the representation's own `value`, the declaration is an error. A read stays only
+         where the representation is known to have a `value`: where TypeScript has no type for
+         the tag, the read is erased and the declaration is an error.
+
+       _What a tag's type means is TypeScript's to say._ The tag is a comment, so the checker has
+       no node for its type. `representation-probe.ts` makes a second program from the first
+       one's SourceFiles, in which each `@opaque` interface has one more property, of the tag's
+       type, and asks its checker: does that type have a `value`, and is it, or that `value`,
+       assignable to the declared one? For an `@opaque` type over another, the property leads on
+       to the innermost representation. Only the answers are used: the second program is never
+       checked or emitted, and its types and text go nowhere else. It shares the first one's
+       SourceFiles only where the same copy of TypeScript made them. `tspc` runs `tsc.js` and the
+       editor its own copy, and two copies can't work on one SourceFile, so there each file is
+       parsed again, once. The second program is made when a tag first
+       needs it, once per program, so an edit in the editor or in `watch` makes a new one. A tag
+       that is a primitive, a literal, an unconstrained parameter of the type, or a union of
+       those doesn't need it.
+
+       `@typesugar/fp`'s `Some` and `None`, the only constructors of an `@opaque` type this
+       repo ships, are still erased in a consumer, which reads the packed `.d.ts` (`Some` is
+       marked). `erasure-proofs.test.ts` runs the
+       emitted JavaScript of each case; `library-opaque-dts.test.ts` packs a library and runs a
+       consumer built by the CLI and by tsup.
+
+     - **The JavaScript that changed.** 9 of the 12 files differ in redundant parentheses and
+       comments. In the others `delete b.value` is left (it was `delete b`), `u.f.value(2)` is
+       called without `u` as its `this`, and a `@tailrec` parameter's default is erased.
+     - **The playground's ambient stub** for `@typesugar/fp/data/option` declared the
+       companion functions on the representation (`map(self: A | null, …)`), a hand copy of
+       fp's types. It is deleted; the real module resolves.
+
+     _Members left behind (TS9228)._ The underlying view reported a member the expansion
+     left in the code, because a number has no `value`. The declared types accept it, so code
+     that reads `undefined` or throws would check clean. `survivingMemberDiagnostics`
+     (`surviving-members.ts`) looks for them in B: every property access, literal element
+     access and destructured name on a value of an `@opaque` or `@adt` type (or a mapped view of
+     one), matched by declaration, where the representation doesn't have the member. The reads
+     the JavaScript does erase are in B's text too. The expansion counts them per member name
+     as it prints, and the check skips those (`findErasedReads`).
+
+     _Erased now, and left as written before:_ an accessor after an optional link
+     (`o?.b.value.k`), an accessor called directly (`b.value(42)`, `b.value?.(42)`), an accessor
+     on a union of `@opaque` types or on a type parameter constrained to one. An instance
+     method or a function to specialise whose body reads an erased member is called instead of
+     copied (`dblBox.twice(Box(21))` gave `NaN`).
+
+     _Write targets._ TypeScript's CommonJS and private-field transforms miss a write target
+     behind a cast or an erased expression (`(q as unknown as number)++` with `export { q }`).
+     Every host that emits JavaScript with TypeScript first bares the targets, by syntax alone
+     (`write-targets.ts`).
+
+     _Q1 (b)'s break for user code._ No new error under `--check=expanded` in the example apps,
+     the docs examples, the neverthrow, dinero and remeda consumers, or the two Turf packages
+     that use typesugar. fp-domain loses a false one (`'d' is possibly 'null'`). Their
+     JavaScript is identical but for build times and random IDs.
+
+     That is narrow evidence. Apart from fp's `Option`, none of these projects declares an
+     `@opaque` type with accessors, so they exercise no narrowing through `.value`, no write
+     through an accessor and no optional chain over one. `erased-access.test.ts` covers those
+     shapes: it runs each against a `Box` that really is an object, and compares the checker's
+     errors on the source with those on the expansion. So does the corpus
+     (`opaque-narrowing.ts`, `opaque-missed.ts`).
+
+     _Bug to fix before 1.0 (L): nothing is erased inside the defining module._ `Own(1).value`
+     in the file that declares `Own` is `undefined`, and `Own(1).plus(2)` throws. The expanded
+     check reports both (TS9228); today's check does not. Erasing them needs the declared view
+     of the module in A too, next to conversions that the same file writes by hand (W6's
+     PHILOSOPHY rewrite).
+
+     _An `@opaque` value used as a structural type (TS9230)._ The checked text has the declared
+     type, whose interface has members the run-time value lacks, so TypeScript accepts a `Cents`
+     (`@opaque number`) for `{ value: number }`, and the code that receives it reads `undefined`
+     or throws. The expanded check reports it, at the value or the type argument:
+
+     | Shape                | Example                                                        |
+     | -------------------- | -------------------------------------------------------------- |
+     | A generic function   | `<T extends { value: number }>(x: T) => x.value`, `f(c)`       |
+     | A class constraint   | `class Repo<Id extends { value: string }>`, `new Repo<Slug>()` |
+     | An array parameter   | `total(xs: { value: number }[])`, `total([c])`                 |
+     | A `Comparable` bound | `max<T extends Comparable<T>>`, which calls `a.lt(b)`          |
+     | A `Mappable` bound   | a bound with `map`, given an `Option`                          |
+     | An object field      | `const o: { price: { value: number } } = { price: c }`         |
+     | An assignment        | `const v: { value: number } = c`                               |
+     | A copy               | `{ ...c }`, `const { ...rest } = c`                            |
+
+     TypeScript finds these itself, but for the copies. `structural-uses.ts` makes the checked
+     program (B) once more (C), and marks each member that typesugar rewrites and the
+     representation lacks as optional there. Every place where TypeScript compares two types then
+     rejects the value for a type that requires the member (TS2327, "optional in type … but
+     required in type …"). So the check has no case for each kind of syntax, and no rule of its
+     own for `object`, optional members, unconstrained type parameters or an `Option<A>` given as
+     an `Option<B>`: TypeScript accepts those in C as in B. Which members the representation lacks
+     comes from `askMember`. A spread and a rest compare no types, so `surviving-members.ts` looks
+     for those two.
+
+     C's types are not always B's: a `Cents` with optional members accepts more, so an overload or
+     a conditional type can go another way there. So an error of C's is reported only if B's own
+     types confirm it: the erased type is in the value's type, or in the type the value is given
+     to, and comparing the two finds a place where one is erased and the other requires the
+     member. In a generic call (`amount(c)` for `T extends Amount`) the requirement is the
+     parameter's constraint. Where the two can't be compared to the end, the first is enough.
+
+     A member with no rewrite entry is not marked. It can be a brand (`readonly __currency: "USD"`),
+     which code asks for and never reads. A direct read of one is TS9228.
+
+     Not reported: a cast; a type argument that is only in a type (`const r: Repo<Slug>`); a
+     member the interface inherits (`interface Cents extends HasValue<number>`, where the member
+     is the other type's own); a member under a symbol key; a copy that keeps some of the
+     members; `Object.assign({}, c)`; a value that another overload takes once the member is
+     optional; and a second value in one call, until the first is fixed, as TypeScript reports one
+     argument at a time.
+
+     _A `value` that only part of the representation has._ With `value: string` on
+     `@opaque { value: string } | string`, `x.value` can be left as it is or become `x`, and
+     neither is right for both. It is an error at the declaration, in every build. So is
+     `value: A` on `@opaque { value: A } | null`. Code that tests first (`r.ok ? r.value : -1`)
+     breaks with it. A `value` declared with `undefined` (`value: number | undefined` on
+     `{ ok: true; value: number } | { ok: false }`) says what the read gives, so it is accepted,
+     and its reads are not TS9228.
+
+     _Bug to fix before 1.0 (M): a method call after `?.` is not erased._ `o?.total.plus(m)`
+     throws, and the expanded check reports it (TS9228). With `strictNullChecks` off it becomes
+     `plus(o?.total, m)`, which runs `plus` on `undefined` when `o` is, with nothing reported.
+     The rewrite has to test the receiver once and skip the rest of the chain with it. Not new
+     in W2.
+
+     _Bug to fix before 1.0 (M): a macro-bound name is resolved through A._ A reads
+     `price.value` inside `match(line).case({ price })` as the outer `price`'s accessor and erases
+     it, whatever the pattern's `price` is; the check compares what the code really reads, so a
+     wrong value is a TS2322. With no outer `price`, A has no type for it and `.value` is not
+     erased; that is a TS9228. `generated-scope.ts` knows which names are bound; the rewrites
+     need the types too, which only B has.
+
+     _Known limitations._
+     - TS9228 comes from typesugar, so plain `tsc` over `build --emit-expanded` output does not
+       give it, nor TS9230. A member read through a computed key is not reported.
+       A mapped view (`Partial<Box<number>>`) is reported even where the value is a real object,
+       since the type doesn't say which it is.
+     - In the second program an `@opaque` interface has one more property, so a conditional type
+       that tests one (`T extends Meters`, `keyof Meters extends "value"`) can take its other branch.
+     - A tag has no effect in a module that doesn't import `typesugar`, as with every macro. Its
+       members then read `undefined` with nothing reported; the underlying view gave TS2551.
+     - CommonJS output from the CLI doesn't bind an import a macro adds: with
+       `module: "commonjs"`, or NodeNext in a package with `"type": "commonjs"`, `a.plus(b)`
+       becomes `plus(a, b)` with nothing in scope (`plus is not defined`). Not new in W2.
+     - A write through `value` replaces the variable (`b.value++` is `b++`). Another name for
+       the same `Box` keeps the old value, and so does a closure over the variable of a
+       `for (let b = Box(0); …; b.value++)` loop, which has a copy for each iteration. With a
+       real object all of them see the write.
+     - A write through a read-only property under a type-parameter key (`ro[k].value = 5` with
+       `K extends keyof typeof ro`) is not reported: TypeScript allows `ro[k] = ro[k]` there.
+       Under a union key it is (TS2540).
+     - A literal returned through return-type-driven specialisation widens: where the function
+       returns `Option<"a">`, the kept `__Some_checked("a")` can be an `Option<string>`, a
+       false TS2322.
+     - The source check, which `check` and `build` still use by default, narrows by a
+       `match: switch` pattern as by an object, so code that reads the matched value itself is
+       rejected, on main as well:
+       `match: switch (a) { case { kind: "user" }: return a.name; … }` is TS2339 on `never`.
+       Binding the property (`case { kind: "user", name }:`) is accepted. The expanded check
+       accepts both. It goes with the source check (W6).
+     - `match: switch (this.s)` and `switch (s!)` don't narrow `this.s` or `s` inside an arm, as a
+       hand-written `switch (this.s.kind)` would: the expansion tests a copy of the value. An arm
+       that returns `Box({ w, s: this.s })` has the whole union for `s`, and reading a member of
+       one case from it is TS2339. A plain name (`switch (s)`) narrows.
+     - Where the source check saw a type the macro's signature gives, the expanded code can have a
+       narrower one: `match(k).case("a").then([]).else([k])` is a `("b" | "c")[]`, so assigning a
+       `K[]` to a variable initialised with it is TS2322. Annotate the variable.
+     - An excess property in a constructor's argument (`return Box({ id, noet: 1 })`) is not reported,
+       as plain TypeScript doesn't for a generic `Box`. W1 reported it.
+     - A constructor whose parameter isn't its type parameter (`L<A>(a: readonly A[])`),
+       returned from each arm of a `match: switch (a)` as `L([a])`, gives
+       the function a union, `L<User> | L<Bot>`, in the `.d.ts`; W1 wrote `L<Actor>`. A method
+       called on it, `f(a).first()`, is then typed by the first member only: only the expanded
+       check reports it (TS2345). A return type on the function avoids it.
+     - A rewritten operator has no entry in the source map, so an error on a line that holds
+       nothing else (`return a * b;`) is placed on the line before. An error on the name of a
+       declaration that a one-line comprehension starts (`const x: T = let: { … } yield: …`) is
+       placed on the line after. Neither is new in W2.
+     - TypeScript's own CommonJS emit leaves out `exports.q = …` for `for (q of xs)`, so
+       `for (q.value of xs)` doesn't update an exported `q`.
+     - A function that reads an erased member is not specialised and keeps dictionary passing
+       (TS9602 says so).
+     - With `strictNullChecks` off, `b?.value` on a null `b` gives `null`, not `undefined`, as
+       before W2.
+     - `typesugar-dts-transform` still rewrites a library's `.d.ts` to the underlying view
+       (`export type Option<A> = A | null`). It is an opt-in tool for plain TypeScript
+       consumers and no check path uses it. After it, a typesugar consumer's
+       `Has(3).map(f).getOrElse(g)` is a type error and throws, so the fp guide now says to run
+       it only when no consumer uses typesugar.
+     - `typesugar watch` emits a file again when a constructor's body, its mark or a constant
+       that the file may have erased changes (`cross-file-emit.ts`): it emits every file that
+       reaches the changed one through imports, erased uses or not.
+
+     _Later work, the same on main._
+     - The unplugin's `strict` with esbuild's `context().rebuild()` misses an error added after the
+       first build. To see it: build a clean entry with `context()`, add `const n: number = Some(1)`
+       to it and call `rebuild()`; no error is reported, where a new `build()` reports TS2322.
+     - ts-loader with its own type check on (`transpileOnly: false`) after the unplugin reports
+       errors on the erased JavaScript, for example `Some(1)` erased to `1` where an
+       `Option<number>` is declared. `transpileOnly: true` with `typesugar check` avoids it.
+
+     _Changes for the later waves._ W3 as written emits the JavaScript from B, whose text now
+     has the forms the JavaScript must not have: it needs the erasure as an emit transformer
+     over B, or keeps printing the JavaScript from the expansion. The `.d.ts` comes from B
+     either way. W3 also decides whether `typesugar-dts-transform` stays (B's `.d.ts` declares
+     the interface). W6: the TypeRewriteAssignment rule only guards today's model now; it goes
+     with the others.
+
    - **W3, JS, maps and `.d.ts` emitted from B (L).** Needs D6's 1.0 slice first:
      `build`, `watch` and the unplugin on one expansion path, so the unplugin's text can
      equal B's (today the CLI expands through `captureExpandedSource` and the unplugin
@@ -584,15 +874,15 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
    the expansion removes, so B never reports it. Any rule added before W6 joins this
    list.
 
-   | Rule                                                                   | What it hides in A                                                    | Why B doesn't report it                                             | Deleted                                |
-   | ---------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------- | -------------------------------------- |
-   | `ExtensionMethodCall`, `ExtensionImport`                               | The missing method (TS2339, TS2551); the import only the rewrite uses | The call is rewritten to a function call that uses the import       | W6                                     |
-   | `DerivedCompanionAccess`, `DerivedDeclarationReference`                | References to generated companions                                    | The companion exists in B                                           | W6                                     |
-   | `MacroDecorator`, `JSDocDeriveImport`                                  | Decorators TypeScript rejects; imports used only by a JSDoc tag       | The expansion removes the decorator; policy 5 covers the import     | W6                                     |
-   | `MacroCallChain`, `MatchSwitch`, `ComprehensionBlock`, `ContractBlock` | "Cannot find name" for names the construct binds                      | The expansion declares them                                         | W6                                     |
-   | `OperatorOverload`, `RewrittenOperatorResult`                          | Operators on non-numeric types and their results                      | The operator is rewritten to the instance call                      | W6                                     |
-   | `TypeRewriteAssignment`                                                | Assignments between an `@opaque` type and its underlying type         | Q1 (b): the expansion asserts erasures and users convert explicitly | W6, after W2 (stays on B under Q1 (c)) |
-   | `MacroGenerated` (core)                                                | Errors in generated code                                              | Becomes policy 2 under Q2 (a)                                       | W6, as a rule                          |
+   | Rule                                                                   | What it hides in A                                                    | Why B doesn't report it                                                  | Deleted                                |
+   | ---------------------------------------------------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------------- |
+   | `ExtensionMethodCall`, `ExtensionImport`                               | The missing method (TS2339, TS2551); the import only the rewrite uses | The call is rewritten to a function call that uses the import            | W6                                     |
+   | `DerivedCompanionAccess`, `DerivedDeclarationReference`                | References to generated companions                                    | The companion exists in B                                                | W6                                     |
+   | `MacroDecorator`, `JSDocDeriveImport`                                  | Decorators TypeScript rejects; imports used only by a JSDoc tag       | The expansion removes the decorator; policy 5 covers the import          | W6                                     |
+   | `MacroCallChain`, `MatchSwitch`, `ComprehensionBlock`, `ContractBlock` | "Cannot find name" for names the construct binds                      | The expansion declares them                                              | W6                                     |
+   | `OperatorOverload`, `RewrittenOperatorResult`                          | Operators on non-numeric types and their results                      | The operator is rewritten to the instance call                           | W6                                     |
+   | `TypeRewriteAssignment`                                                | Assignments between an `@opaque` type and its underlying type         | Q1 (b): the checked text keeps erased calls and users convert explicitly | W6, after W2 (stays on B under Q1 (c)) |
+   | `MacroGenerated` (core)                                                | Errors in generated code                                              | Becomes policy 2 under Q2 (a)                                            | W6, as a rule                          |
 
    _Test suites._ The rule unit tests (`diagnostic-suppression-rules.test.ts`,
    `diagnostic-suppression-registration.test.ts`, core's `diagnostic-suppression.test.ts`,

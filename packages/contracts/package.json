@@ -111,5 +111,10 @@
     "dist",
     "src"
   ],
-  "sideEffects": false
+  "sideEffects": [
+    "./dist/macros.js",
+    "./dist/macros.cjs",
+    "./src/macros.ts",
+    "./src/macros/*.ts"
+  ]
 }

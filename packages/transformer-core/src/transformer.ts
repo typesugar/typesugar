@@ -36,6 +36,7 @@ import {
   isInOptedOutScope,
   isMacroOptedOut,
   isSyntheticNode,
+  labeledStatementsIn,
   preserveSourceMap,
   ExpansionTracker,
   MacroExpansionCache,
@@ -47,23 +48,35 @@ import {
 
 import {
   getActivatedLabeledBlock,
+  getActivatedTriggerLabel,
   emitLabelSyntaxNotActivatedHint,
-  isLabeledBlockShaped,
+  namedLabelImports,
+  reportLabelImportProblems,
+  unimportedTriggerLabelOffers,
 } from "./label-activation.js";
 
 import {
   createMacroErrorExpression as createMacroErrorExpr,
   createMacroErrorStatement as createMacroErrorStmt,
   updateNodeDecorators,
-  tryExtractCompReturnExpr,
-  collapseCompValueSlots,
-  isPreprocessedCompWrapperBlock,
 } from "./transformer-utils.js";
+import {
+  collapseLabelValues,
+  expandLabeledBlock,
+  isWrappedLabelValue,
+  labelValueReturnedBy,
+  startsWithComment,
+  unwrapLabelValue,
+  reportUnfilledLabelValues,
+  valueSlotAt,
+} from "./label-value.js";
 
 import {
   recordMacroImport,
   cleanupMacroImports,
+  runsReexportingFile,
   removeErasableSyntaxImports,
+  removeLabelImports,
   resolveModuleSpecifier,
   findImportModuleForName,
   moduleMatchesMacro,
@@ -86,10 +99,12 @@ import {
 } from "./specialization.js";
 
 import {
+  checkTaggedMember,
   hasJSDocMacroTags as hasJSDocMacroTagsFn,
   tryExpandJSDocMacros as tryExpandJSDocMacrosFn,
   isJSDocTagAtLineStart,
   parseDecorator,
+  type JSDocExpansionOut,
 } from "./macro-helpers.js";
 import { expandAttributeSources, type AttributeSource } from "./attribute-dispatch.js";
 
@@ -104,10 +119,16 @@ import {
   tryRewriteOpaqueMethodCall as tryRewriteOpaqueMethodCallFn,
   tryEraseOpaqueConstructorCall as tryEraseOpaqueConstructorCallFn,
   tryEraseOpaqueConstantRef as tryEraseOpaqueConstantRefFn,
-  tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
 } from "./rewriting.js";
+import {
+  tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
+  enterLink,
+  finishErasure,
+  finishExponent,
+} from "./opaque-accessor.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
+import { generatedScopesOf } from "./generated-scope.js";
 import { tagMacroOutput } from "./origin-tags.js";
 
 /**
@@ -173,6 +194,9 @@ class MacroTransformer {
     ts.ImportDeclaration,
     Set<ts.ImportSpecifier | "namespace" | "default">
   >();
+
+  /** Names the applied JSDoc tags spelled, whose imports the map above cannot see. */
+  private appliedTagNames = new Set<string>();
 
   /** Qualifiers of the object extension calls this file's rewrite emitted (PEP-064). */
   private extensionQualifiersUsed = new Set<string>();
@@ -566,6 +590,16 @@ class MacroTransformer {
   // ---------------------------------------------------------------------------
 
   visit(node: ts.Node): ts.Node | ts.Node[] {
+    const scopes = generatedScopesOf(this.ctx);
+    if (!scopes.enter(node)) return this.visitInScope(node);
+    try {
+      return this.visitInScope(node);
+    } finally {
+      scopes.leave();
+    }
+  }
+
+  private visitInScope(node: ts.Node): ts.Node | ts.Node[] {
     const preVisited = this.preVisitedArgs.get(node);
     if (preVisited !== undefined) {
       this.preVisitedArgs.delete(node);
@@ -590,11 +624,19 @@ class MacroTransformer {
     // here, skipping both); the comprehension-body simplification below is
     // applied to the RESULT of that normal visit.
     if (ts.isArrowFunction(node) && ts.isBlock(node.body)) {
-      return this.simplifyComprehensionArrow(this.visitDispatch(node));
+      return this.simplifyLabelValueArrow(this.visitDispatch(node));
     }
 
     if (ts.isBinaryExpression(node) && ts.isBinaryExpression(node.left)) {
       return this.visitLeftNestedBinary(node);
+    }
+
+    // A labeled block in the middle of an expression, in the arrow the text
+    // rewrite put around it: leave only its value.
+    if (isWrappedLabelValue(node)) {
+      const visited = this.visitDispatch(node);
+      if (Array.isArray(visited)) return visited;
+      return unwrapLabelValue(this.ctx, visited, node) ?? visited;
     }
 
     return this.visitDispatch(node);
@@ -647,7 +689,10 @@ class MacroTransformer {
     for (let i = spine.length - 1; i >= 0; i--) {
       const level = spine[i];
       const right = ts.visitNode(level.right, visitor, ts.isExpression)!;
-      result = this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right);
+      result = finishExponent(
+        this.ctx.factory,
+        this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
+      );
     }
     return result;
   }
@@ -677,20 +722,25 @@ class MacroTransformer {
       return transformed;
     }
 
-    return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+    enterLink(this.ctx, node);
+    const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
+    return finishErasure(this.ctx, node, visited);
   }
+
+  /** Tags of labeled blocks whose expansion failed, and reported it. */
+  private failedLabelValues = new Set<string>();
 
   /**
    * Simplify arrow bodies of the shape
-   *   (params) => { const __letyield_N = EXPR; return __letyield_N; }
+   *   (params) => { const __labelvalue_N = EXPR; return __labelvalue_N; }
    * to
    *   (params) => EXPR
-   * This cleans up the block produced by `arrow-comprehension-preprocess.ts`
-   * after the const-x-equals-let merge has expanded the comprehension.
+   * This cleans up the block `arrow-comprehension-preprocess.ts` makes of a
+   * labeled block used as an arrow's body, once it has expanded.
    */
-  private simplifyComprehensionArrow(visited: ts.Node | ts.Node[]): ts.Node | ts.Node[] {
+  private simplifyLabelValueArrow(visited: ts.Node | ts.Node[]): ts.Node | ts.Node[] {
     if (!Array.isArray(visited) && ts.isArrowFunction(visited) && ts.isBlock(visited.body)) {
-      const simplified = tryExtractCompReturnExpr(visited.body);
+      const simplified = labelValueReturnedBy(visited.body);
       if (simplified) {
         return this.ctx.factory.updateArrowFunction(
           visited,
@@ -707,8 +757,8 @@ class MacroTransformer {
   }
 
   /**
-   * Report an error for a top-level, block-shaped trigger label (e.g. a
-   * contract's `requires:` / `ensures:`) in a function-like node that the
+   * Report an error for a block-shaped trigger label (e.g. a contract's
+   * `requires:` / `assert:`), at any depth, in a function-like node that the
    * implicit trigger-label dispatch does not support (arrow functions,
    * function expressions, constructors, accessors). Only fires when the
    * label's macro is activated for this file, so ordinary labels in files
@@ -725,17 +775,9 @@ class MacroTransformer {
     const body = (node as ts.FunctionLikeDeclaration).body;
     if (!body || !ts.isBlock(body) || isSyntheticNode(node)) return;
 
-    for (const stmt of body.statements) {
-      if (!ts.isLabeledStatement(stmt)) continue;
-      const isBlockShaped =
-        ts.isBlock(stmt.statement) ||
-        (ts.isExpressionStatement(stmt.statement) && ts.isArrowFunction(stmt.statement.expression));
-      if (!isBlockShaped) continue;
-      const macro = globalRegistry.getAttributeByTriggerLabel(stmt.label.text);
+    for (const stmt of labeledStatementsIn(body)) {
+      const macro = getActivatedTriggerLabel(this.ctx, stmt)?.macro;
       if (!macro) continue;
-      if (!globalResolutionScope.isLabelSyntaxActivated(this.ctx.sourceFile.fileName, macro.name)) {
-        continue;
-      }
       this.ctx.reportError(
         stmt,
         `\`${stmt.label.text}:\` (@${macro.name}) is only supported directly inside a function ` +
@@ -804,35 +846,6 @@ class MacroTransformer {
       | undefined;
 
     for (let i = 0; i < statements.length; i++) {
-      // ---------------------------------------------------------------
-      // Expression-position comprehension wrapper: flatten the Block
-      // emitted by `arrow-comprehension-preprocess.ts`.
-      //
-      // The preprocessor wraps `(x) => let:/yield:` (and the return/await/
-      // export-default variants) in a double `{ { ... } }` block so the
-      // parser's error-recovery consumes the stray `}` from the user's
-      // `let:` block without closing the enclosing function body. Here we
-      // splice the inner Block's statements into the outer statement list
-      // so the existing `const x = let;` merge (below) sees the broken
-      // VariableStatement, its bind siblings, and the trailing
-      // `LabeledStatement` continuation all at the same level.
-      //
-      // We only flatten when the Block's first statement matches the
-      // broken pattern *and* names a `__letyield_` synthetic tag, so
-      // ordinary user-written blocks are never rewritten.
-      // ---------------------------------------------------------------
-      {
-        const outer = statements[i];
-        if (
-          ts.isBlock(outer) &&
-          outer.statements.length >= 2 &&
-          isPreprocessedCompWrapperBlock(outer)
-        ) {
-          statements.splice(i, 1, ...outer.statements);
-          modified = true;
-        }
-      }
-
       const stmt = statements[i];
 
       // ---------------------------------------------------------------
@@ -865,7 +878,7 @@ class MacroTransformer {
             // PEP-052 gate. The head label was consumed as an identifier here,
             // so there is no LabeledStatement to warn at — anchor the TS9224
             // hint on the variable statement itself.
-            const macro = getActivatedLabeledBlock(this.ctx, labelName, stmt);
+            const macro = getActivatedLabeledBlock(this.ctx, labelName, undefined, stmt)?.macro;
             if (macro) {
               // Extract first bind name from destructuring pattern { a }
               const firstBindName = secondDecl.name.elements[0].name;
@@ -949,10 +962,12 @@ class MacroTransformer {
                   }
 
                   try {
-                    const result = this.ctx.hygiene.withScope(() =>
-                      macro.expand(this.ctx, syntheticLabel, continuation)
-                    );
-                    let expanded = Array.isArray(result) ? result : [result];
+                    let expanded = expandLabeledBlock(
+                      this.ctx,
+                      macro,
+                      syntheticLabel,
+                      continuation
+                    ).statements;
 
                     // Wrap in variable declaration: const x = <expanded expr>
                     if (expanded.length === 1 && ts.isExpressionStatement(expanded[0])) {
@@ -1020,7 +1035,7 @@ class MacroTransformer {
               // PEP-052 gate: an unactivated label must not trigger the merge,
               // or the `const x = let;` statement would be silently dropped
               // while the labeled block is left unexpanded.
-              getActivatedLabeledBlock(this.ctx, nextStmt.label.text, undefined)
+              getActivatedLabeledBlock(this.ctx, nextStmt.label.text, nextStmt.statement, undefined)
             ) {
               // Hold this declaration — will be merged with the macro expansion
               pendingVarDecl = {
@@ -1037,13 +1052,11 @@ class MacroTransformer {
 
       if (ts.isLabeledStatement(stmt)) {
         const labelName = stmt.label.text;
-        // Only labels on the statement their macro expects (a block, or a
-        // switch for `match:`) are dispatch candidates — an ordinary loop
-        // label that collides with a macro label (`all: for (…)`) must never
-        // be hijacked, activated or not.
-        const macro = isLabeledBlockShaped(stmt)
-          ? getActivatedLabeledBlock(this.ctx, labelName, stmt)
-          : undefined;
+        // The macro the file's imports bind this label to (PEP-066 §6), and
+        // only on the statement that macro expects (a block, or a switch for
+        // `match:`): an ordinary loop label that collides with a macro label
+        // (`all: for (…)`) must never be hijacked, imported or not.
+        const macro = getActivatedLabeledBlock(this.ctx, labelName, stmt.statement, stmt)?.macro;
 
         if (macro) {
           if (isInOptedOutScope(this.ctx.sourceFile, stmt, globalResolutionScope, "macros")) {
@@ -1069,11 +1082,12 @@ class MacroTransformer {
           }
 
           const invocationFrom = pendingVarDecl?.stmt;
+          // The tag the next statement reads this block's value through, when
+          // it was written in expression position (label-value.ts).
+          const slot = valueSlotAt(statements, i + 1);
           try {
-            const result = this.ctx.hygiene.withScope(() =>
-              macro.expand(this.ctx, stmt, continuation)
-            );
-            let expanded = Array.isArray(result) ? result : [result];
+            const expansion = expandLabeledBlock(this.ctx, macro, stmt, continuation, slot);
+            let expanded = expansion.statements;
 
             // A macro that could not expand returns its main block unchanged,
             // after reporting why (let:/par: do this on every failure path).
@@ -1083,6 +1097,7 @@ class MacroTransformer {
             // it (an undefined name in `yield:`) that `check` does. A held
             // `const x = let` goes back in front, in its original place.
             if (expanded.includes(stmt)) {
+              if (slot) this.failedLabelValues.add(slot);
               if (pendingVarDecl) {
                 expanded = [pendingVarDecl.stmt, ...expanded];
                 pendingVarDecl = undefined;
@@ -1111,20 +1126,19 @@ class MacroTransformer {
               expanded = [newVarStmt];
               pendingVarDecl = undefined;
             } else if (
-              // Value-producing comprehension at statement position — the result
-              // is discarded. Warn (TS9222). For lazy types (Effect, Iterable)
-              // this means side effects never run. See LabeledBlockMacro.valueProducing.
-              macro.valueProducing === true &&
-              expanded.length === 1 &&
-              ts.isExpressionStatement(expanded[0])
+              // A value nothing reads. Warn (TS9222): for lazy types (Effect,
+              // Iterable) this means side effects never run.
+              expansion.discarded
             ) {
+              const next = macro.continuationLabels?.[0];
+              const form = `${labelName}: { ... }${next ? ` ${next}: { ... }` : ""}`;
               this.ctx
                 .diagnostic(TS9222)
                 .at(stmt)
                 .withArgs({ label: labelName })
                 .help(
-                  `Assign it (const result = ${labelName}: { ... } yield: { ... }), ` +
-                    `or return it from an arrow function (\`=>\` then ${labelName}: on the next line).`
+                  `Assign it (const result = ${form}), ` +
+                    `return it, or use it where the value is needed (f(${form})).`
                 )
                 .emit();
             }
@@ -1156,6 +1170,7 @@ class MacroTransformer {
               );
             }
           } catch (error) {
+            if (slot) this.failedLabelValues.add(slot);
             this.ctx.reportError(stmt, `Labeled block macro expansion failed: ${error}`);
             newStatements.push(
               createMacroErrorStmt(
@@ -1227,14 +1242,18 @@ class MacroTransformer {
             }
             modified = true;
           } else {
-            // Collapse synthesized `{ const __letyield_N = EXPR; return __letyield_N; }`
+            // Collapse synthesized `{ const __labelvalue_N = EXPR; return __labelvalue_N; }`
             // Block statements (from `arrow-comprehension-preprocess.ts`'s
             // `return`-pattern rewrite) back into a single `return EXPR;`.
             let out: ts.Statement = visited;
             if (ts.isBlock(out)) {
-              const ret = tryExtractCompReturnExpr(out);
+              const ret = labelValueReturnedBy(out);
               if (ret) {
-                out = this.ctx.factory.createReturnStatement(ret);
+                out = this.ctx.factory.createReturnStatement(
+                  startsWithComment(ret, this.ctx.sourceFile)
+                    ? this.ctx.factory.createParenthesizedExpression(ret)
+                    : ret
+                );
                 modified = true;
               }
             }
@@ -1244,11 +1263,19 @@ class MacroTransformer {
       }
     }
 
-    const collapsed = collapseCompValueSlots(this.ctx.factory, newStatements);
+    const collapsed = collapseLabelValues(this.ctx.factory, newStatements);
     if (collapsed !== newStatements) modified = true;
 
     let cleanedStatements = ts.isSourceFile(node)
-      ? cleanupMacroImports(this.ctx.factory, this.macroImportSpecifiers, collapsed, this.verbose)
+      ? cleanupMacroImports(
+          this.ctx.factory,
+          this.macroImportSpecifiers,
+          collapsed,
+          this.verbose,
+          this.appliedTagNames,
+          (decl, macros) =>
+            runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros)
+        )
       : collapsed;
     // `import "typesugar/required";` did its job: this file was transformed.
     if (ts.isSourceFile(node)) {
@@ -1261,6 +1288,11 @@ class MacroTransformer {
       (cleanedStatements.length !== node.statements.length ||
         cleanedStatements.some((s, i) => s !== node.statements[i]))
     ) {
+      cleanedStatements = removeLabelImports(
+        this.ctx.factory,
+        cleanedStatements,
+        namedLabelImports(this.ctx.sourceFile.fileName)
+      );
       cleanedStatements = removeErasableSyntaxImports(this.ctx.factory, cleanedStatements);
     }
 
@@ -1357,6 +1389,9 @@ class MacroTransformer {
     // the rewrite recorded during this pass (live same-pass state).
     if (ts.isSourceFile(node) && node === this.ctx.sourceFile) {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
+      // PEP-066 §6: a label this file's imports give two meanings (TS9227).
+      reportLabelImportProblems(this.ctx);
+      reportUnfilledLabelValues(this.ctx, cleanedStatements, this.failedLabelValues);
       this.reportUnresolvedSyntaxMarkers();
     }
 
@@ -1389,9 +1424,10 @@ class MacroTransformer {
 
   private tryTransform(node: ts.Node): ts.Node | ts.Node[] | undefined {
     // `@opaque` annotations are kept as written in every position (PEP-019's
-    // stripping is gone): expanded code is checked against the runtime view
-    // of opaque types (opaqueTypesAsUnderlying), and declarations emitted
-    // from the expanded program keep the types the author wrote.
+    // stripping is gone): the text that is type-checked still has what the
+    // JavaScript erases, against opaque types as declared (PEP-060 item 3 W2,
+    // core's erased-expression.ts), and declarations emitted from the expanded program keep
+    // the types the author wrote.
 
     // `export const cloneFeature = derived<Clone<Feature>>();` expands to the
     // derived object; the declaration keeps the instance type as its
@@ -1465,6 +1501,12 @@ class MacroTransformer {
       }
     }
 
+    // Before a decorator or a contract block rebuilds the member.
+    if ((ts.isClassElement(node) || ts.isPropertyAssignment(node)) && !this.isJSDocExpanded(node)) {
+      this.markJSDocExpanded(node);
+      checkTaggedMember(this.ctx, node);
+    }
+
     if (this.hasDecorators(node)) {
       const result = this.tryExpandAttributeMacros(node as ts.HasDecorators);
       if (result !== undefined) {
@@ -1484,7 +1526,7 @@ class MacroTransformer {
     }
 
     if (hasJSDocMacroTagsFn(node) && !this.isJSDocExpanded(node)) {
-      const jsdocOut: { visitExtras?: ReadonlySet<ts.Statement> } = {};
+      const jsdocOut: JSDocExpansionOut = {};
       const result = tryExpandJSDocMacrosFn(
         this.ctx,
         this.verbose,
@@ -1492,6 +1534,7 @@ class MacroTransformer {
         this.attributeExpansionRecorder(node),
         jsdocOut
       );
+      jsdocOut.appliedTagNames?.forEach((name) => this.appliedTagNames.add(name));
       // Mark even when nothing changed: a VariableDeclaration inherits its
       // statement's JSDoc tags, so a failed `/** @impl */ const x = ...`
       // would otherwise be dispatched again on the descent and report every
@@ -1704,31 +1747,25 @@ class MacroTransformer {
       }
     }
 
-    // Accessor erasure -- `x.value` -> `x` (non-call property access). Skip when
-    // the property access is the callee of a call expression (that's a method
-    // call, handled by tryRewriteExtensionMethodFn/tryRewriteOpaqueMethodCallFn
-    // above). node.parent may be undefined on synthetic nodes.
+    // Accessor erasure -- `x.value` -> `x`, also where the value is called
+    // (`x.value(1)` -> `x(1)`). A method call was handled above.
     if (ts.isPropertyAccessExpression(node)) {
-      const isCallCallee =
-        node.parent != null && ts.isCallExpression(node.parent) && node.parent.expression === node;
-      if (!isCallCallee) {
-        const accessorResult = tryEraseOpaqueAccessorFn(
-          this.ctx,
-          this.verbose,
-          this.visit.bind(this),
-          node
-        );
-        if (accessorResult !== undefined) {
-          if (this.expansionTracker) {
-            this.expansionTracker.recordExpansion(
-              node.name.text,
-              node,
-              this.ctx.sourceFile,
-              "(accessor erasure)"
-            );
-          }
-          return accessorResult;
+      const accessorResult = tryEraseOpaqueAccessorFn(
+        this.ctx,
+        this.verbose,
+        this.visit.bind(this),
+        node
+      );
+      if (accessorResult !== undefined) {
+        if (this.expansionTracker) {
+          this.expansionTracker.recordExpansion(
+            node.name.text,
+            node,
+            this.ctx.sourceFile,
+            "(accessor erasure)"
+          );
         }
+        return accessorResult;
       }
     }
 
@@ -2483,8 +2520,9 @@ class MacroTransformer {
 
   /**
    * Implicitly apply a trigger-label attribute macro (e.g. @contract) to a
-   * function/method whose body contains a matching top-level labeled block
-   * (e.g. `requires:` / `ensures:`), as if it were explicitly decorated.
+   * function/method whose body contains a matching labeled block at any depth
+   * (`requires:` at the top, `assert:` inside an `if`), as if it were
+   * explicitly decorated. The macro decides where each label may stand.
    *
    * This makes the documented contract-block form work without an explicit
    * `@contract` decorator. It only fires when a package registering a macro
@@ -2503,44 +2541,31 @@ class MacroTransformer {
       return undefined;
     }
 
-    // Find the first top-level labeled statement whose label is a trigger
-    // label of a registered attribute macro. Only contract-block-shaped bodies
-    // qualify (`label: { ... }` or `label: (result) => { ... }`), so ordinary
-    // loop/break labels like `requires: for (...)` are never hijacked.
+    // Find the first labeled statement of the function whose label the file's
+    // imports bind to a trigger-label attribute macro (PEP-066 §6). Only
+    // contract-block-shaped bodies qualify (`label: { ... }` or
+    // `label: (result) => { ... }`), so ordinary loop/break labels like
+    // `requires: for (...)` are never hijacked.
     let macro: AttributeMacro | undefined;
-    const hintedUnactivated = new Set<string>();
-    for (const stmt of body.statements) {
-      if (!ts.isLabeledStatement(stmt)) continue;
-      const isBlockShaped =
-        ts.isBlock(stmt.statement) ||
-        (ts.isExpressionStatement(stmt.statement) && ts.isArrowFunction(stmt.statement.expression));
-      if (!isBlockShaped) continue;
-      const candidate = globalRegistry.getAttributeByTriggerLabel(stmt.label.text);
-      if (candidate) {
-        // PEP-052 gate: trigger labels only fire when the file imports a
-        // module carrying a `@syntax-labels <macro.name>` marker. Keep
-        // scanning after an unactivated match — a later label may belong to
-        // a different, activated trigger-label macro — but hint at most once
-        // per macro (a `requires:`/`ensures:` pair is one missing import).
-        if (
-          !globalResolutionScope.isLabelSyntaxActivated(
-            this.ctx.sourceFile.fileName,
-            candidate.name
-          )
-        ) {
-          // An explicit `/** @contract */` tag is its own opt-in (the JSDoc
-          // dispatch below applies the macro), so no "not activated" hint.
-          const explicitTag = ts
-            .getJSDocTags(node)
-            .some((t) => t.tagName.text === candidate.name && isJSDocTagAtLineStart(t));
-          if (!explicitTag && !hintedUnactivated.has(candidate.name)) {
-            hintedUnactivated.add(candidate.name);
-            emitLabelSyntaxNotActivatedHint(this.ctx, stmt, stmt.label.text, candidate);
-          }
-          continue;
-        }
-        macro = candidate;
+    const hintedUnactivated = new Set<AttributeMacro>();
+    for (const stmt of labeledStatementsIn(body)) {
+      const activated = getActivatedTriggerLabel(this.ctx, stmt);
+      if (activated) {
+        macro = activated.macro;
         break;
+      }
+      // Not imported. Keep scanning (a later label may be imported), but
+      // hint at most once per macro (a `requires:`/`ensures:` pair is one
+      // missing import). An explicit `/** @contract */` tag is its own
+      // opt-in (the JSDoc dispatch below applies the macro), so no hint.
+      const offers = unimportedTriggerLabelOffers(this.ctx, stmt).filter(
+        (m) =>
+          !hintedUnactivated.has(m) &&
+          !ts.getJSDocTags(node).some((t) => t.tagName.text === m.name && isJSDocTagAtLineStart(t))
+      );
+      if (offers.length > 0) {
+        for (const m of offers) hintedUnactivated.add(m);
+        emitLabelSyntaxNotActivatedHint(this.ctx, stmt, stmt.label.text, offers);
       }
     }
     if (!macro) return undefined;

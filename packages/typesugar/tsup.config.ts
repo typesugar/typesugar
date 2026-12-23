@@ -9,12 +9,13 @@ export default defineConfig({
     webpack: "src/webpack.ts",
     esbuild: "src/esbuild.ts",
     rollup: "src/rollup.ts",
+    rolldown: "src/rolldown.ts",
     tsup: "src/tsup.ts",
     cli: "src/cli.ts",
     register: "src/register.ts",
   },
   format: ["cjs", "esm"],
-  dts: !process.env.TYPESUGAR_SKIP_DTS,
+  dts: true,
   sourcemap: true,
   clean: true,
   external: [
@@ -22,13 +23,9 @@ export default defineConfig({
     "@typesugar/core",
     "@typesugar/macros",
     "@typesugar/transformer",
-    "@typesugar/reflect",
-    "@typesugar/derive",
-    "@typesugar/typeclass",
     "unplugin-typesugar",
     // Type-only: the derive markers' typeclass aliases (src/derive-markers.ts).
     "@typesugar/std",
-    "@typesugar/fp",
     "tsup",
   ],
 });
