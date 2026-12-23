@@ -813,7 +813,18 @@ describe("typesugar watch keeps what it reported until that is fixed", () => {
       return call;
     },
   });
-  beforeAll(() => [fieldsOf, named].forEach((macro) => globalRegistry.register(macro)));
+  /** Reads the body of a function, and doesn't record it. */
+  const isZero = defineExpressionMacro({
+    name: "isZero",
+    description: "Checks that a function returns 0",
+    expand(ctx, call, [fn]) {
+      const { typeChecker: checker } = ctx;
+      const symbol = checker.getAliasedSymbol(checker.getSymbolAtLocation(fn)!);
+      if (!symbol.valueDeclaration!.getText().includes("return 0")) ctx.reportError(call, "not 0");
+      return call;
+    },
+  });
+  beforeAll(() => [fieldsOf, named, isZero].forEach((macro) => globalRegistry.register(macro)));
 
   const APP_TEXT = `import type { Point } from "./index";
 import { fieldsOf } from "./fields";
@@ -885,6 +896,35 @@ export const fields = fieldsOf<Point>();
       write({ "src/globals.d.ts": globals(POINT) });
       watch.cycle();
       expect(watch.reported).toEqual(FAILS);
+    });
+
+    it("and in one that declares a global no more", () => {
+      const watch = begin(options, {
+        ...FILES,
+        "src/globals.d.ts": NAMED.replace("export", "declare"),
+        "src/app.ts": APP_TEXT.replace(/^.*\n/, ""),
+      });
+      expect(watch.reported).toEqual([]);
+      write({ "src/globals.d.ts": NAMED });
+      watch.cycle();
+      expect(watch.reported).toEqual(FAILS);
+    });
+
+    it("and in a function's body that a macro read", () => {
+      const zero = (value: string): string =>
+        `export function zero(): number {\n  return ${value};\n}\n`;
+      const watch = begin(options, {
+        "src/isZero.ts": "export declare function isZero(f: () => number): void;\n",
+        "src/point.ts": zero("0"),
+        "src/app.ts": `import { zero } from "./point";\nimport { isZero } from "./isZero";\nisZero(zero);\n`,
+      });
+      expect(watch.reported).toEqual([]);
+      write({ "src/point.ts": zero("1"), "src/app.ts": fs.readFileSync(APP(), "utf8") + "// a\n" });
+      watch.cycle();
+      expect(watch.reported).toEqual(FAILS);
+      write({ "src/point.ts": zero("0") });
+      watch.cycle();
+      expect(watch.reported).toEqual([]);
     });
 
     it("the file itself is fixed, renamed or removed", () => {
