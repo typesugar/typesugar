@@ -276,9 +276,9 @@ function moduleOf(checker: ts.TypeChecker, specifier: ts.Expression): ts.SourceF
 
 /**
  * A specifier that `from` can import `name` by, which `target`, a file of a linked package,
- * exports: a module that `from` loads already, else another entry of the package, else a
- * module that `from` only takes types from. It has to re-export it under its own name, and not only as
- * a type.
+ * exports: a module that `from` loads already, else the package's main entry, else another
+ * entry, else a module that `from` only takes types from (which may not be meant to run here).
+ * It has to re-export it under its own name, and not only as a type.
  */
 function specifierExporting(
   program: ts.Program,
@@ -323,13 +323,18 @@ function specifierExporting(
       return module !== undefined && isExportedBy(module, new Set());
     })?.text;
   const pkg = packageOf(program, target.fileName);
-  const entry = (): string | undefined =>
-    (pkg ? packageCandidates(pkg, target.fileName) : []).find((candidate) => {
-      if (typesOnly.some((spec) => spec.text === candidate)) return false;
+  const entry = (): string | undefined => {
+    if (!pkg) return undefined;
+    const main = pkg.json.name as string;
+    const others = packageCandidates(pkg, target.fileName).filter(
+      (candidate) => candidate !== main && !typesOnly.some((spec) => spec.text === candidate)
+    );
+    return [main, ...others].find((candidate) => {
       const fileName = resolveSpecifier(program, from, candidate);
       const file = fileName === undefined ? undefined : program.getSourceFile(fileName);
       return file !== undefined && isExportedBy(file, new Set());
     });
+  };
   return exporting(loaded) ?? entry() ?? exporting(typesOnly);
 }
 

@@ -1982,8 +1982,8 @@ export function tryRewriteOpaqueMethodCall(
     ctx.reportError(
       node,
       `'.${methodName}()' becomes a call of '${standaloneFnName}', which this file can't import: no ` +
-        `module that it imports exports it, nor does an entry that the project loads of the package ` +
-        `of '${typeName}'. Export it next to '${typeName}', or import a module that exports it.`
+        `module that it imports exports it, nor does an entry of the package of '${typeName}' that ` +
+        `it could import and the project loads. Export it next to '${typeName}', or import a module that exports it.`
     );
     return undefined;
   }

@@ -209,6 +209,29 @@ describe("the source of a linked package", () => {
       expect(imported(project)).toBe("@acme/lib");
     });
 
+    it.each([`import type { Metres } from "@acme/lib";\n`, ""])(
+      "takes the main entry before one that the file doesn't import: %j",
+      (types) => {
+        const project = using(`export * from "./shapes.js";\n`);
+        project.write(
+          "lib/server.ts",
+          `export * from "./shapes.js";\nthrow new Error("only on a server");\n`
+        );
+        const entries = { "./server": "./server.ts", ".": "./index.ts" };
+        project.write("lib/package.json", JSON.stringify({ name: "@acme/lib", exports: entries }));
+        project.write(
+          "app/one.ts",
+          `import { Metres } from "@acme/lib";\nexport type { Metres as Loaded } from "@acme/lib/server";\nexport const one = Metres(1);\n`
+        );
+        const annotation = types && ": Metres";
+        project.write(
+          "app/entry.ts",
+          `${types}import { one } from "./one.js";\nexport const two${annotation} = one.plus(one);\n`
+        );
+        expect(imported(project)).toBe("@acme/lib");
+      }
+    );
+
     it("finds a function that the type's file re-exports with `export *`", () => {
       const project = using(`export * from "./shapes.js";\n`);
       const [declared, methods] = SHAPES.split("export function plus");
