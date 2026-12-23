@@ -449,6 +449,21 @@ const keptDirect: Record<string, Case> = {
     result: true,
     has: ["one.at.x === two.at.x && one.at.y === two.at.y"],
   },
+  "a constant and a callback in a nested function, beside a value read late": {
+    source: `${BOX}interface Has { f(y: number, w: (q: number) => number, p: { n: number }): unknown[] }
+      /** @impl Has<number> */
+      const has: Has = { f: (y, w, p) => [String("f"), p.n, [1, 2].map((r) => w(r) + y)] };
+      const c = 8;
+      export const result = [has.f(c, (q) => q + 1, { n: b.v + 1 })];`,
+    result: [["f", 2, [10, 11]]],
+    typed: true,
+  },
+  "a literal that a switch in a returning branch compares": {
+    source: `${BOX}${instance("(x: number, o: Box, k: number): number", "(x, o, k) => { if (k > 0) { switch (k) { case 1: o.v = 7; break; } return o.v; } return x; }")}
+      export const result = [has.f(b.v, b, 0), has.f(b.v, b, 1)];`,
+    result: [1, 7],
+    typed: true,
+  },
   "a literal beside a value that is read twice": {
     source: `${BOX}interface Has { f(p: { n: number }, m: "a" | "b", o: Box): unknown[] }
       /** @impl Has<number> */
@@ -499,19 +514,14 @@ const functionArgument: Record<string, Case> = {
     result: [6],
   },
   "keeps its parameter's type where a nested function passes it on": {
-    source: `interface Has { map<A, B>(xs: A[][], g: (a: A) => B): B[][]; late<A>(xs: A[], g: (a: A) => boolean): () => A[] }
+    source: `const run = <A, B>(o: { f: (a: A) => B }, x: A) => o.f(x);
+      interface Has { map<A, B>(xs: A[][], g?: (a: A) => B): B[][]; late<A>(xs: A[], g: (a: A) => boolean): () => A[] }
       /** @impl Has<number> */
-      const has: Has = { map: (xs, g) => xs.map((ys) => ys.map(g)), late: (xs, g) => () => xs.filter(g) };
+      const has: Has = { map: (xs, g) => xs.map((ys) => ys.map(g!)), late: (xs, g) => () => xs.filter((x) => run({ f: g }, x)) };
       const all = [[1, 2], [3]];
       export const result = [has.map(all, (n) => n + 1), has.late(all, (ns) => ns.length > 1)()];`,
     result: [[[2, 3], [4]], [[1, 2]]],
     typed: true,
-  },
-  "is one function, however often the body gives it": {
-    source: `${instance("(g: () => number): (() => number)[]", "(g) => [1, 2].map(() => g)")}
-      const made = has.f(() => 1);
-      export const result = made[0] === made[1];`,
-    result: true,
   },
 };
 

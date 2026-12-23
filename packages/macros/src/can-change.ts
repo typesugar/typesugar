@@ -17,6 +17,10 @@ export function constantName(name: ts.Identifier): ts.Identifier {
   return name;
 }
 
+export function isConstantName(e: ts.Node): boolean {
+  return ts.isIdentifier(e) && constantNames.has(e);
+}
+
 /**
  * Can the value of `e`, which has no effect itself, be different after
  * something else has run? Yes for a property, for a variable that isn't
@@ -29,7 +33,7 @@ export function canChange(ctx: MacroContext, e: ts.Node): boolean {
   if (!ts.isIdentifier(e)) {
     return ts.forEachChild(e, (part) => !ts.isTypeNode(part) && canChange(ctx, part)) ?? false;
   }
-  if (constantNames.has(e)) return false;
+  if (isConstantName(e)) return false;
   // An argument that was copied says which name in the source it is.
   const name = ts.getOriginalNode(e);
   if (!ts.isIdentifier(name) || isSyntheticNode(name) || !name.getSourceFile()) return true;

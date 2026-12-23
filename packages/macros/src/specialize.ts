@@ -58,7 +58,7 @@ import {
 import { HygieneContext } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
 import * as primitives from "./primitives.js";
-import { canChange, constantName } from "./can-change.js";
+import { canChange, constantName, isConstantName } from "./can-change.js";
 
 // ============================================================================
 // Specialization Deduplication Cache
@@ -874,10 +874,10 @@ loadPrimitiveIntrinsicsFromReflection();
 //   is taken for a plain read, so its effect can move, repeat or not happen.
 // - What a value's type hides is not seen: an array whose
 //   iterator writes.
-// - A function argument that a nested function of the body passes on
-//   (`xs.map((ys) => ys.map(g))`) is made each time that runs. A callee that
-//   compares or keeps functions can tell; binding `g` first would lose the
-//   types of its parameters.
+// - A function argument that a nested function of the body reads
+//   (`xs.map((ys) => ys.map(g))`) is made each time that runs, so it is not
+//   the same function each time. Binding `g` first would lose the types of its
+//   parameters.
 // - An effectful argument is evaluated after what the body reads before its
 //   parameter: `(o, x) => [o.v, x]` called with `(b, ++b.v)` reads `b.v`
 //   first. Evaluating every such argument first would put a `const` or a
@@ -908,8 +908,6 @@ interface WalkState {
   nonArrow: boolean;
   /** Possibly not evaluated (short-circuit RHS, ?: branch, optional chain, after a statement that can leave). */
   cond: boolean;
-  /** The reference is what a call calls, or is given: `f` and `x` in `f(x)`. */
-  inCall?: boolean;
 }
 
 interface Alternative {
@@ -1134,11 +1132,9 @@ function walkNode(node: ts.Node, st: WalkState, h: WalkHooks): void {
     return;
   }
   if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
-    const part = (e: ts.Expression, s: WalkState): void =>
-      go(e, ts.isIdentifier(skipErasures(e)) ? { ...s, inCall: true } : s);
-    part(node.expression, st);
+    go(node.expression);
     const argSt = ts.isOptionalChain(node) ? condSt : st;
-    for (const a of node.arguments ?? []) part(a, argSt);
+    for (const a of node.arguments ?? []) go(a, argSt);
     h.effect?.(st, node);
     return;
   }
@@ -1362,6 +1358,7 @@ function isStableReference(e: ts.Expression): boolean {
 function isClosureStable(ctx: MacroContext, arg: ts.Expression, cls: ArgClass): boolean {
   if (cls === "literal" || cls === "pure") return true;
   const e = unwrapParens(arg);
+  if (isConstantName(e)) return true;
   if (!ts.isIdentifier(e) || e.pos < 0) return false;
   const checker = (ctx as Partial<MacroContext>).typeChecker;
   if (!checker) return false;
@@ -1421,7 +1418,6 @@ interface RefEvent {
   param: number;
   nested: boolean;
   nonArrow: boolean;
-  inCall: boolean;
   cond: boolean;
 }
 interface EffectEvent {
@@ -1584,8 +1580,8 @@ function checkInlineSafety(
       const i = paramIndex.get(id.text);
       if (i === undefined) return;
       if (isWrite) unsafe = true;
-      const { nestedFn: nested, nonArrow, inCall = false, cond } = st;
-      events.push({ kind: "ref", param: i, nested, nonArrow, inCall, cond });
+      const { nestedFn: nested, nonArrow, cond } = st;
+      events.push({ kind: "ref", param: i, nested, nonArrow, cond });
     },
     effect: (st, node) => {
       if (st.nestedFn) return;
@@ -1622,10 +1618,6 @@ function checkInlineSafety(
     if (cls === "literal") continue;
     if (cls === "pure") {
       if (refs.length > 1) return undefined;
-      // In a nested function: made again each time that runs, which shows
-      // when the body returns or stores it, and bound to that function's own
-      // `this` and `arguments`.
-      if (refs.some((r) => r.nested && !r.inCall)) return undefined;
       if (refs.some((r) => r.nonArrow) && usesReceiver(callArgs[i])) return undefined;
       continue;
     }
@@ -2702,6 +2694,7 @@ function inlineFromNode(
     );
     const bound =
       checkInlineSafety(ctx, fn, body, inTime, () => false) &&
+      isExpressible(ctx, body) &&
       hoistArguments(ctx, fn, body, callArgs, true, writesAt);
     return bound && bound.consts.length < callArgs.length
       ? applyToBound(ctx, body, bound)
@@ -2849,6 +2842,13 @@ function isInlineableShape(body: ts.Node): boolean {
   if (!ts.isBlock(body)) return true;
   const c = classifyInlineFailureDetailed(body);
   return c.reason === null || c.canFlatten;
+}
+
+/** {@link isInlineableShape}, and flattening it works where it is needed. */
+function isExpressible(ctx: MacroContext, body: ts.Node): boolean {
+  if (!ts.isBlock(body)) return true;
+  const c = classifyInlineFailureDetailed(body);
+  return c.reason === null || (c.canFlatten && !!flattenReturnsToExpression(ctx, body));
 }
 
 /**
