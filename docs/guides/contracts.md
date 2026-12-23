@@ -555,7 +555,8 @@ once they are checked: `Vec.from(levels.map((l) => Positive.refine(l)))`.
 
 The prover reads a predicate that is written in the call and only returns an expression. It keeps the check, and learns
 nothing, when the predicate is passed by name or calls a function of yours, `@pure` or not, and when the array is of
-a class that extends `Array`. The type may be an array, a tuple, or one with a brand, such as `Vec` or `NonEmptyArray`.
+a class that extends `Array`. The type may be an array, a tuple, or one that only adds properties to them, such as `Vec`
+or `NonEmptyArray`.
 
 ### What a called function promises
 
@@ -741,10 +742,10 @@ Removed checks, and what each one trusts:
 
 | Source               | Holds because                                                                                                  | Fails when                                                                                                                                                                    |
 | -------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, or JavaScript passed it                                                                                                               |
+| `refined-parameter`  | the value was made by its refinement or by `unsafeRefine`, and cannot have changed (a primitive, or `@frozen`) | it was made by one of the routes below, it is a copy that isn't frozen (see below), or JavaScript passed it                                                                   |
 | `body`               | a branch, an early exit or a check that ran says so                                                            | never, if the prover is right                                                                                                                                                 |
 | `object-state`       | reading a property or an element twice, with nothing run in between, gives the same value                      | the property is a getter behind a type that says it is a field, the object is a `Proxy`, or an array's class has its own iterator behind a type that says it is a plain array |
-| `refined-element`    | the type of a `@frozen` array says that each element was made by a refinement                                  | an element was wrong or missing when the frozen array was made (see below), or was made by one of the routes below                                                            |
+| `refined-element`    | the type of a `@frozen` array says that each element was made by a refinement                                  | an element was wrong or missing when the frozen array was made, the array is a copy that isn't frozen (see below), or an element was made by one of the routes below          |
 | `callee-ensures`     | the check of the function that was called ran, or was proven                                                   | another function ran in its place (see below), what its own proof trusted is wrong, or its package's `.d.ts` doesn't match its code                                           |
 | `custom-rule:<name>` | a rule you registered with `registerAlgebraicRule` says so                                                     | the rule is wrong                                                                                                                                                             |
 | `plugin:<name>`      | a prover you registered with `registerProverPlugin` says so                                                    | the plugin is wrong. It doesn't say which facts it used, so the report lists all it was given                                                                                 |
@@ -829,8 +830,11 @@ A value that was right and has changed:
   and writes to it. A property is the same: `const n: { p: number } = o; n.p = -5`. So is a cast of the object or an
   `any`: `(o as any).p = -5`.
 - **An array that already held something else** when a frozen one was made from it. `Vec.from(positives, 3)` checks the
-  length and not the elements, so it keeps what was written through a wider alias, and the holes of
-  `new Array<Positive>(3)`, whose elements are `undefined`.
+  length and not the elements, so it keeps what was written through a wider alias, and holes, whose elements are
+  `undefined`: those of `new Array<Positive>(3)`, or of an empty array after `ps[1] = p`.
+- **A copy that has a frozen value's type and isn't frozen**: `structuredClone(v)`, `Object.assign([], v)`, or what a
+  function that takes a `T` and returns a `T` makes of it. A write through a wider alias of the copy then changes what
+  its type says. Make the copy with `Vec.from`.
 - **`Object.assign(o, { level: -5 })`**, `Object.defineProperty`, and spreading a `Partial<Config>` whose property is
   `undefined`.
 - **A getter behind a type that calls it a field**, in a [`@frozen`](/guides/contracts-refined#values-that-can-change)

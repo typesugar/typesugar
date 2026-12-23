@@ -25,8 +25,14 @@ import {
 import type { ContractLabelKind } from "../parser/contract-block.js";
 import { callsBuiltin } from "./builtin-calls.js";
 import { CurrentTypes } from "./current-types.js";
-import { elementTypeOf, quantifierCall, rangeCall, takesElement } from "./quantifiers.js";
-import { isArrayOrString, isPrimitive, kindOf, unwrap } from "./values.js";
+import {
+  elementTypeOf,
+  isArrayOrString,
+  quantifierCall,
+  rangeCall,
+  takesElement,
+} from "./quantifiers.js";
+import { isPrimitive, kindOf, unwrap } from "./values.js";
 import { variableOf, type Variables } from "./variables.js";
 
 export interface Changes {
