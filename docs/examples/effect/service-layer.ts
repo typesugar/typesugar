@@ -30,10 +30,10 @@ const GreeterLive = Layer.succeed(GreeterTag, {
 });
 
 // --- Build a program using do-notation with service accessors ---
-// 👀 Check JS Output — let:/yield: compiles to Effect.flatMap/map chains
+// 👀 Check JS Output — seq:/yield: compiles to Effect.flatMap/map chains
 
 const program =
-let: {
+seq: {
   msg  << Greeter.greet("typesugar");
   _    << Logger.info(msg);
   msg2 << Greeter.greet("Effect");

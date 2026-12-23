@@ -42,9 +42,6 @@ afterAll(() => {
   }
 });
 
-// Path to the project root for resolving imports
-const projectRoot = path.resolve(__dirname, "..");
-
 /**
  * Transform source code using the macro transformer.
  * Returns the output and whether transformation succeeded (no comptime call remains).
@@ -72,12 +69,6 @@ function transformSource(source: string): {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     strict: true,
     noEmit: true,
-    baseUrl: projectRoot,
-    paths: {
-      typesugar: ["./src/index.ts"],
-      typesugar: ["./src/index.ts"],
-      "typesugar/*": ["./src/*"],
-    },
   };
 
   const host = ts.createCompilerHost(options);

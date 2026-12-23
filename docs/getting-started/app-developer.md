@@ -4,8 +4,8 @@ You want to use typesugar features directly in your application or library. This
 
 ## Quick Setup
 
-You need Node.js 22.12 or later and TypeScript 5.9 or 6.x. `typescript@latest` is 7.x, which
-[doesn't work](./troubleshooting.md#typescript-7):
+You need Node.js 22.12 or later, and TypeScript 6 or 7. If you have neither, take 6:
+[most editors need it](./troubleshooting.md#typescript-7) to run typesugar.
 
 ```bash
 npm install --save-dev typescript@6
@@ -60,6 +60,7 @@ find tsconfig.json". Add the transformer plugin to it:
 ```
 
 The `language-service` plugin provides IDE support (optional but recommended).
+On TypeScript 7, leave `plugins` out: [it can't run them](./troubleshooting.md#typescript-7).
 
 ### Step 3: Expand macros in your build
 
@@ -159,7 +160,7 @@ const COMPUTED = 5050;
 `@derive()` auto-generates common implementations:
 
 ```typescript
-import { derive, Eq, Clone, Debug, Json } from "typesugar";
+import { Eq, Clone, Debug, Json } from "typesugar";
 // Method syntax is opt-in per file (PEP-052) — without these imports the
 // calls below are left alone and fail at runtime ("user.clone is not a function")
 import "@typesugar/std/syntax/eq"; // .equals()
@@ -167,7 +168,7 @@ import "@typesugar/std/syntax/clone"; // .clone()
 import "@typesugar/std/syntax/debug"; // .debug()
 import "@typesugar/std/syntax/json"; // .toJson() / User.fromJson()
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   constructor(
     public id: number,

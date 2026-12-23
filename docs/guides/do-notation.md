@@ -1,17 +1,11 @@
 # Do-Notation Comprehensions
 
-Typesugar provides two labeled block macros for effect-based programming, with two naming styles:
+Typesugar provides two labeled block macros for effect-based programming:
 
-- **`let:/yield:`** or **`seq:/yield:`** — Sequential (monadic) comprehensions with `flatMap` chains
-- **`par:/yield:`** or **`all:/yield:`** — Parallel (applicative) comprehensions via the `ParCombine` typeclass
+- **`seq:/yield:`** — Sequential (monadic) comprehensions with `flatMap` chains, via the `FlatMap` typeclass
+- **`par:/yield:`** — Parallel (applicative) comprehensions via the `ParCombine` typeclass
 
-Naming convention:
-
-- `seq:` / `par:` — effects-oriented (sequential vs parallel execution)
-- `let:` / `all:` — binding-oriented (let-bindings vs combine-all)
-
-- `let:` / `seq:` use the `FlatMap` typeclass (resolved from instances in scope)
-- `par:` / `all:` use the `ParCombine` typeclass (resolved from instances in scope)
+Both instances are resolved from scope.
 
 ## Importing the labels
 
@@ -21,12 +15,12 @@ The comprehension labels are imported names (PEP-066 §6): they expand only in f
 import "@typesugar/std/syntax/do";
 ```
 
-or one at a time, under a name of your choosing (`let` itself can't be imported under its own name, since `import { let }` is a syntax error in a module):
+or one at a time, under its own name or one of your choosing:
 
 ```typescript
-import { let as doLet } from "@typesugar/std/syntax/do";
+import { seq as step } from "@typesugar/std/syntax/do";
 
-doLet: {
+step: {
   x << [1, 2, 3];
 }
 yield: {
@@ -38,7 +32,7 @@ The continuations (`yield:`, `pure:`) come with their main label. A named import
 
 The imports are removed from the compiled output, so do-notation adds no runtime dependency on `@typesugar/std`. When a comprehension calls one of std's instances (the static-style `Iterable` and `AsyncIterable` ones), the output imports that instance by name.
 
-Without an import the labels are left as ordinary JavaScript and the compiler warns (TS9224: `'let:' matches the letYield macro, but this file does not import it`) with a hint naming the import to add. Ordinary loop labels that happen to collide with a macro label (e.g. `all: for (...)`) are never hijacked and produce no warning.
+Without an import the labels are left as ordinary JavaScript and the compiler warns (TS9224: `'seq:' matches the letYield macro, but this file does not import it`) with a hint naming the import to add. Ordinary loop labels that happen to collide with a macro label (e.g. `par: for (...)`) are never hijacked and produce no warning.
 
 ### Instance Scoping
 
@@ -46,7 +40,7 @@ Instance resolution is scope-based too (no global registry): the `FlatMap`/`ParC
 
 - **Std builtins** (`Array`, `Promise`, `Iterable`, `AsyncIterable`) ride the same marker — `import "@typesugar/std/syntax/do"` activates the labels AND brings their instances into scope, so the common case needs nothing extra.
 - **Effect** — use `import "@typesugar/effect/syntax/do"` instead; one import activates the labels and provides the Effect instances (it re-exports the std builtins too).
-- **fp types** (`Option`, `Either`, `List`, `IO`) — any import from `@typesugar/fp` brings their instances into scope. Their values are erased (`Some(10)` is just `10` at runtime), so `let:` over them compiles to static calls on the instance (`flatMapOption.flatMap(10, …)`), and the instance import is added for you. `par:` works too: with no `ParCombine` instance in scope, the independent binds are chained through the same instance (`flatMapEitherInstance.flatMap(Right(1), a => flatMapEitherInstance.map(Right(2), b => a + b))`). `||`/`??` fallbacks work for `Option` and `Either`, whose instances declare `orElse=`; `List` and `IO` reject them with a compile error.
+- **fp types** (`Option`, `Either`, `List`, `IO`) — any import from `@typesugar/fp` brings their instances into scope. Their values are erased (`Some(10)` is just `10` at runtime), so `seq:` over them compiles to static calls on the instance (`flatMapOption.flatMap(10, …)`), and the instance import is added for you. `par:` works too: with no `ParCombine` instance in scope, the independent binds are chained through the same instance (`flatMapEitherInstance.flatMap(Right(1), a => flatMapEitherInstance.map(Right(2), b => a + b))`). `||`/`??` fallbacks work for `Option` and `Either`, whose instances declare `orElse=`; `List` and `IO` reject them with a compile error.
 - **Custom monads** — see [Custom Types](#custom-types) below.
 
 If a comprehension's type has no instance in scope, the compiler errors (TS9225: `No FlatMap instance for 'X' is in scope`) with a hint naming the import to add.
@@ -54,11 +48,11 @@ If a comprehension's type has no instance in scope, the compiler errors (TS9225:
 ## Quick Start
 
 ```typescript
-import "@typesugar/std/syntax/do"; // the let:/seq:/par:/all: labels
+import "@typesugar/std/syntax/do"; // the seq: and par: labels
 import { Option, Some, None } from "@typesugar/fp";
 
 // Sequential: each binding can depend on previous bindings
-const sum = let: {
+const sum = seq: {
   x << Some(10);
   y << Some(x * 2); // Uses x
 }
@@ -78,14 +72,14 @@ yield: ({ user, config, posts });
 // All three run concurrently via Promise.all; page is a Promise
 ```
 
-## The `let:/yield:` Macro
+## The `seq:/yield:` Macro
 
 ### Basic Binding
 
 The `<<` operator binds the result of a monadic expression:
 
 ```typescript
-let: {
+seq: {
   a << Some(10);
   b << Some(20);
   c << Some(30);
@@ -110,7 +104,7 @@ For a type with methods, such as `Array` or `Promise`, the output uses them dire
 Later bindings can reference earlier bindings:
 
 ```typescript
-let: {
+seq: {
   user << fetchUser(id);
   posts << fetchPosts(user.id); // Uses user
 }
@@ -122,7 +116,7 @@ yield: ({ user, posts });
 Filter values with `if` statements. Guards need an empty value to filter with, so they work for `Array`, `Iterable` and `AsyncIterable` comprehensions; on any other type (Promise, Option, Effect, …) a guard is a compile error:
 
 ```typescript
-let: {
+seq: {
   x << [1, 2, 3, 4, 5];
   if (x % 2 === 0) {
   } // Keep only even numbers
@@ -146,7 +140,7 @@ Provide a fallback effect when the primary effect fails. Both operators mean the
 
 ```typescript
 // loadConfig, defaultConfig and parseValue return Promises
-const value = let: {
+const value = seq: {
   config << loadConfig() || defaultConfig(); // Fallback on rejection
   value << parseValue(config);
 }
@@ -171,7 +165,7 @@ Other types use the method named by `orElse=` in their instance's [`@do-methods`
 Execute an effect for side effects without using its result:
 
 ```typescript
-let: {
+seq: {
   _ << log("Starting...");
   x << computation();
   _ << log("Done!");
@@ -186,7 +180,7 @@ yield: {
 Compute a pure value without unwrapping an effect:
 
 ```typescript
-let: {
+seq: {
   x << Some(10);
   doubled = x * 2; // Pure computation, no flatMap
   y << Some(doubled);
@@ -209,7 +203,7 @@ flatMapOption.flatMap(10, (x) => ((doubled) => flatMapOption.map(doubled, (y) =>
 Omit `yield:` to return the last binding's effect directly:
 
 ```typescript
-let: {
+seq: {
   a << Some(10);
   b << Some(20);
 }
@@ -220,16 +214,16 @@ Nothing may follow the last binding in this form — a guard, pure map or `par:`
 
 ### Using the Result
 
-A comprehension's value can be used in these positions. Every form works in every position: `let:`/`seq:`, `par:`/`all:`, a `let:` with a leading or nested `par:` group, a `||`/`??` fallback on any bind (the first one included), and `yield: <expr>`, `yield: { <expr> }` or an implicit yield.
+A comprehension's value can be used in these positions. Every form works in every position: `seq:`, `par:`, a `seq:` with a leading or nested `par:` group, a `||`/`??` fallback on any bind (the first one included), and `yield: <expr>`, `yield: { <expr> }` or an implicit yield.
 
 | Position                    | Example                                              | Value                          |
 | --------------------------- | ---------------------------------------------------- | ------------------------------ |
-| `const` / `let` declaration | `const r = let: { … } yield: …` (module or function) | Bound to `r`                   |
+| `const` / `let` declaration | `const r = seq: { … } yield: …` (module or function) | Bound to `r`                   |
 | `return`                    | `return par: { … } yield: …`                         | Returned                       |
-| Arrow body                  | `const f = () =>` then `let: { … }` on the next line | Returned from `f`              |
-| `export default`            | `export default let: { … } yield: …`                 | The module's default export    |
-| Inside an expression        | `await let: { … } yield: …`, `f(x, let: { … } …)`    | Used in place                  |
-| Statement on its own        | `let: { … } yield: …`                                | Discarded, with warning TS9222 |
+| Arrow body                  | `const f = () =>` then `seq: { … }` on the next line | Returned from `f`              |
+| `export default`            | `export default seq: { … } yield: …`                 | The module's default export    |
+| Inside an expression        | `await seq: { … } yield: …`, `f(x, seq: { … } …)`    | Used in place                  |
+| Statement on its own        | `seq: { … } yield: …`                                | Discarded, with warning TS9222 |
 
 In a `const` or `export default`, the output is the chain itself (`const r = p.then(…)`), with no temporary variable.
 
@@ -237,14 +231,14 @@ A comprehension on its own with a `yield:` needs braces after `if (c)`, `else`, 
 
 "Inside an expression" covers arguments, array elements, operands, `await`, property values, template spans, JSX expressions and conditions. Two limits apply there:
 
-- After `?` or `:` of a conditional, `let: {` is ordinary JavaScript, so add parentheses: `ok ? (let: { … } yield: …) : none`.
-- `yield: <expr>` takes everything up to the next comma or closing bracket. To use the result as an operand, write the braces or add parentheses: `(let: { … } yield: x).length`.
+- After `?` or `:` of a conditional, `seq: {` is ordinary JavaScript, so add parentheses: `ok ? (seq: { … } yield: …) : none`.
+- `yield: <expr>` takes everything up to the next comma or closing bracket. To use the result as an operand, write the braces or add parentheses: `(seq: { … } yield: x).length`.
 
-All positions except a `const` or a statement on its own are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => let: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead. The in-browser `@typesugar/playground` package can't either.
+All positions except a `const` or a statement on its own are rewritten as text before TypeScript parses the file. The bundler plugins (unplugin-typesugar) and `typesugar build`, `check`, `watch` and `expand` all do this. ts-patch's `tsc` can't: it hands typesugar a program that is already parsed, where `(id) => seq: { … }` is a syntax error. With ts-patch, build code that uses these positions with `typesugar build` or a bundler plugin instead. The in-browser `@typesugar/playground` package can't either.
 
 ### Type Checking
 
-`typesugar check` and `typesugar build` type-check the code as you wrote it, where a comprehension is not valid TypeScript. They hide exactly the errors its own syntax causes, in any position: the `let:`/`yield:` labels (`let` and `yield` are reserved words in strict code), each bind's `<<`, and a bound name where the expansion declares it (at its step, in later steps, in `yield:`). The editor shows none of these either: the language-service plugin checks the expanded code.
+`typesugar check` and `typesugar build` type-check the code as you wrote it, where a comprehension is not valid TypeScript. They hide exactly the errors its own syntax causes, in any position: the `seq:`/`yield:` labels (`yield` is a reserved word in strict code), each bind's `<<`, and a bound name where the expansion declares it (at its step, in later steps, in `yield:`). The editor shows none of these either: the language-service plugin checks the expanded code.
 
 Everything else in a step is still reported, at the line you wrote: an unknown name, a wrong argument (`fetchAge(42)` for a `string` parameter), a bound name used before the step that binds it, by another binding in the same `par:` group, or outside the comprehension.
 
@@ -252,7 +246,7 @@ Before expansion a bound name has no type, so the code as written can't type-che
 
 ```typescript
 const describe = (id: number) =>
-  let: {
+  seq: {
     user << fetchUser(id);
     age << fetchAge(user.nme); // error: Property 'nme' does not exist … Did you mean 'name'?
   }
@@ -282,7 +276,7 @@ Inside a block, the parentheses are needed: `yield: { { name, age } }` is a nest
 
 For independent operations that can run in parallel.
 
-### Why Use `par:` Instead of `let:`?
+### Why Use `par:` Instead of `seq:`?
 
 1. **Parallel execution**: For Promises, `par:` emits `Promise.all([...])`, running all effects concurrently
 2. **Error accumulation**: For Validation types, `par:` collects ALL errors instead of short-circuiting on the first
@@ -332,7 +326,7 @@ Promise.all([fetchUser(id), loadConfig(), fetchPosts()]).then(([user, config, po
 **Parallel execution visualized:**
 
 ```
-Sequential (let:):    [--fetchUser--][--loadConfig--][--fetchPosts--] = 300ms total
+Sequential (seq:):    [--fetchUser--][--loadConfig--][--fetchPosts--] = 300ms total
 Parallel (par:):      [--fetchUser--]
                       [--loadConfig--]
                       [--fetchPosts--]                                = 100ms total
@@ -340,7 +334,7 @@ Parallel (par:):      [--fetchUser--]
 
 ### Error Accumulation with Validation
 
-Unlike monadic `let:` which stops at the first error, applicative `par:` collects all errors:
+Unlike monadic `seq:` which stops at the first error, applicative `par:` collects all errors:
 
 ```typescript
 // Using a Validation type that accumulates errors
@@ -367,7 +361,7 @@ The macro reports helpful errors:
 par: {
   x << getX();
   if (x > 0) {
-  } // Error: par: blocks do not support guards. Use let: for sequential bindings.
+  } // Error: par: blocks do not support guards (if). Use seq: for monadic comprehensions with guards.
 }
 ```
 
@@ -378,52 +372,15 @@ The macro catches dependencies at compile time:
 ```typescript
 par: {
   user << fetchUser(id);
-  posts << fetchPosts(user.id); // Error: 'posts' references 'user' from a previous binding.
-} //        Use let: for sequential/dependent bindings.
-```
-
-## Aliases: `seq:` and `all:`
-
-`seq:` is an alias for `let:`; `all:` is an alias for `par:`. Use whichever style fits your code:
-
-```typescript
-// Same effect — choose based on preference
-seq: {
-  x << Some(1);
-  y << Some(x * 2);
-}
-yield: {
-  x + y;
-}
-
-// Equivalent to:
-let: {
-  x << Some(1);
-  y << Some(x * 2);
-}
-yield: {
-  x + y;
+  // Error: par: bindings must be independent, but 'posts' references 'user' from a previous binding.
+  // Use seq: for sequential/dependent bindings.
+  posts << fetchPosts(user.id);
 }
 ```
 
-```typescript
-all: {
-  user << fetchUser(id);
-  config << loadConfig();
-}
-yield: ({ user, config });
+## Nesting: `par:` Inside `seq:`
 
-// Equivalent to:
-par: {
-  user << fetchUser(id);
-  config << loadConfig();
-}
-yield: ({ user, config });
-```
-
-## Nesting: `par:` / `all:` Inside `let:` / `seq:`
-
-You can nest `par:` / `all:` blocks inside `let:` / `seq:` for mixed sequential and parallel flows. Bindings from the inner block are in scope for the rest of the outer block. The group is joined with the type's `ParCombine` (`Promise.all`, `Effect.all`, the Array/Iterable cartesian product, or `.map().ap()`), then continued like a single bind — with `flatMap` when more bindings follow, so the result is never nested:
+You can nest `par:` blocks inside `seq:` for mixed sequential and parallel flows. Bindings from the inner block are in scope for the rest of the outer block. The group is joined with the type's `ParCombine` (`Promise.all`, `Effect.all`, the Array/Iterable cartesian product, or `.map().ap()`), then continued like a single bind — with `flatMap` when more bindings follow, so the result is never nested:
 
 ```typescript
 seq: {
@@ -453,7 +410,7 @@ loadConfig().then((config) =>
 
 ## Supported Types
 
-### let: (FlatMap typeclass)
+### seq: (FlatMap typeclass)
 
 Built-in `FlatMap` instances:
 
@@ -503,7 +460,7 @@ yield: ({ users, events });
 
 Instance resolution is scope-based (PEP-052): declare a `FlatMap` instance with an `@impl` JSDoc tag on a const, and it's usable in any file that has it in scope — declared locally, or exported by a module the file imports. There is no registration call.
 
-### FlatMap (for let:)
+### FlatMap (for seq:)
 
 Declare an `@impl FlatMap<Type>` instance for custom monadic types:
 
@@ -531,7 +488,7 @@ export const flatMapTask = {
 
 // Now works with do-notation — in this file, or in any file that
 // imports the module exporting flatMapTask
-let: {
+seq: {
   x << new Task(() => Promise.resolve(10));
   y << new Task(() => Promise.resolve(20));
 }
@@ -560,7 +517,7 @@ export const flatMapMyMonad = {
   flatMap: (ma: MyMonad<unknown>, f: (a: unknown) => MyMonad<unknown>) => ma.chain(f),
 };
 
-// let: over MyMonad now emits .chain(...) / .transform(...) calls
+// seq: over MyMonad now emits .chain(...) / .transform(...) calls
 ```
 
 `@do-methods` takes whitespace-separated `key=value` pairs:
@@ -584,7 +541,7 @@ For example, the built-in Effect instance is declared as:
 export const flatMapEffect = { ... };
 ```
 
-so `let:` over Effect emits static calls `Effect.flatMap(fa, f)` (preserving E/R type inference) instead of receiver methods.
+so `seq:` over Effect emits static calls `Effect.flatMap(fa, f)` (preserving E/R type inference) instead of receiver methods.
 
 ### ParCombine (for par:)
 
@@ -615,7 +572,7 @@ This is how the built-in instances achieve zero-cost output: `par:` over Promise
 
 The comprehension macros infer the type constructor ("brand") of the effect expressions, then resolve the `FlatMap`/`ParCombine` instance from scope:
 
-1. **Local scope** — top-level `@impl`/`@instance` declarations in the current file (exported or not).
+1. **Local scope** — top-level `@impl` declarations in the current file (exported or not).
 2. **Imported modules** — exports of every module the file imports (side-effect imports and re-exports included), scanned for `@impl` tags and `FlatMap<...>`-typed annotations.
 
 A local instance wins over an imported one, and an instance whose brand is spelled exactly (`FlatMap<Box>`) wins over the `BoxF`/`_BoxTag` naming conventions. When no instance carries the brand's name, an instance whose declared type is made of the same classes or interfaces serves it: with `@impl FlatMap<Result>` for `type Result<T, E> = Ok<T, E> | Err<T, E>`, a first bind typed `Ok<…>`, `Err<…>`, or an alias of `Result` resolves to it, and an unrelated type that only shares a name doesn't. Two instances at the same level (two local ones, or two imported modules that both provide one) are an error naming both, never a pick by import order. The resolved instance's `@do-methods` metadata drives code emission. If no instance is in scope, the macro reports error TS9225 (`No FlatMap instance for 'X' is in scope`) with a hint naming the import to add. There is no process-global registry — resolution is per-file, driven entirely by what the file imports.
@@ -633,7 +590,7 @@ fetchUser(id).then((user) =>
 );
 
 // With do-notation:
-let: {
+seq: {
   user << fetchUser(id);
   posts << fetchPosts(user.id);
   comments << fetchComments(posts[0].id);
@@ -682,10 +639,10 @@ yield: ({ name: n, email: e, age: a });
 
 ### Do
 
-- Use `let:` for sequential operations where each step depends on previous results
+- Use `seq:` for sequential operations where each step depends on previous results
 - Use `par:` for independent operations that can run concurrently
-- Use guards (`if`) in `let:` for filtering
-- Use fallbacks (`||`/`??`) in `let:` for error recovery
+- Use guards (`if`) in `seq:` for filtering
+- Use fallbacks (`||`/`??`) in `seq:` for error recovery
 - Wrap object literals in parentheses in `yield:`
 
 ### Don't
@@ -693,19 +650,28 @@ yield: ({ name: n, email: e, age: a });
 - Mix different monadic types in the same block
 - Use `par:` when operations depend on each other
 - Use guards or fallbacks in `par:` blocks
-- Forget that `let:` short-circuits on failure
+- Forget that `seq:` short-circuits on failure
 
 ## Type Inference
 
 Types flow through comprehensions:
 
 ```typescript
-let: {
+seq: {
   x << Some(42); // x: number
   y << Some("hello"); // y: string
 }
 yield: ({ x, y }); // { x: number; y: string }
 // Result: Option<{ x: number; y: string }>
+```
+
+A later comprehension can bind the result of `const r = seq: { … }`, in the same file or in one that imports `r`. Anywhere else (a function's result, a property, an array element, a `let` variable), write the type of the value you will bind; without it, the later comprehension is an error:
+
+```typescript
+const load = (id: number): Promise<User> =>
+  seq: { user << fetchUser(id) } yield: { user };
+
+const name = seq: { user << load(1) } yield: { user.name };
 ```
 
 ## See Also

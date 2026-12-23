@@ -248,22 +248,26 @@ interface UserProfile {
 
 TypeScript doesn't know the generated constant: `tsc`, `typesugar check` and the editor report TS2304 ("Cannot find name") where your code uses it. To use the schema in checked code, declare it yourself with [`codecSchema`](#naming-the-schema-and-computed-defaults).
 
-On a class, decorators do the same:
+The tags work the same on a class, and `/** @codec({ version: 3 }) */` is `/** @codec(3) */`.
+
+`codec`, `since`, `removed`, `renamed` and `defaultValue` are not exported from any module: the transformer recognizes them by name.
+
+A tag's arguments are literals. For a default that isn't one, use
+[`codecSchema`](#naming-the-schema-and-computed-defaults) or, on a class member, a decorator:
 
 ```typescript
-@codec(3) // or @codec({ version: 3 })
-class UserProfile {
-  name!: string;
-  @since(2) @defaultValue("") email!: string;
-  @since(3) @defaultValue({}) preferences!: object;
-  @removed(3) legacyField?: string;
+/** @codec(2) */
+class Session {
+  id!: string;
+  /** @since(2) */
+  @defaultValue(new Date())
+  startedAt!: Date;
 }
 ```
 
-`codec`, `since`, `removed`, `renamed` and `defaultValue` are not exported from any module: the transformer recognizes them by name and removes the decorators. Plain `tsc` therefore reports TS2304 on each decorator. It accepts the tags.
+The decorator accepts any expression and emits it as written. The transformer removes it; plain `tsc` reports
+TS2304 on it, and accepts the tags.
 
-`@since`, `@removed` and `@renamed` need literal arguments. In a tag, so does
-`@defaultValue`; the decorator accepts any expression and emits it as written.
 Without parentheses, a field's `@since 1.4` or `@defaultValue the light theme` is
 documentation and changes nothing. `@since 2`, a whole number alone on the line, is an error, because
 it reads as a forgotten `@since(2)`. For `@codec`, words alone mean version 1; text on its line that starts with a
@@ -278,7 +282,7 @@ Start the comment's line with the annotation, or put it directly after another o
 doesn't attach a comment that follows the `{` on the same line, so its annotations are ignored without one.
 
 A field has at most one annotation of each kind, and a type one `@codec`. A
-second one, as a tag or a decorator, is an error.
+second one, as a tag or a `@defaultValue` decorator, is an error.
 
 Optional properties (`x?: T`) are recorded as `optional: true`,
 and `Date` / `bigint` properties get the `"date"` / `"bigint"` types.
@@ -310,7 +314,7 @@ allow it: only `typesugar check --check=expanded` reports that. A default for a 
 
 `@codec` also:
 
-- includes inherited fields, with the annotations their base class gives them. A package's `.d.ts` file keeps the tags but not the decorators. A decorator's default inherited from another file can only use literals, globals and names it declares itself.
+- includes inherited fields, with the annotations their base class gives them. A package's `.d.ts` file keeps the tags but not a `@defaultValue` decorator. A decorator's default inherited from another file can only use literals, globals and names it declares itself.
 - marks a field `optional` when its type admits `undefined`, or is `any` or `unknown`.
 - reports an error for a `private` or `protected` field, which would otherwise be written to the data. Name it `#field` to leave it out.
 - reports an error when a value of this file called `<Name>Schema`, the constant it generates, is already in scope.

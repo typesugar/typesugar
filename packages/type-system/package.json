@@ -60,10 +60,8 @@
     "hkt"
   ],
   "dependencies": {
-    "@typesugar/core": "workspace:*"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
+    "@typesugar/core": "workspace:*",
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "files": [
     "dist",

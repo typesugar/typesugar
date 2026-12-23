@@ -60,6 +60,15 @@ import {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
+import {
+  instanceArgumentFits,
+  sameTypeArgument,
+  withDefaultArguments,
+  typeclassArguments,
+  typeParameterUses,
+  type TypeParameterUses,
+  type WantedArgument,
+} from "./type-arguments.js";
 
 // ============================================================================
 // Types
@@ -91,6 +100,8 @@ export interface ResolvedInstance {
    * a tie between structurally identical types (see {@link pickResult}).
    */
   sameTypeIdentity?: boolean;
+  /** The type the instance is declared for ({@link ScannedInstance.forType}). */
+  instanceType?: ts.Type;
   /** The declaration the instance comes from ({@link ScannedInstance.origin}). */
   origin?: ts.Node;
   /**
@@ -1456,6 +1467,7 @@ function filterMatches(
       source,
       importSpecifier,
       sameTypeIdentity,
+      instanceType: inst.forType,
       origin: inst.origin,
     });
   }
@@ -1464,39 +1476,173 @@ function filterMatches(
 }
 
 /**
- * Name-based lookup for code that will EMIT a reference to the instance
- * (implicits' fallback when no concrete `ts.Type` is available). Unlike
- * {@link findInstanceInScopeByName}, an imported module's NON-exported
- * declarations are never returned — a bare reference to one from another
- * file is a ReferenceError at runtime — and the module specifier is returned
- * so the caller can import a module-scan hit.
+ * The in-scope instance of `tc` applied to the `wanted` arguments. For a
+ * typeclass with one type parameter, only among the instances {@link
+ * resolveInstance} can't compare: the scanner has no type for a tag that is
+ * more than a name. `ambiguous` (reported) when two fit equally well.
  *
- * Registry shape (CLAUDE.md "Resolving things a macro just generated"): this
- * goes through {@link findScannedInScope}, which reads the live same-pass
- * `getSynthesized` side-table for the local file in addition to the
- * pass-start scan, so a `@derive` companion generated earlier in the same
- * pass is visible.
+ * One whose arguments are the wanted types is preferred to one that only
+ * serves for them ({@link instanceArgumentFits}). `unread` are the instances
+ * that would need a type annotation to be compared. `target` is the type of
+ * the parameter to fill.
+ *
+ * Shape (CLAUDE.md "Resolving things a macro just generated"): through
+ * {@link findScannedInScope}, which reads the live same-pass table too.
  */
-export function findEmittableInstanceByName(
+export function findInstanceForArguments(
   ctx: MacroContext,
-  tc: TypeclassArg,
-  typeName: string,
-  scanner: InstanceScanner = defaultScanner,
-  /** Where to report two in-scope instances as ambiguous (then none is returned). */
-  at?: ts.Node
-): { exportName: string; modulePath?: string; specifier?: string } | undefined {
-  const ref = typeclassRefOf(tc);
-  const tcName = ref.name;
-  const match = (inst: ScannedInstance): boolean =>
-    isSameTypeclass(inst, ref) && baseTypeName(inst.forTypeString) === typeName;
-  const hit = findScannedInScope(ctx, match, scanner, /* includeNonExportedImports */ false);
+  tc: TypeclassRef,
+  wanted: readonly WantedArgument[],
+  at: ts.Node,
+  target?: ts.Type
+): {
+  found?: { readonly name: string; reference(): ts.Expression };
+  ambiguous?: true;
+  unread: readonly ScannedInstance[];
+} {
+  const checker = ctx.typeChecker;
+  const unread = new Set<ScannedInstance>();
+  const readers = new Map<ScannedInstance, InstanceArguments | undefined>();
+  const argumentsOf = (inst: ScannedInstance): InstanceArguments | undefined => {
+    if (!readers.has(inst)) {
+      readers.set(inst, instanceArguments(checker, tc, inst, wanted.length, target));
+    }
+    return readers.get(inst);
+  };
+  const find = (types: readonly WantedArgument[], exact: boolean) => {
+    const hit = findScannedInScope(ctx, (inst) => {
+      if (!isSameTypeclass(inst, tc) || (inst.forType && types.length === 1)) return false;
+      const own = argumentsOf(inst);
+      if (!own) return false;
+      const fits = (type: WantedArgument, i: number) =>
+        instanceArgumentFits(checker, own.read[i], () => own.uses()[i], type, {
+          exact,
+          first: i === 0,
+        });
+      const missing = types.flatMap((type, i) => (fits(type, i) ? [] : [i]));
+      // Its members could be this type's, but only its tag says whether they are.
+      const maybe = (i: number) =>
+        own.read[i].length === 0 &&
+        own.uses()[i]?.seen.every(({ type: use }) => {
+          const { type } = types[i];
+          return (
+            !use ||
+            !type ||
+            checker.isTypeAssignableTo(type, use) ||
+            checker.isTypeAssignableTo(use, type)
+          );
+        });
+      if (missing.every(maybe)) unread.add(inst);
+      return missing.length === 0;
+    });
+    // Another module's non-exported instances can't be named from here.
+    const { exported } = (isAmbiguous(hit) ? hit.ambiguous[0] : hit) ?? {};
+    return exported === false ? undefined : hit;
+  };
+  // A literal argument infers a literal type, which instances rarely name. An
+  // open type is not widened: an instance for "b" doesn't give an "a".
+  const widened = wanted.map(({ type, by }) => ({
+    type: type && by !== "nothing" ? checker.getBaseTypeOfLiteralType(type) : type,
+    by,
+  }));
+  const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);
+  if (!hit) return { unread: [...unread] };
   if (isAmbiguous(hit)) {
-    reportAmbiguousScopeHits(ctx, at, tcName, typeName, hit.ambiguous);
-    return undefined;
+    const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
+    reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
+    return { ambiguous: true, unread: [] };
   }
-  return hit
-    ? { exportName: hit.instance.exportName, modulePath: hit.modulePath, specifier: hit.specifier }
-    : undefined;
+  const { exportName } = hit.instance;
+  const reference = () =>
+    hit.specifier
+      ? buildImportedReference(ctx, exportName, hit.specifier)
+      : buildModuleReferenceAt(ctx, exportName, at);
+  return { found: { name: exportName, reference }, unread: [] };
+}
+
+/**
+ * `found` without the instances for a type other than `type`: a smaller one
+ * (`{ n: number }` for `{ n: number; by?: string }`) would leave a part of the
+ * value out. Another declaration of exactly the same fields is no such type.
+ * `near` are the names of those left out.
+ */
+export function onlyForSameType(
+  ctx: MacroContext,
+  type: ts.Type,
+  found: ResolvedInstance | AmbiguousInstances
+): { readonly result: ResolutionResult; readonly near: readonly ResolvedInstance[] } {
+  const checker = ctx.typeChecker;
+  const isSame = ({ instanceType: own }: ResolvedInstance): boolean =>
+    own !== undefined &&
+    (sameTypeArgument(checker, own, type, { byFields: true }) ||
+      isDefaultInstantiation(checker, type, own, scanWarnings(ctx)) ||
+      isDefaultInstantiation(checker, own, type, scanWarnings(ctx)));
+  const all = found.kind === "ambiguous" ? found.candidates : [found];
+  const same = all.filter(isSame);
+  return {
+    result: same.length > 1 ? { ...found, kind: "ambiguous", candidates: same } : same[0],
+    near: all.filter((r) => !same.includes(r)),
+  };
+}
+
+/** What is known of the types an instance's typeclass is applied to. */
+interface InstanceArguments {
+  /** For each argument, the types that the tag and the annotation give. */
+  readonly read: readonly (readonly ts.Type[])[];
+  /** For each argument, how the instance's members use it ({@link typeParameterUses}). */
+  uses(): readonly TypeParameterUses[];
+}
+
+/** Undefined for an instance of a typeclass with another number of type parameters. */
+function instanceArguments(
+  checker: ts.TypeChecker,
+  tc: TypeclassRef,
+  { forType, tagArguments, origin }: ScannedInstance,
+  count: number,
+  target: ts.Type | undefined
+): InstanceArguments | undefined {
+  const value = origin && !isSyntheticNode(origin) ? checker.getTypeAtLocation(origin) : undefined;
+  const annotated = value ? typeclassArguments(checker, value, tc) : [];
+  const written = tagArguments ?? (forType ? [forType] : undefined);
+  if (!written) return undefined;
+  const all =
+    annotated.length === count && written.length < count
+      ? written
+      : withDefaultArguments(checker, tc, written, count);
+  if (!all) return undefined;
+  let uses: readonly TypeParameterUses[] | undefined;
+  return {
+    read: Array.from({ length: count }, (_, i) =>
+      [all[i], annotated[i]].filter((t): t is ts.Type => t !== undefined)
+    ),
+    uses: () => (uses ??= typeParameterUses(checker, tc, value, target)),
+  };
+}
+
+/**
+ * Do the second and later type arguments of `resolved`, which was found by its
+ * first, serve for `rest`? Yes when its declaration doesn't give them.
+ */
+export function restArgumentsFit(
+  ctx: Pick<MacroContext, "typeChecker">,
+  tc: TypeclassRef,
+  { origin }: ResolvedInstance,
+  rest: readonly WantedArgument[],
+  target: ts.Type | undefined
+): boolean {
+  const checker = ctx.typeChecker;
+  if (rest.length === 0 || !origin || isSyntheticNode(origin)) return true;
+  const value = checker.getTypeAtLocation(origin);
+  const [, ...own] = typeclassArguments(checker, value, tc);
+  const uses = () => typeParameterUses(checker, tc, value, target);
+  return own.every(
+    (type, i) =>
+      !rest[i] ||
+      instanceArgumentFits(checker, [type], () => uses()[i + 1], rest[i], {
+        exact: false,
+        first: false,
+      })
+  );
 }
 
 /**
@@ -1631,33 +1777,29 @@ function baseTypeName(s: string): string {
 /**
  * Shared scope walk for the name-based lookups: local file (incl.
  * non-exported `@impl` values) first, then every imported module (re-exports
- * followed by the scanner), then — unless `includeNonExportedImports` is
- * false — the non-exported top-level declarations of imported modules that
- * export no match. Returns the one instance satisfying `match` at the first
- * stage that has any, or `{ ambiguous }` when that stage has two distinct
+ * followed by the scanner), then the non-exported top-level declarations of
+ * imported modules that export no match. Returns the one instance satisfying
+ * `match` at the first stage that has any, or `{ ambiguous }` when that stage has two distinct
  * ones: the same rule as `resolveInstance` (local beats imported; two
  * imports are ambiguous, never "first import wins").
  *
  * Non-exported visibility: a value need not be exported for a reference to
  * it to be ordinary, valid TypeScript — `export const Point = { Numeric:
  * numericPoint }` makes `Point.Numeric` reachable from any importer whether
- * or not `numericPoint` itself is exported (PEP-053 Wave 2 gap 6). Code that
- * will emit a bare reference to the instance (findEmittableInstanceByName)
- * turns that off, since another module's non-exported member is not
- * referenceable from here.
+ * or not `numericPoint` itself is exported (PEP-053 Wave 2 gap 6). A bare
+ * reference to one from here would not be bound, so a caller never emits it.
  */
 function findScannedInScope(
   ctx: MacroContext,
   match: (inst: ScannedInstance) => boolean,
-  scanner: InstanceScanner = defaultScanner,
-  includeNonExportedImports = true
+  scanner: InstanceScanner = defaultScanner
 ): ScopeHit | { ambiguous: ScopeHit[] } | undefined {
   // A `derived<TC<T>>()` const whose derivation failed is the un-expanded
   // stub, not an instance: dropped here exactly as resolveInstance drops it
   // (dropFailedDerivations, which reads the live per-program outcome
   // registry the `derived` macro writes), so every consumer of this walk
-  // (implicit()'s by-name fallback, companion-path extraction, do-notation)
-  // agrees with the type-based resolver.
+  // (companion-path extraction, do-notation) agrees with the type-based
+  // resolver.
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
     dropFailedDerivations(ctx, scanned.filter(match));
   // Local file (includes non-exported @impl/@instance values). Also check
@@ -1702,7 +1844,7 @@ function findScannedInScope(
       )
     );
     for (const instance of exported) exportedHits.push({ instance, ...at, exported: true });
-    if (exported.length === 0 && includeNonExportedImports) {
+    if (exported.length === 0) {
       const own = live(
         scanner.scanLocalFile(ctx.typeChecker, moduleSourceFile, ctx.program, scanWarnings(ctx))
       );
@@ -1835,7 +1977,10 @@ export interface ResolvedDoNotationInstance {
 // cached too (null) — the miss path is the expensive one (full import walk).
 const doNotationResolutionCache = new WeakMap<
   ts.Program,
-  Map<string, ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | null>
+  Map<
+    string,
+    Map<ts.Type | undefined, ResolvedDoNotationInstance | { ambiguous: ScopeHit[] } | null>
+  >
 >();
 
 export function resolveDoNotationInstance(
@@ -1898,17 +2043,17 @@ function resolveDoNotationInstanceCached(
     cache = new Map();
     doNotationResolutionCache.set(ctx.program, cache);
   }
-  // The type-based match depends on the bind's type too; a type's id is
-  // unique within its program, which keys the cache already.
-  const typeId = valueType ? (valueType as { id?: number }).id : undefined;
   // The typeclass is keyed by its declaration when it has one (a per-program
   // id, like the type's), else by (module, name).
   const tcKey = tc.symbol ? typeclassCacheKey(tc) : `${tc.module ?? ""}:${tc.name}`;
-  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}:${typeId ?? ""}`;
-  const cached = cache.get(cacheKey);
+  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}`;
+  // The type-based match depends on the bind's type too: by identity.
+  let byType = cache.get(cacheKey);
+  if (!byType) cache.set(cacheKey, (byType = new Map()));
+  const cached = byType.get(valueType);
   if (cached !== undefined) return cached ?? undefined;
   const result = resolveDoNotationInstanceUncached(ctx, tc, brand, scanner, valueType);
-  cache.set(cacheKey, result ?? null);
+  byType.set(valueType, result ?? null);
   return result;
 }
 

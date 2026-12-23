@@ -12,8 +12,9 @@ import * as path from "path";
 import * as readline from "readline";
 import * as ts from "typescript";
 import { config as typesugarConfig } from "@typesugar/core";
+import { createProjectHost } from "./project-typescript.js";
 import { readTsConfig } from "./tsconfig-utils.js";
-import { collectImportedModules, scanMacroPackages } from "./macro-loader.js";
+import { collectImportedModules, describeMacroPackage, scanMacroPackages } from "./macro-loader.js";
 import { writeApprovedMacroPackages } from "./config-writer.js";
 
 export interface ApproveMacrosOptions {
@@ -68,7 +69,8 @@ export async function runApproveMacros(options: ApproveMacrosOptions): Promise<v
   }
 
   const parsed = readTsConfig(options.project);
-  const program = ts.createProgram(parsed.fileNames, parsed.options);
+  const host = createProjectHost(parsed.options);
+  const program = ts.createProgram(parsed.fileNames, parsed.options, host);
   const importedModules = collectImportedModules(program);
 
   if (options.verbose) {
@@ -82,7 +84,7 @@ export async function runApproveMacros(options: ApproveMacrosOptions): Promise<v
   // approved" (checked against the CURRENT allowedMacroPackages). Project
   // code (a relative import outside node_modules) is never listed: it loads
   // without approval.
-  const newlyBlocked = scanMacroPackages(program).blocked;
+  const { blocked: newlyBlocked, macrosIn } = scanMacroPackages(program);
 
   if (newlyBlocked.length === 0) {
     console.log(`${COLORS.green}✓${COLORS.reset} No new macro packages need approval.`);
@@ -93,7 +95,7 @@ export async function runApproveMacros(options: ApproveMacrosOptions): Promise<v
     `${COLORS.bright}The following package(s) declare a "typesugar.macros" entry and are not yet approved:${COLORS.reset}\n`
   );
   for (const pkg of newlyBlocked) {
-    console.log(`  ${COLORS.yellow}?${COLORS.reset} ${pkg}`);
+    console.log(`  ${COLORS.yellow}?${COLORS.reset} ${describeMacroPackage(pkg, macrosIn)}`);
   }
   console.log(
     `\nApproving a package means its code will run at compile time, on every build,\n` +

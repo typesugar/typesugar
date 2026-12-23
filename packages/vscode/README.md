@@ -40,7 +40,7 @@ TypeScript and maps positions back to your source.
 Both are in the command palette and the editor context menu for TypeScript files. They ask the
 plugin through custom tsserver requests, so they show the current buffer, saved or not.
 
-TextMate grammars highlight `let:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
+TextMate grammars highlight `seq:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
 calls such as `comptime(...)`, macro JSDoc tags such as `@impl`, and unit literals such as
 `` units`42 km` ``.
 
@@ -72,13 +72,15 @@ code --install-extension typesugar-*.vsix
 ```
 
 The extension's bundled plugin works with VS Code's bundled TypeScript and with the workspace
-version. If your `tsconfig.json` also lists `@typesugar/transformer/language-service` (needed for
+version, if that is TypeScript 6. If your `tsconfig.json` also lists `@typesugar/transformer/language-service` (needed for
 other editors), the project's installed copy is used and the bundled one stands down.
 
 The bundled plugin can't load typesugar config yet (`typesugar.config.*`, `.typesugarrc*`, or
 `"typesugar"` in `package.json`), so it uses the default settings and reports macro packages you
-approved there as unapproved. If your project has such config, list the plugin in `tsconfig.json` and select the workspace TypeScript, as
-[Editor Setup](https://typesugar.org/getting-started/editor-setup) describes.
+approved there as unapproved. If your project has such config, list the plugin in `tsconfig.json`
+and select the workspace TypeScript, as
+[Editor Setup](https://typesugar.org/getting-started/editor-setup) describes. That needs TypeScript 6
+in the project.
 
 ## Settings
 

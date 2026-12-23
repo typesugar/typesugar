@@ -91,8 +91,7 @@ defineFieldDerive;
 (quote, quoteStatements, quoteType, ident, raw, spread);
 
 // Extension Methods
-extensionAttribute; // @extension decorator
-// "use extension" directive (file-level)
+extensionAttribute; // the /** @extension */ tag
 
 // And many more internal implementations...
 ```
@@ -165,7 +164,7 @@ VS Code / Cursor extension. It bundles and registers the TypeScript server plugi
 
 - **typesugar: Expand Macro at Cursor** and **typesugar: Show Transformed Source** commands
 - Macro-expansion inlay hints (from the plugin)
-- Syntax highlighting for `let:`/`yield:` blocks, the `<<` bind operator and `comptime`
+- Syntax highlighting for `seq:`/`yield:` blocks, the `<<` bind operator and `comptime`
 - The `typesugar.comptimeInEditor` setting (trusted workspaces only)
 
 See [Editor Setup](/getting-started/editor-setup#vs-code-cursor).
@@ -251,7 +250,7 @@ FlatMap;
 (Eq, Ord, Hash, Semigroup, Monoid);
 
 // Syntax activation (PEP-052): import "@typesugar/std/syntax/<tc>" for method
-// syntax, "@typesugar/std/syntax/<tc>/ops" for operators, ".../syntax/do" for let:/par:
+// syntax, "@typesugar/std/syntax/<tc>/ops" for operators, ".../syntax/do" for seq:/par:
 
 // Hash instances and combinators
 (hashNumber, hashString, hashBoolean, hashBigInt, hashDate);
@@ -277,9 +276,8 @@ npm install @typesugar/typeclass
 **Exports:**
 
 ```typescript
-typeclass(); // decorator
-instance(); // decorator (deprecated alias of @impl)
-derive(); // decorator (generates typeclass instances)
+typeclass(); // the /** @typeclass */ tag
+derive(); // the /** @derive(...) */ tag (generates typeclass instances)
 summon<T>();
 derived<T>(); // export const cloneFeature = derived<Clone<Feature>>(): an instance for a type you don't own
 extend(value).method(); // a call form: extend(p).show() → showPoint.show(p); not storable
@@ -301,7 +299,7 @@ npm install @typesugar/derive
 **Exports:**
 
 ```typescript
-derive(); // decorator
+derive(); // the /** @derive(...) */ tag
 (Eq, Ord, Clone, Debug, Hash, Default, Json, TypeGuard);
 (defineCustomDerive, defineFieldDerive); // custom derives
 ```
@@ -321,7 +319,7 @@ npm install @typesugar/reflect
 **Exports:**
 
 ```typescript
-reflect(); // decorator
+reflect(); // the /** @reflect */ tag
 typeInfo<T>();
 fieldNames<T>();
 validator<T>();
@@ -619,7 +617,7 @@ generateMigrations();
 codecSchema<T>(); // schema of an interface or class, from its tags
 ```
 
-**JSDoc tags and decorators:** `@codec`, `@since`, `@removed`, `@renamed`, `@defaultValue`
+**JSDoc tags:** `@codec`, `@since`, `@removed`, `@renamed`, `@defaultValue`
 
 **Inspired by:** serde, Boost.Serialization, Protocol Buffers
 
@@ -718,8 +716,8 @@ npm install @typesugar/effect effect
 
 ```typescript
 // Service & Layer (primary)
-service(); // decorator
-layer<S, [Requires], Error>(impl); // a layer for S, also a decorator: @layer(S, { requires })
+service(); // the /** @service */ tag
+layer<S, [Requires], Error>(impl); // a layer for S
 layerMake<R>(); // ZIO-style explicit wiring
 resolveLayer<R>(); // implicit wiring from the layer consts in scope
 // "@typesugar/effect/macros": formatDebugTree() — resolved graph visualization
@@ -788,16 +786,12 @@ defineSchemaProvider(provider);
 
 ---
 
-## Peer Dependencies
+## TypeScript
 
-Most packages have:
+typesugar brings its own TypeScript 6, so none of its packages has a `typescript` peer dependency.
+Your project's version matters to your editor and to `tsc`: see
+[Troubleshooting](/getting-started/troubleshooting#typescript-7).
 
-- `typescript: >=5.9.0 <7.0.0` (TypeScript 5.9 or 6.x; TypeScript 7 has no JavaScript
-  compiler API, see [Troubleshooting](/getting-started/troubleshooting#typescript-7)).
-  Packages whose runtime entry never loads TypeScript (fp, validate, contracts,
-  collections, codec, fusion, mapper, parser, strings, units, testing and the
-  `typesugar` umbrella) mark it optional: a production install doesn't need it, but
-  their `./macros` entries still do at build time.
-- `@typesugar/transformer: >=0.1.0` (peer)
-
-Check each package's package.json for specifics.
+`@typesugar/core` depends on `typescript` itself. The other packages get core's through
+[`@typesugar/typescript`](https://github.com/typesugar/typesugar/tree/main/packages/typescript),
+so that npm installs one compiler and not one for each. You don't install it yourself.

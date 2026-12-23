@@ -153,7 +153,7 @@ hashSet(hashDate).hash(a) === hashSet(hashDate).hash(b); // true
 
 ## FlatMap Typeclass
 
-The `FlatMap` typeclass provides sequencing/chaining operations for type constructors. It's the minimal typeclass required for the `let:/yield:` and `par:/yield:` do-notation macros.
+The `FlatMap` typeclass provides sequencing/chaining operations for type constructors. It's the minimal typeclass required for the `seq:/yield:` and `par:/yield:` do-notation macros.
 
 Instance resolution is scope-based (PEP-052) — there is no global registry. The built-in instances for Array, Promise, Iterable, and AsyncIterable come with the `import "@typesugar/std/syntax/do"` marker you already add for the label syntax. Custom types declare an `@impl`-tagged instance:
 
@@ -170,21 +170,21 @@ export const flatMapOption = {
 
 ## Do-Notation Macros
 
-Two labeled block macros with aliases for effect-based programming:
+Two labeled block macros for effect-based programming:
 
-- **`let:/yield:`** or **`seq:/yield:`** — Sequential (monadic) comprehensions with `flatMap` chains
-- **`par:/yield:`** or **`all:/yield:`** — Parallel (applicative) comprehensions with `Promise.all` or `.map()/.ap()`
+- **`seq:/yield:`** — Sequential (monadic) comprehensions with `flatMap` chains
+- **`par:/yield:`** — Parallel (applicative) comprehensions with `Promise.all` or `.map()/.ap()`
 
-`seq:` and `all:` are aliases; you can nest `par:`/`all:` blocks inside `let:`/`seq:` for mixed flows.
+You can nest `par:` blocks inside `seq:` for mixed flows.
 
-### `let:/yield:` — Sequential Comprehensions
+### `seq:/yield:` — Sequential Comprehensions
 
-Bindings can depend on previous bindings. Supports guards, fallbacks, discard bindings, and pure map steps. Every file that uses the syntax needs the activation import `import "@typesugar/std/syntax/do";`, and the comprehension is an expression: assign it, return it, use it as an arrow body, or put it inside a larger expression, such as `render(let: { x << load(); } yield: { x })`. [Using the result](https://github.com/typesugar/typesugar/blob/main/docs/guides/do-notation.md#using-the-result) lists every position. A comprehension on its own, whose value nothing reads, is reported as TS9222.
+Bindings can depend on previous bindings. Supports guards, fallbacks, discard bindings, and pure map steps. Every file that uses the syntax needs the activation import `import "@typesugar/std/syntax/do";`, and the comprehension is an expression: assign it, return it, use it as an arrow body, or put it inside a larger expression, such as `render(seq: { x << load(); } yield: { x })`. [Using the result](https://github.com/typesugar/typesugar/blob/main/docs/guides/do-notation.md#using-the-result) lists every position. A comprehension on its own, whose value nothing reads, is reported as TS9222.
 
 ```typescript
 import "@typesugar/std/syntax/do";
 
-const result = let: {
+const result = seq: {
   user << fetchUser(id); // Monadic bind
   posts << fetchPosts(user.id); // Depends on user
   first = posts[0]; // Pure map step
@@ -203,7 +203,7 @@ yield: ({ user, first });
 Guards (`if (cond) {}`) filter, so they work for Array, Iterable and AsyncIterable, not Promise:
 
 ```typescript
-const evens = let: {
+const evens = seq: {
   x << [1, 2, 3, 4];
   if (x % 2 === 0) {
   } // Guard
@@ -215,7 +215,7 @@ yield: x * 10;
 #### orElse Fallback
 
 ```typescript
-const config = let: {
+const config = seq: {
   config << loadConfig() || defaultConfig(); // Fallback on error
 }
 yield: config;
@@ -225,12 +225,21 @@ yield: config;
 #### Discard Binding
 
 ```typescript
-const x = let: {
+const x = seq: {
   _ << log("Starting..."); // Execute but discard result
   x << computation();
 }
 yield: x;
 ```
+
+#### `await` in a Block
+
+Most of a block runs in callbacks, where the surrounding function's `await` can't be used: every part of `seq:` after its first bind or step, every fallback, and the steps and the result of `par:`. An `await` there is an error that says what to write instead:
+
+- Over promises, bind the promise itself: `posts << fetchPosts(user.id)`.
+- Over anything else, await before the block. If the `await` needs a name from the block, write that part without the block.
+
+The binds of `par:` can use `await`, except after the first one for a type that chains them (`Option`, `Either`, `IO` and `List` of `@typesugar/fp`). All of this goes for a generator's `yield` too.
 
 ### `par:/yield:` — Parallel Comprehensions
 
@@ -249,7 +258,7 @@ yield: ({ user, config, posts });
 //   .then(([user, config, posts]) => ({ user, config, posts }));
 ```
 
-**Why `par:` instead of `let:`?**
+**Why `par:` instead of `seq:`?**
 
 1. **Parallel execution**: Promises run concurrently via `Promise.all`
 2. **Error accumulation**: Validation types collect ALL errors, not just the first
@@ -277,8 +286,8 @@ export const flatMapBox = {
   flatMap: <A, B>(fa: Box<A>, f: (a: A) => Box<B>): Box<B> => f(fa.value),
 };
 
-// Now Box works with let:/yield:
-const r = let: {
+// Now Box works with seq:/yield:
+const r = seq: {
   x << box(5);
   y << box(x * 2);
 }
@@ -309,9 +318,9 @@ an imported object supplies extension methods only when its import opts in (PEP-
 
 ## Pattern Matching
 
-Scala-style pattern matching with **compile-time exhaustiveness checking**, via a fluent API in any `.ts` file, and a statement form (`match: switch`). Matches compile to plain conditionals, `switch`es and field reads; see the guide for what each shape compiles to.
+Scala-style pattern matching with **compile-time exhaustiveness checking**, as a chain in any `.ts` file, and a statement form (`match: switch`). Matches compile to plain conditionals, `switch`es and field reads; see the guide for what each shape compiles to.
 
-### Fluent API
+### The chain
 
 ```typescript
 import { match } from "@typesugar/std";
@@ -358,7 +367,7 @@ tests (`String(s)`) and regexes test at any depth; other shapes destructure, and
 
 ### Pattern Types
 
-The fluent API supports all structural patterns — literals, variable binding, wildcards, arrays/tuples, objects, discriminated unions, type patterns (`String(s)`, `Date(d)`), OR patterns (`.or()`), AS patterns (`.as()`), regex, nested patterns, and extractors via the `Destructure` typeclass. An extractor (`Some(v)`, `Point(x, y)`) resolves its instance by the constructor's symbol: `@typesugar/fp` ships instances for its constructors, and `@derive(Destructure)` generates them for your own types.
+The chain supports all structural patterns — literals, variable binding, wildcards, arrays/tuples, objects, discriminated unions, type patterns (`String(s)`, `Date(d)`), OR patterns (`.or()`), AS patterns (`.as()`), regex, nested patterns, and extractors via the `Destructure` typeclass. An extractor (`Some(v)`, `Point(x, y)`) resolves its instance by the constructor's symbol: `@typesugar/fp` ships instances for its constructors, and `@derive(Destructure)` generates them for your own types.
 
 ### Exhaustiveness
 
@@ -444,13 +453,13 @@ const r4 = (1).to(5).reversed(); // Range { 5, 4, 3, 2, 1 }
 
 ### Macros
 
-- `let:/yield:` or `seq:/yield:` — Sequential (monadic) do-notation with guards, fallbacks, and discard bindings
-- `par:/yield:` or `all:/yield:` — Parallel (applicative) comprehensions with Promise.all / .map().ap()
+- `seq:/yield:` — Sequential (monadic) do-notation with guards, fallbacks, and discard bindings
+- `par:/yield:` — Parallel (applicative) comprehensions with Promise.all / .map().ap()
 
 ### Data Type Exports
 
 - `MatchError` — Runtime error thrown when a match is non-exhaustive and no arm matches (extends `Error`, has `.value` property)
-- `FluentMatch<T>`, `FluentMatchCase`, `FluentMatchArms` — Types of the fluent chain, for tools that type-check unexpanded source (plain `tsc`, typedoc)
+- `FluentMatch<T>`, `FluentMatchCase`, `FluentMatchArms` — Types of the chain, for tools that type-check unexpanded source (plain `tsc`, typedoc)
 - `Pair<A, B>`, `Triple<A, B, C>` — Tuple types with utilities
 - `Range` — Numeric ranges with iteration support
   - Creation: `to(n, end)`, `until(n, end)` (extension methods on number)

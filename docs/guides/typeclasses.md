@@ -25,11 +25,6 @@ interface Show<A> {
 }
 ```
 
-> On an `interface`, prefer the JSDoc form `/** @typeclass */` shown here: it is
-> portable and type-checks cleanly under plain `tsc`. The decorator form
-> `@typeclass interface Show<A> {}` also works under TypeSugar, but plain `tsc`
-> flags it with TS1206. See [JSDoc vs Decorator Syntax](./jsdoc-vs-decorators.md).
-
 <details>
 <summary><strong>Try it</strong></summary>
 
@@ -78,8 +73,7 @@ const ShowBoolean: Show<boolean> = {
 };
 ```
 
-Decorators are not valid on a `const` in TypeScript, so an instance is always
-the JSDoc tag. A bare `/** @impl */` (or `/** @instance */`) reads the
+A bare `/** @impl */` reads the
 typeclass and type from the `const`'s annotation (`const ShowBoolean:
 Show<boolean>`); with neither a tag argument nor such an annotation it is an
 error. A `const` whose type annotation is `Show<number>` also counts as a
@@ -152,7 +146,33 @@ The typeclass and the type are compared through the checker, as for any instance
 a local of the same name shadows the parameter (`const S = ...` in a nested callback),
 the parameter is not passed: the instance is resolved from scope instead, with a warning.
 
+A value of type `A` that you narrowed or awaited still gets the parameter for `A`:
+`value ? print(value) : …`. So does a value that has no `A` in it (`[]`, `null`), and a name
+that a `seq:` block binds to an `A` (`b << xs` for a list, a promise or another type with one type argument).
+
+A value of type `any` passed by itself (`print(JSON.parse(text))`) needs an instance for `any`.
+Inside another value (`printItem({ v: x })`) it gets the enclosing parameter, with a warning, because
+nothing says that it is an `A`. When something else could be meant too (a second parameter
+`Show<B>`, or an instance `Show<any>` in scope), the call is an error, and you pass the instance.
+
+The type is the one TypeScript infers for the call, wherever it comes from: an argument, a property of one (`f<A>(o: { v: A }, S: Show<A> = implicit())`), a callback's return type, or the type the result is assigned to. `S` can also ask for a type built from the parameter, such as `Show<A[]>`.
+
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
+
+A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, an instance for exactly the types of the call comes first. Otherwise its first type must be the same, and the others must fit how the typeclass uses them: what the instance returns must be what the call needs, and it must take what the call passes. A `Convert<string, string[]>` serves a call that needs a `string[] | null`. A typeclass that both returns and takes the type needs the same one. Two that fit equally well are an error.
+
+An `@impl` tag is a comment, and only names and literals are read from it (`Show<Item>`, `Unit<number, "km">`). Annotate an instance for any other type:
+
+```typescript
+/** @impl Show<Item[]> */
+const showItems: Show<Item[]> = { show: (items) => `${items.length} items` };
+```
+
+Without the annotation, the types of the instance's own members decide. An instance whose `show` takes another type than `Item[]`, such as `any`, `unknown` or `readonly Item[]`, isn't used.
+
+`= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
+
+Three kinds of call aren't looked at, so a default they leave out throws when it runs: `print.apply(…)`, a tagged template, and a call through a type whose signature has no `S` (`const p: (n: number) => void = print`).
 
 ### Lists of Mixed Types {#mixed-lists}
 
@@ -209,10 +229,10 @@ avoid.
 `@derive` generates an instance for every typeclass you list:
 
 ```typescript
-import { derive, Eq, Ord } from "@typesugar/derive";
+import { Eq, Ord } from "@typesugar/derive";
 import { summon } from "typesugar";
 
-@derive(Eq, Ord)
+/** @derive(Eq, Ord) */
 class Point {
   constructor(
     public x: number,
@@ -351,10 +371,10 @@ Typeclass methods are available as extension methods (`a.equals(b)` instead of
 these markers for every typeclass it defines:
 
 ```typescript
-import { derive, Eq } from "typesugar";
+import { Eq } from "typesugar";
 import "@typesugar/std/syntax/eq"; // activates .equals() / .notEquals()
 
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(
     public x: number,
@@ -841,6 +861,12 @@ the value's own type wins, wherever it is declared: for a `Point` value, an impo
 `Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same shape. A same-shape
 instance is used only for a type with no instance of its own.
 
+Two shapes match when each can be assigned to the other, so an `Eq<{ n: number }>` also
+serves a `Memo` declared as `{ n: number; by?: string }`, and ignores `by`. `= implicit()`
+does that only where the call passes a value for a parameter `a: A` (`f<A>(a: A, E: Eq<A> = implicit())`)
+or names the type (`f<Memo>(…)`). Anywhere else, such as `Eq<A[]>`, `xs: A[]` or `a?: A`, the instance must be for the same type
+or one with exactly the same fields: otherwise it is TS9001, and a note names the instance.
+
 An enum is assignable to and from `number` (or `string`), so a `Show<number>`
 instance matches an enum value too. A value of an enum type, or one of its
 members (`Color.Green.show()`), uses the enum's own instance (`@impl
@@ -862,7 +888,7 @@ Keep to one instance per type per typeclass.
 > TS9051, TS9006) are defined but not emitted, and `CoherenceChecker` in
 > `@typesugar/core` is an experimental API that nothing calls. But a call site
 > that needs the instance (`summon`, `= implicit()`, operator and method sugar,
-> a `let:`/`par:` comprehension) reports an error when more than one is in scope:
+> a `seq:`/`par:` comprehension) reports an error when more than one is in scope:
 >
 > "Ambiguous Show instance for 'number': ShowNumber, ShowNumber2 are all in
 > scope. Keep exactly one in scope, or pass the instance explicitly."

@@ -74,11 +74,7 @@ export const sidebar: DefaultTheme.SidebarItem[] = [
         collapsed: false,
         items: [
           { text: "Extension Methods", link: "/guides/extension-methods" },
-          // The comprehensive guide (fluent API, pattern catalogue,
-          // exhaustiveness, extractors). `/guides/match` is the object-form
-          // quickstart and is cross-linked from within it.
           { text: "Pattern Matching", link: "/guides/pattern-matching" },
-          { text: "Pattern Matching (object form)", link: "/guides/match" },
           { text: "Do-Notation", link: "/guides/do-notation" },
           { text: "Standard Typeclasses", link: "/guides/std-typeclasses" },
         ],
@@ -144,7 +140,7 @@ export const sidebar: DefaultTheme.SidebarItem[] = [
           { text: "Overview", link: "/guides/developer-experience" },
           { text: "AI Assistants", link: "/guides/ai-assistants" },
           { text: "Type Safety (build/IDE/CI)", link: "/guides/type-safety" },
-          { text: "JSDoc vs Decorators", link: "/guides/jsdoc-vs-decorators" },
+          { text: "JSDoc Tags and Decorators", link: "/guides/jsdoc-vs-decorators" },
           { text: "Error Messages", link: "/guides/error-messages" },
           { text: "Opt-Out Directives", link: "/guides/opt-out" },
           { text: "Testing", link: "/guides/testing" },

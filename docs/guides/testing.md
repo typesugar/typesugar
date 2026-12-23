@@ -138,19 +138,6 @@ transformer they need the global one, and their titles have no parameter names. 
 `testCases(cases)` without the test function runs nothing. The transformer reports it as an error, unless the file calls
 `testCases` through another name (`const cases = testCases`); without the transformer, nothing does. Don't call `testCases` in a hook such as `beforeAll` either: vitest ignores an `it` there.
 
-The decorator form takes each case as an object, matched to the parameters by name. TypeScript doesn't allow a decorator
-on a function, so plain `tsc` reports TS1206 for it.
-
-```typescript
-@testCases([
-  { input: "", expected: true },
-  { input: "hello", expected: false },
-])
-function testIsBlank(input: string, expected: boolean) {
-  expect(isBlank(input)).toBe(expected);
-}
-```
-
 ### assertSnapshot() — Source-Capturing Snapshots
 
 Snapshot testing with compile-time source capture. The snapshot label is derived from the file name and the expression being snapshotted. It expands to `expect(value).toMatchSnapshot(label)`, so it needs a test runner's global `expect` (vitest or jest).
@@ -269,7 +256,6 @@ See the [`examples/`](https://github.com/typesugar/typesugar/tree/main/packages/
 ### Parameterized Testing
 
 - `testCases(test, cases)` — One `it()` test per list of arguments
-- `@testCases(cases)` — The same, as a decorator, with each case an object
 
 ### Property-Based Testing
 

@@ -251,7 +251,6 @@ describe("the project tree is trusted", () => {
       include: ["src"],
       compilerOptions: {
         ...TSCONFIG.compilerOptions,
-        baseUrl: ".",
         paths: { "selfref-lib": ["./src/index.ts"] },
       },
     });

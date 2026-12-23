@@ -303,11 +303,15 @@ operator on a primitive (`-n` for a `number`) stays plain JavaScript.
 
 ```typescript
 // @derive generates the implementation
-@derive(Eq, Ord)
+/** @derive(Eq, Ord) */
 class Point { ... }
 
-// @op maps syntax to existing methods on typeclass definitions
-@op is on the typeclass interface, not the class
+// @op maps syntax to a method of a typeclass: it goes on the interface, not the class
+/** @typeclass */
+interface VecOps<A> {
+  /** @op + */
+  add(a: A, b: A): A;
+}
 ```
 
 ## Type Safety

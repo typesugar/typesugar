@@ -32,6 +32,7 @@ import * as ts from "typescript";
 import {
   excludesRefined,
   ImportedUses,
+  isErrorType,
   isFrozenType,
   isSyntheticNode,
   packageNameOfFile,
@@ -126,9 +127,8 @@ function declaresGlobals(file: ts.SourceFile): boolean {
 // ---------------------------------------------------------------------------
 
 const isAny = (type: ts.Type): boolean =>
-  (type.flags & ts.TypeFlags.Any) !== 0 &&
   // The type of a name TypeScript could not resolve is reported as that.
-  (type as { intrinsicName?: string }).intrinsicName !== "error";
+  (type.flags & ts.TypeFlags.Any) !== 0 && !isErrorType(type);
 
 /** A value inside another: an array element, a tuple member or a property. */
 interface Part {

@@ -13,7 +13,7 @@
     "@typesugar/std": "workspace:*",
     "@typesugar/transformer": "workspace:*",
     "@typesugar/type-system": "workspace:*",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "typesugar": "workspace:*"
   },
   "devDependencies": {
