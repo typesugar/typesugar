@@ -57,7 +57,7 @@ features:
 ## Quick Example
 
 ```typescript
-import { derive, Eq, Ord, Clone, Json } from "typesugar";
+import type { Eq, Ord, Clone, Json } from "typesugar";
 // Opt the file into typeclass operator syntax (cats-style). Without these imports,
 // `===` / `<` stay the vanilla TypeScript operators — sugar is never ambient.
 import "@typesugar/std/syntax/eq/ops";
@@ -67,7 +67,7 @@ import "@typesugar/std/syntax/ord/ops";
 import "@typesugar/std/syntax/clone";
 import "@typesugar/std/syntax/json";
 
-@derive(Eq, Ord, Clone, Json)
+/** @derive(Eq, Ord, Clone, Json) */
 interface User {
   id: number;
   name: string;
@@ -151,7 +151,7 @@ If you're into FP, typesugar has you covered:
 ```typescript
 // Label syntax is opt-in per file, like operator syntax above
 import "@typesugar/std/syntax/do"; // let:/yield: comprehensions
-import "@typesugar/contracts/syntax"; // requires:/ensures: blocks
+import "@typesugar/contracts/syntax"; // requires:/ensures:/assert: blocks
 
 // HKT with F<A> syntax (the transformer rewrites F<A> to Kind<F, A>)
 interface Functor<F> {
@@ -307,7 +307,7 @@ import "@typesugar/std/syntax/do";
 import { Effect } from "effect";
 import { service, layer, resolveLayer } from "@typesugar/effect";
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<string>;
 }
@@ -334,8 +334,7 @@ Effect.runSync(program.pipe(Effect.provide(resolveLayer<UserRepo>()))); // 1
 Power assertions and property-based testing:
 
 ```typescript
-import { assert, forAll } from "@typesugar/testing";
-import { derive } from "typesugar";
+import { Arbitrary, assert, forAll } from "@typesugar/testing";
 
 // Power assertions show expression breakdown on failure
 assert(user.age > 18 && user.name.length > 0);
@@ -347,7 +346,7 @@ assert(user.age > 18 && user.name.length > 0);
 //          {"age":16,"name":""}
 
 // @derive(Arbitrary) generates arbitraryPoint from the field types
-@derive(Arbitrary)
+/** @derive(Arbitrary) */
 interface Point {
   x: number;
   y: number;
@@ -427,11 +426,11 @@ function debug() {
 
 ### Type Safety & Contracts
 
-| Package                                                   | Description                                |
-| --------------------------------------------------------- | ------------------------------------------ |
-| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types |
-| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `@invariant`      |
-| [@typesugar/validate](/reference/packages#validate)       | Schema validation macros                   |
+| Package                                                   | Description                                      |
+| --------------------------------------------------------- | ------------------------------------------------ |
+| [@typesugar/type-system](/reference/packages#type-system) | Refined types, newtype, HKT, phantom types       |
+| [@typesugar/contracts](/reference/packages#contracts)     | `requires:`, `ensures:`, `assert:`, `@invariant` |
+| [@typesugar/validate](/reference/packages#validate)       | Schema validation macros                         |
 
 ### Data Structures & Algorithms
 
@@ -468,7 +467,6 @@ Not under active development ([PEP-048](https://github.com/typesugar/typesugar/b
 | [@typesugar/parser](/reference/packages#parser)           | PEG parser generation                              |
 | [@typesugar/codec](/reference/packages#codec)             | Versioned codecs, schema evolution                 |
 | [@typesugar/collections](/reference/packages#collections) | HashSet/HashMap (`@typesugar/graph` depends on it) |
-| [@typesugar/erased](/reference/packages#erased)           | Type erasure / dyn Trait                           |
 | [@typesugar/strings](/reference/packages#strings)         | `regex`, `html`, `raw` tagged templates            |
 
 [Full Package Reference](/reference/packages)

@@ -14,6 +14,7 @@
  * Build: npx tspc && node dist/examples/showcase.js
  */
 
+import "@typesugar/core/required";
 import { assert, typeAssert, type Equal, type Extends, type Not } from "@typesugar/testing";
 import {
   defineSchema,
@@ -301,10 +302,10 @@ interface ApiResponseV3 {
 const apiSchema = defineSchema("ApiResponse", {
   version: 3,
   fields: [
-    { name: "items", type: "string[]", removed: 3 },
+    { name: "items", type: "array", removed: 3 },
     { name: "total", type: "number", removed: 3 },
     { name: "cursor", type: "string", since: 2, defaultValue: "" },
-    { name: "results", type: "string[]", since: 3, renamed: { version: 3, oldName: "items" }, defaultValue: [] },
+    { name: "results", type: "array", since: 3, renamed: { version: 3, oldName: "items" }, defaultValue: [] },
   ],
 });
 

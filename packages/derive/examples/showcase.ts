@@ -290,20 +290,6 @@ assert(Product.TypeGuard.is({ sku: 123, name: "bad", price: "free" }) === false)
 // Method syntax (p.equals(q), p.clone(), ...) is opt-in per file through the
 // @typesugar/std/syntax/* activation imports.
 
-// createDerivedFunctionName gives the conventional name of a standalone
-// derived function, for macros that generate one:
-import { createDerivedFunctionName } from "@typesugar/derive";
-
-assert(createDerivedFunctionName("eq", "Point") === "pointEq");
-assert(createDerivedFunctionName("compare", "Point") === "pointCompare");
-assert(createDerivedFunctionName("clone", "Point") === "clonePoint");
-assert(createDerivedFunctionName("debug", "Point") === "debugPoint");
-assert(createDerivedFunctionName("hash", "Point") === "hashPoint");
-assert(createDerivedFunctionName("default", "Point") === "defaultPoint");
-assert(createDerivedFunctionName("toJson", "Point") === "pointToJson");
-assert(createDerivedFunctionName("fromJson", "Point") === "pointFromJson");
-assert(createDerivedFunctionName("is", "Point") === "isPoint");
-
 // ============================================================================
 // 11. REAL-WORLD EXAMPLE — Domain model with full derive suite
 // ============================================================================

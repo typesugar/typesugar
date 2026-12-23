@@ -28,7 +28,8 @@ All paths share core infrastructure for caching and transformation.
 │ L2: In-Memory Transform Cache                                   │
 │     • Caches full transform results with source maps            │
 │     • Key: file content hash + dependency hashes                │
-│     • Invalidates on file OR dependency change                  │
+│     • Invalidates on file OR dependency change, and when an     │
+│       import leads to another file                              │
 └─────────────────────────────────────────────────────────────────┘
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐

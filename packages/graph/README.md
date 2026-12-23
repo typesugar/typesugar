@@ -2,7 +2,7 @@
 
 > 📖 **Full documentation:** [Graph Algorithms guide](https://typesugar.org/guides/graph). The microsite is the canonical reference; this README is a quickstart.
 
-Compile-time graph algorithms and state machine verification for TypeScript, inspired by Boost.Graph.
+Graph algorithms and compile-time state machine verification for TypeScript, inspired by Boost.Graph.
 
 ## Installation
 

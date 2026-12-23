@@ -5,8 +5,8 @@ import type {
   Transition,
   VerificationResult,
 } from "./types.js";
-import { createDigraph } from "./graph.js";
-import { reachable as graphReachable, detectCycles } from "./algorithms.js";
+import { adjacencyList, createDigraph } from "./graph.js";
+import { reachable as graphReachable, detectCycles, reverseGraph } from "./algorithms.js";
 
 /**
  * Build a state machine definition from a list of transitions.
@@ -41,21 +41,36 @@ export function defineStateMachine(
 /**
  * Verify a state machine definition for structural issues.
  *
+ * `trappedStates` doesn't affect `valid`: a service that runs forever and can
+ * only end by failing has them on purpose.
+ *
  * `cycles` is computed lazily, on first read: enumerating every elementary
  * cycle is exponential for densely connected machines (e.g. a "reset" event
  * from every state), and `valid` doesn't depend on it. The `stateMachine`
  * macro calls `verify()` at build time and never reads `cycles`.
  */
 export function verify(sm: StateMachineDefinition): VerificationResult {
-  const unreachable = unreachableStatesInternal(sm);
-  const deadEnds = deadEndStatesInternal(sm);
-  const nondet = isNondeterministicInternal(sm);
+  const states = allStates(sm);
+  const undeclared = [...new Set([sm.initial, ...(sm.terminal ?? [])])].filter(
+    (s) => !states.has(s)
+  );
+  const reached = reachableStates(sm);
+  // From an undeclared initial state nothing is reachable, which says nothing
+  // about the other states.
+  const unreachable = states.has(sm.initial) ? [...states].filter((s) => !reached.has(s)) : [];
+  const deadEnds = deadEndStates(sm);
+  // A mistyped terminal name would make every state that leads to it look trapped.
+  const trapped =
+    undeclared.length > 0 ? [] : trappedStates(sm, deadEnds).filter((s) => reached.has(s));
+  const nondet = nondeterministicTransitions(sm);
   let cycles: string[][] | undefined;
 
   return {
-    valid: unreachable.length === 0 && deadEnds.length === 0 && nondet.length === 0,
+    valid: [undeclared, unreachable, deadEnds, nondet].every((l) => l.length === 0),
+    undeclaredStates: undeclared,
     unreachableStates: unreachable,
     deadEndStates: deadEnds,
+    trappedStates: trapped,
     nondeterministic: nondet,
     get cycles() {
       return (cycles ??= detectCycles(toGraph(sm)));
@@ -101,12 +116,82 @@ export function createInstance<S extends string, E extends string>(
   return buildInstance(current);
 }
 
+/** The listed states, then any that only a transition names. */
+function allStates(sm: StateMachineDefinition): Set<string> {
+  return new Set([...sm.states, ...sm.transitions.flatMap((t) => [t.from, t.to])]);
+}
+
 /** Convert a state machine to its underlying directed graph. */
 export function toGraph(sm: StateMachineDefinition): Graph {
   return createDigraph(
     [...sm.states],
     sm.transitions.map((t) => [t.from, t.to, t.event])
   );
+}
+
+/** Words a Mermaid state diagram reads as syntax, in any letter case, and the IDs it uses itself. */
+const MERMAID_WORDS = new Set(
+  "accdescr acctitle as class classdef click default direction end hide href note root root_end root_start scale state style".split(
+    " "
+  )
+);
+
+/**
+ * Draw a state machine as a Mermaid state diagram, for a README, a pull request
+ * or any other page that renders Mermaid.
+ *
+ * @example
+ * ```ts
+ * toMermaid(parseStateMachine(`
+ *   @initial Draft
+ *   @terminal Published
+ *   Draft --publish--> Published
+ * `));
+ * // stateDiagram-v2
+ * //   [*] --> Draft
+ * //   Draft --> Published: publish
+ * //   Published --> [*]
+ * ```
+ */
+export function toMermaid(sm: StateMachineDefinition): string {
+  // Mermaid IDs are plain words. Any other name gets a generated ID and keeps
+  // its text as the label.
+  const isPlain = (name: string): boolean =>
+    /^[A-Za-z]\w*$/.test(name) &&
+    !/direction$/i.test(name) &&
+    !MERMAID_WORDS.has(name.toLowerCase());
+  const escape = (text: string): string =>
+    text
+      .replace(/[^\p{L}\p{N} _.,-]/gu, (c) => `#${c.codePointAt(0)};`)
+      // Mermaid reads "direction TB" as a statement wherever it is in a line,
+      // even with the line break between the two words.
+      .replace(/d(?=irection(?:\s|$))/gi, (c) => `#${c.codePointAt(0)};`);
+
+  const names = new Set([
+    sm.initial,
+    ...sm.states,
+    ...sm.transitions.flatMap((t) => [t.from, t.to]),
+    ...(sm.terminal ?? []),
+  ]);
+  const ids = new Map<string, string>();
+  const lines = ["stateDiagram-v2"];
+  let next = 1;
+  for (const name of names) {
+    if (isPlain(name)) {
+      ids.set(name, name);
+      continue;
+    }
+    while (names.has(`s${next}`)) next++;
+    ids.set(name, `s${next}`);
+    lines.push(`  state "${escape(name)}" as s${next++}`);
+  }
+
+  lines.push(`  [*] --> ${ids.get(sm.initial)}`);
+  for (const t of sm.transitions) {
+    lines.push(`  ${ids.get(t.from)} --> ${ids.get(t.to)}: ${escape(t.event)}`);
+  }
+  for (const name of new Set(sm.terminal ?? [])) lines.push(`  ${ids.get(name)} --> [*]`);
+  return lines.join("\n");
 }
 
 /** Find all states reachable from the initial state. */
@@ -117,28 +202,25 @@ export function reachableStates(sm: StateMachineDefinition): Set<string> {
 
 /** Find states with no outgoing transitions that aren't terminal. */
 export function deadEndStates(sm: StateMachineDefinition): string[] {
-  return deadEndStatesInternal(sm);
-}
-
-/** Check for nondeterminism: same state + same event leading to different targets. */
-export function isNondeterministic(
-  sm: StateMachineDefinition
-): Array<{ state: string; event: string; targets: string[] }> {
-  return isNondeterministicInternal(sm);
-}
-
-function unreachableStatesInternal(sm: StateMachineDefinition): string[] {
-  const reached = reachableStates(sm);
-  return sm.states.filter((s) => !reached.has(s));
-}
-
-function deadEndStatesInternal(sm: StateMachineDefinition): string[] {
   const terminal = new Set(sm.terminal ?? []);
   const hasOutgoing = new Set(sm.transitions.map((t) => t.from));
-  return sm.states.filter((s) => !hasOutgoing.has(s) && !terminal.has(s));
+  return [...allStates(sm)].filter((s) => !hasOutgoing.has(s) && !terminal.has(s));
 }
 
-function isNondeterministicInternal(
+/** States from which no terminal state and no dead end can be reached. */
+function trappedStates(sm: StateMachineDefinition, deadEnds: readonly string[]): string[] {
+  if (!sm.terminal || sm.terminal.length === 0) return [];
+  const reversed = adjacencyList(reverseGraph(toGraph(sm)));
+  const leavesLoop = new Set([...sm.terminal, ...deadEnds]);
+  // Iteration reaches the states added below.
+  for (const state of leavesLoop) {
+    for (const source of reversed.get(state) ?? []) leavesLoop.add(source);
+  }
+  return [...allStates(sm)].filter((s) => !leavesLoop.has(s));
+}
+
+/** Transitions where one state and event lead to several targets. */
+export function nondeterministicTransitions(
   sm: StateMachineDefinition
 ): Array<{ state: string; event: string; targets: string[] }> {
   const grouped = new Map<string, Map<string, Set<string>>>();

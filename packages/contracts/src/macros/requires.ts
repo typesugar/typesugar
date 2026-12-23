@@ -35,11 +35,14 @@ import {
   defineExpressionMacro,
   globalRegistry,
   MacroContext,
+  declaredExportOf,
   isSyntheticNode,
 } from "@typesugar/core";
 import { getContractConfig, shouldEmitCheck } from "../config.js";
 import { normalizeExpression } from "../parser/predicate.js";
+import { checkConditionPurity, isPureCondition, reportTo } from "../parser/purity.js";
 import { tryProve } from "../prover/index.js";
+import { enclosingOwner, recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.js";
 
 export const requiresMacro = defineExpressionMacro({
   name: "requires",
@@ -57,8 +60,15 @@ export const requiresMacro = defineExpressionMacro({
       return callExpr;
     }
 
+    // Checked before stripping: a condition with effects changes what the
+    // program does when it is stripped.
+    const pure = checkConditionPurity(ctx.program, args[0], reportTo(ctx));
+    const record = (outcome: ConditionOutcome): void =>
+      recordOutcome(ctx, "requires", enclosingOwner(callExpr), args[0], outcome);
+
     // If stripping is enabled, remove the call entirely
     if (!shouldEmitCheck("precondition")) {
+      record("stripped");
       return ctx.factory.createVoidExpression(ctx.factory.createNumericLiteral(0));
     }
 
@@ -72,8 +82,8 @@ export const requiresMacro = defineExpressionMacro({
     // Compile-time proof from the parameters' refinement types, as the
     // `requires:` block form does (docs review A#19). Only for a requires()
     // at function entry, where the parameter facts still hold.
-    if (getContractConfig().proveAtCompileTime) {
-      const fn = entryFunctionOf(callExpr);
+    if (pure && getContractConfig().proveAtCompileTime) {
+      const fn = entryFunctionOf(ctx, callExpr);
       if (fn) {
         const proof = tryProve(
           ctx,
@@ -85,6 +95,7 @@ export const requiresMacro = defineExpressionMacro({
           fn
         );
         if (proof.proven) {
+          record(proof);
           return ctx.factory.createVoidExpression(ctx.factory.createNumericLiteral(0));
         }
       }
@@ -94,6 +105,7 @@ export const requiresMacro = defineExpressionMacro({
     if (ctx.isComptime(condition)) {
       const result = ctx.evaluate(condition);
       if (result.kind === "boolean" && result.value === true) {
+        record(STATICALLY_TRUE);
         return ctx.factory.createVoidExpression(ctx.factory.createNumericLiteral(0));
       }
       if (result.kind === "boolean" && result.value === false) {
@@ -101,6 +113,7 @@ export const requiresMacro = defineExpressionMacro({
       }
     }
 
+    record("kept");
     // Generate: condition || (() => { throw new PreconditionError(message); })()
     return ctx.factory.createBinaryExpression(
       condition,
@@ -133,11 +146,13 @@ export const requiresMacro = defineExpressionMacro({
 
 /**
  * The function/method whose entry this `requires(...)` call is at: the call is
- * a statement directly in the function body, preceded only by other
- * `requires(...)` statements (nothing can have reassigned a parameter yet).
+ * a statement directly in the function body, preceded only by other calls of
+ * this macro, by identity, with pure conditions (nothing can have changed a
+ * parameter yet).
  * Undefined otherwise, or for a synthetic node (no real parent chain).
  */
 function entryFunctionOf(
+  ctx: MacroContext,
   callExpr: ts.CallExpression
 ): ts.FunctionDeclaration | ts.MethodDeclaration | undefined {
   if (isSyntheticNode(callExpr)) return undefined;
@@ -151,12 +166,16 @@ function entryFunctionOf(
   }
   for (const prior of body.statements) {
     if (prior === stmt) return fn;
-    const isRequires =
-      ts.isExpressionStatement(prior) &&
-      ts.isCallExpression(prior.expression) &&
-      ts.isIdentifier(prior.expression.expression) &&
-      prior.expression.expression.text === "requires";
-    if (!isRequires) return undefined;
+    if (!ts.isExpressionStatement(prior) || !ts.isCallExpression(prior.expression)) {
+      return undefined;
+    }
+    const callee = declaredExportOf(ctx.typeChecker, prior.expression.expression);
+    if (callee?.module !== requiresMacro.module || callee?.name !== requiresMacro.name) {
+      return undefined;
+    }
+    // Its message runs only when it throws, so only the condition matters.
+    const [condition] = prior.expression.arguments;
+    if (!condition || !isPureCondition(ctx.program, condition)) return undefined;
   }
   return undefined;
 }

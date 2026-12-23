@@ -19,13 +19,23 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { config, filterDiagnostics, getDiagnosticSuppressionRules } from "@typesugar/core";
+import {
+  config,
+  filterDiagnostics,
+  getDiagnosticSuppressionRules,
+  withoutUsedDirectives,
+  withKeptForms,
+} from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
-import { annotateInferredOpaqueTypes } from "./declaration-annotations.js";
-import { ensureTypeRewriteProviders, type OriginSpan } from "@typesugar/transformer-core";
+import { annotateInlinedCallTypes } from "./declaration-annotations.js";
+import {
+  ensureTypeRewriteProviders,
+  type ExpandedCheckFile,
+  type OriginSpan,
+} from "@typesugar/transformer-core";
 
 /** Does the parsed config ask for declarations at all? */
 export function wantsDeclarations(options: ts.CompilerOptions): boolean {
@@ -66,9 +76,9 @@ export function withoutDeclarations(
  */
 export function createExpandedHost(
   base: ts.CompilerHost,
-  expanded: ReadonlyMap<string, string>
+  expanded: ReadonlyMap<string, { readonly text: string }>
 ): ts.CompilerHost {
-  const lookup = (fileName: string) => expanded.get(path.resolve(fileName));
+  const lookup = (fileName: string) => expanded.get(path.resolve(fileName))?.text;
   return {
     ...base,
     fileExists: (f) => lookup(f) !== undefined || base.fileExists(f),
@@ -84,66 +94,54 @@ export function createExpandedHost(
 }
 
 /**
- * A `before` transformer that records the printed text of every file the
- * macro transformer changed. Put it AFTER the macro transformer, so a JS emit
- * also yields the expanded TypeScript the declarations are emitted from.
+ * A `before` transformer that records the checked text of every file the
+ * macro transformer changed: the expansion as printed, with what it erased as
+ * it was written (core's erased-expression.ts). The type check and the
+ * declarations are made from it. Put it AFTER the macro transformer; the
+ * tree goes on to the emit as it is, so the JavaScript has it erased.
  *
- * With `maps`, it also records, for each printed file, how to make its
- * source map back to the program's text (`generateASTSourceMap`, from the
- * transformed tree's source map ranges), which the expanded type check maps
- * its diagnostics through: made on demand, as most are never needed.
+ * Each file's source map back to the program's text (`generateASTSourceMap`,
+ * from the transformed tree's source map ranges) and macro output spans are
+ * made on demand, in one walk: most are never needed.
  */
 export function captureExpandedSource(
   program: ts.Program,
-  expanded: Map<string, string>,
-  maps?: Map<string, () => RawSourceMap | null>,
-  /**
-   * With `origins`, also each file's macro output spans (origin-tags.ts),
-   * made in the same walk as its map.
-   */
-  origins?: Map<string, () => readonly OriginSpan[]>
+  expanded: Map<string, ExpandedCheckFile>
 ): ts.TransformerFactory<ts.SourceFile> {
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   return () => (sourceFile) => {
     const original = program.getSourceFile(sourceFile.fileName);
-    if (sourceFile !== original) {
-      // Inferred @opaque types, erased by the expansion, are written as
-      // annotations on the printed copy (declaration-annotations.ts); the
-      // tree returned to the emit is unchanged.
-      const printed = original
-        ? annotateInferredOpaqueTypes(program, original, sourceFile)
-        : sourceFile;
-      const text = printer.printFile(printed);
-      const resolved = path.resolve(sourceFile.fileName);
-      expanded.set(resolved, text);
-      if ((maps || origins) && original) {
-        // One walk makes both, on first use; most files never need either.
-        let made: { map: RawSourceMap | null; origins: OriginSpan[] } | undefined;
-        const make = () => {
-          if (!made) {
-            const out = { origins: [] as OriginSpan[] };
-            const map = generateASTSourceMap(
-              original.text,
-              printed,
-              text,
-              original.fileName,
-              origins ? out : undefined
-            );
-            made = { map, origins: out.origins };
-          }
-          return made;
-        };
-        maps?.set(resolved, () => make().map);
-        origins?.set(resolved, () => make().origins);
-      }
-    }
+    if (sourceFile === original) return sourceFile;
+    // The source's types of declarations with an inlined call are written as
+    // annotations on the printed copy (declaration-annotations.ts).
+    const annotated = original
+      ? annotateInlinedCallTypes(program, original, sourceFile)
+      : sourceFile;
+    const kept = withKeptForms(annotated);
+    const printed = kept?.file ?? annotated;
+    const text = printer.printFile(printed);
+    let made: { map: RawSourceMap | null; origins: OriginSpan[] } | undefined;
+    const make = () => {
+      if (made) return made;
+      const origins: OriginSpan[] = [];
+      const map = original
+        ? generateASTSourceMap(original.text, printed, text, original.fileName, { origins })
+        : null;
+      return (made = { map, origins });
+    };
+    expanded.set(path.resolve(sourceFile.fileName), {
+      text,
+      map: () => make().map,
+      origins: () => make().origins,
+      erasedReads: kept?.erasedReads,
+    });
     return sourceFile;
   };
 }
 
 /**
  * Expand every source file of `program` without emitting JavaScript, and
- * return the printed text of the files the macros changed (none when `print`
+ * return the checked text of the files the macros changed (none when `print`
  * is false: the expansion then runs only for its diagnostics). Run it only
  * after the program's own diagnostics are collected: the transform attaches
  * synthetic nodes to the program's trees (see cli.ts `check`). `after` runs
@@ -152,23 +150,19 @@ export function captureExpandedSource(
 export function expandProgramSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
-  maps?: Map<string, () => RawSourceMap | null>,
-  print = true,
-  after: readonly ts.TransformerFactory<ts.SourceFile>[] = [],
-  origins?: Map<string, () => readonly OriginSpan[]>
-): Map<string, string> {
-  const expanded = new Map<string, string>();
-  const capture = captureExpandedSource(program, expanded, maps, origins);
+  options: {
+    print?: boolean;
+    after?: readonly ts.TransformerFactory<ts.SourceFile>[];
+  } = {}
+): Map<string, ExpandedCheckFile> {
+  const expanded = new Map<string, ExpandedCheckFile>();
+  const transformers = [transformerFactory, ...(options.after ?? [])];
+  if (options.print !== false) transformers.push(captureExpandedSource(program, expanded));
   for (const sourceFile of program.getSourceFiles()) {
     if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) {
       continue;
     }
-    const result = ts.transform(
-      sourceFile,
-      print ? [transformerFactory, ...after, capture] : [transformerFactory, ...after],
-      program.getCompilerOptions()
-    );
-    result.dispose();
+    ts.transform(sourceFile, transformers, program.getCompilerOptions()).dispose();
   }
   return expanded;
 }
@@ -184,7 +178,7 @@ export function emitExpandedDeclarations(params: {
   rootNames: readonly string[];
   options: ts.CompilerOptions;
   host: ts.CompilerHost;
-  expanded: ReadonlyMap<string, string>;
+  expanded: ReadonlyMap<string, { readonly text: string }>;
   writeFile?: ts.WriteFileCallback;
 }): ts.EmitResult {
   const options: ts.CompilerOptions = {
@@ -306,7 +300,7 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
   }
 
   const expanded = expandProgramSources(program, transformerFactory);
-  const diagnostics = [...sourceDiagnostics, ...macroDiagnostics];
+  const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
   const errorsBefore = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);
   if (errorsBefore.length > 0) {
     return {

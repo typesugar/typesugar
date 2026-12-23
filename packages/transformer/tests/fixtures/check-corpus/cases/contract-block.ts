@@ -7,3 +7,10 @@ export function half(n: number): { value: number } {
   ensures: { result./*!TS2551*/valu >= 0; }
   return { value: n / 2 };
 }
+
+// A callback given to one of the result's own methods has its type from it.
+export function halves(ns: readonly number[]): { value: number }[] {
+  ensures: { result.every((half) => half.value >= 0); }
+  ensures: { result.every((half) => half./*!TS2339*/size >= 0); }
+  return ns.map((n) => ({ value: Math.abs(n) / 2 }));
+}

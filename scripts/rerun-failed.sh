@@ -35,13 +35,10 @@ if [[ ! -f "$RESULTS_FILE" ]]; then
   exit 1
 fi
 
-# Write patterns array to a temp file so node can read it cleanly
-PATTERNS_JSON=$(node -e "process.stdout.write(JSON.stringify($(IFS=,; printf '["%s"]' "${PATTERNS[*]+"${PATTERNS[*]}"}" | sed 's/,/","/g')))" 2>/dev/null || echo "[]")
-# Simpler: just pass patterns as newline-delimited env var
 PATTERN_LIST=$(IFS=$'\n'; echo "${PATTERNS[*]+"${PATTERNS[*]}"}")
 
 FAILED_FILES=$(PATTERN_LIST="$PATTERN_LIST" node -e "
-  const r = require('$RESULTS_FILE');
+  const r = require('./$RESULTS_FILE');
   const patterns = process.env.PATTERN_LIST
     ? process.env.PATTERN_LIST.split('\n').filter(Boolean)
     : [];

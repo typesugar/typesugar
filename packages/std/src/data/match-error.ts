@@ -25,7 +25,12 @@ export class MatchError extends Error {
       try {
         display = JSON.stringify(value);
       } catch {
-        display = String(value);
+        try {
+          display = String(value);
+        } catch {
+          // An object without a prototype has no toString.
+          display = Object.prototype.toString.call(value);
+        }
       }
     } else {
       display = String(value);

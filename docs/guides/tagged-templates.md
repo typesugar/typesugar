@@ -1,6 +1,6 @@
 # Tagged Templates
 
-typesugar provides type-safe tagged templates for SQL, regex, HTML, and more.
+typesugar provides tagged templates for SQL, regex, HTML, and more.
 
 ## SQL
 
@@ -84,13 +84,15 @@ const bad = regex`[a-z`;
 
 `regex` takes no flags and no interpolations (`${...}` in the template is a
 compile error: "regex does not support interpolations"). For flags or a
-dynamic pattern, use `new RegExp(pattern, flags)` directly.
+dynamic pattern, use a regex literal or `new RegExp(pattern, flags)`. The pattern is
+checked without flags, so one that needs a flag is refused or, like `\p{L}`, accepted and
+matches the wrong text.
 
 ## HTML
 
 > From `@typesugar/strings`, which is frozen ([PEP-048](https://github.com/typesugar/typesugar/blob/main/peps/PEP-048-package-triage.md)): still published, not under active development.
 
-### Type-Safe HTML
+### Escaped Values
 
 ```typescript
 import { html } from "@typesugar/strings";
@@ -99,6 +101,11 @@ const userInput = "<script>alert('xss')</script>";
 const markup = html`<div class="user-content">${userInput}</div>`;
 // Escapes: <div class="user-content">&lt;script&gt;alert(&#039;xss&#039;)&lt;/script&gt;</div>
 ```
+
+`html` reads the markup when the file compiles. A value in text or in a quoted attribute that
+holds plain text is escaped, a URL's scheme is also checked, and a value anywhere else (a script,
+an event handler, an unquoted attribute, a tag) is a compile error. See
+[what it protects](./strings.md#what-it-protects).
 
 Every interpolation is escaped; there is no "trusted HTML" opt-out inside
 `html`. (`@typesugar/strings`' `raw` is a separate tagged template for raw
@@ -154,7 +161,7 @@ See [Writing Macros: Tagged Templates](../writing-macros/tagged-template-macros.
 Tagged template macros process the template at compile time:
 
 1. **Analyze** the template strings and expressions
-2. **Validate** (for regex, JSON, etc.)
+2. **Validate** (for example, `regex` patterns)
 3. **Transform** into optimized runtime code
 
 ```typescript

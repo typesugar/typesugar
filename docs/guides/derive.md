@@ -373,10 +373,8 @@ class Point {
 **Sum types** (discriminated unions) derive by switching on the discriminant tag:
 
 ```typescript
-@derive(Eq, Debug, Json)
-type Shape =
-  | { tag: "circle"; radius: number }
-  | { tag: "rect"; width: number; height: number };
+/** @derive(Eq, Debug, Json) */
+type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; height: number };
 ```
 
 The generated Eq checks the tag first, then compares variant-specific fields. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.

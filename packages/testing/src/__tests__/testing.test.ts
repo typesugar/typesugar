@@ -1,42 +1,15 @@
 /**
- * Tests for the @typesugar/testing module
- *
- * Tests macro definitions, registration, and expansion behavior for:
- * - assert()             — Power assertions with sub-expression capture
- * - @derive(Arbitrary)   — Random value generator derivation
- * - staticAssert()       — Compile-time build assertions
- * - @testCases           — Parameterized test generation
- * - assertSnapshot()     — Snapshot testing with source capture
- * - typeAssert<T>()      — Compile-time type assertions
- * - forAll()             — Property-based test runner
+ * The parts of @typesugar/testing that run without the transformer, and the
+ * type utilities (this file is type-checked by the package's `typecheck`).
+ * The macros are tested by running their output, in tests/macro-execution.test.ts.
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
-import * as ts from "typescript";
-import { MacroContextImpl, createMacroContext, globalRegistry } from "@typesugar/core";
+import { describe, it, expect, expectTypeOf } from "vitest";
 
-// Import to register the testing macros
-import "../macro.js";
-
-// Import the macro definitions directly for targeted testing
-import {
-  assertMacro,
-  powerAssertMacro,
-  ArbitraryDerive,
-  staticAssertMacro,
-  comptimeAssertMacro,
-  testCasesAttribute,
-  assertSnapshotMacro,
-  typeAssertMacro,
-  forAllMacro,
-} from "../macro.js";
-
-// Import runtime placeholders for fallback behavior testing
 import {
   __seededRandom,
   assert,
   staticAssert,
-  assertSnapshot,
   forAll,
   type Equal,
   type Extends,
@@ -46,281 +19,22 @@ import {
   type IsUnknown,
 } from "../index.js";
 
-// ============================================================================
-// Helper: Create a macro context for testing
-// ============================================================================
-
-function createTestContext(sourceText = "const x = 1;"): MacroContextImpl {
-  const sourceFile = ts.createSourceFile(
-    "test.ts",
-    sourceText,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS
-  );
-
-  const options: ts.CompilerOptions = {
-    target: ts.ScriptTarget.ES2020,
-    module: ts.ModuleKind.ESNext,
-    strict: true,
-  };
-
-  const host = ts.createCompilerHost(options);
-  const program = ts.createProgram(["test.ts"], options, {
-    ...host,
-    getSourceFile: (name) =>
-      name === "test.ts" ? sourceFile : host.getSourceFile(name, ts.ScriptTarget.Latest),
-  });
-
-  const transformContext: ts.TransformationContext = {
-    factory: ts.factory,
-    getCompilerOptions: () => options,
-    startLexicalEnvironment: () => {},
-    suspendLexicalEnvironment: () => {},
-    resumeLexicalEnvironment: () => {},
-    endLexicalEnvironment: () => undefined,
-    hoistFunctionDeclaration: () => {},
-    hoistVariableDeclaration: () => {},
-    requestEmitHelper: () => {},
-    readEmitHelpers: () => undefined,
-    enableSubstitution: () => {},
-    enableEmitNotification: () => {},
-    isSubstitutionEnabled: () => false,
-    isEmitNotificationEnabled: () => false,
-    onSubstituteNode: (_hint, node) => node,
-    onEmitNode: (_hint, node, emitCallback) => emitCallback(_hint, node),
-  };
-
-  return createMacroContext(program, sourceFile, transformContext);
-}
-
-/** Print an AST node to a string for assertion */
-function printNode(node: ts.Node, sourceFile?: ts.SourceFile): string {
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
-  const sf = sourceFile ?? ts.createSourceFile("out.ts", "", ts.ScriptTarget.Latest, false);
-  return printer.printNode(ts.EmitHint.Unspecified, node, sf);
-}
-
-// ============================================================================
-// Macro Registration Tests
-// ============================================================================
-
-describe("testing macro registration", () => {
-  it("should register assert as an expression macro", () => {
-    const macro = globalRegistry.getExpression("assert");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("assert");
-    expect(macro!.kind).toBe("expression");
-    expect(macro!.module).toBe("@typesugar/testing");
-  });
-
-  it("should register powerAssert as an expression macro (backward compat)", () => {
-    const macro = globalRegistry.getExpression("powerAssert");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("powerAssert");
-    expect(macro!.kind).toBe("expression");
-  });
-
-  it("should register staticAssert as an expression macro", () => {
-    const macro = globalRegistry.getExpression("staticAssert");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("staticAssert");
-    // Note: staticAssert is now re-exported from @typesugar/macros
-    expect(macro!.module).toBe("typesugar");
-  });
-
-  it("should register comptimeAssert as an expression macro (backward compat)", () => {
-    const macro = globalRegistry.getExpression("comptimeAssert");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("comptimeAssert");
-  });
-
-  it("should register assertSnapshot as an expression macro", () => {
-    const macro = globalRegistry.getExpression("assertSnapshot");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("assertSnapshot");
-    expect(macro!.module).toBe("@typesugar/testing");
-  });
-
-  it("should register typeAssert as an expression macro", () => {
-    const macro = globalRegistry.getExpression("typeAssert");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("typeAssert");
-    expect(macro!.module).toBe("@typesugar/testing");
-  });
-
-  it("should register forAll as an expression macro", () => {
-    const macro = globalRegistry.getExpression("forAll");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("forAll");
-    expect(macro!.module).toBe("@typesugar/testing");
-  });
-
-  it("should register Arbitrary as a derive macro", () => {
-    const macro = globalRegistry.getDerive("Arbitrary");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("Arbitrary");
-    expect(macro!.kind).toBe("derive");
-  });
-
-  it("should register testCases as an attribute macro", () => {
-    const macro = globalRegistry.getAttribute("testCases");
-    expect(macro).toBeDefined();
-    expect(macro!.name).toBe("testCases");
-    expect(macro!.kind).toBe("attribute");
-    expect(macro!.module).toBe("@typesugar/testing");
-  });
-});
-
-// ============================================================================
-// Macro Definition Tests
-// ============================================================================
-
-describe("assert macro definition", () => {
-  it("should have correct metadata", () => {
-    expect(assertMacro.name).toBe("assert");
-    expect(assertMacro.kind).toBe("expression");
-    expect(assertMacro.description).toContain("sub-expression");
-  });
-});
-
-describe("powerAssert macro definition (backward compat)", () => {
-  it("should have correct metadata", () => {
-    expect(powerAssertMacro.name).toBe("powerAssert");
-    expect(powerAssertMacro.kind).toBe("expression");
-  });
-});
-
 describe("__seededRandom", () => {
-  it("returns values in [0, 1), never exactly 1", () => {
-    // Pick the seed whose first LCG state is 0xffffffff (the largest 32-bit
-    // state): seed = (2^32 - 1 - c) · a⁻¹ mod 2^32.
-    const M = 1n << 32n;
-    const a = 1664525n;
-    const c = 1013904223n;
-    let inv = 1n;
-    for (let i = 0; i < 5; i++) inv = (inv * (2n - a * inv)) % M; // Newton: a·inv ≡ 1
-    const seed = Number(((((M - 1n - c) * ((inv + M) % M)) % M) + M) % M);
-    const v = __seededRandom(seed)();
-    expect(v).toBeLessThan(1);
+  it("returns values in [0, 1)", () => {
     const rng = __seededRandom(12345);
     for (let i = 0; i < 1000; i++) {
       const x = rng();
       expect(x >= 0 && x < 1).toBe(true);
     }
   });
-});
 
-describe("Arbitrary derive macro definition", () => {
-  it("should have correct metadata", () => {
-    expect(ArbitraryDerive.name).toBe("Arbitrary");
-    expect(ArbitraryDerive.kind).toBe("derive");
-    expect(ArbitraryDerive.description).toContain("random value generator");
-  });
-});
-
-describe("staticAssert macro definition", () => {
-  it("should have correct metadata", () => {
-    expect(staticAssertMacro.name).toBe("staticAssert");
-    expect(staticAssertMacro.kind).toBe("expression");
-    expect(staticAssertMacro.description).toContain("compile time");
-  });
-});
-
-describe("comptimeAssert macro definition (backward compat)", () => {
-  it("should have correct metadata", () => {
-    expect(comptimeAssertMacro.name).toBe("comptimeAssert");
-    expect(comptimeAssertMacro.kind).toBe("expression");
-  });
-});
-
-describe("testCases attribute macro definition", () => {
-  it("should have correct metadata", () => {
-    expect(testCasesAttribute.name).toBe("testCases");
-    expect(testCasesAttribute.kind).toBe("attribute");
-    expect(testCasesAttribute.validTargets).toContain("function");
-    expect(testCasesAttribute.description).toContain("parameterized");
-  });
-});
-
-describe("assertSnapshot macro definition", () => {
-  it("should have correct metadata", () => {
-    expect(assertSnapshotMacro.name).toBe("assertSnapshot");
-    expect(assertSnapshotMacro.kind).toBe("expression");
-    expect(assertSnapshotMacro.description).toContain("Snapshot");
-  });
-});
-
-describe("typeAssert macro definition", () => {
-  it("should have correct metadata", () => {
-    expect(typeAssertMacro.name).toBe("typeAssert");
-    expect(typeAssertMacro.kind).toBe("expression");
-    expect(typeAssertMacro.description).toContain("type relationship");
-  });
-});
-
-describe("forAll macro definition", () => {
-  it("should have correct metadata", () => {
-    expect(forAllMacro.name).toBe("forAll");
-    expect(forAllMacro.kind).toBe("expression");
-    expect(forAllMacro.description).toContain("property-based");
-  });
-});
-
-// ============================================================================
-// staticAssert Expansion Tests
-// ============================================================================
-
-describe("staticAssert macro expansion", () => {
-  let ctx: MacroContextImpl;
-
-  beforeEach(() => {
-    ctx = createTestContext();
-  });
-
-  it("should pass when condition is true", () => {
-    const callExpr = ts.factory.createCallExpression(
-      ts.factory.createIdentifier("staticAssert"),
-      undefined,
-      [
-        ts.factory.createBinaryExpression(
-          ts.factory.createNumericLiteral(3),
-          ts.SyntaxKind.PlusToken,
-          ts.factory.createNumericLiteral(4)
-        ),
-      ]
+  it("gives consecutive seeds unrelated first values", () => {
+    // forAll passes 0, 1, 2, …: ten equal buckets must all be hit in 100 runs.
+    const buckets = new Set(
+      Array.from({ length: 100 }, (_, seed) => Math.floor(__seededRandom(seed)() * 10))
     );
-
-    // Manually simulate what the macro does
-    const condExpr = callExpr.arguments[0];
-    const result = ctx.evaluate(condExpr);
-    expect(result).toEqual({ kind: "number", value: 7 });
-
-    // 7 is truthy, so no error should be reported
-    const diags = ctx.getDiagnostics();
-    expect(diags.length).toBe(0);
-  });
-
-  it("should detect false conditions via evaluate", () => {
-    const falseExpr = ts.factory.createBinaryExpression(
-      ts.factory.createNumericLiteral(3),
-      ts.SyntaxKind.EqualsEqualsEqualsToken,
-      ts.factory.createNumericLiteral(5)
-    );
-
-    const result = ctx.evaluate(falseExpr);
-    expect(result).toEqual({ kind: "boolean", value: false });
-  });
-
-  it("should detect true conditions via evaluate", () => {
-    const trueExpr = ts.factory.createBinaryExpression(
-      ts.factory.createNumericLiteral(7),
-      ts.SyntaxKind.EqualsEqualsEqualsToken,
-      ts.factory.createNumericLiteral(7)
-    );
-
-    const result = ctx.evaluate(trueExpr);
-    expect(result).toEqual({ kind: "boolean", value: true });
+    expect(buckets.size).toBe(10);
+    expect(__seededRandom(0.1)()).not.toBe(__seededRandom(0.2)());
   });
 });
 
@@ -384,6 +98,82 @@ describe("forAll runtime fallback", () => {
         }
       )
     ).toThrow(/Property failed after 6 tests/);
+  });
+
+  it("fails when the property returns false", () => {
+    expect(() =>
+      forAll(
+        (seed) => seed,
+        (n) => n < 5
+      )
+    ).toThrow(
+      "Property failed after 6 tests.\nFailing input: 5\nError: the property returned false"
+    );
+  });
+
+  it("runs async properties one after another and returns a promise", async () => {
+    const log: string[] = [];
+    const done = forAll(
+      (seed) => seed,
+      3,
+      async (n) => {
+        log.push(`start ${n}`);
+        await Promise.resolve();
+        log.push(`end ${n}`);
+      }
+    );
+    expectTypeOf(done).toEqualTypeOf<Promise<void>>();
+    await done;
+    expect(log).toEqual(["start 0", "end 0", "start 1", "end 1", "start 2", "end 2"]);
+  });
+
+  it("rejects when an async property rejects, throws or resolves to false", async () => {
+    const id = (seed: number) => seed;
+    await expect(
+      forAll(id, async (n) => {
+        if (n === 2) throw new Error("two");
+      })
+    ).rejects.toThrow("Property failed after 3 tests.\nFailing input: 2\nError: two");
+    await expect(forAll(id, async (n) => n < 4)).rejects.toThrow("Property failed after 5 tests");
+    await expect(
+      forAll(id, (n) => {
+        if (n === 1) throw new Error("sync");
+        return Promise.resolve();
+      })
+    ).rejects.toThrow("Property failed after 2 tests.\nFailing input: 1\nError: sync");
+  });
+
+  it("returns nothing for a property that returns nothing", () => {
+    const result = forAll(
+      (seed) => seed,
+      (_n) => {}
+    );
+    expectTypeOf(result).toEqualTypeOf<void>();
+    expect(result).toBeUndefined();
+    const id = (seed: number) => seed;
+    const explicit = forAll<number>(id, 0, () => {});
+    expectTypeOf(explicit).toEqualTypeOf<void | Promise<void>>();
+    const throws = (): never => {
+      throw new Error("no");
+    };
+    const never = forAll(id, 0, throws);
+    expectTypeOf(never).toEqualTypeOf<void>();
+    const wrapper = (countOrProperty: number | ((n: number) => void), property?: () => void) =>
+      forAll(id, countOrProperty, property);
+    expect(() => wrapper(2, throws)).toThrow("Property failed after 1 tests");
+  });
+
+  it("prints inputs JSON can't, in full", () => {
+    const fail = (value: unknown) => () =>
+      forAll(
+        () => value,
+        () => false
+      );
+    expect(fail(5n)).toThrow("Failing input: 5n\n");
+    expect(fail({ x: NaN, m: new Map([["a", 1]]) })).toThrow(
+      'Failing input: {"x":NaN,"m":Map(1) {"a" => 1}}\n'
+    );
+    expect(fail("x".repeat(500))).toThrow(`Failing input: "${"x".repeat(500)}"\n`);
   });
 
   it("should include the failing value in the error", () => {
@@ -470,207 +260,5 @@ describe("type utilities", () => {
     type R13 = IsUnknown<any>;
     const _r13: R13 = false;
     expect(_r13).toBe(false);
-  });
-});
-
-// ============================================================================
-// Derive(Arbitrary) Expansion Tests
-// ============================================================================
-
-describe("@derive(Arbitrary) expansion", () => {
-  it("should have the correct derive macro name", () => {
-    expect(ArbitraryDerive.name).toBe("Arbitrary");
-  });
-
-  it("should generate functions with correct naming convention", () => {
-    // The derive generates arbitraryX() and arbitraryXMany()
-    // We verify the naming pattern matches the convention
-    const ctx = createTestContext();
-    const typeInfo = {
-      name: "User",
-      kind: "product" as const,
-      fields: [
-        {
-          name: "name",
-          typeString: "string",
-          type: {} as ts.Type,
-          optional: false,
-          readonly: false,
-        },
-        {
-          name: "age",
-          typeString: "number",
-          type: {} as ts.Type,
-          optional: false,
-          readonly: false,
-        },
-        {
-          name: "active",
-          typeString: "boolean",
-          type: {} as ts.Type,
-          optional: false,
-          readonly: false,
-        },
-      ],
-      typeParameters: [],
-      type: {} as ts.Type,
-    };
-
-    const target = ts.factory.createInterfaceDeclaration(
-      undefined,
-      "User",
-      undefined,
-      undefined,
-      []
-    );
-
-    const result = ArbitraryDerive.expand(ctx, target, typeInfo);
-
-    expect(result.length).toBeGreaterThan(0);
-
-    // Print the generated code and verify it contains the expected function names
-    const code = result.map((s) => printNode(s)).join("\n");
-    expect(code).toContain("arbitraryUser");
-    expect(code).toContain("arbitraryUserMany");
-    expect(code).toContain("_seededRandom");
-  });
-
-  it("should handle optional fields", () => {
-    const ctx = createTestContext();
-    const typeInfo = {
-      name: "Config",
-      kind: "product" as const,
-      fields: [
-        {
-          name: "debug",
-          typeString: "boolean",
-          type: {} as ts.Type,
-          optional: true,
-          readonly: false,
-        },
-        {
-          name: "timeout",
-          typeString: "number",
-          type: {} as ts.Type,
-          optional: true,
-          readonly: false,
-        },
-      ],
-      typeParameters: [],
-      type: {} as ts.Type,
-    };
-
-    const target = ts.factory.createInterfaceDeclaration(
-      undefined,
-      "Config",
-      undefined,
-      undefined,
-      []
-    );
-
-    const result = ArbitraryDerive.expand(ctx, target, typeInfo);
-    const code = result.map((s) => printNode(s)).join("\n");
-
-    // Optional fields should have a 50% chance of being undefined
-    expect(code).toContain("undefined");
-    expect(code).toContain("arbitraryConfig");
-  });
-
-  it("should generate different values with different seeds", () => {
-    const ctx = createTestContext();
-    const typeInfo = {
-      name: "Point",
-      kind: "product" as const,
-      fields: [
-        {
-          name: "x",
-          typeString: "number",
-          type: {} as ts.Type,
-          optional: false,
-          readonly: false,
-        },
-        {
-          name: "y",
-          typeString: "number",
-          type: {} as ts.Type,
-          optional: false,
-          readonly: false,
-        },
-      ],
-      typeParameters: [],
-      type: {} as ts.Type,
-    };
-
-    const target = ts.factory.createInterfaceDeclaration(
-      undefined,
-      "Point",
-      undefined,
-      undefined,
-      []
-    );
-
-    const result = ArbitraryDerive.expand(ctx, target, typeInfo);
-    const code = result.map((s) => printNode(s)).join("\n");
-
-    // Should include seeded random support
-    expect(code).toContain("seed");
-    expect(code).toContain("_rng");
-  });
-});
-
-// ============================================================================
-// assertSnapshot Expansion Tests
-// ============================================================================
-
-describe("assertSnapshot macro expansion", () => {
-  it("should have correct metadata", () => {
-    expect(assertSnapshotMacro.name).toBe("assertSnapshot");
-    expect(assertSnapshotMacro.module).toBe("@typesugar/testing");
-  });
-});
-
-// ============================================================================
-// Integration: All macros coexist in the registry
-// ============================================================================
-
-describe("testing module integration", () => {
-  it("all testing macros should be registered without conflicts", () => {
-    // Expression macros (primary)
-    expect(globalRegistry.getExpression("assert")).toBeDefined();
-    expect(globalRegistry.getExpression("staticAssert")).toBeDefined();
-    expect(globalRegistry.getExpression("assertSnapshot")).toBeDefined();
-    expect(globalRegistry.getExpression("typeAssert")).toBeDefined();
-    expect(globalRegistry.getExpression("forAll")).toBeDefined();
-
-    // Expression macros (backward compatibility)
-    expect(globalRegistry.getExpression("powerAssert")).toBeDefined();
-    expect(globalRegistry.getExpression("comptimeAssert")).toBeDefined();
-
-    // Derive macros
-    expect(globalRegistry.getDerive("Arbitrary")).toBeDefined();
-
-    // Attribute macros
-    expect(globalRegistry.getAttribute("testCases")).toBeDefined();
-  });
-
-  it("testing-specific macros should be import-scoped to @typesugar/testing", () => {
-    // Testing-specific macros that are defined in @typesugar/testing
-    const testingSpecificMacros = [
-      globalRegistry.getExpression("assert"),
-      globalRegistry.getExpression("assertSnapshot"),
-      globalRegistry.getExpression("typeAssert"),
-      globalRegistry.getExpression("forAll"),
-      globalRegistry.getAttribute("testCases"),
-    ];
-
-    for (const macro of testingSpecificMacros) {
-      expect(macro).toBeDefined();
-      expect(macro!.module).toBe("@typesugar/testing");
-    }
-
-    // staticAssert is re-exported from @typesugar/macros (has module "typesugar")
-    const staticAssertMacro = globalRegistry.getExpression("staticAssert");
-    expect(staticAssertMacro).toBeDefined();
-    expect(staticAssertMacro!.module).toBe("typesugar");
   });
 });

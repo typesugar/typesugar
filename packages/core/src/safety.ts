@@ -104,9 +104,23 @@ export const invariantMacro = defineExpressionMacro({
     }
 
     const condition = args[0];
-    const message = args.length >= 2 ? args[1] : factory.createStringLiteral("Invariant violation");
+    const defaultMessage = factory.createStringLiteral("Invariant violation");
+    const message = args.length >= 2 ? args[1] : defaultMessage;
 
-    // Compile to: condition || (() => { throw new Error(message); })()
+    // A literal goes straight into the throw:
+    //   condition || (() => { throw new Error("text"); })()
+    // Anything else is an argument, because `await` and `yield` can't move into
+    // the arrow function, and may be undefined, as for the runtime function:
+    //   condition || ((message) => { throw new Error(message ?? "Invariant violation"); })(message)
+    const isLiteral = ts.isStringLiteralLike(message);
+    const parameter = factory.createIdentifier("message");
+    const thrown = isLiteral
+      ? message
+      : factory.createBinaryExpression(
+          parameter,
+          factory.createToken(ts.SyntaxKind.QuestionQuestionToken),
+          defaultMessage
+        );
     return factory.createBinaryExpression(
       condition,
       factory.createToken(ts.SyntaxKind.BarBarToken),
@@ -115,18 +129,18 @@ export const invariantMacro = defineExpressionMacro({
           factory.createArrowFunction(
             undefined,
             undefined,
-            [],
+            isLiteral ? [] : [factory.createParameterDeclaration(undefined, undefined, parameter)],
             undefined,
             factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
             factory.createBlock([
               factory.createThrowStatement(
-                factory.createNewExpression(factory.createIdentifier("Error"), undefined, [message])
+                factory.createNewExpression(factory.createIdentifier("Error"), undefined, [thrown])
               ),
             ])
           )
         ),
         undefined,
-        []
+        isLiteral ? [] : [message]
       )
     );
   },

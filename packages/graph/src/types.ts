@@ -39,6 +39,14 @@ export interface VerificationResult {
   readonly valid: boolean;
   readonly unreachableStates: ReadonlyArray<string>;
   readonly deadEndStates: ReadonlyArray<string>;
+  /**
+   * Reachable states that loop forever: they have ways out, and none leads to a
+   * terminal state or a dead end. Empty when the machine declares no terminal
+   * state, or when `undeclaredStates` is not empty. Does not affect `valid`.
+   */
+  readonly trappedStates: ReadonlyArray<string>;
+  /** Initial or terminal names that are neither listed nor used by a transition, usually typos. */
+  readonly undeclaredStates: ReadonlyArray<string>;
   readonly nondeterministic: ReadonlyArray<{
     state: string;
     event: string;

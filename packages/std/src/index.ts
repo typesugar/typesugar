@@ -35,7 +35,7 @@
  * @example
  * ```ts
  * import { clamp, toHex, isPrime } from '@typesugar/std';
- * import { capitalize, toSnakeCase } from '@typesugar/std';
+ * import { capitalize, snakeCase } from '@typesugar/std';
  * import { chunk, unique } from '@typesugar/std';
  * import { match } from '@typesugar/std';
  *
@@ -46,7 +46,7 @@
  *
  * // Extension methods on strings
  * "hello world".capitalize();
- * "camelCase".toSnakeCase();
+ * "camelCase".snakeCase();
  *
  * // Extension methods on arrays
  * [1, 2, 3, 4, 5].chunk(2);

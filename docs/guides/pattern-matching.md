@@ -126,6 +126,10 @@ match(arr)
 | `[a, b]`          | Exactly length 2                 |
 | `[a, _, _]`       | Exactly length 3, only `a` bound |
 | `[head, ...tail]` | Length >= 1, rest captured       |
+| `[...init, last]` | Length >= 1, `last` from the end |
+| `[a, ...[b, c]]`  | The same as `[a, b, c]`          |
+
+A pattern has at most one rest, which is a name, `_` or another array pattern.
 
 Over a tuple type, an arm can't fail when it has the tuple's length and only bindings
 (`[x, y]` on `[number, number]`), or is `[head, ...tail]` on a tuple at least that long: it
@@ -169,6 +173,10 @@ declared as a discriminated union and narrowed by TypeScript to one variant: a s
 `.case({ kind: "circle", radius })` arm covers it. A plain object type with a literal-typed field
 (`interface Cfg { version: 1; name: string }`) is not a variant of anything, so it still needs
 `.else()`.
+
+A union of object types needs no fallback when object patterns cover each member, even if no single
+property has a different literal in each: with `type Input = { type: "down" | "up"; key: string } | { type: "click"; x: number }`,
+arms for `"down"`, `"up"` and `"click"` cover it. TS9226 names the tags with no arm.
 
 **Pattern semantics:**
 
@@ -345,6 +353,9 @@ match(str)
   }
 }
 ```
+
+A regex also tests inside another pattern (`{ name: /^a/ }`, `Some(/^a/)`) and in `.or()`, without
+capture groups: there `.as()` binds the whole matched value.
 
 ### Nested Patterns
 
@@ -546,7 +557,9 @@ switch (geom.type) {
 - Object and array shapes with nothing like that inside **destructure**: `coordinates: [x, y]`
   reads the first two elements whatever the length, as `const [x, y] = …` does. To test the
   length, end the array with an empty rest, `coordinates: [x, y, ...[]]` ("and nothing
-  after"). The fluent `match()` tests every array's length.
+  after"). In a `match: switch`, elements after a rest are read from the end, so
+  `[first, ...middle, last]` tests that there are at least two. The rest itself is a name or `_`.
+  The fluent `match()` tests every array's length.
 - A case that tests anything below its discriminant compiles to `switch (true)`, binding one
   `const` per name; a switch whose cases test only their discriminant keeps the
   discriminant switch.
@@ -554,7 +567,8 @@ switch (geom.type) {
   `case { k: "b", extra }:` covers the `b` variant. The fluent form tests that it is present.
 - Several names, rest and nesting go in one declaration: `case { kind: "rect", w, h, style: { fill } }:`
   becomes `const { w, h, style: { fill } } = s;`, and `{ kind: "circle", ...rest }` binds the
-  properties other than `kind`.
+  properties the pattern doesn't name (`{ kind: "circle", id: _, ...rest }` leaves out `id` too). A
+  key can be quoted: `{ "content-type": "json", body }`.
 - Bindings are scoped to their case. A case that binds names must have its own statements
   (one that falls through with no body would never see them).
 - A scrutinee that isn't an identifier or `this` is read once into a `const` first
@@ -907,6 +921,9 @@ export const destructureEmail = {
 match(input).case(Email({ user, domain })).then(`${user} at ${domain}`).else("invalid");
 // const _ext = destructureEmail.extract(_input); if (_ext !== undefined) { const user = _ext.user; ... }
 ```
+
+In the fluent form such an extractor also works inside another pattern (`{ email: Email(_) }`) and in
+`.or()`. Every argument is tested before any name is bound.
 
 The instance is imported where it is needed. A class with no instance in scope is a type
 pattern (`instanceof Name`) with one argument; more arguments, or a name that is not a class,

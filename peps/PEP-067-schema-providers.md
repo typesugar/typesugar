@@ -1,11 +1,12 @@
 # PEP-067: Schema Providers — Compile-Time Types from Schemas
 
-**Status:** Draft (2026-12-06), exploration. Not a 1.0 item. Steps 1 to 4 are
-in draft PRs, each stacked on the one before:
+**Status:** In Progress. Not a 1.0 item. Steps 1 to 4 are implemented:
 [#115](https://github.com/typesugar/typesugar/pull/115),
 [#157](https://github.com/typesugar/typesugar/pull/157),
 [#162](https://github.com/typesugar/typesugar/pull/162) and
 [#168](https://github.com/typesugar/typesugar/pull/168). Steps 5 and 6 are not started.
+`@typesugar/schema-provider` and `@typesugar/graphql` are private, not on npm
+(Decision 5).
 **Flow diagram:** [PEP-067-schema-providers-flow.html](PEP-067-schema-providers-flow.html)
 **Date:** 2026-12-06
 **Author:** Claude (with Dean Povey)
@@ -156,12 +157,12 @@ Apollo's own `gql` never triggers it.
 
 ## Plan
 
-1. **Dependency registration** (S, done in draft PR #115).
+1. **Dependency registration** (S, done in #115).
    `ctx.addDependency`; the transform cache, bundler plugin, `typesugar watch`
    and language service re-expand a file when a file its macros read changes.
    Limits: the editor sees an edit once it is saved, and comptime directory
    listings and existence checks are not tracked.
-2. **Framework and GraphQL provider** (M, in draft PR #157). `@typesugar/schema-provider` with
+2. **Framework and GraphQL provider** (M, done in #157). `@typesugar/schema-provider` with
    `defineSchemaProvider`, the hash cache, path confinement and position
    mapping; `@typesugar/graphql` with `gql`, graphql-config loading, path-based
    project selection and scalar mapping (Decisions 1–3). Success:
@@ -181,7 +182,7 @@ Apollo's own `gql` never triggers it.
      landed while a request was being answered.)
    - With 100 files using `gql` on GitHub's schema, a check after an edit that
      leaves the schema unchanged does not re-hash it (Risks).
-3. **`gql.<project>`** (S, in draft PR #162). A tagged-template macro that sets
+3. **`gql.<project>`** (S, done in #162). A tagged-template macro that sets
    `memberTags` also handles a member of its tag: the macro resolves from the
    object's symbol (`gql`) and reads the member's name as the project. Any other
    macro is unaffected. `gql` is typed
@@ -193,11 +194,12 @@ Apollo's own `gql` never triggers it.
    site naming the configured projects. A project that sets
    `noPropertyAccessFromIndexSignature` writes `` gql["billing"]`...` ``, which
    that option asks for everywhere else too, so no error is suppressed.
-4. **Snapshot CLI** (S, in draft PR #168). `typesugar schema pull graphql` asks a
+4. **Snapshot CLI** (S, done in #168). `typesugar schema pull graphql` asks a
    server for its schema by introspection and writes it as sorted SDL. Success: a
    pulled file types queries as a hand-written one does, pulling an unchanged
    schema leaves the file alone, a failed pull leaves the old file, and headers
-   never follow a redirect to another address.
+   never follow a redirect to another address. Until `@typesugar/graphql` is on npm,
+   the command says so where the package isn't installed.
 5. **OpenAPI provider** (M). Compare `tsc` time and memory with openapi-fetch on
    the same calls.
 6. **Move PEP-043 onto the framework** (S).
@@ -224,7 +226,7 @@ Apollo's own `gql` never triggers it.
 
 ## Decisions
 
-All four decided by Dean on 2026-12-07.
+Decided by Dean, 1 to 4 on 2026-12-07 and 5 on 2026-12-23.
 
 1. **`gql` returns a `TypedDocumentNode` literal**, so Apollo and urql accept it
    unchanged. The emitted type is
@@ -309,10 +311,12 @@ All four decided by Dean on 2026-12-07.
    when a second provider (call-site functions, no template language, much
    larger schemas) has used it. Not a 1.0 item.
 
+5. **Both packages stay `private` until an OpenAPI provider has been built on the
+   framework** (step 5). The code is on `main` and tested in CI before then. The CLI,
+   the transform cache and the editor support for files macros read ship as usual.
+
 ## Open questions
 
-- Publishing `@typesugar/schema-provider` and `@typesugar/graphql`: both are
-  `private` in #157.
 - Async inputs: YAML specs with remote `$ref`s need resolving into a snapshot
   first, or a sync loader.
 

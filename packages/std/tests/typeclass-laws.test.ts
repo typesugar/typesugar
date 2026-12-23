@@ -10,8 +10,31 @@ import {
   // Eq
   eqNumber,
   eqString,
+  eqUint8Array,
   eqBoolean,
   eqArray,
+  eqBy,
+  eqDate,
+  eqStrict,
+  eqSet,
+  eqMap,
+  eqRecord,
+  // Hash
+  hashArray,
+  hashBy,
+  hashDate,
+  hashNumber,
+  hashString,
+  hashUint8Array,
+  hashSet,
+  hashMap,
+  hashRecord,
+  type Eq,
+  type Hash,
+  debugDate,
+  showDate,
+  integralNumber,
+  ordDate,
   // Ord
   ordNumber,
   ordString,
@@ -28,6 +51,10 @@ import {
   monoidBigInt,
   monoidArray,
 } from "../src/typeclasses/index.js";
+import { ordRange } from "../src/data/range.js";
+import { flatMapArray } from "../src/typeclasses/flatmap-instances.js";
+import { parCombineArray, parCombineIterable } from "../src/typeclasses/par-combine-instances.js";
+import { arrayMap } from "../src/specialize/index.js";
 
 describe("Eq laws", () => {
   describe("eqNumber", () => {
@@ -408,5 +435,236 @@ describe("Monoid laws", () => {
       expect(e1).not.toBe(e2);
       expect(e1).toEqual([]);
     });
+  });
+});
+
+describe("Eq and Hash for collections", () => {
+  /** Equal pairs hash alike both ways round; unequal ones are unequal both ways round. */
+  function check<A>(E: Eq<A>, H: Hash<A>, same: [A, A][], different: [A, A][]): void {
+    for (const [a, b] of same) {
+      expect(E.equals(a, b)).toBe(true);
+      expect(E.equals(b, a)).toBe(true);
+      expect(E.notEquals(a, b)).toBe(false);
+      expect(H.hash(a)).toBe(H.hash(b));
+    }
+    for (const [a, b] of different) {
+      expect(E.equals(a, b)).toBe(false);
+      expect(E.equals(b, a)).toBe(false);
+      expect(E.notEquals(a, b)).toBe(true);
+    }
+  }
+  /** Coarser than Set's own rule: "a" and "A" are two elements, and equal. */
+  const lower = (s: string) => s.toLowerCase();
+  const eqCaseless = eqBy(lower, eqString);
+  const hashCaseless = hashBy(lower, hashString);
+
+  it("Set: the same elements in any order", () => {
+    check(
+      eqSet(eqNumber),
+      hashSet(hashNumber),
+      [
+        [new Set(), new Set()],
+        [new Set([1, 2, 3]), new Set([3, 1, 2])],
+        [new Set([0]), new Set([-0])],
+      ],
+      [
+        [new Set([1, 2]), new Set([1, 2, 3])],
+        [new Set([1, 2]), new Set([1, 3])],
+        [new Set([NaN]), new Set([NaN])], // as eqNumber, and [NaN] under eqArray
+      ]
+    );
+  });
+
+  it("Set: elements are compared with the given Eq, one to one", () => {
+    check(
+      eqSet(eqDate),
+      hashSet(hashDate),
+      [[new Set([new Date(1), new Date(2)]), new Set([new Date(2), new Date(1)])]],
+      [[new Set([new Date(1), new Date(1)]), new Set([new Date(1), new Date(2)])]]
+    );
+    check(
+      eqSet(eqCaseless),
+      hashSet(hashCaseless),
+      [
+        [new Set(["a", "A", "b"]), new Set(["B", "A", "a"])],
+        [new Set(["a", "B"]), new Set(["b", "a"])],
+      ],
+      [
+        [new Set(["a", "A", "b"]), new Set(["a", "b", "B"])],
+        [new Set(["a", "A"]), new Set(["a"])],
+      ]
+    );
+    check(
+      eqSet(eqSet(eqNumber)),
+      hashSet(hashSet(hashNumber)),
+      [[new Set([new Set([1, 2]), new Set([3])]), new Set([new Set([3]), new Set([2, 1])])]],
+      []
+    );
+  });
+
+  it("Map: the same entries in any order", () => {
+    check(
+      eqMap(eqString, eqArray(eqNumber)),
+      hashMap(hashString, hashArray(hashNumber)),
+      [
+        [
+          new Map([
+            ["a", [1]],
+            ["b", [2]],
+          ]),
+          new Map([
+            ["b", [2]],
+            ["a", [1]],
+          ]),
+        ],
+      ],
+      [
+        [new Map([["a", [1]]]), new Map([["a", [2]]])],
+        [new Map([["a", [1]]]), new Map([["b", [1]]])],
+        [new Map([["a", [1]]]), new Map()],
+      ]
+    );
+    check(
+      eqMap(eqCaseless, eqNumber),
+      hashMap(hashCaseless, hashNumber),
+      [
+        [
+          new Map([
+            ["a", 1],
+            ["A", 2],
+          ]),
+          new Map([
+            ["A", 1],
+            ["a", 2],
+          ]),
+        ],
+      ],
+      []
+    );
+  });
+
+  it("Record: the same own keys in any order, whatever the prototype", () => {
+    const bare = Object.assign(Object.create(null) as Record<string, number>, { a: 1, b: 2 });
+    check(
+      eqRecord(eqNumber),
+      hashRecord(hashNumber),
+      [
+        [
+          { a: 1, b: 2 },
+          { b: 2, a: 1 },
+        ],
+        [bare, { a: 1, b: 2 }],
+      ],
+      [
+        [{ a: 1 }, { a: 2 }],
+        [{ a: 1 }, { b: 1 }],
+      ]
+    );
+    check<Record<string, unknown>>(
+      eqRecord({ equals: (a, b) => a === b, notEquals: (a, b) => a !== b }),
+      hashRecord({ hash: () => 0 }),
+      [],
+      [
+        [{ a: undefined }, { b: undefined }],
+        [{ toString: Object.prototype.toString }, { a: 1 }],
+      ]
+    );
+  });
+
+  it("Uint8Array: the same bytes", () => {
+    check(
+      eqUint8Array,
+      hashUint8Array,
+      [
+        [new Uint8Array([1, 2]), Uint8Array.of(1, 2)],
+        [new Uint8Array(), new Uint8Array()],
+      ],
+      [
+        [new Uint8Array([1, 2]), new Uint8Array([2, 1])],
+        [new Uint8Array([1]), new Uint8Array([1, 0])],
+      ]
+    );
+    expect(hashUint8Array.hash(new Uint8Array([1, 2]))).not.toBe(
+      hashUint8Array.hash(new Uint8Array([2, 1]))
+    );
+  });
+
+  it("hashes tell small collections apart", () => {
+    const { hash } = hashSet(hashNumber);
+    expect(hash(new Set([1, 4]))).not.toBe(hash(new Set([2, 3])));
+    const map = hashMap(hashNumber, hashNumber);
+    expect(map.hash(new Map([[1, 2]]))).not.toBe(map.hash(new Map([[2, 1]])));
+  });
+
+  it("a set of 20,000 primitives compares in linear time", () => {
+    const xs = Array.from({ length: 20_000 }, (_, i) => i);
+    let calls = 0;
+    const counting: Eq<number> = {
+      equals: (a, b) => (calls++, a === b),
+      notEquals: (a, b) => a !== b,
+    };
+    expect(eqSet(counting).equals(new Set(xs), new Set(xs.slice().reverse()))).toBe(true);
+    expect(calls).toBeLessThan(100_000);
+  });
+});
+
+describe("instances at the edges of their types", () => {
+  const bad = new Date(NaN);
+
+  it("ordDate sorts an invalid date after every other", () => {
+    const at = (ms: number) => new Date(ms);
+    expect([ordDate.compare(at(0), bad), ordDate.compare(bad, at(0))]).toEqual([-1, 1]);
+    expect([ordDate.compare(bad, new Date(NaN)), ordDate.lessThan(at(0), bad)]).toEqual([0, true]);
+    const sorted = [at(3), bad, at(1), at(2)].sort(ordDate.compare).map((d) => d.getTime());
+    expect(sorted).toEqual([1, 2, 3, NaN]);
+  });
+
+  it("ordRange sorts a NaN bound after every other", () => {
+    const from = (start: number) => ({ start, end: 5, stride: 1, inclusive: true });
+    expect(ordRange.compare(from(1), from(NaN))).toBe(-1);
+    expect([from(3), from(NaN), from(1)].sort(ordRange.compare).map((r) => r.start)).toEqual([
+      1,
+      3,
+      NaN,
+    ]);
+  });
+
+  it("debugDate and showDate take an invalid date", () => {
+    expect([debugDate.debug(bad), showDate.show(bad)]).toEqual([
+      'Date("Invalid Date")',
+      "Date(Invalid Date)",
+    ]);
+  });
+
+  it("eqArray compares a hole as undefined, both ways round", () => {
+    const E = eqArray(eqStrict<number | undefined>());
+    const hole = [, 1] as (number | undefined)[]; // eslint-disable-line no-sparse-arrays
+    expect([E.equals(hole, [0, 1]), E.equals([0, 1], hole)]).toEqual([false, false]);
+    expect([E.notEquals(hole, [0, 1]), E.equals(hole, [undefined, 1])]).toEqual([true, true]);
+  });
+
+  it("integralNumber.mod is exact, has the divisor's sign and agrees with divMod", () => {
+    const { mod, divMod } = integralNumber;
+    expect(divMod(5, 0)).toEqual([Infinity, NaN]);
+    expect(divMod(-5, 0)).toEqual([-Infinity, NaN]);
+    expect([mod(-7, 3), mod(7, -3), mod(-6, 3), mod(5, Infinity)]).toEqual([2, -2, 0, 5]);
+    expect(mod(2, Number.MAX_SAFE_INTEGER)).toBe(2);
+    for (const a of [-7, -1, 0, 2, 9]) {
+      for (const b of [-4, -1, 1, 3, Number.MAX_SAFE_INTEGER]) {
+        const [d, m] = divMod(a, b);
+        expect(m).toBe(mod(a, b));
+        expect(d).toBe(integralNumber.div(a, b) + 0);
+        expect(d * b + m).toBe(a);
+      }
+    }
+  });
+
+  it("flatMapArray calls back with the element alone", () => {
+    expect(flatMapArray.map(["1", "2", "3"], parseInt)).toEqual([1, 2, 3]);
+    expect(arrayMap(["1", "2", "3"], parseInt)).toEqual([1, 2, 3]);
+    const args: unknown[][] = [];
+    parCombineArray.map([[1], [2]], (...a: unknown[]) => args.push(a));
+    parCombineIterable.map([[3]], (...a: unknown[]) => args.push(a));
+    expect(args).toEqual([[[1]], [[2]], [[3]]]);
   });
 });

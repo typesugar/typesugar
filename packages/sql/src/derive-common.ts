@@ -14,7 +14,7 @@
  */
 
 import * as ts from "typescript";
-import type { MacroContext, DeriveFieldInfo } from "@typesugar/core";
+import type { MacroContext, DeriveFieldInfo, DeriveTypeInfo } from "@typesugar/core";
 
 /** Module the generated code imports its runtime helpers from. */
 export const SQL_RUNTIME_MODULE = "@typesugar/sql";
@@ -34,6 +34,15 @@ export type PrimitiveName = "string" | "number" | "boolean" | "bigint" | "date" 
 export type InstanceDesc =
   | { readonly kind: "prim"; readonly name: PrimitiveName }
   | { readonly kind: "nullable" | "optional" | "array"; readonly inner: InstanceDesc };
+
+/**
+ * Whether `type` is the global type `name`: compared by symbol, so `Buffer<T>`
+ * matches whatever its type argument.
+ */
+function isGlobalType(checker: ts.TypeChecker, type: ts.Type, name: string): boolean {
+  const global = checker.resolveName(name, undefined, ts.SymbolFlags.Type, false);
+  return global !== undefined && type.symbol === global;
+}
 
 /** Primitive kind of a single (non-union-of-differing) type, incl. literal and enum-literal types. */
 function primitiveKind(type: ts.Type): PrimitiveName | null {
@@ -58,9 +67,8 @@ export function describeType(checker: ts.TypeChecker, type: ts.Type): InstanceDe
   // carries Boolean, so it lands here.)
   if (prim) return { kind: "prim", name: prim };
 
-  const typeStr = checker.typeToString(type);
-  if (typeStr === "Date") return { kind: "prim", name: "date" };
-  if (typeStr === "Buffer") return { kind: "prim", name: "buffer" };
+  if (isGlobalType(checker, type, "Date")) return { kind: "prim", name: "date" };
+  if (isGlobalType(checker, type, "Buffer")) return { kind: "prim", name: "buffer" };
 
   if (type.isUnion()) {
     const isNullish = (t: ts.Type) => !!(t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined));
@@ -177,6 +185,36 @@ export interface FieldMapping {
   readonly field: string;
   readonly column: string;
   readonly desc: InstanceDesc;
+}
+
+/**
+ * Whether the target can be derived; reports why not. The instance is one
+ * constant typed `Read<T>`, so a type parameter needs a default to be left out.
+ */
+export function checkProduct(
+  ctx: MacroContext,
+  name: string,
+  target: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
+  typeInfo: DeriveTypeInfo
+): boolean {
+  if (typeInfo.kind !== "product") {
+    ctx.reportError(target, `@derive(${name}) only supports product types (interfaces/classes)`);
+    return false;
+  }
+  const open = target.typeParameters?.find((p) => !p.default);
+  if (open) {
+    ctx.reportError(
+      target,
+      `@derive(${name}) can't derive a generic type: '${typeInfo.name}' has the type parameter ` +
+        `'${open.name.text}'. Derive a type with that parameter filled in`
+    );
+    return false;
+  }
+  if (!typeInfo.fields || typeInfo.fields.length === 0) {
+    ctx.reportError(target, `@derive(${name}) requires at least one field`);
+    return false;
+  }
+  return true;
 }
 
 /**

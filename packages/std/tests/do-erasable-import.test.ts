@@ -12,18 +12,17 @@ import { describe, it, expect } from "vitest";
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 
-import { transformCode } from "@typesugar/transformer";
+import { transformShared } from "./shared-pipeline.js";
 
-const errors = (r: ReturnType<typeof transformCode>) =>
+const errors = (r: ReturnType<typeof transformShared>) =>
   r.diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
 
 describe("the syntax/do activation import is erased after expansion", () => {
   it("method-style (Array): no import of @typesugar/std remains", () => {
-    const r = transformCode(
+    const r = transformShared(
       `import "@typesugar/std/syntax/do";
 export const xs = let: { x << [1, 2]; y << [x * 10]; } yield: x + y;
-`,
-      { fileName: "do-erase-array.ts" }
+`
     );
     expect(errors(r)).toEqual([]);
     expect(r.code).toContain(".flatMap(");
@@ -31,13 +30,12 @@ export const xs = let: { x << [1, 2]; y << [x * 10]; } yield: x + y;
   });
 
   it("method-style (Promise, par:): no import of @typesugar/std remains", () => {
-    const r = transformCode(
+    const r = transformShared(
       `import "@typesugar/std/syntax/do";
 declare function a(): Promise<number>;
 declare function b(): Promise<number>;
 export const p = par: { x << a(); y << b(); } yield: x + y;
-`,
-      { fileName: "do-erase-par.ts" }
+`
     );
     expect(errors(r)).toEqual([]);
     expect(r.code).toContain("Promise.all");
@@ -45,12 +43,11 @@ export const p = par: { x << a(); y << b(); } yield: x + y;
   });
 
   it("static style (Iterable): the side-effect import goes, the instance's named import stays", () => {
-    const r = transformCode(
+    const r = transformShared(
       `import "@typesugar/std/syntax/do";
 declare const it: Iterable<number>;
 export const ys = let: { x << it; } yield: x + 1;
-`,
-      { fileName: "do-erase-iterable.ts" }
+`
     );
     expect(errors(r)).toEqual([]);
     expect(r.code).toMatch(/import \{ flatMapIterable \} from "@typesugar\/std[^"]*";/);
@@ -59,7 +56,7 @@ export const ys = let: { x << it; } yield: x + 1;
 
   it("a file with no comprehension keeps the import as written (unchanged files are not reprinted)", () => {
     const code = `import "@typesugar/std/syntax/do";\nexport const n = 1;\n`;
-    const r = transformCode(code, { fileName: "do-erase-untouched.ts" });
+    const r = transformShared(code);
     expect(r.code).toContain(`import "@typesugar/std/syntax/do";`);
   });
 });

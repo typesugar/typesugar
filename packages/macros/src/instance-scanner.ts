@@ -1350,10 +1350,9 @@ function resolveTypeNameInScope(
  * Stored on globalThis (like `globalRegistry` in @typesugar/core) so the ESM
  * and CJS copies of @typesugar/macros share ONE scanner. The transformer
  * (ESM) registers same-pass `@derive` companions via `registerSynthesized`,
- * while macro packages loaded through the CJS macro loader (e.g.
- * @typesugar/erased) resolve through their own copy of this module; with a
- * per-copy scanner they never saw those companions (docs review 2026-10:
- * `erased<[Show, Eq]>(p)` after `@derive(Show, Eq)` reported both missing).
+ * while macro packages loaded through the CJS macro loader resolve through
+ * their own copy of this module; with a per-copy scanner they would never see
+ * those companions, and would report a `@derive`d instance as missing.
  */
 const INSTANCE_SCANNER_KEY = "__typesugar_instanceScanner__";
 export const instanceScanner: InstanceScanner =

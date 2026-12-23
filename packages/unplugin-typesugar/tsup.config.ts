@@ -11,7 +11,7 @@ export default defineConfig({
     tsup: "src/tsup.ts",
   },
   format: ["cjs", "esm"],
-  dts: !process.env.TYPESUGAR_SKIP_DTS,
+  dts: true,
   sourcemap: true,
   clean: true,
   external: ["typescript", "@typesugar/transformer", "unplugin", "tsup"],

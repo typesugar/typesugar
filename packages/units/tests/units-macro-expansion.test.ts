@@ -72,16 +72,30 @@ describe("units macro expansion (executed)", () => {
     expect((out.d as unitsRuntime.Unit<unitsRuntime.Length>).toString()).toBe("5 m");
   });
 
-  it("does not silently call a function-local binding with the constructor's name", () => {
+  it("does not capture a local binding with the constructor's name, at any depth", () => {
     const { code, messages } = expand(
       `import { units } from "@typesugar/units";\n` +
-        `export function f() { const meters = (n: number) => n * 1000; return units\`5 m\`; }\n`
+        `export function f() { const meters = (n: number) => n * 1000; return [meters(1), units\`5 m\`]; }\n` +
+        `export function g(b: boolean) { if (b) { var meters = 1; } return [meters!, units\`5 m\`]; }\n` +
+        `export function h(x: number) { switch (x) { case 0: const meters = 1; return meters; default: return units\`5 m\`; } }\n`
     );
-    // There is no MacroContext API to force an aliased import for a
-    // function-local collision, so the macro must refuse with a diagnostic
-    // naming the constructor — never emit `meters(5)` for the local to capture.
-    expect(messages.join("\n")).toMatch(/local binding named `meters` shadows it/);
-    expect(code).not.toMatch(/return meters\(5\)/);
+    expect(messages).toEqual([]);
+    const { f, g, h } = run(code) as Record<string, (arg?: unknown) => any>;
+    expect(f().map(String)).toEqual(["1000", "5 m"]);
+    expect(g(true).map(String)).toEqual(["1", "5 m"]);
+    expect(String(h(1))).toBe("5 m");
+  });
+
+  it("a literal without a unit is a dimensionless quantity", () => {
+    const { code, messages } = expand(
+      `import { units, meters } from "@typesugar/units";\n` +
+        `export const n = units\`42\`;\nexport const m = n.mul(meters(2));\n`
+    );
+    expect(messages).toEqual([]);
+    const out = run(code);
+    expect(out.n).toBeInstanceOf(unitsRuntime.Unit);
+    expect((out.n as unitsRuntime.Unit<unitsRuntime.Dimensionless>).value).toBe(42);
+    expect(String(out.m)).toBe("84");
   });
 
   it("negative literals expand and run (prefix-minus, not a negative numeric literal)", () => {
@@ -94,7 +108,7 @@ describe("units macro expansion (executed)", () => {
     expect((out.a as unitsRuntime.Unit<unitsRuntime.Length>).value).toBe(-5);
     expect((out.a as unitsRuntime.Unit<unitsRuntime.Length>).toString()).toBe("-5 m");
     expect((out.b as unitsRuntime.Unit<unitsRuntime.Mass>).value).toBe(-2.5);
-    expect(out.c).toBe(-3);
+    expect(String(out.c)).toBe("-3");
   });
 
   it("leaves another module's function named `units` alone (math's modUnits)", () => {

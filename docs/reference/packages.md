@@ -376,7 +376,8 @@ npm install @typesugar/type-system
 (Newtype, wrap, unwrap, newtypeCtor);
 
 // Refinement (types; build values with the refinement helpers, not a `refine` macro)
-Refined;
+(Refined, refinement, unsafeRefine);
+(Frozen, freeze, frozen, unsafeFrozenRefine); // objects and arrays that can't change
 (Positive, NonNegative, Int, Byte, Port);
 (NonEmpty, Email, Url, Uuid);
 
@@ -404,10 +405,12 @@ npm install @typesugar/contracts
 ```typescript
 requires:; // labeled block
 ensures:; // labeled block
+assert:; // labeled block, anywhere in the function body
 invariant(); // decorator
 old();
+(forall, exists, range); // conditions about the elements of an array
 (setContractConfig, getContractConfig);
-(PreconditionError, PostconditionError, InvariantError);
+(PreconditionError, PostconditionError, AssertionError, InvariantError);
 ```
 
 **Inspired by:** Eiffel contracts, Coq proofs
@@ -596,29 +599,6 @@ digraph`...`; // tagged template
 
 [Guide](/guides/graph)
 
-### @typesugar/erased {#erased}
-
-> 🧊 **Frozen.** Not under active development.
-
-Typeclass-based type erasure for heterogeneous collections.
-
-```bash
-npm install @typesugar/erased
-```
-
-**Exports:**
-
-```typescript
-eraseWith();
-(showable(), equatable(), showableEq());
-(show(), equals(), compare(), hash(), clone());
-(widen(), narrow(), hasCapability());
-```
-
-**Inspired by:** Rust dyn Trait
-
-[Guide](/guides/erased)
-
 ### @typesugar/codec {#codec}
 
 > 🧊 **Frozen.** Not under active development.
@@ -785,7 +765,7 @@ Most packages have:
 - `typescript: >=5.9.0 <7.0.0` (TypeScript 5.9 or 6.x; TypeScript 7 has no JavaScript
   compiler API, see [Troubleshooting](/getting-started/troubleshooting#typescript-7)).
   Packages whose runtime entry never loads TypeScript (fp, validate, contracts,
-  collections, codec, fusion, mapper, parser, strings, units, erased, testing and the
+  collections, codec, fusion, mapper, parser, strings, units, testing and the
   `typesugar` umbrella) mark it optional: a production install doesn't need it, but
   their `./macros` entries still do at build time.
 - `@typesugar/transformer: >=0.1.0` (peer)

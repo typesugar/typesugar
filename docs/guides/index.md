@@ -50,13 +50,13 @@ New language features — the "typesugar" in typesugar:
 
 Compile-time correctness guarantees:
 
-| Guide                                   | Description                                    |
-| --------------------------------------- | ---------------------------------------------- |
-| [Contracts](./contracts.md)             | Design by contract with `requires:`/`ensures:` |
-| [Refined Types](./contracts-refined.md) | Integration with refinement types              |
-| [Type System](./type-system.md)         | Refined types, newtype, HKT, phantom types     |
-| [Validation](./validate.md)             | Schema validation macros                       |
-| [Units of Measure](./units.md)          | Type-safe physical units (frozen)              |
+| Guide                                   | Description                                              |
+| --------------------------------------- | -------------------------------------------------------- |
+| [Contracts](./contracts.md)             | Design by contract with `requires:`/`ensures:`/`assert:` |
+| [Refined Types](./contracts-refined.md) | Integration with refinement types                        |
+| [Type System](./type-system.md)         | Refined types, newtype, HKT, phantom types               |
+| [Validation](./validate.md)             | Schema validation macros                                 |
+| [Units of Measure](./units.md)          | Type-safe physical units (frozen)                        |
 
 ## Data Structures & Algorithms
 
@@ -65,7 +65,6 @@ Powerful abstractions with zero runtime cost:
 | Guide                                          | Description                                             |
 | ---------------------------------------------- | ------------------------------------------------------- |
 | [Functional Programming](./fp.md)              | Option, Either, IO with @opaque dot syntax              |
-| [Type Erasure](./erased.md)                    | dyn Trait for heterogeneous collections (frozen)        |
 | [Loop Fusion](./fusion.md)                     | Single-pass iterator pipelines                          |
 | [Parser Combinators](./parser.md)              | PEG grammar to parser (Boost.Spirit) (frozen)           |
 | [Collections](/reference/packages#collections) | Typeclasses for collections, HashSet, HashMap (frozen)  |

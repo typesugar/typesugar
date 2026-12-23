@@ -18,7 +18,9 @@
  *   when the argument is a literal (`Vec<T, 3>`). The predicate is parsed as
  *   an expression and substituted on its syntax tree, so a `$` inside a
  *   string, regular expression or template literal, as a property name, or
- *   bound by a nested function (`$.every(($) => ...)`) is left alone.
+ *   bound by a nested function (`$.every(($) => ...)`) is left alone. It may
+ *   name nothing else but standard globals (see `./predicate-scope.ts`).
+ *   Which of an object's or array's facts a value keeps: see `./extract.ts`.
  * - `@widens A, B`: the type is a subtype of the refined types `A` and `B`,
  *   names resolved through the checker from the declaration's own scope (so
  *   through its file's imports). Their facts hold for its values too. A name
@@ -39,8 +41,27 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, numberToExpression } from "@typesugar/core";
-import type { Decidability, ProofStrategy, TypeFact } from "./type-facts.js";
+import {
+  isFrozenType,
+  isJSDocTagAtLineStart,
+  isSyntheticNode,
+  numberToExpression,
+  recordCrossFileRead,
+} from "@typesugar/core";
+import { predicateImpurity } from "../parser/purity.js";
+import { parsePredicate } from "./expr.js";
+import { parseExpressionText } from "./expression-text.js";
+import type { Decidability, ProofStrategy, TypeFact, ValueType } from "./type-facts.js";
+import { valueTypeOf } from "./stability.js";
+import {
+  STANDARD_GLOBALS,
+  bindsNames,
+  denotesGlobal,
+  forEachFreeReference,
+  isReference,
+  namesDeclaredIn,
+  ownPropertiesRead,
+} from "./predicate-scope.js";
 
 const VALID_DECIDABILITY: readonly Decidability[] = [
   "compile-time",
@@ -86,12 +107,23 @@ export interface PredicateTemplate {
   readonly expression: ts.Expression;
   /** Placeholder identifier (what a `${P}` was read as) → type parameter name. */
   readonly placeholders: ReadonlyMap<string, string>;
+  /** The standard globals it names. */
+  readonly globals: readonly string[];
+}
+
+/** A refined type declared without type parameters, and the type it declares. */
+export interface TaggedRefinement {
+  readonly type: ts.Type;
+  readonly use: RefinementUse;
 }
 
 interface ProgramRefinements {
+  tagged?: readonly TaggedRefinement[];
   readonly byDeclaration: Map<ts.TypeAliasDeclaration, RefinementDeclaration | null>;
   /** Declarations whose problems were already reported. */
   readonly reported: Set<ts.TypeAliasDeclaration>;
+  /** Properties already reported as changeable, by declaration. */
+  readonly reportedProperties: Map<ts.TypeAliasDeclaration, Set<string>>;
 }
 
 const programRefinements = new WeakMap<ts.Program, ProgramRefinements>();
@@ -99,7 +131,7 @@ const programRefinements = new WeakMap<ts.Program, ProgramRefinements>();
 function cacheFor(program: ts.Program): ProgramRefinements {
   let cache = programRefinements.get(program);
   if (!cache) {
-    cache = { byDeclaration: new Map(), reported: new Set() };
+    cache = { byDeclaration: new Map(), reported: new Set(), reportedProperties: new Map() };
     programRefinements.set(program, cache);
   }
   return cache;
@@ -312,7 +344,8 @@ function scanTokens(text: string): Token[] {
  */
 function parsePredicateTemplate(
   text: string,
-  typeParameters: readonly string[]
+  typeParameters: readonly string[],
+  isGlobal: (name: string) => boolean
 ): { template?: PredicateTemplate; problem?: string } {
   const tokens = scanTokens(text);
   if (
@@ -346,95 +379,34 @@ function parsePredicateTemplate(
   }
   rewritten += text.slice(copied);
 
-  // Parenthesized on their own lines, so the text must be one expression
-  // (`a) || (b` is not) and a trailing `//` comment cannot swallow the `)`.
-  const sourceFile = ts.createSourceFile(
-    "refinement-predicate.ts",
-    `(\n${rewritten}\n)`,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS
-  );
-  const parseErrors =
-    (sourceFile as unknown as { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ??
-    [];
-  const statement = sourceFile.statements.length === 1 ? sourceFile.statements[0] : undefined;
-  if (
-    parseErrors.length > 0 ||
-    !statement ||
-    !ts.isExpressionStatement(statement) ||
-    !ts.isParenthesizedExpression(statement.expression)
-  ) {
-    return { problem: `@refinement is not a single expression: ${text}` };
+  const parsed = parseExpressionText(rewritten, "refinement-predicate.ts");
+  if (!parsed) return { problem: `@refinement is not a single expression: ${text}` };
+  const { sourceFile, expression } = parsed;
+  const globals = new Set<string>();
+  const others = new Set<string>();
+  forEachFreeReference(expression, (node) => {
+    const name = ts.isIdentifier(node) ? node.text : node.getText(sourceFile);
+    if (name === "$" || placeholders.has(name)) return;
+    (STANDARD_GLOBALS.has(name) && isGlobal(name) ? globals : others).add(name);
+  });
+  if (others.size > 0) {
+    return {
+      problem:
+        `@refinement names ${[...others].join(", ")}, which can mean something else in a file that ` +
+        `uses the type, so it gives no facts. A predicate may name only $ (the value), a type ` +
+        `parameter as \${N}, and standard globals the file does not redeclare: ${text}`,
+    };
   }
-  return {
-    template: { sourceFile, expression: statement.expression.expression, placeholders },
-  };
-}
-
-/** Names a node's binding introduces (`x`, `{ a, b: [c] }`). */
-function bindingNames(name: ts.BindingName, out: Set<string>): void {
-  if (ts.isIdentifier(name)) {
-    out.add(name.text);
-    return;
+  const impurity = predicateImpurity(expression);
+  if (impurity) {
+    // One the prover cannot read (`Url`'s calls `new URL($)`) never proves
+    // anything, so there is nothing to tell its author.
+    if (!parsePredicate(rewritten)) return {};
+    return {
+      problem: `@refinement must be pure, but this one ${impurity}, so it gives no facts: ${text}`,
+    };
   }
-  for (const element of name.elements) {
-    if (ts.isBindingElement(element)) bindingNames(element.name, out);
-  }
-}
-
-/**
- * Every name declared anywhere inside `scope` (parameters, variables,
- * function and class names, catch bindings). Treated as bound in the whole
- * of `scope`: over-approximating a binding only means a `$` is left
- * unsubstituted, which can only lose a fact, never invent one.
- */
-function namesDeclaredIn(scope: ts.Node): Set<string> {
-  const out = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (ts.isParameter(node) || ts.isVariableDeclaration(node) || ts.isBindingElement(node)) {
-      bindingNames(node.name, out);
-    } else if (
-      (ts.isFunctionExpression(node) ||
-        ts.isFunctionDeclaration(node) ||
-        ts.isClassExpression(node) ||
-        ts.isClassDeclaration(node)) &&
-      node.name
-    ) {
-      out.add(node.name.text);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(scope);
-  return out;
-}
-
-/** Is identifier `node` a reference (not a property name, label or the like)? */
-function isReference(node: ts.Identifier): boolean {
-  const parent = node.parent;
-  if (!parent) return true;
-  if (
-    (ts.isPropertyAccessExpression(parent) ||
-      ts.isPropertyAssignment(parent) ||
-      ts.isMethodDeclaration(parent) ||
-      ts.isPropertyDeclaration(parent) ||
-      ts.isGetAccessorDeclaration(parent) ||
-      ts.isSetAccessorDeclaration(parent) ||
-      ts.isMetaProperty(parent)) &&
-    parent.name === node
-  ) {
-    return false;
-  }
-  if (ts.isBindingElement(parent) && parent.propertyName === node) return false;
-  if (
-    (ts.isLabeledStatement(parent) ||
-      ts.isBreakStatement(parent) ||
-      ts.isContinueStatement(parent)) &&
-    parent.label === node
-  ) {
-    return false;
-  }
-  return true;
+  return { template: { sourceFile, expression, placeholders, globals: [...globals] } };
 }
 
 /** An expression for a literal type argument; a negative number is parenthesized. */
@@ -478,12 +450,7 @@ export function instantiatePredicate(
   const visit = (node: ts.Node, bound: ReadonlySet<string>): ts.Node => {
     // Types (`as` casts, generics) name no values.
     if (ts.isTypeNode(node)) return node;
-    if (
-      ts.isFunctionLike(node) ||
-      ts.isClassLike(node) ||
-      ts.isBlock(node) ||
-      ts.isCatchClause(node)
-    ) {
+    if (bindsNames(node)) {
       const inner = new Set([...bound, ...namesDeclaredIn(node)]);
       return ts.visitEachChild(node, (child) => visit(child, inner), context);
     }
@@ -525,11 +492,19 @@ export function instantiatePredicate(
 // Deriving from a declaration
 // ---------------------------------------------------------------------------
 
+/**
+ * The JSDoc tags of `declaration`. TypeScript also returns words in prose and
+ * fenced examples ("unlike a @widens type"), which must not give facts.
+ */
+function tagsOf(declaration: ts.TypeAliasDeclaration): ts.JSDocTag[] {
+  return ts.getJSDocTags(declaration).filter(isJSDocTagAtLineStart);
+}
+
 /** Does `declaration` carry a `@refinement` or `@widens` tag? */
 function hasRefinementTags(declaration: ts.TypeAliasDeclaration): boolean {
-  return ts
-    .getJSDocTags(declaration)
-    .some((tag) => tag.tagName.text === "refinement" || tag.tagName.text === "widens");
+  return tagsOf(declaration).some(
+    (tag) => tag.tagName.text === "refinement" || tag.tagName.text === "widens"
+  );
 }
 
 /**
@@ -557,6 +532,11 @@ function isRefinedTarget(
   }
 }
 
+function isFrozen(checker: ts.TypeChecker, declaration: ts.TypeAliasDeclaration): boolean {
+  const symbol = checker.getSymbolAtLocation(declaration.name);
+  return symbol !== undefined && isFrozenType(checker.getDeclaredTypeOfSymbol(symbol));
+}
+
 function deriveRefinement(
   program: ts.Program,
   declaration: ts.TypeAliasDeclaration
@@ -569,7 +549,7 @@ function deriveRefinement(
   const problems: string[] = [];
   let tagged = false;
 
-  for (const tag of ts.getJSDocTags(declaration)) {
+  for (const tag of tagsOf(declaration)) {
     const text = (ts.getTextOfJSDocComment(tag.comment) ?? "").trim();
     switch (tag.tagName.text) {
       case "refinement":
@@ -577,6 +557,13 @@ function deriveRefinement(
         if (!text) problems.push("@refinement has no predicate");
         else if (predicate !== undefined) problems.push("more than one @refinement tag");
         else predicate = text;
+        break;
+      case "frozen":
+        tagged = true;
+        problems.push(
+          "@frozen does nothing. Write the type as Frozen<Refined<...>>, and make its values with " +
+            `frozen(refinement(...)), which freezes them (both from "@typesugar/type-system")`
+        );
         break;
       case "widens":
         tagged = true;
@@ -650,9 +637,17 @@ function deriveRefinement(
   const typeParameters = declaration.typeParameters?.map((p) => p.name.text) ?? [];
   let template: PredicateTemplate | undefined;
   if (predicate !== undefined) {
-    const parsed = parsePredicateTemplate(predicate, typeParameters);
+    const parsed = parsePredicateTemplate(predicate, typeParameters, (name) =>
+      denotesGlobal(checker, name, declaration)
+    );
     if (parsed.problem) problems.push(parsed.problem);
     template = parsed.template;
+    if (template && !ownPropertiesRead(template.expression) && isFrozen(checker, declaration)) {
+      problems.push(
+        "the predicate reads more than the value's own properties, which freezing it does not " +
+          `fix, so it gives no facts: ${predicate}`
+      );
+    }
   }
 
   return {
@@ -686,6 +681,33 @@ export function getRefinementDeclaration(
 }
 
 /**
+ * Every refined type in the program with `@refinement` or `@widens` tags and
+ * no type parameters. For a type that has lost its alias; found once per
+ * program, by reading the declarations.
+ */
+export function taggedRefinements(program: ts.Program): readonly TaggedRefinement[] {
+  const cache = cacheFor(program);
+  if (cache.tagged) return cache.tagged;
+  const checker = program.getTypeChecker();
+  const found: TaggedRefinement[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isTypeAliasDeclaration(node) && !node.typeParameters && hasRefinementTags(node)) {
+      const refinement = getRefinementDeclaration(program, node);
+      const symbol = checker.getSymbolAtLocation(node.name);
+      if (refinement && symbol) {
+        const type = checker.getDeclaredTypeOfSymbol(symbol);
+        found.push({ type, use: { refinement, args: new Map() } });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  for (const file of program.getSourceFiles()) {
+    if (/@(?:refinement|widens|decidable)\b/.test(file.text)) visit(file);
+  }
+  return (cache.tagged = found);
+}
+
+/**
  * The problems of `refinement` not yet reported for `program`; marks them
  * reported, so each declaration's problems surface once per program.
  */
@@ -697,6 +719,20 @@ export function takeUnreportedProblems(
   if (refinement.problems.length === 0 || cache.reported.has(refinement.declaration)) return [];
   cache.reported.add(refinement.declaration);
   return refinement.problems;
+}
+
+/** True the first time `property` of `refinement` is reported for `program`. */
+export function markPropertyReported(
+  program: ts.Program,
+  refinement: RefinementDeclaration,
+  property: string
+): boolean {
+  const { reportedProperties } = cacheFor(program);
+  let names = reportedProperties.get(refinement.declaration);
+  if (!names) reportedProperties.set(refinement.declaration, (names = new Set()));
+  if (names.has(property)) return false;
+  names.add(property);
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -717,6 +753,17 @@ function literalValue(
 
 const MAX_ALIAS_DEPTH = 16;
 
+/** The file being expanded asked what `declaration` states: its tags are no part of the type. */
+function recordAliasRead(
+  program: ts.Program,
+  declaration: ts.TypeAliasDeclaration,
+  refinement: RefinementDeclaration | undefined
+): void {
+  const file = declaration.getSourceFile();
+  if (program.isSourceFileDefaultLibrary(file)) return;
+  recordCrossFileRead(program, file, refinement ? "used" : "seen");
+}
+
 /**
  * Follow the alias `symbol` applied to `args` to the first declaration that
  * states refinement facts: an untagged alias of another alias (`type P =
@@ -735,6 +782,7 @@ function resolveAlias(
   if (!declaration) return undefined;
 
   const refinement = getRefinementDeclaration(program, declaration);
+  recordAliasRead(program, declaration, refinement);
   if (refinement) {
     const map = new Map<string, LiteralArgument | undefined>();
     refinement.typeParameters.forEach((name, i) => map.set(name, literalValue(checker, args[i])));
@@ -828,6 +876,23 @@ function widenTargetUse(
 // Facts and widening
 // ---------------------------------------------------------------------------
 
+/** Where facts are used, and what is known about the value there. */
+export interface RefinementFactOptions {
+  /**
+   * A node in the scope the facts will be compared in. A fact that names a
+   * standard global is dropped if that scope shadows it. Without a scope the
+   * caller answers for that.
+   */
+  readonly scope?: ts.Node;
+  /** The type of the value. Without it, the value is a number. */
+  readonly type?: ts.Type;
+  /**
+   * For a frozen object: the type of its property `name`, or undefined if that
+   * can still change. Facts that read anything else are left out.
+   */
+  readonly fixedProperty?: (name: string) => ts.Type | undefined;
+}
+
 /**
  * Every fact `use` gives about `variable`: its own predicate and those of
  * every refined type it widens to, transitively. The free `$` of each
@@ -836,8 +901,26 @@ function widenTargetUse(
 export function refinementFacts(
   program: ts.Program,
   use: RefinementUse,
-  variable: string
+  variable: string,
+  options: RefinementFactOptions = {}
 ): TypeFact[] {
+  const { scope, type, fixedProperty } = options;
+  const usable = (template: PredicateTemplate): boolean =>
+    scope === undefined ||
+    template.globals.every((name) => denotesGlobal(program.getTypeChecker(), name, scope));
+  /** The kind of each value the predicate reads; undefined if one can change. */
+  const valueTypesIn = (template: PredicateTemplate): Record<string, ValueType> | undefined => {
+    if (!fixedProperty) return type ? { [variable]: valueTypeOf(type) } : {};
+    const properties = ownPropertiesRead(template.expression);
+    if (!properties) return undefined;
+    const out: Record<string, ValueType> = {};
+    for (const name of properties) {
+      const held = fixedProperty(name);
+      if (!held) return undefined;
+      out[`${variable}.${name}`] = valueTypeOf(held);
+    }
+    return out;
+  };
   const facts: TypeFact[] = [];
   const seen = new Set<ts.TypeAliasDeclaration>();
   const queue: RefinementUse[] = [use];
@@ -845,12 +928,16 @@ export function refinementFacts(
     const { refinement, args } = queue.shift()!;
     if (seen.has(refinement.declaration)) continue;
     seen.add(refinement.declaration);
-    const predicate =
-      refinement.template && instantiatePredicate(refinement.template, args, variable);
+    const { template } = refinement;
+    const valueTypes = template && usable(template) && valueTypesIn(template);
+    const predicate = valueTypes && instantiatePredicate(template, args, variable);
     if (predicate) {
+      const isPlain = Object.values(valueTypes).every((v) => v === "number");
       facts.push({
         variable,
         predicate,
+        source: "refined-parameter",
+        ...(isPlain ? {} : { valueTypes }),
         refinement: refinement.name,
         decidability: refinement.decidability,
       });

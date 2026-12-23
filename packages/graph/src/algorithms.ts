@@ -8,8 +8,8 @@
 import type { Graph, GraphEdge } from "./types.js";
 import { adjacencyList } from "./graph.js";
 import type { Monoid, Ord } from "@typesugar/std";
-import { eqString, hashString } from "@typesugar/std";
-import { graphLike, weightedGraphLike, type GraphLike } from "./typeclass.js";
+import { eqString, hashString, ordNumber } from "@typesugar/std";
+import { graphLike, type GraphLike } from "./typeclass.js";
 import {
   topoSortG,
   hasCyclesG,
@@ -20,19 +20,6 @@ import {
   dijkstraWithG,
   sccG,
   requireDirected,
-} from "./generic-algorithms.js";
-
-// Re-export generic algorithms
-export {
-  topoSortG,
-  hasCyclesG,
-  bfsG,
-  dfsG,
-  reachableG,
-  hasPathG,
-  shortestPathG,
-  dijkstraWithG,
-  sccG,
 } from "./generic-algorithms.js";
 
 /**
@@ -48,9 +35,15 @@ export interface PathCostConfig<W> {
   readonly getWeight: (edge: GraphEdge) => W;
 }
 
-// ============================================================================
-// Backward-compatible wrappers that delegate to generic algorithms
-// ============================================================================
+/**
+ * `graphLike` with successors read from an adjacency list built once. The plain
+ * instance scans every edge on each `successors` call, which makes a traversal
+ * O(V * E) instead of O(V + E).
+ */
+function indexed(graph: Graph): GraphLike<Graph, string, GraphEdge> {
+  const adj = adjacencyList(graph);
+  return { ...graphLike, successors: (_g, node) => adj.get(node) ?? [] };
+}
 
 /**
  * Topological sort using Kahn's algorithm.
@@ -61,11 +54,11 @@ export interface PathCostConfig<W> {
 export function topoSort(
   graph: Graph
 ): { ok: true; order: string[] } | { ok: false; cycle: string[] } {
-  return topoSortG(graph, graphLike, eqString, hashString);
+  return topoSortG(graph, indexed(graph), eqString, hashString);
 }
 
 /**
- * Detect all elementary cycles using Johnson's algorithm (simplified DFS variant).
+ * Detect all elementary cycles, each listed once even when edges are parallel, using Johnson's algorithm (simplified DFS variant).
  *
  * Directed graphs only: throws a `TypeError` for an undirected graph (where
  * every edge would otherwise be reported as a 2-cycle). The number of
@@ -74,8 +67,8 @@ export function topoSort(
  */
 export function detectCycles(graph: Graph): string[][] {
   requireDirected(graph, graphLike, "detectCycles");
-  const adj = adjacencyList(graph);
-  const nodeIds = graph.nodes.map((n) => n.id);
+  const adj = new Map([...adjacencyList(graph)].map(([id, succ]) => [id, [...new Set(succ)]]));
+  const nodeIds = [...adj.keys()];
   const order = new Map<string, number>();
   nodeIds.forEach((id, i) => order.set(id, i));
   const cycles: string[][] = [];
@@ -177,17 +170,17 @@ export function detectCycles(graph: Graph): string[][] {
  * edges) for an undirected graph.
  */
 export function hasCycles(graph: Graph): boolean {
-  return hasCyclesG(graph, graphLike, eqString, hashString);
+  return hasCyclesG(graph, indexed(graph), eqString, hashString);
 }
 
 /** Breadth-first search from `start`, returning node IDs in visit order. */
 export function bfs(graph: Graph, start: string): string[] {
-  return bfsG(graph, start, graphLike, eqString, hashString);
+  return bfsG(graph, start, indexed(graph), eqString, hashString);
 }
 
 /** Depth-first search from `start`, returning node IDs in visit order. */
 export function dfs(graph: Graph, start: string): string[] {
-  return dfsG(graph, start, graphLike, eqString, hashString);
+  return dfsG(graph, start, indexed(graph), eqString, hashString);
 }
 
 /** All node IDs reachable from `start` (inclusive). */
@@ -197,12 +190,12 @@ export function reachable(graph: Graph, start: string): Set<string> {
 
 /** Check if there is a directed path from `from` to `to`. */
 export function hasPath(graph: Graph, from: string, to: string): boolean {
-  return hasPathG(graph, from, to, graphLike, eqString, hashString);
+  return hasPathG(graph, from, to, indexed(graph), eqString, hashString);
 }
 
 /** Shortest path (unweighted) via BFS. Returns the path array or null. */
 export function shortestPath(graph: Graph, from: string, to: string): string[] | null {
-  return shortestPathG(graph, from, to, graphLike, eqString, hashString);
+  return shortestPathG(graph, from, to, indexed(graph), eqString, hashString);
 }
 
 /**
@@ -243,21 +236,9 @@ export const numberMonoid: Monoid<number> = {
 };
 
 /**
- * Default number-based Ord for path costs.
- * Standard numeric ordering.
- */
-export const numberOrd: Ord<number> = {
-  equals: (a, b) => a === b,
-  compare: (a, b) => (a < b ? -1 : a > b ? 1 : 0),
-  lessThan: (a, b) => a < b,
-  lessThanOrEqual: (a, b) => a <= b,
-  greaterThan: (a, b) => a > b,
-  greaterThanOrEqual: (a, b) => a >= b,
-} as Ord<number>;
-
-/**
  * Dijkstra's algorithm for weighted shortest path (number weights).
- * Edges without explicit weight are treated as weight 1.
+ * Edges without explicit weight are treated as weight 1. Weights must be 0 or
+ * more: throws a `RangeError` if any edge has a negative or `NaN` weight.
  *
  * For custom weight types, use `dijkstraWith` with appropriate Monoid and Ord.
  */
@@ -266,16 +247,24 @@ export function dijkstra(
   from: string,
   to: string
 ): { path: string[]; weight: number } | null {
+  // The search stops at the target, so it can miss a bad edge beyond it.
+  for (const { from: source, to: target, weight = 1 } of graph.edges) {
+    if (!(weight >= 0)) {
+      throw new RangeError(
+        `Edge ${source} -> ${target} has weight ${weight}: dijkstra needs weights of 0 or more`
+      );
+    }
+  }
   return dijkstraWith(graph, from, to, {
     monoid: numberMonoid,
-    ord: numberOrd,
-    getWeight: (e) => e.weight ?? 1,
+    ord: ordNumber,
+    getWeight: ({ weight = 1 }) => weight,
   });
 }
 
 /** Tarjan's algorithm for strongly connected components. */
 export function stronglyConnectedComponents(graph: Graph): string[][] {
-  return sccG(graph, graphLike, eqString, hashString);
+  return sccG(graph, indexed(graph), eqString, hashString);
 }
 
 /**
@@ -291,14 +280,17 @@ export function isDAG(graph: Graph): boolean {
 /**
  * Compute the transitive closure: an edge (u,v) exists iff v is reachable from
  * u by a path of one or more edges. In particular `u -> u` is included exactly
- * when u lies on a cycle (or has a self-loop).
+ * when u lies on a cycle (or has a self-loop). The closure of an undirected
+ * graph is undirected, with one edge for each connected pair.
  */
 export function transitiveClosure(graph: Graph): Graph {
-  const nodeIds = graph.nodes.map((n) => n.id);
+  const nodeIds = [...adjacencyList(graph).keys()];
   const newEdges: GraphEdge[] = [];
 
+  const adjacency = indexed(graph);
+  const done = new Set<string>();
   for (const nodeId of nodeIds) {
-    const reached = reachable(graph, nodeId);
+    const reached = new Set(bfsG(graph, nodeId, adjacency, eqString, hashString));
     // `reachable` includes the start node itself (the empty path). Keep it only
     // if a non-empty path returns to it: a directed edge p -> u from some p
     // reachable from u (p === u is a self-loop). For an undirected graph only
@@ -308,11 +300,16 @@ export function transitiveClosure(graph: Graph): Graph {
     );
     if (!onCycle) reached.delete(nodeId);
     for (const target of reached) {
+      // An undirected edge already joins this pair.
+      if (!graph.directed && done.has(target)) continue;
       newEdges.push({ from: nodeId, to: target });
     }
+    done.add(nodeId);
   }
 
-  return { nodes: [...graph.nodes], edges: newEdges, directed: graph.directed };
+  const listed = new Map(graph.nodes.map((n) => [n.id, n]));
+  const nodes = nodeIds.map((id) => listed.get(id) ?? { id });
+  return { nodes, edges: newEdges, directed: graph.directed };
 }
 
 /** Reverse all edges in a directed graph. */

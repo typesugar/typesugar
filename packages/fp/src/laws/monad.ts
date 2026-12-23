@@ -12,15 +12,27 @@
  */
 
 import type { FlatMap, Monad } from "../typeclasses/monad.js";
-import type { Applicative } from "../typeclasses/applicative.js";
 import type { Kind } from "../hkt.js";
-import type { Law, LawSet } from "./types.js";
+import type { LawSet } from "./types.js";
 import { applyLaws, applicativeLaws } from "./applicative.js";
 import type { EqFA } from "./types.js";
 
 // ============================================================================
 // FlatMap Laws
 // ============================================================================
+
+/** Ties `ap` to `flatMap`: a Monad and its Applicative must run effects in the same order. */
+const apViaFlatMap = <F, A>(FM: FlatMap<F>, EqFA: EqFA<F, A>) => ({
+  name: "ap via flatMap",
+  arity: 2,
+  description:
+    "ap applies each function in turn: F.ap(fab, fa) === F.flatMap(fab, f => F.map(fa, f))",
+  check: (fab: Kind<F, (a: A) => A>, fa: Kind<F, A>): boolean =>
+    EqFA.equals(
+      FM.ap(fab, fa),
+      FM.flatMap(fab, (f: (a: A) => A) => FM.map(fa, f))
+    ),
+});
 
 /**
  * Generate laws for a FlatMap instance.
@@ -46,21 +58,7 @@ export function flatMapLaws<F, A>(FM: FlatMap<F>, EqFA: EqFA<F, A>): LawSet {
           FM.flatMap(fa, (a: A) => FM.flatMap(f(a), g))
         ),
     },
-    {
-      name: "flatMap consistency",
-      arity: 2,
-      description:
-        "flatMap via ap and flatten: F.flatMap(fa, f) === F.ap(F.map(fa, f), fa) flattened",
-      check: (fa: Kind<F, A>, f: (a: A) => Kind<F, A>): boolean => {
-        // This law verifies flatMap produces the same result as ap + flatten
-        // For a FlatMap, flatten(ffa) = flatMap(ffa, identity)
-        const viaFlatMap = FM.flatMap(fa, f);
-        // We can't easily express the alternative without a pure, so this is
-        // mainly a sanity check that flatMap is internally consistent
-        const viaFlatMap2 = FM.flatMap(fa, (a: A) => f(a));
-        return EqFA.equals(viaFlatMap, viaFlatMap2);
-      },
-    },
+    apViaFlatMap(FM, EqFA),
   ] as unknown as LawSet;
 }
 
@@ -119,17 +117,19 @@ export function monadLaws<F, A>(M: Monad<F>, EqFA: EqFA<F, A>): LawSet {
           M.flatMap(fa, (a: A) => M.pure(f(a)))
         ),
     },
+    apViaFlatMap(M, EqFA),
   ] as unknown as LawSet;
 }
 
 /**
- * Stack-safe Monad laws.
- * Additional laws that verify the monad implementation handles deep recursion.
+ * Whether a program can recurse through `flatMap` `depth` times without
+ * overflowing the stack. This is not a law every monad keeps: `IO` does, and
+ * a monad whose `flatMap` calls its function directly (`Option`, `Either`,
+ * `Array`) doesn't, once `depth` passes a few thousand.
  *
  * @param M - The Monad instance to verify
- * @param EqFA - Eq instance for comparing F[A] values
+ * @param EqFA - Eq instance for comparing F[A] values. For a lazy monad it must run both
  * @param depth - Recursion depth to test (default: 10000)
- * @returns Array of stack-safety laws
  */
 export function monadStackSafetyLaws<F, A>(
   M: Monad<F>,
@@ -138,19 +138,17 @@ export function monadStackSafetyLaws<F, A>(
 ): LawSet {
   return [
     {
-      name: "tailRecM stack safety",
+      name: "recursion stack safety",
       arity: 1,
-      description: `flatMap should be stack-safe for ${depth} iterations`,
+      description: `a program that recurses through flatMap ${depth} times should not overflow the stack`,
       check: (a: A): boolean => {
+        const loop = (n: number): Kind<F, A> =>
+          n === 0 ? M.pure(a) : M.flatMap(M.pure(a), () => loop(n - 1));
         try {
-          let result = M.pure(a);
-          for (let i = 0; i < depth; i++) {
-            result = M.flatMap(result, M.pure);
-          }
-          return EqFA.equals(result, M.pure(a));
+          return EqFA.equals(loop(depth), M.pure(a));
         } catch (e) {
-          // Stack overflow means the law fails
-          return false;
+          if (e instanceof RangeError) return false;
+          throw e;
         }
       },
     },

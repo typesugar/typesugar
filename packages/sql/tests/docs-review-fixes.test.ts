@@ -1,6 +1,6 @@
 /**
  * Regression tests for the 2026-10 docs review of the SQL guide
- * (peps/reviews/2026-10-docs-arch-review/docs-guides-c.md, C#8, C#10, C#11,
+ * (peps/reviews/2026-10-docs-arch-review/docs-guides-c.md, C#8, C#11,
  * C#15, C#16, C#27).
  *
  * Each test is the (minimised) doc example, executed through the real
@@ -41,6 +41,10 @@ function mockConn(rows: Record<string, unknown>[] = [], affected = 0) {
   };
 }
 
+// Shared by every typecheck() call, so library files are parsed and bound once.
+let lastProgram: ts.Program | undefined;
+const sources = new Map<string, ts.SourceFile | undefined>();
+
 /**
  * Type-check `code` as a module in this tests directory and return the
  * diagnostics for that file only (as "TSxxxx: message" strings).
@@ -59,12 +63,15 @@ function typecheck(code: string): string[] {
   const host = ts.createCompilerHost(options);
   const origGet = host.getSourceFile.bind(host);
   host.getSourceFile = (f, lang, ...rest) =>
-    f === file ? ts.createSourceFile(f, code, lang, true) : origGet(f, lang, ...rest);
+    f === file
+      ? ts.createSourceFile(f, code, lang, true)
+      : (sources.get(f) ?? sources.set(f, origGet(f, lang, ...rest)).get(f));
   const origExists = host.fileExists.bind(host);
   host.fileExists = (f) => f === file || origExists(f);
   const origRead = host.readFile.bind(host);
   host.readFile = (f) => (f === file ? code : origRead(f));
-  const program = ts.createProgram([file], options, host);
+  const program = ts.createProgram([file], options, host, lastProgram);
+  lastProgram = program;
   const sf = program.getSourceFile(file)!;
   return [...program.getSyntacticDiagnostics(sf), ...program.getSemanticDiagnostics(sf)].map(
     (d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, "\n")}`
@@ -352,23 +359,6 @@ describe("C#27: sql$ infers widened parameter types", () => {
 });
 
 // ============================================================================
-// C#10: @schema is not silent
-// ============================================================================
-
-describe("C#10: @schema warns that schema inference is not implemented", () => {
-  it("decorator form", () => {
-    const { warnings, errors } = expand(`
-      import { sql$ } from "@typesugar/sql";
-      @schema("users")
-      interface UsersTable { id: number; name: string }
-      export const q = sql$\`SELECT * FROM users\`;
-    `);
-    expect(errors).toEqual([]);
-    expect(warnings.join("\n")).toMatch(/@schema.*not implemented/i);
-  });
-});
-
-// ============================================================================
 // Docs review r3 (guides-c bugs #2, #3): typed combinators over mixed tuples
 // ============================================================================
 
@@ -393,11 +383,11 @@ describe("r3: andTyped/orTyped/whereAndTyped/commasTyped concatenate parameter t
     expect(typecheck(code.replace(/"@typesugar\/sql"/g, '"../src/index.js"'))).toEqual([]);
     const { exports } = await expandAndRun(src.replace(/^\s*(const|\/\/|void).*$/gm, ""));
     expect((exports.both as TypedFragment<unknown[], void>).query).toEqual({
-      text: "name = $1 AND age > $2",
+      text: "(name = $1) AND (age > $2)",
       params: ["Alice", 21],
     });
     expect((exports.where as TypedFragment<unknown[], void>).query).toEqual({
-      text: "WHERE active = $1 AND age > $2",
+      text: "WHERE (active = $1) AND (age > $2)",
       params: [true, 3],
     });
   });

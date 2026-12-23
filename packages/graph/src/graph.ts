@@ -61,14 +61,18 @@ export function outEdges(graph: Graph, nodeId: string): GraphEdge[] {
   return graph.edges.filter((e) => e.from === nodeId || e.to === nodeId);
 }
 
-/** Total degree (in + out for directed, edge count for undirected). */
+/**
+ * Number of edge ends at `nodeId`: in-degree plus out-degree for a directed
+ * graph. A self-loop has both ends at its node, so it counts twice.
+ */
 export function degree(graph: Graph, nodeId: string): number {
   if (graph.directed) {
     return inDegree(graph, nodeId) + outDegree(graph, nodeId);
   }
   let count = 0;
   for (const e of graph.edges) {
-    if (e.from === nodeId || e.to === nodeId) count++;
+    if (e.from === nodeId) count++;
+    if (e.to === nodeId) count++;
   }
   return count;
 }
@@ -89,17 +93,22 @@ export function outDegree(graph: Graph, nodeId: string): number {
   return degree(graph, nodeId);
 }
 
-/** Build an adjacency list `Map<nodeId, neighborIds[]>` for efficient traversal. */
+/**
+ * Build an adjacency list `Map<nodeId, neighborIds[]>` for efficient traversal.
+ * A node that only an edge names gets an entry too.
+ */
 export function adjacencyList(graph: Graph): Map<string, string[]> {
   const adj = new Map<string, string[]>();
-  for (const n of graph.nodes) {
-    adj.set(n.id, []);
-  }
+  const entry = (id: string): string[] => {
+    let list = adj.get(id);
+    if (!list) adj.set(id, (list = []));
+    return list;
+  };
+  for (const n of graph.nodes) entry(n.id);
   for (const e of graph.edges) {
-    adj.get(e.from)?.push(e.to);
-    if (!graph.directed) {
-      adj.get(e.to)?.push(e.from);
-    }
+    entry(e.from).push(e.to);
+    const back = entry(e.to);
+    if (!graph.directed) back.push(e.from);
   }
   return adj;
 }
@@ -140,10 +149,16 @@ export function removeNode(graph: Graph, id: string): Graph {
   };
 }
 
-/** Return a new graph without edges from `from` to `to`. */
+/**
+ * Return a new graph without edges from `from` to `to`. In an undirected graph
+ * the order of the two nodes doesn't matter.
+ */
 export function removeEdge(graph: Graph, from: string, to: string): Graph {
   return {
     ...graph,
-    edges: graph.edges.filter((e) => !(e.from === from && e.to === to)),
+    edges: graph.edges.filter(
+      (e) =>
+        !(e.from === from && e.to === to) && (graph.directed || !(e.from === to && e.to === from))
+    ),
   };
 }

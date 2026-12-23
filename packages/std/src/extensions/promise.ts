@@ -2,8 +2,9 @@
 /**
  * Promise & Async Extension Methods
  *
- * All exported functions take `Promise` as their first argument,
- * enabling method-call syntax: `p.timeout(1000)`, `p.retry(3)`, etc.
+ * The functions that take a `Promise` first can be called as methods:
+ * `p.timeout(1000)`, `p.recover(f)`. The others (`retry`, `delay`,
+ * `mapConcurrent`, ...) are plain functions.
  *
  * Inspired by:
  * - Bluebird (tap, timeout, delay, retry, map, filter, reduce, props, settle)
@@ -13,34 +14,53 @@
  * - Most-requested JS/TS: retry, timeout, delay, tap, allSettled helpers, debounce async
  */
 
+import { setOwn } from "./own-property";
+
 // ============================================================================
 // Timing
 // ============================================================================
 
+/** The longest delay setTimeout takes. It runs a longer one at once. */
+const MAX_TIMEOUT = 2 ** 31 - 1;
+
+/** setTimeout for any delay. With Infinity it never fires, and doesn't keep the process alive. */
+function startTimer(ms: number, fire: () => void): { cancel(): void } {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const wait = (left: number): void => {
+    timer = setTimeout(
+      () => (left > MAX_TIMEOUT ? wait(left - MAX_TIMEOUT) : fire()),
+      Math.min(left, MAX_TIMEOUT)
+    );
+  };
+  if (ms !== Infinity) wait(ms);
+  return { cancel: () => clearTimeout(timer) };
+}
+
+const toError = (e: unknown): Error =>
+  e instanceof Error ? e : new Error(String(e), { cause: e });
+
 export function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => void startTimer(ms, resolve));
 }
 
 /**
  * Reject with a timeout error if `promise` hasn't settled within `ms`. The
  * timer is cleared as soon as the race settles, so it never keeps the process
- * alive or fires late.
+ * alive or fires late. `Infinity` means no limit.
  */
 export function timeout<T>(promise: Promise<T>, ms: number, message?: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expiry = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(message ?? `Promise timed out after ${ms}ms`)), ms);
-  });
-  return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
+  const expiry = createDeferred<never>();
+  const timer = startTimer(ms, () =>
+    expiry.reject(new Error(message ?? `Promise timed out after ${ms}ms`))
+  );
+  return Promise.race([promise, expiry.promise]).finally(timer.cancel);
 }
 
 /** Resolve with `fallback` if `promise` hasn't settled within `ms`; the timer is always cleared. */
 export function timeoutOr<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expiry = new Promise<T>((resolve) => {
-    timer = setTimeout(() => resolve(fallback), ms);
-  });
-  return Promise.race([promise, expiry]).finally(() => clearTimeout(timer));
+  const expiry = createDeferred<T>();
+  const timer = startTimer(ms, () => expiry.resolve(fallback));
+  return Promise.race([promise, expiry.promise]).finally(timer.cancel);
 }
 
 // ============================================================================
@@ -56,6 +76,10 @@ export interface RetryOptions {
   shouldRetry?: (error: Error) => boolean;
 }
 
+/**
+ * Call `fn` until it succeeds: once, then up to `retries` more times. Throws the
+ * last error. A thrown value that isn't an Error becomes the `cause` of one.
+ */
 export async function retry<T>(
   fn: (attempt: number) => Promise<T>,
   options: RetryOptions
@@ -69,12 +93,14 @@ export async function retry<T>(
     shouldRetry,
   } = options;
 
+  if (!(retries >= 0)) throw new RangeError("retry: retries must be 0 or more");
+
   let lastError: Error | undefined;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
       return await fn(attempt);
     } catch (err) {
-      lastError = err instanceof Error ? err : new Error(String(err));
+      lastError = toError(err);
       if (shouldRetry && !shouldRetry(lastError)) throw lastError;
       if (attempt < retries) {
         onRetry?.(lastError, attempt + 1);
@@ -111,7 +137,7 @@ export async function tapError<T>(
   try {
     return await promise;
   } catch (err) {
-    await fn(err instanceof Error ? err : new Error(String(err)));
+    await fn(toError(err));
     throw err;
   }
 }
@@ -123,7 +149,7 @@ export async function recover<T>(
   try {
     return await promise;
   } catch (err) {
-    return fn(err instanceof Error ? err : new Error(String(err)));
+    return fn(toError(err));
   }
 }
 
@@ -143,11 +169,16 @@ export async function fallbackTo<T>(promise: Promise<T>, fallback: Promise<T>): 
 // Concurrency Control (p-map, p-limit patterns)
 // ============================================================================
 
+/**
+ * Map with at most `concurrency` calls in flight, keeping the order. Rejects with
+ * the first error, and starts no more calls after it.
+ */
 export async function mapConcurrent<A, B>(
   items: readonly A[],
   fn: (item: A, index: number) => Promise<B>,
   concurrency: number = Infinity
 ): Promise<B[]> {
+  if (!(concurrency >= 1)) throw new RangeError("mapConcurrent: concurrency must be 1 or more");
   if (concurrency === Infinity) {
     return Promise.all(items.map(fn));
   }
@@ -158,7 +189,12 @@ export async function mapConcurrent<A, B>(
   async function worker(): Promise<void> {
     while (nextIndex < items.length) {
       const i = nextIndex++;
-      results[i] = await fn(items[i], i);
+      try {
+        results[i] = await fn(items[i], i);
+      } catch (e) {
+        nextIndex = items.length;
+        throw e;
+      }
     }
   }
 
@@ -194,7 +230,7 @@ export async function settle<T>(promises: readonly Promise<T>[]): Promise<Settle
         .catch(
           (reason): SettledResult<T> => ({
             status: "rejected",
-            reason: reason instanceof Error ? reason : new Error(String(reason)),
+            reason: toError(reason),
           })
         )
     )
@@ -217,7 +253,7 @@ export async function props<T extends Record<string, Promise<unknown>>>(
   const values = await Promise.all(keys.map((k) => obj[k]));
   const result = {} as { [K in keyof T]: Awaited<T[K]> };
   keys.forEach((k, i) => {
-    result[k] = values[i] as Awaited<T[typeof k]>;
+    setOwn(result, k, values[i] as Awaited<T[typeof k]>);
   });
   return result;
 }
@@ -244,21 +280,28 @@ export async function sleep(ms: number): Promise<void> {
   return delay(ms);
 }
 
+/** Call `fn` on first use and share its result. After a rejection the next call tries again. */
 export function lazy<T>(fn: () => Promise<T>): () => Promise<T> {
   let cached: Promise<T> | undefined;
-  return () => {
-    if (!cached) cached = fn();
-    return cached;
-  };
+  return () =>
+    (cached ??= fn().catch((e) => {
+      cached = undefined;
+      throw e;
+    }));
 }
 
+/** `lazy` for each argument. */
 export function memo<A extends string | number, T>(
   fn: (arg: A) => Promise<T>
 ): (arg: A) => Promise<T> {
-  const cache = new Map<A, Promise<T>>();
+  const cache = new Map<A, () => Promise<T>>();
   return (arg: A) => {
-    if (!cache.has(arg)) cache.set(arg, fn(arg));
-    return cache.get(arg)!;
+    if (!cache.has(arg))
+      cache.set(
+        arg,
+        lazy(() => fn(arg))
+      );
+    return cache.get(arg)!();
   };
 }
 

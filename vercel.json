@@ -3,10 +3,7 @@
   "git": {
     "deploymentEnabled": false
   },
-  "buildCommand": "export TYPESUGAR_SKIP_DTS=1 && pnpm build && pnpm docs:build",
   "devCommand": "pnpm docs:dev --port $PORT",
-  "outputDirectory": "docs/.vitepress/dist",
-  "installCommand": "pnpm install",
   "cleanUrls": true,
   "functions": {
     "api/compile.ts": {

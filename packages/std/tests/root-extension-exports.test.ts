@@ -25,4 +25,30 @@ export const grouped = ["ant", "bee", "bat"].groupBy((s) => s[0]);`);
     expect(r.errors).toEqual([]);
     expect(r.exports.grouped).toEqual({ a: ["ant"], b: ["bee", "bat"] });
   });
+
+  it.each([
+    [
+      "named",
+      `import { take, minBy, product, toInt, titleCase, mapMapValues } from "@typesugar/std";`,
+    ],
+    ["namespace", `import * as std from "@typesugar/std";`],
+    [
+      "tagged objects",
+      `/** @extension */ import { ArrayExt, StringExt, BooleanExt, MapExt } from "@typesugar/std";`,
+    ],
+  ])("methods of each type run with a %s import", (_, imports) => {
+    const r = transformAndRun(`${imports}
+export const results = [
+  [1, 2, 3].take(2),
+  [{ n: 2 }, { n: 1 }].minBy((x) => x.n),
+  [2, 3, 4].product(),
+  "42px".toInt(),
+  true.toInt(),
+  "hello world".titleCase(),
+  [...new Map([["a", 1]]).mapMapValues((v) => v + 1)],
+];`);
+    if (r.runError) throw new Error(`${String(r.runError)}\n--- emitted ---\n${r.code}`);
+    expect(r.errors).toEqual([]);
+    expect(r.exports.results).toEqual([[1, 2], { n: 1 }, 24, 42, 1, "Hello World", [["a", 2]]]);
+  });
 });

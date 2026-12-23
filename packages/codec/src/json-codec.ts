@@ -1,25 +1,32 @@
 import type { Codec, FieldMeta, Schema } from "./types.js";
-import { cloneDefault, fieldsAtVersion, generateMigrations } from "./schema.js";
-
-/** Version field embedded in JSON payloads. */
-const VERSION_KEY = "__v";
+import {
+  assertValidSchema,
+  cloneDefault,
+  fieldsAtVersion,
+  generateMigrations,
+  isValidDate,
+  migrateToCurrent,
+  VERSION_KEY,
+} from "./schema.js";
 
 /**
- * Create a JSON codec from a schema definition.
+ * Create a JSON codec from a schema definition. Throws when the schema breaks
+ * a rule `validateSchema` checks, or has the format `"binary"`.
  *
  * Encoding is type-directed by each field's `type`:
  * - `"date"`: `Date` <-> ISO-8601 string
  * - `"bigint"`: `bigint` <-> decimal string
  * - everything else: as `JSON.stringify` / `JSON.parse` produce it
  *
- * Absent optional fields stay absent (they are not turned into `null`), and
- * `defaultValue`s are copied per use, so a mutable default is never shared.
+ * An absent optional field stays absent (it is not turned into `null`), an
+ * absent field with a `defaultValue` gets a copy of it, and any other absent
+ * field throws, both when encoding and when decoding. A field's type is not
+ * checked, except for the text of a `"date"` or `"bigint"`.
  */
 export function createJsonCodec<T>(schema: Schema): Codec<T> {
-  if (schema.fields.some((f) => f.name === VERSION_KEY)) {
-    throw new Error(
-      `Schema "${schema.name}": field name "${VERSION_KEY}" is reserved for the JSON codec's version tag`
-    );
+  assertValidSchema(schema);
+  if (schema.format === "binary") {
+    throw new Error(`Schema "${schema.name}" is binary: use createBinaryCodec`);
   }
   const history = generateMigrations(schema);
   const currentFields = fieldsAtVersion(schema, schema.version);
@@ -28,91 +35,132 @@ export function createJsonCodec<T>(schema: Schema): Codec<T> {
     schema,
 
     encode(value: T): string {
-      return encodeJson(value as Record<string, unknown>, schema);
+      return encodeJson(value as Record<string, unknown>, schema, currentFields);
     },
 
     decode(data: string | Uint8Array): T {
-      const json = typeof data === "string" ? data : new TextDecoder().decode(data);
-      const parsed = JSON.parse(json) as Record<string, unknown>;
-      const version = typeof parsed[VERSION_KEY] === "number" ? parsed[VERSION_KEY] : 1;
+      const { version, record } = parseRecord(schema, data);
       if (version !== schema.version) {
         throw new Error(
           `Version mismatch: data is v${version}, codec expects v${schema.version}. Use decodeAny() for migration.`
         );
       }
-      return reviveFields(stripVersionField(parsed), currentFields) as T;
+      return reviveFields(schema, record, currentFields) as T;
     },
 
     decodeAny(data: string | Uint8Array): T {
-      const json = typeof data === "string" ? data : new TextDecoder().decode(data);
-      const parsed = JSON.parse(json) as Record<string, unknown>;
-      const version = typeof parsed[VERSION_KEY] === "number" ? parsed[VERSION_KEY] : 1;
-      let record = stripVersionField(parsed);
-
-      if (version > schema.version) {
-        throw new Error(
-          `Cannot decode v${version} data with a v${schema.version} codec. ` +
-            `Upgrade the codec schema to v${version} or later.`
-        );
-      }
-
-      if (version < schema.version) {
-        for (const step of history.migrations) {
-          if (step.from >= version && step.to <= schema.version) {
-            record = step.migrate(record);
-          }
-        }
-      }
-
-      return reviveFields(record, currentFields) as T;
+      const { version, record } = parseRecord(schema, data);
+      const current = migrateToCurrent(schema, history, record, version);
+      return reviveFields(schema, current, currentFields) as T;
     },
   };
 }
 
+/** Parse JSON data into its version (1 when it has no tag) and its fields. */
+function parseRecord(
+  schema: Schema,
+  data: string | Uint8Array
+): { version: number; record: Record<string, unknown> } {
+  const json = typeof data === "string" ? data : new TextDecoder().decode(data);
+  const parsed: unknown = JSON.parse(json);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    const kind =
+      parsed === null ? "null" : Array.isArray(parsed) ? "an array" : `a ${typeof parsed}`;
+    throw new Error(`Codec "${schema.name}": expected a JSON object, got ${kind}`);
+  }
+  const { [VERSION_KEY]: version = 1, ...record } = parsed as Record<string, unknown>;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) {
+    throw new Error(
+      `Codec "${schema.name}": "${VERSION_KEY}" must be an integer >= 1, got ${JSON.stringify(version)}`
+    );
+  }
+  return { version, record };
+}
+
 function encodeField(field: FieldMeta, v: unknown): unknown {
-  if (field.type === "bigint" && typeof v === "bigint") return v.toString();
-  if (field.type === "date" && v instanceof Date) return v.toISOString();
+  if (v === null) return null;
+  if (field.type === "bigint") {
+    if (typeof v === "bigint") return v.toString();
+    throw new TypeError(`Field "${field.name}": expected a bigint, got a ${typeof v}`);
+  }
+  if (field.type === "date") {
+    if (isValidDate(v)) return v.toISOString();
+    throw new TypeError(`Field "${field.name}": expected a valid Date`);
+  }
   return v;
 }
 
-function encodeJson(value: Record<string, unknown>, schema: Schema): string {
-  const activeFields = fieldsAtVersion(schema, schema.version);
+function encodeJson(
+  value: Record<string, unknown>,
+  schema: Schema,
+  fields: readonly FieldMeta[]
+): string {
   const output: Record<string, unknown> = { [VERSION_KEY]: schema.version };
 
-  for (const field of activeFields) {
-    const v = value[field.name];
-    if (v !== undefined) {
-      output[field.name] = encodeField(field, v);
-    } else if (field.defaultValue !== undefined) {
-      output[field.name] = encodeField(field, cloneDefault(field.defaultValue));
-    }
-    // An absent field (optional or not) stays absent.
+  for (const field of fields) {
+    // Not `Object.hasOwn` alone: a class can provide a field through a getter.
+    const inherited = field.name in Object.prototype && !Object.hasOwn(value, field.name);
+    const given = inherited ? undefined : value[field.name];
+    const v = given === undefined ? field.defaultValue : given;
+    if (v !== undefined) output[field.name] = encodeField(field, v);
+    else if (!field.optional) throw missingField(schema, field);
   }
 
   return JSON.stringify(output);
 }
 
 function reviveFields(
+  schema: Schema,
   record: Record<string, unknown>,
   fields: readonly FieldMeta[]
 ): Record<string, unknown> {
   for (const field of fields) {
-    const v = record[field.name];
-    if (typeof v !== "string") continue;
-    if (field.type === "date") {
-      const d = new Date(v);
-      if (Number.isNaN(d.getTime())) {
-        throw new Error(`Field "${field.name}": invalid date string ${JSON.stringify(v)}`);
-      }
-      record[field.name] = d;
-    } else if (field.type === "bigint") {
-      record[field.name] = BigInt(v);
+    if (!Object.hasOwn(record, field.name)) {
+      if (field.defaultValue !== undefined) record[field.name] = cloneDefault(field.defaultValue);
+      else if (!field.optional) throw missingField(schema, field);
+      else continue;
     }
+    const v = record[field.name];
+    if (v === null) continue;
+    if (field.type === "date") record[field.name] = reviveDate(field, v);
+    else if (field.type === "bigint") record[field.name] = reviveBigInt(field, v);
   }
   return record;
 }
 
-function stripVersionField(record: Record<string, unknown>): Record<string, unknown> {
-  const { [VERSION_KEY]: _, ...rest } = record;
-  return rest;
+/** An ISO-8601 date, alone or followed by a time. */
+const ISO_DATE = /^((?:\d{4}|[+-]\d{6})-\d\d-\d\d)(?=T|$)/;
+
+function reviveDate(field: FieldMeta, v: unknown): Date {
+  // A default is a Date already.
+  if (isValidDate(v)) return v;
+  const day = typeof v === "string" ? ISO_DATE.exec(v)?.[1] : undefined;
+  if (day !== undefined) {
+    const date = new Date(v as string);
+    const midnight = new Date(day);
+    // `Date` rolls 31 February over to March, so read the day back.
+    if (
+      !Number.isNaN(date.getTime()) &&
+      !Number.isNaN(midnight.getTime()) &&
+      midnight.toISOString().startsWith(day)
+    ) {
+      return date;
+    }
+  }
+  throw new Error(
+    `Field "${field.name}": invalid date ${JSON.stringify(v)}, expected YYYY-MM-DD and an optional time`
+  );
+}
+
+function reviveBigInt(field: FieldMeta, v: unknown): bigint {
+  // A default is a bigint already.
+  if (typeof v === "bigint") return v;
+  if (typeof v === "string" && /^-?\d+$/.test(v)) return BigInt(v);
+  throw new Error(
+    `Field "${field.name}": invalid bigint ${JSON.stringify(v)}, expected a string of digits`
+  );
+}
+
+function missingField(schema: Schema, field: FieldMeta): Error {
+  return new Error(`Codec "${schema.name}": required field "${field.name}" is missing`);
 }
