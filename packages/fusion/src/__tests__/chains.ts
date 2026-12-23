@@ -205,12 +205,30 @@ export const CHAINS: readonly Chain[] = [
     expr: "lazy(gen(10)).filter((x) => x % 2 === 1).take(2).toArray()",
     log: "pull0 pull1 pull2 pull3 closed",
   },
+  {
+    name: "take(0) after a step reads nothing",
+    pre: GEN,
+    expr: "lazy(gen(3)).map((x) => x + 1).take(0).toArray()",
+    log: "",
+  },
+  {
+    name: "take(0) before a step reads nothing",
+    pre: GEN,
+    expr: "lazy(gen(3)).take(0).filter((x) => x > 0).count()",
+    log: "",
+  },
   ...on(
     ARR,
     ["Number.NaN", "2.5", "-1", "0", "Infinity", "1.9 as number"].map(
       (n) => `lazy(arr).take(${n}).toArray()`
     )
   ),
+
+  {
+    name: "a lazy callback gets no this",
+    pre: ARR,
+    expr: "lazy(arr).map(function (this: unknown, x) { return this === undefined ? x : -1; }).toArray()",
+  },
 
   // lazy() is found by what the name refers to.
   {
@@ -418,7 +436,7 @@ export function generatedChains(n: number, seed: number): Chain[] {
     let e = `lazy(${pick(["[1, 2, 3, 4, 5, 6, 7]", "gen(6)", "gen(0)", "new Set([3, 1, 2])", "[5, , 7] as number[]"])})`;
     for (let k = Math.floor(next() * 5); k > 0; k--) {
       const r = next();
-      if (r < 0.3) e += `.take(${pick(["1", "2", "3", "2.7", "Infinity"])})`;
+      if (r < 0.3) e += `.take(${pick(["0", "-1", "1", "2", "3", "2.7", "Infinity"])})`;
       else if (r < 0.65) e += `.map((x) => { say("m${k}:", x); return x * ${k} + 1; })`;
       else e += `.filter((x) => { say("f${k}:", x); return x % ${k + 1} !== 0; })`;
     }
