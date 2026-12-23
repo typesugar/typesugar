@@ -5,6 +5,7 @@
  * project, so the CLI depends on no schema language.
  */
 
+import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -18,10 +19,19 @@ The one provider is graphql, in the package @typesugar/graphql, which was not
 on npm yet when this version of typesugar was released.
 Run "typesugar schema pull <provider> --help" for a provider's options.`;
 
-/** Why `name` has no command to run, for a failed lookup of `name/pull`. */
-function notFound(name: string, error: unknown): string {
-  if ((error as NodeJS.ErrnoException).code === "ERR_PACKAGE_PATH_NOT_EXPORTED") {
-    return `${name} has no schema to pull. The one provider is graphql.`;
+/** Why `name` has no command to run, for a failed lookup of `name/pull` by `require`. */
+function notFound(name: string, require: NodeJS.Require, error: unknown): string {
+  // A file that an installed package's `exports` names and doesn't have is
+  // MODULE_NOT_FOUND too, as for a package that isn't there.
+  const isInstalled = require.resolve
+    .paths(name)
+    ?.some((directory) => fs.existsSync(path.join(directory, name)));
+  if (isInstalled) {
+    if (name !== "@typesugar/graphql") {
+      return `${name} has no schema to pull. The one provider is graphql.`;
+    }
+    const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    return `${name} is installed, but its pull command can't be found. Is it built? ${reason}`;
   }
   const missing = `${name} is not installed in ${process.cwd()}.`;
   return name === "@typesugar/graphql"
@@ -45,11 +55,12 @@ export async function runSchemaCommand(args: readonly string[]): Promise<number>
   }
 
   const name = `@typesugar/${provider}`;
+  const require = createRequire(path.join(process.cwd(), "package.json"));
   let entry: string;
   try {
-    entry = createRequire(path.join(process.cwd(), "package.json")).resolve(`${name}/pull`);
+    entry = require.resolve(`${name}/pull`);
   } catch (error) {
-    console.error(notFound(name, error));
+    console.error(notFound(name, require, error));
     return 1;
   }
   try {
