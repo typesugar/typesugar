@@ -43,9 +43,7 @@ Messages with every step the PEP adopts, and with the refined-types check (`refi
 | 60 files    | 24,220 | 12,541             |
 | `contracts` | 16,653 | 6,778              |
 
-Before a type's properties were fetched as a list, `checkImportedSymbolForExtension` sent 13,562 of `contracts`' messages.
-
-With the check off in both engines (five pairs, load 11–14), CPU and wall time relative to PEP-071 Wave 2: `contracts` 0.88 and 1.20, `fp` 0.89 and 1.17, `fp-domain` 0.96 and 1.11, the 60 files 1.00 and 1.10, the corpus 1.08 and 1.35.
+With the check off in both engines (five pairs, load 11–14), CPU and wall time relative to PEP-071 Wave 2: `contracts` 0.88 and 1.20, `fp` 0.89 and 1.17, `fp-domain` 0.96 and 1.11, the 60 files 1.00 and 1.10, the corpus 1.08 and 1.35. For an edit: `fp-domain` 1.36 and 1.69, the 60 files 1.31 and 1.20.
 
 ## Without the later waves
 

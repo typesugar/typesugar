@@ -543,7 +543,7 @@
             "A node a macro made gets TypeScript 6's error type",
           ],
           checks: [
-            "A test expands the corpus and the examples with both checkers and compares code and errors",
+            "A test expands the corpus and the examples with both checkers and compares code, source maps and errors",
             "CPU of a whole check against PEP-071 Wave 2: at or below it on 19 of 24 projects, 8–18% above on five",
           ],
         },
@@ -625,9 +625,12 @@
           prop: "<p>The same, on a new snapshot. Nothing is remembered from the last one yet, so the questions are asked again.</p>",
           inputs: ["The changed file"],
           outputs: ["A new snapshot"],
-          decisions: ["Wave 4: one <code>tsc</code> for <code>watch</code>"],
+          decisions: [
+            "Wave 3: <code>watch</code> starts using the layer",
+            "Wave 4: one <code>tsc</code> for <code>watch</code>, and answers carried over if that is safe",
+          ],
           checks: [
-            "Wall time is higher on 13 of 24 projects, by at most 0.16 s. 16 files: 0.40 s against 0.31 s",
+            "After the first edit, CPU is higher on nine of 24 projects and wall time on 13, by up to about 0.16 s at the median. 16 files: 0.40 s against 0.31 s",
           ],
         },
       };
