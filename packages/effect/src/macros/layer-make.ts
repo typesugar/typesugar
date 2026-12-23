@@ -53,26 +53,24 @@ import {
 import {
   ServiceIds,
   getLayerDeclaration,
-  layerServicesOfCall,
   layerTypeServices,
   serviceReferencesOf,
-  type LayerServices,
 } from "./service-layer-index.js";
 
 /**
  * What a `layerMake` argument provides and requires, as LayerInfo entries
  * (one per provided service).
  *
- * 1. A `layer<…>(…)` call, or an identifier that resolves (through import
- *    aliases) to a const that is one or has an `@layer` decorator: from the
- *    names written there (service-layer-index.ts). For a decorated const the
- *    checker cannot type it as a Layer — `@layer(Database) const live =
+ * 1. An identifier that resolves (through import aliases) to a `layer<…>(…)` or
+ *    `@layer` const: from that declaration (service-layer-index.ts). The
+ *    checker cannot type a decorated one as a Layer — `@layer(Database) const live =
  *    {...}` is rewritten to `Layer.succeed(...)` during THIS pass, so the
  *    Program still sees the undecorated initializer — so the decorator is
  *    read first. Derived from the declaration, not from anything a pass
  *    wrote, so it does not matter whether the declaring file was transformed
  *    yet, and a const that has lost its `@layer` is not an @layer any more.
- * 2. Any other expression typed `Layer<ROut, E, RIn>` (effect's `Layer`):
+ * 2. Any other expression typed `Layer<ROut, E, RIn>` (effect's `Layer`), an
+ *    inline `layer<…>(…)` included:
  *    from the declarations of `ROut` and `RIn`.
  *
  * Services are compared by declaration identity, through `ids`.
@@ -86,8 +84,7 @@ function layerInfosOf(
   const checker = ctx.typeChecker;
   // CLAUDE.md: never ask the checker about a macro-generated node.
   if (isSyntheticNode(expr)) return undefined;
-  let sourceFile = ctx.sourceFile.fileName;
-  let layer: LayerServices | undefined;
+  const sourceFile = ctx.sourceFile.fileName;
   try {
     if (ts.isIdentifier(expr)) {
       let symbol = checker.getSymbolAtLocation(expr);
@@ -95,21 +92,19 @@ function layerInfosOf(
         symbol = checker.getAliasedSymbol(symbol);
       }
       const declaration = symbol?.declarations?.find(ts.isVariableDeclaration);
-      layer = declaration && getLayerDeclaration(ctx.program, declaration);
-      if (layer && declaration) sourceFile = declaration.getSourceFile().fileName;
-    }
-    layer ??= layerServicesOfCall(checker, expr);
-    if (layer) {
-      if (!layer.provides) return undefined;
-      return [
-        {
-          name: exprName,
-          provides: ids.id(layer.provides, layer.providesText),
-          requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
-          sourceFile,
-          layerType: layer.layerType,
-        },
-      ];
+      const layer = declaration ? getLayerDeclaration(ctx.program, declaration) : undefined;
+      if (layer) {
+        if (!layer.provides) return undefined;
+        return [
+          {
+            name: exprName,
+            provides: ids.id(layer.provides, layer.providesText),
+            requires: layer.requires.map((r) => ids.id(r.symbol, r.text)),
+            sourceFile: layer.declaration.getSourceFile().fileName,
+            layerType: layer.layerType,
+          },
+        ];
+      }
     }
     const services = layerTypeServices(checker, checker.getTypeAtLocation(expr));
     if (!services || services.provides.length === 0) return undefined;

@@ -609,10 +609,13 @@ export const live = ${call};`);
     expect(e.errors[0]).toMatch(/already a layer<…>\(…\): remove the @layer decorator/);
   });
 
-  it("the decorator in a wrong place has only its own error", () => {
-    const e = expandOne(`${SERVICES}\n@layer(Database)\nexport class Live {}`);
+  it.each([
+    ["class Live {}", /@layer can only be applied to const declarations/],
+    ["const a = {}, b = {};", /needs exactly one declaration/],
+  ])("the decorator in a wrong place has only its own error: %s", (target, message) => {
+    const e = expandOne(`${SERVICES}\n@layer(Database)\n${target}`);
     expect(e.errors).toHaveLength(1);
-    expect(e.errors[0]).toMatch(/@layer can only be applied to const declarations/);
+    expect(e.errors[0]).toMatch(message);
   });
 
   it("a declaration without an initializer is no layer", () => {

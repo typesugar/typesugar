@@ -406,8 +406,11 @@ export class ServiceIds {
 // Layers
 // ---------------------------------------------------------------------------
 
-/** What a layer says it provides and requires. */
-export interface LayerServices {
+/** A layer const (`layer<…>(…)` or `@layer(…)`), derived from its declaration. */
+export interface LayerDeclaration {
+  readonly declaration: ts.VariableDeclaration;
+  /** The const's own name (in its declaring file). */
+  readonly name: string;
   /** The service the first type argument (or decorator argument) resolves to. */
   readonly provides: ts.Symbol | undefined;
   /** That service as written, for messages. */
@@ -415,13 +418,6 @@ export interface LayerServices {
   /** The required services, resolved; `symbol` is undefined for a name that does not resolve. */
   readonly requires: readonly { symbol: ts.Symbol | undefined; text: string }[];
   readonly layerType: "succeed" | "effect" | "scoped";
-}
-
-/** A layer const (`layer<…>(…)` or `@layer(…)`), derived from its declaration. */
-export interface LayerDeclaration extends LayerServices {
-  readonly declaration: ts.VariableDeclaration;
-  /** The const's own name (in its declaring file). */
-  readonly name: string;
 }
 
 /** `expr` without parentheses, casts, `satisfies` and `!`. */
@@ -725,24 +721,6 @@ export function referenceText(expr: ts.Expression): string {
   return "?";
 }
 
-/** What the `layer<…>(…)` call that `expr` is (under any cast) provides and requires. */
-export function layerServicesOfCall(
-  checker: ts.TypeChecker,
-  expr: ts.Expression
-): LayerServices | undefined {
-  const call = layerCallOf(expr, checker);
-  if (!call) return undefined;
-  const { service, requires } = parseLayerCall(checker, call);
-  if (!service) return undefined;
-  const symbol = resolveServiceName(checker, service);
-  return {
-    provides: symbol && serviceOfTag(checker, symbol),
-    providesText: serviceNameText(service),
-    requires,
-    layerType: call.arguments[0] ? detectLayerType(call.arguments[0], checker) : "effect",
-  };
-}
-
 function deriveLayer(
   declaration: ts.VariableDeclaration,
   checker: ts.TypeChecker
@@ -751,8 +729,19 @@ function deriveLayer(
   const name = declaration.name.text;
   const decorator = layerDecoratorOf(declaration, checker);
   if (!decorator) {
-    const services = layerServicesOfCall(checker, declaration.initializer);
-    return services && { declaration, name, ...services };
+    const call = layerCallOf(declaration.initializer, checker);
+    if (!call) return undefined;
+    const { service, requires } = parseLayerCall(checker, call);
+    if (!service) return undefined;
+    const symbol = resolveServiceName(checker, service);
+    return {
+      declaration,
+      name,
+      provides: symbol && serviceOfTag(checker, symbol),
+      providesText: serviceNameText(service),
+      requires,
+      layerType: call.arguments[0] ? detectLayerType(call.arguments[0], checker) : "effect",
+    };
   }
   if (!ts.isCallExpression(decorator.expression)) return undefined;
   const parsed = parseLayerDecoratorArgs(decorator.expression.arguments);
