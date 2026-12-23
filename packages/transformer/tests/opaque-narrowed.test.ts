@@ -57,10 +57,25 @@ const EXT = `import type { Opt } from "./lib.js";
 export function shout<A>(self: Opt<A>, mark: string): string { return (self as any) + mark; }
 `;
 
+/** Companion functions that take less than the method they are for, and one no import can name. */
+const PICKY = `import "typesugar";
+/** @opaque A */
+export interface Num<A> { value: A; sum(): number; plus(n: number): string; show(): string; in(): string }
+export function sum(n: Num<number[]>): number { return (n as any).reduce((a: number, b: number) => a + b, 0); }
+export function plus(n: Num<number>, m: string): string { return (n as any) + m.toUpperCase(); }
+export function show(n: Num<number> | Num<string>): string { return "num " + (n as any); }
+function within(n: Num<number>): string { return "in " + (n as any); }
+export { within as in };
+/** @opaque { value: A } */
+export interface Held<A> { value: A }
+export const held = { value: 1 } as unknown as Held<number> & { __brand: 1 };
+`;
+
 const HEADER = `import { type Opt, type Box, some, none, isSome, box } from "./lib.js";
 import type { Tin } from "./tin.js";
 /** @extension */
 import { shout } from "./ext.js";
+import type { Num } from "./picky.js";
 type Brand = { __brand: 1 };
 `;
 
@@ -73,6 +88,7 @@ beforeAll(() => {
   fs.writeFileSync(path.join(dir, "lib.ts"), lib);
   fs.writeFileSync(path.join(dir, "tin.ts"), TIN);
   fs.writeFileSync(path.join(dir, "ext.ts"), EXT);
+  fs.writeFileSync(path.join(dir, "picky.ts"), PICKY);
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
@@ -163,11 +179,6 @@ export const r = [f(some(1)), g(some(1)), h(some(1) as any)];`,
       [2, 3, [1]],
     ],
     [
-      "a union of instances",
-      `const f = (o: Opt<number> | Opt<string>) => o.toArray();\nexport const r = [f(some(1)), f(some("a"))];`,
-      [[1], ["a"]],
-    ],
-    [
       "a method that Object has too",
       `const f = (o: Opt<number>) => (isSome(o) ? o.toString() : "-");\nexport const r = f(some(1));`,
       "some 1",
@@ -195,9 +206,21 @@ export const r = [both.same(), both.open(), both.value];`,
       [1, "tin 1", 1],
     ],
     [
+      "a write",
+      `const f = (n: Num<number> & Brand) => { n.value = 5; return n.value + 1; };
+export const r = f(1 as any);`,
+      6,
+    ],
+    [
+      "a representation with a value of its own",
+      `import { held } from "./picky.js";\nexport const r = held.value;`,
+      1,
+    ],
+    [
       "a generic extension",
-      `const f = (o: Opt<number> & Brand) => o.shout("!");\nexport const r = f(some(1) as any);`,
-      "1!",
+      `const f = (o: Opt<number> & Brand) => o.shout("!");
+export const r = [f(some(1) as any)];`,
+      ["1!"],
     ],
   ];
 
@@ -237,72 +260,84 @@ export const r = [both.same(), both.open(), both.value];`,
     expect(expanded, code).toEqual(["TS9228"]);
   });
 
-  it.each([
-    ["narrowed", `isSome(o) ? o.map((x) => x + 1) : null`, false],
-    ["narrowed, beside a direct call", `isSome(o) ? o.map((x) => x + 1) : o.map((x) => x)`, true],
-    ["a name the source uses for a key", `isSome(o) ? { map: o.map((x) => x + 1) } : null`, false],
-    [
-      "a name the source takes from an object",
-      `isSome(o) ? (({ map: m }: { map: number }) => [m, o.map((x) => x)])({ map: 1 }) : null`,
-      false,
-    ],
-  ])("the companion's import is only checked where it is used: %s", (_name, body, imported) => {
+  it("adds no import that noUnusedLocals reports", () => {
     const file = path.join(dir, "strict.ts");
     fs.writeFileSync(
       file,
-      `import { isSome, type Opt } from "./lib.js";\nexport const r = (o: Opt<number>) => (${body});\n`
-    );
-    const pipeline = new TransformationPipeline({ ...options, noUnusedLocals: true }, [file], {
-      strict: true,
-    });
-    const { code, checked } = pipeline.transform(file);
-    expect(code).toMatch(/import \{[^}]*\bmap\b/);
-    expect(/import \{[^}]*\bmap\b/.test(checked!.code), checked!.code).toBe(imported);
-    const errors = pipeline
-      .strictTypecheck()
-      .map(
-        (d) =>
-          `${path.basename(d.file?.fileName ?? "")} TS${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`
-      );
-    expect(errors, checked!.code).toEqual([]);
-  });
-
-  it.each([
-    [
-      "beside a name exported from another module",
       `import { isSome, type Opt } from "./lib.js";
-export { map } from "./lib.js";
-export const r = (o: Opt<number>) => (isSome(o) ? o.map((x) => x) : null);`,
-    ],
-    [
-      "in a file with no import of its own",
-      `export const r = (o: import("./lib.js").Opt<number> & { b: 1 }) => o.map((x) => x);`,
-    ],
-  ])("no unused import is reported %s", (_name, text) => {
-    const file = path.join(dir, "strict.ts");
-    fs.writeFileSync(file, `${text}\n`);
-    const pipeline = new TransformationPipeline({ ...options, noUnusedLocals: true }, [file], {
-      strict: true,
-    });
-    const { code, checked } = pipeline.transform(file);
-    expect(code).toMatch(/import \{[^}]*\bmap\b/);
-    expect(
-      pipeline.strictTypecheck().map((d) => d.code),
-      checked!.code
-    ).toEqual([]);
-  });
-
-  it("an import the source has and doesn't use is reported once", () => {
-    const file = path.join(dir, "strict.ts");
-    fs.writeFileSync(
-      file,
-      `import { isSome, map, type Opt } from "./lib.js";\nexport const r = (o: Opt<number>) => isSome(o) && o.map((x) => x);\n`
+export const r = (o: Opt<number>) => (isSome(o) ? o.map((x) => x + 1) : null);\n`
     );
     const pipeline = new TransformationPipeline({ ...options, noUnusedLocals: true }, [file], {
       strict: true,
     });
-    pipeline.transform(file);
-    expect(pipeline.strictTypecheck().map((d) => d.code)).toEqual([6133]);
+    expect(pipeline.transform(file).code).toMatch(/import \{[^}]*\bmap\b/);
+    expect(pipeline.strictTypecheck().map((d) => d.code)).toEqual([]);
+  });
+
+  it.each([
+    ["a value it doesn't take", `(n: Num<string> & Brand) => n.sum()`, /sum\(n\)/, ["TS2345"]],
+    [
+      "an argument it doesn't take",
+      `(n: Num<number> & Brand) => n.plus(1)`,
+      /plus\(n, 1\)/,
+      ["TS2345"],
+    ],
+    [
+      "a type parameter it doesn't take",
+      `<T extends Num<string>>(n: T) => n.sum()`,
+      /sum\(n\)/,
+      ["TS2345"],
+    ],
+    [
+      "one member of a union it doesn't take",
+      `(n: Num<number[]> | Num<string>) => n.sum()`,
+      /n\.sum\(\)/,
+      ["TS9228"],
+    ],
+    ["a union it takes", `(n: Num<number> | Num<string>) => n.show()`, /show\(n\)/, []],
+    [
+      "branded values of one type",
+      `(n: Opt<number> & (Brand | { __tag: 1 })) => n.map((x) => x + 1)`,
+      /map\(n, /,
+      [],
+    ],
+    ["a name no import can bind", `(n: Num<number>) => n.in()`, /n\.in\(\)/, ["TS9228"]],
+    [
+      "a name no import can bind, branded",
+      `(n: Num<number> & Brand) => n.in()`,
+      /n\.in\(\)/,
+      ["TS9228"],
+    ],
+  ])("the companion's call is checked: %s", (_name, body, emitted, errors) => {
+    const { code, source, expanded } = compile(`export const f = ${body};`);
+    expect(source).toEqual([]);
+    expect(code).toMatch(emitted);
+    expect(expanded, code).toEqual(errors);
+  });
+
+  it("a type from a published .d.ts", () => {
+    const { code, expanded } =
+      compile(`import { isSome as has, type Option } from "@typesugar/fp/data/option";
+export const f = (o: Option<number>) => (has(o) ? o.map((x) => x + 1) : o);`);
+    expect(code).toMatch(/map\(o, /);
+    expect(expanded, code).toEqual([]);
+  });
+
+  it("inside the type's own module, a branded value stays as written", () => {
+    const text = `${LIB}export const f = (b: Box<number> & { __brand: 1 }) => [b.value, b.same()];`;
+    const { code } = transformCode(text, {
+      fileName: path.join(dir, "own.ts"),
+      compilerOptions: options,
+    });
+    expect(code).toContain("[b.value, b.same()]");
+  });
+
+  it.each(["Box<number>", "Box<number> & Brand"])("super stays as written: %s", (type) => {
+    const { code, expanded } = compile(`declare const Base: new () => ${type};
+export class D extends Base { a() { return super.value; } b() { return super.twice(); } }`);
+    expect(code).toContain("return super.value;");
+    expect(code).toContain("return super.twice();");
+    expect(expanded, code).toEqual(["TS9228", "TS9228"]);
   });
 
   it("the type TS9228 tells you to name", () => {
@@ -310,9 +345,10 @@ export const r = (o: Opt<number>) => (isSome(o) ? o.map((x) => x) : null);`,
 const g = (b: Readonly<Box<number>>) => (b as Box<number>).value;
 const h = (b: Sub) => (b as Box<number>).twice();
 const i = (b: Box<number> & Tin<number>) => [(b as Box<number>).twice(), (b as Tin<number>).twice()];
-export const r = [g(box(1)), h(box(1) as any), i(box(1) as any)];`;
+const j = (o: Opt<number> | Opt<string>) => (o as Opt<number | string>).toArray();
+export const r = [g(box(1)), h(box(1) as any), i(box(1) as any), j(some("a"))];`;
     const { code, expanded } = compile(body);
-    expect(run(code), code).toEqual([1, "boxes 1", ["boxes 1", "tins 1"]]);
+    expect(run(code), code).toEqual([1, "boxes 1", ["boxes 1", "tins 1"], ["a"]]);
     expect(expanded, code).toEqual([]);
   });
 });

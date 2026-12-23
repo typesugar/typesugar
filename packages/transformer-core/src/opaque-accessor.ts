@@ -63,6 +63,7 @@ function accessorErasureOf(ctx: MacroContextImpl, node: ts.Node): AccessorErasur
   // Cheap pre-filter: no checker call unless some entry has this accessor.
   if (!rewrites.some((e) => e.accessors?.has(node.name.text))) return undefined;
   if (!isProgramNode(node.expression)) return undefined;
+  if (node.expression.kind === ts.SyntaxKind.SuperKeyword) return undefined;
   // Whether `b?.value` is `undefined` or the value's own `null` depends on what
   // `b` is, and the checker's `b` is another variable. Left, it is a TS9228.
   if (node.flags & ts.NodeFlags.OptionalChain && isOfMacroBoundName(ctx, node.expression)) {

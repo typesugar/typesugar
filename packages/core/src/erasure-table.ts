@@ -23,8 +23,6 @@ export interface Erasure {
   readonly isRead?: boolean;
   /** What `keep` refers to that must be imported in the checked text. */
   readonly imports?: readonly KeptImport[];
-  /** The name of an added import that the value uses and what `keep` gives doesn't. */
-  readonly valueImport?: string;
   /** On a copy with no positions: what `keep` gives must have none either. */
   readonly detached?: boolean;
 }

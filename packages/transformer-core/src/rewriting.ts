@@ -50,6 +50,7 @@ import {
   isSyntheticNode,
   preserveSourceMap,
   getProgramTypeRewrites,
+  forEachTypeWithin,
   getMemberRewrites,
   getTypeRewriteForType,
   getModuleExportSymbols,
@@ -263,6 +264,8 @@ function checkMethodCallDispatchGuards(
   const propAccess = node.expression as ts.PropertyAccessExpression;
   const methodName = propAccess.name.text;
   const receiver = propAccess.expression;
+  // `super` is no value: a function can't be given it.
+  if (receiver.kind === ts.SyntaxKind.SuperKeyword) return undefined;
 
   if (ts.isCallExpression(receiver) && ts.isIdentifier(receiver.expression)) {
     const calleeName = receiver.expression.text;
@@ -1823,6 +1826,45 @@ function companionModuleSpecifier(
   return moduleSpecifierFor(ctx.program, ctx.sourceFile, declaringFile, entry.sourceModule);
 }
 
+/** Can `import { name }` bind it? `export { within as in }` gives a name that can't be. */
+function canBeImported(name: string): boolean {
+  const kind = ts.identifierToKeywordKind(ts.factory.createIdentifier(name));
+  return kind === undefined || kind > ts.SyntaxKind.LastFutureReservedWord;
+}
+
+/**
+ * Can one call of the companion function take every value of `type`? A union
+ * needs it to accept the union itself, or each member to be a value of one
+ * instance: TypeScript finds no type argument of `toArray<A>(o: Option<A>)`
+ * for an `Option<number> | Option<string>`.
+ */
+function isTakenWhole(
+  ctx: MacroContextImpl,
+  entry: TypeRewriteEntry,
+  companion: string,
+  type: ts.Type
+): boolean {
+  const checker = ctx.typeChecker;
+  let taken = false;
+  forEachTypeWithin(checker, type, (t) => {
+    const isInstance = getTypeRewriteForType(ctx.program, t) !== undefined;
+    taken ||= isInstance && checker.isTypeAssignableTo(type, t);
+    return taken || isInstance;
+  });
+  if (taken) return true;
+  const file = ctx.program.getSourceFile(entry.declarationFile);
+  const symbol = file && getModuleExportSymbols(checker, file).get(companion);
+  if (!symbol) return false;
+  return checker
+    .getTypeOfSymbolAtLocation(symbol, file)
+    .getCallSignatures()
+    .some(({ parameters: [self] }) => {
+      return (
+        self && checker.isTypeAssignableTo(type, checker.getTypeOfSymbolAtLocation(self, file))
+      );
+    });
+}
+
 /**
  * Rewrite a method call on an @opaque type.
  *
@@ -1873,19 +1915,13 @@ export function tryRewriteOpaqueMethodCall(
   const [entry] = entries;
   const typeName = entry.typeName;
   const standaloneFnName = entry.methods!.get(methodName)!;
+  if (!canBeImported(standaloneFnName)) return undefined;
   // A branded or constrained type or a union, not the erased type itself.
-  const isDerived = getTypeRewriteForType(ctx.program, receiverType) === undefined;
-  // The companion function takes no `undefined` for a short circuit.
-  if (isDerived && node.flags & ts.NodeFlags.OptionalChain) return undefined;
-  const written = (receiver: ts.Expression, args: readonly ts.Expression[]): ts.Expression => {
-    const callee = node.expression as ts.PropertyAccessExpression;
-    return ctx.factory.updateCallExpression(
-      node,
-      ctx.factory.updatePropertyAccessExpression(callee, receiver, callee.name),
-      visitTypeArguments(node, visit),
-      args
-    );
-  };
+  if (getTypeRewriteForType(ctx.program, receiverType) === undefined) {
+    // The companion function takes no `undefined` for a short circuit.
+    if (node.flags & ts.NodeFlags.OptionalChain) return undefined;
+    if (!isTakenWhole(ctx, entry, standaloneFnName, receiverType)) return undefined;
+  }
 
   const inlinePattern = entry.methodInlines?.get(methodName);
   if (inlinePattern) {
@@ -1904,8 +1940,15 @@ export function tryRewriteOpaqueMethodCall(
       methodName
     );
     if (result) {
-      const keep = () => written(visitedReceiver, visitedArgs);
-      return preserveSourceMap(eraseTo(ctx.factory, result, keep, { isRead: true }), node);
+      const callee = node.expression;
+      const written = (): ts.Expression =>
+        ctx.factory.updateCallExpression(
+          node,
+          ctx.factory.updatePropertyAccessExpression(callee, visitedReceiver, callee.name),
+          visitTypeArguments(node, visit),
+          visitedArgs
+        );
+      return preserveSourceMap(eraseTo(ctx.factory, result, written, { isRead: true }), node);
     }
   }
 
@@ -1926,26 +1969,6 @@ export function tryRewriteOpaqueMethodCall(
     methodName: resolvedFnName,
     forType: entry.typeName,
   };
-
-  if (isDerived) {
-    // TypeScript infers no type arguments for `toArray<A>(o: Option<A>)` from
-    // an `Option<number> | Option<string>`, so the checked text has the method.
-    const visitedReceiver = ts.visitNode(receiver, visit) as ts.Expression;
-    const visitedArgs = node.arguments.map((a) => ts.visitNode(a, visit) as ts.Expression);
-    const call = buildStandaloneExtensionCall(ctx.factory, ext, visitedReceiver, visitedArgs);
-    const keep = (value: ts.Expression) => {
-      // A macro may have changed the arguments since, or replaced the call.
-      const now = skipErasures(value);
-      const isSame =
-        ts.isCallExpression(now) &&
-        ts.isIdentifier(now.expression) &&
-        now.expression.text === resolvedFnName;
-      const [self, ...args] = isSame ? now.arguments : [];
-      return self ? written(self, args) : written(visitedReceiver, visitedArgs);
-    };
-    const options = { isRead: true, valueImport: companionModule && resolvedFnName };
-    return preserveSourceMap(eraseTo(ctx.factory, call, keep, options), node);
-  }
 
   const rewritten = buildStandaloneExtensionCall(
     ctx.factory,
