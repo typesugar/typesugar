@@ -259,17 +259,17 @@ interface Doc { kind: "doc"; title: string; tags?: string[] }
 export const cloneDraft: Clone<Draft> = { clone: (d) => ({ kind: "doc", title: d.title }) };
 /** @impl Eq<Draft> */
 export const eqDraft: Eq<Draft> = { equals: (a, b) => a.title === b.title, notEquals: (a, b) => a.title !== b.title };
-/** @derive(Clone) */ type Item = Doc | { kind: "link" };
+/** @derive(Clone) */ interface Item { doc: Doc | { kind: "link" }; at: { n: number[] } }
 interface Memo { kind: "note"; n: number; by?: string }
 /** @derive(Eq) */ interface Plain { kind: "note"; n: number }
 /** @derive(Eq) */ type Entry = Memo | { kind: "link" };
 const memo = (by: string): Memo => ({ kind: "note", n: 1, by });
 const result = [
-  Item.Clone.clone({ kind: "doc", title: "t", tags: ["x"] }),
+  Item.Clone.clone({ doc: { kind: "doc", title: "t", tags: ["x"] }, at: { n: [1] } }),
   Entry.Eq.equals(memo("me"), memo("you")),
 ];`
       )
-    ).toEqual([{ kind: "doc", title: "t", tags: ["x"] }, false]);
+    ).toEqual([{ doc: { kind: "doc", title: "t", tags: ["x"] }, at: { n: [1] } }, false]);
     expect(
       outcome(
         "same-shaped-class",
@@ -379,8 +379,33 @@ class Sub extends Base { by?: string }
     ]);
   });
 
+  /** The type an instance is for, a field's type, and why the one doesn't serve the other. */
+  type Pair = [instance: string, field: string, why: string];
+  /** One module: each pair has a derive, and so an error, of its own. */
+  const expectPassedOver = (declarations: string, pairs: Pair[]) => {
+    const errors = errorsOf(
+      declarations +
+        pairs
+          .map(
+            ([a, b], i) => `type A${i} = ${a};\ntype B${i} = ${b};
+${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${i} }\n`
+          )
+          .join("")
+    );
+    expect(errors).toEqual(
+      pairs.map(([a, , why], i) =>
+        expect.stringMatching(
+          new RegExp(
+            `'Doc${i}'[^]*\`eq${i}\` is for (A${i}|${escaped(a)}), ${escaped(why)}\\. Derive`
+          )
+        )
+      )
+    );
+  };
+  const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
   it("an instance isn't used for a type that has another type for one of its fields", () => {
-    for (const [mine, wanted] of [
+    const types: Array<[string, string]> = [
       ["Note", "Memo"],
       ["Note", "any"],
       ["Note[]", "Memo[]"],
@@ -390,16 +415,52 @@ class Sub extends Base { by?: string }
       ["Record<string, Note>", "Record<string, Memo>"],
       ["Box<Box<Note>>", "Box<Box<Memo>>"],
       ["{ at: { v: Note; }; }", "{ at: { v: Memo; }; }"],
-    ]) {
-      const errors = errorsOf(`${noteAndMemo}interface Box<T> { v: T }
-interface A { v: ${mine} }
-${eq("A", "a.v === b.v", "eqA")}interface B { v: ${wanted} }
-/** @derive(Eq) */ interface Doc { f: B }`);
-      expect(errors, wanted).toHaveLength(1);
-      expect(errors[0]).toContain(
-        `\`eqA\` is for A, which declares \`v\` as ${mine}, not ${wanted}. Derive Eq for B`
-      );
-    }
+    ];
+    // Each field has a name of its own, so no instance is for two of the types.
+    expectPassedOver(
+      `${noteAndMemo}interface Box<T> { v: T }\n`,
+      types.map(([mine, wanted], i) => [
+        `{ v${i}: ${mine} }`,
+        `{ v${i}: ${wanted} }`,
+        `which declares \`v${i}\` as ${mine}, not ${wanted}`,
+      ])
+    );
+  });
+
+  it("an instance isn't used for a type that only looks like its own", () => {
+    expectPassedOver(`${noteAndMemo}interface Sink<T> { put(v: T): void }\n`, [
+      ["Map<string, Note>", "Map<string, Memo>", "which is another type"],
+      ["Set<Note>", "Set<Memo>", "which is another type"],
+      ["1 | Note | Memo", "1 | Note", "which has other members too"],
+      ["{ a: 1; by?: string }", "{ a: 1 }", "which also has `by`"],
+      [
+        "{ [k: string]: Note }",
+        "Record<string, Memo>",
+        "which declares [key: string] as Note, not Memo",
+      ],
+      ["{ b: number }", "{ b: number; [k: string]: number }", "which has no [key: string]"],
+      ["{ e: 1; [k: string]: 1 }", "{ e: 1 }", "which also has an index signature"],
+      ["{ c: 1; m(): void }", "{ c: 1; m(): void }", "which declares `m` as another type"],
+      [
+        "{ d: Sink<{ x: string | undefined; }> }",
+        "{ d: Sink<{ x?: string; }> }",
+        "which declares `d` as Sink<{ x: string | undefined; }>, not Sink<{ x?: string | undefined; }>",
+      ],
+    ]);
+    // Two types without a field: nothing says that an instance for one reads the other.
+    expectPassedOver("interface Empty {}\n", [["Empty", "{}", "which is another type"]]);
+    // A function's own fields don't say what it does.
+    expect(
+      errorsOf(`type Call = { (): void; n: number };
+${eq("Call", "a.n === b.n", "eqCall")}/** @derive(Eq) */ interface Doc { f: { (): void; n: number } }`)[0]
+    ).toMatch(/^TS9101 [^]*`eqCall` is for Call, which is another type/);
+    // A type made inside a generic function is another one for each call.
+    expect(
+      errorsOf(`${noteAndMemo}function make<T>(v: T) { type Local = { v: T }; return null! as Local; }
+const [note, memo] = [make<Note>(null!), make<Memo>(null!)];
+type OfNote = typeof note;
+${eq("OfNote", "a.v.n === b.v.n", "eqNote")}/** @derive(Eq) */ interface Doc { f: typeof memo }`)[0]
+    ).toContain("which declares `v` as Note, not Memo");
   });
 
   it("an instance serves its own type, and one with exactly the same fields", () => {
@@ -409,6 +470,8 @@ ${eq("A", "a.v === b.v", "eqA")}interface B { v: ${wanted} }
       ["Box<{ n: 1 }>", ["Box<{ n: 1 }>"]] as const,
       ["Box", ["Box"]] as const,
       ["K", ["Readonly<K>", "L"]] as const,
+      ["Either", ["Readonly<Either>", "Extended | Readonly<Wider>"]] as const,
+      ["{ [k: string]: string }", ["Record<string, string>"]] as const,
     ].entries()) {
       // The instance compares the first letter only, so the results show that it is used.
       expect(
@@ -422,6 +485,7 @@ interface Wider { s: string; n: number }
 interface Box<T = P> { s: string; of?: T }
 class K { constructor(public s: string) {} size?(): number }
 interface L extends K {}
+type Either = Extended | Wider;
 ${eq(own, "a.s[0] === b.s[0]")}
 ${fields.map((f, n) => `/** @derive(Eq) */ interface D${n} { f: ${f} }`).join("\n")}
 const [ab, ac, b] = ["ab", "ac", "b"].map((s) => ({ f: { s } }));
@@ -441,21 +505,23 @@ const result = [${fields.map((_, n) => `[D${n}.Eq.equals(ab, ac), D${n}.Eq.equal
   });
 
   it("comparing a type with the one an instance is for ends, whatever the types", () => {
-    for (const type of [
-      "type T = [number, T?];",
-      "type T = { v: number; next?: T } | T[];",
-      "interface T { v: number; next?: T }",
-      // Ever larger, and what it comes to has no name.
-      "type More<X> = X extends string ? 0 : { v?: More<X[]>; w?: More<[X]> };\ntype T = More<1>;",
-    ]) {
-      const [error, ...more] = errorsOf(`${type}
+    const isRefused = (type: string) => {
+      const errors = errorsOf(`${type}
 interface A { t: T }
 ${eq("A", "JSON.stringify(a) === JSON.stringify(b)", "eqA")}${type.replace(/\bMore\b/g, "Other").replace(/\bT\b/g, "U")}
 interface B { t: U }
 /** @derive(Eq) */ interface Doc { b: B }`);
-      expect(error, type).toContain("`eqA` is for A, which declares `t` as ");
-      expect(more).toEqual([]);
-    }
+      const reason = "`eqA` is for A, which declares `t` as ";
+      expect(errors, type).toEqual(errors.map(() => expect.stringContaining(reason)));
+      return errors.length > 0;
+    };
+    // Two literals with the same parts are one type, however deep; two interfaces aren't.
+    expect(isRefused("type T = [number, T?];")).toBe(false);
+    expect(isRefused("type T = { v: number; next?: T } | T[];")).toBe(false);
+    expect(isRefused("interface T { v: number; next?: T }")).toBe(true);
+    // Ever larger, and what it comes to has no name.
+    const more = "type More<X> = X extends string ? 0 : { v?: More<X[]>; w?: More<[X]> };";
+    expect(isRefused(`${more}\ntype T = More<1>;`)).toBe(true);
   });
 
   it("each error names the instance that was passed over", () => {

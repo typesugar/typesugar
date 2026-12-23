@@ -389,7 +389,7 @@ The generated Eq checks the tag first, then compares variant-specific fields. Or
 
 ### Which Instance a Field Uses
 
-A derive reads a field through an instance in scope when that instance is for the field's type, or for a type with exactly the same fields, each of the same type. So an `Eq<Point>` also serves `Readonly<Point>`, `Pick<Point, "x" | "y">` and an interface that extends `Point` and adds nothing. A class is served only by an instance for that class. Any other instance could ignore part of the value, so it isn't used:
+A derive reads a field through an instance in scope when that instance is for the field's type, or for a type with exactly the same fields, each of the same type. So an `Eq<Point>` also serves `Readonly<Point>`, `Pick<Point, "x" | "y">` and an interface that extends `Point` and adds nothing. An index signature counts as a field, and so does a method: two interfaces that each declare `area(): number` are two types. A class, or a type made from one, is served only by an instance for that class. Any other instance could ignore part of the value, so it isn't used:
 
 ```typescript
 import type { Eq } from "typesugar";
@@ -410,6 +410,8 @@ interface Doc {
 ```
 
 Derive `Eq` for `Memo`, or write one. `Clone` needs neither here: it copies `memo` by its own fields. It copies a class with no `Clone` of its own by reference, with a warning. The same rule picks the instance for a member of a union, and a member with none is read field by field.
+
+With an `Eq` for `Note` and one for `Memo` in scope, a field declared as `Memo` uses its own, but `Readonly<Memo>` matches both and the derive is an error. `Clone` then copies the field by its own fields. Declare the field as `Memo`, or write an instance for `Readonly<Memo>`.
 
 ## Types a Derive Refuses
 

@@ -1796,38 +1796,49 @@ interface FieldInstance {
   readonly derived: boolean;
 }
 
-/** How many types {@link isOneType} compares before it says no: one without a name can go on for ever. */
-const MAX_TYPE_COMPARISONS = 1000;
+/** What {@link isOneType} is in the middle of comparing, and how many more comparisons it may start. */
+interface TypeComparison {
+  readonly pairs: Array<readonly [ts.Type, ts.Type]>;
+  left: number;
+}
 
 /**
- * Are `a` and `b` one type? By identity (CLAUDE.md): named types have one
- * declaration, and arguments that are one type too. What a union, an
- * intersection or a literal without a name consists of is compared instead.
+ * Are `a` and `b` one type? An interface or a class is its declaration
+ * (CLAUDE.md: identity, not names), with arguments that are one type too. A
+ * type without a declaration of its own (a union, an intersection, a literal,
+ * a mapped type such as `Readonly<Point>`), whatever aliases name it, is its
+ * parts. No after 10,000 comparisons, or 50 inside one another: such a type
+ * can go on for ever.
  */
 function isOneType(
   checker: ts.TypeChecker,
   a: ts.Type,
   b: ts.Type,
-  left = { count: MAX_TYPE_COMPARISONS }
+  state: TypeComparison = { pairs: [], left: 10_000 }
 ): boolean {
   if (a === b) return true;
-  if (left.count-- <= 0) return false;
-  const areOneType = (x: readonly ts.Type[] = [], y: readonly ts.Type[] = []) =>
-    x.length === y.length && x.every((t, i) => isOneType(checker, t, y[i], left));
-  const isAnonymous = (t: ts.Type) =>
-    t.isUnionOrIntersection() || hasObjectFlag(t, ts.ObjectFlags.Anonymous);
-  if (hasObjectFlag(a, ts.ObjectFlags.Reference) && hasObjectFlag(b, ts.ObjectFlags.Reference)) {
+  const isMapped = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Mapped);
+  const isMadeOfParts = (t: ts.Type) =>
+    t.isUnionOrIntersection() || isMapped(t) || hasObjectFlag(t, ts.ObjectFlags.Anonymous);
+  const areReferences = [a, b].every((t) => hasObjectFlag(t, ts.ObjectFlags.Reference));
+  const hasParts = (isMadeOfParts(a) && isMadeOfParts(b)) || isMapped(a) || isMapped(b);
+  if (!areReferences && !hasParts) return false;
+  // Met again inside itself, a pair is one type if everything else in it is.
+  if (state.pairs.some(([x, y]) => x === a && y === b)) return true;
+  if (state.pairs.length >= 50 || state.left-- <= 0) return false;
+  state.pairs.push([a, b]);
+  try {
+    if (!areReferences) return !difference(checker, a, b, state);
     const [x, y] = [a as ts.TypeReference, b as ts.TypeReference];
+    const [args, others] = [checker.getTypeArguments(x), checker.getTypeArguments(y)];
     return (
-      x.target === y.target && areOneType(checker.getTypeArguments(x), checker.getTypeArguments(y))
+      x.target === y.target &&
+      args.length === others.length &&
+      args.every((t, i) => isOneType(checker, t, others[i], state))
     );
+  } finally {
+    state.pairs.pop();
   }
-  if (a.aliasSymbol || b.aliasSymbol) {
-    return (
-      a.aliasSymbol === b.aliasSymbol && areOneType(a.aliasTypeArguments, b.aliasTypeArguments)
-    );
-  }
-  return isAnonymous(a) && isAnonymous(b) && haveSameParts(checker, a, b, left);
 }
 
 function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
@@ -1835,102 +1846,87 @@ function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
 }
 
 /**
- * Do `a` and `b` have the same members (two unions) or the same fields, each
- * of one type? Then an instance for `b` reads all of an `a`, whatever the two
- * are called. `readonly` changes nothing that is read and a method holds
- * nothing, so neither the one nor the other's type counts. Not when `a` is a
- * class: its values also have a prototype, which only its own instance keeps.
+ * Why an instance for `b` doesn't read all of an `a`, as what `b` "has" or
+ * "is" (a function, because the text is for errors only), or undefined when
+ * it does: `a` and `b` have the same members (two unions) or the same fields
+ * and index signatures, each of one type. `readonly` changes nothing that is
+ * read. A class's values also have a prototype and may hold what no field
+ * shows, so a class, or a field that one declares (`Readonly<Point>`), is
+ * only read by an instance for that class.
  */
-function haveSameParts(
+function difference(
   checker: ts.TypeChecker,
   a: ts.Type,
   b: ts.Type,
-  left?: { count: number }
-): boolean {
+  state?: TypeComparison
+): (() => string) | undefined {
+  const text = (t: ts.Type) => checker.typeToString(t);
+  const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
+  const declares = (what: string, theirs: ts.Type, mine: ts.Type) => () =>
+    `declares ${what} as ` +
+    (text(theirs) === text(mine) ? "another type" : `${text(theirs)}, not ${text(mine)}`);
   if (a.isUnion() && b.isUnion()) {
-    const areOne = (t: ts.Type, u: ts.Type) => isOneType(checker, t, u, left);
-    return (
-      a.types.every((t) => b.types.some((u) => areOne(t, u))) &&
-      b.types.every((u) => a.types.some((t) => areOne(t, u)))
-    );
+    const added = a.types.find((t) => !b.types.some((u) => isSame(t, u)));
+    if (added) {
+      return () => {
+        const near = b.types.find(
+          (t) =>
+            !checker.isArrayLikeType(t) &&
+            checker.isTypeAssignableTo(added, t) &&
+            checker.isTypeAssignableTo(t, added)
+        );
+        const why = near && difference(checker, added, near);
+        return why
+          ? `has the member ${text(near)}, which ${why()}`
+          : `has no member ${text(added)}`;
+      };
+    }
+    const hasMore = b.types.some((u) => !a.types.some((t) => isSame(t, u)));
+    return hasMore ? () => "has other members too" : undefined;
   }
-  const isClass = (t: ts.Type) => ((t.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0;
-  if (constituents(a).some(isClass)) return false;
-  const [x, y] = [fieldsOf(checker, a), fieldsOf(checker, b)];
-  if (!x || !y || x.size === 0 || x.size !== y.size) return false;
-  return [...x].every(([key, p]) => {
-    const q = y.get(key);
-    return (
-      q !== undefined &&
-      isOptional(p) === isOptional(q) &&
-      ((p.flags & q.flags & ts.SymbolFlags.Method) !== 0 ||
-        isOneType(checker, checker.getTypeOfSymbol(p), checker.getTypeOfSymbol(q), left))
-    );
-  });
+  const [mine, theirs] = [fieldsOf(a), fieldsOf(b)];
+  if (!mine || !theirs) return () => "is another type";
+  const [indexes, others] = [a, b].map((t) => checker.getIndexInfosOfType(t));
+  if (mine.size + indexes.length === 0) return () => "is another type";
+  const nameOf = (field: ts.Symbol) => `\`${checker.symbolToString(field)}\``;
+  // First of all, what the instance wouldn't read.
+  for (const [key, p] of mine) if (!theirs.has(key)) return () => `has no ${nameOf(p)}`;
+  for (const [key, q] of theirs) if (!mine.has(key)) return () => `also has ${nameOf(q)}`;
+  if (((a.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0) {
+    return () => "is another type, and a class needs an instance of its own";
+  }
+  for (const [key, p] of mine) {
+    const q = theirs.get(key)!;
+    if (isOptional(p) !== isOptional(q)) {
+      return () => `declares ${nameOf(q)} as ${isOptional(q) ? "optional" : "required"}`;
+    }
+    if (isClassMember(p) && !p.declarations!.some((d) => q.declarations?.includes(d))) {
+      return () => `doesn't take ${nameOf(q)} from the class that ${text(a)} is made from`;
+    }
+    const [has, wants] = [q, p].map((field) => checker.getTypeOfSymbol(field));
+    if (!isSame(wants, has)) return declares(nameOf(q), has, wants);
+  }
+  for (const i of indexes) {
+    const other = others.find((o) => o.keyType === i.keyType);
+    if (!other) return () => `has no [key: ${text(i.keyType)}]`;
+    if (!isSame(i.type, other.type)) {
+      return declares(`[key: ${text(i.keyType)}]`, other.type, i.type);
+    }
+  }
+  return others.length > indexes.length ? () => "also has an index signature" : undefined;
 }
 
 function isOptional(field: ts.Symbol): boolean {
   return (field.flags & ts.SymbolFlags.Optional) !== 0;
 }
 
-function constituents(t: ts.Type): readonly ts.Type[] {
-  return t.isIntersection() ? t.types : [t];
-}
-
-/**
- * The fields and methods of `t` by key, when it has nothing else: not for a
- * branded primitive, or a type with an index, call or construct signature.
- */
-function fieldsOf(
-  checker: ts.TypeChecker,
-  t: ts.Type
-): ReadonlyMap<ts.__String, ts.Symbol> | undefined {
-  if (
-    !constituents(t).every((m) => m.flags & ts.TypeFlags.Object) ||
-    checker.getIndexInfosOfType(t).length > 0 ||
-    t.getCallSignatures().length > 0 ||
-    t.getConstructSignatures().length > 0
-  ) {
+/** The fields and methods of `t` by key. Not for a branded primitive or a function. */
+function fieldsOf(t: ts.Type): ReadonlyMap<ts.__String, ts.Symbol> | undefined {
+  const constituents = t.isIntersection() ? t.types : [t];
+  if (!constituents.every((m) => m.flags & ts.TypeFlags.Object) || isFunctionType(t)) {
     return undefined;
   }
   return new Map(t.getProperties().map((p) => [p.escapedName, p]));
-}
-
-/**
- * Why an instance for `other` isn't used for a `t`, as what `other` "has" or
- * "is": first of all a field of `t` that the instance wouldn't read.
- */
-function difference(checker: ts.TypeChecker, t: ts.Type, other: ts.Type): string {
-  const text = (type: ts.Type) => checker.typeToString(type);
-  if (t.isUnion() && other.isUnion()) {
-    const added = t.types.find((m) => !other.types.some((n) => isOneType(checker, m, n)));
-    if (!added) return "has other members too";
-    const near = other.types.find(
-      (n) => checker.isTypeAssignableTo(added, n) && checker.isTypeAssignableTo(n, added)
-    );
-    return near && fieldsOf(checker, near) && !near.isUnion()
-      ? `has the member ${text(near)}, which ${difference(checker, added, near)}`
-      : `has no member ${text(added)}`;
-  }
-  const [mine, theirs] = [fieldsOf(checker, t), fieldsOf(checker, other)];
-  if (!mine || !theirs) return "is another type";
-  for (const [key, p] of mine) {
-    if (!theirs.has(key)) return `has no \`${checker.symbolToString(p)}\``;
-  }
-  for (const [key, q] of theirs) {
-    const name = checker.symbolToString(q);
-    const p = mine.get(key);
-    if (!p) return `also has \`${name}\``;
-    if (isOptional(p) !== isOptional(q)) {
-      return `declares \`${name}\` as ${isOptional(q) ? "optional" : "required"}`;
-    }
-    const [has, wants] = [q, p].map((field) => checker.getTypeOfSymbol(field));
-    if (!(p.flags & q.flags & ts.SymbolFlags.Method) && !isOneType(checker, wants, has)) {
-      const as = text(has) === text(wants) ? "another type" : `${text(has)}, not ${text(wants)}`;
-      return `declares \`${name}\` as ${as}`;
-    }
-  }
-  return "is another type";
 }
 
 /** {@link fieldInstanceRef}, with where the instance comes from. */
@@ -1958,19 +1954,16 @@ function fieldInstance(
       const isSame = (a: ts.Type, b: ts.Type) => isOneType(checker, a, b);
       // The resolver takes an instance for any type that values can pass to
       // and from, which may not read all of this one's fields.
-      if (
-        declaredFor !== undefined &&
-        !isSame(base, declaredFor) &&
-        !haveSameParts(checker, base, declaredFor) &&
-        !isDefaultInstantiation(checker, base, declaredFor, scanWarnings(ctx), isSame)
-      ) {
+      const why =
+        declaredFor && !isSame(base, declaredFor) && difference(checker, base, declaredFor);
+      if (why && !isDefaultInstantiation(checker, base, declaredFor, scanWarnings(ctx), isSame)) {
         // The type's own derive may not be expanded yet.
         const own = companion();
         if (!own) {
           const type = checker.typeToString(base);
           deriveState.passedOver.push(
             `\`${r.localName ?? r.exportName}\` is for ${checker.typeToString(declaredFor)}, ` +
-              `which ${difference(checker, base, declaredFor)}. ` +
+              `which ${isLibType(ctx, base) ? "is another type" : why()}. ` +
               `Derive ${tc.name} for ${type}, or write an instance for it.`
           );
         }
