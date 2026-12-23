@@ -759,9 +759,10 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
-     * Get the position mapper for a file. A file the transform left unchanged
-     * is served to TypeScript as written, so its positions map by identity
-     * (whatever source map the pipeline produced is not for the text TS sees).
+     * The mapper for a position the editor sends. A file the transform left
+     * unchanged is served to TypeScript as written, so its positions map by
+     * identity (whatever source map the pipeline produced is not for the text
+     * TS sees). For a position TypeScript returned, use `programMapper`.
      */
     function getMapper(fileName: string): PositionMapper {
       const result = getTransformResult(fileName);
@@ -782,6 +783,11 @@ function init(modules: { typescript: typeof ts }) {
     function programResult(fileName: string): EditorResult | null {
       const result = programTransform(fileName);
       return result?.changed ? result : null;
+    }
+
+    /** The mapper for a position TypeScript returned (see `programResult`). */
+    function programMapper(fileName: string): PositionMapper {
+      return programResult(fileName)?.mapper ?? new IdentityPositionMapper();
     }
 
     /** As `programResult`, also for a file whose transform changed nothing. */
@@ -918,8 +924,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       transformedPos: number
     ): number | null => {
-      const mapper = getMapper(fileName);
-      return mapper.toOriginal(transformedPos);
+      return programMapper(fileName).toOriginal(transformedPos);
     };
     {
       // The TypeRewriteAssignment rule finds @opaque/@adt types through the
@@ -1130,7 +1135,7 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       attribute = true
     ): T[] {
-      const mapper = getMapper(fileName);
+      const mapper = programMapper(fileName);
       const mapped: T[] = [];
       const seen = new Set<string>();
       const key = (d: ts.Diagnostic) =>
@@ -1687,7 +1692,6 @@ function init(modules: { typescript: typeof ts }) {
       position: number,
       ...rest: []
     ): ts.QuickInfo | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1700,7 +1704,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!result) return result;
 
       // Map the textSpan back to original coordinates
-      const mappedSpan = mapTextSpanToOriginal(result.textSpan, mapper);
+      const mappedSpan = mapTextSpanToOriginal(result.textSpan, programMapper(fileName));
       if (!mappedSpan) return undefined;
 
       return {
@@ -1714,7 +1718,6 @@ function init(modules: { typescript: typeof ts }) {
       position: number,
       ...rest: []
     ): readonly ts.DefinitionInfo[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1727,7 +1730,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!definitions) return definitions;
 
       return definitions.flatMap((def) => {
-        const targetMapper = getMapper(def.fileName);
+        const targetMapper = programMapper(def.fileName);
         const mappedSpan = mapTextSpanToOriginal(def.textSpan, targetMapper);
 
         if (!mappedSpan) {
@@ -1752,7 +1755,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): ts.DefinitionInfoAndBoundSpan | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1764,11 +1766,11 @@ function init(modules: { typescript: typeof ts }) {
 
       if (!result) return result;
 
-      const mappedTextSpan = mapTextSpanToOriginal(result.textSpan, mapper);
+      const mappedTextSpan = mapTextSpanToOriginal(result.textSpan, programMapper(fileName));
       if (!mappedTextSpan) return undefined;
 
       const mappedDefinitions = result.definitions?.flatMap((def) => {
-        const targetMapper = getMapper(def.fileName);
+        const targetMapper = programMapper(def.fileName);
         const mappedDefSpan = mapTextSpanToOriginal(def.textSpan, targetMapper);
 
         if (!mappedDefSpan) {
@@ -1803,7 +1805,7 @@ function init(modules: { typescript: typeof ts }) {
      */
     if (typeof oldLS.toLineColumnOffset === "function") {
       proxy.toLineColumnOffset = (fileName: string, position: number): ts.LineAndCharacter => {
-        const result = expandedResult(fileName);
+        const result = programResult(fileName);
         if (!result) return oldLS.toLineColumnOffset!(fileName, position);
         let lineStarts = sourceLineStarts.get(result);
         if (!lineStarts) {
@@ -1818,7 +1820,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): readonly ts.DefinitionInfo[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1830,7 +1831,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!definitions) return definitions;
 
       return definitions.flatMap((def) => {
-        const targetMapper = getMapper(def.fileName);
+        const targetMapper = programMapper(def.fileName);
         const mappedSpan = mapTextSpanToOriginal(def.textSpan, targetMapper);
 
         if (!mappedSpan) {
@@ -1862,7 +1863,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!implementations) return implementations;
 
       return implementations.flatMap((impl) => {
-        const targetMapper = getMapper(impl.fileName);
+        const targetMapper = programMapper(impl.fileName);
         const textSpan = mapTextSpanToOriginal(impl.textSpan, targetMapper);
         if (!textSpan) {
           log(`Implementation in macro-generated code of ${path.basename(impl.fileName)}; dropped`);
@@ -1879,7 +1880,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): ts.ReferenceEntry[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1917,7 +1917,6 @@ function init(modules: { typescript: typeof ts }) {
       fileName: string,
       position: number
     ): ts.ReferencedSymbol[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -1929,7 +1928,7 @@ function init(modules: { typescript: typeof ts }) {
       if (!symbols) return symbols;
 
       return symbols.flatMap((symbol) => {
-        const defMapper = getMapper(symbol.definition.fileName);
+        const defMapper = programMapper(symbol.definition.fileName);
         const mappedDefSpan = mapTextSpanToOriginal(symbol.definition.textSpan, defMapper);
 
         const mappedReferences: ts.ReferencedSymbolEntry[] = [];
@@ -1991,7 +1990,10 @@ function init(modules: { typescript: typeof ts }) {
 
       if (!result) return result;
 
-      const mappedApplicableSpan = mapTextSpanToOriginal(result.applicableSpan, mapper);
+      const mappedApplicableSpan = mapTextSpanToOriginal(
+        result.applicableSpan,
+        programMapper(fileName)
+      );
 
       return {
         ...result,
@@ -2031,7 +2033,6 @@ function init(modules: { typescript: typeof ts }) {
       position: number,
       filesToSearch: string[]
     ): ts.DocumentHighlights[] | undefined => {
-      const mapper = getMapper(fileName);
       const transformedPosition = inSource.toExpandedName(fileName, position);
 
       if (transformedPosition === null) {
@@ -2241,7 +2242,7 @@ function init(modules: { typescript: typeof ts }) {
         if (!edits) return undefined;
         const renameLocation =
           result.renameFilename !== undefined && result.renameLocation !== undefined
-            ? (getMapper(result.renameFilename).toOriginal(result.renameLocation) ?? undefined)
+            ? (programMapper(result.renameFilename).toOriginal(result.renameLocation) ?? undefined)
             : result.renameLocation;
         return { ...result, edits, renameLocation };
       }
@@ -2356,7 +2357,7 @@ function init(modules: { typescript: typeof ts }) {
     /** An interactive inlay hint part links to a declaration: map its span too. */
     function mapDisplayPart(part: ts.InlayHintDisplayPart): ts.InlayHintDisplayPart {
       if (!part.span || !part.file) return part;
-      const span = mapTextSpanToOriginal(part.span, getMapper(part.file));
+      const span = mapTextSpanToOriginal(part.span, programMapper(part.file));
       if (span) return { ...part, span };
       const { span: _generated, file: _file, ...rest } = part;
       return rest;

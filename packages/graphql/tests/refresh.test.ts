@@ -77,6 +77,22 @@ describe("the pipeline", () => {
     const [result] = project.expand("a.ts");
     expect(result.dependencies).toContain(project.path("f.ts"));
   });
+
+  it("expands with an edited fragment that nobody reported, in a file it hasn't seen", () => {
+    const fragment = (field: string) =>
+      `import { gql } from "@typesugar/graphql";\nexport const F = gql\`fragment F on User { ${field} }\`;`;
+    const query = `import { gql } from "@typesugar/graphql";
+      import { F } from "./f";
+      export const Q = gql\`{ viewer { ...F } } \${F}\`;`;
+    project = new TestProject({ "f.ts": fragment("name"), "b.ts": query, "c.ts": query });
+    const pipeline = project.pipeline("b.ts", "c.ts");
+    const code = (name: string) => pipeline.transform(project.path(name)).code;
+    expect(code("b.ts")).toContain('"name"');
+    project.write("f.ts", fragment("createdAt"));
+    expect(code("c.ts")).toContain('"createdAt"');
+    expect(code("c.ts")).not.toContain('"name"');
+    expect(code("b.ts")).toContain('"createdAt"');
+  });
 });
 
 describe.skipIf(!hasPluginBuild)("typesugar watch", () => {

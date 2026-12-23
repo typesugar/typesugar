@@ -12,9 +12,8 @@ import {
   type FragmentDefinitionNode,
   type GraphQLSchema,
 } from "graphql";
-import * as path from "node:path";
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import { isSyntheticNode, recordCrossFileRead } from "@typesugar/core";
 import {
   SchemaError,
   TemplateText,
@@ -145,12 +144,11 @@ function interpolatedFragments(
       }
       if (seen.has(declared)) continue;
       seen.add(declared);
-      // Recorded even when imported directly: `typesugar watch` re-emits an
-      // importer only if the exported type changes, and a fragment's never does.
+      // Recorded even when imported directly: a fragment's text is not part of
+      // its type, so an edit gives TypeScript no reason to emit the query again,
+      // and one that nobody reported would be cached as if it had been read.
       const declaredIn = declared.getSourceFile();
-      if (declaredIn !== site.ctx.sourceFile) {
-        site.ctx.addDependency(path.resolve(declaredIn.fileName));
-      }
+      recordCrossFileRead(site.ctx.program, declaredIn, "used");
 
       const template = new GraphQLTemplate(declared, declaredIn);
       let document: DocumentNode;
@@ -203,6 +201,8 @@ function gqlTemplateOf(
 }
 
 function resolvedSymbol(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | undefined {
+  // The checker can't be asked about a node that another macro made.
+  if (isSyntheticNode(node)) return undefined;
   const symbol = checker.getSymbolAtLocation(node);
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }

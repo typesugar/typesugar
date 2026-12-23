@@ -127,7 +127,9 @@ export interface MacroContext {
    * Record that this expansion read `absolutePath` (a schema, a data file).
    * The host re-expands this source file when that file changes: the
    * pipeline cache, the bundler's watch list and the language service all
-   * track it. TypeScript files the source imports are tracked already.
+   * track it. Call it before the read. TypeScript files the source imports are
+   * tracked already; for one whose source the macro looks into, record that
+   * with `recordCrossFileRead` instead.
    */
   addDependency(absolutePath: string): void;
 
