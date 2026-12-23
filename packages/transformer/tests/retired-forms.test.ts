@@ -119,6 +119,13 @@ describe("a label's older spelling", () => {
     );
   });
 
+  it("isn't what an error suggests", () => {
+    const { others } = transform(
+      `${DO}export const a = all: { x << [1]; y << [x]; } yield: { y }\n`
+    );
+    expect(others.join()).toContain("Use seq: for sequential/dependent bindings");
+  });
+
   it("an ordinary label is left alone, and so is a file that opted out", () => {
     const loop = `all: for (const x of [1]) { if (x) break all; }\n`;
     expect(transform(`${DO}${loop}`).retired).toEqual([]);
