@@ -102,6 +102,7 @@ import { derivedTypeclassesOf } from "./instance-scanner.js";
 import type { TryDerive } from "./instance-fixes.js";
 import {
   DISCRIMINANT_HELP,
+  nullsHidden,
   unionDiscriminant,
   unionMembers,
   unwrittenMembers,
@@ -1809,7 +1810,7 @@ function fieldInstanceRef(
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
       const { declaredFor } = r;
-      if (declaredFor && declaredFor !== base) {
+      if (declaredFor && !isSameReference(checker, base, declaredFor)) {
         // The type's own derive goes first. The resolver doesn't see one that
         // comes later in the file, which isn't expanded yet.
         const own = companion();
@@ -1884,6 +1885,27 @@ function isOneType(
   } finally {
     state.pairs.pop();
   }
+}
+
+/**
+ * Are `a` and `b` one type by name: a type itself, or one generic with
+ * arguments that are one type each? The checker makes a type for each
+ * `Box<{ n: number }>` that is written.
+ */
+function isSameReference(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
+  if (a === b) return true;
+  const argumentsOf = (t: ts.Type): readonly ts.Type[] =>
+    (t.aliasSymbol
+      ? t.aliasTypeArguments
+      : hasObjectFlag(t, ts.ObjectFlags.Reference) &&
+        checker.getTypeArguments(t as ts.TypeReference)) || [];
+  const [args, others] = [argumentsOf(a), argumentsOf(b)];
+  return (
+    (a.aliasSymbol ?? a.symbol) === (b.aliasSymbol ?? b.symbol) &&
+    args.length > 0 &&
+    args.length === others.length &&
+    args.every((t, i) => isOneType(checker, t, others[i]))
+  );
 }
 
 function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
@@ -3648,13 +3670,6 @@ function primitiveShowExpr(fieldType: string | undefined): string | null {
     default:
       return null;
   }
-}
-
-/** Without `strictNullChecks`, a field of any type may be null and its type doesn't say so. */
-function nullsHidden(ctx: MacroContext): boolean {
-  // Asked of the checker: what an unset `strict` means depends on TypeScript's version.
-  const checker = ctx.typeChecker;
-  return checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType());
 }
 
 function primitiveHashExpr(

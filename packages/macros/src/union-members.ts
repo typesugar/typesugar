@@ -4,7 +4,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "@typesugar/core";
+import { isSyntheticNode, type MacroContext } from "@typesugar/core";
 
 /** A member of a union, and its name as written (none for `{ … }`). */
 export interface UnionMember {
@@ -82,12 +82,16 @@ function writtenIn(checker: ts.TypeChecker, node: ts.TypeNode, scope: Scope): re
   } else if (ts.isMappedTypeNode(node)) {
     const mapped = mappedOver(checker, node);
     const over = mapped && scope.args.get(mapped);
-    parts = over && writtenOf(checker, over.of, over.in).map(({ tags }) => ({ tags }));
+    parts =
+      over &&
+      writtenOf(checker, over.of, over.in).map((w) => (isNothing(w.type) ? w : { tags: w.tags }));
   }
   if (type.isUnion()) return parts ?? writtenAs(checker, type, scope);
   // With its parameters filled in, a type that isn't a union here can be one.
   const generic = scope.args.size > 0;
-  if (generic && parts && parts.length !== 1) return parts;
+  if (parts && parts.length !== 1 && (generic || parts.some((w) => isNothing(w.type)))) {
+    return parts;
+  }
   const tags = new Map([...(parts?.[0]?.tags ?? []), ...stringLiterals(checker, type, scope)]);
   return [{ type, name: generic ? undefined : name, tags }];
 }
@@ -214,6 +218,33 @@ function placeMembers(
   };
 }
 
+/**
+ * Without `strictNullChecks`, the checker leaves `null` and `undefined` out of
+ * a union, and an instance derived from the rest fails on them. Says so when
+ * the union that `alias` declares is written with one.
+ */
+export function hiddenNull(ctx: MacroContext, alias: ts.TypeAliasDeclaration): string | undefined {
+  const node = ts.getParseTreeNode(alias, ts.isTypeAliasDeclaration)?.type;
+  if (!node || !nullsHidden(ctx)) return undefined;
+  const written = writtenIn(ctx.typeChecker, node, OUTERMOST);
+  const hidden = written.find((w) => isNothing(w.type))?.type;
+  return (
+    hidden &&
+    `\`${ctx.typeChecker.typeToString(hidden)}\` is a member, but \`strictNullChecks\` is off, which hides it from the derive`
+  );
+}
+
+/** Without `strictNullChecks`, a field of any type may be null and its type doesn't say so. */
+export function nullsHidden(ctx: MacroContext): boolean {
+  // Asked of the checker: what an unset `strict` means depends on TypeScript's version.
+  const checker = ctx.typeChecker;
+  return checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType());
+}
+
+function isNothing(type: ts.Type | undefined): boolean {
+  return ((type?.flags ?? 0) & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0;
+}
+
 /** The name in `All<T>`, `Shapes.All` or `import("./shapes").All`. */
 function referencedName(node: ts.TypeNode): ts.EntityName | undefined {
   if (ts.isTypeReferenceNode(node)) return node.typeName;
@@ -257,14 +288,17 @@ export function unionDiscriminant(
   members: readonly ts.Type[]
 ): Discriminant | { readonly problem: string; readonly shared?: Discriminant } {
   let missing: string | undefined;
+  let missingInFirst: string | undefined;
   let repeats: string | undefined;
   let shared: Discriminant | undefined;
   for (const field of members[0]?.getProperties() ?? []) {
     const values = members.map((m) => stringLiteralField(checker, m, field));
-    if (values[0] === undefined) continue;
+    if (values.every((v) => v === undefined)) continue;
     const without = values.indexOf(undefined);
     if (without >= 0) {
-      missing ??= `\`${field.name}\` isn't a required string literal in ${memberName(checker, members[without])}`;
+      const problem = `\`${field.name}\` isn't a required string literal in ${memberName(checker, members[without])}`;
+      if (without === 0) missingInFirst ??= problem;
+      else missing ??= problem;
       continue;
     }
     const tags = values as string[];
@@ -277,7 +311,8 @@ export function unionDiscriminant(
       `${memberName(checker, first)} and ${memberName(checker, members[repeated])}`;
   }
   return {
-    problem: repeats ?? missing ?? "its members have no string-literal field in common",
+    problem:
+      repeats ?? missing ?? missingInFirst ?? "its members have no string-literal field in common",
     shared,
   };
 }
@@ -290,6 +325,8 @@ function stringLiteralField(
 ): string | undefined {
   // A `unique symbol` key or a `#private` name isn't read as `value.name`.
   if (/^__[@#]/.test(field.escapedName as string)) return undefined;
+  // An element of an array or a tuple is not a field.
+  if (/^\d+$/.test(field.name) && checker.isArrayLikeType(member)) return undefined;
   const own = member.getProperty(field.name);
   if (!own || own.flags & ts.SymbolFlags.Optional) return undefined;
   const type = checker.getTypeOfSymbol(own);

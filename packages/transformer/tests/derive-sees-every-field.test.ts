@@ -164,10 +164,13 @@ const result = [eqEither.equals(packed(1), packed(1)), eqEither.equals(packed(1)
 ];
 
 /** The errors of a module that must not build. */
-function errorsOf(source: string): string[] {
+function errorsOf(source: string, options: ts.CompilerOptions = {}): string[] {
   const file = path.join(dir, "errors.ts");
-  const code = `import "typesugar/required";\nimport { derived } from "typesugar";\nimport type { Eq, Ord, Hash, Json, Clone, Debug } from "typesugar";\n${source}\n`;
-  const out = transformCode(code, { fileName: file, compilerOptions });
+  const code = `import "typesugar/required";\nimport { derived } from "typesugar";\nimport type { Eq, Ord, Hash, Json, Clone, Debug, TypeGuard } from "typesugar";\n${source}\n`;
+  const out = transformCode(code, {
+    fileName: file,
+    compilerOptions: { ...compilerOptions, ...options },
+  });
   return out.diagnostics
     .filter((d) => d.severity === "error")
     .map((d) => `TS${d.code} ${d.message}`);
@@ -561,6 +564,23 @@ const result = [
         name
       ).toEqual([false, false, false, true]);
     }
+  });
+
+  it("a hand-written instance for one form of a generic type wins over the type's derive below it", () => {
+    // TypeScript makes a type for each `{ a: number }` that is written.
+    const boxes = ["interface Box<T> {", "type Pair<T> = {"].map(
+      (declaration) => `/** @derive(Eq) */ ${declaration} t: string; n?: number }`
+    );
+    const uses = `${eq("Box<{ a: number }>", "true")}
+${eq("Pair<{ a: number }>", "true", "eqPair")}
+/** @derive(Eq) */ interface Same { box: Box<{ a: number }>; pair: Pair<{ a: number }> }
+/** @derive(Eq) */ interface Other { box: Box<{ a: bigint }> }`;
+    const result = `
+const [a, b] = [{ t: "a" }, { t: "b" }];
+const result = [Same.Eq.equals({ box: a, pair: a }, { box: b, pair: b }), Other.Eq.equals({ box: a }, { box: b })];`;
+    expect(outcome("box-below", `${uses}\n${boxes.join("\n")}${result}`)).toEqual([true, false]);
+    // As with `Box<number>`: a derive above is in scope for every form.
+    expect(outcome("box-above", `${boxes.join("\n")}\n${uses}${result}`)).toEqual([false, false]);
   });
 
   it("a type's own derive isn't that of another type with the same name", () => {
@@ -1246,6 +1266,59 @@ const result = P.Hash.hash({ s: "a", b: 2n, n: 3, t: true });`;
     const [error] = errorsOf(`${byCall}\nexport const eqOrder = derived<Eq<Order>>();`);
     expect(error).toMatch(/^TS9106 /);
     expect(error).toContain(repeated);
+  });
+
+  it("a tuple's elements don't tell a union's members apart", () => {
+    const errors = errorsOf(`/** @derive(Eq, Json, TypeGuard, Clone) */
+type Cmd = ["mv", { x: number }] | ["ls", string];
+export const clone = derived<Clone<Cmd>>();`);
+    expect(errors.map((e) => e.slice(0, 6))).toEqual([
+      "TS9103",
+      "TS9103",
+      "TS9103",
+      "TS9103",
+      "TS9106",
+    ]);
+    for (const e of errors) expect(e).toContain("no string-literal field in common");
+  });
+
+  it("refuses a union with a null that the project's settings hide", () => {
+    const tag = "/** @derive(Eq, TypeGuard, Clone) */ type";
+    const source = `interface A { kind: "a"; n: number }
+interface B { kind: "b" }
+type In = A | null;
+type Or<T, V> = T | V;
+${tag} One = A | null;
+${tag} Two = A | B | undefined;
+${tag} Alias = In | B;
+${tag} Argument = Readonly<Or<A, null>>;
+${tag} Without = NonNullable<In> | B;`;
+    const errors = errorsOf(source, { strictNullChecks: false });
+    const [one, two, ...others] = [0, 3, 6, 9].map((i) => errors.slice(i, i + 3));
+    expect(errors).toHaveLength(12);
+    for (const e of errors) expect(e).toMatch(/^TS9103 /);
+    const hidden = (what: string) => `\`${what}\` is a member, but \`strictNullChecks\` is off`;
+    for (const e of [...one, ...others.flat()]) expect(e).toContain(hidden("null"));
+    for (const e of two) expect(e).toContain(hidden("undefined"));
+    const strict = errorsOf(source);
+    expect(strict).toHaveLength(12);
+    for (const e of strict) expect(e).not.toContain("strictNullChecks");
+  });
+
+  it("names the member whose tag isn't required", () => {
+    const source = `/** @derive(Clone) */ type First = { kind?: "a"; n: number } | { kind: "b" };
+/** @derive(Clone) */ type Last = { kind: "b" } | { kind?: "a"; n: number };`;
+    for (const strictNullChecks of [true, false]) {
+      const errors = errorsOf(source, { strictNullChecks });
+      expect(errors).toHaveLength(2);
+      for (const e of errors) {
+        expect(e).toMatch(/^TS9103 [^]*`kind` isn't a required string literal in `{ kind\?: "a"/);
+      }
+    }
+    // A field that is one in the first member comes before one that is only in another.
+    expect(
+      errorsOf(`/** @derive(Eq) */ type U = { id: string; kind: "a" } | { id: "x"; n: number };`)[0]
+    ).toContain('`kind` isn\'t a required string literal in `{ id: "x"');
   });
 
   it("says which part of a value the derived code can't read", () => {

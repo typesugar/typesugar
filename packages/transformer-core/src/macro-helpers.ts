@@ -808,8 +808,8 @@ export function expandDeriveDecorator(
 
     // Check for a union whose members nothing tells apart
     // (a strategy that reads only the tag takes members that share one).
-    if (ts.isTypeAliasDeclaration(node) && !strategy?.readsOnlyTag) {
-      const problem = describeSumTypeProblem(ctx, node);
+    if (ts.isTypeAliasDeclaration(node)) {
+      const problem = describeSumTypeProblem(ctx, node, strategy?.readsOnlyTag);
       if (problem) {
         reportUnionProblem(ctx, at, deriveName, typeName, problem);
         continue;

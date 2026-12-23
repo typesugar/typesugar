@@ -106,6 +106,7 @@ import {
 } from "@typesugar/core";
 import {
   DISCRIMINANT_HELP,
+  hiddenNull,
   unionDiscriminant,
   writtenUnionMembers,
   type UnionMember,
@@ -2064,7 +2065,7 @@ export function tryExtractSumType(
   target: ts.TypeAliasDeclaration
 ): SumType | undefined {
   const members = aliasedUnionMembers(ctx, target);
-  if (!members) return undefined;
+  if (!members || hiddenNull(ctx, target)) return undefined;
   const types = members.map((m) => m.type);
   const found = unionDiscriminant(ctx.typeChecker, types);
   if ("problem" in found) return undefined;
@@ -2078,11 +2079,17 @@ export function tryExtractSumType(
   };
 }
 
-/** Why the union that `target` declares isn't a discriminated one, or undefined when it is. */
+/**
+ * Why the union that `target` declares isn't a discriminated one, or undefined
+ * when it is. For a derive that `readsOnlyTag`, only a member that it can't see.
+ */
 export function describeSumTypeProblem(
   ctx: MacroContext,
-  target: ts.TypeAliasDeclaration
+  target: ts.TypeAliasDeclaration,
+  readsOnlyTag = false
 ): string | undefined {
+  const hidden = hiddenNull(ctx, target);
+  if (hidden || readsOnlyTag) return hidden;
   const members = aliasedUnionMembers(ctx, target);
   const found =
     members &&
