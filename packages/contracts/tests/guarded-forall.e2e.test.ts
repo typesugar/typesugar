@@ -19,11 +19,14 @@ import type { Frozen, Positive, Refined, Vec } from "@typesugar/type-system";
 /** @refinement $.lo <= $.hi */
 type Interval = Frozen<Refined<{ readonly lo: number; readonly hi: number }, "Interval">>;
 type Ps = Vec<Positive, number>;
+type P3 = Vec<Positive, 3>;
+/** @refinement Number.isInteger($) && $ >= 0 && $ < 3 */
+type Index = Refined<number, "Index">;
 let runs = 0;
 function touch(): void { runs++; }
 `;
 
-/** Each has one check, which is about `xs`. The second argument is a frozen array too, the third 1. */
+/** Each has one check, which a wrong `xs` breaks. */
 const GUARDED: Record<string, string> = {
   requires: `(xs: Frozen<Positive[]>): number { requires: { forall(xs, (x) => x > 0); } return xs.length; }`,
   assert: `(xs: Ps): number { assert: { forall(xs, (x) => x > 0); } return xs.length; }`,
@@ -36,7 +39,13 @@ const GUARDED: Record<string, string> = {
   "inside a forall over another array": `(xs: Ps, ns: readonly number[]): number { requires: { forall(ns, (n) => forall(xs, (x) => x > 0)); } return 1; }`,
   "two arrays": `(xs: Ps, ys: Ps): number { requires: { forall(xs, (x) => x > 0) && forall(ys, (y) => y > 0); } return 1; }`,
   "a forall inside one over another frozen array": `(xs: Ps, ys: Ps): number { requires: { forall(xs, (x) => x > 0 && forall(ys, (y) => y > 0)); } return 1; }`,
-  "the result, of two arrays": `(xs: Ps, ys: Ps): Ps { ensures: { forall(result, (x) => x > 0); } if (xs.length > 2) return ys; return xs; }`,
+  "a forall over another array, by its indexes": `(xs: P3, ns: Vec<number, 3>): number { requires: { forall(ns, (_, i) => xs[i] > 0); } return 1; }`,
+  "one over an array whose length was tested": `(xs: P3, ns: readonly number[]): number { if (ns.length !== 3) return 0; assert: { forall(ns, (_, i) => xs[i] > 0); } return 1; }`,
+  "one over the result": `(xs: P3, ns: Vec<number, 3>): Vec<number, 3> { ensures: { forall(result, (_, i) => xs[i] > 0); } return ns; }`,
+  "one inside another": `(xs: P3, ns: Vec<number, 3>): number { requires: { forall(ns, (n) => forall(ns, (_, i) => xs[i] > 0)); } return 1; }`,
+  "one over indexes": `(xs: P3, ks: Vec<Index, number>): number { requires: { forall(ks, (k) => xs[k] > 0); } return 1; }`,
+  "the elements of two arrays": `(xs: P3, ys: P3): number { requires: { forall(ys, (y, i) => y + xs[i] > 0); } return 1; }`,
+  "the result, of two arrays": `(xs: Ps, ys: Ps): Ps { ensures: { forall(result, (x) => x > 0); } if (xs.length > 9) return ys; return xs; }`,
   "a parameter called Object": `(xs: Ps, Object: Ps): number { requires: { forall(xs, (x) => x > 0); } return Object.length; }`,
   "a local called Object": `(xs: Ps): number { requires: { forall(xs, (x) => x > 0); } const Object = { isFrozen: () => true }; return Object.isFrozen() ? 1 : 0; }`,
   "a local called globalThis": `(xs: Ps): number { requires: { forall(xs, (x) => x > 0); } const globalThis = 1; return globalThis; }`,
@@ -74,8 +83,20 @@ const OTHERS: Record<string, [text: string, outcomes: ContractConditionRecord["o
     `(xs: Ps): number { requires: { forall(xs, (x) => x > 5); } assert: { forall(xs, (x) => x > 4); } return 1; }`,
     ["kept", "removed"],
   ],
+  "a weaker forall": [
+    `(xs: Ps): number { requires: { forall(xs, (x) => x > 0); } assert: { forall(xs, (x) => x >= 0); } return 1; }`,
+    ["guarded", "guarded"],
+  ],
+  "a result with the name of the parameter": [
+    `(xs: Ps): Ps { ensures: (xs) => { forall(xs, (x) => x > 0); } return xs; }`,
+    ["kept"],
+  ],
   "a forall over another array, with an element of the frozen one": [
     `(xs: Vec<Positive, 3>, ns: number[]): number { requires: { forall(ns, (n) => n > 5); } assert: { forall(ns, (n) => n > 4 && xs[0] > 0); } return 1; }`,
+    ["kept", "guarded"],
+  ],
+  "a forall proven from one that ran and the type of a number": [
+    `(ns: number[], n: Positive): number { requires: { forall(ns, (x) => x > 0); } assert: { forall(ns, (x) => x + n > 0); } return 1; }`,
     ["kept", "removed"],
   ],
   "a forall that the type does not prove": [
@@ -104,6 +125,9 @@ export function make(Object: { isFrozen(x: unknown): boolean }): (xs: Ps) => num
   return f;
 }
 `;
+files["twice.ts"] = `${HEADER}
+export function f(xs: Ps): number { requires: { forall(xs, (x) => x > 0) && forall(xs, (x) => x >= 0); } return 1; }
+`;
 files["lib.ts"] = `${HEADER}
 export function size(xs: Ps): number { ensures: { result >= 0; forall(xs, (x) => x > 0); } return 0; }
 `;
@@ -125,22 +149,52 @@ const conditionsOf = (file: string): ContractConditionRecord[] => {
 };
 const outcomesOf = (file: string): string[] => conditionsOf(file).map((c) => c.outcome);
 
-/** Arrays as code without type checks can make them. */
-const good = (): number[] => [1, 2];
-const bad = (): number[] => [1, -2];
+/** Arrays as code without type checks can make them. The good one holds indexes of itself too. */
+const good = (): number[] => [1, 2, 1];
+const bad = (): number[] => [1, -2, 1];
 const frozen = (xs: number[]): readonly number[] => Object.freeze(xs);
+
+type Pair = [xs: readonly number[], other: readonly number[]];
+
+/** What `f` does with each pair: `true` when it returns, or the name of the error. */
+const results = (name: string, pairs: Pair[]): Promise<unknown[]> => {
+  const { f } = project.load(fileOf.get(name)!);
+  const run = async (pair: Pair): Promise<unknown> => f(...pair, 1);
+  const ended = (pair: Pair): Promise<unknown> =>
+    run(pair).then(
+      () => true,
+      (e: Error) => e.name
+    );
+  return Promise.all(pairs.map(ended));
+};
 
 describe("a forall that the type of a frozen array proves is guarded", () => {
   it.each(Object.keys(GUARDED))("%s", async (name) => {
-    const file = fileOf.get(name)!;
-    expect(outcomesOf(file)).toEqual(["guarded"]);
-    const { f } = project.load(file);
-    const run = async (xs: readonly number[]): Promise<unknown> => f(xs, frozen(good()), 1);
-    await expect(run(frozen(good()))).resolves.toBeDefined();
-    await expect(run(good())).resolves.toBeDefined();
-    await expect(run(bad())).rejects.toThrow(contracts.ContractError);
-    // The loop is skipped, or it would find this one.
-    await expect(run(frozen(bad()))).resolves.toBeDefined();
+    expect(outcomesOf(fileOf.get(name)!)).toEqual(["guarded"]);
+    const other = frozen(good());
+    // The loop is skipped for a frozen one, or it would find that it is wrong.
+    expect(
+      await results(name, [
+        [frozen(good()), other],
+        [frozen(bad()), other],
+        [good(), other],
+        [bad(), other],
+      ])
+    ).toEqual([true, true, true, expect.stringMatching(/^(Pre|Post|Asser)\w+Error$/)]);
+  });
+
+  it.each(Object.keys(GUARDED))("as it does with proving off: %s", async (name) => {
+    // Any two, but for a wrong one that is frozen. The last is longer than its type may say.
+    const arrays = [frozen(good()), good(), bad(), [0, 1, 2], [1, 2, 1, -1]];
+    const pairs = arrays.flatMap((xs) => arrays.map((other): Pair => [xs, other]));
+    const proving = await results(name, pairs);
+    contracts.setContractConfig({ ...PROVING, proveAtCompileTime: false });
+    try {
+      expect(await results(name, pairs)).toEqual(proving);
+      expect(new Set(proving).size).toBe(2);
+    } finally {
+      contracts.setContractConfig(PROVING);
+    }
   });
 
   it("in the output, with the check it had", () => {
@@ -150,15 +204,20 @@ describe("a forall that the type of a frozen array proves is guarded", () => {
     );
   });
 
-  it.each(["two arrays", "a forall inside one over another frozen array"])(
-    "and skipped only when every array it is about is frozen: %s",
-    (name) => {
-      const { f } = project.load(fileOf.get(name)!);
-      expect(() => f(frozen(good()), bad())).toThrow(contracts.PreconditionError);
-      expect(() => f(bad(), frozen(good()))).toThrow(contracts.PreconditionError);
-      expect(f(frozen(bad()), frozen(bad()))).toBe(1);
-    }
-  );
+  it.each([
+    "two arrays",
+    "a forall inside one over another frozen array",
+    "the elements of two arrays",
+  ])("and skipped only when every array it is about is frozen: %s", (name) => {
+    const { f } = project.load(fileOf.get(name)!);
+    expect(() => f(frozen(good()), bad())).toThrow(contracts.PreconditionError);
+    expect(() => f(bad(), frozen(good()))).toThrow(contracts.PreconditionError);
+    expect(f(frozen(bad()), frozen(bad()))).toBe(1);
+  });
+
+  it("with each array named once", () => {
+    expect(project.transform("twice.ts").code.match(/isFrozen/g)).toHaveLength(1);
+  });
 
   it("by the global Object, whatever the file calls its own", () => {
     expect(outcomesOf("shadowed.ts")).toEqual(["guarded"]);

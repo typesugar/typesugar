@@ -54,8 +54,6 @@ export interface Term {
 /** `forall(array, predicate)`. */
 export interface ForEach {
   readonly array: Term;
-  /** The array as the call writes it. */
-  readonly written: ts.Expression;
   /** Does the predicate read the index? */
   readonly takesIndex: boolean;
   /**
@@ -720,9 +718,7 @@ export class Terms {
       readsObject: true,
       untilEffect: true,
       ...(kind === "forall" &&
-        !bounds && {
-          forEach: { array: over[0], written: call.over, takesIndex: parameters.length > 1, of },
-        }),
+        !bounds && { forEach: { array: over[0], takesIndex: parameters.length > 1, of } }),
     });
   }
 

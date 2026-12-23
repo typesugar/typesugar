@@ -635,10 +635,13 @@ What the type of a frozen array says of its elements lasts for the whole functio
 
 _A guard, not a removal_ (Dean, 23 Dec 2026). A `forall` proven from the type of a frozen array becomes
 `if (!Object.isFrozen(xs) && !forall(xs, …)) throw …`. The loop is all that the proof saves, and the guard costs 5 to 25 ns
-however long the array is, so an array that code without type checks passes unfrozen can get its full check. A condition with no
-loop is still removed, because the guard costs as much as it does.
+for an ordinary array of any length, so an array that code without type checks passes unfrozen can get its full check. A
+condition with no loop is still removed, because the guard costs as much as it does.
 
-- With several arrays in one condition, the check is skipped only when every one is frozen.
+- The guard is about the parameters whose frozen type the proof used, and the check is skipped only when each is frozen.
+  They need not be the array of the `forall`: `forall(ns, (_, i) => ps[i] > 0)` is about the elements of `ps`, and about
+  `ns` too if its type gives the length. Where a name means something else at the condition, as in `ensures: (ps) => …`,
+  the check stays whole.
 - The guard calls the global `Object`, as `globalThis.Object` where the file has an `Object` of its own. Where it has a
   `globalThis` too, the check stays whole.
 - A later proof may use the `forall` as if its check had run. If the array isn't frozen, it did run, and the fact ends at the

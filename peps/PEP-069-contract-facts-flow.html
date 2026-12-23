@@ -424,8 +424,9 @@
           wave: "Today, extended",
           today:
             "<code>if (!(c)) throw new PreconditionError(…)</code>; nothing downstream uses it.",
-          prop: "After an emitted <code>requires</code> or <code>assert:</code> check, its condition is a body fact. <code>assert:</code> throws <code>AssertionError</code>.",
-          inputs: "An unproven condition.",
+          prop: "After an emitted <code>requires</code> or <code>assert:</code> check, its condition is a body fact. <code>assert:</code> throws <code>AssertionError</code>. A <code>forall</code> proven from the type of a frozen array keeps its check behind a guard: it is skipped when <code>Object.isFrozen</code> is true of each array the proof used.",
+          inputs:
+            "An unproven condition, or a <code>forall</code> proven from the type of a frozen array.",
           outputs: "A check in the JavaScript, and a fact for later goals.",
           decisions: "D1.",
           checks: "A stripped check (<code>mode</code>) gives no fact.",

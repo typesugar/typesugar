@@ -540,13 +540,17 @@ array that isn't frozen, so the check becomes:
 if (!Object.isFrozen(xs) && !forall(xs, (x) => x > 0)) throw new PreconditionError("...");
 ```
 
-- A frozen array skips the loop. The guard takes 5 to 25 ns however long the array is (Node 22), where the loop takes about
-  2 µs for 1,000 numbers. Any other array gets the full check.
+- A frozen array skips the loop, and any other gets the full check. The guard takes 5 to 25 ns for an ordinary array of any
+  length (Node 22), where the loop takes about 2 µs for 1,000 numbers. An array that was made sparse, or whose elements
+  were set with `Object.defineProperty`, takes longer.
+- A `forall` that takes a fact from the type of several frozen parameters, as `forall(ks, (k) => xs[k] > 0)` can, is
+  skipped only when each of them is frozen.
 - The guard says that the array can't change now, not that its elements were ever tested: one that was wrong when the array
   was frozen is not found. Nor is a value that isn't an object, because `Object.isFrozen("ab")` and
   `Object.isFrozen(undefined)` are `true`.
 - A condition with no loop, such as `xs[0] > 0` or `i.lo <= i.hi`, is still removed: the guard would cost as much as the
-  check. So is a `forall` proven from one that ran or was guarded before it.
+  check. So is the same `forall` again, when nothing ran since that could change an array.
+- In a file with an `Object` of its own the guard calls `globalThis.Object`, which needs an ES2020 runtime.
 
 **The type `readonly Positive[]` proves nothing about the elements**, and neither does `Positive[]` or a tuple.
 TypeScript lets a caller write to the array through a wider type, with no cast, before the call:
@@ -757,7 +761,7 @@ Removed checks, and what each one trusts:
 
 1 more removed check trusts nothing outside the code itself (--verbose lists them).
 
-Guarded checks, skipped when the array is frozen. That says it can't change now, not that its elements were ever tested, so each one trusts:
+Guarded checks, skipped when the arrays they are about are frozen. That says they can't change now, not that their elements were ever tested, so each one trusts:
   src/area.ts:16:5  total requires forall(xs, (x) => x > 0)  [type]
       refined-element xs: Frozen<Positive[]>, so element > 0 && Number.isFinite(element)
       object-state, so element > 0 && Number.isFinite(element)

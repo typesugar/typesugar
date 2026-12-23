@@ -24,7 +24,6 @@
 
 import * as ts from "typescript";
 import {
-  cloneNodeDeep,
   defineAttributeMacro,
   globalRegistry,
   isSyntheticNode,
@@ -44,7 +43,6 @@ import { assertBlocksIn, replaceAssertBlocks } from "./assert.js";
 import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.js";
 import { denotesGlobal } from "../prover/predicate-scope.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
-import { unwrap } from "../prover/values.js";
 import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
 import type { ContractCondition } from "../parser/predicate.js";
 
@@ -413,8 +411,8 @@ function generateConditionCheck(
     const inBody = constant !== undefined ? undefined : opts.proveInBody?.();
     if (inBody && (isStripped || !inBody.guards?.length)) return proven(inBody);
     const guard = inBody?.guards && areFrozen(ctx, inBody.guards, written);
-    // Either the check runs, or the array is frozen: what the proof trusts, and
-    // so what a later one may, is the same as if the check were removed.
+    // Either the check runs, or all that the proof took from a frozen type is
+    // frozen: a later proof can rely on it as if the check were removed.
     if (inBody && guard) return { ...proven(inBody), check: checkOf(guard) };
     // The parameters' facts are text about their names, which a block of the
     // body can give to other variables: not for an `assert:`.
@@ -437,14 +435,23 @@ function generateConditionCheck(
 }
 
 /**
- * `Object.isFrozen(a) && Object.isFrozen(b)` for `arrays`, of the global `Object`
- * where `at` has another one in scope too. Undefined if nothing there names it.
+ * `Object.isFrozen(a) && Object.isFrozen(b)` for `parameters`, of the global
+ * `Object` where `at` has another one in scope too. Undefined if a name there
+ * means something else: the binding of `ensures: (a) => ...`, or a local.
  */
 function areFrozen(
   { factory, typeChecker }: MacroContext,
-  arrays: readonly ts.Expression[],
+  parameters: readonly ts.ParameterDeclaration[],
   at: ts.Node
 ): ts.Expression | undefined {
+  const names = parameters.flatMap(({ name }) =>
+    ts.isIdentifier(name) &&
+    typeChecker.resolveName(name.text, at, ts.SymbolFlags.Value, false) ===
+      typeChecker.getSymbolAtLocation(name)
+      ? [name.text]
+      : []
+  );
+  if (names.length < parameters.length) return undefined;
   const isGlobal = (name: string): boolean => denotesGlobal(typeChecker, name, at);
   const hasObject = isGlobal("Object");
   if (!hasObject && !isGlobal("globalThis")) return undefined;
@@ -452,13 +459,13 @@ function areFrozen(
     hasObject
       ? factory.createIdentifier("Object")
       : factory.createPropertyAccessExpression(factory.createIdentifier("globalThis"), "Object");
-  return arrays
+  return names
     .map(
-      (array): ts.Expression =>
+      (name): ts.Expression =>
         factory.createCallExpression(
           factory.createPropertyAccessExpression(object(), "isFrozen"),
           undefined,
-          [cloneNodeDeep(unwrap(array))]
+          [factory.createIdentifier(name)]
         )
     )
     .reduce((left, right) => factory.createLogicalAnd(left, right));

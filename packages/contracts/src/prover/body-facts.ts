@@ -24,6 +24,7 @@
 import * as ts from "typescript";
 import {
   globalResolutionScope,
+  isFrozenType,
   isSyntheticNode,
   recordCrossFileRead,
   type MacroContext,
@@ -48,7 +49,7 @@ import {
   type CalleeSummary,
   type SummarisedFunction,
 } from "./callee-summary.js";
-import { trustOf, type TypeFact } from "./type-facts.js";
+import { trustOf, type FactSource, type TypeFact } from "./type-facts.js";
 import { Terms, type ForEach, type Place, type Term } from "./terms.js";
 import { kindOf, unwrap } from "./values.js";
 import { FunctionVariables, type Variables } from "./variables.js";
@@ -65,8 +66,6 @@ export interface Fact {
 /** What is known of every element of an array, holes included. */
 interface ElementFacts {
   readonly array: Term;
-  /** Is it the array's type that says it, not a check that ran? */
-  readonly isFromType?: boolean;
   /** What that says of `element`, which is one of them (at `index`, if that is known). */
   of(element: Term, index: Term | undefined, holds: Place["holds"]): readonly Fact[];
 }
@@ -93,15 +92,12 @@ export interface HeldCondition {
 /** A proof about the code of a function. */
 export interface BodyProof extends ProofResult {
   /**
-   * The arrays, as the condition writes them, whose type proved a `forall` over
-   * them. Code that isn't type-checked can pass one that isn't frozen, so the
-   * check is skipped only for arrays that are: it is guarded, not removed. A
-   * `forall` proven from a check that ran before it needs no guard of its own.
-   *
-   * Each means the same outside the `forall`: an element of another array, which
-   * is all that a predicate's parameter can name, has no facts from its type.
+   * The parameters with a frozen type that a `forall` was proven from. Code that
+   * isn't type-checked can pass one that isn't frozen, so the loop is skipped only
+   * when each of them is: the check is guarded, not removed. The same `forall`
+   * again, with nothing run in between, is proven by the first and needs no guard.
    */
-  readonly guards?: readonly ts.Expression[];
+  readonly guards?: readonly ts.ParameterDeclaration[];
 }
 
 export interface BodyHooks {
@@ -247,12 +243,12 @@ export class BodyFacts {
    * is known of every element: then it is true of each.
    */
   private proveForEach(
-    { array, written, takesIndex, of }: ForEach,
+    { array, takesIndex, of }: ForEach,
     state: ReadonlyMap<string, Fact>
   ): BodyProof | undefined {
     // `forall(rows[0], ...)` throws when there is no `rows[0]`, unless another did not.
     const mayThrow = this.terms.mayBeAbsent(array.expr) || this.terms.mayThrow(array.expr);
-    if (mayThrow && this.factsAbout(state, array).length === 0) return undefined;
+    if (mayThrow && !this.isAboutElementsOf(state, array)) return undefined;
     const element = this.terms.anyElement(array);
     if (!element) return undefined;
     const index = this.terms.anyIndex(array);
@@ -266,10 +262,18 @@ export class BodyFacts {
       of(element, index, (predicate) => known.has(predicate)),
       known
     );
-    const isFromType =
-      this.factsAbout(state, array).some((forEach) => forEach.isFromType) &&
-      proof?.trusts?.some((trust) => trust.source === "refined-element");
-    return proof && isFromType ? { ...proof, guards: [written, ...(proof.guards ?? [])] } : proof;
+    return proof && { ...proof, guards: this.frozenParameters(proof.trusts) };
+  }
+
+  /** The parameters of the function whose frozen type gave a fact in `trusts`. */
+  private frozenParameters(trusts: readonly TrustedFact[] = []): ts.ParameterDeclaration[] {
+    const named = new Set(trusts.flatMap((t) => (FROM_A_TYPE.has(t.source) ? [t.variable] : [])));
+    return [...(this.fn?.parameters ?? [])].filter(
+      ({ name }) =>
+        ts.isIdentifier(name) &&
+        named.has(name.text) &&
+        isFrozenType(this.checker.getTypeAtLocation(name))
+    );
   }
 
   /** `state` with what it says of the elements that `terms` read, where they are in bounds. */
@@ -280,7 +284,7 @@ export class BodyFacts {
     const known = new Map(state);
     for (const name of new Set(terms.flatMap((term) => [...freeRoots(term.expr)]))) {
       const read = this.terms.elementNamed(name);
-      if (!read || this.factsAbout(state, read.object).length === 0) continue;
+      if (!read || !this.isAboutElementsOf(state, read.object)) continue;
       const { object: array, index } = read;
       const holds = (predicate: string): boolean => state.has(predicate);
       const here = new Map(state);
@@ -296,12 +300,9 @@ export class BodyFacts {
     return known;
   }
 
-  /** What `state` says of every element of `array`. */
-  private factsAbout(state: ReadonlyMap<string, Fact>, array: Term): ElementFacts[] {
+  private isAboutElementsOf(state: ReadonlyMap<string, Fact>, array: Term): boolean {
     const key = exprKey(array.expr);
-    return [...state.values()].flatMap(({ forEach }) =>
-      forEach && exprKey(forEach.array.expr) === key ? [forEach] : []
-    );
+    return [...state.values()].some((f) => f.forEach && exprKey(f.forEach.array.expr) === key);
   }
 
   /** What `state` says of `element`, one of `array`'s. */
@@ -311,8 +312,11 @@ export class BodyFacts {
     element: Term,
     index: Term | undefined
   ): Fact[] {
+    const key = exprKey(array.expr);
     const holds = (predicate: string): boolean => state.has(predicate);
-    return this.factsAbout(state, array).flatMap((forEach) => forEach.of(element, index, holds));
+    return [...state.values()].flatMap(({ forEach }) =>
+      forEach && exprKey(forEach.array.expr) === key ? forEach.of(element, index, holds) : []
+    );
   }
 
   /** The facts connected to the goal through the variables they share. */
@@ -491,7 +495,7 @@ export class BodyFacts {
       variables: array.variables,
       // The array is frozen, and its elements are primitives.
       untilEffect: false,
-      forEach: { array, isFromType: true, of },
+      forEach: { array, of },
     };
   }
 
@@ -872,13 +876,18 @@ function relyingOnBoth(a: TypeFact, b: TypeFact): TypeFact {
   return { ...a, trusts: withoutRepeats([...trustOf(a), ...trustOf(b)]) };
 }
 
+/** The sources of the facts that a parameter's type gives. */
+const FROM_A_TYPE: ReadonlySet<string> = new Set<FactSource>([
+  "refined-parameter",
+  "refined-element",
+]);
+
 /** One proof of all that `proofs` prove. */
 function together(proofs: readonly BodyProof[]): BodyProof {
-  const guards = proofs.flatMap((proof) => proof.guards ?? []);
   return {
     ...proofs[0],
     trusts: withoutRepeats(proofs.flatMap((proof) => proof.trusts ?? [])),
-    guards: [...new Map(guards.map((guard) => [unwrap(guard).getText(), guard])).values()],
+    guards: [...new Set(proofs.flatMap((proof) => proof.guards ?? []))],
   };
 }
 

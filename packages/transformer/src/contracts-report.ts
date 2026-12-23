@@ -143,8 +143,8 @@ export function formatContractsReport(
     );
   }
   listChecks(
-    "Guarded checks, skipped when the array is frozen. That says it can't change now, not that " +
-      "its elements were ever tested, so each one trusts:",
+    "Guarded checks, skipped when the arrays they are about are frozen. That says they can't " +
+      "change now, not that their elements were ever tested, so each one trusts:",
     report.conditions.filter((c) => c.outcome === "guarded")
   );
 

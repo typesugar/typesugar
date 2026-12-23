@@ -87,8 +87,8 @@ describe.runIf(hasBuild)("typesugar check --contracts-report", () => {
     expect(stdout).toMatch(/refined-parameter width: Positive, so .*width > 0/);
     expect(stdout).toContain("1 more removed check trusts nothing");
     expect(stdout).toContain(
-      "Guarded checks, skipped when the array is frozen. That says it can't change now, not that " +
-        "its elements were ever tested, so each one trusts:\n" +
+      "Guarded checks, skipped when the arrays they are about are frozen. That says they can't " +
+        "change now, not that their elements were ever tested, so each one trusts:\n" +
         "  src/main.ts:18:13  total requires forall(xs, (x) => x > 0)  ["
     );
     expect(stdout).toMatch(/refined-element xs: Vec<Positive, number>, so .*x > 0/);
