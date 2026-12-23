@@ -887,10 +887,19 @@ export function plainSwitchInside(s: Shape, n: number): number {
     const { diags, suppressed, text } = check(`import "./match.js";
 ${SHAPE}
 declare const parse: (text: string) => any;
+declare const held: { value: any };
+declare namespace Config { const value: any }
+import imported = Config.value;
 type Id = string & { readonly brand: "Id" };
 export function anyValue(s: any): number { ${KINDS} }
 export function inElse(s: any, c: boolean): number { if (c) return 0; else ${KINDS} }
 export function parsed(t: string): number { ${KINDS.replace("(s)", "(parse(t))")} }
+export function named(t: string): number { const u = parse(t), v = (u); ${KINDS.replace("(s)", "(v)")} }
+export function field(s: any): number { ${KINDS.replace("(s)", "(s.shape!)")} }
+export function declaredField(): number { ${KINDS.replace("(s)", "(held.value)")} }
+export function ofImport(): number { ${KINDS.replace("(s)", "(imported)")} }
+export function cast(s: number): number { ${KINDS.replace("(s)", "(s as any)")} }
+export function object(s: object): number { ${KINDS} }
 export function unknownValue(s: unknown): number { match: switch (s) { case 1: return 1; } }
 export function generic<T>(s: T): number { match: switch (s) { case 1: return 1; } }
 export function text<T extends string>(s: T): number { match: switch (s) { case "a": return 1; } }
@@ -899,7 +908,7 @@ export function route(s: \`/\${string}\`): number { match: switch (s) { case "/a
 export function sym(s: symbol): number { match: switch (s) { case Symbol.iterator: return 1; } }
 `);
     const fallsOff = diags.filter((d) => d.code === 2366);
-    expect(fallsOff.map(text)).toEqual(Array(9).fill("number"));
+    expect(fallsOff.map(text)).toEqual(Array(15).fill("number"));
     for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(false);
   });
 
@@ -927,6 +936,28 @@ export function reportedUnion(s: string | null): number { match: switch (s) { ca
 `);
     const fallsOff = diags.filter((d) => d.code === 2366);
     expect(fallsOff.length).toBe(7);
+    for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(true);
+  });
+
+  it("suppresses TS2366 for a value that is any only because a macro rewrites it", () => {
+    const { diags, suppressed } = check(`import "./match.js";
+${SHAPE}
+export function sum(a: Shape, b: Shape): number { ${BOTH.replace("(s)", "(a + b)")} }
+export function named(a: Shape, b: Shape): number { const s = a + b; ${BOTH} }
+export function held(a: Shape, b: Shape): number { const o = { s: a + b }; ${BOTH.replace("(s)", "(o.s)")} }
+export function field(a: Shape, b: Shape): number {
+  match: switch ((a + b).kind) { case "circle": return 1; case "rect": return 2; }
+}
+export function inCallback(a: Shape, on: boolean): number {
+  return a.via((s): number => { if (on) return 0; else ${BOTH} });
+}
+export function destructured(a: Shape, b: Shape): number { const { s } = a + b; ${BOTH} }
+declare const same: <T>(value: T) => T;
+export function passedOn(a: Shape, b: Shape): number { ${BOTH.replace("(s)", "(same(a + b))")} }
+export function itself(): number { const s = s; ${BOTH} }
+`);
+    const fallsOff = diags.filter((d) => d.code === 2366);
+    expect(fallsOff.length).toBe(8);
     for (const d of fallsOff) expect(suppressed(d), `at ${d.start}`).toBe(true);
   });
 

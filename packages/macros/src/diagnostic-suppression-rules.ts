@@ -2672,16 +2672,18 @@ const OPEN_TYPES =
   ts.TypeFlags.BigInt |
   ts.TypeFlags.ESSymbol |
   ts.TypeFlags.TemplateLiteral |
+  ts.TypeFlags.NonPrimitive |
   ts.TypeFlags.TypeParameter;
 
 /**
  * Does one of the cases of this `match: switch` always run: is there a
  * `default:`, or does the macro report a value that none handles (TS9226)? Of
  * the types that no list of cases covers, it does so for `string`, `number`,
- * `bigint` and a union, and is silent about the rest: `any`, `unknown`, a type
- * parameter, a branded string. But `Some(v)` and `None` cover even an `any`,
- * and a value with no type as written (a name that an outer pattern binds, an
- * extension call) may have one in the expansion.
+ * `bigint` and a union, and is silent about the rest ({@link OPEN_TYPES}).
+ * Yes too when only the expansion can tell: with an extractor (`Some(v)` and
+ * `None` cover even an `any`), an intersection of objects, and a value that has
+ * no type as written (a name that an outer pattern binds, an extension call)
+ * or is `any` only as written ({@link isDeclaredAny}).
  */
 function alwaysTakesACase(sw: ts.SwitchStatement, checker: ts.TypeChecker): boolean {
   const mayTakeAll = (c: ts.CaseOrDefaultClause) =>
@@ -2691,9 +2693,45 @@ function alwaysTakesACase(sw: ts.SwitchStatement, checker: ts.TypeChecker): bool
   const { String, Number, BigInt } = ts.TypeFlags;
   if (type.isUnion() || type.flags & (String | Number | BigInt)) return true;
   if ((type as { intrinsicName?: string }).intrinsicName === "error") return true;
+  if (type.flags & ts.TypeFlags.Any && !isDeclaredAny(sw.expression, checker)) return true;
   const isOpen = (t: ts.Type): boolean =>
     t.isUnionOrIntersection() ? t.types.some(isOpen) : (t.flags & OPEN_TYPES) !== 0;
   return !isOpen(checker.getBaseConstraintOfType(type) ?? type);
+}
+
+/**
+ * Does the source say that this value is `any`: by a cast, or by the declared
+ * type of a variable, a field or a call's result? Otherwise TypeScript may
+ * only fail to type what a macro rewrites: an operator on two objects, or the
+ * parameter of a callback given to an extension method.
+ */
+function isDeclaredAny(
+  e: ts.Expression,
+  checker: ts.TypeChecker,
+  seen: ReadonlySet<ts.Node> = new Set()
+): boolean {
+  if (ts.isAsExpression(e) || ts.isTypeAssertionExpression(e)) return true;
+  if (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e)) {
+    return isDeclaredAny(e.expression, checker, seen);
+  }
+  const isAny = (n: ts.Node) => (checker.getTypeAtLocation(n).flags & ts.TypeFlags.Any) !== 0;
+  if (ts.isCallExpression(e)) {
+    const type = checker.getResolvedSignature(e)?.declaration?.type;
+    return type !== undefined && isAny(type);
+  }
+  if (ts.isPropertyAccessExpression(e)) {
+    if (isAny(e.expression)) return isDeclaredAny(e.expression, checker, seen);
+  } else if (!ts.isIdentifier(e)) {
+    return false;
+  }
+  let symbol = checker.getSymbolAtLocation(e);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  const declaration = symbol?.valueDeclaration;
+  // `const x = x;` is any too, and has no end.
+  if (!declaration || seen.has(declaration)) return false;
+  const { type, initializer } = declaration as { type?: ts.Node; initializer?: ts.Expression };
+  if (type || !initializer) return type !== undefined;
+  return isDeclaredAny(initializer, checker, new Set([...seen, declaration]));
 }
 
 /** Which labeled statements are a `match: switch` that always takes a case. */
