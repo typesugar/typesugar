@@ -96,7 +96,9 @@ requests is tested in `packages/transformer/tests/language-service-editor.test.t
 
 ### Integration tests (@vscode/test-cli)
 
-These download and run VS Code in an Extension Development Host:
+These download and run VS Code in an Extension Development Host. Run `pnpm build` at the
+repository root first: they use the built plugin and transformer. The run fails if a test
+is skipped or none is found.
 
 ```bash
 pnpm --filter typesugar-vscode test:integration
