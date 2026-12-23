@@ -150,8 +150,9 @@ export function withProjectDefaults(options: ts.CompilerOptions): ts.CompilerOpt
   const newer = newerTypeScript(options.configFilePath);
   if (!newer) return options;
   const changes: ts.CompilerOptions = {};
-  // 7 has versions of its own to name here, and takes any text.
-  if (options.ignoreDeprecations !== undefined) changes.ignoreDeprecations = "6.0";
+  // 7 takes any version here, and 6 doesn't. What 6.0 deprecates, 7 has removed: it's an
+  // error there whatever this says, and "5.0" leaves it one here.
+  if (options.ignoreDeprecations !== undefined) changes.ignoreDeprecations = "5.0";
   if (!options.lib && !options.noLib) {
     const target = options.target ?? newer.newest;
     const isNewer = target > ts.ScriptTarget.ES2025 && target < ts.ScriptTarget.ESNext;
@@ -202,19 +203,27 @@ export function errorsInProject(
   const newer = newerTypeScript(configPath);
   const found = newer && optionErrorsOf(newer, path.resolve(configPath));
   if (!found) return errors;
-  const isNew = (f: ts.Diagnostic) => !others.some((d) => d.code === f.code && d.start === f.start);
+  // By text, as the two versions can name a file in a linked folder differently.
+  const isNew = (f: ts.Diagnostic) =>
+    !others.some((d) => d.code === f.code && d.start === f.start && d.file?.text === f.file?.text);
   return [...others, ...found.filter(isNew)];
 }
 
 /** What the project's own `tsc` finds wrong with the options; undefined if it doesn't run. */
 function optionErrorsOf({ tsc }: NewerTypeScript, config: string): ts.Diagnostic[] | undefined {
-  const cwd = path.dirname(config);
-  const args = ["--showConfig", "--pretty", "false", "-p", path.basename(config)];
-  const { status, stdout } = spawnSync(tsc, args, { cwd, encoding: "utf-8" });
+  // It runs in the real folder and names files from there, so it gets the whole path.
+  const cwd = fs.realpathSync(path.dirname(config));
+  // Not one that another user has put in a folder above the project (7's own launcher checks this).
+  const owners = [0, process.geteuid?.(), fs.statSync(config).uid];
+  if (!owners.includes(fs.statSync(tsc, { throwIfNoEntry: false })?.uid)) return undefined;
+  const args = ["--showConfig", "--pretty", "false", "-p", config];
+  // Without an error it lists every file of the project.
+  const output = { encoding: "utf-8", maxBuffer: Infinity } as const;
+  const { status, stdout } = spawnSync(tsc, args, { cwd, ...output });
   if (status === 0) return [];
+  if (!/^(.+\(\d+,\d+\): )?error TS\d+: /m.test(stdout ?? "")) return undefined;
   // `tsconfig.json(5,3): error TS5023: Unknown compiler option 'foo'.`
-  const found = [...(stdout ?? "").matchAll(/^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/gm)];
-  if (found.length === 0) return undefined;
+  const found = [...stdout.matchAll(/^(.+)\((\d+),(\d+)\): error TS(\d+): (.+)$/gm)];
   return found.flatMap(([, name, line, column, code, messageText]) => {
     if (!OPTION_ERRORS.includes(Number(code))) return [];
     const file = ts.readJsonConfigFile(path.resolve(cwd, name), ts.sys.readFile);

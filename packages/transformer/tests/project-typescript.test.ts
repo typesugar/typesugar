@@ -44,10 +44,14 @@ const GONE_LIBRARIES = [
   "lib.esnext.typedarrays.d.ts",
 ];
 
-/** A stand-in for 7.1's `tsc --showConfig`: it finds these errors, and no others. */
+/**
+ * A stand-in for 7.1's `tsc --showConfig`: it finds these errors in the tsconfig
+ * and the one it extends, and names the files from the folder that it runs in.
+ * Without an error it prints the project, which can be long.
+ */
 const TSC = `#!/usr/bin/env node
-const file = process.argv.at(-1);
-const text = require("node:fs").readFileSync(file, "utf-8");
+const { readFileSync } = require("node:fs");
+const path = require("node:path");
 const errors = {
   '"duplicatePackages"': "TS5025: Unknown compiler option 'duplicatePackages'.",
   '"DeduplicatePackages"': "TS5025: Unknown compiler option 'DeduplicatePackages'.",
@@ -55,12 +59,23 @@ const errors = {
   '"ES2027"': "TS6046: Argument for '--target' option must be: 'es2026'.",
   '"ES2026.Maths"': "TS6046: Argument for '--lib' option must be: 'es2026.math'.",
 };
-for (const [wrong, message] of Object.entries(errors)) {
-  const at = text.indexOf(wrong);
-  if (at < 0) continue;
-  console.log(file + "(1," + (at + 1) + "): error " + message);
+const report = (line) => {
+  console.log(line);
   process.exitCode = 1;
-}
+};
+const read = (file) => {
+  const text = readFileSync(file, "utf-8");
+  for (const [wrong, message] of Object.entries(errors)) {
+    const at = text.indexOf(wrong);
+    const name = path.relative(process.cwd(), path.resolve(file));
+    if (at >= 0) report(name + "(1," + (at + 1) + "): error " + message);
+  }
+  if (text.includes('"no-files"')) report("error TS18003: No inputs were found in config file.");
+  const base = JSON.parse(text).extends;
+  if (base) read(path.resolve(path.dirname(file), base));
+};
+read(process.argv.at(-1));
+if (!process.exitCode) console.log("x".repeat(2 ** 21));
 `;
 
 const SOURCE = `import { comptime } from "@typesugar/macros";
@@ -188,11 +203,21 @@ describe("a project on TypeScript 7", () => {
     expect(codes("case-option", { DeduplicatePackages: true })).toEqual([5025]);
     expect(codes("type-option", { deduplicatePackages: "yes" })).toEqual([5024]);
     expect(errorsFor("deprecations", { ignoreDeprecations: "7.0" }, "")).toEqual([]);
+    // Version 7 has removed this, whatever is ignored.
+    const removed = { baseUrl: ".", ignoreDeprecations: "6.0" };
+    expect(errorsFor("removed", removed, "")).toEqual([expect.stringMatching(/^Option 'baseUrl'/)]);
     expect(codes("typo-target", { target: "ES2027" })).toEqual([6046]);
     expect(codes("typo-lib", { lib: ["ES2026.Maths"] })).toEqual([6046]);
     expect(codes("two", { target: "ES2027", duplicatePackages: true })).toEqual([6046, 5025]);
+    const both = { deduplicatePackages: "yes", strict: "yes" };
+    expect(codes("two-types", both)).toEqual([5024, 5024]);
     // TypeScript 6 can't write such a module, though the stand-in for 7.1 takes it.
     expect(codes("newer-module", { module: "Node30", deduplicatePackages: true })).toEqual([6046]);
+    // Not a word about the option when the project's `tsc` finds only something else.
+    const empty = configure("empty", { deduplicatePackages: true });
+    const config = JSON.parse(fs.readFileSync(empty, "utf-8"));
+    fs.writeFileSync(empty, JSON.stringify({ ...config, include: ["no-files"] }));
+    expect(parseTsConfig(empty).errors.map((d) => d.code)).toEqual([18003]);
     const [error] = parseTsConfig(configure("place", { deduplicatePackages: "yes" })).errors;
     expect(error.file?.fileName).toBe(path.join(dir, "tsconfig.place.json"));
     expect(error.file?.text.slice(error.start)).toMatch(/^"yes"/);
@@ -234,6 +259,22 @@ describe("a project on TypeScript 7", () => {
     }).finally(() => watch.kill());
     expect(output.match(/TS\d+/g)?.sort()).toEqual(["TS2322", "TS5025"]);
   });
+});
+
+it("the tsconfig's errors are those of the files that a linked folder leads to", () => {
+  const root = fs.mkdtempSync(path.join(dir, "linked-"));
+  const write = (file: string, compilerOptions: object, rest: object = {}) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), JSON.stringify({ compilerOptions, ...rest }));
+  };
+  write("real/pkg/app/tsconfig.json", {}, { extends: "../base.json", files: ["a.ts"] });
+  write("real/pkg/base.json", {});
+  write("w/base.json", { duplicatePackages: true });
+  fs.symlinkSync(path.join(root, "real/pkg/app"), path.join(root, "w/app"), "dir");
+  const errors = (config: string) =>
+    parseTsConfig(path.join(root, config)).errors.map((d) => [d.file?.fileName, d.code]);
+  expect(errors("w/app/tsconfig.json")).toEqual([[path.join(root, "w/base.json"), 5025]]);
+  expect(errors("real/pkg/app/tsconfig.json")).toEqual([]);
 });
 
 it("a project whose `typescript` is another name for the preview of 7 has its library", () => {
