@@ -452,6 +452,14 @@ describe("@typesugar/std's macros, which every program gets", () => {
     expect(registered("packageAsStd")).toBe(true);
     expect(registered("facadesStdToo")).toBe(false);
   });
+
+  it("don't come from `typesugar` for one file, when another may see its own copy", () => {
+    provideStd(store, "facadesStdForOneFile");
+    const file = path.join(dir, "main.ts");
+    const text = 'import "typesugar";\n';
+    loadMacroPackagesFromFile(ts.createSourceFile(file, text, ts.ScriptTarget.ES2022));
+    expect(registered("facadesStdForOneFile")).toBe(false);
+  });
 });
 
 describe("a macro package imported by a relative path (its own examples, a workspace sibling)", () => {
