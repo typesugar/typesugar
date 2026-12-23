@@ -465,7 +465,10 @@ describe("typesugar watch looks at a call again", () => {
     expect(watch.reported).toEqual([]);
   });
 
-  it("when a function called before it returns after all", () => {
+  it.each([
+    ["by its type", "(): never => {\n  throw new Error();\n}", "never", "void"],
+    ["by its body", "() => {\n  throw new Error();\n}", "throw", "new Date() || "],
+  ])("when a function called before it returns after all, %s", (_, fail, from, to) => {
     const watch = begin({
       "src/app.ts": `${STRICT}import { fail } from "./lib";
 export function level(x: number): number {
@@ -475,9 +478,9 @@ export function level(x: number): number {
 `,
       "src/lib.ts": `export * from "./more";\n`,
       "src/more.ts": `export * from "./fail";\n`,
-      "src/fail.ts": `export const fail = (): never => {\n  throw new Error();\n};\n`,
+      "src/fail.ts": `export const fail = ${fail};\n`,
     });
-    edit("src/fail.ts", "never", "void");
+    edit("src/fail.ts", from, to);
     watch.cycle();
     expect(watch.reported).toEqual(["app: TS9901"]);
   });
