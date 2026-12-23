@@ -93,6 +93,9 @@ files it loads, finds that one.
 - **Keep the peer dependency optional, and any version (`"*"`).** Whatever the range leaves out, npm
   refuses to install next to your package: 7 for `<7.0.0`, and 5.9 for `>=6.0.0`. The peer is for the places where macros still load the project's
   TypeScript: Node.js before 22.15, and typesugar's VS Code extension.
+- **Use only the public methods of the type checker.** With [`checker: "project"`](../reference/config.md#checker),
+  `ctx.typeChecker` asks the project's TypeScript 7.1. It has the methods, types, symbols and signatures of TypeScript 6's
+  checker, but an undocumented member of one, or a method 7.1 doesn't have, is the error [TS9706](../errors/TS9706.md).
 - **Bundle any library that loads `typescript`,** such as a code printer. It isn't a macro package,
   so it would find the project's.
 

@@ -334,6 +334,12 @@ until proven otherwise (real user source has a real position; a synthetic
 replacement never does) — check first, don't discover it via a thrown
 exception in production.
 
+With `checker: "project"` (PEP-072), `ctx.typeChecker` is not TypeScript 6's: it asks the
+project's TypeScript 7.1 (`packages/transformer/src/project-checker/`). A member it doesn't have
+is an error, TS9706, so a macro that starts using another checker method, or an internal field of
+a type or symbol, has to work there too. Internals go through `@typesugar/core`'s
+`checker-internals.ts`. `project-checker.test.ts` expands the check corpus and the examples with both checkers.
+
 When you do catch a checker failure and choose to degrade rather than
 propagate, **the user needs to see that something was skipped** — a
 one-line warning survives the failure even if the rest of the diagnostic
