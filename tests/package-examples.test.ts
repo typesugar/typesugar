@@ -34,7 +34,10 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const cliPath = path.join(repoRoot, "packages", "transformer", "dist", "cli.js");
 const hasBuild = fs.existsSync(cliPath);
 
-const KNOWN_BROKEN: Record<string, string> = {};
+const KNOWN_BROKEN: Record<string, string> = {
+  "packages/eslint-plugin/examples/showcase.ts":
+    "`typesugar run` can't bundle ESLint, which imports `jiti`, an optional dependency that isn't installed; the package's plugin.test.ts runs it instead",
+};
 
 const KNOWN_TYPE_ERRORS: Record<string, string> = {
   "packages/sql/examples/doobie-style-example.ts":
