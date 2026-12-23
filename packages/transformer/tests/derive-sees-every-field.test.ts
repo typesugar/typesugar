@@ -417,6 +417,20 @@ ${longs(value)}`
         )
       ).toEqual([true, false]);
     }
+    // The code for one tag says nothing about the values with another.
+    expect(
+      outcome(
+        "other-tag",
+        `interface Short { n: number }
+interface Long { n: number; note?: string }
+interface A { kind: "h"; f: { kind: "a"; v: Short } | { kind: "b"; v: Long } }
+interface X { kind: "h"; f: { kind: "a"; v: Long } | { kind: "b"; v: Long } }
+/** @impl Eq<A> */ export const eqA: ${eq("A", "a.f.kind === b.f.kind && a.f.v.n === b.f.v.n")}
+const x = (note: string): X => ({ kind: "h", f: { kind: "a", v: { n: 1, note } } });
+/** @derive(Eq) */ type U = X | { kind: "o" };
+const result = U.Eq.equals(x("a"), x("b"));`
+      )
+    ).not.toBe(true);
     // Of a union, some member must read it all, and a member that doesn't says nothing for the next.
     expect(
       outcome(
@@ -427,6 +441,26 @@ ${longs(value)}`
 ${longs("{ n: 1, note }")}`
       )
     ).toEqual([true, false]);
+  });
+
+  it("an instance for another type serves a member whose type contains ever larger ones", () => {
+    for (const [i, inner] of ["Tree<T[]>", "Tree<Tree<T>>", "Tree<[T]>"].entries()) {
+      expect(
+        outcome(
+          `ever-larger-${i}`,
+          `interface P { n: number }
+interface Q { n: number }
+interface Tree<T> { v: T; next?: ${inner} }
+interface A { kind: "a"; t: Tree<P> }
+/** @impl Eq<A> */
+export const eqA: Eq<A> = { equals: (a, b) => a.t.v.n === b.t.v.n, notEquals: (a, b) => a.t.v.n !== b.t.v.n };
+interface X { kind: "a"; t: Tree<Q> }
+/** @derive(Eq) */ type U = X | { kind: "b" };
+const x = (n: number): U => ({ kind: "a", t: { v: { n } } });
+const result = [U.Eq.equals(x(1), x(1)), U.Eq.equals(x(1), x(2))];`
+        )
+      ).toEqual([true, false]);
+    }
   });
 
   it("an instance for another type that reads all of a union's member still serves it", () => {

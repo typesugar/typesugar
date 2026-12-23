@@ -2057,20 +2057,31 @@ function typeArgumentsOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[
 
 /** A question about two types, with its answer: yes while it is open, so that a recursive type ends. */
 interface Asked {
-  readonly about: readonly unknown[];
+  readonly about: readonly [ts.Type, ts.Type, ...unknown[]];
   yes: boolean;
+  open: boolean;
 }
+
+/** Open questions about instantiations of the same two types, before the next one counts as a yes. */
+const MAX_NESTED_QUESTIONS = 10;
 
 /**
  * The answer to the question `about`, worked out once. A no also drops each
- * yes given since the question was opened, which may rest on it.
+ * yes given since the question was opened, which may rest on it. A type can
+ * contain larger instantiations of itself without end (`Tree<T[]>` in
+ * `Tree<T>`), so nested questions about the same two types end with a yes.
  */
-function ask(seen: Asked[], about: readonly unknown[], answer: () => boolean): boolean {
+function ask(seen: Asked[], about: Asked["about"], answer: () => boolean): boolean {
   const before = seen.find((s) => s.about.every((x, i) => x === about[i]));
   if (before) return before.yes;
-  const asked: Asked = { about, yes: true };
+  const [a, b] = [about[0].symbol, about[1].symbol];
+  const nested = seen.filter((s) => s.open && s.about[0].symbol === a && s.about[1].symbol === b);
+  if (a && b && nested.length >= MAX_NESTED_QUESTIONS) return true;
+  const asked: Asked = { about, yes: true, open: true };
   const next = seen.push(asked);
-  if (answer()) return true;
+  const yes = answer();
+  asked.open = false;
+  if (yes) return true;
   asked.yes = false;
   seen.push(...seen.splice(next).filter((s) => !s.yes));
   return false;
@@ -2086,7 +2097,13 @@ function readsAll(ctx: MacroContext, own: ts.Type, value: ts.Type, seen: Asked[]
 function readsParts(ctx: MacroContext, own: ts.Type, value: ts.Type, seen: Asked[]): boolean {
   const checker = ctx.typeChecker;
   if (value.isUnion()) return value.types.every((t) => readsAll(ctx, own, t, seen));
-  if (own.isUnion()) return own.types.some((t) => readsAll(ctx, t, value, seen));
+  if (own.isUnion()) {
+    // Only the code for the members that `value` can be reads it.
+    const could = own.types.filter((t) => checker.isTypeAssignableTo(value, t));
+    return could.length > 0
+      ? could.some((t) => readsAll(ctx, t, value, seen))
+      : own.types.every((t) => readsAll(ctx, t, value, seen));
+  }
   const elements = elementPairs(checker, own, value);
   if (elements) return elements.every(([a, b]) => readsAll(ctx, a, b, seen));
   if (isLibType(ctx, value)) {
