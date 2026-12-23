@@ -2380,10 +2380,6 @@ function inlineFromNode(
   const body = fn?.body;
   if (!fn || !body) return undefined;
 
-  // An argument moved into the body, past its `using`, would close what that holds when it throws.
-  // The call evaluates it first.
-  if (hasUsing(body)) return undefined;
-
   // Receiver/activation-dependent bodies can't move to the call site in any
   // form. An `async` one that only awaits is applied in place as an async
   // arrow, which is the call itself (same promise, same timing), minus the
@@ -2394,6 +2390,10 @@ function inlineFromNode(
       !methodDependsOnReceiverExceptAsync(fn);
     return asyncOnly ? applyAsIIFE(ctx, fn, callArgs) : undefined;
   }
+
+  // Below, arguments move into the body. One that throws after a `using` would close what that
+  // holds, although the call never ran.
+  if (hasUsing(body)) return undefined;
 
   // Default / rest / destructured parameters: rewritten to plain ones with
   // equivalent arguments when that is exact, then inlined by the rules below.
@@ -2827,12 +2827,10 @@ function mayBeReassigned(list: ts.VariableDeclarationList): boolean {
   return (list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using)) === 0;
 }
 
-/** Has this body a `using` of its own? An `await using` is not one. */
+/** Has this body a `using` of its own, not of a nested function? */
 function hasUsing(node: ts.Node): boolean {
   if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
-  if (ts.isVariableDeclarationList(node)) {
-    return (node.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Using;
-  }
+  if (ts.isVariableDeclarationList(node)) return (node.flags & ts.NodeFlags.Using) !== 0;
   return ts.forEachChild(node, hasUsing) ?? false;
 }
 

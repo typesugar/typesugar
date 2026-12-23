@@ -293,11 +293,20 @@ describe("early-return flattening [tc#4]", () => {
   });
 });
 
-it.each([
-  "using r = a; return b;",
-  "if (b) { using r = a; return 1; } return 2;",
-  "{ using r = a; } return b;",
-])("a method with a `using` keeps its call, which evaluates the arguments first: %s", (body) => {
-  // Moved past the `using`, a `boom()` that throws would close `res`.
-  expect(check(`{ f(a, b) { ${body} } }`, "f", "res, boom()")).toBeUndefined();
+describe("inlineMethod: a body with a `using`", () => {
+  it.each([
+    "using r = a; return b;",
+    "if (b) { using r = a; return 1; } return 2;",
+    "{ using r = a; } return b;",
+  ])("isn't inlined, as an argument could move past the `using`: %s", (body) => {
+    // There, a `boom()` that throws would close `res`.
+    expect(check(`{ f(a, b) { ${body} } }`, "f", "res, boom()")).toBeUndefined();
+  });
+
+  it("is applied in place when it is async, with the arguments outside", () => {
+    const body = "{ using r = a; await 0; return b; }";
+    const method = extractMethodsFromObjectLiteral(parseObject(`{ f: async (a, b) => ${body} }`));
+    const inlined = inlineMethod(ctx, method.get("f")!, parseArgs("res, boom()"));
+    expect(print(inlined!).replace(/\s+/g, " ")).toBe(`(async (a, b) => ${body})(res, boom())`);
+  });
 });
