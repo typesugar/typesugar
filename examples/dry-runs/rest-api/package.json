@@ -16,7 +16,7 @@
     "@typesugar/transformer-core": "workspace:*",
     "@typesugar/typeclass": "workspace:*",
     "@typesugar/validate": "workspace:*",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "typesugar": "workspace:*",
     "unplugin-typesugar": "workspace:*"
   },

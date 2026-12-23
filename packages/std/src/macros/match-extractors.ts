@@ -42,7 +42,12 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext, type TypeclassRef } from "@typesugar/core";
+import {
+  booleanLiteralValue,
+  isSyntheticNode,
+  type MacroContext,
+  type TypeclassRef,
+} from "@typesugar/core";
 import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
@@ -513,10 +518,7 @@ function narrowByTest(
 
 function literalIs(t: ts.Type, value: string | boolean): boolean {
   if (typeof value === "string") return t.isStringLiteral() && t.value === value;
-  return (
-    (t.flags & ts.TypeFlags.BooleanLiteral) !== 0 &&
-    (t as ts.Type & { intrinsicName?: string }).intrinsicName === String(value)
-  );
+  return booleanLiteralValue(t) === value;
 }
 
 /**

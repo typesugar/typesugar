@@ -127,8 +127,8 @@ function withoutUnsafeFixes(
  * Create the ESLint processor
  */
 export function createProcessor(): Linter.Processor {
-  // Reject TypeScript 7 (no JS compiler API) with one clear message when the
-  // plugin loads, not on the first file. Memoized.
+  // Reject an unsupported TypeScript when the plugin loads, not on the first
+  // file. Memoized.
   assertSupportedTypeScript(ts);
   // Each entry is removed when its postprocess runs, so a long-lived ESLint
   // process (an editor) doesn't retain every file it has linted.

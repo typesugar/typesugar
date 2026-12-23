@@ -31,7 +31,63 @@ const usedDirectives = sharedAcrossBuilds("usedDirectives@1", () => {
 
 /** The comment directives in `file` (internal to TypeScript; none if it lacks them). */
 export function commentDirectives(file: ts.SourceFile): readonly CommentDirective[] {
-  return (file as { commentDirectives?: readonly CommentDirective[] }).commentDirectives ?? [];
+  const { commentDirectives: recorded = [] } = file as {
+    commentDirectives?: readonly CommentDirective[];
+  };
+  // Where TypeScript tries more than one way to parse some code, it records the
+  // directives in it each time.
+  const seen = new Set<number>();
+  return recorded.filter(({ range }) => !seen.has(range.pos) && seen.add(range.pos));
+}
+
+/** Does a `// @ts-nocheck` turn off every error in `file`? */
+export function isUnchecked(file: ts.SourceFile): boolean {
+  const { checkJsDirective } = file as { checkJsDirective?: { enabled: boolean } };
+  return checkJsDirective?.enabled === false;
+}
+
+/**
+ * The file as written, whose text `file` holds after a preprocessor changed it.
+ * What the preprocessor is for doesn't parse, and then TypeScript can miss the
+ * directives below it, so they are those of `file`: a preprocessor keeps every
+ * comment, so the nth copy of one's text there is the nth here.
+ */
+export function parseAsWritten(file: ts.SourceFile, original: string): ts.SourceFile {
+  const written = ts.createSourceFile(file.fileName, original, ts.ScriptTarget.Latest, false);
+  const { parseDiagnostics } = written as { parseDiagnostics?: readonly unknown[] };
+  if (parseDiagnostics?.length === 0) return written;
+  /** For the text of a directive: where each copy of it is in `original`, by where it is in `file`. */
+  const copies = new Map<string, Map<number, number>>();
+  const copiesOf = (text: string): Map<number, number> => {
+    const found = new Map<number, number>();
+    let here = nextCopy(file.text, text);
+    let there = nextCopy(original, text);
+    while (here >= 0 && there >= 0) {
+      found.set(here, there);
+      here = nextCopy(file.text, text, here + 1);
+      there = nextCopy(original, text, there + 1);
+    }
+    copies.set(text, found);
+    return found;
+  };
+  const directives = commentDirectives(file).flatMap((directive) => {
+    const text = file.text.slice(directive.range.pos, directive.range.end);
+    const pos = (copies.get(text) ?? copiesOf(text)).get(directive.range.pos);
+    return pos === undefined ? [] : [{ ...directive, range: { pos, end: pos + text.length } }];
+  });
+  (written as { commentDirectives?: readonly CommentDirective[] }).commentDirectives = directives;
+  return written;
+}
+
+/** Where `comment` is next in `text`, but not where it only begins a longer `//` comment. */
+function nextCopy(text: string, comment: string, from = 0): number {
+  let at = text.indexOf(comment, from);
+  while (at >= 0 && comment.startsWith("//")) {
+    const end = at + comment.length;
+    if (end === text.length || ts.isLineBreak(text.charCodeAt(end))) break;
+    at = text.indexOf(comment, at + 1);
+  }
+  return at;
 }
 
 /**
@@ -78,8 +134,7 @@ export function lineCoveredBy(text: string, end: number): number | undefined {
  * them all. If so, don't report it: the directive above it counts as used.
  */
 export function acceptsError(file: ts.SourceFile, position: number): boolean {
-  const { checkJsDirective } = file as { checkJsDirective?: { enabled: boolean } };
-  if (checkJsDirective?.enabled === false) return true;
+  if (isUnchecked(file)) return true;
   const directive = directiveAbove(file, position);
   if (!directive) return false;
   const used = usedDirectives.get(file) ?? new Set();

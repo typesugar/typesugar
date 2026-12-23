@@ -158,15 +158,13 @@
     "@typesugar/transformer-core": "workspace:*",
     "esbuild": "^0.20.0",
     "magic-string": "^0.30.21",
+    "typescript": "workspace:@typesugar/typescript@*",
     "xxhash-wasm": "^1.1.0"
   },
   "devDependencies": {
     "@typesugar/contracts": "workspace:*",
     "ajv": "^8.18.0",
     "vitest": "^3.0.0"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
   },
   "files": [
     "dist",

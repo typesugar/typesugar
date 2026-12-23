@@ -708,6 +708,15 @@ yield: ({ x, y }); // { x: number; y: string }
 // Result: Option<{ x: number; y: string }>
 ```
 
+A later comprehension can bind the result of `const r = let: { … }`, in the same file or in one that imports `r`. Anywhere else (a function's result, a property, an array element, a `let` variable), write the type of the value you will bind; without it, the later comprehension is an error:
+
+```typescript
+const load = (id: number): Promise<User> =>
+  let: { user << fetchUser(id) } yield: { user };
+
+const name = let: { user << load(1) } yield: { user.name };
+```
+
 ## See Also
 
 - [FlatMap Typeclass](./std-typeclasses.md#flatmap-—-sequencing) — The typeclass behind do-notation

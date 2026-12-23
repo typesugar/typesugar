@@ -32,6 +32,7 @@
 
 import * as ts from "typescript";
 import {
+  booleanLiteralValue,
   defineExpressionMacro,
   globalRegistry,
   isSyntheticNode,
@@ -739,10 +740,7 @@ export interface ScrutineeAnalysis {
 export function getLiteralValueFromType(type: ts.Type): string | undefined {
   if (type.isStringLiteral()) return JSON.stringify(type.value);
   if (type.isNumberLiteral()) return String(type.value);
-  if (type.flags & ts.TypeFlags.BooleanLiteral) {
-    return (type as { intrinsicName?: string }).intrinsicName;
-  }
-  return undefined;
+  return booleanLiteralValue(type)?.toString();
 }
 
 /** @internal shared with match-switch.ts */
@@ -5036,7 +5034,7 @@ function literalsForHandlerKey(
     } else if (t.flags & (ts.TypeFlags.Number | ts.TypeFlags.Enum)) {
       if (numericKey) wantNumber = true;
     } else if (t.flags & ts.TypeFlags.BooleanLiteral) {
-      if ((t as { intrinsicName?: string }).intrinsicName === key) wantBool = true;
+      if (String(booleanLiteralValue(t)) === key) wantBool = true;
     } else if (t.flags & ts.TypeFlags.Boolean) {
       if (key === "true" || key === "false") wantBool = true;
     }

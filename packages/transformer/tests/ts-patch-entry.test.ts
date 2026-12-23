@@ -22,6 +22,7 @@ import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import { fileURLToPath } from "url";
+import { transformCode } from "@typesugar/transformer-core";
 import tsPatchEntry, { macroTransformerFactory, TransformerState } from "../src/index.js";
 import { createPipeline } from "../src/pipeline.js";
 
@@ -75,6 +76,27 @@ describe("ts-patch entry point (default export)", () => {
     // The macro error reaches ts-patch, which merges it into tsc's output.
     expect(messages(added)).toContain("boom-tspatch");
     expect(added.some((d) => d.category === ts.DiagnosticCategory.Error)).toBe(true);
+  });
+
+  it("rejects a program from a TypeScript that numbers types differently", () => {
+    const program = ts.createProgram([mainPath], options);
+    const old = { ...ts, version: "5.9.3", versionMajorMinor: "5.9" } as unknown as typeof ts;
+    expect(() => tsPatchEntry(program, {}, { ts: old, addDiagnostic: () => {} })).toThrow(
+      "ts-patch runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there: " +
+        "npm install --save-dev typescript@6"
+    );
+  });
+
+  it("rejects such a program from a tool that gives nothing else, such as ts-loader", () => {
+    const program = ts.createProgram([mainPath], options);
+    // TypeScript 5.9's `TypeFlags.String`.
+    const checker = { getStringType: () => ({ flags: 4 }) } as ts.TypeChecker;
+    const old = { ...program, getTypeChecker: () => checker };
+    const message =
+      "(such as ts-loader) uses another TypeScript, and typesugar needs TypeScript 6 there: " +
+      "npm install --save-dev typescript@6";
+    expect(() => macroTransformerFactory(old)).toThrow(message);
+    expect(() => transformCode("", { fileName: mainPath, program: old })).toThrow(message);
   });
 
   it("onDiagnostic side channel receives macro errors that program.emit() drops", () => {
