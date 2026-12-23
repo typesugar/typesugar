@@ -223,6 +223,9 @@ error TS9220: [typesugar] [TS9220] @tailrec: could not optimize 'factorial' — 
 Rewrite with an accumulator — `function factorial(n: number, acc = 1): number`, returning
 `factorial(n - 1, n * acc)`.
 
+A function with an `ensures:` block has no tail call: the block is checked after the recursive call returns. `requires:`
+and `assert:` are fine, and are checked in each step.
+
 ### Auto-Specialization Skipped (TS9602)
 
 Specialization is an always-on compiler optimization (PEP-053) — there is no

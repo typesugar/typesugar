@@ -29,7 +29,9 @@ expansion view. The difference is **what plain `tsc` thinks of your source befor
 TypeSugar runs**.
 
 A declaration can have both, `/** @derive(Eq) */` above `@invariant(...)`. Its
-macros run once each, the tags' first unless `expandAfter` says otherwise.
+macros run once each, the tags' first unless `expandAfter` says otherwise. A tag
+of a macro that the declaration also has as a decorator is documentation:
+`/** @reflect so that the form can list its fields */` above `@reflect`.
 
 Both forms also need what they derive imported. In the decorator form `Eq` is
 an argument, so TypeScript needs it anyway. In the JSDoc form the import is what

@@ -262,13 +262,11 @@ export function applyMemberTags(
       if (macro.checkMember || macro.expandsTaggedMembers) appliedTagNames.add(name);
       if (!macro.expandsTaggedMembers || !ts.isClassElement(member)) continue;
       const args = literalTagArgs(ctx, tag, name);
-      if (args) sources.push(tagSource(ctx, tag, name, args, member));
+      if (args) sources.push({ ...tagSource(ctx, tag, name, args, member), macro });
     }
   }
   if (sources.length === 0) return undefined;
   const { target } = expandAttributeSources(ctx, verbose, node, node, sources, {
-    resolve: ({ macroName }) =>
-      lookupMacroByName(ctx.sourceFile, macroName, "attribute") as AttributeMacro | undefined,
     recordExpansion,
   });
   return target === node ? undefined : target;
@@ -296,12 +294,12 @@ export interface JSDocExpansionOut {
   visitExtras?: ReadonlySet<ts.Statement>;
   /** File-local names the applied tags spelled, for cleanupMacroImports. */
   appliedTagNames?: readonly string[];
+  /** Did the macro of the contract block run? */
+  ranBlock?: boolean;
 }
 
 /** The macros a declaration's JSDoc tags run, as sources for the shared dispatcher. */
-export interface JSDocSources extends Required<
-  Pick<AttributeDispatchHooks, "resolve" | "accepts">
-> {
+export interface JSDocSources extends Required<Pick<AttributeDispatchHooks, "accepts">> {
   sources: AttributeSource[];
   /** What the tags are applied to: of a `const`, its (first) declaration. */
   target: ts.Declaration;
@@ -309,8 +307,17 @@ export interface JSDocSources extends Required<
   appliedTagNames(expansion: AttributeExpansion): readonly string[];
 }
 
-/** Reports the tags that run nothing, so call it once for each node. */
-export function jsDocSources(ctx: MacroContextImpl, node: ts.Node): JSDocSources | undefined {
+/**
+ * Reports the tags that run nothing, so call it once for each node.
+ *
+ * What one of `decorators` runs, a tag doesn't run again: `/** @reflect so that
+ * the form can list its fields *\/` above `@reflect` documents it.
+ */
+export function jsDocSources(
+  ctx: MacroContextImpl,
+  node: ts.Node,
+  decorators: readonly AttributeSource[] = []
+): JSDocSources | undefined {
   if (isInOptedOutScope(ctx.sourceFile, node, globalResolutionScope, "macros")) {
     return undefined;
   }
@@ -337,6 +344,9 @@ export function jsDocSources(ctx: MacroContextImpl, node: ts.Node): JSDocSources
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
   // A derive that did not apply used no import.
   const inactiveDerives = new Set<string>();
+  const derivedByDecorator = new Set(
+    decorators.flatMap((d) => (d.isDerive ? d.args.filter(ts.isIdentifier) : [])).map((a) => a.text)
+  );
   for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
@@ -345,6 +355,7 @@ export function jsDocSources(ctx: MacroContextImpl, node: ts.Node): JSDocSources
     if (!isJSDocTagAtLineStart(tag)) continue;
 
     let args: ts.Expression[];
+    let macro: AttributeMacro | undefined;
     let prose: boolean | undefined;
     const isDerive = isDeriveName(macroName);
     if (isDerive) {
@@ -369,6 +380,7 @@ export function jsDocSources(ctx: MacroContextImpl, node: ts.Node): JSDocSources
         // Documentation of a derive (prose after the list, on a const) too.
         reportInactiveJSDocDerive(ctx, tag, inactive);
       }
+      args = args.filter((a) => !ts.isIdentifier(a) || !derivedByDecorator.has(a.text));
       if (args.length === 0) continue;
     } else {
       // An enum carries no other macro tag.
@@ -382,8 +394,31 @@ export function jsDocSources(ctx: MacroContextImpl, node: ts.Node): JSDocSources
       const literals = literalTagArgs(ctx, tag, macroName);
       if (!literals) continue;
       args = literals;
+      macro = lookupMacroByName(ctx.sourceFile, macroName, "attribute") as
+        | AttributeMacro
+        | undefined;
+      if (
+        !macro &&
+        !(
+          OPTIONAL_PACKAGE_JSDOC_TAGS.has(macroName) &&
+          !isMacroNameRegistered(macroName, "attribute")
+        )
+      ) {
+        ctx.reportWarning(tag, `Unknown JSDoc macro tag @${tag.tagName.text}`);
+      }
+      if (macro && decorators.some((d) => d.macro === macro)) {
+        if (args.length > 0) {
+          const name = `@${tag.tagName.text}`;
+          ctx.reportWarning(
+            tag,
+            `${name}(...) is ignored here: the declaration has a ${name} decorator too, and only ` +
+              `that runs. Write both as tags, or both as decorators.`
+          );
+        }
+        continue;
+      }
     }
-    const source = { ...tagSource(ctx, tag, macroName, args, node), prose };
+    const source = { ...tagSource(ctx, tag, macroName, args, node), macro, prose };
     sources.push(source);
     tagOf.set(source, tag);
   }
@@ -392,30 +427,13 @@ export function jsDocSources(ctx: MacroContextImpl, node: ts.Node): JSDocSources
   return {
     sources,
     target: targetDecl,
-    resolve: (source) => {
-      const macro = lookupMacroByName(ctx.sourceFile, source.macroName, "attribute") as
-        | AttributeMacro
-        | undefined;
-      if (
-        !macro &&
-        !(
-          OPTIONAL_PACKAGE_JSDOC_TAGS.has(source.macroName) &&
-          !isMacroNameRegistered(source.macroName, "attribute")
-        )
-      ) {
-        ctx.reportWarning(
-          source.reportAt,
-          `Unknown JSDoc macro tag @${tagOf.get(source)!.tagName.text}`
-        );
-      }
-      return macro;
-    },
     // A function declaration only dispatches attribute macros that declare
     // "function" as a valid target (@extension, @tailrec); anything else
     // (`/** @typeclass */ function f`) is reported, not silently dropped.
     accepts: (source, macro, target) => {
-      if (ts.isFunctionDeclaration(target) && !macro.validTargets.includes("function")) {
-        reportUnsupportedOnFunction(ctx, tagOf.get(source)!);
+      const tag = tagOf.get(source);
+      if (tag && ts.isFunctionDeclaration(target) && !macro.validTargets.includes("function")) {
+        reportUnsupportedOnFunction(ctx, tag);
         return false;
       }
       return true;
@@ -439,13 +457,15 @@ export function tryExpandJSDocMacros(
    * the caller visits so macros inside them expand, as for a decorator, and
    * the names the applied tags spelled (`jsDocTagSpelledNames`).
    */
-  out?: JSDocExpansionOut
+  out?: JSDocExpansionOut,
+  /** The macro of a function's contract block, to run with those of the tags. */
+  block?: AttributeSource
 ): ts.Node | ts.Node[] | undefined {
   const tags = jsDocSources(ctx, node);
   if (!tags) return undefined;
-  const { sources, target, resolve, accepts } = tags;
+  const { sources, target, accepts } = tags;
   const expansion = expandAttributeSources(ctx, verbose, target, target, sources, {
-    resolve,
+    block,
     accepts,
     recordExpansion,
   });
@@ -455,6 +475,7 @@ export function tryExpandJSDocMacros(
   if (out) {
     out.visitExtras = expansion.visitExtras;
     out.appliedTagNames = tags.appliedTagNames(expansion);
+    out.ranBlock = expansion.ranBlock;
   }
   const wasExpanded = currentNode !== target || results.length > 0;
   if (!wasExpanded) {
