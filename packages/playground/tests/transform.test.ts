@@ -28,6 +28,17 @@ describe("playground transform", () => {
       expect(stats2).toContain("1 hits");
     });
 
+    it("reports nothing it can't know: there are no library types here", () => {
+      const opaque = (tag: string, value: string) =>
+        transform(
+          `import "typesugar";\n/** @opaque ${tag} */\nexport interface W { readonly value: ${value} }`,
+          { fileName: "opaque.ts" }
+        ).diagnostics.filter((d) => d.severity === "error");
+      expect(opaque("Map<string, Date>", "Map<string, Date>")).toEqual([]);
+      const [error] = opaque("{ a: string }", "number");
+      expect(error?.message).toContain("Write 'value: { a: string }'");
+    });
+
     it("should report errors for invalid syntax", () => {
       const result = transform(`const x: = ;`, { fileName: "invalid.ts" });
       expect(result.original).toBe(`const x: = ;`);

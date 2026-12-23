@@ -168,7 +168,7 @@ npx typesugar run src/script.ts --cache
 | `--no-cache`            | Disable disk cache                                                                         |
 | `--check=expanded`      | Type-check the expanded program; errors reported where written [build/check/watch]         |
 | `--strict`              | Alias of `--check=expanded`                                                                |
-| `--emit-expanded <dir>` | Also write the expanded text of every source file [build/check]                            |
+| `--emit-expanded <dir>` | Also write every source file's expanded text, as type-checked [build/check]                |
 | `--verbose`, `-v`       | Enable verbose logging                                                                     |
 | `--project`, `-p`       | Path to tsconfig.json                                                                      |
 

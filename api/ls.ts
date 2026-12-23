@@ -10,7 +10,7 @@
  *   POST /api/ls
  *   {
  *     method: "getDiagnostics" | "getCompletions" | "getQuickInfo" | "getDefinition" | "getSignatureHelp",
- *     code: string,         // transformed code (from /api/compile response)
+ *     code: string,         // type-checked code (`checked.code`, else `code`, of /api/compile)
  *     fileName: string,
  *     position?: number,    // for position-based queries
  *     sourceMap?: object,   // for diagnostic position filtering

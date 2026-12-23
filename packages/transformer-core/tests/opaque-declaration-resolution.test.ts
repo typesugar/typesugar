@@ -269,6 +269,7 @@ export const rn = n.map((x) => x + 1);
       "node_modules/bund/index.js": BUND_JS,
       "node_modules/bund/index.d.ts": `/** @opaque T | null */
 export interface Opt<T> { map<U>(f: (t: T) => U): Opt<U>; }
+/** @opaque-identity */
 export declare function Some<T>(t: T): Opt<T>;
 export declare function map<T, U>(o: Opt<T>, f: (t: T) => U): Opt<U>;
 export declare const None: Opt<never>;
@@ -286,6 +287,7 @@ export declare const None: Opt<never>;
       "node_modules/bund/index.js": BUND_JS,
       "node_modules/bund/index.d.ts": `/** @opaque T | null */
 interface Opt<T> { map<U>(f: (t: T) => U): Opt<U>; }
+/** @opaque-identity */
 declare function Some<T>(t: T): Opt<T>;
 declare function mapImpl<T, U>(o: Opt<T>, f: (t: T) => U): Opt<U>;
 declare const None: Opt<never>;
@@ -313,6 +315,7 @@ export { type Opt, Some, mapImpl as map, None };
       "node_modules/bund/dist/data/opt.js": BUND_JS,
       "node_modules/bund/dist/data/opt.d.ts": `/** @opaque T | null */
 export interface Opt<T> { map<U>(f: (t: T) => U): Opt<U>; }
+/** @opaque-identity */
 export declare function Some<T>(t: T): Opt<T>;
 export declare function map<T, U>(o: Opt<T>, f: (t: T) => U): Opt<U>;
 export declare const None: Opt<never>;
