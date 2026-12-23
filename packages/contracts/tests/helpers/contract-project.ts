@@ -91,8 +91,10 @@ export class ContractProject {
     const sources = this.sources((name) => name.endsWith(".ts") && !name.endsWith(".d.ts"));
     const out: Record<string, string> = {};
     const nameOf = (file: string): string => path.relative(this.dir, file);
-    const expanded = new Map(sources.map((f) => [f, this.transform(nameOf(f)).code]));
-    for (const [file, code] of expanded) {
+    const expanded = new Map<string, { readonly text: string }>();
+    for (const file of sources) {
+      const { code, checked } = this.pipeline.transform(file);
+      expanded.set(file, { text: checked?.code ?? code });
       out[nameOf(file).replace(/\.ts$/, ".js")] = ts.transpileModule(code, {
         compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
       }).outputText;
