@@ -14,6 +14,9 @@
 These are now errors: a rest that can't be matched (`[...a, ...b]`, `[a, ...Array(b)]`, `{ a, ...{ b } }`), an unsupported
 pattern in `.or()` or `.as()`, and a literal, regex or extractor in `.as()`, which was ignored.
 
+In `match: switch`, an unsupported part of a pattern (`case { a: 1 + 2 }`, `case { a, ...{ b } }`) is an error that names it. The first
+stopped the whole file with "Unhandled SyntaxKind"; the second compiled to invalid JavaScript.
+
 Other fixes:
 
 - The last arm can bind a name that the matched expression or an earlier arm uses. `match(find(x)).case(None).then("none").case(Some(x)).then(x)`

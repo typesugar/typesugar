@@ -551,7 +551,7 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
           return {
             kind: "unsupported",
             node: pattern,
-            reason: "an array pattern can have only one rest (`...name`)",
+            reason: "an array pattern has one rest element (`[first, ...middle, last]`)",
           };
         }
         hasRest = true;
