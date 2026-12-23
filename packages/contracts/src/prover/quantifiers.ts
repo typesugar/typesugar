@@ -95,13 +95,13 @@ function arrayIn(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
   if (isArray(type)) return type;
   const array = type.isIntersection() ? type.types.find(isArray) : undefined;
   if (!array) return undefined;
+  // By escapedName: `getPropertyOfType` doesn't find a symbol's (`[Symbol.iterator]`).
+  const own = new Set(checker.getPropertiesOfType(array).map((p) => p.escapedName));
   // `T & number[]`, with a type parameter, may be of a class.
   const onlyAdds = (t: ts.Type): boolean =>
     (t.flags & ts.TypeFlags.Object) !== 0 &&
     checker.getIndexInfosOfType(t).length === 0 &&
-    checker
-      .getPropertiesOfType(t)
-      .every((p) => p.name === "length" || !checker.getPropertyOfType(array, p.name));
+    checker.getPropertiesOfType(t).every((p) => p.name === "length" || !own.has(p.escapedName));
   return (type as ts.IntersectionType).types.every((t) => t === array || onlyAdds(t))
     ? array
     : undefined;

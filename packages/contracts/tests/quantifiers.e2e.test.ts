@@ -34,7 +34,10 @@ class Counts { all(xs: Vec<number, 2>): number { return xs.length; } }
 type Scores = Refined<readonly Positive[], "Scores">;
 /** @refinement $.length > 0 */
 type Loose = Refined<readonly Positive[], "Loose">;
-/** @frozen */
+/**
+ * @refinement $.length >= 0
+ * @frozen
+ */
 type Plain = readonly Positive[];
 `;
 
@@ -179,6 +182,18 @@ const KEPT: Record<string, [fn: string, breaks?: () => unknown[]]> = {
   ],
   "an array of a class that extends Array": [
     `(xs: List): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+  ],
+  "an array type with an iterator of its own": [
+    `(xs: number[] & { [Symbol.iterator](): IterableIterator<number> }): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+    () => [Object.assign([1], { *[Symbol.iterator]() { yield -1; } })], // prettier-ignore
+  ],
+  "an array that may be of any class": [
+    `<T extends object>(xs: T & number[]): number { requires: { forall(xs, (x) => x > 0); } for (const x of xs) { assert: { x > 0; } } return 1; }`,
+    () => [Object.assign([1], { *[Symbol.iterator]() { yield -1; } })], // prettier-ignore
+  ],
+  "a Vec with other elements in its type too": [
+    `(xs: Vec<Positive, 1> & { readonly [i: number]: number }): number { assert: { forall(xs, (x) => x > 0); } return 1; }`,
+    () => [[-1]],
   ],
   "a let element once it is assigned": [
     `(xs: number[]): number { requires: { forall(xs, (x) => x > 0); } for (let x of xs) { x = -1; assert: { x > 0; } } return 1; }`,
