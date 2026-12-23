@@ -15,6 +15,7 @@ import { fileURLToPath } from "url";
 // The transformer is a sibling workspace package (not a dependency of
 // contracts); import its pipeline from source, as contracts-e2e does.
 import { TransformationPipeline } from "../../../transformer/src/pipeline.js";
+import { emitExpandedDeclarations } from "../../../transformer/src/declarations.js";
 import "@typesugar/contracts/macros";
 import * as contracts from "@typesugar/contracts";
 import * as typeSystem from "@typesugar/type-system";
@@ -54,6 +55,12 @@ export class ContractProject {
     }
   }
 
+  private sources(isWanted: (name: string) => boolean): string[] {
+    return Object.keys(this.files)
+      .filter(isWanted)
+      .map((rel) => path.join(this.dir, rel));
+  }
+
   /** The pipeline for the configuration that is set now. */
   private get pipeline(): TransformationPipeline {
     const { mode, proveAtCompileTime, strip } = contracts.getContractConfig();
@@ -62,7 +69,7 @@ export class ContractProject {
     if (!pipeline) {
       pipeline = new TransformationPipeline(
         this.options,
-        Object.keys(this.files).map((r) => path.join(this.dir, r)),
+        this.sources((name) => /\.tsx?$/.test(name)),
         { cacheDir: false }
       );
       this.pipelines.set(key, pipeline);
@@ -79,19 +86,44 @@ export class ContractProject {
     return { code: result.code, errors: of("error"), warnings: of("warning") };
   }
 
+  /** What a package made of these sources publishes: a `.js` and a `.d.ts` for each. */
+  build(): Record<string, string> {
+    const sources = this.sources((name) => name.endsWith(".ts") && !name.endsWith(".d.ts"));
+    const out: Record<string, string> = {};
+    const nameOf = (file: string): string => path.relative(this.dir, file);
+    const expanded = new Map<string, { readonly text: string }>();
+    for (const file of sources) {
+      const { code, checked } = this.pipeline.transform(file);
+      expanded.set(file, { text: checked?.code ?? code });
+      out[nameOf(file).replace(/\.ts$/, ".js")] = ts.transpileModule(code, {
+        compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+      }).outputText;
+    }
+    emitExpandedDeclarations({
+      rootNames: sources,
+      options: this.options,
+      host: ts.createCompilerHost(this.options),
+      expanded,
+      writeFile: (name, text) => {
+        out[nameOf(name)] = text;
+      },
+    });
+    return out;
+  }
+
   /** Transform, transpile to CommonJS and evaluate against the real runtimes. */
   load(rel: string): Record<string, any> {
-    const js = ts.transpileModule(this.transform(rel).code, {
+    const code = rel.endsWith(".js") ? this.files[rel] : this.transform(rel).code;
+    const js = ts.transpileModule(code, {
       compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
     }).outputText;
     const exports: Record<string, any> = {};
     const req = (id: string): unknown => {
       if (id === "@typesugar/contracts") return contracts;
       if (id === "@typesugar/type-system") return typeSystem;
-      const local = path.posix.normalize(
-        path.posix.join(path.posix.dirname(rel), id.replace(/\.js$/, ".ts"))
-      );
-      return local in this.files ? this.load(local) : {};
+      const named = path.posix.normalize(path.posix.join(path.posix.dirname(rel), id));
+      const local = [named, named.replace(/\.js$/, ".ts")].find((name) => name in this.files);
+      return local ? this.load(local) : {};
     };
     new Function("require", "exports", "module", js)(req, exports, { exports });
     return exports;

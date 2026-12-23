@@ -45,8 +45,10 @@ export type ProofStrategy = "constant" | "type" | "algebra" | "linear";
  *   nothing has assigned since.
  * - `object-state`: a property or element, read again with nothing in between
  *   that could change it.
+ * - `callee-ensures`: what a function called earlier in the body promises. Its
+ *   check ran, or was proven, in the build that made the function.
  */
-export type FactSource = "refined-parameter" | "body" | "object-state";
+export type FactSource = "refined-parameter" | "body" | "object-state" | "callee-ensures";
 
 /**
  * What kind of value a variable or property holds. The order rules hold for

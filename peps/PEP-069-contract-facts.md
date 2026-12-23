@@ -1,6 +1,6 @@
 # PEP-069: Contract Facts Beyond Parameter Types
 
-**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 3 implemented
+**Status:** Accepted (D1–D6 decided 2026-12-20); Waves 1 to 4 implemented
 **Date:** 2026-12-20
 **Author:** Claude (with Dean Povey)
 **Related:** [Design by Contract guide](../docs/guides/contracts.md),
@@ -153,14 +153,14 @@ time but never becomes a fact (Wave 3).
 Removing a check trusts everything the proof used. Today the trust is implicit. Each fact gets a
 `source`, carried through `ProofStep.usedFacts` (`prover/certificate.ts`):
 
-| Source                    | Trusted to hold because                                                                                                                            | Fails when                                                                                                                                  |
-| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `refined-parameter`       | the value was built by a checked constructor or `unsafeRefine`, and cannot have changed since: it is a primitive, or its type is `@frozen` (below) | one of the unchecked routes below was used, a constructor of a `@frozen` type does not freeze, or a JavaScript caller passes it             |
-| `object-state` (Wave 3)   | reading a property or element twice with no effect in between gives the same value                                                                 | the property is a getter behind a plain-looking type, or the object is a `Proxy`                                                            |
-| `body` (Wave 3)           | control flow or a check that ran, about stable names only                                                                                          | never, if the prover is right                                                                                                               |
-| `callee-ensures` (Wave 4) | the callee's check is emitted or proven                                                                                                            | the callee is replaced at run time (a patched static method, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies |
-| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                                                                                                                | the rule is unsound                                                                                                                         |
-| `plugin:<name>`           | a `registerProverPlugin` prover                                                                                                                    | the plugin is unsound                                                                                                                       |
+| Source                    | Trusted to hold because                                                                                                                            | Fails when                                                                                                                                                    |
+| ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `refined-parameter`       | the value was built by a checked constructor or `unsafeRefine`, and cannot have changed since: it is a primitive, or its type is `@frozen` (below) | one of the unchecked routes below was used, a constructor of a `@frozen` type does not freeze, or a JavaScript caller passes it                               |
+| `object-state` (Wave 3)   | reading a property or element twice with no effect in between gives the same value                                                                 | the property is a getter behind a plain-looking type, or the object is a `Proxy`                                                                              |
+| `body` (Wave 3)           | control flow or a check that ran, about stable names only                                                                                          | never, if the prover is right                                                                                                                                 |
+| `callee-ensures` (Wave 4) | the callee's check is emitted or proven                                                                                                            | the callee is replaced at run time (a static method patched from a third file, a module mock), an assumption its own proof used is wrong, or the `.d.ts` lies |
+| `custom-rule:<name>`      | a rule from `registerAlgebraicRule`                                                                                                                | the rule is unsound                                                                                                                                           |
+| `plugin:<name>`           | a `registerProverPlugin` prover                                                                                                                    | the plugin is unsound                                                                                                                                         |
 
 A fact about a property or an element carries `object-state` as well as the source it came from.
 
@@ -436,6 +436,57 @@ the checker, so a renamed import keeps them, and parses them the way `@refinemen
 **Methods.** Functions and static methods only. An instance method can be overridden by a subclass
 with a weaker `ensures`, so its summary is unsound without behavioural-subtyping rules; that is a
 follow-up.
+
+**Decided while building.** The text above leaves these open. Each choice keeps a check where it could
+otherwise be removed wrongly.
+
+_Which functions have a summary._
+
+- Functions declared at the top of a module, and static methods of classes declared there. Not a nested
+  function, and not one written in JavaScript.
+- Nothing else may have changed the function: no assignment to its name, or to the static method, in its own
+  file or the caller's, found by name; no `eval` in either; no decorator or macro on it but `@contract` and
+  `@pure`; no static member with a computed name in the class. Overloads are fine in source. In a `.d.ts` they
+  give nothing, because nothing says which of them the tags are about.
+- A summary takes a condition whole or not at all: `result >= 0 && result < LIMIT` gives nothing, since a module
+  constant is not something a caller may see. A parameter with the name of a global gives nothing either.
+- No function in a file that activates or declares a typeclass with operators, or that contains the text
+  `no typesugar` (an opt-out).
+- A call in the function's own file may be replaced by a copy of the body without its checks, when an argument is
+  an instance the transformer can read. It goes by the argument, whatever the parameter's type, and takes any `const`
+  with a generic type for one. So such a call gives nothing when an argument names an object literal, or is a
+  property or a call without arguments that isn't a primitive, or when a parameter's default is a call
+  (`= implicit()`). [#210](https://github.com/typesugar/typesugar/pull/210) turns those copies into calls again, and
+  then this rule can go.
+- A function that its own file replaces (`K.m = traced(K.m)`) gets no tags in the `.d.ts`: a consumer can't see the
+  assignment.
+
+_At the call._
+
+- An argument has its declared type. A type TypeScript narrowed on the way to the call may be out of date.
+- **Recursion.** A call gives nothing if the callee can call the caller again, directly or through other functions
+  with summaries. This also covers the case where the callee's check is emitted. It is stricter than needed: a promise about a
+  call that has returned could be used, by induction on the depth of the calls.
+- A build that strips postconditions uses no summary of its own functions, even of one it could prove. Its
+  `.d.ts` still says `proven` where that holds.
+
+_Packages._ The program's own package is the one whose `package.json` is nearest to the caller. Another
+package's function gives facts only through its `.d.ts`, even where the program reads its source: that source
+is built with settings of its own. `@contractStatus` counts conditions callers can't use too. The assumptions
+follow `checked` as well as `proven`, since some of its conditions may be proven. Tags are ignored, with no error, when there is
+not exactly one status, when a word of it is unknown, or, one condition at a time, when the text can't be read.
+A condition whose text a comment can't carry (a backtick, `@`, `*/`, a line break) is not written.
+
+_Rebuilds._ The macros record which files used a promise from another file (`cross-file-facts.ts` in
+`@typesugar/core`).
+
+- The pipeline (bundler plugins, the editor) adds the declaration files such a file imports to its dependencies,
+  and checks that the program it used is up to date. The key of the disk cache includes the contracts settings.
+- `typesugar watch` emits such a file again when anything it imports, directly or not, has changed. With
+  `incremental` or `composite`, its first cycle emits every file, because `.tsbuildinfo` doesn't say which files
+  relied on what.
+- A ts-patched `tsc` that keeps its output (`--incremental`, `composite`, `--watch`, `--build`) can do neither. It uses
+  only the promises of functions in the caller's own file.
 
 ### Wave 5: `forall` and `exists`
 

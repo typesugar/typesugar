@@ -41,7 +41,8 @@ Without the `@typesugar/contracts/syntax` import, `requires:` and `ensures:` are
 labels: the checks don't run, and the compiler only warns (TS9224).
 
 `assert:` checks a condition at one point of the body, in any of its blocks. With `proveAtCompileTime` on, a
-check that follows from the parameter types, or from the branches and checks before it, leaves no code.
+check that follows from the parameter types, from the branches and checks before it, or from
+what a called function's `ensures:` promises, leaves no code.
 
 Conditions must be pure: one that assigns, or calls a function not marked `@pure`, is a compile error.
 

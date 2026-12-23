@@ -35,11 +35,28 @@ export function hasJsDocTag(declaration: ts.Node, name: string): boolean {
  */
 export function withJsDocTag<T extends ts.Node>(node: T, target: ts.Node, tag: string): T {
   const original = ts.getOriginalNode(target);
-  const synthetic = isSyntheticNode(original);
   const name = tag.replace(/^@/, "").split(/\s/, 1)[0];
-  if (!synthetic && hasJsDocTag(original, name)) return node;
+  if (!isSyntheticNode(original) && hasJsDocTag(original, name)) return node;
+  return withJsDocTags(node, target, [tag]);
+}
 
-  const text = synthetic ? undefined : original.getSourceFile().text;
+/** {@link withJsDocTag} for several tags, added whatever the block already says. */
+export function withJsDocTags<T extends ts.Node>(
+  node: T,
+  target: ts.Node,
+  tags: readonly string[]
+): T {
+  const rewritten = ts.getSyntheticLeadingComments(node);
+  const last = rewritten?.at(-1);
+  if (last?.text.startsWith("*\n")) {
+    // A macro before this one has already added its own (`@pure @contract`).
+    const text = last.text.trimEnd() + tags.map((tag) => `\n * ${tag}`).join("") + "\n ";
+    ts.setSyntheticLeadingComments(node, [...rewritten!.slice(0, -1), { ...last, text }]);
+    return node;
+  }
+
+  const original = ts.getOriginalNode(target);
+  const text = isSyntheticNode(original) ? undefined : original.getSourceFile().text;
   const ranges = (text !== undefined && ts.getLeadingCommentRanges(text, original.pos)) || [];
   let jsDocIndex = -1;
   ranges.forEach((r, i) => {
@@ -57,7 +74,7 @@ export function withJsDocTag<T extends ts.Node>(node: T, target: ts.Node, tag: s
     while (lines.length > 0 && lines[0].trim() === "") lines.shift();
     while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
   }
-  lines.push(tag);
+  lines.push(...tags);
 
   ts.setEmitFlags(node, ts.EmitFlags.NoLeadingComments);
   for (const r of ranges.filter((_, i) => i !== jsDocIndex)) {

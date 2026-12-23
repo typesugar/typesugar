@@ -247,7 +247,7 @@ export {
 } from "./derive-activation.js";
 
 // JSDoc tags left behind by an attribute macro
-export { hasJsDocTag, withJsDocTag } from "./jsdoc-tags.js";
+export { hasJsDocTag, withJsDocTag, withJsDocTags } from "./jsdoc-tags.js";
 
 // What an assignment, `++` or loop header writes to
 export {
@@ -279,7 +279,17 @@ export {
   type UncheckedRouteRecord,
   type TrustedFact,
   type ReportSite,
+  trustedCallee,
+  type TrustedCallee,
 } from "./contracts-report.js";
+
+// Facts one file is expanded with from another, for a host that keeps output
+export {
+  followCrossFileFacts,
+  canUseCrossFileFacts,
+  recordCrossFileFact,
+  crossFileFactsUsedIn,
+} from "./cross-file-facts.js";
 
 // Receiver vs. an extension function's first parameter (transformer + suppression)
 export {

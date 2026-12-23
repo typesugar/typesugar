@@ -19,6 +19,17 @@ export interface ReportSite {
   readonly length: number;
 }
 
+/** The function whose `ensures` a proof relied on. */
+export interface TrustedCallee {
+  readonly name: string;
+  /** Set when it is another package's, known by its `.d.ts`. */
+  readonly package?: string;
+  /** Was its condition proven, or is it checked at run time? Unset when not known. */
+  readonly status?: "proven" | "checked";
+  /** The sources of the facts its own proof used, but for `body`. */
+  readonly assumes?: readonly string[];
+}
+
 /** One thing a proof relied on. */
 export interface TrustedFact {
   /** `refined-parameter`, `custom-rule:<name>`, `plugin:<name>`, ... */
@@ -27,6 +38,15 @@ export interface TrustedFact {
   readonly variable?: string;
   readonly type?: string;
   readonly predicate?: string;
+  /** For `callee-ensures`. */
+  readonly callee?: TrustedCallee & {
+    /**
+     * Where its condition is written in this program. The function may be
+     * expanded after its caller, so {@link contractsReportFor} looks up what
+     * became of the condition, and leaves this out.
+     */
+    readonly condition?: { readonly file: string; readonly start: number };
+  };
 }
 
 /** One contract condition, and what became of its check. */
@@ -102,7 +122,50 @@ export function contractsReportFor(program: ts.Program): ContractsReport {
           : 1
     );
   return {
-    conditions: inOrder(store?.conditions.values()),
+    conditions: inOrder(store?.conditions.values()).map((c) => ({
+      ...c,
+      trusts: c.trusts.map((fact) => ({
+        ...fact,
+        ...(fact.callee && { callee: trustedCallee(program, fact.callee) }),
+      })),
+    })),
     uncheckedRoutes: inOrder(store?.uncheckedRoutes.values()),
+  };
+}
+
+/**
+ * `callee` with what became of its condition in this program, as far as it has
+ * been expanded.
+ */
+export function trustedCallee(
+  program: ts.Program,
+  { condition, ...callee }: NonNullable<TrustedFact["callee"]>
+): TrustedCallee {
+  if (!condition) return callee;
+  const records = [...(stores().get(program)?.conditions.values() ?? [])];
+  const assumes = new Set<string>();
+  const seen = new Set<string>();
+  /** Undefined when nothing is recorded there. */
+  const statusAt = (at: { file: string; start: number }): TrustedCallee["status"] => {
+    const key = `${at.file}\0${at.start}`;
+    const found = records.filter(
+      (r) => r.kind === "ensures" && r.file.fileName === at.file && r.start === at.start
+    );
+    if (found.length === 0) return undefined;
+    if (found.some((r) => r.outcome !== "removed")) return "checked";
+    if (seen.has(key)) return "proven";
+    seen.add(key);
+    for (const { source, callee: inner } of found.flatMap((r) => r.trusts)) {
+      if (source !== "body") assumes.add(source);
+      for (const word of inner?.assumes ?? []) assumes.add(word);
+      if (inner?.condition) statusAt(inner.condition);
+    }
+    return "proven";
+  };
+  const status = statusAt(condition);
+  return {
+    ...callee,
+    ...(status && { status }),
+    ...(status === "proven" && { assumes: [...assumes].sort() }),
   };
 }

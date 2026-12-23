@@ -38,6 +38,7 @@ import {
   captureMacroReferencedImports,
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
+import { CrossFileEmitter } from "./cross-file-emit.js";
 import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
 import {
   collectDiagnosticSets,
@@ -1351,6 +1352,7 @@ function watch(options: CliOptions): void {
   const macroReferenced = new Map<string, ReadonlySet<string>>();
   let printedTs: ts.Diagnostic[] = [];
   const expandedSources = new Map<string, ExpandedCheckFile>();
+  const crossFileEmitter = new CrossFileEmitter();
   const expandedMode = options.check === "expanded";
   // The macro transformer of the current program (the expanded check runs it).
   let currentTransformerFactory: ts.TransformerFactory<ts.SourceFile> | undefined;
@@ -1569,6 +1571,7 @@ function watch(options: CliOptions): void {
       const transformers: ts.CustomTransformers = {
         ...customTransformers,
         before: [
+          crossFileEmitter.note,
           forgetExpansion,
           transformerFactory,
           captureExpandedSource(program, expandedSources),
@@ -1578,23 +1581,17 @@ function watch(options: CliOptions): void {
           ...(customTransformers?.before ?? []),
         ],
       };
-      const result = origEmit(
-        targetSourceFile,
-        writeFile,
-        cancellationToken,
-        emitOnlyDtsFiles,
-        transformers
-      );
-      // Those that TypeScript didn't pick (module-graph.ts).
-      if (!targetSourceFile && !emitOnlyDtsFiles && !result.emitSkipped) {
-        for (const fileName of [...toEmitAgain]) {
-          const sourceFile = program.getSourceFile(fileName);
-          if (sourceFile) {
-            program.emit(sourceFile, writeFile, cancellationToken, false, transformers);
-          }
-          toEmitAgain.delete(fileName);
-        }
-      }
+      const emit = (target?: ts.SourceFile): ts.EmitResult =>
+        origEmit(target, writeFile, cancellationToken, emitOnlyDtsFiles, transformers);
+      const { incremental, composite } = program.getCompilerOptions();
+      const result = targetSourceFile
+        ? emit(targetSourceFile)
+        : crossFileEmitter.emit(
+            builderProgram,
+            emit,
+            !!(incremental || composite) && !!typesugarConfig.get("contracts.proveAtCompileTime"),
+            toEmitAgain
+          );
       // Macro diagnostics never reach `result.diagnostics` (TS drops what a
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the
