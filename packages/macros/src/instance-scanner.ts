@@ -19,6 +19,7 @@
 import * as ts from "typescript";
 import {
   parseTypeInstantiation,
+  splitTopLevelTypeArgs,
   getOrCreateWeak,
   globalRegistry,
   isJSDocTagAtLineStart,
@@ -62,6 +63,12 @@ export interface ScannedInstance {
   forTypeString: string;
   /** The resolved ts.Type for the instance's type parameter, if available */
   forType?: ts.Type;
+  /**
+   * The arguments an `@impl TC<A, B>` tag names, one by one: `forType` has
+   * only a tag's single argument. `type` is undefined for one the checker
+   * can't look up from text.
+   */
+  tagArguments?: readonly { text: string; type?: ts.Type }[];
   /** Export name of the instance variable */
   exportName: string;
   /** Resolved file path of the source module */
@@ -910,12 +917,19 @@ export class InstanceScanner {
         }
         return "skipped";
       }
+      const forType = resolveTypeString(typeChecker, parsed.args, node, this.checkerFailed);
       return {
         typeclassName: tc.name,
         typeclass: tc.symbol,
         typeclassModule: tc.module,
         forTypeString: parsed.args,
-        forType: resolveTypeString(typeChecker, parsed.args, node, this.checkerFailed),
+        forType,
+        tagArguments: forType
+          ? undefined
+          : splitTopLevelTypeArgs(parsed.args).map((text) => ({
+              text,
+              type: resolveTypeString(typeChecker, text, node),
+            })),
         exportName,
         sourceModule: resolvedPath,
         detectedVia: "impl-tag",

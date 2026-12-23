@@ -1464,28 +1464,110 @@ function filterMatches(
 }
 
 /**
- * The in-scope instance of `tc` that TypeScript accepts where a `wanted` is
- * asked for, among the instances {@link resolveInstance} can't compare: the
- * scanner has no single type for `@impl Conv<number, string>`. Undefined when
- * there is none, `"ambiguous"` (reported) when there are two.
+ * The types a typeclass is applied to in `type` (`number` in `Show<number>`,
+ * `A[]` in `ShowList<A>` for `type ShowList<A> = Show<A[]>`). None when the
+ * checker has no such type (`Show` is imported from a module the host can't
+ * resolve).
+ */
+export function typeclassArguments(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  typeclass: TypeclassRef
+): readonly ts.Type[] {
+  if (type.aliasSymbol && type.aliasSymbol === typeclass.symbol) {
+    return type.aliasTypeArguments ?? [];
+  }
+  return typeclass.symbol && type.symbol === typeclass.symbol && isTypeReference(type)
+    ? checker.getTypeArguments(type).slice(0, type.target.typeParameters?.length)
+    : [];
+}
+
+/** Is `type` an instantiation of a generic interface, class, array or tuple? */
+export function isTypeReference(type: ts.Type): type is ts.TypeReference {
+  return (
+    (type.flags & ts.TypeFlags.Object) !== 0 &&
+    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0
+  );
+}
+
+/**
+ * Whether two typeclass arguments are the same type.
+ * By identity, not assignability: the checker interns primitives, unions and
+ * instantiations of one generic, so the same type is the same object. Type
+ * references (`Array<T>`) and unions are compared member by member, in case
+ * the checker built an equal one twice. Assignability both ways would equate
+ * an enum with `number` and two interfaces of one shape (`Point`, `Vec2`),
+ * passing one type's instance where another's was asked for.
+ */
+export function sameTypeArgument(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type,
+  depth = 0
+): boolean {
+  if (a === b) return true;
+  if (depth > 8) return false;
+  if (a.isUnion() && b.isUnion()) {
+    return (
+      a.types.length === b.types.length &&
+      a.types.every((m) => b.types.some((n) => sameTypeArgument(checker, m, n, depth + 1)))
+    );
+  }
+  if (isTypeReference(a) && isTypeReference(b)) {
+    if (a.target !== b.target) return false;
+    const xa = checker.getTypeArguments(a);
+    const xb = checker.getTypeArguments(b);
+    return (
+      xa.length === xb.length && xa.every((t, i) => sameTypeArgument(checker, t, xb[i], depth + 1))
+    );
+  }
+  return false;
+}
+
+/**
+ * The in-scope instance of `tc` applied to `wanted` (undefined: any type),
+ * among the instances {@link resolveInstance} can't compare: the scanner has
+ * no single type for `@impl Conv<number, string>`. Undefined when there is
+ * none, `"ambiguous"` (reported) when there are two.
+ *
+ * An instance's arguments are compared by {@link sameTypeArgument}, as its
+ * annotation has them, else as its tag names them. Only a tag's argument that
+ * has no type the checker can give is compared by its text.
  *
  * Shape (CLAUDE.md "Resolving things a macro just generated"): through
  * {@link findScannedInScope}, which reads the live same-pass table too.
  */
-export function findInstanceAcceptedAs(
+export function findInstanceForArguments(
   ctx: MacroContext,
   tc: TypeclassRef,
-  wanted: ts.Type,
+  wanted: readonly (ts.Type | undefined)[],
   at: ts.Node
 ): ts.Expression | "ambiguous" | undefined {
   const checker = ctx.typeChecker;
-  const hit = findScannedInScope(ctx, ({ forType, origin, ...inst }) => {
-    if (forType || !origin || isSyntheticNode(origin) || !isSameTypeclass(inst, tc)) return false;
-    const type = checker.getTypeAtLocation(origin);
-    return !(type.flags & ts.TypeFlags.Any) && checker.isTypeAssignableTo(type, wanted);
-  });
+  const find = (types: readonly (ts.Type | undefined)[]) =>
+    findScannedInScope(ctx, (inst) => {
+      const { forType, origin, tagArguments } = inst;
+      if (forType || !isSameTypeclass(inst, tc) || tagArguments?.length !== types.length) {
+        return false;
+      }
+      const annotated =
+        origin && !isSyntheticNode(origin)
+          ? typeclassArguments(checker, checker.getTypeAtLocation(origin), tc)
+          : [];
+      return types.every((type, i) => {
+        if (!type) return true;
+        const own = annotated[i] ?? tagArguments[i].type;
+        return own
+          ? sameTypeArgument(checker, own, type)
+          : tagArguments[i].text === checker.typeToString(type);
+      });
+    });
+  // A literal argument infers a literal type, which instances rarely name.
+  const widened = wanted.map((t) => t && checker.getBaseTypeOfLiteralType(t));
+  const hit = find(wanted) ?? (widened.some((t, i) => t !== wanted[i]) ? find(widened) : undefined);
   if (isAmbiguous(hit)) {
-    reportAmbiguousScopeHits(ctx, at, tc.name, checker.typeToString(wanted), hit.ambiguous);
+    const names = wanted.map((t) => (t ? checker.typeToString(t) : "unknown"));
+    reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
     return "ambiguous";
   }
   // Another module's non-exported instance can't be named from here.

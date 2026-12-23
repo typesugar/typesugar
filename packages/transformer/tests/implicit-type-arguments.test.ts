@@ -160,6 +160,115 @@ export const r = [s, conv<number, boolean>(1), both<number, string, boolean>(2)]
     expect(r).toEqual(["text:1", true, ["text:2", true]]);
   });
 
+  const CONV = `${HEAD}interface Conv<A, B> { conv(a: A): B }
+function conv<A, B>(a: A, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+`;
+
+  it("two type parameters: types of one shape, a subtype and an enum are told apart", () => {
+    const r = results(`${CONV}
+interface Point { x: number } interface Vec { x: number } interface Vec3 extends Vec { z: number }
+enum Color { Red }
+/** @impl Conv<Point, string> */
+export const point: Conv<Point, string> = { conv: (a) => "point" + a.x };
+/** @impl Conv<Vec, string> */
+export const vec: Conv<Vec, string> = { conv: (a) => "vec" + a.x };
+/** @impl Conv<Vec3, string> */
+export const vec3: Conv<Vec3, string> = { conv: (a) => "vec3" + a.z };
+/** @impl Conv<number, string> */
+export const num: Conv<number, string> = { conv: (a) => "num" + a };
+/** @impl Conv<Color, string> */
+export const color: Conv<Color, string> = { conv: (a) => "color" + a };
+export const r = [
+  conv<Point, string>({ x: 1 }), conv<Vec, string>({ x: 2 }), conv<Vec3, string>({ x: 3, z: 4 }),
+  conv<Color, string>(Color.Red), conv<number, string>(5),
+];
+`);
+    expect(r).toEqual(["point1", "vec2", "vec34", "color0", "num5"]);
+  });
+
+  it("two type parameters: a local instance for another type doesn't hide the imported one", () => {
+    const r = results(
+      `import { implicit } from "typesugar";
+import type { Conv, Point } from "./point";
+import "./point";
+interface Vec { x: number }
+/** @impl Conv<Vec, string> */
+export const vec: Conv<Vec, string> = { conv: (a) => "vec" + a.x };
+function conv<A, B>(a: A, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+const p: Point = { x: 1 };
+export const r = conv<Point, string>(p);
+`,
+      {
+        "point.ts": `export interface Conv<A, B> { conv(a: A): B }
+export interface Point { x: number }
+/** @impl Conv<Point, string> */
+export const point: Conv<Point, string> = { conv: (a) => "point" + a.x };
+`,
+      }
+    );
+    expect(r).toBe("point1");
+  });
+
+  it.each([
+    ["a type of the same shape", "interface Wanted { x: number } interface Given { x: number }"],
+    ["a subtype", "interface Wanted { x: number } interface Given extends Wanted { y: number }"],
+  ])("two type parameters: an instance for %s isn't used", (_what, types) => {
+    const t = transform({
+      "main.ts": `${CONV}${types}
+/** @impl Conv<Given, string> */
+export const given: Conv<Given, string> = { conv: (a) => "given" + a.x };
+const w: Wanted = { x: 1 };
+export const r = conv<Wanted, string>(w);
+`,
+    });
+    expect(t.errors.join("\n")).toContain("No instance found for `Conv<Wanted>`");
+  });
+
+  it("two type parameters, for a typeclass the host can't resolve", () => {
+    const head = `import { implicit } from "typesugar";
+import type { Conv } from "not-installed";
+function conv<A, B>(a: A, C: Conv<A, B> = implicit()): B { return C.conv(a); }
+/** @impl Conv<string, number> */
+export const length = { conv: (a: string) => a.length };
+`;
+    const call = `export const r = conv<number, string>(1);\n`;
+    const text = `/** @impl Conv<number, string> */\nexport const text`;
+    const body = `{ conv: (a: number) => "text:" + a };\n`;
+    expect(results(`${head}${text} = ${body}${call}`)).toBe("text:1");
+    expect(results(`${head}${text}: Conv<number, string> = ${body}${call}`)).toBe("text:1");
+    const t = transform({ "main.ts": head + call });
+    expect(t.errors.join("\n")).toContain("No instance found for `Conv<number>`");
+  });
+
+  it("two type parameters, one of which the call doesn't fix", () => {
+    const r = results(`${HEAD}
+interface Iso<A, B> { to(a: A): B; from(b: B): A }
+/** @impl Iso<number, string> */
+export const iso: Iso<number, string> = { to: (a) => "i" + a, from: (b) => Number(b.slice(1)) };
+function round<A, B>(a: A, I: Iso<A, B> = implicit()): A { return I.from(I.to(a)); }
+const n: number = 2;
+export const r = [round(3), round(n), round.call(null, 7)];
+`);
+    expect(r).toEqual([3, 2, 7]);
+  });
+
+  it("two type parameters: a value of type unknown takes no other type's instance", () => {
+    const t = transform({
+      "main.ts": `${CONV}
+/** @impl Conv<number, string> */
+export const num: Conv<number, string> = { conv: (a) => a.toFixed(1) };
+interface Rev<A, B> { rev(b: B): A }
+/** @impl Rev<string, number> */
+export const rev: Rev<string, number> = { rev: (b) => b.toFixed(1) };
+function back<A, B>(b: B, R: Rev<A, B> = implicit()): A { return R.rev(b); }
+const u: unknown = "x";
+export const r = [conv<unknown, string>(u), back<string, unknown>(u)];
+export const s: string = back(u);
+`,
+    });
+    expect(t.errors).toHaveLength(3);
+  });
+
   it("a typeclass over a generic type named without its arguments", () => {
     const r = results(`import { implicit } from "typesugar";
 interface Box<T> { value: T }
@@ -295,6 +404,24 @@ export const r = [wrap(1), wrap(2, { show: () => "mine" })];
     expect(r).toEqual(["num:1", "mine"]);
   });
 
+  it("a spread that may pass the instance itself, to a function that could be specialized", () => {
+    const r = results(`${HEAD}
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+const wrap = (...args: [number, Show<number>?]): string => f(...args);
+export const r = [wrap(1), wrap(2, { show: () => "mine" })];
+`);
+    expect(r).toEqual(["num:1", "mine"]);
+  });
+
+  it("an instance passed after a spread with an optional element", () => {
+    const r = results(`${HEAD}
+function f(a: number | undefined, S: Show<number> = implicit()): string { return S.show(a ?? 0); }
+const args: [number?] = [3];
+export const r = f(...args, { show: (a) => "mine:" + a });
+`);
+    expect(r).toBe("mine:3");
+  });
+
   it("a spread that leaves two or more parameters open is an error", () => {
     const t = transform({
       "main.ts": `${HEAD}
@@ -324,8 +451,13 @@ export const r = [f(1), g(2), outer(3), outer(4, { show: (a) => "mine:" + a })];
     ["an ambient const", "declare const implicit: <T>() => T;"],
     ["a function that calls it", "function implicit<T>(): T { return given<T>(); }"],
     ["a const that names it", "const implicit = given;"],
+    [
+      "a function that calls it through a namespace",
+      "function implicit<T>(): T { return sugar.implicit<T>(); }",
+    ],
   ])("%s is", (_what, declaration) => {
     const r = results(`import { implicit as given } from "typesugar";
+import * as sugar from "typesugar";
 import type { Show } from "./show";
 /** @impl Show<number> */
 export const showNumber: Show<number> = { show: (a) => "num:" + a };

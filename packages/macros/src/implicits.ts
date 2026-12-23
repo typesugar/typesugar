@@ -64,7 +64,10 @@ import {
   sameTypeclassRef,
   type TypeclassRef,
   buildInstanceReferenceAt,
-  findInstanceAcceptedAs,
+  findInstanceForArguments,
+  isTypeReference,
+  sameTypeArgument,
+  typeclassArguments,
 } from "./instance-resolver.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
@@ -97,8 +100,8 @@ export interface ImplicitScopeEntry {
   readonly typeclass: TypeclassRef;
   /** The parameter's typeclass argument (`A` in `S: Show<A>`), when the checker gave one. */
   readonly type?: ts.Type;
-  /** The parameter's whole type, when the checker gave one. */
-  readonly dictionary?: ts.Type;
+  /** The typeclass's other arguments (`B` in `Conv<A, B>`); undefined where one isn't known. */
+  readonly rest?: readonly (ts.Type | undefined)[];
   /** That argument as written: compared only when the checker gave no `type`. */
   readonly typeText: string;
   /** The parameter: a fill-in names it, and records it ({@link implicitFillInTarget}). */
@@ -187,12 +190,12 @@ export function buildImplicitScopeFromDecl(
     const written = ts.getParseTreeNode(param.type, ts.isTypeReferenceNode);
     if (checker && written) {
       const typeclass = typeclassRefFromTypeName(checker, written.typeName);
-      const type = declaredArgument(checker, written, typeclass);
+      const [type, ...rest] = declaredArguments(checker, written, typeclass);
       if (!type) continue;
       entries.push({
         typeclass,
         type,
-        dictionary: checker.getTypeFromTypeNode(written),
+        rest,
         typeText: checker.typeToString(type),
         param,
         name: param.name.text,
@@ -215,25 +218,6 @@ export function buildImplicitScopeFromDecl(
 }
 
 /**
- * The type a typeclass is applied to in `type` (`number` in `Show<number>`,
- * `A[]` in `ShowList<A>` for `type ShowList<A> = Show<A[]>`). Undefined when
- * the checker has no such type (`Show` is imported from a module the host
- * can't resolve).
- */
-function typeclassArgument(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  typeclass: TypeclassRef
-): ts.Type | undefined {
-  if (type.aliasSymbol && type.aliasSymbol === typeclass.symbol) {
-    return type.aliasTypeArguments?.[0];
-  }
-  return typeclass.symbol && type.symbol === typeclass.symbol && isTypeReference(type)
-    ? checker.getTypeArguments(type)[0]
-    : undefined;
-}
-
-/**
  * The type `node` denotes. A generic type named without its arguments, which
  * TypeScript has no type for, is its declared type: `Box` in `Functor<Box>`
  * stands for the constructor, as in an `@impl Functor<Box>` tag.
@@ -248,23 +232,20 @@ function typeOfArgument(checker: ts.TypeChecker, node: ts.TypeNode): ts.Type {
     : type;
 }
 
-/** {@link typeclassArgument} of a parameter's annotation as it is declared. */
-function declaredArgument(
+/** {@link typeclassArguments} of a parameter's annotation as it is declared. */
+function declaredArguments(
   checker: ts.TypeChecker,
   node: ts.TypeReferenceNode,
   typeclass: TypeclassRef
-): ts.Type | undefined {
-  const type = typeclassArgument(checker, checker.getTypeFromTypeNode(node), typeclass);
-  if (type && !(type.flags & ts.TypeFlags.Any)) return type;
-  const arg = node.typeArguments?.[0];
-  return arg ? typeOfArgument(checker, arg) : type;
-}
-
-function isTypeReference(type: ts.Type): type is ts.TypeReference {
-  return (
-    (type.flags & ts.TypeFlags.Object) !== 0 &&
-    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) !== 0
-  );
+): ts.Type[] {
+  const types = typeclassArguments(checker, checker.getTypeFromTypeNode(node), typeclass);
+  const written = node.typeArguments ?? [];
+  return Array.from({ length: Math.max(types.length, written.length) }, (_, i) => {
+    const type = types[i];
+    return written[i] && (!type || type.flags & ts.TypeFlags.Any)
+      ? typeOfArgument(checker, written[i])
+      : type;
+  });
 }
 
 /**
@@ -276,49 +257,22 @@ function isTypeReference(type: ts.Type): type is ts.TypeReference {
 function findInImplicitScope(
   checker: ts.TypeChecker,
   scope: ImplicitScope,
-  { typeclass, type, dictionary }: ImplicitRequest
+  { typeclass, type, rest }: ImplicitRequest
 ): ImplicitScopeEntry | undefined {
   for (let i = scope.entries.length - 1; i >= 0; i--) {
     const entry = scope.entries[i];
     if (!sameTypeclassRef(entry.typeclass, typeclass)) continue;
     const same = entry.type
-      ? sameImplicitType(checker, entry.type, type)
+      ? sameTypeArgument(checker, entry.type, type)
       : entry.typeText === checker.typeToString(type);
     // The typeclass's other arguments: `Conv<A, B>` is no `Conv<A, C>`.
-    const fits =
-      !entry.dictionary || !dictionary || checker.isTypeAssignableTo(entry.dictionary, dictionary);
+    const fits = rest.every((wanted, n) => {
+      const own = entry.rest?.[n];
+      return !wanted || !own || sameTypeArgument(checker, own, wanted);
+    });
     if (same && fits) return entry;
   }
   return undefined;
-}
-
-/**
- * Whether an enclosing parameter's type is the type a nested call asks for.
- * By identity, not assignability: the checker interns primitives, unions and
- * instantiations of one generic, so the same type is the same object. Type
- * references (`Array<T>`) and unions are compared member by member, in case
- * the checker built an equal one twice. Assignability both ways would equate
- * an enum with `number` and two interfaces of one shape (`Point`, `Vec2`),
- * passing one type's instance where another's was asked for.
- */
-function sameImplicitType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type, depth = 0): boolean {
-  if (a === b) return true;
-  if (depth > 8) return false;
-  if (a.isUnion() && b.isUnion()) {
-    return (
-      a.types.length === b.types.length &&
-      a.types.every((m) => b.types.some((n) => sameImplicitType(checker, m, n, depth + 1)))
-    );
-  }
-  if (isTypeReference(a) && isTypeReference(b)) {
-    if (a.target !== b.target) return false;
-    const xa = checker.getTypeArguments(a);
-    const xb = checker.getTypeArguments(b);
-    return (
-      xa.length === xb.length && xa.every((t, i) => sameImplicitType(checker, t, xb[i], depth + 1))
-    );
-  }
-  return false;
 }
 
 // ============================================================================
@@ -374,8 +328,8 @@ function bindTypeParameters(
 interface ImplicitRequest {
   readonly typeclass: TypeclassRef;
   readonly type: ts.Type;
-  /** The parameter's whole type at the call (`Conv<number, string>`). */
-  readonly dictionary?: ts.Type;
+  /** The typeclass's other arguments (`string` in `Conv<number, string>`); undefined for any. */
+  readonly rest: readonly (ts.Type | undefined)[];
 }
 
 /**
@@ -428,11 +382,28 @@ function implicitRequests(
     // `@typesugar/std`'s) is the same typeclass (CLAUDE.md "by identity").
     const typeclass = typeclassRefFromTypeName(checker, node.typeName);
     const inSignature = signature?.getParameters()[index];
-    const dictionary = inSignature && typeAt(inSignature);
-    const type = dictionary && typeclassArgument(checker, dictionary, typeclass);
-    if (type && !(type.flags & ts.TypeFlags.Any)) return { typeclass, type, dictionary };
-    const declared = declaredArgument(checker, node, typeclass);
-    return declared && { typeclass, type: bindings().get(declared) ?? declared, dictionary };
+    const atCall = inSignature ? typeclassArguments(checker, typeAt(inSignature), typeclass) : [];
+    const declared = declaredArguments(checker, node, typeclass);
+    const [type, ...rest] = declared.map((own, n) => {
+      const actual = atCall[n];
+      return actual && !(actual.flags & ts.TypeFlags.Any) ? actual : (bindings().get(own) ?? own);
+    });
+    if (!type) return undefined;
+    return {
+      typeclass,
+      type,
+      // A type parameter that nothing in the call fixes: TypeScript says
+      // `unknown` (or, without a signature, nothing), and any instance will do.
+      rest: rest.map((actual, n) => {
+        const own = declared[n + 1];
+        const open =
+          (own.flags & ts.TypeFlags.TypeParameter) !== 0 &&
+          (actual === own || (actual.flags & ts.TypeFlags.Unknown) !== 0) &&
+          !callExpr.typeArguments &&
+          !bindings().has(own);
+        return open ? undefined : actual;
+      }),
+    };
   };
 }
 
@@ -597,7 +568,7 @@ export function transformImplicitsCall(
       );
       return undefined;
     }
-    const { typeclass, type: concreteTsType, dictionary } = request;
+    const { typeclass, type: concreteTsType, rest } = request;
     const typeclassSymbol = typeclass.symbol;
     const typeclassName = typeclass.name;
     const concreteType = ctx.typeChecker.typeToString(concreteTsType);
@@ -664,8 +635,9 @@ export function transformImplicitsCall(
         );
         return undefined;
       }
-      if (!instanceExpr && dictionary) {
-        const found = findInstanceAcceptedAs(ctx, typeclass, dictionary, callExpr);
+      if (!instanceExpr) {
+        const wanted = [concreteTsType, ...rest];
+        const found = findInstanceForArguments(ctx, typeclass, wanted, callExpr);
         if (found === "ambiguous") return undefined;
         instanceExpr = found;
       }

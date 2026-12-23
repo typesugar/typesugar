@@ -26,9 +26,8 @@ export function isImplicitDefault(
   checker?: ts.TypeChecker
 ): boolean {
   if (!init || !ts.isCallExpression(init)) return false;
-  const callee = init.expression;
-  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
-  if (!ts.isIdentifier(name)) return false;
+  const name = calleeName(init.expression);
+  if (!name) return false;
   if (!checker || isSyntheticNode(name)) return isWrittenImplicit(name);
   const symbol = checker.getSymbolAtLocation(name);
   // A name nothing declares: the file needs an import, which is reported.
@@ -59,7 +58,7 @@ function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0)
   const forwarded = decls.length === 1 && depth < 5 ? forwardedCallee(decls[0]) : undefined;
   if (forwarded && !isSyntheticNode(forwarded)) {
     const to = checker.getSymbolAtLocation(forwarded);
-    return to !== undefined && isImplicitSymbol(checker, to, depth + 1);
+    return to ? isImplicitSymbol(checker, to, depth + 1) : isWrittenImplicit(forwarded);
   }
   if (target.name !== "implicit") return false;
   return (
@@ -71,16 +70,22 @@ function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0)
 /** `real` in `const implicit = real` and `function implicit<T>(): T { return real<T>(); }`. */
 function forwardedCallee(decl: ts.Declaration): ts.Identifier | undefined {
   const value = ts.isVariableDeclaration(decl) ? decl.initializer : decl;
-  if (!value || ts.isIdentifier(value)) return value;
+  if (!value) return undefined;
+  const named = calleeName(value);
+  if (named) return named;
   if (!ts.isFunctionDeclaration(value) && !ts.isArrowFunction(value)) return undefined;
   let returned: ts.Node | undefined = value.body;
   if (returned && ts.isBlock(returned)) {
     const [first] = returned.statements;
     returned = first && ts.isReturnStatement(first) ? first.expression : undefined;
   }
-  return returned && ts.isCallExpression(returned) && ts.isIdentifier(returned.expression)
-    ? returned.expression
-    : undefined;
+  return returned && ts.isCallExpression(returned) ? calleeName(returned.expression) : undefined;
+}
+
+/** `implicit` in `implicit` and `typesugar.implicit`. */
+function calleeName(callee: ts.Node): ts.Identifier | undefined {
+  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+  return ts.isIdentifier(name) ? name : undefined;
 }
 
 /**
@@ -190,29 +195,30 @@ export function unfilledImplicitCallee(
  * How many leading parameters a call's arguments are sure to fill, and
  * whether they fill no more than that. A spread argument (`f(...args)`) fills
  * as many as its tuple type's required elements, not one: TypeScript only
- * accepts a spread into non-rest parameters when it is a tuple. A spread of
- * anything else (an array into a rest parameter) ends the count, so later
- * parameters count as unfilled: the cautious answer, which keeps dictionary
- * passing.
+ * accepts a spread into non-rest parameters when it is a tuple. An argument
+ * after one with optional elements fills the parameter TypeScript checks it
+ * against, which is the one after all of them. A spread of anything else (an
+ * array into a rest parameter) ends the count, so later parameters count as
+ * unfilled: the cautious answer, which keeps dictionary passing.
  */
 export function filledArguments(
   checker: ts.TypeChecker,
   args: readonly ts.Expression[]
 ): { count: number; exact: boolean } {
   let count = 0;
+  let most = 0;
   for (const arg of args) {
     if (!ts.isSpreadElement(arg)) {
-      count++;
+      count = ++most;
       continue;
     }
     if (isSyntheticNode(arg.expression)) return { count, exact: false };
     const type = checker.getTypeAtLocation(arg.expression);
     if (!checker.isTupleType(type)) return { count, exact: false };
     const tuple = (type as ts.TypeReference).target as ts.TupleType;
-    count += tuple.minLength;
-    if (tuple.hasRestElement || tuple.minLength < tuple.fixedLength) {
-      return { count, exact: false };
-    }
+    if (count === most) count += tuple.minLength;
+    most += tuple.fixedLength;
+    if (tuple.hasRestElement) return { count, exact: false };
   }
-  return { count, exact: true };
+  return { count, exact: count === most };
 }
