@@ -35,3 +35,5 @@ Breaking: a derive that would ignore part of a value is now an error, and some d
 - A custom derive macro gets `kind: "sum"`, with no `variants` and no `discriminant`, for a union that nothing tells apart. For a union told apart by a field of any name, it gets the `variants` and an empty `fields`, as it did for `kind`, `_tag`, `type`, `tag` and `__typename`. The callbacks of `defineCustomDerive` and `defineFieldDerive` see only `fields`.
 
 **Now accepted:** a union told apart by a field of any name (`status`, `level`), a union with a union as a member, and `Clone` of a type with a function field among others, which keeps the function as it is.
+
+**Not changed:** with `exactOptionalPropertyTypes`, an absent optional field still goes wrong. `Eq` throws when the other value has an object or an array there, `Show` throws for an array field, and `TypeGuard` rejects the value. `Semigroup` gives `NaN` for a number and loses a boolean, and `Default` gives a number the value 0.
