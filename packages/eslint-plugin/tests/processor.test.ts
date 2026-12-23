@@ -80,7 +80,14 @@ const NumberOps = { double: (n: number) => n * 2 };
 /** @extension */
 function triple(n: number) { return n * 3; }
 
-export const x = (5).double() + (5).triple();
+/** @extension */
+const Frozen = Object.freeze({ half: (n: number) => n / 2 });
+/** @extension */
+namespace Names {
+  export function shout(s: string) { return s + "!"; }
+}
+
+export const x = (5).double() + (5).triple() + (4).half() + "a".shout();
 `,
   "a postcondition block": `
 import "@typesugar/contracts/syntax";
@@ -257,6 +264,21 @@ export class Token {}
     ["another package", `import { foo } from "lodash";\nexport {};\n`, "1:10"],
     ["a similar package name", `import { x } from "typesugar-extras";\nexport {};\n`, "1:10"],
     ["a module named in a comment", `const x = 1; // from "typesugar"\nexport {};\n`, "1:7"],
+    [
+      "an @extension object nothing calls",
+      `/** @extension */\nconst Ops = { triple: (n: number) => n * 3 };\nexport const x = (1).other();\n`,
+      "2:7",
+    ],
+    [
+      "an @extension function nothing calls",
+      `/** @extension */\nfunction dead(n: number) { return n; }\nexport {};\n`,
+      "2:10",
+    ],
+    [
+      "a local named like an @extension function",
+      `/** @extension */\nexport function dead(n: number) { return n; }\nexport function f() {\n  const dead = 1;\n}\nexport const x = (1).dead();\n`,
+      "4:9",
+    ],
     ["a local named like a method", `const clamp = 1;\nexport const x = n.clamp(1);\n`, "1:7"],
   ])("unused name: %s", (_name, source, at) => {
     expect(lint(source)).toEqual([`${at} ${UNUSED}`]);

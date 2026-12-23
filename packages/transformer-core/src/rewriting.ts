@@ -36,7 +36,7 @@ import {
 
 import {
   cloneNodeDeep,
-  enclosingFunction,
+  isLabelValueWrapper,
   MacroContextImpl,
   globalRegistry,
   type MacroDefinition,
@@ -701,17 +701,54 @@ function resolveLocalExtension(
 }
 
 /**
- * Does `call` run before the module-level `const` `declaration` has its value?
- * TypeScript reports that (TS2448) only where the name is written, and in
- * `(5).double()` it isn't. By position: a call inside a function, or in an
- * instance field's initializer, runs later and is not counted.
+ * Does `call` run before the module-level `const` `declaration` has its value,
+ * as far as the syntax decides it? TypeScript reports that (TS2448) only where
+ * the name is written, and in `(5).double()` it isn't.
+ *
+ * It does when it is above the declaration and runs with the module's own
+ * statements: not in a function, unless one called on the spot, and not in an
+ * instance member of a class, unless one instantiated on the spot. A class's
+ * computed names and decorators run where the class is. A callback
+ * (`xs.map((n) => n.double())`) and a function called by name may run early or
+ * late, so they are not reported: `companionAssignedBefore` counts both as
+ * early, which is right for its hint but would make this error a false one.
  */
 function runsBeforeInitialized(call: ts.Node, declaration: ts.VariableDeclaration): boolean {
-  if (call.pos >= declaration.end || enclosingFunction(call)) return false;
-  return !ts.findAncestor(
-    call,
+  if (call.pos >= declaration.end || isAmbient(declaration)) return false;
+  for (let n = call.parent; n; n = n.parent) {
+    if (ts.isDecorator(n)) n = ts.findAncestor(n, ts.isClassLike) ?? n;
+    else if (ts.isComputedPropertyName(n)) n = n.parent;
+    else if (ts.isArrowFunction(n) || ts.isFunctionExpression(n)) {
+      // An async function's body may go on after an `await`; a generator's hasn't begun.
+      const later = !!n.asteriskToken || !!n.modifiers?.length;
+      if (!isLabelValueWrapper(n) && (later || !isCalledOnTheSpot(n))) return false;
+    } else if (ts.isConstructorDeclaration(n) || isInstanceField(n)) {
+      if (!isCalledOnTheSpot(n.parent)) return false;
+    } else if (ts.isFunctionLike(n)) return false;
+  }
+  return true;
+}
+
+/** `(() => …)()` or `new (class { … })()`. */
+function isCalledOnTheSpot(node: ts.Node): boolean {
+  while (ts.isParenthesizedExpression(node.parent)) node = node.parent;
+  const { parent } = node;
+  return (ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression === node;
+}
+
+function isInstanceField(node: ts.Node): boolean {
+  return (
+    ts.isPropertyDeclaration(node) && !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Static)
+  );
+}
+
+/** Declared with `declare`, or in something that is: its value exists before the file runs. */
+function isAmbient(node: ts.Node): boolean {
+  return !!ts.findAncestor(
+    node,
     (n) =>
-      ts.isPropertyDeclaration(n) && !(ts.getCombinedModifierFlags(n) & ts.ModifierFlags.Static)
+      ts.canHaveModifiers(n) &&
+      !!ts.getModifiers(n)?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword)
   );
 }
 

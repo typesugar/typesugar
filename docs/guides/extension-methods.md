@@ -187,7 +187,8 @@ const NumberOps = {
 - The object must be a `const`. A `let`, a `var` or a destructuring pattern is an error.
 - `as const`, `satisfies T` and a type that names the members (`const NumberOps: NumOps = …`) all
   work. A type that doesn't name them (`Record<string, …>`) is an error: use `satisfies` instead.
-- A call above the object that would run before it is initialized is an error.
+- A call at the top level, above the object, is an error: it would run before the object is initialized.
+  A callback (`xs.map((n) => n.double())`) or a function called there isn't checked, and throws.
 - To use an exported object in another file, put the tag on the import
   ([Extension Objects](#extension-objects)).
 

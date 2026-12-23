@@ -160,6 +160,14 @@ export const out = [late(), new K().field];`)
   it.each([
     ["at the top level", `const x = (7).triple();`],
     ["in a static field", `class K { static field = (7).triple(); }`],
+    ["in a function called on the spot", `const x = (() => (7).triple())();`],
+    ["in a member's computed name", `class K { [(7).triple()]() {} }`],
+    [
+      "in a member's decorator",
+      `const d = (x: unknown): any => {}; class K { @d((7).triple()) m() {} }`,
+    ],
+    ["in a class instantiated on the spot", `new (class { v = (7).triple(); })();`],
+    ["in a constructor run on the spot", `new (class { constructor() { (7).triple(); } })();`],
   ])("a call above the object %s is an error, not a throw at run time", (_name, call) => {
     const { errors } = transform({
       "/main.ts": `${call}
@@ -170,6 +178,54 @@ export {};`,
     expect(errors).toEqual([
       expect.stringMatching(/runs before 'Ops' is initialized\. Move the @extension object 'Ops'/),
     ]);
+  });
+
+  it.each([
+    ["a callback", `const later = [() => (7).triple()];`],
+    ["a function", `function later() { return (() => (7).triple())(); }`],
+    ["an async function, which may wait first", `(async () => { await 0; (7).triple(); })();`],
+    ["a member of a class", `class K { v = (7).triple(); m() { return (7).triple(); } }`],
+  ])("a call above the object in %s is not reported", (_name, call) => {
+    const { errors, code } = transform({
+      "/main.ts": `${call}
+/** @extension */
+const Ops = { triple: (n: number) => n * 3 };
+export {};`,
+    });
+    expect(errors).toEqual([]);
+    expect(code).toContain("Ops.triple((7))");
+  });
+
+  it("an object declared with `declare` is there before the file runs", () => {
+    const { errors, errorsLeft, code } = transform({
+      "/main.ts": `export const a = (7).triple();
+/** @extension */
+declare const Ops: { triple(n: number): number };`,
+    });
+    expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: [] });
+    expect(code).toContain("Ops.triple((7))");
+  });
+
+  it.each([
+    [
+      "Object.assign",
+      `Object.assign((s: string) => s.toLowerCase(), { debug: (x: unknown) => "no" })`,
+    ],
+    ["a memoizer", `memo((s: string) => s.toLowerCase())`],
+  ])("a function's own properties are not extensions (%s)", (_name, init) => {
+    const { code, errorsLeft, errors } = transform({
+      "/main.ts": `interface User { name: string }
+export function memo<F extends (s: string) => string>(f: F) {
+  return f as F & { debug(key?: unknown): string };
+}
+/** @extension */
+const slug = ${init};
+export const f = (u: User) => u.debug();
+export const out = "A".slug();`,
+    });
+    expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: ["TS2339 debug"] });
+    expect(code).toContain("u.debug()");
+    expect(code).toContain(`slug("A")`);
   });
 
   it("no rewrite, and TS2339, for what the object doesn't supply", () => {
@@ -236,6 +292,51 @@ export function f(Ops: string) { return [Ops, (1).double()]; }`,
     expect(left(`export function f() { "use no typesugar extensions"; (1).once(); }`)).toContain(
       `TS6133 ${name}`
     );
+  });
+
+  it("two objects in one statement are unused unless calls use both", () => {
+    const left = (use: string) =>
+      transform({
+        "/main.ts": `/** @extension */
+const A = { aa: (n: number) => n }, B = { bb: (n: number) => n };
+export const out = ${use};`,
+      }).errorsLeft.map((e) => e.slice(0, 6));
+    expect(left(`[(1).aa(), (2).bb()]`)).toEqual([]);
+    expect(left(`(1).aa()`)).toEqual(["TS6199"]);
+  });
+
+  it("no signature of an overloaded function is unused when a call uses it", () => {
+    const decl = `/** @extension */
+function dbl(n: number): number;
+function dbl(n: string): string;
+function dbl(n: any): any { return n + n; }`;
+    expect(run(`${decl}\nexport const out = [(1).dbl(), "a".dbl()];`)).toEqual([2, "aa"]);
+    expect(transform({ "/main.ts": `${decl}\nexport {};` }).errorsLeft).toContain("TS6133 dbl");
+  });
+
+  it.each([
+    ["on an imported extension's result", `(1).inc().triple()`],
+    ["through a variable", `r.triple()`],
+  ])("a call %s uses the object", (_name, call) => {
+    const { code, errorsLeft, errors } = transform({
+      "/lib.ts": `export const inc = (n: number) => n + 1;`,
+      "/main.ts": `import { inc } from "./lib";
+/** @extension */
+const Ops = { triple: (n: number) => n * 3 };
+export const r = (1).inc();
+export const out = ${call};`,
+    });
+    expect(code).toMatch(/out = Ops\.triple\(/);
+    expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: [] });
+  });
+
+  it("a call inside the object doesn't use it", () => {
+    const { errorsLeft } = transform({
+      "/main.ts": `/** @extension */
+const Ops = { down(n: number): number { return n > 0 ? (n - 1).down() : 0; } };
+export {};`,
+    });
+    expect(errorsLeft).toEqual(["TS6133 Ops"]);
   });
 
   it("another file needs the tag on its import", () => {

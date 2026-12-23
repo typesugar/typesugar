@@ -218,17 +218,14 @@ export function extend<T>(_value: T): T & Record<string, (...args: any[]) => any
 // ============================================================================
 
 /**
- * Register all methods of a namespace object as extension methods for a concrete type.
- * This is the Scala 3-style `extension` block equivalent for TypeScript.
- *
- * The namespace must be imported at the call site for the extension to resolve.
+ * Make the functions of an object extension methods in the file that declares it.
  *
  * @deprecated Put `/** @extension *\/` on the object instead. Works only in
  * the file that calls it, for an object declared there; the type name is not
  * used (each function's first parameter decides which receivers it serves).
  *
- * @param typeName - The type to extend (e.g., "number", "string", "Date")
- * @param namespace - An object whose methods become extension methods
+ * @param typeName - Not used
+ * @param namespace - An object of functions declared in this file
  *
  * @example
  * ```typescript
@@ -247,13 +244,13 @@ export function registerExtensions<T extends Record<string, Function>>(
 }
 
 /**
- * Register a single function as an extension method for a concrete type.
+ * Make a function an extension method in the file that declares it.
  *
  * @deprecated Put `/** @extension *\/` on the function instead. Works only in
  * the file that calls it, for a function declared there.
  *
- * @param typeName - The type to extend (e.g., "number", "string")
- * @param fn - The function to register as an extension method
+ * @param typeName - Not used
+ * @param fn - A function declared in this file
  *
  * @example
  * ```typescript

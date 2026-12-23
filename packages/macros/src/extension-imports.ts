@@ -268,12 +268,15 @@ export interface ExtensionImportUses {
   asMember: ReadonlySet<ts.Identifier>;
   /** Bindings called as a function named after the method (`clamp` for `n.clamp()`). */
   asFunction: ReadonlySet<ts.Identifier>;
+  /** The file's own `@extension` declarations (function, object or namespace) that some call uses. */
+  own: ReadonlySet<ts.Symbol>;
 }
 
 /**
- * The import bindings of `env.sourceFile` that serve at least one
- * `recv.method()` call in it, for the ExtensionImport suppression rule
- * (TypeScript doesn't count an extension call as a use of its import).
+ * The import bindings and the own `@extension` declarations of
+ * `env.sourceFile` that serve at least one `recv.method()` call in it, for the
+ * ExtensionImport suppression rule (TypeScript doesn't count an extension call
+ * as a use of what provides it).
  *
  * Each call is decided by {@link findImportedExtensionMatches} and
  * {@link chooseExtensionMatch}, as the rewrite decides it; only calls whose
@@ -283,6 +286,8 @@ export interface ExtensionImportUses {
  * provider's return type, as the rewrite recovers it; a receiver still
  * `any` or `never` is skipped, as the rewrite skips it. Calls in a scope opted
  * out of extensions (`isOptedOut`) are skipped: the rewrite leaves them.
+ * For an own declaration the decision is {@link findLocalExtensionMatches}'s
+ * first match, as in the rewrite.
  * Not modelled: a same-file `@extension` function the rewrite prefers over
  * an import (the live registry is the transformer's), so an import that
  * loses to one still counts as used.
@@ -298,6 +303,7 @@ export function extensionImportUses(
   const { checker, sourceFile } = env;
   const asMember = new Set<ts.Identifier>();
   const asFunction = new Set<ts.Identifier>();
+  const own = new Set<ts.Symbol>();
   const candidates = new Set<string>();
   for (const stmt of sourceFile.statements) {
     if (!ts.isImportDeclaration(stmt) || !stmt.importClause) continue;
@@ -318,7 +324,8 @@ export function extensionImportUses(
       }
     }
   }
-  if (candidates.size === 0) return { asMember, asFunction };
+  if (candidates.size === 0 && localExtensionDeclarations(sourceFile).length === 0)
+    return { asMember, asFunction, own };
 
   // Memoized per receiver type, method and argument count (as the
   // transformer's importExtensionCache), and per callee: a chain's links are
@@ -454,29 +461,47 @@ export function extensionImportUses(
     );
   };
 
+  /** Add the own declaration `call` uses, by the receiver's type as {@link receiverTypeOf} has it. */
+  const addOwn = (call: ts.CallExpression, callee: ts.PropertyAccessExpression): void => {
+    const { type, unrecoveredCall } = receiverTypeOf(callee.expression, 0);
+    const known = !(type.flags & unreliable);
+    if (!known && !unrecoveredCall) return;
+    const name = callee.name.text;
+    const matches = findLocalExtensionMatches(env, call, name, type, rewrittenArgumentCount(call));
+    for (const { declaration } of known ? matches.slice(0, 1) : matches) {
+      const symbol = checker.getSymbolAtLocation(declaration.name);
+      // A call inside the declaration doesn't keep it alive. TypeScript says
+      // the same of `f()` in `f`, but counts `Ops.f()` in a `const Ops`.
+      if (symbol && !ts.findAncestor(call, (n) => !!symbol.declarations?.some((d) => d === n)))
+        own.add(symbol);
+    }
+  };
+
   const visit = (node: ts.Node): void => {
     if (
       ts.isCallExpression(node) &&
       ts.isPropertyAccessExpression(node.expression) &&
-      candidates.has(node.expression.name.text) &&
       !isOptedOut(node)
     ) {
       const callee = node.expression;
       try {
-        for (const m of decide(callee, 0).used)
-          (m.ext.qualifier === undefined ? asFunction : asMember).add(m.ident);
+        if (mayHaveLocalExtension(sourceFile, callee.name.text, env)) addOwn(node, callee);
+        if (candidates.has(callee.name.text)) {
+          for (const m of decide(callee, 0).used)
+            (m.ext.qualifier === undefined ? asFunction : asMember).add(m.ident);
+        }
       } catch (error) {
         env.warn(
           callee,
           `typesugar could not check whether '.${callee.name.text}()' is an extension call ` +
-            `(${error}); it is not counted as a use of any import.`
+            `(${error}); it is not counted as a use of what provides it.`
         );
       }
     }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);
-  return { asMember, asFunction };
+  return { asMember, asFunction, own };
 }
 
 /** Every name an import clause binds (default, namespace and named). */
@@ -927,6 +952,7 @@ export function mayHaveLocalExtension(
     if (!localCandidateFor(d, methodName)) return false;
     if (d.isObject === false || d.members || d.name.text === methodName) return true;
     try {
+      if (isFunctionValue(d, checker)) return false; // and it isn't named `methodName`
       const member = checker.getTypeAtLocation(d.name).getProperty(methodName);
       return member !== undefined && !isDefaultLibMember(member, program);
     } catch {
@@ -939,6 +965,17 @@ export function mayHaveLocalExtension(
 function localCandidateFor(d: LocalExtensionDeclaration, methodName: string): boolean {
   if (d.isObject === false) return d.name.text === methodName;
   return d.members === undefined || d.members.has(methodName);
+}
+
+/**
+ * Is a value whose syntax doesn't say what it is (`Object.assign(f, { … })`, a
+ * memoizer's result) a function? It then supplies itself only: its properties
+ * are the function's own, as the attribute macro reads the same declaration.
+ */
+function isFunctionValue(d: LocalExtensionDeclaration, checker: ts.TypeChecker): boolean {
+  return (
+    d.isObject === undefined && checker.getTypeAtLocation(d.name).getCallSignatures().length > 0
+  );
 }
 
 export interface LocalExtensionMatch {
@@ -983,6 +1020,7 @@ export function findLocalExtensionMatches(
   for (const d of candidates) {
     if (d.isObject && hasNativeMember) continue;
     try {
+      if (d.name.text !== methodName && isFunctionValue(d, checker)) continue;
       // The declaration supplying it: as written, or (a `registerExtension(s)`
       // argument) what the checker resolves the argument to, which must be a
       // value of this file, not an import binding: an import supplies
@@ -1026,41 +1064,6 @@ export function findLocalExtensionMatches(
     }
   }
   return matches;
-}
-
-/**
- * Does a call in the file use the same-file `@extension` declaration named
- * `name`? TypeScript doesn't count `(5).double()` as a use of `NumberOps`, so
- * the ExtensionImport suppression rule asks this. Each call is decided as the
- * rewrite decides it: the first of {@link findLocalExtensionMatches}. A call
- * inside the declaration itself is not a use, as TypeScript has it.
- */
-export function isLocalExtensionUsed(
-  env: ExtensionImportEnv,
-  { declaration }: LocalExtensionDeclaration,
-  isOptedOut: (call: ts.CallExpression) => boolean = () => false
-): boolean {
-  const { checker, sourceFile } = env;
-  const visit = (node: ts.Node): boolean => {
-    if (node === declaration) return false;
-    if (
-      ts.isCallExpression(node) &&
-      ts.isPropertyAccessExpression(node.expression) &&
-      mayHaveLocalExtension(sourceFile, node.expression.name.text, env) &&
-      !isOptedOut(node)
-    ) {
-      const { expression: receiver, name } = node.expression;
-      const type = checker.getTypeAtLocation(receiver);
-      // The rewrite skips a receiver without a type.
-      const typed = !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Never));
-      const [match] = typed
-        ? findLocalExtensionMatches(env, node, name.text, type, rewrittenArgumentCount(node))
-        : [];
-      if (match && match.declaration.declaration === declaration) return true;
-    }
-    return ts.forEachChild(node, visit) ?? false;
-  };
-  return visit(sourceFile);
 }
 
 /**

@@ -54,7 +54,7 @@ export interface MacroSyntax {
    * TypeScript doesn't know (`@tailrec`), from a token after them to its end.
    */
   decorated: ReadonlyArray<readonly [start: number, end: number]>;
-  /** Names used in a commented-out decorator or in a JSDoc tag, or imported or declared with `@extension`. */
+  /** Names used in a commented-out decorator or in a JSDoc tag, or imported with `@extension`. */
   usedNames: ReadonlySet<string>;
   /**
    * Names called as a member, `n.clamp(0, 10)`. An imported extension function
@@ -62,6 +62,12 @@ export interface MacroSyntax {
    * `xs.map(f)` isn't reported either.
    */
   calledMembers: ReadonlySet<string>;
+  /**
+   * Start of the name of each `@extension` function, object or namespace the
+   * file declares that a member call may use: one of its functions is in
+   * `calledMembers`, or its functions aren't written out (a call's result).
+   */
+  usedExtensions: ReadonlySet<number>;
   /** Start of each name an import declaration binds. */
   importedNames: ReadonlySet<number>;
   /** The import declarations. */
@@ -133,6 +139,7 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
   const decorated: Array<readonly [number, number]> = [];
   const usedNames = new Set<string>();
   const calledMembers = new Set<string>();
+  const extensions: DeclaredExtension[] = [];
 
   const addIdentifiers = (node: ts.Node): void => {
     if (ts.isIdentifier(node)) usedNames.add(node.text);
@@ -171,10 +178,8 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
         if (tag.tagName.text === "extension") {
           if (ts.isImportDeclaration(node)) {
             if (node.importClause) addIdentifiers(node.importClause);
-          } else if (ts.isVariableStatement(node)) {
-            for (const { name } of node.declarationList.declarations) addIdentifiers(name);
-          } else if (ts.isFunctionDeclaration(node) || ts.isModuleDeclaration(node)) {
-            if (node.name) addIdentifiers(node.name);
+          } else {
+            extensions.push(...declaredExtensions(node));
           }
         }
         if (!NAMING_TAGS.has(tag.tagName.text)) continue;
@@ -199,9 +204,71 @@ export function readMacroSyntax(fileName: string, text: string): MacroSyntax {
     decorated,
     usedNames,
     calledMembers,
+    usedExtensions: new Set(
+      extensions
+        .filter(({ methods }) => !methods || methods.some((m) => calledMembers.has(m)))
+        .map(({ name }) => name.getStart(sf))
+    ),
     importedNames: importedNames(sf),
     imports: importSpans(sf),
   };
+}
+
+interface DeclaredExtension {
+  name: ts.Node;
+  /** The methods it supplies; undefined when they aren't written out. */
+  methods: string[] | undefined;
+}
+
+/** What a statement tagged `@extension` declares: at the top level or in a namespace only. */
+function declaredExtensions(node: ts.Statement): DeclaredExtension[] {
+  const siblings = node.parent;
+  if (!ts.isSourceFile(siblings) && !ts.isModuleBlock(siblings)) return [];
+  if (ts.isFunctionDeclaration(node) && node.name) {
+    const { text } = node.name;
+    // An unused overloaded function is reported on any of its signatures.
+    return siblings.statements.flatMap((s) =>
+      ts.isFunctionDeclaration(s) && s.name?.text === text
+        ? [{ name: s.name, methods: [text] }]
+        : []
+    );
+  }
+  if (ts.isVariableStatement(node)) {
+    return node.declarationList.declarations.map(({ name, initializer }) => ({
+      name,
+      methods: ts.isIdentifier(name) ? suppliedMethods(name.text, initializer) : [],
+    }));
+  }
+  if (ts.isModuleDeclaration(node) && node.body && ts.isModuleBlock(node.body)) {
+    const methods = node.body.statements.flatMap((s) =>
+      ts.isFunctionDeclaration(s) &&
+      s.name &&
+      s.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+        ? [s.name.text]
+        : []
+    );
+    return [{ name: node.name, methods }];
+  }
+  return [];
+}
+
+function suppliedMethods(name: string, value: ts.Expression | undefined): string[] | undefined {
+  while (
+    value &&
+    (ts.isParenthesizedExpression(value) ||
+      ts.isAsExpression(value) ||
+      ts.isSatisfiesExpression(value))
+  ) {
+    value = value.expression;
+  }
+  if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) return [name];
+  if (!value || !ts.isObjectLiteralExpression(value)) return undefined;
+  const methods: string[] = [];
+  for (const { name: key } of value.properties) {
+    if (!key || ts.isComputedPropertyName(key)) return undefined;
+    methods.push(key.text);
+  }
+  return methods;
 }
 
 /** The left-most operand of each case label's top-level `&&` chain, as the `match:` macro splits it. */
