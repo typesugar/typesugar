@@ -43,11 +43,14 @@ npm install --save-dev typescript@6
 `resolutions` entry for `typescript` in your `package.json` also replaces typesugar's copy.
 Remove it, or limit it to the package it is for.
 
-With another version, `tsc` can also find errors that `typesugar check` doesn't, or the reverse,
-and macro packages from outside typesugar don't load on TypeScript 7 yet. So use TypeScript 6 as
-the project's `typescript`. To run TypeScript 7 as well, install it under another name, such as
+With another version, `tsc` can also find errors that `typesugar check` doesn't, or the reverse.
+So use TypeScript 6 as the project's `typescript`. To run TypeScript 7 as well, install it under another name, such as
 `"typescript-7": "npm:typescript@^7"`. It reports errors on typesugar's operators and extension
 methods: `npx typesugar check` is the check that knows them.
+
+**"loading it failed: it needs TypeScript 6 and finds TypeScript 7.1.2":** the macro packages you
+install run on typesugar's TypeScript 6 too, but typesugar can only arrange that on Node.js 22.15
+or later. Update Node.js, or install TypeScript 6 in the project.
 
 ### "Cannot find module '@typesugar/transformer'"
 

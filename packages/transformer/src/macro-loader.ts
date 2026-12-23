@@ -17,6 +17,7 @@ import * as path from "path";
 import * as ts from "typescript";
 import { isRequiredGuardModule } from "@typesugar/transformer-core";
 import { globalRegistry, config, type MacroDefinition } from "@typesugar/core";
+import { useEngineTypeScript } from "./macro-typescript.js";
 
 const _require = createRequire(import.meta.url);
 
@@ -842,6 +843,7 @@ function tryLoadModule(
       if (byName) loadedPackageNames.add(pkg);
       return undefined;
     }
+    useEngineTypeScript(entry);
     const loaded = req(target);
     loadedEntries.add(entry);
     if (byName) loadedPackageNames.add(pkg);
