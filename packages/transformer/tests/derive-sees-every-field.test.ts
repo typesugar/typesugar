@@ -463,7 +463,9 @@ const result = [
     // They say what a function's fields are, or leave functions out.
     expect(errorsOf(`/** @derive(Json) */ ${callable}`)).toEqual([]);
     // A field that holds one is shared, as any function is.
-    expect(errorsOf(`${callable}/** @derive(Clone) */ interface Doc { id: number; h: H }`)).toEqual([]);
+    expect(errorsOf(`${callable}/** @derive(Clone) */ interface Doc { id: number; h: H }`)).toEqual(
+      []
+    );
     expect(
       errorsOf(
         `/** @derive(Clone) */ type U = { kind: "a"; (e: string): void } | { kind: "b"; n: number };`
@@ -642,6 +644,17 @@ const result = [
       true,
       true,
     ]);
+  });
+
+  it("Ord refuses a member's field that mixes kinds of primitive", () => {
+    const member = (type: string) =>
+      errorsOf(`/** @derive(Ord) */ type U = { kind: "a"; v: ${type} } | { kind: "b" };`);
+    for (const type of ["string | number", "1 | 'a' | null", "symbol"]) {
+      expect(member(type).join()).toContain("Cannot derive Ord");
+    }
+    for (const type of ["1 | 2", "'a' | 'b' | null", "boolean", "string & { __id: 1 }"]) {
+      expect(member(type)).toEqual([]);
+    }
   });
 
   it("Ord takes a null field when the project doesn't check for null, and an absent one", () => {

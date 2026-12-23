@@ -1558,6 +1558,21 @@ function isPrimitiveLike(t: ts.Type): boolean {
   return (t.flags & PRIMITIVE_FLAGS) !== 0 || isBrandedPrimitive(t);
 }
 
+/** Primitives of one kind, which `<` puts in order. Of `"a"` and `1` it says neither. */
+function isOrderedPrimitive(t: ts.Type): boolean {
+  const kinds = [
+    ts.TypeFlags.StringLike,
+    ts.TypeFlags.NumberLike,
+    ts.TypeFlags.BigIntLike,
+    ts.TypeFlags.BooleanLike,
+  ];
+  const is = (t: ts.Type, kind: ts.TypeFlags): boolean =>
+    t.isUnion()
+      ? t.types.every((m) => is(m, kind))
+      : (t.flags & kind) !== 0 || (t.isIntersection() && t.types.some((m) => is(m, kind)));
+  return kinds.some((kind) => is(t, kind));
+}
+
 /**
  * A primitive intersected with an object type: a brand
  * (`number & { readonly __brand: "ProductId" }`, typesugar's `Newtype`,
@@ -2104,7 +2119,7 @@ registerBuiltinDerivation("Ord", {
         continue;
       }
       const fields = variantFields(ctx, vt, disc);
-      if (!fields.every((f) => isPrimitiveLike(splitNullable(ctx, f.type).base))) return null;
+      if (!fields.every((f) => isOrderedPrimitive(splitNullable(ctx, f.type).base))) return null;
       cases.push(
         `case ${JSON.stringify(v.tag)}: { ${lexCompare(
           fields.map((f) => ordField(ctx, f)),
