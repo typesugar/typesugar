@@ -774,9 +774,14 @@ export const app = resolveLayer<UserRepo>();`,
     ["options", ["options"]],
     ["{ requires: [] as const }", []],
     ["{ requires: undefined }", []],
+    ["{ requires: null }", []],
+    ["undefined", []],
+    ["{ requires: [First, , null] }", ["null"]],
+    [`{ ["requires"]: [First] }`, [`["requires"]: [First]`]],
+    ["{ [key]: [First] }", ["[key]: [First]"]],
   ])("a part of the options that names no service is a warning: %s", (options, parts) => {
     const e = expandOne(`${POOLS}const First = Primary.Pool, others = [First];
-const options = { requires: others };
+const options = { requires: others }, key = "requires";
 @layer(UserRepo, ${options}) const live = repo;`);
     expect(e.errors).toEqual([]);
     expect(e.warnings.filter((w) => w.includes("@layer"))).toEqual(

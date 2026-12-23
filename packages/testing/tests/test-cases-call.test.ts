@@ -43,8 +43,8 @@ function record(code: string) {
   return { exports, tests, imported, done };
 }
 
-function testsOf(source: string) {
-  const { code, errors } = expand(source);
+function testsOf(source: string, fileName?: string) {
+  const { code, errors } = expand(source, fileName);
   expect(errors).toEqual([]);
   return record(code);
 }
@@ -215,6 +215,14 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
   ])("uses an `it` that takes %s", (_name, wrapper) => {
     const { imported, tests } = testsOf(`import { it as base } from "vitest";
 const it = ${wrapper};\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
+    expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
+  });
+
+  it("uses an `it` chosen by a condition", () => {
+    const source = `import { it as base } from "vitest";
+const it = Date.now() > 0 ? base : (name: string, fn: () => void) => base(name, fn);
+function t(a: number) {}\ntestCases(t, [[1]]);`;
+    const { imported, tests } = testsOf(source, RESOLVING);
     expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
   });
 

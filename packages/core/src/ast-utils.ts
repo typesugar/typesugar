@@ -153,10 +153,11 @@ export function hasSourceText(node: ts.Node): boolean {
  * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
  * file imports or declares, so that generated code can use the name there. False
  * for a global. It is told by its type: a signature takes a string and then a
- * function, also through a rest parameter (`(...args: Parameters<typeof base>) =>
- * base(...args)`). One that takes its options in between is not: called with a
- * title and a function, it would run no test, and report none. An import whose
- * types are missing counts too.
+ * function, also through a rest parameter. One that takes its options in between
+ * is not: called with a title and a function, it would run no test, and report
+ * none. Nor is a wrapper typed `(...args: Parameters<typeof it>)` for vitest or
+ * `node:test`: `Parameters` reads the last overload, which has the options there.
+ * An import whose types are missing counts too.
  */
 export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
   const parsed = ts.getParseTreeNode(at);
@@ -201,9 +202,10 @@ function argumentType(
 ): ts.Type | undefined {
   const parameters = signature.getParameters();
   const last = parameters.at(-1);
-  const declaration = last?.valueDeclaration;
-  if (!last || !declaration || !ts.isParameter(declaration)) return undefined;
-  const isRest = declaration.dotDotDotToken !== undefined;
+  if (!last) return undefined;
+  // The parameters of a union's signature (`c ? it : other`) have no declaration.
+  const declaration = last.valueDeclaration;
+  const isRest = !!declaration && ts.isParameter(declaration) && !!declaration.dotDotDotToken;
   const rest = isRest ? parameters.length - 1 : parameters.length;
   if (index < rest) return checker.getTypeOfSymbolAtLocation(parameters[index], location);
   if (!isRest) return undefined;
