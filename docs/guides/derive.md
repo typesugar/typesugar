@@ -147,7 +147,7 @@ Like Rust's `#[derive(Clone)]`: each field is cloned through its own `Clone`, so
 | `any`, `unknown`, `object`, type parameters     | By reference: there is no type to clone by. A `Clone<any>`/`Clone<unknown>` instance in scope is used if there is one |
 | A class with no `Clone` instance                | By reference, with a warning: give it `@derive(Clone)` or an `@impl Clone<...>`                                       |
 
-The copy starts as a spread of the original and then sets the fields that need cloning, so an optional field that is absent stays absent, and properties the type doesn't declare are kept (by reference). A class's clone is an instance of the same class: the copy of its own fields gets the original's prototype (`Object.setPrototypeOf({ ...a }, Object.getPrototypeOf(a))`), so methods, getters, `instanceof` and a subclass's overrides all work on it, and no constructor or setter runs. The same holds for a type made from a class, such as `Readonly<Point>`.
+The copy starts as a spread of the original and then sets the fields that need cloning, so an optional field that is absent stays absent, and properties the type doesn't declare are kept (by reference). A class's clone is an instance of the same class: it is created with the original's prototype (`Object.create(Object.getPrototypeOf(a))`) and its own fields are copied onto it, so methods, getters, `instanceof` and a subclass's overrides all work on the copy, and no constructor runs.
 
 ```typescript
 import type { Clone } from "typesugar";
@@ -165,7 +165,7 @@ export interface Shape {
 // }) }
 ```
 
-A discriminated union becomes a `switch` on its discriminant, in which a member with an `@impl Clone` of its own is copied through that instance (which must not hand the same value back to the union's `Clone`), and a type that contains itself (a tree, or GeoJSON's `GeometryCollection` inside `Geometry`) becomes a local helper that calls itself; derivation itself never loops. A _value_ that contains itself (a cycle such as `node.parent.child === node`) is cloned until the stack overflows, as any field-wise clone would be; give such a type a hand-written `Clone`.
+A discriminated union becomes a `switch` on its discriminant, and a type that contains itself (a tree, or GeoJSON's `GeometryCollection` inside `Geometry`) becomes a local helper that calls itself; derivation itself never loops. A _value_ that contains itself (a cycle such as `node.parent.child === node`) is cloned until the stack overflows, as any field-wise clone would be; give such a type a hand-written `Clone`.
 
 ```typescript
 @derive(Clone)
@@ -180,17 +180,10 @@ const c1 = new Config("localhost", 3000);
 const c2 = summon<Clone<Config>>().clone(c1);
 c2 instanceof Config; // true
 // Config.Clone compiles to:
-// { clone: (a: Config): Config => (Object.setPrototypeOf({ ...a }, Object.getPrototypeOf(a))) }
+// { clone: (a: Config): Config => (Object.assign(Object.create(Object.getPrototypeOf(a)), a)) }
 ```
 
-Some types are more than the fields they show, and a derived `Clone` for one, or for a type with a field of one, is an error ([TS9106](/errors/TS9106)) that says why:
-
-- **A class with a `#private` member or an `accessor` field.** A copy made outside the class can't have it.
-- **A type built on a built-in** such as `Map`, `Date`, `Error` or an array: a class or interface that extends one, or `Date & { zone?: string }`. The state of a built-in isn't in its fields.
-- **A type made from such a class,** by `extends`, `&` or a utility type such as `Readonly<T>`.
-- **A type that takes a class's method but leaves out data the class has,** such as `Pick<Cart, "size">`. The copy would share that data.
-
-Write their `Clone` by hand with `/** @impl Clone<T> */`. A field whose type is the class itself is copied by reference, with a warning, as the table says.
+Some classes can't be copied field by field, and `@derive(Clone)` on them is an error ([TS9106](/errors/TS9106)) that says why: a class with a `#private` member (field, method or accessor, or an `accessor` field), whose copy, made outside the class, could not have it; and a class that extends a built-in such as `Map`, `Date` or `Error`, whose state lives in internal slots. Write their `Clone` by hand with `/** @impl Clone<T> */`.
 
 ### Debug — Developer-Facing String Representation
 
@@ -390,13 +383,13 @@ type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; h
 
 That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
 
-Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members.
+Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members. `Clone` checks the union it is derived for, but not one inside a field.
 
 The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
 
 ### Which Instance a Field Uses
 
-A derive reads a field through an instance in scope when that instance is for the field's type, or for a type with exactly the same fields, each of the same type. So an `Eq<Point>` also serves `Readonly<Point>`, `Pick<Point, "x" | "y">` and an interface that extends `Point` and adds nothing. An index signature counts as a field, and so does a method: two interfaces that each declare `area(): number` are two types. A class, or a type made from one, is served only by an instance for that class. Any other instance could ignore part of the value, so it isn't used:
+A derive uses the own derive of a field's type, above or below in the file, or an instance in scope for that type. Failing that, it takes an instance for a type with exactly the same fields, each of the same type. So an `Eq<Point>` also serves `Readonly<Point>`, `Pick<Point, "x" | "y">` and an interface that extends `Point` and adds nothing. An index signature counts as a field. Any other instance could ignore part of the value, so it isn't used:
 
 ```typescript
 import type { Eq } from "typesugar";
@@ -416,20 +409,27 @@ interface Doc {
 }
 ```
 
-Derive `Eq` for `Memo`, or write one. `Clone` needs that too: an instance written for `Note` may do more than copy its fields. The same rule picks the instance for a member of a union, but a member with none is read field by field.
+Derive `Eq` for `Memo`, or write one. The same rule picks the instance for a member of a union, but a member with none is read field by field.
 
-With an `Eq` for `Note` and one for `Memo` in scope, a field declared as `Memo` uses its own, but `Readonly<Memo>` matches both and the derive is an error. `Clone` then copies the field by its own fields. Declare the field as `Memo`, or write an instance for `Readonly<Memo>`.
+Methods and classes count too:
+
+- **A method** is part of the type: two interfaces that each declare `area(): number` are two types. One that returns `this` differs in every type that inherits it, so an instance for the type that declares it doesn't serve an interface that extends that type.
+- **A class** is served only by an instance for that class. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
+
+With an `Eq` for `Note` and one for `Memo` in scope, a field declared as `Memo` uses its own, but `Readonly<Memo>` matches both and the derive is an error. Declare the field as `Memo`, or write an instance for `Readonly<Memo>`.
+
+`Clone` doesn't follow this rule. It copies a field through any instance whose type values can pass to and from, so with a `Clone` for `Note` the copy of a `Memo` can lose `by`. Derive `Clone` for `Memo`, or write one.
 
 ## Types a Derive Refuses
 
-An instance derived for one of the typeclasses above covers the whole value. When the generated code can't read or compare part of it, the derive is an error that names the part:
+An instance derived for one of the typeclasses above covers the whole value (`Clone` has rules of its own, in its section). When the generated code can't read or compare part of it, the derive is an error that names the part:
 
 | Part of the type                                          | Refused by                                                                                                                                                                          |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | A `#private` field of a class                             | Every derive                                                                                                                                                                        |
 | A field keyed by a `unique symbol` that the file can name | `Json`, `Default`, `Semigroup` and `Monoid`                                                                                                                                         |
-| A field keyed by any other `unique symbol`                | Every derive except `Clone`, which refuses only one it can't copy by reference                                                                                                      |
-| An index signature                                        | Every derive except `Clone`; `Default`, whose value has only the named fields; and `TypeGuard` when it allows `unknown` or `any`                                                    |
+| A field keyed by any other `unique symbol`                | Every derive                                                                                                                                                                        |
+| An index signature                                        | Every derive except `Default`, whose value has only the named fields, and `TypeGuard` when it allows `unknown` or `any`                                                             |
 | A field that holds a function                             | `Ord` and `Hash`; `Eq`, `Semigroup` and `Monoid` unless the function's type has an instance; and `Default` unless the field is optional or an array ([TS9101](../errors/TS9101.md)) |
 | The value itself, when it is a function with fields       | Every derive except `Show`, `Debug` and `Json`                                                                                                                                      |
 

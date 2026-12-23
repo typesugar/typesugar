@@ -839,8 +839,8 @@ different type of the same shape (two classes with the same fields, `UserId` and
 `Email`, both with `@derive(Eq)`). That is not ambiguous: the instance declared for
 the value's own type wins, wherever it is declared: for a `Point` value, an imported
 `Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same shape. A same-shape
-instance is used only for a type with no instance of its own. A derive is stricter about the
-fields it reads: see [Which instance a field uses](./derive.md#which-instance-a-field-uses).
+instance is used only for a type with no instance of its own. A derive, except `Clone`'s, is
+stricter about the fields it reads: see [Which instance a field uses](./derive.md#which-instance-a-field-uses).
 
 An enum is assignable to and from `number` (or `string`), so a `Show<number>`
 instance matches an enum value too. A value of an enum type, or one of its
