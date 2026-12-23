@@ -172,9 +172,11 @@ export function size(geom: Geometry) {
   it.each([
     [{ declaration: true, incremental: true }],
     [{ composite: true }],
+    [{ composite: true, incremental: true }],
     [{ incremental: true }],
   ])("writes no build info with %j", (options) => {
     const dir = makeProject({ ...options, outDir: "out" }, { "src/index.ts": LIBRARY });
+    expect(runCli(["check"], dir)).toEqual({ status: 0, output: "" });
     expect(runCli(["build"], dir).status).toBe(0);
     expect(fs.existsSync(path.join(dir, "out/index.js"))).toBe(true);
     expect(buildInfo(dir)).toEqual([]);
@@ -211,6 +213,25 @@ describe("emitDeclarations() API", () => {
     expect(result.diagnostics.map((d) => d.code)).toEqual([]);
     expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
       ["index.d.ts", "lib/other.d.ts"].map((f) => path.join("out", f))
+    );
+  });
+
+  it("includes a source from outside the tsconfig's folder without a rootDir", () => {
+    const { include, compilerOptions } = JSON.parse(read(makeProject({}, {}), "tsconfig.json"));
+    delete compilerOptions.rootDir;
+    const dir = makeProject(
+      {},
+      {
+        "app/tsconfig.json": JSON.stringify({ include, compilerOptions }),
+        "app/src/index.ts": `export { n } from "../../shared/n.js";\n`,
+        "shared/n.ts": "export const n = 1;\n",
+      }
+    );
+    const project = "app/tsconfig.json";
+    const result = emitDeclarations({ cwd: dir, project, declarationDir: "out" });
+    expect(result.diagnostics.map((d) => d.code)).toEqual([]);
+    expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
+      ["app/src/index.d.ts", "shared/n.d.ts"].map((f) => path.join("out", f))
     );
   });
 

@@ -757,9 +757,8 @@ function build(options: CliOptions): void {
   // is expanded). A emits into a buffer, written when nothing is reported.
   const holdEmit = !noEmit && projectOptions.noEmitOnError === true;
   // The build info is tsc's: from here, it would say nothing about the files.
-  const noBuildInfo = projectOptions.incremental
-    ? { incremental: false, tsBuildInfoFile: undefined }
-    : {};
+  const noBuildInfo =
+    !noEmit && projectOptions.incremental ? { incremental: false, tsBuildInfoFile: undefined } : {};
   const compilerOptions: ts.CompilerOptions = {
     ...(emitDeclarations
       ? withoutDeclarations(projectOptions, configDir)
