@@ -532,7 +532,8 @@ typesugar init [options]
 4. Patches build configs
 5. Installs ts-patch and adds a `prepare` script for it (only needed if you build with a
    patched `tsc`; `typesugar build` and the bundler plugins don't use it). In a project on
-   TypeScript 7, which can't run ts-patch or the editor plugin, it sets up neither
+   TypeScript 7 or 5, where ts-patch and the editor plugin can't run typesugar, it sets up neither. On
+   7, where ts-patch fails every install, it takes an earlier `init`'s out of the `prepare` script
 6. Writes an example file (`src/typesugar-example.ts`)
 
 **Examples:**
@@ -606,6 +607,7 @@ typesugar doctor [options]
 - package.json exists
 - TypeScript version: warns if the project's own is older than 6, or is 7 and something in the
   project needs 6 (the editor plugin in `tsconfig.json`, ts-patch, ts-loader)
+- On TypeScript 7, scripts that run ts-patch, which fail there
 - Macro packages from outside typesugar: warns if this Node.js can't run them next to
   TypeScript 7
 - tsconfig.json exists

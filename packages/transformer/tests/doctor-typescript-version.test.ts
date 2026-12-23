@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { spawnSync } from "node:child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -13,6 +14,9 @@ import { config } from "@typesugar/core";
 import {
   checkLanguageServicePlugin,
   checkMacroPackageTypeScript,
+  checkPrepareScript,
+  checkTransformerPlugin,
+  checkTsPatch,
   checkTsPatchActive,
   checkTypeScript,
 } from "../src/doctor.js";
@@ -94,13 +98,45 @@ describe("checkTypeScript", () => {
     expect(r.fix).toBe("npm install --save-dev typescript@6");
   });
 
-  it("doesn't suggest patching a TypeScript that ts-patch can't patch", () => {
+  it.each<[string, Record<string, object>]>([
+    ["installed for another package", {}],
+    [
+      "beside typesugar's own plugin",
+      { devDependencies: { "ts-loader": "^9.0.0", "unplugin-typesugar": "^1.0.0" } },
+    ],
+  ])("passes for an installed 7.1.2 with a ts-loader %s", (_, manifest) => {
     writeProject(tmpDir, "latest", "7.1.2");
-    change("package.json", (json) => (json.scripts = { build: "tspc" }));
-    expect(checkTsPatchActive(tmpDir)).toMatchObject({
-      status: "fail",
-      message: "ts-patch can't patch TypeScript 7.1.2",
-    });
+    fs.mkdirSync(path.join(tmpDir, "node_modules", "ts-loader"));
+    change("package.json", (json) => Object.assign(json, manifest));
+    expect(checkTypeScript(tmpDir).status).toBe("pass");
+  });
+
+  it.each<[string, Record<string, object>, string, string]>([
+    ["its script", { scripts: { build: "tspc" } }, "fail", ": build"],
+    [
+      // As `typesugar init` leaves a Vite project on 6.
+      "its prepare script, beside a bundler plugin",
+      {
+        scripts: { prepare: "ts-patch install -s", build: "vite build" },
+        devDependencies: { "ts-patch": "^4.0.1", "unplugin-typesugar": "^1.0.0" },
+      },
+      "fail",
+      ": prepare",
+    ],
+    ["the package alone", { devDependencies: { "ts-patch": "^4.0.1" } }, "warn", "on"],
+  ])("tells a project on 7 to drop ts-patch, with %s", (_, manifest, status, text) => {
+    writeProject(tmpDir, "latest", "7.1.2");
+    change("package.json", (json) => Object.assign(json, manifest));
+    fs.writeFileSync(path.join(tmpDir, "tsconfig.json"), "{}");
+    const active = checkTsPatchActive(tmpDir);
+    expect(active.status).toBe(status);
+    expect(active.message).toContain("ts-patch can't run typesugar on TypeScript 7.1.2");
+    expect(active.message).toContain(text);
+    expect(checkTypeScript(tmpDir).status).toBe("warn");
+    // Nothing tells it to set up more of ts-patch.
+    for (const check of [checkTsPatch, checkPrepareScript, checkTransformerPlugin]) {
+      expect(check(tmpDir).status).toBe("skip");
+    }
   });
 
   it("warns that an old Node.js can't run outside macro packages next to TypeScript 7", () => {
@@ -117,6 +153,23 @@ describe("checkTypeScript", () => {
     }
   });
 
+  it("reads the approved macro packages from the project's config", () => {
+    const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+    const line = (approved: string[]) => {
+      writeProject(tmpDir, "latest", "7.1.2");
+      change("package.json", (json) => {
+        json.typesugar = { security: { allowedMacroPackages: approved } };
+      });
+      const { stdout } = spawnSync(process.execPath, [cli, "doctor"], {
+        cwd: tmpDir,
+        encoding: "utf-8",
+      });
+      return stdout.split("\n").find((l) => l.includes("Macro packages from outside typesugar"));
+    };
+    expect(line([])).toContain("○");
+    expect(line(["some-macros"])).toMatch(/[✓⚠]/);
+  });
+
   it("uses the installed version over the declared range", () => {
     writeProject(tmpDir, "latest", "6.0.3");
     expect(checkTypeScript(tmpDir)).toMatchObject({ status: "pass", message: "v6.0.3" });
@@ -124,11 +177,22 @@ describe("checkTypeScript", () => {
 
   it.each([
     ["^6.0.0", "pass"],
-    ["latest", "pass"],
+    ["7.x", "pass"],
     ["^5.9.0", "warn"],
-  ])("judges the declared %s when nothing is installed", (declared, status) => {
+    // These don't say which version they are.
+    ["latest", "none is installed"],
+    ["*", "none is installed"],
+    [">=5 <7", "none is installed"],
+    ["catalog:react18", "none is installed"],
+    ["npm:@typescript/native-preview@latest", "none is installed"],
+  ])("judges the declared %s when nothing is installed", (declared, result) => {
     writeProject(tmpDir, declared);
-    expect(checkTypeScript(tmpDir).status).toBe(status);
+    fs.writeFileSync(path.join(tmpDir, "tsconfig.json"), "{}");
+    const r = checkTypeScript(tmpDir);
+    expect(result.startsWith("none") ? r.message : r.status).toContain(result);
+    if (result.startsWith("none")) {
+      expect(checkLanguageServicePlugin(tmpDir).status).toBe("skip");
+    }
   });
 
   it("passes for a project without TypeScript", () => {

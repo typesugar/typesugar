@@ -77,8 +77,10 @@ other editors), the project's installed copy is used and the bundled one stands 
 
 The bundled plugin can't load typesugar config yet (`typesugar.config.*`, `.typesugarrc*`, or
 `"typesugar"` in `package.json`), so it uses the default settings and reports macro packages you
-approved there as unapproved. If your project has such config, list the plugin in `tsconfig.json` and select the workspace TypeScript, as
-[Editor Setup](https://typesugar.org/getting-started/editor-setup) describes.
+approved there as unapproved. If your project has such config, list the plugin in `tsconfig.json`
+and select the workspace TypeScript, as
+[Editor Setup](https://typesugar.org/getting-started/editor-setup) describes. That needs TypeScript 6
+in the project.
 
 ## Settings
 

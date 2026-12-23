@@ -29,15 +29,16 @@ typesugar brings its own TypeScript 6 and runs on that: TypeScript 7 (the native
 `typescript@latest` since July 2026) has no JavaScript compiler API for macros to use. Your
 project can have either version:
 
-|                                                        | Project on TypeScript 6 | Project on TypeScript 7                                                                                                                     |
-| ------------------------------------------------------ | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `typesugar` commands, bundler plugins, `node --import` | Yes                     | Yes, with version 7's library files, targets and options (`"target": "es2026"`)                                                             |
-| Macro packages from outside typesugar                  | Yes                     | Yes, from Node.js 22.15                                                                                                                     |
-| Editors                                                | Yes                     | If the editor runs a TypeScript 6 of its own: VS Code with typesugar's extension, or [vtsls with a global plugin](./editor-setup.md#neovim) |
-| `tspc` and ts-loader                                   | Yes                     | No                                                                                                                                          |
+|                                                                                                                   | Project on TypeScript 6 | Project on TypeScript 7                                                                          |
+| ----------------------------------------------------------------------------------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `typesugar` commands, bundler plugins, `node --import`                                                            | Yes                     | Yes, with version 7's library files, targets and options (`"target": "es2026"`)                  |
+| Macro packages from outside typesugar                                                                             | Yes                     | Yes, from Node.js 22.15                                                                          |
+| Editors                                                                                                           | Yes                     | If the editor runs a TypeScript 6 of its own: [VS Code or vtsls](./editor-setup.md#typescript-7) |
+| Tools that use the compiler API of the project's `typescript`: `tspc`, ts-loader, tsup's `dts`, typescript-eslint | Yes                     | No                                                                                               |
 
-So use TypeScript 6 if your editor runs the project's TypeScript, or if you build with `tspc` or
-ts-loader. `npx typesugar doctor` checks for these.
+So use TypeScript 6 if you need one of those tools, or if your editor runs the project's TypeScript.
+`npx typesugar doctor` looks for ts-patch, ts-loader and an editor plugin in `tsconfig.json`, not for
+the others. Without tsup's `dts`, `typesugar build --emitDeclarationOnly` writes the declarations.
 
 Whichever you have, check your code with `npx typesugar check`: `tsc` reports errors on typesugar's
 operators and extension methods. A few other errors can also differ between 6 and 7.

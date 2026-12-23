@@ -52,7 +52,7 @@
   "peerDependencies": {
     "@typesugar/core": "workspace:^",
     "@typesugar/macros": "workspace:^",
-    "typescript": ">=6.0.0"
+    "typescript": "*"
   },
   "peerDependenciesMeta": {
     "typescript": {

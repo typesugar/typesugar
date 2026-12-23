@@ -20,41 +20,26 @@ import {
   loadsTypesugarPlugin,
 } from "./init.js";
 import {
+  RUNS_TS_PATCH,
+  cannotRunPlugins,
   findInstalledPackage,
   findProjectTypeScript,
   projectTypeScript,
   readPackageJson,
+  scriptsRunning,
   selfAndAncestors,
 } from "./project-packages.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
-import { parseTsConfig } from "./tsconfig-utils.js";
-
-type TsConfigPlugin = { name?: string; transform?: string; type?: string };
-
-/**
- * Read `compilerOptions.plugins` the way TypeScript does: JSONC (comments,
- * trailing commas) and following `extends`. A plain JSON.parse failed on
- * any commented tsconfig and ignored inherited plugins.
- */
-function readTsConfigPlugins(
-  tsconfigPath: string
-): { plugins: TsConfigPlugin[] } | { error: string } {
-  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (configFile.error) {
-    return { error: ts.flattenDiagnosticMessageText(configFile.error.messageText, " ") };
-  }
-  const plugins = (parseTsConfig(tsconfigPath).options.plugins ??
-    []) as unknown as TsConfigPlugin[];
-  return { plugins };
-}
+import { parseTsConfig, readTsConfigPlugins } from "./tsconfig-utils.js";
 
 /** Can the project use package `name`: declared in its package.json, or installed where Node finds it? */
 function hasPackage(cwd: string, name: string): boolean {
+  return declaresPackage(cwd, name) || findInstalledPackage(cwd, name) !== undefined;
+}
+
+function declaresPackage(cwd: string, name: string): boolean {
   const pkg = readPackageJson(cwd);
-  return (
-    name in { ...pkg?.dependencies, ...pkg?.devDependencies } ||
-    findInstalledPackage(cwd, name) !== undefined
-  );
+  return name in { ...pkg?.dependencies, ...pkg?.devDependencies };
 }
 
 /**
@@ -67,20 +52,20 @@ function hasPackage(cwd: string, name: string): boolean {
  * plugin: `typesugar init` installs both.
  */
 function usesPatchedTsc(cwd: string): boolean {
-  const pkg = readPackageJson(cwd);
-  const runs = (command: RegExp) =>
-    Object.values(pkg?.scripts ?? {}).some(
-      (script) => typeof script === "string" && command.test(script)
-    );
-  if (runs(/(^|[\s;&|(])tspc(?=$|[\s;&|)])/)) return true;
-  if (runs(/(^|[\s;&|(])tsc(?=$|[\s;&|)])/) && hasTransformPlugin(cwd)) return true;
-  return "ts-patch" in { ...pkg?.dependencies, ...pkg?.devDependencies } && !usesBundlerPlugin(cwd);
+  return (
+    scriptsRunning(cwd, /(^|[\s;&|(])tspc(?=$|[\s;&|)])/).length > 0 ||
+    runsTscWithTransform(cwd) ||
+    (declaresPackage(cwd, "ts-patch") && !usesBundlerPlugin(cwd))
+  );
+}
+
+function runsTscWithTransform(cwd: string): boolean {
+  return scriptsRunning(cwd, /(^|[\s;&|(])tsc(?=$|[\s;&|)])/).length > 0 && hasTransformPlugin(cwd);
 }
 
 function usesBundlerPlugin(cwd: string): boolean {
-  const pkg = readPackageJson(cwd);
   return (
-    "unplugin-typesugar" in { ...pkg?.dependencies, ...pkg?.devDependencies } ||
+    declaresPackage(cwd, "unplugin-typesugar") ||
     findBuildConfigs(cwd).some((file) => loadsTypesugarPlugin(cwd, file))
   );
 }
@@ -96,6 +81,18 @@ function hasTransformPlugin(cwd: string): boolean {
     return false;
   }
 }
+
+/** Is something left of a ts-patch setup? Only for a project whose TypeScript it can't patch. */
+function mentionsTsPatch(cwd: string): boolean {
+  return (
+    scriptsRunning(cwd, RUNS_TS_PATCH).length > 0 ||
+    runsTscWithTransform(cwd) ||
+    declaresPackage(cwd, "ts-patch")
+  );
+}
+
+/** For the checks that would have a project set up what its TypeScript can't run. */
+const NEEDS_TYPESCRIPT_6 = "It can't run on the project's TypeScript";
 
 const NO_PATCHED_TSC =
   "Not needed: no patched tsc (typesugar build, the Node loader and bundler plugins expand macros themselves)";
@@ -181,8 +178,8 @@ function listsEditorPlugin(cwd: string): boolean {
 function needsTypeScript6(cwd: string): string[] {
   return [
     ...(listsEditorPlugin(cwd) ? ["your editor"] : []),
-    ...(usesPatchedTsc(cwd) ? ["ts-patch"] : []),
-    ...(hasPackage(cwd, "ts-loader") ? ["ts-loader"] : []),
+    ...(mentionsTsPatch(cwd) ? ["ts-patch"] : []),
+    ...(declaresPackage(cwd, "ts-loader") && !usesBundlerPlugin(cwd) ? ["ts-loader"] : []),
   ];
 }
 
@@ -219,6 +216,14 @@ export function checkTypeScript(cwd: string): DiagnosticCheck {
   }
 
   const { version, major } = own;
+  if (major === undefined) {
+    return {
+      name,
+      status: "warn",
+      message: `package.json asks for TypeScript ${version}, and none is installed`,
+      fix: "Install the project's packages, then run typesugar doctor again",
+    };
+  }
   if (major === 6) return { name, status: "pass", message: `v${version}` };
   const needs = needsTypeScript6(cwd);
   if (major > 6 && needs.length === 0) {
@@ -251,7 +256,7 @@ export function checkMacroPackageTypeScript(
   const approved = config.get<string[]>("security.allowedMacroPackages") ?? [];
   if (approved.length === 0) return { name, status: "skip", message: "None approved" };
   const own = projectTypeScript(cwd);
-  if (hasHooks || !own || own.major < 7) return { name, status: "pass", message: "" };
+  if (hasHooks || !own?.major || own.major < 7) return { name, status: "pass", message: "" };
   return {
     name,
     status: "warn",
@@ -288,6 +293,9 @@ export function checkTransformerPlugin(cwd: string): DiagnosticCheck {
       status: "skip",
       message: "No tsconfig.json",
     };
+  }
+  if (cannotRunPlugins(projectTypeScript(cwd))) {
+    return { name: "Transformer plugin configured", status: "skip", message: NEEDS_TYPESCRIPT_6 };
   }
 
   try {
@@ -396,6 +404,15 @@ export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
       message: "No tsconfig.json",
     };
   }
+  // checkTypeScript says so if tsconfig.json lists it, or if none is installed.
+  const own = projectTypeScript(cwd);
+  if (own && own.major !== 6) {
+    return {
+      name: "Language service plugin configured",
+      status: "skip",
+      message: `${NEEDS_TYPESCRIPT_6} (the VS Code extension has its own copy)`,
+    };
+  }
 
   try {
     const read = readTsConfigPlugins(tsconfigPath);
@@ -423,14 +440,6 @@ export function checkLanguageServicePlugin(cwd: string): DiagnosticCheck {
     );
 
     if (listed.length === 0) {
-      if ((projectTypeScript(cwd)?.major ?? 6) > 6) {
-        return {
-          name: "Language service plugin configured",
-          status: "skip",
-          message:
-            "It can't run on the project's TypeScript (the VS Code extension has its own copy)",
-        };
-      }
       return {
         name: "Language service plugin configured",
         status: "warn",
@@ -476,6 +485,9 @@ export function checkTsPatch(cwd: string): DiagnosticCheck {
 
   try {
     JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
+    if (cannotRunPlugins(projectTypeScript(cwd))) {
+      return { name: "ts-patch installed", status: "skip", message: NEEDS_TYPESCRIPT_6 };
+    }
     const hasTsPatch = hasPackage(cwd, "ts-patch");
 
     if (!hasTsPatch && !usesPatchedTsc(cwd)) {
@@ -513,12 +525,21 @@ export function checkTsPatchActive(cwd: string): DiagnosticCheck {
   const tsDir = findProjectTypeScript(cwd);
   const tsPath = tsDir && path.join(tsDir, "lib", "typescript.js");
   const own = projectTypeScript(cwd);
-  if (own && own.major > 6 && usesPatchedTsc(cwd)) {
+  if (cannotRunPlugins(own) && mentionsTsPatch(cwd)) {
+    const scripts = scriptsRunning(cwd, RUNS_TS_PATCH);
     return {
       name: "ts-patch active",
-      status: "fail",
-      message: `ts-patch can't patch TypeScript ${own.version}`,
-      fix: "npm install --save-dev typescript@6, or build with `typesugar build`",
+      // `"prepare": "ts-patch install"` fails every install on TypeScript 7.
+      status:
+        scripts.length > 0 || (runsTscWithTransform(cwd) && !usesBundlerPlugin(cwd))
+          ? "fail"
+          : "warn",
+      message:
+        `ts-patch can't run typesugar on TypeScript ${own.version}` +
+        (scripts.length > 0 ? `. Scripts that run it: ${scripts.join(", ")}` : ""),
+      fix:
+        "Remove ts-patch and its plugin in tsconfig.json, and build with `typesugar build`. " +
+        "Or npm install --save-dev typescript@6",
     };
   }
 
@@ -593,6 +614,9 @@ export function checkPrepareScript(cwd: string): DiagnosticCheck {
       ...[...selfAndAncestors(path.dirname(cwd))].map(readPackageJson),
     ].some((p) => p?.scripts?.prepare?.includes("ts-patch"));
 
+    if (cannotRunPlugins(projectTypeScript(cwd))) {
+      return { name: "prepare script configured", status: "skip", message: NEEDS_TYPESCRIPT_6 };
+    }
     if (!usesPatchedTsc(cwd)) {
       return {
         name: "prepare script configured",

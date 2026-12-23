@@ -1,6 +1,7 @@
 /** What the project has installed, for `typesugar init` and `typesugar doctor`. */
 
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import * as path from "node:path";
 
 export type PackageJson = {
@@ -19,6 +20,16 @@ export function readPackageJson(dir: string): PackageJson | undefined {
   }
 }
 
+/** The names of the scripts in `cwd`'s package.json that match `command`. */
+export function scriptsRunning(cwd: string, command: RegExp): string[] {
+  return Object.entries(readPackageJson(cwd)?.scripts ?? {}).flatMap(([name, script]) =>
+    typeof script === "string" && command.test(script) ? [name] : []
+  );
+}
+
+/** Runs ts-patch or its compiler, `tspc`. */
+export const RUNS_TS_PATCH = /\b(ts-patch|tspc)\b/;
+
 /** `cwd` and every directory above it, nearest first. */
 export function* selfAndAncestors(cwd: string): Generator<string> {
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
@@ -32,6 +43,15 @@ export function* selfAndAncestors(cwd: string): Generator<string> {
  * it is often in the root's `node_modules`, declared only by the root.
  */
 export function findInstalledPackage(cwd: string, name: string): string | undefined {
+  // Yarn Plug'n'Play has no node_modules.
+  if (process.versions.pnp) {
+    try {
+      const { resolve } = createRequire(path.join(cwd, "package.json"));
+      return path.dirname(resolve(`${name}/package.json`));
+    } catch {
+      return undefined;
+    }
+  }
   for (const dir of selfAndAncestors(cwd)) {
     const candidate = path.join(dir, "node_modules", name);
     if (fs.existsSync(candidate)) return candidate;
@@ -50,22 +70,52 @@ export function findProjectTypeScript(cwd: string): string | undefined {
 }
 
 export interface ProjectTypeScript {
-  /** The version installed, or else the range that the project asks for. */
+  /** The version installed, or else what the project asks for. */
   version: string;
-  major: number;
+  /** Undefined if only installing would tell, such as for `latest` or `catalog:`. */
+  major?: number;
 }
 
-/** The project's own TypeScript, or undefined if it has none. */
+/**
+ * The TypeScript that the project's tools run: the one installed where Node finds it, declared or
+ * not. If none is installed, the one declared.
+ */
 export function projectTypeScript(cwd: string): ProjectTypeScript | undefined {
-  const pkg = readPackageJson(cwd);
   const installed = findProjectTypeScript(cwd);
-  // `^6.0.0` and `latest` say less than the installed version.
-  const version =
-    (installed && readPackageJson(installed)?.version) ??
-    { ...pkg?.dependencies, ...pkg?.devDependencies }.typescript;
-  if (!version) return undefined;
-  const match = /(\d+)/.exec(version);
-  // `latest` (and `next`) install TypeScript 7 since July 2026.
-  const major = match ? Number(match[1]) : /^(latest|next)$/.test(version) ? 7 : NaN;
-  return { version, major };
+  const version = installed && readPackageJson(installed)?.version;
+  if (version) return { version, major: majorOf(version) };
+  const range = declaredRange(readPackageJson(cwd));
+  return range === undefined ? undefined : { version: range, major: majorOf(range) };
+}
+
+/**
+ * The TypeScript that the project chose, in its own package.json or in one above it (a workspace's
+ * root). One that is only installed came with another package, such as npm's pick for an optional
+ * peer dependency.
+ */
+export function chosenTypeScript(cwd: string): ProjectTypeScript | undefined {
+  for (const dir of selfAndAncestors(cwd)) {
+    const range = declaredRange(readPackageJson(dir));
+    if (range !== undefined) {
+      return projectTypeScript(cwd) ?? { version: range, major: majorOf(range) };
+    }
+  }
+  return undefined;
+}
+
+/** Is it known that typesugar's editor plugin and ts-patch can't run on this one? They need 6. */
+export function cannotRunPlugins(
+  typescript: ProjectTypeScript | undefined
+): typescript is ProjectTypeScript & { major: number } {
+  return typescript?.major !== undefined && typescript.major !== 6;
+}
+
+function declaredRange(pkg: PackageJson | undefined): string | undefined {
+  return { ...pkg?.dependencies, ...pkg?.devDependencies }.typescript;
+}
+
+/** The major version of `6.0.3`, `^6.0.0`, `~6.1` or `6.x`. Any other range may allow several. */
+function majorOf(version: string): number | undefined {
+  const match = /^[\^~=v]?(\d+)(\.[\dx*]+)*(-[\w.-]+)?$/.exec(version.trim());
+  return match ? Number(match[1]) : undefined;
 }

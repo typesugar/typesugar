@@ -131,21 +131,99 @@ describe.skipIf(!hasBuild || process.platform === "win32")(
       expect(fs.existsSync(path.join(tmpDir, "AGENTS.md"))).toBe(false);
     });
 
-    it("leaves out what can't run on TypeScript 7: ts-patch and the editor plugin", () => {
-      const manifest = path.join(tmpDir, "package.json");
-      const pkg = { name: "fixture", private: true, devDependencies: { typescript: "^7.1.2" } };
-      fs.writeFileSync(manifest, JSON.stringify(pkg));
-      const before = fs.readFileSync(path.join(tmpDir, "tsconfig.json"), "utf-8");
+    describe("by the project's TypeScript", () => {
+      type Manifest = { scripts?: object; dependencies?: object; devDependencies?: object };
+      const manifest = () => path.join(tmpDir, "package.json");
+      const tsconfig = () => path.join(tmpDir, "tsconfig.json");
+      const writeManifest = (pkg: Manifest) =>
+        fs.writeFileSync(manifest(), JSON.stringify({ name: "fixture", private: true, ...pkg }));
+      const tsPatchCalls = () => pm.calls().filter((c) => /ts-patch|typescript@/.test(c));
+      /** Make the stand-in `npm` install TypeScript, as the real one does with every install. */
+      const npmInstalls = (version: string) => {
+        const dir = path.join(tmpDir, "node_modules", "typescript");
+        const pkg = JSON.stringify({ name: "typescript", version });
+        fs.appendFileSync(
+          path.join(tmpDir, ".fake-bin", "npm"),
+          `mkdir -p "${dir}"\necho '${pkg}' > "${dir}/package.json"\n`
+        );
+      };
+      const init = () => {
+        const { status, output } = runCli(["init", "--yes", "--no-ai"], tmpDir, pm.env);
+        expect(status, `init failed:\n${output}`).toBe(0);
+        return output;
+      };
 
-      const { status, output } = runCli(["init", "--yes", "--no-ai"], tmpDir, pm.env);
+      it.each(["^7.1.2", "^5.9.3"])("%s: leaves out ts-patch and the editor plugin", (range) => {
+        writeManifest({ devDependencies: { typescript: range } });
+        const before = fs.readFileSync(tsconfig(), "utf-8");
 
-      expect(status, `init failed:\n${output}`).toBe(0);
-      expect(output).toContain("can't run typesugar on TypeScript ^7.1.2");
-      expect(pm.calls().some((c) => c.includes("@typesugar/transformer"))).toBe(true);
-      expect(pm.calls().filter((c) => /ts-patch|typescript@/.test(c))).toEqual([]);
-      // A `prepare` script that runs ts-patch would fail every `npm install`.
-      expect(JSON.parse(fs.readFileSync(manifest, "utf-8")).scripts).toBeUndefined();
-      expect(fs.readFileSync(path.join(tmpDir, "tsconfig.json"), "utf-8")).toBe(before);
+        expect(init()).toContain(`This project's TypeScript is ${range}`);
+
+        expect(pm.calls().some((c) => c.includes("@typesugar/transformer"))).toBe(true);
+        expect(tsPatchCalls()).toEqual([]);
+        // A `prepare` script that runs ts-patch would fail every `npm install`.
+        expect(JSON.parse(fs.readFileSync(manifest(), "utf-8")).scripts).toBeUndefined();
+        expect(fs.readFileSync(tsconfig(), "utf-8")).toBe(before);
+      });
+
+      it("7: writes a missing tsconfig.json without plugins", () => {
+        writeManifest({ devDependencies: { typescript: "^7.1.2" } });
+        fs.rmSync(tsconfig());
+        expect(init()).toContain("Created tsconfig.json");
+        expect(JSON.parse(fs.readFileSync(tsconfig(), "utf-8")).compilerOptions).not.toHaveProperty(
+          "plugins"
+        );
+      });
+
+      it.each([
+        ["ts-patch install -s", undefined],
+        ["ts-patch install -s && husky && echo done", { prepare: "husky && echo done" }],
+      ])("7: takes the ts-patch of an earlier init out of prepare: %s", (prepare, left) => {
+        writeManifest({
+          scripts: { prepare, build: "tspc" },
+          devDependencies: { typescript: "^7.1.2", "ts-patch": "^4.0.1" },
+        });
+        // npm runs `prepare` after an install, and ts-patch crashes on TypeScript 7.
+        fs.appendFileSync(
+          path.join(tmpDir, ".fake-bin", "npm"),
+          `if grep -q "ts-patch install" "${manifest()}"; then exit 1; fi\n`
+        );
+
+        const output = init();
+
+        expect(JSON.parse(fs.readFileSync(manifest(), "utf-8")).scripts).toEqual({
+          ...left,
+          build: "tspc",
+        });
+        expect(output).toMatch(/run ts-patch, which can't run typesugar here: build\n/);
+        expect(output).toContain(
+          "You can remove what needs TypeScript 6: ts-patch in package.json"
+        );
+      });
+
+      it("takes a TypeScript that only another package asked for as none", () => {
+        writeManifest({ dependencies: { "some-macros": "^1.0.0" } });
+        const hoisted = path.join(tmpDir, "node_modules", "typescript");
+        fs.mkdirSync(hoisted, { recursive: true });
+        fs.writeFileSync(path.join(hoisted, "package.json"), '{"version":"7.1.2"}');
+        init();
+        expect(tsPatchCalls().join("\n")).toContain(" typescript@6");
+        expect(tsPatchCalls()).toContain("npx ts-patch install -s");
+      });
+
+      it.each([
+        ["latest", "7.1.2", false],
+        [">=6.0.0 <8", "6.0.3", true],
+      ])("%s: decides by what the install brings, %s", (range, installed, patches) => {
+        writeManifest({ devDependencies: { typescript: range } });
+        npmInstalls(installed);
+        const output = init();
+        expect(tsPatchCalls()).toEqual(
+          patches ? ["npm install --save-dev ts-patch", "npx ts-patch install -s"] : []
+        );
+        expect(output.includes(`This project's TypeScript is ${installed}`)).toBe(!patches);
+        expect(fs.readFileSync(tsconfig(), "utf-8").includes("language-service")).toBe(patches);
+      });
     });
 
     it("fails, and configures nothing, when a package install fails", () => {

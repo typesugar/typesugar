@@ -137,8 +137,8 @@ them as usual (`index.d.ts`, `index.d.cts`, one file per entry, `dts.resolve`,
 tsup's own step does. In watch mode the declarations are re-emitted after each rebuild.
 `experimentalDts` is not supported; use `dts`.
 
-Without the helper, turn tsup's step off and emit the declarations with the CLI after it,
-per module rather than bundled:
+tsup's `dts` step can't run on TypeScript 7, with or without the helper. There, or without the
+helper, turn it off and emit the declarations with the CLI after tsup, per module rather than bundled:
 
 ```json
 {

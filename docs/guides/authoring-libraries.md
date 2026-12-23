@@ -46,7 +46,7 @@ their code (e.g. `regex\`...\``→`new RegExp("...")`). Macros import `typescrip
    Without this field your `./macros` entry exists but is never `require()`'d —
    nothing discovers it. See "Getting discovered" below for what happens next,
    which differs depending on whether you publish under the `@typesugar/` scope.
-4. **Keep `typescript` an optional peer dependency** (`">=6.0.0"`), never a runtime dependency:
+4. **Keep `typescript` an optional peer dependency** (`"*"`), never a runtime dependency:
    typesugar gives your macros [its own TypeScript 6](../writing-macros/publishing-macros.md#your-macros-typescript).
    `@typesugar/core` is imported only by the `./macros` entry, so it can be a regular
    dependency (as in the strings example below) or a peer dependency; either way, the `.`
@@ -179,12 +179,12 @@ wrong: a pattern-bound name in a `match()` is undeclared, and an exported functi
 returns one is typed from the stub types instead of the result. Emit them through
 typesugar:
 
-| Build             | Declarations                                                                                                                                                |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| tsup              | `defineConfig(withTypesugar({ …, dts: true }))` from `unplugin-typesugar/tsup` ([esbuild/tsup guide](../getting-started/environments/esbuild.md#with-tsup)) |
-| `tsc` / ts-patch  | `typesugar build` with `declaration: true` ([tsc guide](../getting-started/environments/tsc.md#declarations))                                               |
-| any other bundler | `typesugar build --emitDeclarationOnly --declarationDir dist` after it                                                                                      |
-| a script          | `emitDeclarations({ project, declarationDir })` from `@typesugar/transformer`                                                                               |
+| Build             | Declarations                                                                                                                                                                                   |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| tsup              | `defineConfig(withTypesugar({ …, dts: true }))` from `unplugin-typesugar/tsup` ([esbuild/tsup guide](../getting-started/environments/esbuild.md#with-tsup)); needs TypeScript 6 in the project |
+| `tsc` / ts-patch  | `typesugar build` with `declaration: true` ([tsc guide](../getting-started/environments/tsc.md#declarations))                                                                                  |
+| any other bundler | `typesugar build --emitDeclarationOnly --declarationDir dist` after it                                                                                                                         |
+| a script          | `emitDeclarations({ project, declarationDir })` from `@typesugar/transformer`                                                                                                                  |
 
 An `@opaque` type is erased only in the JavaScript (`Some(3)` is `3`). The expanded code
 the declarations come from still has `Some(3)`, so TypeScript infers an exported

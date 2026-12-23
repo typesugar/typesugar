@@ -342,7 +342,7 @@ my-macros/
   },
   "peerDependencies": {
     "@typesugar/core": ">=0.4.0",
-    "typescript": ">=6.0.0"
+    "typescript": "*"
   },
   "peerDependenciesMeta": {
     "typescript": { "optional": true }

@@ -8,7 +8,8 @@ You're using a library that relies on typesugar macros internally. This guide sh
 
 ## Quick Setup
 
-You need Node.js 22.12 or later, and TypeScript 6 or 7. If you have neither, take 6:
+You need Node.js 22.12 or later (22.15 in a project on TypeScript 7), and TypeScript 6 or 7. If you
+have neither TypeScript, take 6:
 [most editors need it](./troubleshooting.md#typescript-7) to run typesugar.
 
 ```bash
@@ -41,6 +42,8 @@ If you prefer to set things up manually:
 
 ### Step 1: Install Dependencies
 
+If your project is on TypeScript 7, leave out `typescript@6`:
+
 ```bash
 # npm
 npm install --save-dev @typesugar/transformer typescript@6
@@ -62,6 +65,8 @@ npm install --save-dev unplugin-typesugar
 ```
 
 ### Step 2: Configure tsconfig.json
+
+On TypeScript 7, skip this step: [it can't run these plugins](./troubleshooting.md#typescript-7).
 
 Add the editor plugin (so your IDE sees the expanded code) and the transformer entry to
 your `tsconfig.json`:

@@ -265,7 +265,7 @@ function useOnTypeScript7(pluginDir) {
   write("src/main.ts", `${usage}\nexport const total = (): number => Math.sumPrecise([1, 2]);\n`);
 
   buildProject(name, dir, ["check", "build"], () => {
-    const versions = run("npx", ["tsc", "--version"], dir);
+    const versions = run("npx", ["--no", "--", "tsc", "--version"], dir);
     if (!versions.includes("7.1.2")) throw new Error(`the project's tsc is ${versions}`);
     const output = run(process.execPath, ["out/main.js"], dir);
     if (!output.includes("fib(50) = 12586269025")) throw new Error(`out/main.js:\n${output}`);

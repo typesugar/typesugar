@@ -74,3 +74,22 @@ export function readTsConfig(
   stayInProject(configPath);
   return parsed;
 }
+
+type TsConfigPlugin = { name?: string; transform?: string; type?: string };
+
+/**
+ * Read `compilerOptions.plugins` the way TypeScript does: JSONC (comments,
+ * trailing commas) and following `extends`. A plain JSON.parse failed on
+ * any commented tsconfig and ignored inherited plugins.
+ */
+export function readTsConfigPlugins(
+  tsconfigPath: string
+): { plugins: TsConfigPlugin[] } | { error: string } {
+  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
+  if (configFile.error) {
+    return { error: ts.flattenDiagnosticMessageText(configFile.error.messageText, " ") };
+  }
+  const plugins = (parseTsConfig(tsconfigPath).options.plugins ??
+    []) as unknown as TsConfigPlugin[];
+  return { plugins };
+}
