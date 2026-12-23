@@ -45,12 +45,16 @@ function transform(files: Files) {
   const program = ts.createProgram(Object.keys(text), options, host);
   const code: Files = {};
   const errors: string[] = [];
+  let messages = "";
   for (const name of Object.keys(sources)) {
     const result = transformCode(sources[name], { fileName: `${ROOT}/${name}`, program });
     code[name] = result.code;
-    for (const d of result.diagnostics) if (d.severity === "error") errors.push(d.message);
+    for (const d of result.diagnostics) {
+      if (d.severity === "error") errors.push(d.message);
+      messages += JSON.stringify(d) + "\n";
+    }
   }
-  return { code, errors };
+  return { code, errors, messages };
 }
 
 /** Run `main.ts`; a package import gets `implicit()` as it is without the transformer. */
@@ -496,12 +500,26 @@ export const r = f(...args, { show: (a) => "mine:" + a });
     expect(r).toBe("mine:3");
   });
 
-  it("a spread that leaves two or more parameters open is an error", () => {
+  it("a spread variable with an optional element before the instance", () => {
+    const r = results(`${HEAD}
+const o = { f<A>(a: A, n = 2, S: Show<A> = implicit()): string { return S.show(a) + "," + n; } };
+const wrap = (...args: [number, number?]): string => o.f(...args);
+export const r = [wrap(1), wrap(1, 5)];
+`);
+    expect(r).toEqual(["num:1,2", "num:1,5"]);
+  });
+
+  it.each([
+    ["of a call's result", "[number, number?]"],
+    ["that may pass the instance", "[number, number?, Show<number>?]"],
+  ])("a spread %s that leaves two or more parameters open is an error", (what, type) => {
+    const spread = what === "of a call's result" ? "args()" : "list";
     const t = transform({
       "main.ts": `${HEAD}
 function f(a: number, b?: number, S: Show<number> = implicit()): string { return S.show(a); }
-const args: [number, number?] = [1];
-export const r = f(...args);
+const list: ${type} = [1];
+const args = (): ${type} => list;
+export const r = f(...${spread});
 `,
     });
     expect(t.errors.join("\n")).toContain("the implicit parameter 'S' can't be filled");
@@ -540,6 +558,94 @@ function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
 export const r = f(1);
 `);
     expect(r).toBe("num:1");
+  });
+
+  it.each([
+    ["taken from a namespace", "const { implicit } = sugar;"],
+    [
+      "taken from a namespace under another name",
+      "const { implicit: mine } = sugar, implicit = mine;",
+    ],
+    ["a function that casts what it gives", "const implicit = <T,>(): T => given<any>() as T;"],
+  ])("one that is %s is", (_what, declaration) => {
+    const r = results(`import { implicit as given } from "typesugar";
+import * as sugar from "typesugar";
+import type { Show } from "./show";
+/** @impl Show<number> */
+export const showNumber: Show<number> = { show: (a) => "num:" + a };
+${declaration}
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export const r = f(1);
+`);
+    expect(r).toBe("num:1");
+  });
+
+  it.each([
+    [
+      "a module declared with it",
+      `declare module "typesugar" { export function implicit<T = any>(): T; }`,
+    ],
+    ["a module declared without its exports", `declare module "typesugar";`],
+  ])("one from %s is", (_what, shim) => {
+    const r = results(
+      `${HEAD}
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export const r = f(1);
+`,
+      { "shim.d.ts": shim + "\n" }
+    );
+    expect(r).toBe("num:1");
+  });
+
+  it("one that another file re-exports, also under another name, is", () => {
+    const r = results(
+      `${HEAD.replace("typesugar", "./sugar")}import { auto } from "./sugar";
+function f<A>(a: A, S: Show<A> = auto()): string { return S.show(a); }
+function g<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+function outer<A>(a: A, S: Show<A> = auto()): string { return f(a) + g(a); }
+export const r = [f(1), g(2), outer(3), outer(4, { show: () => "mine" })];
+`,
+      { "sugar.ts": `export { implicit, implicit as auto } from "typesugar";\n` }
+    );
+    expect(r).toEqual(["num:1", "num:2", "num:3num:3", "minemine"]);
+  });
+
+  it("a method with that name isn't", () => {
+    const r = results(
+      `import type { Show } from "./show";
+(globalThis as any).di = { implicit: () => ({ show: () => "di" }) };
+/** @impl Show<number> */
+export const showNumber: Show<number> = { show: (a) => "num:" + a };
+function f<A>(a: A, S: Show<A> = di.implicit()): string { return S.show(a); }
+export const r = f(1);
+`,
+      { "di.d.ts": "interface DI { implicit<T>(): T }\ndeclare const di: DI;\n" }
+    );
+    expect(r).toBe("di");
+  });
+
+  it("one that calls typesugar's and does more is an error at the call", () => {
+    const t = transform({
+      "main.ts": `${HEAD.replace("{ implicit }", "{ implicit as given }")}
+function implicit<T>(): T { console.log("asked"); return given<T>(); }
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export const r = [f(1), f(2, showNumber)];
+`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.errors[0]).toContain("'S' is not filled in here");
+  });
+
+  it("one with no code to look at is a warning at the call", () => {
+    const t = transform({
+      "sugar.d.ts": "export declare function implicit<T>(): T;\n",
+      "main.ts": `${HEAD.replace("typesugar", "./sugar")}
+function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export const r = () => f(1);
+`,
+    });
+    expect(t.errors).toEqual([]);
+    expect(t.messages).toContain("'S' is not filled in here");
   });
 
   it("a global declared in the project's .d.ts is", () => {

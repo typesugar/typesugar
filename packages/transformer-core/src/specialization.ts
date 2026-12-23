@@ -1809,7 +1809,7 @@ function whyNotCopied(
   let reason: string | undefined;
   for (const { name, initializer } of fn.parameters) {
     reason ??= rewrittenSyntax(host, name, onFailure); // `{ same = a === b }`
-    if (!initializer || isImplicitDefault(initializer)) continue;
+    if (!initializer || isImplicitDefault(initializer, ctx.typeChecker)) continue;
     reason ??= rewrittenSyntax(host, initializer, onFailure);
   }
   reason ??= fn.body && rewrittenSyntax({ ...host, fillsDictionaries: true }, fn.body, onFailure);

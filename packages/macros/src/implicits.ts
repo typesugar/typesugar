@@ -74,9 +74,12 @@ import {
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
 import { declareInstanceFix, instanceTypeNodeAt, missingInstancesFix } from "./instance-fixes.js";
 import {
+  calledName,
   filledArguments,
   implicitCallTarget,
   isImplicitDefault,
+  spreadWrittenOut,
+  unfilledDefault,
   valueParameters,
 } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
@@ -139,14 +142,19 @@ export function implicitFillInTarget(node: ts.Node): ts.Symbol | undefined {
 // ============================================================================
 
 /**
- * Check if a function-like declaration has any `= implicit()` parameters
- * ({@link isImplicitDefault} says what a missing checker means).
+ * Check if a function-like declaration has any `= implicit()` parameters.
+ * Without a checker, whether it may have: any default that is a call counts,
+ * since `implicit` can have another name (`export { implicit as auto }`).
  */
 export function hasImplicitParams(
   decl: ts.SignatureDeclaration,
   checker?: ts.TypeChecker
 ): boolean {
-  return decl.parameters.some((p) => isImplicitDefault(p.initializer, checker));
+  return decl.parameters.some(({ initializer }) =>
+    checker
+      ? isImplicitDefault(initializer, checker)
+      : initializer !== undefined && calledName(initializer) !== undefined
+  );
 }
 
 /**
@@ -482,6 +490,36 @@ function declaredTypeSymbol(checker: ts.TypeChecker, type: ts.Type): ts.Symbol |
   return type.symbol && type.symbol.flags & named ? type.symbol : undefined;
 }
 
+/**
+ * Report each parameter the call leaves to a default that would run
+ * typesugar's `implicit()`, or may, and that is not filled in
+ * ({@link unfilledDefault}).
+ */
+function reportUnfilledDefaults(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  decl: ts.SignatureDeclaration
+): void {
+  valueParameters(decl).forEach((param, i) => {
+    const problem = param.initializer && unfilledDefault(param.initializer, ctx.typeChecker);
+    if (!problem || i < filledArguments(ctx.typeChecker, callExpr.arguments).count) return;
+    const what = `implicit(): '${parameterName(param)}' is not filled in here. Its default `;
+    if (problem === "throws") {
+      ctx.reportError(
+        callExpr,
+        `${what}calls a function that does more than call typesugar's implicit(), so it would ` +
+          `throw when it runs. Write '= implicit()' as the default, or pass the instance explicitly.`
+      );
+    } else {
+      ctx.reportWarning(
+        callExpr,
+        `${what}calls a function named 'implicit' that isn't known to be typesugar's. If it is, ` +
+          `re-export it instead: export { implicit } from "typesugar".`
+      );
+    }
+  });
+}
+
 export function transformImplicitsCall(
   ctx: MacroContext,
   callExpr: ts.CallExpression,
@@ -499,8 +537,10 @@ export function transformImplicitsCall(
 
   if (!decl || !decl.parameters) return undefined;
 
+  reportUnfilledDefaults(ctx, callExpr, decl);
+
   const factory = ctx.factory;
-  const newArgs: ts.Expression[] = [...callExpr.arguments];
+  let newArgs: ts.Expression[] = [...callExpr.arguments];
   // The arguments that line up with `params`: all of them, except through
   // `f.call(thisArg, ...args)`, where `thisArg` is `f`'s `this`.
   let args: readonly ts.Expression[] = callExpr.arguments;
@@ -518,7 +558,7 @@ export function transformImplicitsCall(
   const params = valueParameters(decl);
 
   const filled = filledArguments(ctx.typeChecker, args);
-  const providedArgs = filled.count;
+  let providedArgs = filled.count;
 
   // Quick check: any unprovided params with = implicit()?
   const missing = params
@@ -528,13 +568,18 @@ export function transformImplicitsCall(
   // `f(...args, S)`: when `args` turns out longer, it passes the last
   // parameter itself and the added argument is one too many, which is ignored.
   if (!filled.exact && params.length - providedArgs > 1) {
-    ctx.reportError(
-      callExpr,
-      `implicit(): how many parameters the spread argument fills isn't known here, so the ` +
-        `implicit parameter '${parameterName(missing)}' can't be filled. Pass the arguments one ` +
-        `by one, or pass the instance explicitly.`
-    );
-    return undefined;
+    const written = spreadWrittenOut(ctx, args);
+    if (!written || params.indexOf(missing) < written.length) {
+      ctx.reportError(
+        callExpr,
+        `implicit(): how many parameters the spread argument fills isn't known here, so the ` +
+          `implicit parameter '${parameterName(missing)}' can't be filled. Pass the arguments one ` +
+          `by one, or pass the instance explicitly.`
+      );
+      return undefined;
+    }
+    newArgs = written;
+    providedArgs = written.length;
   }
 
   const requestFor = implicitRequests(ctx, callExpr, decl, args, resolvedSig);

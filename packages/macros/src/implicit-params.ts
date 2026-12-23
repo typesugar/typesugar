@@ -6,32 +6,29 @@
 
 import * as ts from "typescript";
 import {
-  getOrCreateWeak,
   isSyntheticNode,
   packageNameOfSourceFile,
   packageNameOfSpecifier,
+  getOrCreateWeak,
   type MacroContext,
 } from "@typesugar/core";
 
 /**
- * Is an initializer a call to typesugar's `implicit()`?
- *
- * With a checker, by what the callee resolves to at the parameter: a renamed
- * or namespace import is `implicit`, and a function of the file's own that is
- * called `implicit` is not. Without one, by the file's imports as written: the
- * callers that have no checker only decide whether to look closer.
+ * Is an initializer a call to typesugar's `implicit()`? With a checker, by
+ * what the callee resolves to; without one, by its name as written.
  */
 export function isImplicitDefault(
   init: ts.Expression | undefined,
   checker?: ts.TypeChecker
 ): boolean {
-  if (!init || !ts.isCallExpression(init)) return false;
-  const name = calleeName(init.expression);
-  if (!name) return false;
-  if (!checker || isSyntheticNode(name)) return isWrittenImplicit(name);
-  const symbol = checker.getSymbolAtLocation(name);
+  const name = init && calledName(init);
+  return name !== undefined && isImplicitName(name, checker);
+}
+
+function isImplicitName(name: ts.Identifier, checker?: ts.TypeChecker, depth = 0): boolean {
+  const symbol = checker && !isSyntheticNode(name) && checker.getSymbolAtLocation(name);
   // A name nothing declares: the file needs an import, which is reported.
-  return symbol ? isImplicitSymbol(checker, symbol) : isWrittenImplicit(name);
+  return symbol ? isImplicitSymbol(checker, symbol, depth) : name.text === "implicit";
 }
 
 /** The packages that export `implicit`. */
@@ -41,59 +38,168 @@ const IMPLICIT_PACKAGES: ReadonlySet<string | undefined> = new Set([
   "@typesugar/typeclass",
 ]);
 
-function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0): boolean {
-  const target = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
-  const decls = target.declarations ?? [];
-  if (decls.length === 0) {
-    // The host can't resolve the module (the playground): the import names it.
-    const spec = symbol.declarations?.[0];
-    if (!spec || !ts.isImportSpecifier(spec)) return false;
-    const from = spec.parent.parent.parent.moduleSpecifier;
-    return (
-      (spec.propertyName ?? spec.name).text === "implicit" &&
-      ts.isStringLiteral(from) &&
-      IMPLICIT_PACKAGES.has(packageNameOfSpecifier(from.text))
-    );
+/** The declaration `symbol` stands for, or the import nothing resolves. */
+function declarationsOf(checker: ts.TypeChecker, symbol: ts.Symbol): readonly ts.Declaration[] {
+  for (let depth = 0; symbol.flags & ts.SymbolFlags.Alias && depth < 20; depth++) {
+    const next = checker.getImmediateAliasedSymbol(symbol);
+    // `declare module "typesugar";` has no `implicit` to go to, only itself.
+    if (!next?.declarations?.length || next.declarations.every(ts.isModuleDeclaration)) break;
+    symbol = next;
   }
-  const forwarded = decls.length === 1 && depth < 5 ? forwardedCallee(decls[0]) : undefined;
-  if (forwarded && !isSyntheticNode(forwarded)) {
-    const to = checker.getSymbolAtLocation(forwarded);
-    return to ? isImplicitSymbol(checker, to, depth + 1) : isWrittenImplicit(forwarded);
-  }
-  if (target.name !== "implicit") return false;
+  return symbol.declarations ?? [];
+}
+
+/** Does the module specifier `from` name a package that exports `implicit`? */
+function isImplicitPackage(from: ts.Expression | undefined): boolean {
   return (
-    IMPLICIT_PACKAGES.has(packageNameOfSourceFile(decls[0].getSourceFile())) ||
-    decls.every(isAmbientStandIn)
+    from !== undefined &&
+    ts.isStringLiteral(from) &&
+    IMPLICIT_PACKAGES.has(packageNameOfSpecifier(from.text))
   );
 }
 
-/** `real` in `const implicit = real` and `function implicit<T>(): T { return real<T>(); }`. */
-function forwardedCallee(decl: ts.Declaration): ts.Identifier | undefined {
-  const value = ts.isVariableDeclaration(decl) ? decl.initializer : decl;
-  if (!value) return undefined;
-  const named = calleeName(value);
-  if (named) return named;
-  if (!ts.isFunctionDeclaration(value) && !ts.isArrowFunction(value)) return undefined;
-  let returned: ts.Node | undefined = value.body;
-  if (returned && ts.isBlock(returned)) {
-    const [first] = returned.statements;
-    returned = first && ts.isReturnStatement(first) ? first.expression : undefined;
+function isImplicitSymbol(checker: ts.TypeChecker, symbol: ts.Symbol, depth = 0): boolean {
+  const decls = declarationsOf(checker, symbol);
+  const [decl] = decls;
+  if (!decl) return false;
+  if (ts.isImportSpecifier(decl) || ts.isExportSpecifier(decl)) {
+    // The host can't resolve the module (the playground): the import names it.
+    const statement = ts.isImportSpecifier(decl) ? decl.parent.parent.parent : decl.parent.parent;
+    const from = statement.moduleSpecifier;
+    // A file that exports what it can't find: `export * from "typesugar"`.
+    const file = from && ts.isStringLiteral(from) && from.text.startsWith(".");
+    return (
+      (decl.propertyName ?? decl.name).text === "implicit" && (file || isImplicitPackage(from))
+    );
   }
-  return returned && ts.isCallExpression(returned) ? calleeName(returned.expression) : undefined;
+  if (decls.length === 1 && depth < 5) {
+    if (ts.isBindingElement(decl)) return isImplicitBinding(checker, decl, depth + 1);
+    const forwarded = forwardedName(decl);
+    if (forwarded) return isImplicitName(forwarded, checker, depth + 1);
+  }
+  const name = ts.getNameOfDeclaration(decl);
+  return (
+    name !== undefined &&
+    ts.isIdentifier(name) &&
+    name.text === "implicit" &&
+    decls.every((d) => IMPLICIT_PACKAGES.has(declaringPackage(d)) || isAmbientStandIn(d))
+  );
+}
+
+/** The package whose module `decl` is in, or is declared in (`declare module "typesugar"`). */
+function declaringPackage(decl: ts.Declaration): string | undefined {
+  const module = ts.findAncestor(decl, ts.isModuleDeclaration)?.name;
+  return module && ts.isStringLiteral(module)
+    ? packageNameOfSpecifier(module.text)
+    : packageNameOfSourceFile(decl.getSourceFile());
+}
+
+/** Is `implicit` in `const { implicit } = sugar` typesugar's? */
+function isImplicitBinding(
+  checker: ts.TypeChecker,
+  element: ts.BindingElement,
+  depth: number
+): boolean {
+  const from = element.parent.parent;
+  const key = element.propertyName ?? element.name;
+  if (!ts.isVariableDeclaration(from) || !from.initializer || !ts.isIdentifier(key)) return false;
+  const property = checker.getTypeAtLocation(from.initializer).getProperty(key.text);
+  if (property) return isImplicitSymbol(checker, property, depth);
+  // `import * as sugar from "typesugar"`, which the host can't resolve.
+  const namespace = checker.getSymbolAtLocation(from.initializer)?.declarations?.[0];
+  return (
+    key.text === "implicit" &&
+    namespace !== undefined &&
+    ts.isNamespaceImport(namespace) &&
+    isImplicitPackage(namespace.parent.parent.moduleSpecifier)
+  );
+}
+
+/**
+ * The function a declaration only passes on: `real` in `const implicit = real`
+ * and in `function implicit<T>(): T { return real<T>(); }`.
+ */
+function forwardedName(decl: ts.Declaration): ts.Identifier | undefined {
+  const value = ts.isVariableDeclaration(decl)
+    ? decl.initializer && withoutAssertions(decl.initializer)
+    : decl;
+  if (!value) return undefined;
+  if (!ts.isFunctionDeclaration(value) && !ts.isArrowFunction(value)) return nameOf(value);
+  if (!value.body || !ts.isBlock(value.body)) return value.body && calledName(value.body);
+  const [first] = value.body.statements;
+  return first && ts.isReturnStatement(first) && first.expression
+    ? calledName(first.expression)
+    : undefined;
+}
+
+/**
+ * What is wrong with a default that {@link isImplicitDefault} doesn't take for
+ * typesugar's `implicit()`, if anything: `"throws"` when it calls a function
+ * that calls typesugar's and does more than that, which nothing fills in;
+ * `"unknown"` when it calls an `implicit` with no code to look at (`export
+ * declare function implicit<T>(): T;` in a `.d.ts`).
+ */
+export function unfilledDefault(
+  init: ts.Expression | undefined,
+  checker: ts.TypeChecker
+): "throws" | "unknown" | undefined {
+  const name = init && calledName(init);
+  const symbol = name && !isSyntheticNode(name) && checker.getSymbolAtLocation(name);
+  if (!symbol || isImplicitSymbol(checker, symbol)) return undefined;
+  const [decl] = declarationsOf(checker, symbol);
+  if (!decl) return undefined;
+  const imported = ts.isImportSpecifier(decl) || ts.isExportSpecifier(decl);
+  if (!imported && !ts.isFunctionDeclaration(decl) && !ts.isVariableDeclaration(decl)) {
+    return undefined;
+  }
+  const code = imported ? undefined : ts.isVariableDeclaration(decl) ? decl.initializer : decl.body;
+  if (!code) return name.text === "implicit" ? "unknown" : undefined;
+  return getOrCreateWeak(callsImplicit, code, () => {
+    // The default of a function inside it is filled in at that function's calls.
+    const calls = (n: ts.Node): boolean =>
+      (ts.isCallExpression(n) && isImplicitDefault(n, checker)) ||
+      ts.forEachChild(n, (c) => (!ts.isParameter(c) && calls(c)) || undefined) === true;
+    return code.getSourceFile().text.includes("implicit") && calls(code);
+  })
+    ? "throws"
+    : undefined;
+}
+
+const callsImplicit = new WeakMap<ts.Node, boolean>();
+
+/** `e` without parentheses and what only states its type: `real()` in `(real() as T)`. */
+function withoutAssertions(e: ts.Expression): ts.Expression {
+  while (
+    ts.isParenthesizedExpression(e) ||
+    ts.isAsExpression(e) ||
+    ts.isTypeAssertionExpression(e) ||
+    ts.isSatisfiesExpression(e) ||
+    ts.isNonNullExpression(e)
+  ) {
+    e = e.expression;
+  }
+  return e;
+}
+
+/** The name `expression` calls, if it is a call. */
+export function calledName(expression: ts.Expression): ts.Identifier | undefined {
+  const call = withoutAssertions(expression);
+  return ts.isCallExpression(call) ? nameOf(call.expression) : undefined;
 }
 
 /** `implicit` in `implicit` and `typesugar.implicit`. */
-function calleeName(callee: ts.Node): ts.Identifier | undefined {
-  const name = ts.isPropertyAccessExpression(callee) ? callee.name : callee;
+function nameOf(node: ts.Node): ts.Identifier | undefined {
+  const name = ts.isPropertyAccessExpression(node) ? node.name : node;
   return ts.isIdentifier(name) ? name : undefined;
 }
 
 /**
- * A declaration that says `implicit` exists but gives no module that has it
+ * A function that is said to exist without a module that has it
  * (`declare function implicit<T>(): T;`, or a global in a `.d.ts`): nothing
  * could run there, so it can only stand for typesugar's.
  */
 function isAmbientStandIn(decl: ts.Declaration): boolean {
+  if (!ts.isFunctionDeclaration(decl) && !ts.isVariableDeclaration(decl)) return false;
   const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
   if (ts.isModuleBlock(statement.parent)) {
     return (statement.parent.parent.flags & ts.NodeFlags.GlobalAugmentation) !== 0;
@@ -102,26 +208,6 @@ function isAmbientStandIn(decl: ts.Declaration): boolean {
   return file.isDeclarationFile
     ? !ts.isExternalModule(file)
     : (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0;
-}
-
-const implicitNames = new WeakMap<ts.SourceFile, ReadonlySet<string>>();
-
-/** Is `name` spelled `implicit`, or the local name of an `import { implicit as … }`? */
-function isWrittenImplicit(name: ts.Identifier): boolean {
-  if (name.text === "implicit") return true;
-  const file = name.getSourceFile() as ts.SourceFile | undefined;
-  if (!file) return false;
-  return getOrCreateWeak(implicitNames, file, () => {
-    const names = new Set<string>();
-    for (const stmt of file.statements) {
-      const bindings = ts.isImportDeclaration(stmt) && stmt.importClause?.namedBindings;
-      if (!bindings || !ts.isNamedImports(bindings)) continue;
-      for (const el of bindings.elements) {
-        if (el.propertyName?.text === "implicit") names.add(el.name.text);
-      }
-    }
-    return names;
-  }).has(name.text);
 }
 
 /**
@@ -189,6 +275,35 @@ export function unfilledImplicitCallee(
     : ts.isPropertyAccessExpression(callee)
       ? callee.name.text
       : "a call";
+}
+
+/**
+ * `args` with each spread of a tuple variable written out: `f(args[0], args[1])`
+ * for `f(...args)`. An element the tuple doesn't have is `undefined`, which
+ * takes the parameter's default as a missing argument does. Undefined when a
+ * spread is anything else: its elements can't be named without running it twice.
+ */
+export function spreadWrittenOut(
+  { typeChecker, factory }: Pick<MacroContext, "typeChecker" | "factory">,
+  args: readonly ts.Expression[]
+): ts.Expression[] | undefined {
+  const out: ts.Expression[] = [];
+  for (const arg of args) {
+    if (!ts.isSpreadElement(arg)) {
+      out.push(arg);
+      continue;
+    }
+    const { expression } = arg;
+    if (!ts.isIdentifier(expression) || isSyntheticNode(expression)) return undefined;
+    const type = typeChecker.getTypeAtLocation(expression);
+    if (!typeChecker.isTupleType(type)) return undefined;
+    const tuple = (type as ts.TypeReference).target as ts.TupleType;
+    if (tuple.hasRestElement) return undefined;
+    for (let i = 0; i < tuple.fixedLength; i++) {
+      out.push(factory.createElementAccessExpression(expression, i));
+    }
+  }
+  return out;
 }
 
 /**
