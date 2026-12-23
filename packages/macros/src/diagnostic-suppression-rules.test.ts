@@ -1779,6 +1779,25 @@ describe("JSDocDeriveImport — an import a JSDoc macro tag uses is not unused (
     expect(r.kept).toEqual([]);
   });
 
+  it.each([
+    `import { derive, type Eq } from "typesugar";\n/** @derive(Eq) */\nexport interface P { x: number }`,
+    // What `typesugar fix` makes of a decorator: the tag has the macro's name.
+    `import { derive as d, type Eq } from "typesugar";\n/** @derive(Eq) */\nexport interface P { x: number }`,
+    `import { typeclass as tc } from "typesugar";\n/** @typeclass */\nexport interface P { x: number }`,
+    // A tag of a field, in a class or an interface.
+    `import { typeclass } from "typesugar";\nexport class P {\n/** @typeclass */ x = 1 }`,
+    `import { typeclass } from "typesugar";\nexport interface P {\n/** @typeclass */ x: number }`,
+  ])("hides it for the macro of the tag: %s", (code) => {
+    const r = unused(code);
+    expect(r.codes.length).toBeGreaterThan(0);
+    expect(r.kept).toEqual([]);
+  });
+
+  it("keeps it for another macro, imported under the tag's name", () => {
+    const code = `import { impl as typeclass } from "typesugar";\n/** @typeclass */\nexport interface P { x: number }`;
+    expect(unused(code).kept).toHaveLength(1);
+  });
+
   it("keeps the report for a name no tag uses", () => {
     const r = unused(
       [

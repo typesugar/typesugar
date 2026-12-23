@@ -72,6 +72,8 @@ export interface AttributeExpansion {
   visitExtras: Set<ts.Statement>;
   /** Sources left as written: no macro, opted out, refused, failed, or no change. */
   unhandled: AttributeSource[];
+  /** The other sources, which ran, with their macros (none for `@derive`). */
+  expanded: Map<AttributeSource, AttributeMacro | undefined>;
   /** Whether anything was expanded or reported as handled. */
   transformed: boolean;
 }
@@ -98,6 +100,7 @@ export function expandAttributeSources(
   const extras: ts.Statement[] = [];
   const visitExtras = new Set<ts.Statement>();
   const unhandled: AttributeSource[] = [];
+  const expanded: AttributeExpansion["expanded"] = new Map();
   let transformed = false;
 
   // Resolved before they are sorted: the order is that of the macros that run.
@@ -131,8 +134,12 @@ export function expandAttributeSources(
       // TypeScript on an interface or type alias and would be an undefined
       // decorator on a class. On anything else expandDeriveDecorator reported
       // TS9102 and the source stays.
-      if (derives || isTypeDeclaration(declaration)) transformed = true;
-      else unhandled.push(source);
+      if (derives || isTypeDeclaration(declaration)) {
+        transformed = true;
+        expanded.set(source, undefined);
+      } else {
+        unhandled.push(source);
+      }
       continue;
     }
 
@@ -169,6 +176,7 @@ export function expandAttributeSources(
         current = result;
       }
       transformed = true;
+      expanded.set(source, macro);
       hooks.recordExpansion?.(macroName, current);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -188,7 +196,7 @@ export function expandAttributeSources(
     }
   }
 
-  return { target: current, extras, visitExtras, unhandled, transformed };
+  return { target: current, extras, visitExtras, unhandled, expanded, transformed };
 }
 
 /**

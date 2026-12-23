@@ -708,12 +708,11 @@ export interface LocalExtensionDeclaration {
 
 const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
 
-/** Is `node` marked `@extension`: a decorator, or a JSDoc tag at a real tag position? */
+/** Is `node` marked `@extension`, with a JSDoc tag at a real tag position? */
 export function hasExtensionMarker(node: ts.Node): boolean {
-  return (
-    hasExtensionDecorator(node) ||
-    ts.getJSDocTags(node).some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t))
-  );
+  return ts
+    .getJSDocTags(node)
+    .some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t));
 }
 
 /**
@@ -1148,25 +1147,6 @@ export function checkImportedSymbolForExtension(
   }
 
   return undefined;
-}
-
-/** Check if a declaration has the @extension decorator. */
-export function hasExtensionDecorator(node: ts.Node): boolean {
-  if (!ts.canHaveDecorators(node)) return false;
-  const decorators = ts.getDecorators(node);
-  if (!decorators) return false;
-  for (const decorator of decorators) {
-    const expr = decorator.expression;
-    if (ts.isIdentifier(expr) && expr.text === "extension") return true;
-    if (
-      ts.isCallExpression(expr) &&
-      ts.isIdentifier(expr.expression) &&
-      expr.expression.text === "extension"
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**

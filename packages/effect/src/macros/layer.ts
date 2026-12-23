@@ -540,6 +540,7 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
   module: "@typesugar/effect",
   description: "Define an Effect Layer for a service with automatic wrapping",
   validTargets: ["property"],
+  form: "retired",
 
   expand(
     ctx: MacroContext,

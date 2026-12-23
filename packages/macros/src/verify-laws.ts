@@ -96,6 +96,7 @@ export const verifyLawsAttribute = defineAttributeMacro({
   module: "typesugar",
   description: "Verify typeclass law compliance at compile time or via property tests",
   validTargets: ["property", "class"],
+  form: "retired",
 
   expand(
     ctx: MacroContext,

@@ -1245,11 +1245,7 @@ function recordNamespaceQualifier(
 // shared with the ExtensionMethodCall diagnostic suppression rule so the
 // rule hides TS2339 exactly when this rewrite happens.
 
-export {
-  hasExtensionDecorator,
-  checkImportedSymbolForExtension,
-  isGlobalAugmentationStub,
-} from "@typesugar/macros";
+export { checkImportedSymbolForExtension, isGlobalAugmentationStub } from "@typesugar/macros";
 
 /** The shared decision's environment for this transform: its checker, program and warnings. */
 function extensionImportEnv(ctx: MacroContextImpl): ExtensionImportEnv {

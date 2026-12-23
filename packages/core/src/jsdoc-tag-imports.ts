@@ -9,6 +9,7 @@
 
 import * as ts from "typescript";
 import { deriveTagNames, isJSDocTagAtLineStart } from "./ast-utils.js";
+import { isDeriveName } from "./decorator-macro.js";
 import { globalRegistry } from "./registry.js";
 
 /**
@@ -66,8 +67,11 @@ export function isImportUsedByJSDocTag(binding: ts.Identifier): boolean {
       ts.isImportEqualsDeclaration(parent)) &&
     parent.name === binding;
   if (!named) return false;
-  const use = tagNamesOf(binding.getSourceFile()).get(binding.text);
-  return use === "text" || (use === "tag" && isAttributeMacroImport(binding));
+  const names = tagNamesOf(binding.getSourceFile());
+  if (names.get(binding.text) === "text") return true;
+  // A tag has the macro's name, also where its import has another one.
+  const imported = ts.isImportSpecifier(parent) ? parent.propertyName : undefined;
+  return names.get((imported ?? binding).text) === "tag" && isAttributeMacroImport(binding);
 }
 
 /**
@@ -81,14 +85,13 @@ function isAttributeMacroImport(binding: ts.Identifier): boolean {
   if (!ts.isStringLiteral(from)) return false;
   const isFrom = (module: string): boolean =>
     from.text === module || from.text.startsWith(`${module}/`);
+  const { text: name } = binding.parent.propertyName ?? binding;
+  const isTypesugars = isFrom("typesugar") || from.text.startsWith("@typesugar/");
+  // `@derive` is no registered macro.
+  if (isTypesugars && isDeriveName(name)) return true;
   return globalRegistry
-    .getCandidates((binding.parent.propertyName ?? binding).text, "attribute")
-    .some(
-      (macro) =>
-        isFrom("typesugar") ||
-        from.text.startsWith("@typesugar/") ||
-        (macro.module !== undefined && isFrom(macro.module))
-    );
+    .getCandidates(name, "attribute")
+    .some((macro) => isTypesugars || (macro.module !== undefined && isFrom(macro.module)));
 }
 
 /** The names a file's JSDoc tags use, and how: as the tag, or in its text. */
@@ -98,16 +101,16 @@ const tagNamesByFile = new WeakMap<ts.SourceFile, TagNames>();
 
 /**
  * {@link TagNames} of `sourceFile`, on any declaration (a local function takes
- * `@tailrec` too) or class member, at a real tag position only: prose or a fenced example that
- * mentions `@derive Eq` uses nothing. Cached per file, since it reads the file
- * as written.
+ * `@tailrec` too) or member of a class or type, at a real tag position only:
+ * prose or a fenced example that mentions `@derive Eq` uses nothing. Cached per
+ * file, since it reads the file as written.
  */
 function tagNamesOf(sourceFile: ts.SourceFile): TagNames {
   const cached = tagNamesByFile.get(sourceFile);
   if (cached) return cached;
   const names = new Map<string, "tag" | "text">();
   const visit = (node: ts.Node): void => {
-    if (ts.isStatement(node) || ts.isClassElement(node)) {
+    if (ts.isStatement(node) || ts.isClassElement(node) || ts.isTypeElement(node)) {
       for (const tag of ts.getJSDocTags(node)) {
         if (!isJSDocTagAtLineStart(tag)) continue;
         const [macro, ...inText] = jsDocTagSpelledNames(tag);

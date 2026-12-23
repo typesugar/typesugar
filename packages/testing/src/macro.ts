@@ -453,6 +453,7 @@ export const testCasesAttribute = defineAttributeMacro({
   module: "@typesugar/testing",
   description: "Expand a single test function into multiple parameterized test cases",
   validTargets: ["function"] as AttributeTarget[],
+  form: "retired",
 
   expand(
     ctx: MacroContext,
@@ -1050,6 +1051,7 @@ export const mockAttribute = defineAttributeMacro({
   description:
     "Generate a mock implementation from an interface or class with call tracking and stubbing support",
   validTargets: ["interface", "class"] as AttributeTarget[],
+  form: "retired",
 
   expand(
     ctx: MacroContext,

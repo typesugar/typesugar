@@ -511,7 +511,7 @@ function makesModule(stmt: ts.Statement): boolean {
 }
 
 /** Is there a comment in `node`, after its first token? */
-function hasCommentInside(sf: ts.SourceFile, node: ts.Node): boolean {
+export function hasCommentInside(sf: ts.SourceFile, node: ts.Node): boolean {
   let found = false;
   const visit = (n: ts.Node): void => {
     if (found) return;

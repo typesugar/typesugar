@@ -490,10 +490,18 @@ export interface AttributeMacro extends MacroDefinitionBase {
   tagArgumentsAdvice?: string;
 
   /**
-   * `"decorator"`: the macro has no JSDoc tag. A tag of its name is then
-   * documentation, such as `/** @invariant the balance is never negative *\/`.
+   * How the macro is written:
+   *
+   * - `"tag"`: as a JSDoc tag. Its decorator still works, with a warning
+   *   (TS9232) whose fix writes the tag.
+   * - `"decorator"`: as a decorator only. A tag of its name is documentation,
+   *   such as `/** @invariant the balance is never negative *\/`.
+   * - `"retired"`: as neither. `expand` says what to write instead.
+   *
+   * By default as either. A decorator then gets the warning only where
+   * TypeScript allows none, such as an interface or a function.
    */
-  form?: "decorator";
+  form?: "tag" | "decorator" | "retired";
 }
 
 export type AttributeTarget =

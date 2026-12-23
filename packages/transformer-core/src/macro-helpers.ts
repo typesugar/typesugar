@@ -134,13 +134,17 @@ function sourceFileOf(node: ts.Node): ts.SourceFile | undefined {
  */
 export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | undefined {
   const name = tag.tagName.text;
-  if (JSDOC_MACRO_TAGS.has(name)) return name;
-  const sf = sourceFileOf(node);
+  return isMacroTagName(sourceFileOf(node), name) ? name : undefined;
+}
+
+/** Does a tag called `name` run a macro in the file `sf`? See {@link jsDocTagMacroName}. */
+export function isMacroTagName(sf: ts.SourceFile | undefined, name: string): boolean {
+  if (JSDOC_MACRO_TAGS.has(name)) return true;
   // Several modules may register an attribute macro of this name (PEP-060
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
-  if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return undefined;
-  return sf && fileImportsModule(sf, macro.module) ? name : undefined;
+  if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return false;
+  return sf !== undefined && fileImportsModule(sf, macro.module);
 }
 
 export function isJSDocMacroTargetNode(

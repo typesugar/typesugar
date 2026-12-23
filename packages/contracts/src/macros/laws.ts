@@ -63,6 +63,7 @@ export const lawsAttribute = defineAttributeMacro({
   module: "@typesugar/contracts",
   description: "Verify algebraic laws for an interface implementation",
   validTargets: ["property", "class"],
+  form: "retired",
 
   expand(
     ctx: MacroContext,

@@ -3,64 +3,7 @@
  * file that has none of them and compiles to the same code.
  */
 import { describe, expect, it } from "vitest";
-import { applyEdits, editsConflict } from "../src/fix.js";
-import { transformCode } from "../src/pipeline.js";
-import type { DiagnosticFix } from "@typesugar/core";
-
-let files = 0;
-function transform(code: string) {
-  // Inside a package, so that imports resolve from it.
-  const fileName = new URL(`./retired-${files++}.virtual.ts`, import.meta.url).pathname;
-  const result = transformCode(code, { fileName });
-  return {
-    code: result.code,
-    retired: result.diagnostics.filter((d) => d.code === 9232),
-    others: result.diagnostics.filter((d) => d.code !== 9232).map((d) => d.message),
-  };
-}
-
-function apply(code: string, { edits }: DiagnosticFix) {
-  // `typesugar fix` skips a fix whose own edits touch.
-  const clashes = edits.filter((a, i) => edits.slice(i + 1).some((b) => editsConflict(a, b)));
-  expect(clashes).toEqual([]);
-  return applyEdits(code, edits);
-}
-
-/** The messages for `code`, and `code` after the fix of each in turn. */
-function fixed(code: string) {
-  const messages: string[] = [];
-  let text = code;
-  for (;;) {
-    const { retired } = transform(text);
-    const next = retired.find((d) => d.data?.fixes.some((f) => f.preferred && f.safe));
-    messages.push(...(text === code ? retired.map((d) => d.data!.message) : []));
-    if (!next || messages.length > 9) return { messages, text };
-    text = apply(text, next.data!.fixes[0]);
-  }
-}
-
-/** `code` reports `messages`, its fix gives `expected`, and both compile to the same code. */
-function check(code: string, messages: string[], expected: string) {
-  const result = fixed(code);
-  expect(result).toEqual({ messages, text: expected });
-  const [before, after] = [transform(code), transform(expected)];
-  expect(after.retired).toEqual([]);
-  expect(after.others).toEqual(before.others);
-  expect(squeeze(after.code)).toBe(squeeze(before.code));
-}
-/** Without what stays of a retired form in the code: comments, the directive, and `void 0;` for a call. */
-const squeeze = (code: string) =>
-  code
-    .replace(/\/\*\*.*?\*\/|^"use extension";|void 0;/gs, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
-/** `code` reports `message` without a fix; returns the help. */
-function unfixed(code: string, message: string) {
-  const { retired } = transform(code);
-  expect(retired.map((d) => [d.data!.message, d.data!.fixes])).toEqual([[message, []]]);
-  return retired[0].data!.help;
-}
+import { check, fixed, transform, unfixed } from "./retired-form-harness.js";
 
 const DO = `import "@typesugar/std/syntax/do";\n`;
 
@@ -215,20 +158,31 @@ describe("a tag's older name", () => {
   });
 
   it("@deriving is @derive, as a tag and as a decorator", () => {
-    const types = (name: string) =>
-      `/** @${name}(Eq) */\nexport interface P { x: number }\n@${name}(Eq)\nexport class Q { constructor(public x: number) {} }\n`;
+    const OLD = "`@deriving` is a retired form: write `@derive`";
+    const P = "export interface P { x: number }\n";
+    const Q = "export class Q { constructor(public x: number) {} }\n";
+    const EQ = `import { Eq } from "@typesugar/std";\n`;
+    // The decorator goes next.
     check(
-      `import { deriving } from "typesugar";\nimport { Eq } from "@typesugar/std";\n${types("deriving")}`,
-      ["`@deriving` is a retired form: write `@derive`"],
-      `import { derive } from "typesugar";\nimport { Eq } from "@typesugar/std";\n${types("derive")}`
+      `import { deriving } from "typesugar";\n${EQ}/** @deriving(Eq) */\n${P}@deriving(Eq)\n${Q}`,
+      [OLD],
+      `import { derive } from "typesugar";\n${EQ}/** @derive(Eq) */\n${P}/** @derive(Eq) */\n${Q}`
     );
-    const own = `import { Eq } from "@typesugar/std";\nexport const derive = 1;\n${types("deriving").replace("/** @deriving(Eq) */\n", "")}`;
-    expect(fixed(`import { deriving } from "typesugar";\n${own}`).text).toBe(
-      `import { derive as deriving } from "typesugar";\n${own}`
+    // With `derive` under another name, TypeScript drops the imports that only a tag uses.
+    const RENAMED = /import \{ [^}]*\} from "(typesugar|@typesugar\/std)";/g;
+    const own = `${EQ}export const derive = 1;\n`;
+    check(
+      `import { deriving } from "typesugar";\n${own}@deriving(Eq)\n${Q}`,
+      [OLD],
+      `import { derive as deriving } from "typesugar";\n${own}/** @derive(Eq) */\n${Q}`,
+      RENAMED
     );
-    const as = (name: string) =>
-      `import { ${name} as d } from "typesugar";\nimport { Eq } from "@typesugar/std";\n@d(Eq)\nexport class P { constructor(public x: number) {} }\n`;
-    expect(fixed(as("deriving")).text).toBe(as("derive"));
+    check(
+      `import { deriving as d } from "typesugar";\n${EQ}@d(Eq)\n${Q}`,
+      [OLD],
+      `import { derive as d } from "typesugar";\n${EQ}/** @derive(Eq) */\n${Q}`,
+      RENAMED
+    );
   });
 });
 

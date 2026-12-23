@@ -798,6 +798,7 @@ export const tailrecAttribute = defineAttributeMacro({
   description:
     "Verify and optimize tail-recursive functions into stack-safe while loops (following Scala's @tailrec rules)",
   validTargets: ["function"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,

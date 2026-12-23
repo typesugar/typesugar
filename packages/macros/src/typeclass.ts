@@ -975,6 +975,7 @@ export const typeclassAttribute = defineAttributeMacro({
   cacheable: false,
   description: "Define a typeclass from an interface, enabling derivation and extension methods",
   validTargets: ["interface"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1389,6 +1390,7 @@ export const implAttribute = defineAttributeMacro({
   cacheable: false,
   description: "Register a typeclass instance for a specific type",
   validTargets: ["property", "class"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
