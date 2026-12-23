@@ -154,13 +154,22 @@ function warningsOf(result: { diagnostics: Diagnostic[] }) {
   return result.diagnostics.filter((d) => d.severity === "warning");
 }
 
+const transformed = new Map<string, ReturnType<typeof transformOnce>>();
+
+/** Every tier below reads the same result: one compile is seconds of type checking. */
+function transform(ex: Example) {
+  let result = transformed.get(ex.relPath);
+  if (!result) transformed.set(ex.relPath, (result = transformOnce(ex)));
+  return result;
+}
+
 /**
  * Transform using the REAL playground compile path:
  * - strictOutput: true (same as api/compile.ts)
  * - Ambient declarations injected (same as api/compile.ts)
  * - All macro packages loaded (same as api/compile.ts)
  */
-function transform(ex: Example) {
+function transformOnce(ex: Example) {
   const result = transformCode(ex.code, {
     fileName: ex.fullPath,
     extraRootFiles: [AMBIENT_FILE],
@@ -540,6 +549,20 @@ function transpileToJS(tsCode: string): string {
 const EXECUTION_SKIP = new Set<string>([
   // No skips — PEP-032 @impl companion assignments now work for all types
 ]);
+
+// A warm playground function compiles many files in one process, so an example must
+// give the same result again. By now the tiers above have compiled all the others.
+describe("compiling an example again", () => {
+  for (const ex of [examples[0], examples[examples.length - 1]]) {
+    it(`${ex.relPath} gives the same code and diagnostics`, () => {
+      const again = transformOnce(ex);
+      expect(again.code).toBe(transform(ex).code);
+      expect(again.diagnostics.map((d) => d.message)).toEqual(
+        transform(ex).diagnostics.map((d) => d.message)
+      );
+    });
+  }
+});
 
 describe("all examples execute without runtime errors", () => {
   const moduleRegistry = buildModuleRegistry();

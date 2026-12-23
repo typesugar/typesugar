@@ -4,7 +4,6 @@
   "description": "Syntactic sugar for TypeScript with zero calories. Typeclasses, operator overloading, pattern matching and more through compile-time macros and zero-cost abstractions.",
   "type": "module",
   "scripts": {
-    "postinstall": "node scripts/setup-ts-plugin.js",
     "build": "pnpm -r --filter '!typesugar-example-*' build",
     "build:watch": "pnpm -r --parallel --filter '!typesugar-example-*' build:watch",
     "build:all": "pnpm -r build",
@@ -22,7 +21,7 @@
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "deploy": "pnpm build && pnpm docs:build && node scripts/build-vercel-output.mjs && npx vercel deploy --prebuilt --prod --yes",
+    "deploy:site": "pnpm build && pnpm docs:build && node scripts/build-vercel-output.mjs && npx vercel deploy --prebuilt --prod --yes",
     "changeset": "changeset",
     "version": "changeset version && node scripts/check-version-ranges.mjs --write",
     "release": "pnpm build && changeset publish"
