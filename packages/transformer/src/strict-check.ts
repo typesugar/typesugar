@@ -26,32 +26,34 @@ import * as path from "path";
 import {
   filterDiagnostics,
   getDiagnosticSuppressionRules,
-  opaqueTypesAsUnderlying,
   type RawSourceMap,
 } from "@typesugar/core";
-import { decodeSourceMap, ensureTypeRewriteProviders } from "@typesugar/transformer-core";
+import {
+  decodeSourceMap,
+  ensureTypeRewriteProviders,
+  type ExpandedCheckFile,
+} from "@typesugar/transformer-core";
 import { createExpandedHost } from "./declarations.js";
 import { enclosingSourceSite, sourceTokenLength } from "./generated-diagnostic-site.js";
 
 /**
  * Type-check `rootNames` with `expanded` (absolute path → expanded text of
- * each file the macros changed) in place of the source, every file served in
- * the runtime view of `@opaque` types (`opaqueTypesAsUnderlying`), the view
- * the expanded code is written against. Returns the diagnostics of `files`
- * (absolute paths; every file's, global and option diagnostics included,
- * when absent), suppression-filtered against THAT program: its checker and
- * its source files, the ones the diagnostics' positions refer to.
+ * each file the macros changed) in place of the source, `@opaque` types as
+ * declared (PEP-060 item 3 Q1 (b)). Returns the diagnostics of `files` (absolute paths; every file's,
+ * global and option diagnostics included, when absent), suppression-filtered
+ * against THAT program: its checker and its source files, the ones the
+ * diagnostics' positions refer to.
  *
- * `reuse` is the program the expansion was made from: a file whose served
- * text is the text of its SourceFile there is that SourceFile, not a fresh
- * parse (and `reuse` is the new program's `oldProgram`, so module
- * resolutions carry over too).
+ * `reuse` is the program the expansion was made from: a file whose text is
+ * the text of its SourceFile there is that SourceFile, not a fresh parse (and
+ * `reuse` is the new program's `oldProgram`, so module resolutions carry over
+ * too).
  */
 export function typecheckExpandedProgram(params: {
   rootNames: readonly string[];
   options: ts.CompilerOptions;
   host: ts.CompilerHost;
-  expanded: ReadonlyMap<string, string>;
+  expanded: ReadonlyMap<string, { readonly text: string }>;
   reuse?: ts.Program;
   files?: ReadonlySet<string>;
   /**
@@ -60,20 +62,9 @@ export function typecheckExpandedProgram(params: {
    * registered ("B raw").
    */
   suppress?: boolean;
-  /**
-   * Measurement only (W0): `"declared"` serves `@opaque` interfaces as
-   * written instead of the runtime view, sizing what PEP-060 Q1 (b) makes
-   * the expansion assert.
-   */
-  opaqueView?: "underlying" | "declared";
 }): ts.Diagnostic[] {
   const base = createExpandedHost(params.host, params.expanded);
-  const declaredView = params.opaqueView === "declared";
-  const readFile = (fileName: string): string | undefined => {
-    const text = base.readFile(fileName);
-    if (text === undefined || declaredView) return text;
-    return opaqueTypesAsUnderlying(fileName, text);
-  };
+  const readFile = (fileName: string): string | undefined => base.readFile(fileName);
   const host: ts.CompilerHost = {
     ...base,
     readFile,
@@ -231,7 +222,7 @@ function returnKeywordSite(
 /**
  * Diagnostics of the expanded program (`typecheckExpandedProgram`), moved
  * from the expanded text to the program's own source files (`program`, the
- * one the expansion was made from), through each file's source map (`maps`,
+ * one the expansion was made from), through each file's source map (`map`,
  * from `captureExpandedSource`).
  *
  * A diagnostic is placed at the first token of its span that came from the
@@ -242,7 +233,7 @@ function returnKeywordSite(
  * diagnostic with no source token in its span is in generated code: it is
  * placed at the nearest node around it that has one (an `@impl` instance's
  * generated `satisfies` is reported at the instance's initializer;
- * generated-diagnostic-site.ts, which the editor uses too). Only one whose
+ * generated-diagnostic-site.ts). Only one whose
  * whole statement is generated is `unmapped`: the caller decides (plain
  * check drops it, `--strict` reports it in the expanded text). One in a file
  * the macros didn't change is already at its source position.
@@ -256,17 +247,16 @@ export function mapExpandedDiagnostics(
   diagnostics: readonly ts.Diagnostic[],
   params: {
     program: ts.Program;
-    expanded: ReadonlyMap<string, string>;
-    maps: ReadonlyMap<string, () => RawSourceMap | null>;
+    expanded: ReadonlyMap<string, Pick<ExpandedCheckFile, "text" | "map">>;
   }
 ): { mapped: ts.Diagnostic[]; unmapped: ts.Diagnostic[]; generated: Set<ts.Diagnostic> } {
   const fileMaps = new Map<string, ExpandedFileMap | null>();
   const fileMapOf = (resolved: string, original: ts.SourceFile): ExpandedFileMap | null => {
     let fm = fileMaps.get(resolved);
     if (fm === undefined) {
-      const map = params.maps.get(resolved)?.();
-      const text = params.expanded.get(resolved);
-      fm = map && text !== undefined ? buildFileMap(map, text, original.text) : null;
+      const file = params.expanded.get(resolved);
+      const map = file?.map();
+      fm = file && map ? buildFileMap(map, file.text, original.text) : null;
       fileMaps.set(resolved, fm);
     }
     return fm;
@@ -297,11 +287,11 @@ export function mapExpandedDiagnostics(
     const i = lowerBound(fm.generated, d.start);
     if (i >= fm.generated.length || fm.generated[i] >= d.start + length) {
       // Only generated code in its span: at the nearest node around it that
-      // came from the source (the language service does the same).
+      // came from the source.
       const file = d.file;
       const returnSite = returnKeywordSite(fm, file, d.start, original);
       const start =
-        returnSite ?? enclosingSourceSite(ts, file, d.start, (s) => toOriginal(fm, file, s));
+        returnSite ?? enclosingSourceSite(file, d.start, (s) => toOriginal(fm, file, s));
       if (start === undefined) {
         unmapped.push(d);
         continue;

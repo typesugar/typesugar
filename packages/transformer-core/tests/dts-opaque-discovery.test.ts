@@ -103,6 +103,7 @@ describe(".d.ts @opaque provider", () => {
     const dts = `
 /** @opaque A | null */
 export type Option<A> = A | null;
+/** @opaque-identity */
 export function Some<A>(value: A): Option<A>;
 export const None: Option<never>;
 export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
@@ -154,6 +155,7 @@ export interface Option<A> {
   map<B>(f: (a: A) => B): Option<B>;
   flatMap<B>(f: (a: A) => Option<B>): Option<B>;
 }
+/** @opaque-identity */
 export function Some<A>(value: A): Option<A>;
 export const None: Option<never>;
 export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
@@ -184,6 +186,7 @@ export function flatMap<A, B>(opt: Option<A>, f: (a: A) => Option<B>): Option<B>
     const dts = `
 /** @opaque A | null */
 export type Option<A> = A | null;
+/** @opaque-identity */
 export function Some<A>(value: A): Option<A>;
 
 /** @opaque { _tag: 'Left'; left: E } | { _tag: 'Right'; right: A } */
@@ -198,8 +201,10 @@ export function mapEither<E, A, B>(e: Either<E, A>, f: (a: A) => B): Either<E, B
 
     expect(entryNamed(program, "Option")).toBeDefined();
     expect(entryNamed(program, "Either")).toBeDefined();
-    expect(entryNamed(program, "Either")!.constructors?.get("Right")).toEqual({ kind: "identity" });
-    expect(entryNamed(program, "Either")!.constructors?.get("Left")).toEqual({ kind: "identity" });
+    expect(entryNamed(program, "Option")!.constructors?.get("Some")).toEqual({ kind: "identity" });
+    // `Right(value: A)` has to build the tagged object: replacing the call by
+    // its argument would lose the tag.
+    expect(entryNamed(program, "Either")!.constructors).toBeUndefined();
     expect(entryNamed(program, "Either")!.methods?.get("mapEither")).toBe("mapEither");
   });
 
@@ -229,6 +234,7 @@ export function baz(): void;
         "/test/node_modules/my-lib/data/option.d.ts": `
 /** @opaque A | null */
 export type Option<A> = A | null;
+/** @opaque-identity */
 export function Some<A>(value: A): Option<A>;
 export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
 `,
@@ -240,8 +246,9 @@ export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
     expect(entry!.methods?.get("map")).toBe("map");
   });
 
-  it("derives nothing for a .d.ts no project file reaches through a package import", () => {
-    // A local declaration file has no package specifier to import companions from.
+  it("a .d.ts no import specifier reaches gives the type without companions", () => {
+    // A local declaration file has no package specifier to import companions
+    // from: methods can't be rewritten, and uses of them are reported.
     const program = createTestProgram(`import { Option } from "./types";`, ``, "my-lib", {
       "/test/types.d.ts": `
 /** @opaque A | null */
@@ -249,8 +256,11 @@ export type Option<A> = A | null;
 export function map<A, B>(opt: Option<A>, f: (a: A) => B): Option<B>;
 `,
     });
-    expect(program.getSourceFile("/test/types.d.ts")).toBeDefined();
-    expect(entryNamed(program, "Option")).toBeUndefined();
+    const entry = entryNamed(program, "Option");
+    expect(entry!.underlyingTypeText).toBe("A | null");
+    expect(entry!.sourceModule).toBe("/test/types.d.ts");
+    expect(entry!.methods?.size ?? 0).toBe(0);
+    expect(entry!.constructors?.size ?? 0).toBe(0);
   });
 
   it("companions are recognised by type identity, not by name", () => {
