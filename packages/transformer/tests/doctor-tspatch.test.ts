@@ -97,7 +97,7 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
           build: "typesugar build",
           start: "node --import typesugar/register src/main.ts",
         },
-        devDependencies: { typesugar: "^1.0.0", typescript: "^5.9.0" },
+        devDependencies: { typesugar: "^1.0.0", typescript: "^6.0.3" },
       },
       "tsconfig.json": { compilerOptions: { strict: true } },
     });
@@ -116,7 +116,7 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     write({
       "package.json": {
         scripts: { build: "tsc -p ." },
-        devDependencies: { typesugar: "^1.0.0", typescript: "^5.9.0" },
+        devDependencies: { typesugar: "^1.0.0", typescript: "^6.0.3" },
       },
       "tsconfig.json": { compilerOptions: { plugins: [{ transform: "@typesugar/transformer" }] } },
     });
@@ -129,7 +129,7 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     write({
       "package.json": {
         scripts: { build: "tspc", prepare: "ts-patch install -s" },
-        devDependencies: { "ts-patch": "^3.0.0", typescript: "^5.9.0" },
+        devDependencies: { "ts-patch": "^3.0.0", typescript: "^6.0.3" },
       },
       "tsconfig.json": { compilerOptions: {} },
     });
@@ -153,7 +153,7 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     write({
       "package.json": {
         scripts: { build: "tsc --noEmit && vite build" },
-        devDependencies: { ...plugin, "ts-patch": "^3.0.0", typescript: "^5.9.0", vite: "^6.0.0" },
+        devDependencies: { ...plugin, "ts-patch": "^3.0.0", typescript: "^6.0.3", vite: "^6.0.0" },
       },
       "tsconfig.json": { compilerOptions: {} },
     });
@@ -200,7 +200,7 @@ describe("ts-patch checks only for a project that uses a patched tsc", () => {
     write({
       "package.json": {
         scripts: { build: "tsc -p tsconfig.build.json" },
-        devDependencies: { "ts-patch": "^3.0.0", typescript: "^5.9.0", vite: "*", vitest: "*" },
+        devDependencies: { "ts-patch": "^3.0.0", typescript: "^6.0.3", vite: "*", vitest: "*" },
       },
       "tsconfig.json": { compilerOptions: {} },
     });
@@ -270,7 +270,7 @@ describe("a workspace package that relies on the root's node_modules", () => {
     write("package.json", {
       workspaces: ["packages/*"],
       scripts: { prepare: "ts-patch install -s" },
-      devDependencies: { typescript: "^5.9.0", "ts-patch": "^3.0.0", typesugar: "^1.0.0" },
+      devDependencies: { typescript: "^6.0.3", "ts-patch": "^3.0.0", typesugar: "^1.0.0" },
     });
     write("packages/a/package.json", { scripts: { build: "tsc -p ." } });
     write("packages/a/tsconfig.json", {
@@ -278,7 +278,7 @@ describe("a workspace package that relies on the root's node_modules", () => {
     });
     write("node_modules/ts-patch/package.json", { version: "3.3.0" });
     write("node_modules/typesugar/package.json", { version: "1.0.0" });
-    write("node_modules/typescript/package.json", { version: "5.9.3" });
+    write("node_modules/typescript/package.json", { version: "6.0.3" });
   });
 
   afterEach(() => {

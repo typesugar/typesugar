@@ -67,20 +67,23 @@
 // Effect Types
 // ============================================================================
 
+/** The effects that have a name here. */
+export const BUILT_IN_EFFECTS = [
+  "io", // File system, network, database
+  "async", // Asynchronous operations
+  "random", // Non-deterministic (Math.random, crypto)
+  "time", // Time-dependent (Date.now, setTimeout)
+  "console", // Console output
+  "dom", // DOM manipulation
+  "state", // Mutable state
+  "throw", // May throw exceptions
+  "unsafe", // Unsafe operations (type assertions, etc.)
+] as const;
+
 /**
  * Known effect kinds.
  */
-export type EffectKind =
-  | "io" // File system, network, database
-  | "async" // Asynchronous operations
-  | "random" // Non-deterministic (Math.random, crypto)
-  | "time" // Time-dependent (Date.now, setTimeout)
-  | "console" // Console output
-  | "dom" // DOM manipulation
-  | "state" // Mutable state
-  | "throw" // May throw exceptions
-  | "unsafe" // Unsafe operations (type assertions, etc.)
-  | string; // Custom effects
+export type EffectKind = (typeof BUILT_IN_EFFECTS)[number] | string; // Custom effects
 
 /**
  * Effect annotation for a function.

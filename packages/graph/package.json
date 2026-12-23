@@ -55,15 +55,12 @@
   "dependencies": {
     "@typesugar/collections": "workspace:*",
     "@typesugar/core": "workspace:*",
-    "@typesugar/std": "workspace:*"
+    "@typesugar/std": "workspace:*",
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
-    "typescript": "^5.5.0",
     "vitest": "^3.0.0"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
   },
   "files": [
     "dist",

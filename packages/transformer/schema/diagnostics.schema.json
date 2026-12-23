@@ -329,7 +329,7 @@
           "minimum": 0
         },
         "limitReached": {
-          "description": "Stopped by --max-rounds with fixes possibly left.",
+          "description": "Stopped by --max-rounds with fixes still to try, which untried lists.",
           "type": "boolean"
         },
         "summary": {
@@ -421,6 +421,38 @@
             "additionalProperties": true
           }
         },
+        "untried": {
+          "description": "The fixes still to try when --max-rounds stopped the run.",
+          "type": "array",
+          "items": {
+            "description": "One diagnostic's fix.",
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": ["string", "null"]
+              },
+              "file": {
+                "type": ["string", "null"]
+              },
+              "line": {
+                "description": "Where the diagnostic is.",
+                "type": ["integer", "null"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "reason": {
+                "description": "For a fix that may have added an error: that error.",
+                "type": "string"
+              }
+            },
+            "required": ["code", "file", "line", "id", "description"],
+            "additionalProperties": true
+          }
+        },
         "changedFiles": {
           "description": "The files whose text fix changed on disk; with dryRun, those it would change.",
           "type": "array",
@@ -450,6 +482,7 @@
         "summary",
         "applied",
         "rolledBack",
+        "untried",
         "changedFiles",
         "remaining"
       ],

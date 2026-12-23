@@ -296,7 +296,7 @@ export const x = m(1).case(n).then(n + 1).else(0);
         },
         2304,
         app,
-        { baseUrl: repo, paths: { "@typesugar/std": ["packages/std/src/index.ts"] } }
+        { paths: { "@typesugar/std": [`${repo}/packages/std/src/index.ts`] } }
       );
       expect(raw.length).toBeGreaterThan(0);
       expect(kept).toHaveLength(0);
@@ -324,7 +324,7 @@ export const x = m(1).case(n).then(n + 1).else(0);
         },
         2304,
         app,
-        { baseUrl: repo, paths: { "my-std": ["packages/std/src/index.ts"] } }
+        { paths: { "my-std": [`${repo}/packages/std/src/index.ts`] } }
       );
       expect(raw.length).toBeGreaterThan(0);
       expect(kept).toHaveLength(raw.length);

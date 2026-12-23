@@ -68,6 +68,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `match-switch.ts`        | MatchSwitch                                                | `check-build-agreement.test.ts`         |
 | `contract-block.ts`      | ContractBlock                                              | `check-build-agreement.test.ts`         |
 | `extension-methods.ts`   | ExtensionMethodCall (helper module `logger.ts`)            | `check-build-agreement.test.ts`         |
+| `extension-objects.ts`   | ExtensionMethodCall, ExtensionImport                       | new (PEP-070)                           |
 | `derive-companion.ts`    | DerivedCompanionAccess                                     | `cli-companion-access.test.ts`          |
 | `operators.ts`           | OperatorOverload, RewrittenOperatorResult                  | `operator-check-diagnostics.test.ts`    |
 | `derived-values.ts`      | DerivedDeclarationReference (with `derived-values-use.ts`) | `derive-reexports.test.ts`              |
@@ -75,6 +76,7 @@ same fixture checks that an error only in a specialised copy is reported at the 
 | `unused-imports.ts`      | ExtensionImport, JSDocDeriveImport                         | new                                     |
 | `hkt.ts`                 | none; errors in a file the HKT rewrite changed             | new                                     |
 | `renamed-labels.ts`      | LabelImport, ComprehensionBlock, ContractBlock             | new (PEP-066)                           |
+| `test-calls.ts`          | none; the call forms `laws(…)` and `testCases(…)`          | new (PEP-070)                           |
 | `plain-errors.ts`        | none (ordinary errors)                                     | new                                     |
 | `comptime.ts`            | none; host-dependent                                       | new                                     |
 

@@ -42,17 +42,17 @@
  * });
  * ```
  *
- * For parameterized tests, use the @testCases decorator:
+ * For parameterized tests, use testCases():
  * ```typescript
  * import { testCases } from "@typesugar/testing";
  *
- * @testCases([
- *   { input: "", expected: true },
- *   { input: "hello", expected: false },
- * ])
  * function testIsBlank(input: string, expected: boolean) {
  *   expect(isBlank(input)).toBe(expected);
  * }
+ * testCases(testIsBlank, [
+ *   ["", true],
+ *   ["hello", false],
+ * ]);
  * ```
  *
  * For property-based testing, use @derive(Arbitrary):
@@ -253,9 +253,99 @@ export function staticAssert(_condition: boolean, _message?: string): void {
  */
 export function testCases(
   _cases: Array<Record<string, unknown>>
-): MethodDecorator & ClassDecorator & PropertyDecorator {
-  // Placeholder decorator — processed by transformer
-  return (() => {}) as any;
+): MethodDecorator & ClassDecorator & PropertyDecorator;
+/**
+ * Run `test` once per case, each as its own `it()` test.
+ *
+ * A case lists the function's arguments, so TypeScript checks every value
+ * against its parameter. The transformer adds the parameters' names to each
+ * test's title, and the `it` the file imports; without it, the titles have the
+ * values only, and `it` must be a global.
+ *
+ * A test fails by throwing, or by returning `false` or a promise of it.
+ *
+ * @param test - The test function
+ * @param cases - One list of arguments per test
+ * @param context - @internal What the transformer adds
+ *
+ * @example
+ * ```typescript
+ * function testIsBlank(input: string, expected: boolean) {
+ *   expect(isBlank(input)).toBe(expected);
+ * }
+ * testCases(testIsBlank, [
+ *   ["", true],
+ *   ["hello", false],
+ * ]);
+ * // testIsBlank (case #1: input="", expected=true)
+ * // testIsBlank (case #2: input="hello", expected=false)
+ * ```
+ */
+export function testCases<Args extends unknown[]>(
+  test: (...args: Args) => unknown,
+  cases: ReadonlyArray<NoInfer<Readonly<Args>>>,
+  context?: TestCasesContext
+): void;
+export function testCases(...params: unknown[]): unknown {
+  // The decorator's own call, which the transformer expands.
+  if (params.length < 2 && typeof params[0] !== "function") return () => {};
+  const [test, cases, context = {}] = params as [unknown, unknown, TestCasesContext?];
+  if (typeof test !== "function") {
+    throw new TypeError("testCases(): the first argument must be the test function.");
+  }
+  if (!Array.isArray(cases) || cases.length === 0) {
+    throw new TypeError(
+      "testCases(): the second argument must list at least one case, or nothing is tested."
+    );
+  }
+  // A parameter named `it` may be the function under test.
+  const it = [context.it, (globalThis as TestCasesContext).it].find(
+    (f) => typeof f === "function" && f !== test
+  );
+  if (!it) {
+    throw new Error(
+      "testCases() found no `it` to register its tests with. Turn on your test runner's globals " +
+        "(`globals: true` in vitest), or import `it` in this file and run it through typesugar."
+    );
+  }
+  // Not forEach, which skips the holes in the list.
+  for (let i = 0; i < cases.length; i++) {
+    const args: unknown = cases[i];
+    if (!Array.isArray(args)) {
+      throw new TypeError(`testCases(): case #${i + 1} must be a list of arguments.`);
+    }
+    const label = context.labels?.[i] ?? args.map((v) => formatValue(v)).join(", ");
+    it(`${context.name ?? (test.name || "anonymous")} (case #${i + 1}: ${label})`, () => {
+      const result: unknown = test(...args);
+      return typeof (result as PromiseLike<unknown> | undefined)?.then === "function"
+        ? (result as PromiseLike<unknown>).then(rejectAnswer)
+        : rejectAnswer(result);
+    });
+  }
+}
+
+/** Fail a test whose result says that it did not pass, or did not run: nothing else reads it. */
+function rejectAnswer(result: unknown): void {
+  if (result === false) {
+    throw new Error("testCases(): the test returned false. To fail with a reason, throw an error.");
+  }
+  // `function*` and `(a) => () => …`: the body that was meant to test never ran.
+  const isGenerator = /Generator\]$/.test(Object.prototype.toString.call(result));
+  if (isGenerator || typeof result === "function") {
+    throw new TypeError(
+      `testCases(): the test returned a ${isGenerator ? "generator" : "function"}, which nothing runs.`
+    );
+  }
+}
+
+/** What the transformer adds to a `testCases()` call. */
+interface TestCasesContext {
+  /** The `it` in scope at the call. */
+  it?: (name: string, test: () => any) => unknown;
+  /** The test function's name, as written. */
+  name?: string;
+  /** The arguments of each case that is written in the call, for its title. */
+  labels?: ReadonlyArray<string | undefined>;
 }
 
 // ============================================================================
