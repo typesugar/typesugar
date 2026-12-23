@@ -38,6 +38,23 @@ describe("Schema typeclass", () => {
         expect(result.error.head.message).toBe("Validation failed");
       }
     });
+
+    it("calls the validator once", () => {
+      let calls = 0;
+      const counts = (value: unknown): value is number => ++calls > 0;
+      nativeSchema.parse(counts, 42);
+      expect(calls).toBe(1);
+      nativeSchema.safeParse(counts, 42);
+      expect(calls).toBe(2);
+    });
+
+    it("passes on what the validator throws", () => {
+      const throws = (value: unknown): value is number => {
+        throw new Error(`cannot check ${value}`);
+      };
+      expect(() => nativeSchema.parse(throws, 1)).toThrow("cannot check 1");
+      expect(() => nativeSchema.safeParse(throws, 2)).toThrow("cannot check 2");
+    });
   });
 
   describe("derived operations", () => {

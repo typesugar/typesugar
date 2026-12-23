@@ -70,7 +70,7 @@ packages/
 ### When creating packages
 
 - Follow `packages/math/README.md` and `packages/math/examples/showcase.ts` templates
-- Add red team tests at `tests/red-team-<name>.test.ts`
+- Put edge-case tests in the package's own `tests/`, not the root `tests/`
 - Update all 4 doc locations: `README.md`, `docs/guides/index.md`, `docs/reference/packages.md`, `AGENTS.md`
 - Declare all `devDependencies` — don't rely on hoisting
 
