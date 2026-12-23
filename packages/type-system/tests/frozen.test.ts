@@ -98,6 +98,7 @@ declare const pair: Pair;
 declare const ps: Positive[];
 declare const levels: Levels;
 declare function take(i: Interval): void;
+interface Other { readonly other: string }
 declare function total(xs: Levels): number;
 `;
 
@@ -106,6 +107,7 @@ describe("the type of a frozen value", () => {
   const RIGHT = [
     "take(Interval.refine(raw)); take(Interval.refine(i));",
     "if (Interval.is(raw)) take(raw);",
+    "const all: Interval[] = [raw, i].filter((x) => Interval.is(x)); if (!Interval.is(raw)) raw.hi = 1;",
     "const r = Interval.safe(raw); if (r.ok) take(r.value);",
     "const wide: Bounds = i; const base: BaseOf<Interval> = raw;",
     "take(unsafeFrozenRefine<Interval>(raw));",
@@ -132,6 +134,8 @@ describe("the type of a frozen value", () => {
     "take(Plain.refine(raw)); // the same base and brand, not frozen",
     "take(freeze(raw)); // frozen, not tested",
     "freeze(Plain.refine(raw)); // may have changed since it was tested",
+    "const mk = <T extends Freezable>(x: T): Frozen<T> => freeze(x); mk(Plain.refine(raw));",
+    "const mk = <T extends Freezable>(x: T) => freeze({ ...x }); mk({ ...Plain.refine(raw), hi: -5 });",
     "take({ ...i });",
     "take({ ...i, hi: -5 });",
     "declare const m: { -readonly [K in keyof Interval]: Interval[K] }; take(m);",
@@ -154,6 +158,7 @@ describe("the type of a frozen value", () => {
     "type M = Frozen<Set<number>>;",
     "freeze(new Date());",
     "freeze(new Uint8Array(1));",
+    "freeze(() => 1);",
     'frozen(refinement((m: Map<string, number>) => m.size > 0, "Full"));',
     "take(unsafeRefine<Interval>(raw));",
     "const u: Interval = unsafeRefine(raw);",
@@ -163,6 +168,17 @@ describe("the type of a frozen value", () => {
     'composeRefinements(Interval, Plain, "Both"); // its test asks for a frozen value',
     "frozen(Interval);",
     'frozen(refinement<Interval, "Tight">((x) => x.hi < 100, "Tight")); // would be never',
+    // what makes a value gives it a type, not `never`, which can be used for any
+    "const o: Other = Interval.refine(raw);",
+    "const o: Other = Interval.from(raw)!;",
+    "const r = Interval.safe(raw); if (r.ok) { const o: Other = r.value; }",
+    "if (Interval.is(raw)) { const o: Other = raw; }",
+    "const o: Other = freeze(raw);",
+    "const o: Other = widen<Wide>(i);",
+    "const o: Other = widenTo(i, Wide);",
+    "const o: Other = unsafeFrozenRefine<Interval>(raw);",
+    'const o: Other = frozen(composeRefinements(Plain, Plain, "Both")).refine(raw);',
+    "function f<T extends Freezable>(x: T): Other { return freeze(x); }",
     "unsafeFrozenRefine<Positive>(1);",
     "unsafeFrozenRefine<Levels>(ps);",
   ];

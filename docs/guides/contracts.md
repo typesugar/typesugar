@@ -838,8 +838,11 @@ A value that was right and has changed:
   where `x` is of a type parameter `T extends Interval`, are errors. Not found: a function that takes any `T` and returns
   a copy as a `T`, such as lodash's `cloneDeep`, or `<T extends object>(x: T) => ({ ...x, hi: -5 })`. Give such a copy to the
   refinement again: `Interval.refine({ ...i })`.
-- **`Object.assign(o, { level: -5 })`**, `Object.defineProperty`, and spreading a `Partial<Config>` whose property is
-  `undefined`.
+- **A refined value that has changed, frozen by a function that takes any `T`**: `<T extends object>(x: T) => freeze(x)`.
+  With `<T extends Freezable>` instead, a refined argument is an error.
+- **`Object.assign(o, { level: -5 })`**, and `{ ...s, level: -5 }` where `s` is of a type parameter `S extends Config`:
+  TypeScript goes on giving `level` its refined type. `Object.defineProperty`, and spreading a `Partial<Config>` whose
+  property is `undefined`, do the same.
 - **A getter behind a type that calls it a field**, in a [frozen](/guides/contracts-refined#values-that-can-change)
   value: freezing it doesn't fix what the getter returns.
 - **A field that a frozen object inherits**: after `Range.prototype.hi = -5`, a frozen `Range` with no `hi` of its own has

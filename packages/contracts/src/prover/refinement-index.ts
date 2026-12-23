@@ -20,9 +20,7 @@
  *   string, regular expression or template literal, as a property name, or
  *   bound by a nested function (`$.every(($) => ...)`) is left alone. It may
  *   name nothing else but standard globals (see `./predicate-scope.ts`).
- *   A refinement of an object or array gives facts only if it is `Frozen`: any other value may have changed since it was checked.
- *   Then those about its own properties keep holding, if they hold primitives
- *   (see `./extract.ts`).
+ *   Which of an object's or array's facts a value keeps: see `./extract.ts`.
  * - `@widens A, B`: the type is a subtype of the refined types `A` and `B`,
  *   names resolved through the checker from the declaration's own scope (so
  *   through its file's imports). Their facts hold for its values too. A name

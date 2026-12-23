@@ -13,9 +13,9 @@
  *
  * A type describes a value when it was made; a fact must hold where it is
  * used. So a parameter gives facts only when nothing between the two can break
- * them: its base is an immutable primitive, or it is `Frozen` (then only facts about the value's own properties, where
- * those hold primitives). A `NonEmptyArray` gives none, because `xs.pop()` is legal
- * on it. Nor does a parameter that can receive a value its type excludes with
+ * them: its base is an immutable primitive, or it is `Frozen`, and the fact is
+ * about its own properties that hold primitives. A `NonEmptyArray` gives none,
+ * because `xs.pop()` is legal on it. Nor does a parameter that can receive a value its type excludes with
  * no cast (`./receivers.ts`).
  *
  * This module imports `typescript` and is therefore part of the

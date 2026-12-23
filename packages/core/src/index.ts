@@ -278,7 +278,7 @@ export {
 export { ImportedUses } from "./imported-uses.js";
 
 // Is a type a `Refined` type (@typesugar/type-system)?
-export { isFrozenType, refinedBrandOf } from "./refined-brand.js";
+export { excludesRefined, isFrozenType, refinedBrandOf } from "./refined-brand.js";
 
 // What the contracts prover did, for `typesugar check --contracts-report`
 export {

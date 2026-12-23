@@ -28,6 +28,9 @@ function declaredAs(property: ts.Symbol, key: string): readonly ts.Declaration[]
   });
 }
 
+const isOptional = (property: ts.Symbol): boolean =>
+  (property.flags & ts.SymbolFlags.Optional) !== 0;
+
 const isBrand = (property: ts.Symbol): boolean => declaredAs(property, "__refined__").length > 0;
 
 /** Only the package whose constructors do the freezing can say that a value is frozen. */
@@ -49,7 +52,15 @@ function propertyOf(type: ts.Type, is: (property: ts.Symbol) => boolean): ts.Sym
 
 /** The brand property of `type`, if it is a refined type. Not of a union: ask of each member. */
 export function refinedBrandOf(type: ts.Type): ts.Symbol | undefined {
-  return propertyOf(type, isBrand);
+  return propertyOf(type, (p) => isBrand(p) && !isOptional(p));
+}
+
+/**
+ * Does `type`, as the bound of a type parameter, keep refined types out? An
+ * optional brand of type `never` does, as `Freezable` has.
+ */
+export function excludesRefined(type: ts.Type): boolean {
+  return propertyOf(type, (p) => isBrand(p) && isOptional(p)) !== undefined;
 }
 
 /**

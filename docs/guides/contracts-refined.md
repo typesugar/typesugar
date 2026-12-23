@@ -130,8 +130,9 @@ export function width(i: Interval): number {
   `raw.hi = -5` throws a `TypeError`. So does a write in a function that takes a `{ hi: number }`, where TypeScript lets you
   pass an `Interval`. To go on changing the original, pass a copy: `Interval.refine({ ...raw })`.
 - **`.is(value)` freezes nothing**, and is `true` only for a value that is frozen already.
-- **Nothing else has the type**, in plain `tsc` too. The plain `refinement` inside doesn't make an `Interval`, and neither
-  does a copy. To change one, refine the copy: `Interval.refine({ ...i, hi: 20 })`.
+- **Nothing else makes an `Interval`.** Passing an object, a `{ ...i }` or a value of the plain `refinement` inside for one is
+  an error in plain `tsc` too. A cast, `structuredClone(i)` and `Object.assign({}, i)` are errors that typesugar reports. To
+  change one, refine a copy: `Interval.refine({ ...i, hi: 20 })`.
 - **`unsafeFrozenRefine<Interval>(value)`** skips the test and still freezes. `unsafeRefine` takes no frozen type.
 - **To combine two refinements, compose first**: `frozen(composeRefinements(A, B, "Both"))`.
 
@@ -139,6 +140,7 @@ export function width(i: Interval): number {
 of a value that no refinement describes. The type of its elements then holds too:
 
 ```typescript
+import { forall } from "@typesugar/contracts";
 import { freeze, Positive, type Frozen } from "@typesugar/type-system";
 
 function total(xs: Frozen<Positive[]>): number {
@@ -148,7 +150,7 @@ function total(xs: Frozen<Positive[]>): number {
   return xs.reduce((sum, x) => sum + x, 0);
 }
 
-total(freeze(levels.map((l) => Positive.refine(l))));
+total(freeze([3, 5].map((n) => Positive.refine(n))));
 ```
 
 `freeze` freezes the array itself, as `Object.freeze` does. Give it a copy (`freeze([...xs])`) to go on changing the

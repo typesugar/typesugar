@@ -3,6 +3,7 @@
  * a `Frozen` type, and that nothing changes the value afterwards.
  */
 
+import * as ts from "typescript";
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import * as contracts from "@typesugar/contracts";
 import { contractsReportFor } from "@typesugar/core";
@@ -14,6 +15,7 @@ export type Bounds = { lo: number; hi: number };
 /** @refinement $.lo <= $.hi */
 export type Interval = Frozen<Refined<Bounds, "Interval">>;
 export const Interval = frozen(refinement<Bounds, "Interval">((i) => i.lo <= i.hi, "Interval"));
+export const isInterval = (x: Bounds) => Interval.is(x);
 export function width(i: Interval): number {
   requires: { (i.lo <= i.hi, "not an interval"); }
   return i.hi - i.lo;
@@ -114,23 +116,27 @@ export function either(i: Interval | { hi: number }, touch: () => void): number 
 /** Each statement is an error, or none is. */
 const errorsOf = (statements: readonly string[]): string[] => {
   const source = (statement: string) => `import "@typesugar/contracts/syntax";
-import { freeze, Vec, type Frozen, type Freezable, type Refined } from "@typesugar/type-system";
+import { freeze, frozen, Vec, type Frozen, type Freezable, type Refined, type Refinement } from "@typesugar/type-system";
 import { Interval, type Bounds } from "./interval.js";
 declare const anyv: any;
 declare const raw: Bounds;
 declare const draft: Bounds;
 declare const saved: Bounds | null;
 declare const i: Interval;
+declare global { namespace JSX { interface Element {} } }
+declare function Width(p: Interval): JSX.Element;
+declare function Wide(p: Bounds): JSX.Element;
 export {};
 ${statement}
 `;
-  const files = Object.fromEntries(statements.map((s, n) => [`s${n}.ts`, source(s)]));
+  const nameOf = (statement: string, n: number) => `s${n}.${/\/>/.test(statement) ? "tsx" : "ts"}`;
+  const files = Object.fromEntries(statements.map((s, n) => [nameOf(s, n), source(s)]));
   const many = new ContractProject(
     { "interval.ts": INTERVAL, ...files },
-    { lib: ["lib.es2022.d.ts", "lib.dom.d.ts"] }
+    { lib: ["lib.es2022.d.ts", "lib.dom.d.ts"], jsx: ts.JsxEmit.Preserve }
   );
   try {
-    return statements.filter((_, n) => many.transform(`s${n}.ts`).errors.length > 0);
+    return statements.filter((s, n) => many.transform(nameOf(s, n)).errors.length > 0);
   } finally {
     many.dispose();
   }
@@ -170,6 +176,8 @@ describe("a check that a frozen type proves", () => {
   it("is removed in another package, by the .d.ts", () => {
     const built = project.build();
     expect(built["interval.d.ts"]).toContain('Frozen<Refined<Bounds, "Interval">>');
+    // What `.is` narrows to has a type that a .d.ts can name.
+    expect(built["interval.d.ts"]).toMatch(/isInterval: .* is Frozen<Refined<Bounds, "Interval">>/);
     const consumer = new ContractProject({
       "lib/interval.js": built["interval.js"],
       "lib/interval.d.ts": built["interval.d.ts"],
@@ -214,12 +222,37 @@ describe("a value with a type that says it is frozen, and that nothing froze", (
     "export const c = saved ?? structuredClone(i);",
     "export const c = raw.lo ? structuredClone(i) : i;",
     "for (const c of structuredClone([i])) c.hi;",
+    "export const [c] = [structuredClone(i)];",
+    "export const { a: c } = { a: Object.assign({}, i, { hi: -5 }) };",
+    "export const [c] = raw.lo ? [i] : [...[structuredClone(i)]];",
+    "export const { f } = { f: () => structuredClone(i) };",
+    // `satisfies` compares the types, and leaves the copy's as it is
+    "export const c = { f: () => structuredClone(i) } satisfies { f: () => Bounds };",
+    "export const c = { f() { return structuredClone(i); } } satisfies { f(): Bounds };",
+    "export const c = { ...{ a: structuredClone(i) } } satisfies { a: Bounds };",
+    "export const c = { a: structuredClone(i) } as const satisfies { a: Bounds };",
+    "export const c = structuredClone({ a: i }).a;",
+    "export const c = structuredClone([i]).at(0);",
+    "export const c = { ...structuredClone({ a: i }), b: 1 };",
+    // a variable with no type of its own takes the copy's
+    "export function f() { let c; c = structuredClone(i); return c; }",
+    "export function f() { const a = []; a.push(structuredClone(i)); return a; }",
+    "export function f() { const a = []; a[0] = structuredClone(i); return a; }",
+    "export function f() { let wide: Bounds; const c = (wide = structuredClone(i)); return c; }",
     // copies of a type parameter's value
     "export const f = <T extends Interval>(x: T) => ({ ...x, hi: -5 });",
     "export const f = <T extends Interval>(x: T) => { const { ...c } = x; return c; };",
     "export const f = <T extends Interval>(x: T) => structuredClone(x);",
     "export const f = <T extends Interval>(x: T) => Object.assign({}, x, { hi: -5 });",
     "export const f = <T extends Freezable>(x: Frozen<T>) => ({ ...x });",
+    "export const f = <T extends Interval | Bounds>(x: T) => ({ ...x });",
+    "export const f = <T extends Interval | Bounds>(x: T) => structuredClone(x);",
+    "export const f = <T extends Interval>(x: T): T => { const c: Pick<T, keyof T> = { ...x }; return c; };",
+    "export const f = <T extends Interval>(x: T) => <Width {...x} hi={-5} />;",
+    // a refined value may have changed before it is frozen
+    "export const f = <T extends object>(x: T) => freeze(x);",
+    "export const f = <T extends Bounds>(x: T) => freeze({ ...x });",
+    "export const f = <T extends Bounds>(r: Refinement<T, 'A'>) => frozen(r);",
     // casts and any
     "export const c = raw as Frozen<Bounds>;",
     "export const c = raw as Interval;",
@@ -238,6 +271,12 @@ describe("a value with a type that says it is frozen, and that nothing froze", (
     "export const c: Bounds = saved ?? structuredClone(i);",
     "export const c: { a: Bounds } = structuredClone({ a: i });",
     "export const { a: { hi } } = structuredClone({ a: i });",
+    "export const [{ hi }] = [structuredClone(i)];",
+    "export const f = (): Bounds => ({ ...structuredClone(i) });",
+    "export function f(): Bounds { return structuredClone(i); }",
+    "export const c: { f(): Bounds } = { f() { return structuredClone(i); } };",
+    "export const c: () => Bounds[] = () => [structuredClone(i)];",
+    "export const f = ({ a = structuredClone(i) }: { a?: Bounds }) => a;",
     "Object.assign(draft, i);",
     "export class Copy { lo = 0; hi = 0; constructor(v: Interval) { Object.assign(this, v); } }",
     "export const c = Object.assign(i, {});",
@@ -246,6 +285,17 @@ describe("a value with a type that says it is frozen, and that nothing froze", (
     "export const c = { ...i, hi: 5 };",
     "export const { ...c } = i;",
     "export const f = <T extends Bounds>(x: T) => ({ ...x });",
+    "export const f = <T extends Bounds & Freezable>(x: T): Frozen<T> => freeze(x);",
+    "export const f = <T extends Freezable>(r: Refinement<T, 'A'>) => frozen(r);",
+    "export const f = <T>(xs: T[]): Frozen<T[]> => freeze([...xs]);",
+    "export const f = <T extends Freezable>(x: T) => anyv as T;",
+    "export const f = <T extends Interval>(x: T) => <Wide {...x} />;",
+    "export function f() { let wide: Bounds; wide = structuredClone(i); return wide; }",
+    "console.log(structuredClone(i)); anyv.save(structuredClone(i));",
+    "export const c = structuredClone(i).hi; export const d = structuredClone([1])[0];",
+    "export const c = { ...structuredClone(i), hi: 3 };",
+    "export const c = (Object.assign(draft, i), draft); void structuredClone(i);",
+    "export const c: { readonly a: Bounds } = { a: structuredClone(i) } as const;",
     "export const c = i as Bounds;",
     "export const c = i as Frozen<Bounds>;",
     "export const c: { f: Frozen<Bounds> } = { f: i };",

@@ -194,7 +194,8 @@ const Interval = frozen(
   only if it passes: a silent copy would cost memory, and drop a class's prototype. `.is` is true only for a value that is
   frozen already, and freezes nothing, since a question should not change its subject.
 - `freeze(value)` is `Object.freeze` with that type, in place for the same reasons. It refuses a refined value, which may have
-  changed since it was tested, and a spread of one, which keeps the brand.
+  changed since it was tested, and a spread of one, which keeps the brand. `Freezable`, the bound it puts on its argument,
+  excludes both, so a generic function with the same bound passes the refusal on to its callers.
 - `Map`, `Set`, `Date`, typed arrays and the like are refused by the symbols they have (`Symbol.toStringTag`,
   `Symbol.toPrimitive`): freezing doesn't reach what they hold.
 - The prover asks the checker for the private member and for the package that declares it (`isFrozenType` in
@@ -278,7 +279,8 @@ The pass's cost and hit count are measured on the case-study forks before it shi
 - a generic function that returns `any` as its type argument (`parse<T>(s): T { return JSON.parse(s) }`);
 - a function passed where its refined parameter is `any` (`anys.map(take)`, `(x: any) => number`), or where its
   `any` result is a refined type, and an overload whose implementation returns less than it declares;
-- `Object.assign`, and a spread `Partial` whose property is `undefined`;
+- `Object.assign`, a property written after a spread of a type parameter's value (`{ ...s, level: -5 }`, whose type is
+  `S & { level: number }`), and a spread `Partial` whose property is `undefined`;
 - a user type predicate (`(x): x is Positive`) that returns true wrongly;
 - a `refinement()` definition whose runtime test is weaker than its type's `@refinement` tag, including
   one that reuses a built-in brand;

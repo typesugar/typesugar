@@ -90,21 +90,30 @@ declare class FrozenMark {
 }
 
 /**
- * What {@link Frozen} takes: an object or array, but not one that keeps its
- * contents where freezing doesn't reach, and so changes when it is frozen
- * (`Map`, `Set`, `Date`, a typed array).
+ * An object or array that freezing fixes: not one that keeps its contents where
+ * freezing doesn't reach (`Map`, `Set`, `Date`, a typed array). The bound of a
+ * `Base` that gets a brand: with {@link Freezable}, which excludes brands, the
+ * refined type would be `never`.
  */
-export type Freezable = object & {
+type FixedByFreezing = object & {
   /** `Map`, `Set`, `Promise`, `ArrayBuffer`, `Uint8Array`, ... have one. */
   readonly [Symbol.toStringTag]?: never;
   /** `Date` has one. */
   readonly [Symbol.toPrimitive]?: never;
+  /** A function has one. `Readonly` of it couldn't be called. */
+  readonly [Symbol.hasInstance]?: never;
 };
 
-/** Not a {@link Refined} type. */
-interface Unrefined {
+/**
+ * What {@link freeze} and {@link frozen} take: an object or array, but not one
+ * that keeps its contents where freezing doesn't reach (`Map`, `Set`, `Date`, a
+ * typed array), and not a {@link Refined} one, which may have changed since it
+ * was tested. The bound for a type parameter that is frozen:
+ * `<T extends Freezable>(x: T): Frozen<T>`.
+ */
+export type Freezable = FixedByFreezing & {
   readonly [__refined__]?: never;
-}
+};
 
 /**
  * An object or array that was frozen when it was made: `Readonly<T>`, and
@@ -122,7 +131,7 @@ interface Unrefined {
  * type Levels = Frozen<Positive[]>;
  * ```
  */
-export type Frozen<T extends Freezable> = (T extends FrozenMark
+export type Frozen<T extends FixedByFreezing> = (T extends FrozenMark
   ? T
   : T extends { readonly [__refined__]: infer Brand extends string }
     ? // The base alone: `Readonly` of an array with a brand is not an array.
@@ -179,7 +188,7 @@ export interface Refinement<Base, Brand extends string> {
 }
 
 /** A refinement whose values are frozen. Made by {@link frozen}. */
-export interface FrozenRefinement<Base extends Freezable, Brand extends string> {
+export interface FrozenRefinement<Base extends FixedByFreezing, Brand extends string> {
   /** Test `value` and freeze it. Throws, and freezes nothing, if the predicate fails. */
   readonly refine: (value: Readonly<Base>) => Frozen<Refined<Base, Brand>>;
 
@@ -187,7 +196,9 @@ export interface FrozenRefinement<Base extends Freezable, Brand extends string> 
    * Is `value` frozen already, and does it satisfy the predicate? Freezes nothing.
    * @pure
    */
-  readonly is: (value: Readonly<Base>) => value is Refined<Readonly<Base>, Brand> & FrozenMark;
+  readonly is: (
+    value: Readonly<Base> | Frozen<Refined<Base, Brand>>
+  ) => value is Frozen<Refined<Base, Brand>>;
 
   /** Test `value` and freeze it, or return undefined, and freeze nothing, if it fails. */
   readonly from: (value: Readonly<Base>) => Frozen<Refined<Base, Brand>> | undefined;
@@ -274,7 +285,7 @@ export function refinement<Base, Brand extends string>(
  * i.hi = -5; // error: hi is read-only
  * ```
  */
-export function frozen<Base extends Freezable & Unrefined, Brand extends string>(
+export function frozen<Base extends Freezable, Brand extends string>(
   refinement: Refinement<Base, Brand>
 ): FrozenRefinement<Base, Brand> {
   const { brand, refine, is, from, safe } = refinement as unknown as Refinement<
@@ -286,8 +297,8 @@ export function frozen<Base extends Freezable & Unrefined, Brand extends string>
     brand,
     freezes: true,
     refine: (value) => freezeRefined(refine(value)),
-    is: (value): value is Refined<Readonly<Base>, Brand> & FrozenMark =>
-      Object.isFrozen(value) && is(value),
+    is: (value): value is Frozen<Refined<Base, Brand>> =>
+      Object.isFrozen(value) && is(value as Readonly<Base>),
     from(value) {
       const passed = from(value);
       return passed && freezeRefined(passed);
@@ -313,7 +324,7 @@ export function frozen<Base extends Freezable & Unrefined, Brand extends string>
  * levels.push(-1); // error: levels is read-only
  * ```
  */
-export function freeze<T extends Freezable & Unrefined>(value: T): Frozen<T> {
+export function freeze<T extends Freezable>(value: T): Frozen<T> {
   return Object.freeze(value) as Frozen<T>;
 }
 
@@ -426,7 +437,11 @@ export function widen<Target extends Refined<any, string>>(
  * const pos = widenTo(Negative.refine(-1), Positive);
  * ```
  */
-export function widenTo<Base extends Freezable, FromBrand extends string, ToBrand extends string>(
+export function widenTo<
+  Base extends FixedByFreezing,
+  FromBrand extends string,
+  ToBrand extends string,
+>(
   value: Refined<Readonly<Base>, FromBrand> & FrozenMark,
   target: FrozenRefinement<Base, ToBrand>
 ): Frozen<Refined<Base, ToBrand>>;

@@ -449,7 +449,7 @@ way.
 
 - `Refined<Base, R>` — Refined type
 - `refinement(predicate, name)` — Create refinement (`.refine`, `.is`, `.from`, `.safe`)
-- `Frozen<T>` — An object or array that was frozen: `Readonly<T>`, and nothing unfrozen is assignable to it
+- `Frozen<T>` — An object or array that was frozen: `Readonly<T>`, and a `T` or a `Readonly<T>` is not assignable to it
 - `frozen(refinement)` — The refinement, freezing each value it accepts
 - `freeze(value)` — `Object.freeze`, with the type `Frozen<T>`
 - `unsafeRefine<T>(value)`, `unsafeFrozenRefine<T>(value)` — Skip the test; the second still freezes
