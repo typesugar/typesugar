@@ -9,6 +9,7 @@
 import * as ts from "typescript";
 import {
   isJSDocDeriveActive,
+  isJSDocTagDecorator,
   isSyntheticNode,
   literalArgumentsTag,
   reportRetiredDecorators,
@@ -35,7 +36,7 @@ export function reportDecoratorForms(
   for (const [source, macro] of expanded) {
     // Under its older name, it is that name's warning first.
     if (source.macroName === "deriving" || macro?.renamedTo) continue;
-    if (isSyntheticNode(source.decorator)) continue;
+    if (isSyntheticNode(source.decorator) || isJSDocTagDecorator(source.decorator)) continue;
     const written = macro ? tagOf(ctx.sourceFile, source, macro) : deriveTag(ctx, source);
     if (macro && macro.form !== "tag") {
       // Another package's macro: where its decorator is valid TypeScript, and

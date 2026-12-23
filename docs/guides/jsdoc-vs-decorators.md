@@ -28,6 +28,9 @@ identical output: the same `expandAfter` order, opt-outs, error reporting and
 expansion view. The difference is **what plain `tsc` thinks of your source before
 TypeSugar runs**.
 
+A declaration can have both, `/** @derive(Eq) */` above `@invariant(...)`. Its
+macros run once each, the tags' first unless `expandAfter` says otherwise.
+
 Both forms also need what they derive imported. In the decorator form `Eq` is
 an argument, so TypeScript needs it anyway. In the JSDoc form the import is what
 marks the tag as TypeSugar's: a `/** @derive(Eq) */` in a file that neither

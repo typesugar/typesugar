@@ -64,6 +64,29 @@ describe("a decorator that has a tag", () => {
     expect(transform(text).code).toContain("eq");
   });
 
+  it("runs beside a decorator that stays, and on a contract block", () => {
+    const INVARIANT = `import { invariant } from "@typesugar/contracts";\n`;
+    const stays = "@invariant((self) => self.x >= 0)\n";
+    for (const [before, after] of [
+      [`${stays}@derive(Eq)\n`, `/** @derive(Eq) */\n${stays}`],
+      [`@derive(Eq)\n${stays}`, `/** @derive(Eq) */\n${stays}`],
+    ]) {
+      check(`${EQ}${INVARIANT}${before}${P}`, [DERIVE], `${EQ}${INVARIANT}${after}${P}`);
+    }
+    const sum = (written: string) =>
+      `import "@typesugar/contracts/syntax";\nimport { tailrec } from "typesugar";\n${written}\nexport function sum(n: number, acc = 0): number {\n  requires: { n >= 0; }\n  return n === 0 ? acc : sum(n - 1, acc + n);\n}\n`;
+    check(sum("@tailrec"), [retired("tailrec", "@tailrec")], sum("/** @tailrec */"));
+  });
+
+  it("joins the tags that are there, which are no decorators", () => {
+    const IMPORT = `import { reflect } from "typesugar";\n`;
+    check(
+      `${EQ}${IMPORT}/** @reflect */\n@derive(Eq)\n${P}`,
+      [DERIVE],
+      `${EQ}${IMPORT}/**\n * @reflect\n * @derive(Eq)\n */\n${P}`
+    );
+  });
+
   it("is left where a class member's tag does nothing, and rewritten where it works", () => {
     const pure = (written: string) =>
       `import { pure } from "@typesugar/type-system";\nexport class A {\n  ${written}\n  add(a: number, b: number): number { return a + b; }\n}\n`;
