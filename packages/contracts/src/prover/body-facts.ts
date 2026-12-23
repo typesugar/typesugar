@@ -618,10 +618,10 @@ export class BodyFacts {
     const isAwaited = ts.isAwaitExpression(value);
     const call = isAwaited ? unwrap(value.expression) : value;
     if (!ts.isCallExpression(call) || ts.isOptionalChain(call)) return [];
-    const { program } = this.ctx;
+    const { program, sourceFile } = this.ctx;
     const callee = resolveCallee(program, unwrap(call.expression));
     const summary =
-      callee && usableSummary(program, callee, call, () => this.hooks.areEnsuresChecked());
+      callee && usableSummary(program, callee, sourceFile, () => this.hooks.areEnsuresChecked());
     if (!summary || summary.isAwaited !== isAwaited) return [];
     if (this.fn && callsBack(program, summary.declaration, this.fn)) return [];
 
