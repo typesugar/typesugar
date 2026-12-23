@@ -37,6 +37,7 @@ import {
   activatedOperatorTypeclasses,
   type DictMethod,
   type DictMethodMap,
+  type InlineOptions,
   type ResultAlgebra,
   type ResultSource,
   type DeclarationRef,
@@ -951,6 +952,24 @@ function resolveDictForIdentifier(
   return allowIntrinsics ? getPrimitiveIntrinsicMethods(name) : undefined;
 }
 
+/** {@link instanceMethodsOf}'s answers, per file being transformed: each reads a whole instance. */
+const instanceMethods = new WeakMap<MacroContextImpl, Map<ts.Symbol, DictMethodMap | undefined>>();
+
+/** How `inlineMethod` finds the instances that a method's declaration names. */
+function instanceMethodsOf(ctx: MacroContextImpl): InlineOptions["methodsOf"] {
+  let known = instanceMethods.get(ctx);
+  if (!known) instanceMethods.set(ctx, (known = new Map()));
+  const answers = known;
+  return (name) => {
+    const symbol = valueSymbolOf(ctx, name);
+    if (!symbol) return undefined;
+    if (!answers.has(symbol)) {
+      answers.set(symbol, resolveDictForIdentifier(ctx, name, undefined, true));
+    }
+    return answers.get(symbol);
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Function body resolution
 // ---------------------------------------------------------------------------
@@ -1086,7 +1105,8 @@ export function rewriteDictCallsForAutoSpec(
       )?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
     );
     const args = visitArguments(call.arguments);
-    if (!isAsync && inlineMethod(ctx, method, args)) return undefined;
+    const options = { methodsOf: instanceMethodsOf(ctx) };
+    if (!isAsync && inlineMethod(ctx, method, args, options)) return undefined;
     const statements = inlineMethodAsStatements(ctx, method, args, enclosing);
     if (!statements) return undefined;
     // Type names in the body are re-expressed for the call site the same way
@@ -1123,7 +1143,7 @@ export function rewriteDictCallsForAutoSpec(
   ): ts.Expression | undefined {
     const method = dictMethods.methods.get(methodName);
     if (!method) return undefined;
-    const inlined = inlineMethod(ctx, method, args);
+    const inlined = inlineMethod(ctx, method, args, { methodsOf: instanceMethodsOf(ctx) });
     // A type the body names that can't be written at the call site:
     // the call stays a dictionary call (and the leftover-use check of
     // inlineAutoSpecializeForHoisting then declines the specialization).
@@ -2784,12 +2804,11 @@ export function tryInlineDerivedInstanceCall(
       }
     : undefined;
   if (narrowedArgumentsBlockInlining(ctx, node, method)) return undefined;
-  const inlined = inlineMethod(
-    ctx,
-    method,
-    Array.from(node.arguments),
-    hoistConst ? { hoistConst, hoistEffects } : undefined
-  );
+  const inlined = inlineMethod(ctx, method, Array.from(node.arguments), {
+    hoistConst,
+    hoistEffects,
+    methodsOf: instanceMethodsOf(ctx),
+  });
   if (!inlined) return undefined;
   // A method type parameter the call doesn't instantiate, written `unknown`,
   // would type the inlined body differently from the call (`(fa as
@@ -2827,7 +2846,7 @@ export interface StatementTemps {
  * an effect-free value it computes can be bound to a `const` declared just
  * before `anchor` instead. Walks up through parentheses and the operands of
  * non-short-circuit, non-assignment binary operators (a right operand only
- * when its left one has no effect: `a + b + c`, `(a + b) + (c + d)`), to the
+ * when its left one has no effect: `a + b + c`, `a + (b + c)`), to the
  * expression of an expression or `return` statement, or the initializer of
  * the FIRST declaration of a variable statement (a later one would run after
  * the earlier declarators, which may have effects or declare a name it reads).
@@ -2874,8 +2893,7 @@ export function evaluatedFirstOnceIn(anchor: ts.Statement, node: ts.Node): boole
  * time `anchor` runs, except values no effect can change? The left operands
  * passed on the way up are effect-free; this asks more: that each is
  * constant -- literals, `this`, and names bound by `const` (checker:
- * the symbol's declaration is a `const` variable declaration), combined by
- * operators. A read of a `let`, a parameter, an import (a live binding) or a
+ * the symbol's declaration is a `const` variable declaration). A read of a `let`, a parameter, an import (a live binding) or a
  * property (`pv`, `this.pos`, `a.x`) is evaluated before `node`, so an effect
  * `node` has must not be moved in front of the statement: it could change
  * what that read sees. Unresolvable or synthetic names are not constant.
@@ -2941,26 +2959,13 @@ function isConstantSyntax(
       (ts.getCombinedNodeFlags(decl) & ts.NodeFlags.Const) !== 0
     );
   }
-  if (ts.isBinaryExpression(e)) {
-    const op = e.operatorToken.kind;
-    if (op === ts.SyntaxKind.CommaToken) return false;
-    if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) return false;
-    return (
-      isConstantSyntax(e.left, checker, onCheckerFailure) &&
-      isConstantSyntax(e.right, checker, onCheckerFailure)
-    );
-  }
-  if (ts.isPrefixUnaryExpression(e)) {
-    return (
-      e.operator !== ts.SyntaxKind.PlusPlusToken &&
-      e.operator !== ts.SyntaxKind.MinusMinusToken &&
-      isConstantSyntax(e.operand, checker, onCheckerFailure)
-    );
-  }
   return false;
 }
 
-/** Literals, names and reads combined by operators: no call, assignment or update. */
+/**
+ * Literals, names and property reads. Not an operator on them: that can be a
+ * call of an instance's method.
+ */
 function isEffectFreeSyntax(e: ts.Expression): boolean {
   while (ts.isParenthesizedExpression(e)) e = e.expression;
   if (
@@ -2977,19 +2982,6 @@ function isEffectFreeSyntax(e: ts.Expression): boolean {
   }
   if (ts.isPropertyAccessExpression(e)) {
     return !e.questionDotToken && isEffectFreeSyntax(e.expression);
-  }
-  if (ts.isBinaryExpression(e)) {
-    const op = e.operatorToken.kind;
-    if (op === ts.SyntaxKind.CommaToken) return false;
-    if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) return false;
-    return isEffectFreeSyntax(e.left) && isEffectFreeSyntax(e.right);
-  }
-  if (ts.isPrefixUnaryExpression(e)) {
-    return (
-      e.operator !== ts.SyntaxKind.PlusPlusToken &&
-      e.operator !== ts.SyntaxKind.MinusMinusToken &&
-      isEffectFreeSyntax(e.operand)
-    );
   }
   return false;
 }
@@ -3040,7 +3032,9 @@ function recursivelyInlineInstanceCalls(
       methodFreeNamesResolveSameAt(ctx, method, location)
     ) {
       const call = n as ts.CallExpression;
-      const inlined = inlineMethod(ctx, method, Array.from(call.arguments));
+      const inlined = inlineMethod(ctx, method, Array.from(call.arguments), {
+        methodsOf: instanceMethodsOf(ctx),
+      });
       const typed = inlined && reexpressInlinedTypes(ctx, inlined, method, location, call);
       const reexpressed = typed && !typed.approximated ? typed.expr : undefined;
       if (reexpressed) {
@@ -3166,14 +3160,11 @@ function forEachMethodNamedIn(
   } else ts.forEachChild(n, (c) => forEachMethodNamedIn(c, withMethodsOf, use));
 }
 
-interface MethodReferences {
-  readonly found: Map<ts.Node, DictMethod>;
-  /** Names with no known methods so far: each returns true once it has them. */
-  unknown: (() => boolean)[];
-}
-
 /** {@link methodsReferredTo}'s answers, per file being transformed, by declaration. */
-const methodReferences = new WeakMap<MacroContextImpl, Map<ts.Node, MethodReferences>>();
+const methodReferences = new WeakMap<
+  MacroContextImpl,
+  Map<ts.Node, ReadonlyMap<ts.Node, DictMethod>>
+>();
 
 /**
  * The instance methods that calls in `method`'s inlined body can name, by
@@ -3184,9 +3175,7 @@ const methodReferences = new WeakMap<MacroContextImpl, Map<ts.Node, MethodRefere
  * parameters are never replaced, so its arguments don't count.
  *
  * Read from the method's declaration, where the checker says what each name
- * is; the copy that is inlined has only their text. A `let` instance is known
- * only once `@impl` has registered it, so names without methods are asked
- * about again.
+ * is; the copy that is inlined has only their text.
  */
 function methodsReferredTo(
   ctx: MacroContextImpl,
@@ -3198,34 +3187,23 @@ function methodsReferredTo(
   if (!known) methodReferences.set(ctx, (known = new Map()));
   let references = known.get(declaration);
   if (!references) {
-    known.set(declaration, (references = { found: new Map(), unknown: [] }));
-    collectMethodReferences(ctx, declaration, references);
-  } else if (references.unknown.length > 0) {
-    references.unknown = references.unknown.filter((isKnownNow) => !isKnownNow());
+    references = collectMethodReferences(ctx, declaration);
+    known.set(declaration, references);
   }
-  return references.found;
+  return references;
 }
 
 function collectMethodReferences(
   ctx: MacroContextImpl,
-  declaration: ts.Node,
-  { found, unknown }: MethodReferences
-): void {
+  declaration: ts.Node
+): ReadonlyMap<ts.Node, DictMethod> {
+  const found = new Map<ts.Node, DictMethod>();
   const add = (m: DictMethod): void => {
     if (m.declaration) found.set(m.declaration, m);
   };
   const withMethodsOf = (id: ts.Identifier, use: (methods: DictMethodMap["methods"]) => void) => {
     const methods = methodsOfInstance(ctx, id);
-    if (methods) return use(methods);
-    const symbol = valueSymbolOf(ctx, id);
-    const declared = symbol?.declarations?.[0];
-    if (symbol && declared && !ts.isParameter(declared) && !ts.isBindingElement(declared)) {
-      unknown.push(() => {
-        const registered = methodsForResolvedDeclaration(ctx, symbol);
-        if (registered) use(registered.methods);
-        return registered !== undefined;
-      });
-    }
+    if (methods) use(methods);
   };
   const visit = (n: ts.Node): void => {
     if (ts.isCallExpression(n)) {
@@ -3246,6 +3224,7 @@ function collectMethodReferences(
     ts.forEachChild(n, visit);
   };
   visit(declaration);
+  return found;
 }
 
 /** The methods of the instance that the source identifier `id` names, if it is a known one. */
