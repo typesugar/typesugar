@@ -220,23 +220,33 @@ export const importKey = (specifier: string, mode: ts.ResolutionMode): string =>
 export class VirtualCompilerHost implements ts.CompilerHost {
   private preprocessedFiles = new Map<string, PreprocessedFile>();
   /**
-   * Full texts served INSTEAD of the (HKT-preprocessed) file, for a later text
-   * rewrite (expression-position labeled blocks) that must also be what the type
-   * checker sees -- otherwise macros would inspect a detached SourceFile with no
-   * type information. Each with the text it was made from: it no longer applies
-   * once the file has another one.
+   * Full-text overrides served INSTEAD of the (HKT-preprocessed) file, set
+   * by the pipeline when a later text rewrite (expression-position
+   * comprehensions) must also be what the type checker sees -- otherwise
+   * macros would inspect a detached SourceFile with no type information.
    */
-  private contentOverrides = new Map<string, { of: string; code: string }>();
+  private contentOverrides = new Map<string, { code: string; of?: string }>();
 
-  /** Serve `code` for `fileName` while the (HKT-preprocessed) file's text is `of`. */
-  setContentOverride(fileName: string, of: string, code: string): void {
-    this.contentOverrides.set(fileName, { of, code });
+  /**
+   * Serve `code` for `fileName` (or stop, with `undefined`). With `of`, the
+   * text it was made from: only while the (HKT-preprocessed) file has that text.
+   */
+  setContentOverride(fileName: string, code: string | undefined, of?: string): void {
+    if (code === undefined) this.contentOverrides.delete(fileName);
+    else this.contentOverrides.set(fileName, { code, of });
   }
 
-  /** Is such a text served for `fileName` now? */
-  hasContentOverride(fileName: string): boolean {
+  /** The override served for `fileName` now. */
+  getContentOverride(fileName: string): string | undefined {
     const override = this.contentOverrides.get(fileName);
-    return override !== undefined && this.readFile(fileName) === override.code;
+    if (override?.of === undefined || override.of === this.textBeforeOverride(fileName)) {
+      return override?.code;
+    }
+    return undefined;
+  }
+
+  private textBeforeOverride(fileName: string): string | undefined {
+    return this.getPreprocessedFile(fileName)?.code ?? this.customReadFile(fileName);
   }
   private baseHost: ts.CompilerHost;
   private customReadFile: (fileName: string) => string | undefined;
@@ -392,9 +402,7 @@ export class VirtualCompilerHost implements ts.CompilerHost {
 
   /** The text that TypeScript is given: override > HKT-preprocessed > custom reader content. */
   readFile(fileName: string): string | undefined {
-    const text = this.getPreprocessedFile(fileName)?.code ?? this.customReadFile(fileName);
-    const override = this.contentOverrides.get(fileName);
-    return override && override.of === text ? override.code : text;
+    return this.getContentOverride(fileName) ?? this.textBeforeOverride(fileName);
   }
 
   // Optional methods delegated to base host

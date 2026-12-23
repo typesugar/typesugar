@@ -99,6 +99,28 @@ export const total: number[] = doubled;
     expect(doubled(pipeline)).toBe("values.map(v => v * 2)");
   });
 
+  it("follows a label that its file imports from where another file re-exports it", () => {
+    const labels = path.join(dir, "labels.ts");
+    const reExport = `export { let as bind } from "@typesugar/std/syntax/do";\n`;
+    const bound = `${HEADER}import { bind } from "./labels.js";\n${LIST.replace("let:", "bind:")}`;
+    fs.writeFileSync(labels, reExport);
+    fs.writeFileSync(values, bound);
+    const pipeline = pipelineWith();
+    for (const [text, isLabel] of [
+      [reExport, true],
+      ["export {};\n", false],
+      [reExport, true],
+    ] as const) {
+      fs.writeFileSync(labels, text);
+      pipeline.invalidate(labels);
+      const { code } = pipeline.transform(values);
+      expect(code.includes("values = [1, 2].map(a => a + 1)")).toBe(isLabel);
+      expect(pipeline.getProgram().getSourceFile(values)!.text === bound).toBe(!isLabel);
+    }
+    expect(doubled(pipeline)).toBe("values.map(v => v * 2)");
+    expect(errors(pipeline)).toEqual([]);
+  });
+
   it("does not loop over a file that its reader doesn't know", () => {
     const readFile = (name: string) =>
       path.basename(name) === "values.ts" ? undefined : ts.sys.readFile(name);
@@ -117,5 +139,96 @@ export const total: number[] = doubled;
     expect(check()).toEqual({ found: [], hits: 0 });
     expect(check()).toEqual({ found: [], hits: 2 });
     log.mockRestore();
+  });
+});
+
+describe("a labeled block that no other file has to know about", () => {
+  const install = (project: string, name: string, files: Record<string, string>) => {
+    for (const [file, text] of Object.entries(files)) {
+      const target = path.join(project, "node_modules", name, file);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, text);
+    }
+  };
+  const projectOf = (name: string, files: Record<string, string>, packageJson = {}) => {
+    const project = path.join(dir, name);
+    fs.mkdirSync(path.join(project, "node_modules"), { recursive: true });
+    for (const linked of ["typesugar", "@typesugar"]) {
+      const link = path.join(project, "node_modules", linked);
+      fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules", linked), link);
+    }
+    const compilerOptions = { target: "ES2022", module: "NodeNext", strict: true, types: [] };
+    for (const [file, text] of Object.entries({
+      ...files,
+      "package.json": JSON.stringify({ type: "module", private: true, ...packageJson }),
+      "tsconfig.json": JSON.stringify({ compilerOptions, files: Object.keys(files) }),
+    })) {
+      fs.writeFileSync(path.join(project, file), text);
+    }
+    return project;
+  };
+
+  it("has the types of its file after a bare `return`, where it parses as written", () => {
+    const project = projectOf("bare-return", {
+      "a.ts": `${HEADER}export function f(xs: number[]) {
+  return
+  let: { a << xs }
+  yield: { a + 1 }
+}
+`,
+    });
+    const pipeline = createPipeline(path.join(project, "tsconfig.json"));
+    const { code, diagnostics } = pipeline.transform(path.join(project, "a.ts"));
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain("return xs.map(a => a + 1)");
+  });
+
+  it("has the types of its file in the source of a linked package", () => {
+    const project = projectOf("linked", { "entry.ts": `export { values } from "lib";\n` });
+    const lib = path.join(dir, "lib");
+    fs.mkdirSync(lib);
+    fs.writeFileSync(
+      path.join(lib, "package.json"),
+      `{ "name": "lib", "type": "module", "exports": "./index.ts" }`
+    );
+    const base = "const base: number[] = [1, 2];\n";
+    fs.writeFileSync(path.join(lib, "index.ts"), HEADER + base + LIST.replace("[1, 2]", "base"));
+    fs.symlinkSync(lib, path.join(project, "node_modules", "lib"));
+    const pipeline = createPipeline(path.join(project, "tsconfig.json"));
+    pipeline.transform(path.join(project, "entry.ts"));
+    const { code, diagnostics } = pipeline.transform(path.join(lib, "index.ts"));
+    expect(diagnostics).toEqual([]);
+    expect(code).toContain("values = base.map(a => a + 1)");
+  });
+
+  it("is looked up with its own project's approved macro packages", () => {
+    const ran = `label-values-ran-${process.pid}`;
+    const globals = globalThis as unknown as Record<string, string[] | undefined>;
+    globals[ran] = [];
+    const project = (name: string, allowedMacroPackages: string[]) => {
+      const files = { "a.ts": `import { x } from "their-macros";\n${HEADER}${LIST}x;\n` };
+      const made = projectOf(name, files, { typesugar: { security: { allowedMacroPackages } } });
+      install(made, "their-macros", {
+        "package.json": `{ "name": "their-macros", "version": "1.0.0", "main": "./index.js",
+          "types": "./index.d.ts", "typesugar": { "macros": "./macros.cjs" } }`,
+        "index.js": "exports.x = 1;",
+        "index.d.ts": "export declare const x: number;",
+        "macros.cjs": `globalThis[${JSON.stringify(ran)}].push(${JSON.stringify(name)});`,
+      });
+      return () => createPipeline(path.join(made, "tsconfig.json"));
+    };
+    const approved = project("approved", ["their-macros"]);
+    const unapproved = project("unapproved", []);
+
+    // The config that was loaded last is the other project's, each time.
+    const second = unapproved();
+    const first = approved();
+    expect(second.getProgram()).toBeDefined();
+    expect(globals[ran]).toEqual([]);
+    expect(() => second.transform(path.join(dir, "unapproved/a.ts"))).toThrow(/their-macros/);
+    unapproved();
+    expect(first.getProgram()).toBeDefined();
+    expect(globals[ran]).toEqual(["approved"]);
+    delete globals[ran];
   });
 });

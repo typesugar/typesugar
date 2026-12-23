@@ -1922,7 +1922,7 @@ function transformFile(
   if ([...rewrites.values()].some((rw) => rw.source !== rw.original)) {
     for (const sf of program.getSourceFiles()) {
       const rw = rewrites.get(path.resolve(sf.fileName));
-      if (rw) host.setContentOverride(sf.fileName, rw.original, rw.source);
+      if (rw) host.setContentOverride(sf.fileName, rw.source);
     }
     program = ts.createProgram(allFiles, config.options, host, program);
   }

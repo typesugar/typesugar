@@ -55,7 +55,12 @@ import {
   type MacroOrigin,
   type OriginSpan,
 } from "@typesugar/transformer-core";
-import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
+import {
+  isScannedFile,
+  loadMacroPackages,
+  loadMacroPackagesFromFile,
+  UnapprovedMacroPackagesError,
+} from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
   mayContainLabelExpression,
@@ -1555,8 +1560,6 @@ export class TransformationPipeline {
     // file imports whose macro returns a value: the text rewrite commits to
     // the macro before the AST dispatch can run, so the imports are scanned
     // first (the scan re-runs later in the transformer; it is idempotent).
-    // The Program has the rewritten text already (serveLabelRewrites); this is
-    // for its map and diagnostics.
     const codeBeforeLabels = codeForTransform;
     const labelSyntax = this.labelExpressionSyntax(normalizedFileName, codeForTransform);
     const rewritten = preprocessLabelExpressions(codeForTransform, normalizedFileName, labelSyntax);
@@ -1594,6 +1597,22 @@ export class TransformationPipeline {
         original
       )
     );
+
+    // The CHECKER must see the same text: macros (e.g. do-notation inferring a
+    // bind's type constructor) query types of the rewritten nodes. It does
+    // already (serveLabelRewrites), except for a block that parses as written,
+    // on the line after a bare `return`; for a file of an installed package; and
+    // when a label the file imports has changed where it is re-exported from.
+    const held = this.program?.getSourceFile(normalizedFileName);
+    if (held && held.text !== codeForTransform) {
+      this.host.setContentOverride(
+        held.fileName,
+        compResult.changed ? codeForTransform : undefined,
+        codeBeforeLabels
+      );
+      this.resetProgram();
+      this.ensureProgram();
+    }
 
     // A file outside the Program (not in tsconfig's file list and not
     // imported by it -- a test file next to the project, a bundler handing
@@ -2235,7 +2254,7 @@ export class TransformationPipeline {
           `[profiler] ensureProgram: ${elapsed.toFixed(1)}ms (${this.fileNames.length} files)`
         );
       }
-      if (this.serveLabelRewrites()) {
+      if (this.withProjectConfig(() => this.serveLabelRewrites())) {
         this.resetProgram();
         this.ensureProgram();
       }
@@ -2243,27 +2262,32 @@ export class TransformationPipeline {
   }
 
   /**
-   * Have the host serve the Program's files with their labeled blocks in
+   * Have the host serve the project's files with their labeled blocks in
    * expression position rewritten; true if it now serves one that the Program holds
-   * as written. All of them, and before anything asks for a type: a file that uses
-   * such a value can be expanded before the one that declares it, and one found in
-   * the disk cache isn't expanded at all. Such a block doesn't parse, so a file
-   * without a syntax error has none.
+   * as written. Before anything asks for a type: a file that uses such a value can
+   * be expanded before the one that declares it, and one found in the disk cache
+   * isn't expanded at all. Only files with a syntax error are looked at, to keep an
+   * edit cheap: such a block is one, except after a bare `return` (transformFile).
    */
   private serveLabelRewrites(): boolean {
     const program = this.program!;
     let isServed = false;
     for (const file of program.getSourceFiles()) {
+      if (!isScannedFile(file) || program.getSyntacticDiagnostics(file).length === 0) continue;
       const { fileName, text } = file;
-      if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) continue;
-      if (program.getSyntacticDiagnostics(file).length === 0) continue;
-      if (this.host.hasContentOverride(fileName)) continue;
-      const syntax = this.labelExpressionSyntax(fileName, text);
-      if (syntax.size === 0) continue;
+      if (this.host.getContentOverride(fileName) !== undefined) continue;
+      let syntax: LabelExpressionSyntax;
+      try {
+        syntax = this.labelExpressionSyntax(fileName, text);
+      } catch (error) {
+        // Not for `getProgram` to report: expanding a file does.
+        if (error instanceof UnapprovedMacroPackagesError) return false;
+        throw error;
+      }
       const { changed, source } = preprocessLabelExpressions(text, fileName, syntax);
       if (!changed) continue;
-      this.host.setContentOverride(fileName, text, source);
-      isServed ||= this.host.hasContentOverride(fileName);
+      this.host.setContentOverride(fileName, source, text);
+      isServed ||= this.host.getContentOverride(fileName) !== undefined;
     }
     return isServed;
   }
