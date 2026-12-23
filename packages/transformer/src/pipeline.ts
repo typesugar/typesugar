@@ -1537,11 +1537,7 @@ export class TransformationPipeline {
 
     // The file changed since the Program was built (no invalidate() call):
     // rebuild, or the transformer would see the old AST and types.
-    const programText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (
-      programText !== undefined &&
-      programText !== (this.host.getPreprocessedFile(normalizedFileName)?.code ?? original)
-    ) {
+    if (this.isOldInProgram(normalizedFileName)) {
       this.resetProgram();
       this.ensureProgram();
     }
@@ -1559,6 +1555,8 @@ export class TransformationPipeline {
     // file imports whose macro returns a value: the text rewrite commits to
     // the macro before the AST dispatch can run, so the imports are scanned
     // first (the scan re-runs later in the transformer; it is idempotent).
+    // The Program has the rewritten text already (serveLabelRewrites); this is
+    // for its map and diagnostics.
     const codeBeforeLabels = codeForTransform;
     const labelSyntax = this.labelExpressionSyntax(normalizedFileName, codeForTransform);
     const rewritten = preprocessLabelExpressions(codeForTransform, normalizedFileName, labelSyntax);
@@ -1596,22 +1594,6 @@ export class TransformationPipeline {
         original
       )
     );
-
-    // The comprehension rewrite must also be what the CHECKER sees: macros
-    // (e.g. do-notation inferring a bind's type constructor) query types of
-    // the rewritten nodes. Serve it through the host and rebuild once.
-    const currentProgramText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (compResult.changed) {
-      if (currentProgramText !== undefined && currentProgramText !== codeForTransform) {
-        this.host.setContentOverride(normalizedFileName, codeForTransform);
-        this.resetProgram();
-        this.ensureProgram();
-      }
-    } else if (this.host.getContentOverride(normalizedFileName) !== undefined) {
-      this.host.setContentOverride(normalizedFileName, undefined);
-      this.resetProgram();
-      this.ensureProgram();
-    }
 
     // A file outside the Program (not in tsconfig's file list and not
     // imported by it -- a test file next to the project, a bundler handing
@@ -2253,7 +2235,37 @@ export class TransformationPipeline {
           `[profiler] ensureProgram: ${elapsed.toFixed(1)}ms (${this.fileNames.length} files)`
         );
       }
+      if (this.serveLabelRewrites()) {
+        this.resetProgram();
+        this.ensureProgram();
+      }
     }
+  }
+
+  /**
+   * Have the host serve the Program's files with their labeled blocks in
+   * expression position rewritten; true if it now serves one that the Program holds
+   * as written. All of them, and before anything asks for a type: a file that uses
+   * such a value can be expanded before the one that declares it, and one found in
+   * the disk cache isn't expanded at all. Such a block doesn't parse, so a file
+   * without a syntax error has none.
+   */
+  private serveLabelRewrites(): boolean {
+    const program = this.program!;
+    let isServed = false;
+    for (const file of program.getSourceFiles()) {
+      const { fileName, text } = file;
+      if (file.isDeclarationFile || program.isSourceFileFromExternalLibrary(file)) continue;
+      if (program.getSyntacticDiagnostics(file).length === 0) continue;
+      if (this.host.hasContentOverride(fileName)) continue;
+      const syntax = this.labelExpressionSyntax(fileName, text);
+      if (syntax.size === 0) continue;
+      const { changed, source } = preprocessLabelExpressions(text, fileName, syntax);
+      if (!changed) continue;
+      this.host.setContentOverride(fileName, text, source);
+      isServed ||= this.host.hasContentOverride(fileName);
+    }
+    return isServed;
   }
 
   /**
@@ -2814,11 +2826,8 @@ export class TransformationPipeline {
   /** Does the Program hold another text of `fileName` than its host would now give it? */
   private isOldInProgram(fileName: string): boolean {
     const held = this.program?.getSourceFile(fileName);
-    const now =
-      this.host.getContentOverride(fileName) ??
-      this.host.getPreprocessedFile(fileName)?.code ??
-      this.customReadFile(fileName);
-    return held !== undefined && now !== undefined && held.text !== now;
+    const now = held && this.host.readFile(held.fileName);
+    return now !== undefined && held?.text !== now;
   }
 
   /** The file that an import leads to with the files there are now. */
