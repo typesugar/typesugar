@@ -2380,6 +2380,10 @@ function inlineFromNode(
   const body = fn?.body;
   if (!fn || !body) return undefined;
 
+  // An argument moved into the body, past its `using`, would close what that holds when it throws.
+  // The call evaluates it first.
+  if (hasUsing(body)) return undefined;
+
   // Receiver/activation-dependent bodies can't move to the call site in any
   // form. An `async` one that only awaits is applied in place as an async
   // arrow, which is the call itself (same promise, same timing), minus the
@@ -2818,12 +2822,18 @@ function checkNestedStatements(node: ts.IfStatement): InlineFailureReason {
   return null;
 }
 
-/**
- * Is it a `let` or `var`? A `using` is as fixed as a `const`. It still closes when it should: a
- * copied function keeps its blocks, and an inlined one's statements go into a function of their own.
- */
+/** Is it a `let` or `var`? A `using` can't be assigned again, like a `const`. */
 function mayBeReassigned(list: ts.VariableDeclarationList): boolean {
   return (list.flags & (ts.NodeFlags.Const | ts.NodeFlags.Using)) === 0;
+}
+
+/** Has this body a `using` of its own? An `await using` is not one. */
+function hasUsing(node: ts.Node): boolean {
+  if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+  if (ts.isVariableDeclarationList(node)) {
+    return (node.flags & ts.NodeFlags.BlockScoped) === ts.NodeFlags.Using;
+  }
+  return ts.forEachChild(node, hasUsing) ?? false;
 }
 
 /**
