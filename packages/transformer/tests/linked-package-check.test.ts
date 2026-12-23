@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type * as ts from "typescript";
+import { createPipeline } from "../src/pipeline.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const cli = path.join(repoRoot, "packages/transformer/dist/cli.js");
@@ -170,11 +171,90 @@ describe("the source of a linked package", () => {
       expect(project.run("check --strict")).toEqual([]);
     });
 
-    it("reports a method whose function the package doesn't export", () => {
-      const project = using(`export { Metres } from "./shapes.js";\n`);
-      expect(project.run("check")).toEqual(["entry.ts(2,22) TS9999"]);
+    const imported = (project: Project): string | undefined => {
+      expect(project.run("build --strict")).toEqual([]);
+      const js = fs.readFileSync(path.join(project.dir, "out/app/entry.js"), "utf8");
+      return /import \{ plus \} from "(.*)"/.exec(js)?.[1];
+    };
+
+    it("prefers the entry that the file loads already", () => {
+      const project = using(`import "./server.js";\nexport * from "./shapes.js";\n`);
+      project.write("lib/server.ts", `throw new Error("only on a server");\n`);
+      project.write("lib/client.ts", `export * from "./shapes.js";\n`);
+      const entries = { ".": "./index.ts", "./client": "./client.ts" };
+      project.write("lib/package.json", JSON.stringify({ name: "@acme/lib", exports: entries }));
+      project.write(
+        "app/entry.ts",
+        `import type { Metres as M } from "@acme/lib";\n${USE.replace("@acme/lib", "@acme/lib/client")}export type Total = M;\n`
+      );
+      expect(imported(project)).toBe("@acme/lib/client");
+    });
+
+    it("takes a package that re-exports the linked one", () => {
+      const project = using(`export * from "./shapes.js";\n`);
+      project.write("ui/package.json", `{ "name": "@acme/ui", "exports": "./index.ts" }`);
+      project.write("ui/index.ts", `export * from "@acme/lib";\n`);
+      // As pnpm links it: only the package that lists it finds it.
+      const scope = path.join(project.dir, "node_modules/@acme");
+      fs.symlinkSync(path.join(project.dir, "ui"), path.join(scope, "ui"));
+      project.write("ui/node_modules/@acme/README.md", "");
+      fs.renameSync(path.join(scope, "lib"), path.join(project.dir, "ui/node_modules/@acme/lib"));
+      project.write("app/entry.ts", USE.replace("@acme/lib", "@acme/ui"));
+      expect(imported(project)).toBe("@acme/ui");
+    });
+
+    it.each([
+      `export { Metres } from "./shapes.js";\n`,
+      `export { Metres } from "./shapes.js";\nexport type * from "./shapes.js";\n`,
+      `export { Metres } from "./shapes.js";\nexport type { plus } from "./shapes.js";\n`,
+    ])("reports a method whose function the package doesn't export: %s", (entry) => {
+      expect(using(entry).run("check")).toEqual(["entry.ts(2,22) TS9999"]);
+    });
+
+    it("keeps the relative import when the project has the package's files itself", () => {
+      const project = using(`export type * from "./shapes.js";\n`);
+      fs.unlinkSync(path.join(project.dir, "node_modules/@acme/lib"));
+      project.write(
+        "tsconfig.json",
+        JSON.stringify({
+          compilerOptions: {
+            ...{ target: "ES2022", module: "Preserve", strict: true, types: [] },
+            ...{ rootDir: ".", outDir: "out", paths: { "@acme/lib": ["./lib/index.ts"] } },
+          },
+          include: ["app", "lib"],
+        })
+      );
+      project.write(
+        "app/one.ts",
+        `import { Metres } from "../lib/shapes.js";\nexport const one = Metres(1);\n`
+      );
+      project.write(
+        "app/entry.ts",
+        `import type { Metres } from "@acme/lib";\nimport { one } from "./one.js";\nexport const two: Metres = one.plus(one);\n`
+      );
+      expect(imported(project)).toBe("../lib/shapes.js");
     });
   });
+
+  it.each([true, "incremental"] as const)(
+    "has its macros expanded in the strict check of the bundler plugins: %s",
+    (strict) => {
+      const project = new Project();
+      const { dir } = project;
+      const pipeline = createPipeline(path.join(dir, "tsconfig.json"), { strict });
+      const check = () => {
+        const errors = pipeline.strictTypecheck();
+        return errors.map((d) => `${d.file && path.basename(d.file.fileName)} TS${d.code}`);
+      };
+      expect(check()).toEqual([]);
+      project.write("lib/index.ts", TYPE_ERROR);
+      pipeline.invalidate(path.join(dir, "lib/index.ts"));
+      expect(check()).toEqual(["index.ts TS2322"]);
+      project.write("lib/index.ts", LIB);
+      pipeline.invalidate(path.join(dir, "lib/index.ts"));
+      expect(check()).toEqual([]);
+    }
+  );
 
   it("has its layers found by resolveLayer there", () => {
     const project = new Project();

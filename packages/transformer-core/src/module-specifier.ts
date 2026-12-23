@@ -24,6 +24,7 @@ import {
   sourceSpecifierExtension,
   type RelativeImportStyle,
 } from "@typesugar/core";
+import { isTypeOnlyBinding } from "./import-resolution.js";
 
 function normalizeSlashes(p: string): string {
   return p.replace(/\\/g, "/");
@@ -262,31 +263,68 @@ export function packageSpecifierResolvingTo(
   return undefined;
 }
 
+/** The module that an import or export of `consumer` names, if the checker has its source. */
+function moduleOf(checker: ts.TypeChecker, specifier: ts.Expression): ts.SourceFile | undefined {
+  try {
+    return checker
+      .getSymbolAtLocation(specifier)
+      ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * A specifier of `target`'s package for a module that exports, under its own name,
- * the `name` that `target` exports: an entry that re-exports it.
+ * A specifier that `from` can import `name` by, which `target`, a file of a linked package,
+ * exports: a module that `from` imports already, else an entry of the package. Either has to
+ * re-export it under its own name, and not only as a type. A module that `from` loads comes
+ * before one that it only takes types from.
  */
-function packageSpecifierExporting(
+function specifierExporting(
   program: ts.Program,
   from: ts.SourceFile,
   target: ts.SourceFile,
   name: string
 ): string | undefined {
   const checker = program.getTypeChecker();
-  const exported = (file: ts.SourceFile): ts.Symbol | undefined => {
-    const module = checker.getSymbolAtLocation(file);
-    const symbol = module && checker.tryGetMemberInModuleExports(name, module);
-    return symbol && symbol.flags & ts.SymbolFlags.Alias
-      ? checker.getAliasedSymbol(symbol)
-      : symbol;
+  const ownExport = (file: ts.SourceFile): ts.Symbol | undefined =>
+    checker.getSymbolAtLocation(file)?.exports?.get(ts.escapeLeadingUnderscores(name));
+  const meantBy = (symbol: ts.Symbol): ts.Symbol =>
+    symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  const declared = ownExport(target);
+  if (!declared) return undefined;
+  const wanted = meantBy(declared);
+
+  const isExportedBy = (file: ts.SourceFile, seen: Set<ts.SourceFile>): boolean => {
+    if (seen.has(file)) return false;
+    seen.add(file);
+    const own = ownExport(file);
+    if (own) return meantBy(own) === wanted && !isTypeOnlyBinding(checker, own);
+    return file.statements.some((stmt) => {
+      if (!ts.isExportDeclaration(stmt) || stmt.exportClause || stmt.isTypeOnly) return false;
+      const module = stmt.moduleSpecifier && moduleOf(checker, stmt.moduleSpecifier);
+      return module !== undefined && isExportedBy(module, seen);
+    });
   };
-  const wanted = exported(target);
+
+  const loaded: ts.StringLiteral[] = [];
+  const typesOnly: ts.StringLiteral[] = [];
+  for (const stmt of from.statements) {
+    if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
+    const spec = stmt.moduleSpecifier;
+    if (!spec || !ts.isStringLiteral(spec) || isSyntheticNode(spec)) continue;
+    const { isTypeOnly } = ts.isImportDeclaration(stmt) ? (stmt.importClause ?? {}) : stmt;
+    (isTypeOnly ? typesOnly : loaded).push(spec);
+  }
+  for (const spec of [...loaded, ...typesOnly]) {
+    const module = moduleOf(checker, spec);
+    if (module && isExportedBy(module, new Set())) return spec.text;
+  }
   const pkg = packageOf(program, target.fileName);
-  if (!wanted || !pkg) return undefined;
-  return packageCandidates(pkg, target.fileName).find((candidate) => {
+  return (pkg ? packageCandidates(pkg, target.fileName) : []).find((candidate) => {
     const fileName = resolveSpecifier(program, from, candidate);
     const file = fileName === undefined ? undefined : program.getSourceFile(fileName);
-    return file !== undefined && exported(file) === wanted;
+    return file !== undefined && isExportedBy(file, new Set());
   });
 }
 
@@ -329,10 +367,10 @@ function relativeSpecifier(
  * 2. a specifier `consumer` already imports or re-exports, which the checker
  *    resolves to `declaringFile`;
  * 3. for a file in another package (a published `.d.ts`, or another workspace
- *    package's source): the subpath of that package that resolves to it, else one
- *    that exports `name` from it;
- * 4. for a source file of the program: a relative path in `consumer`'s style, but
- *    not into another package that is linked into `node_modules`.
+ *    package's source): the subpath of that package that resolves to it;
+ * 4. for a file of a package that is linked into `node_modules`: a module that
+ *    exports `name` from it (`specifierExporting`);
+ * 5. for any other source file of the program: a relative path in `consumer`'s style.
  *
  * Undefined when nothing fits (a file that its package's `exports` leaves out).
  */
@@ -366,15 +404,7 @@ export function moduleSpecifierFor(
     const spec = stmt.moduleSpecifier;
     if (!spec || !ts.isStringLiteral(spec) || isSyntheticNode(spec)) continue;
     if (spec.text.startsWith(".")) style ??= relativeImportStyleOf(spec.text);
-    let resolved: ts.SourceFile | undefined;
-    try {
-      resolved = checker
-        .getSymbolAtLocation(spec)
-        ?.declarations?.find((d): d is ts.SourceFile => ts.isSourceFile(d));
-    } catch {
-      resolved = undefined;
-    }
-    if (resolved === declaringFile) return spec.text;
+    if (moduleOf(checker, spec) === declaringFile) return spec.text;
   }
 
   const declaringPackage = packageOf(program, declaringFile.fileName);
@@ -383,10 +413,11 @@ export function moduleSpecifierFor(
     !projectSource ||
     (declaringPackage !== undefined && declaringPackage.root !== consumerPackage?.root);
   if (otherPackage) {
-    const viaPackage =
-      packageSpecifierResolvingTo(program, consumer, declaringFile) ??
-      packageSpecifierExporting(program, consumer, declaringFile, name);
-    if (viaPackage || isLinkedSource(program, declaringFile)) return viaPackage;
+    const viaPackage = packageSpecifierResolvingTo(program, consumer, declaringFile);
+    if (viaPackage) return viaPackage;
+    if (isLinkedSource(program, declaringFile)) {
+      return specifierExporting(program, consumer, declaringFile, name);
+    }
   }
 
   return projectSource ? relativeSpecifier(program, consumer, declaringFile, style) : undefined;

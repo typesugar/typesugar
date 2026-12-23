@@ -1981,8 +1981,9 @@ export function tryRewriteOpaqueMethodCall(
   if (!companionModule && declaredIn && isLinkedSource(ctx.program, declaredIn)) {
     ctx.reportError(
       node,
-      `'.${methodName}()' becomes a call of '${standaloneFnName}', which the package that declares ` +
-        `'${typeName}' doesn't export. Export it there, next to '${typeName}'.`
+      `'.${methodName}()' becomes a call of '${standaloneFnName}', and nothing that this file imports ` +
+        `exports it, nor does an entry of the package that declares '${typeName}'. Export it there, ` +
+        `next to '${typeName}'.`
     );
     return undefined;
   }
