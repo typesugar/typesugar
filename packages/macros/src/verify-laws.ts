@@ -14,8 +14,9 @@
  * @verifyLaws(semigroupLaws, { eq: eqNumber, arbitrary: arbNumber })
  * const semigroupSum: Semigroup<number> = { combine: (x, y) => x + y };
  *
- * // On @instance declarations (auto-detects typeclass)
- * @instance @verifyLaws
+ * // On an instance (auto-detects typeclass)
+ * /** @impl Monad<OptionF> *\/
+ * @verifyLaws
  * const optionMonad: Monad<OptionF> = { ... };
  * ```
  *

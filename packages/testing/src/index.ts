@@ -59,7 +59,7 @@
  * ```typescript
  * import { derive } from "typesugar";
  *
- * @derive(Arbitrary)
+ * /** @derive(Arbitrary) *\/
  * interface User {
  *   name: string;
  *   age: number;

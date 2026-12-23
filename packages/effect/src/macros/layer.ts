@@ -19,7 +19,7 @@
  * }))
  * ```
  *
- * Input, as a decorator:
+ * Input, as a decorator, a retired form (TS9232):
  * ```typescript
  * @layer(HttpClient)
  * const httpClientLive = {

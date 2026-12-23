@@ -2,9 +2,7 @@
  * Extension Methods for Standard Types
  *
  * Every export whose first parameter accepts a receiver can be called as a
- * method on it in a file that imports it (the import is what enables the
- * method syntax; the modules' "use extension" directive only documents the
- * intent). Just import the functions you need:
+ * method on it in a file that imports it. Just import the functions you need:
  *
  *   import { clamp, isEven } from "@typesugar/std";
  *

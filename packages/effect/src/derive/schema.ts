@@ -5,7 +5,7 @@
  *
  * @example
  * ```typescript
- * @derive(EffectSchema)
+ * /** @derive(EffectSchema) *\/
  * interface User {
  *   id: string;
  *   age: number;

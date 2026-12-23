@@ -5,7 +5,7 @@
  *
  * Input:
  * ```typescript
- * @service
+ * /** @service *\/
  * interface HttpClient {
  *   get(url: string): Effect.Effect<Response, HttpError>
  *   post(url: string, body: unknown): Effect.Effect<Response, HttpError>

@@ -14,7 +14,7 @@
  *
  * @example
  * ```typescript
- * @derive(EffectHash)
+ * /** @derive(EffectHash) *\/
  * interface Point { x: number; y: number }
  *
  * // Generates:

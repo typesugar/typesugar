@@ -18,7 +18,7 @@
  * });
  *
  * // Usage:
- * @derive(ToString)
+ * /** @derive(ToString) *\/
  * interface Point { x: number; y: number; }
  * ```
  */

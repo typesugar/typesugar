@@ -6,7 +6,7 @@
  * ## Usage
  *
  * ```typescript
- * @derive(Meta)
+ * /** @derive(Meta) *\/
  * interface User {
  *   id: number;
  *   name: string;

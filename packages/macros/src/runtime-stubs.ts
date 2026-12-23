@@ -50,7 +50,7 @@ export function typeclass(target: any, _context?: ClassDecoratorContext): any {
 /**
  * Register a typeclass instance.
  *
- * **JSDoc syntax (preferred):**
+ * Written as a JSDoc tag:
  * ```typescript
  * /** @impl Eq<Point> *\/
  * export const pointEq: Eq<Point> = {
@@ -67,12 +67,11 @@ export function typeclass(target: any, _context?: ClassDecoratorContext): any {
  *
  * @example
  * ```typescript
- * // JSDoc syntax (preferred):
  * /** @impl Numeric<Complex> *\/
  * export const numericComplex: Numeric<Complex> = { ... };
  *
- * // Decorator on class (standard TS):
- * @impl("Show<MyClass>")
+ * // On a class:
+ * /** @impl Show<MyClass> *\/
  * class MyClassShow implements Show<MyClass> { ... }
  *
  * // For HKT typeclasses:
@@ -107,7 +106,7 @@ export function deriving(..._typeclasses: unknown[]): ClassDecorator & PropertyD
  *
  * @example
  * ```typescript
- * @extension
+ * /** @extension *\/
  * export function head<A>(arr: readonly A[]): A | undefined {
  *   return arr[0];
  * }
@@ -365,7 +364,7 @@ export function comptime(..._args: unknown[]): unknown {
  *
  * @example
  * ```typescript
- * @derive(Show, Eq, Ord, Clone, Debug, Json)
+ * /** @derive(Show, Eq, Ord, Clone, Debug, Json) *\/
  * class Point {
  *   constructor(public x: number, public y: number) {}
  * }
@@ -570,7 +569,7 @@ export function flow(
  *
  * @example
  * ```typescript
- * @reflect
+ * /** @reflect *\/
  * interface User { name: string; age: number; }
  * ```
  */
@@ -743,7 +742,7 @@ export function cfg(_condition: string, _ifTrue: unknown, _ifFalse?: unknown): u
  * @example
  * ```typescript
  * class Service {
- *   @cfgAttr("debug")
+ *   /** @cfgAttr("debug") *\/
  *   dumpState() { ... }
  * }
  * ```
@@ -852,7 +851,7 @@ export function compileWarning(_message: string): void {
  *
  * @example
  * ```typescript
- * @tailrec
+ * /** @tailrec *\/
  * function factorial(n: number, acc = 1): number {
  *   if (n <= 1) return acc;
  *   return factorial(n - 1, n * acc);
@@ -873,7 +872,7 @@ export function tailrec(target: any, _context?: ClassMethodDecoratorContext): an
  *
  * @example
  * ```typescript
- * @hkt
+ * /** @hkt *\/
  * interface Functor<F<_>> {
  *   map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
  * }

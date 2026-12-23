@@ -11,6 +11,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { check as scan } from "../../../scripts/one-form.mjs";
 import type { JsonDiagnostic } from "../src/json-output.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -121,6 +122,11 @@ describe.skipIf(!fs.existsSync(cliPath))("a project that uses every retired form
         "shapes: `match(value, { … })` is a retired form: write `match(value).case(…).then(…)`",
       ]);
       for (const d of left) expect(d.help).toBeTruthy();
+      // The scanner that keeps retired forms out of the docs has a list of its own.
+      const sources = fs.readdirSync(path.join(dir, "src")).map((f) => path.join("src", f));
+      expect(scan(dir, sources).map((f) => `${path.basename(f.file)}:${f.line}`)).toEqual(
+        left.map((d) => `${path.basename(d.file!)}:${d.start!.line}`).sort()
+      );
     },
     TIMEOUT
   );

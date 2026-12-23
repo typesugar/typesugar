@@ -47,7 +47,8 @@
  *
  * @example Basic contracts
  * ```typescript
- * import { requires, ensures, old, contract, invariant } from "@typesugar/contracts";
+ * import "@typesugar/contracts/syntax";
+ * import { requires, ensures, old, invariant } from "@typesugar/contracts";
  *
  * // Inline style
  * function withdraw(account: Account, amount: Positive): number {
@@ -58,7 +59,6 @@
  * }
  *
  * // Block style
- * @contract
  * function deposit(account: Account, amount: Positive): void {
  *   requires: { amount > 0; }
  *   ensures: { account.balance === old(account.balance) + amount; }

@@ -4,7 +4,7 @@
  * Provides a complete typeclass system inspired by Scala 3:
  *
  * 1. @typeclass - Defines a typeclass from an interface
- * 2. @instance - Registers a typeclass instance for a type
+ * 2. @impl - Registers a typeclass instance for a type
  * 3. @derive - Auto-derives typeclass instances for product/sum types
  * 4. summon<TC<A>>() - Compile-time implicit resolution
  * 5. Extension methods - Typeclass methods available directly on types
@@ -23,19 +23,19 @@
  *
  * ```typescript
  * // Define a typeclass
- * @typeclass
+ * /** @typeclass *\/
  * interface Show<A> {
  *   show(a: A): string;
  * }
  *
  * // Provide an instance
- * @instance
+ * /** @impl Show<number> *\/
  * const showNumber: Show<number> = {
  *   show: (a) => String(a),
  * };
  *
  * // Auto-derive for product types
- * @derive(Show, Eq)
+ * /** @derive(Show, Eq) *\/
  * interface Point {
  *   x: number;
  *   y: number;
@@ -1371,15 +1371,12 @@ function implArgsFromAnnotation(
 /**
  * Attribute macro to register a typeclass instance.
  *
- * JSDoc syntax (on a const or class):
+ * On a const or a class:
  * ```typescript
  * /** @impl Eq<Point> *\/
  * export const pointEq: Eq<Point> = { ... };
- * ```
  *
- * Decorator syntax (on a class):
- * ```typescript
- * @impl("Show<MyClass>")
+ * /** @impl Show<MyClass> *\/
  * class MyClassShow implements Show<MyClass> { ... }
  * ```
  */

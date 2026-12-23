@@ -12,7 +12,7 @@
  *
  * Input:
  * ```typescript
- * @compiled
+ * /** @compiled *\/
  * const createUser = (user: UserCreate) =>
  *   Effect.gen(function*() {
  *     const account = yield* accountRepo.insert(Account.make({}))
