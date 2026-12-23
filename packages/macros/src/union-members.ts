@@ -262,25 +262,63 @@ export function unionDiscriminant(
     const repeated = tags.findIndex((tag, i) => tags.indexOf(tag) !== i);
     if (repeated < 0) return { name: field.name, tags };
     const first = members[tags.indexOf(tags[repeated])];
-    repeats ??=
-      `\`${field.name}\` is ${JSON.stringify(tags[repeated])} in both ` +
-      `${memberName(checker, first)} and ${memberName(checker, members[repeated])}`;
+    repeats ??= sameTag(checker, field.name, tags[repeated], first, members[repeated]);
   }
   return {
     problem: repeats ?? missing ?? "its members have no string-literal field in common",
   };
 }
 
-/** The value of `field` in `member` when it is a required string literal there. */
+/** Why `field` doesn't tell two members apart. */
+export function sameTag(
+  checker: ts.TypeChecker,
+  field: string,
+  tag: string,
+  first: ts.Type,
+  second: ts.Type
+): string {
+  return (
+    `\`${field}\` is ${JSON.stringify(tag)} in both ` +
+    `${memberName(checker, first)} and ${memberName(checker, second)}`
+  );
+}
+
+/**
+ * The string-literal field that divides `members` into the most groups, for a
+ * union that {@link unionDiscriminant} finds nothing for. Code that switches
+ * on it must be right for every member of a group. `optional`: a value may
+ * lack the field, though its type doesn't say so without `strictNullChecks`;
+ * undefined for one when `required`.
+ */
+export function sharedDiscriminant(
+  checker: ts.TypeChecker,
+  members: readonly ts.Type[],
+  required = true
+): (Discriminant & { readonly optional: boolean }) | undefined {
+  let best: (Discriminant & { readonly optional: boolean }) | undefined;
+  for (const field of members[0]?.getProperties() ?? []) {
+    const tags = members.map((m) => stringLiteralField(checker, m, field, required));
+    if (tags.includes(undefined)) continue;
+    if (best && new Set(tags).size <= new Set(best.tags).size) continue;
+    const optional = members.some(
+      (m) => (m.getProperty(field.name)!.flags & ts.SymbolFlags.Optional) !== 0
+    );
+    best = { name: field.name, tags: tags as string[], optional };
+  }
+  return best;
+}
+
+/** The value of `field` in `member` when it is a (`required`) string literal there. */
 function stringLiteralField(
   checker: ts.TypeChecker,
   member: ts.Type,
-  field: ts.Symbol
+  field: ts.Symbol,
+  required = true
 ): string | undefined {
   // A `unique symbol` key or a `#private` name isn't read as `value.name`.
   if (/^__[@#]/.test(field.escapedName as string)) return undefined;
   const own = member.getProperty(field.name);
-  if (!own || own.flags & ts.SymbolFlags.Optional) return undefined;
+  if (!own || (required && own.flags & ts.SymbolFlags.Optional)) return undefined;
   const type = checker.getTypeOfSymbol(own);
   return type.isStringLiteral() ? type.value : undefined;
 }

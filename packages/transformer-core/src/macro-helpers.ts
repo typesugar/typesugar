@@ -12,7 +12,7 @@ import {
   tryExpandGenericDerive,
   tryExtractSumType,
   describeSumTypeProblem,
-  DISCRIMINANT_HELP,
+  reportUnionProblem,
   type SumType,
   instanceScanner,
   resolveTypeclassNameAt,
@@ -46,7 +46,6 @@ import {
   topLevelNames,
   TS9060,
   TS9102,
-  TS9103,
   TS9104,
   isJSDocTagAtLineStart,
   deriveTagNames,
@@ -784,16 +783,14 @@ export function expandDeriveDecorator(
     const typeclass = typeclassOf(arg);
 
     // Check for a union whose members nothing tells apart
-    if (ts.isTypeAliasDeclaration(node)) {
+    // (a strategy that lets two of them share a tag decides that itself).
+    if (
+      ts.isTypeAliasDeclaration(node) &&
+      !(typeclass && getGenericDerivation(typeclass)?.sharesTags)
+    ) {
       const problem = describeSumTypeProblem(ctx, node);
       if (problem) {
-        ctx
-          .diagnostic(TS9103)
-          .at(at)
-          .withArgs({ typeclass: deriveName, type: typeName })
-          .note(problem)
-          .help(DISCRIMINANT_HELP)
-          .emit();
+        reportUnionProblem(ctx, at, deriveName, typeName, problem);
         continue;
       }
     }

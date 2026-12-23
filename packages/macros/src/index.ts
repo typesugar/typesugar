@@ -102,6 +102,7 @@ export {
   resolveFieldInstance,
   tryExpandGenericDerive,
   reportGenericDeriveFailure,
+  reportUnionProblem,
   GenericDeriveError,
   registerTypeclassMacros,
   instanceVarName,
@@ -116,7 +117,6 @@ export {
   type InstanceInfo,
   type SyntaxEntry,
 } from "./typeclass.js";
-export { DISCRIMINANT_HELP } from "./union-members.js";
 export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
   registerInstanceMethodsFromAST,

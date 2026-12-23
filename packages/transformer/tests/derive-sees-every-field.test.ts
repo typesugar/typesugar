@@ -447,6 +447,86 @@ const result = [
     ]);
   });
 
+  it("Clone copies the data of a nested union whose members share a tag, or is refused", () => {
+    const doc = (packed: string, value: string) => `
+interface Paid { kind: "held"; from: "paid"; items: number[] }
+interface Packed { kind: "held"; from: "packed"; ${packed} }
+interface Open { kind: "open"; items: number[] }
+/** @derive(Clone) */ interface Doc { order: Paid | Packed | Open; more: (Paid | Packed | Open)[] }
+const order: Doc["order"] = ${value};
+const copy = Doc.Clone.clone({ order, more: [order] });`;
+    expect(
+      outcome(
+        "nested-shared-tag",
+        `${doc("items: number[]", `{ kind: "held", from: "packed", items: [1] }`)}
+const result = [copy, copy.order.items === order.items, copy.more[0].items === order.items];`
+      )
+    ).toEqual([
+      {
+        order: { kind: "held", from: "packed", items: [1] },
+        more: [{ kind: "held", from: "packed", items: [1] }],
+      },
+      false,
+      false,
+    ]);
+    const [error, ...more] = errorsOf(
+      doc("parcels: number[]", `{ kind: "held", from: "packed", parcels: [1] }`)
+    );
+    expect(error).toMatch(/^TS9106 [^]*`kind` is "held" in both Paid and Packed/);
+    expect(more).toEqual([]);
+  });
+
+  it("Clone copies a nested union whose tag may be missing, or is refused", () => {
+    const doc = (field: string) => `
+/** @derive(Clone) */
+interface Doc { order: { kind?: "a"; items: number[] } | { kind: "b"; ${field}: number[] } }
+const doc: Doc = { order: { items: [1] } };
+const copy = Doc.Clone.clone(doc);
+const result = [copy, (copy.order as any).items === (doc.order as any).items];`;
+    const loose = { strict: false, strictNullChecks: false };
+    expect(outcome("nested-optional-tag", doc("items"), loose)).toEqual([
+      { order: { items: [1] } },
+      false,
+    ]);
+    expect(outcome("nested-optional-tag-2", doc("parcels"), loose)).toBe("refused");
+  });
+
+  it("members that share a tag are derived when they need the same code", () => {
+    expect(
+      outcome(
+        "same-code",
+        `interface Good<T> { kind: "ok"; v: T }
+/** @derive(Eq, Clone, Json, TypeGuard) */
+type R = Good<number> | Good<string> | { kind: "err"; e: string };
+interface Paid { kind: "held"; n: number }
+interface Packed { kind: "held"; n: number }
+/** @derive(Hash) */ type Weight = Paid | Packed | { kind: "open"; n: number };
+/** @derive(Eq, Clone) */
+type Held = { kind: "held"; from: "paid"; n: number } | { kind: "held"; from: "packed"; n: number } | { kind: "open" };
+const ok = (v: number | string) => ({ kind: "ok", v }) as R;
+const held = (from: "paid" | "packed", n: number) => ({ kind: "held", from, n }) as Held;
+const result = [
+  [R.Eq.equals(ok(1), ok(1)), R.Eq.equals(ok(1), ok("1")), R.Eq.equals(ok("a"), ok("b"))],
+  [R.Clone.clone(ok("a")), R.Json.toJson(ok(1)), R.TypeGuard.is(ok(1))],
+  [Held.Eq.equals(held("paid", 1), held("paid", 1)), Held.Eq.equals(held("paid", 1), held("packed", 1))],
+  new Set(([["held", 1], ["held", 2], ["open", 1], ["held", 1]] as const).map(([kind, n]) => Weight.Hash.hash({ kind, n }))).size,
+];`
+      )
+    ).toEqual([
+      [true, false, false],
+      [{ kind: "ok", v: "a" }, { kind: "ok", v: 1 }, true],
+      [true, false],
+      3,
+    ]);
+    // Hash reads a number and a string differently, and Ord needs a place for each member.
+    const good = `interface Good<T> { kind: "ok"; v: T }\n`;
+    for (const tc of ["Hash", "Ord"]) {
+      expect(
+        errorsOf(`${good}/** @derive(${tc}) */ type R = Good<number> | Good<string>;`)[0]
+      ).toMatch(/^TS9103 [^]*`kind` is "ok" in both Good<number> and Good<string>/);
+    }
+  });
+
   it("Ord follows the written order through parameters, defaults, mapped types and intersections", () => {
     // `box("b")` first, so that the checker meets the members in another order.
     expect(

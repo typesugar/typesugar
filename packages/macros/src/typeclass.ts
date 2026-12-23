@@ -99,11 +99,17 @@ import {
   TS9010,
   TS9011,
   TS9101,
+  TS9103,
   TS9106,
   TS9107,
   TS9305,
 } from "@typesugar/core";
-import { unionDiscriminant, writtenUnionMembers, type UnionMember } from "./union-members.js";
+import {
+  DISCRIMINANT_HELP,
+  unionDiscriminant,
+  writtenUnionMembers,
+  type UnionMember,
+} from "./union-members.js";
 import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -3455,6 +3461,23 @@ function reportFunctionFields(
   }
 }
 
+/** TS9103 for a union whose members nothing tells apart. */
+export function reportUnionProblem(
+  ctx: MacroContext,
+  at: ts.Node,
+  typeclass: string,
+  type: string,
+  problem: string
+): void {
+  ctx
+    .diagnostic(TS9103)
+    .at(at)
+    .withArgs({ typeclass, type })
+    .note(problem)
+    .help(DISCRIMINANT_HELP)
+    .emit();
+}
+
 /**
  * Thrown by {@link tryExpandGenericDerive} when a GenericDerivation strategy
  * exists for the typeclass but could not build an instance. The message keeps
@@ -3469,7 +3492,9 @@ export class GenericDeriveError extends Error {
     /** How to supply the instances its fields lack, when that is known. */
     readonly remedy: { help?: string; fix?: DiagnosticFix } = {},
     /** The fields that hold a function, when they are why (TS9101). */
-    readonly functionFields?: DerivationResult["functionFields"]
+    readonly functionFields?: DerivationResult["functionFields"],
+    /** Why nothing tells the union's members apart, when that is why (TS9103). */
+    readonly unionProblem?: string
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3493,6 +3518,10 @@ export function reportGenericDeriveFailure(
   if (error instanceof GenericDeriveError) {
     if (error.functionFields) {
       reportFunctionFields(ctx, node, error.typeclass, error.typeName, error.functionFields);
+      return;
+    }
+    if (error.unionProblem) {
+      reportUnionProblem(ctx, node, error.typeclass, error.typeName, error.unionProblem);
       return;
     }
     const builder = ctx
@@ -3561,7 +3590,14 @@ export function tryExpandGenericDerive(
       finalResult: "failed",
     });
     const remedy = missingInstancesRemedy(ctx, typeclass, result);
-    throw new GenericDeriveError(deriveName, typeName, notes, remedy, result.functionFields);
+    throw new GenericDeriveError(
+      deriveName,
+      typeName,
+      notes,
+      remedy,
+      result.functionFields,
+      result.unionProblem
+    );
   }
 
   const uncap = deriveName.charAt(0).toLowerCase() + deriveName.slice(1);

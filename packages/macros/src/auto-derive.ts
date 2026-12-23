@@ -97,6 +97,8 @@ import { derivedTypeclassesOf } from "./instance-scanner.js";
 import type { TryDerive } from "./instance-fixes.js";
 import {
   DISCRIMINANT_HELP,
+  sameTag,
+  sharedDiscriminant,
   unionDiscriminant,
   unionMembers,
   unwrittenMembers,
@@ -158,6 +160,8 @@ export interface DerivationResult {
    * (`variant` as in `failedField`): reported as TS9101.
    */
   functionFields?: { name: string; type: string; variant?: string }[];
+  /** Why nothing tells the members of the union apart: reported as TS9103 by `@derive`. */
+  unionProblem?: string;
   /** The type of every field with no instance (undefined: not known), for the TS9001 fix. */
   failedFieldTypes?: (ts.Type | undefined)[];
   /** The type is a built-in (TypeScript's lib), which is never derived. */
@@ -223,6 +227,13 @@ export interface GenericDerivation {
     readonly product?: readonly UnnamedPart[];
     readonly variant?: readonly UnnamedPart[];
   };
+
+  /**
+   * `deriveSum` takes a union in which two members have the same tag, and
+   * gives them one `case`, or refuses. For the others, a union's tags all
+   * differ. @internal
+   */
+  readonly sharesTags?: boolean;
 
   /**
    * Check whether an element-level instance exists for a given type.
@@ -483,6 +494,8 @@ interface MirrorTypes {
   variantTypes?: ts.Type[];
   /** The type the mirror describes (the product, or the union for a sum). */
   self: ts.Type;
+  /** Why no field tells all of the union's members apart, if none does. */
+  unionProblem?: string;
 }
 
 /**
@@ -746,6 +759,7 @@ function deriveViaGeneric(
       return {
         expression: null,
         trace,
+        unionProblem: unionProblemOf(ctx, type),
         functionFields: functionFields.length > 0 ? functionFields : undefined,
       };
     };
@@ -796,6 +810,12 @@ function deriveViaGeneric(
   };
 
   const types = mirrorTypes.get(meta);
+  if (types?.unionProblem && !strategy.sharesTags) {
+    genericMetaAttempt.result = "rejected";
+    genericMetaAttempt.reason = notApart(types.unionProblem);
+    trace.push(genericMetaAttempt);
+    return { expression: null, trace, unionProblem: types.unionProblem };
+  }
   const unnamed = types && unnamedPartProblem(ctx, strategy, meta, types);
   if (unnamed) {
     genericMetaAttempt.result = "rejected";
@@ -951,9 +971,9 @@ function deriveViaGeneric(
       step: "code-generation",
       target: `${typeclassName}<${typeName}>`,
       result: "rejected",
-      reason: e.reason,
+      reason: e.unionProblem ? notApart(e.unionProblem) : e.reason,
     });
-    return { expression: null, trace };
+    return { expression: null, trace, unionProblem: e.unionProblem };
   }
   const dependsOnScope = deriveState.scopeDependence !== before;
   // Output that depends on nested types' structure isn't determined by the
@@ -993,7 +1013,11 @@ function deriveViaGeneric(
  * reason becomes the trace entry, so the TS9106 the caller reports says why.
  */
 export class DerivationRefused extends Error {
-  constructor(readonly reason: string) {
+  constructor(
+    readonly reason: string,
+    /** When it is that nothing tells two members of the union apart. */
+    readonly unionProblem?: string
+  ) {
     super(reason);
     this.name = "DerivationRefused";
   }
@@ -1124,10 +1148,19 @@ function noStructureReason(ctx: MacroContext, type: ts.Type): string {
   if (!type.isUnion()) {
     return unnamedPartsOf(ctx, type)[0]?.reason ?? "type has no data properties";
   }
+  const problem = unionProblemOf(ctx, type);
+  return problem ? notApart(problem) : "type has no derivable structure";
+}
+
+function notApart(problem: string): string {
+  return `nothing tells the union's members apart: ${problem}. ${DISCRIMINANT_HELP}`;
+}
+
+/** Why no field tells the members of the union `type` apart, if none does. */
+function unionProblemOf(ctx: MacroContext, type: ts.Type): string | undefined {
+  if (!type.isUnion()) return undefined;
   const found = unionDiscriminant(ctx.typeChecker, unionMembers(ctx.typeChecker, type));
-  return "problem" in found
-    ? `nothing tells the union's members apart: ${found.problem}. ${DISCRIMINANT_HELP}`
-    : "type has no derivable structure";
+  return "problem" in found ? found.problem : undefined;
 }
 
 /** The {@link UnnamedPart}s of a type's values, each with why it can't be read. */
@@ -1282,8 +1315,9 @@ function extractMetaFromSymbol(
   // those (e.g. only `kind`) and silently call different values equal.
   if (type.isUnion()) {
     const unionTypes = unionMembers(typeChecker, type);
-    const discriminant = unionDiscriminant(typeChecker, unionTypes);
-    if ("problem" in discriminant) return null;
+    const unique = unionDiscriminant(typeChecker, unionTypes);
+    const discriminant = "problem" in unique ? sharedDiscriminant(typeChecker, unionTypes) : unique;
+    if (!discriminant) return null;
 
     const variants = unionTypes.map((ut, i) => {
       const tag = discriminant.tags[i];
@@ -1306,6 +1340,7 @@ function extractMetaFromSymbol(
       optional: common.map((p) => p.optional),
       variantTypes: [...unionTypes],
       self: type,
+      unionProblem: "problem" in unique ? unique.problem : undefined,
     });
     return meta;
   }
@@ -1646,6 +1681,35 @@ function variantFields(ctx: MacroContext, vt: ts.Type, discriminant: string): Da
   return dataProperties(ctx, vt, false).filter((p) => p.name !== discriminant);
 }
 
+/**
+ * The `case`s of a sum derivation, one per tag, from the code for each member
+ * after its `case …:`. Members that share a tag must have the same code.
+ */
+function casesByTag(
+  ctx: MacroContext,
+  meta: GenericMeta,
+  types: readonly ts.Type[],
+  codes: readonly string[]
+): string {
+  const { discriminant = "", variants = [] } = meta;
+  const first = new Map<string, number>();
+  variants.forEach(({ tag }, i) => {
+    const other = first.get(tag);
+    if (other === undefined) {
+      first.set(tag, i);
+    } else if (codes[i] !== codes[other]) {
+      const problem = sameTag(ctx.typeChecker, discriminant, tag, types[other], types[i]);
+      throw new DerivationRefused(problem, problem);
+    }
+  });
+  return [...first].map(([tag, i]) => `case ${JSON.stringify(tag)}: ${codes[i]}`).join(" ");
+}
+
+/** Each tag once, for a derivation whose code for a member depends on nothing but its tag. */
+function tagsOf(meta: GenericMeta): string[] {
+  return [...new Set(meta.variants?.map((v) => v.tag))];
+}
+
 /** Combine expression for Semigroup/Monoid fields. */
 function combineExpr(
   ctx: MacroContext,
@@ -1741,6 +1805,7 @@ export function makePrimitiveChecker(
 registerBuiltinDerivation("Show", {
   typeclassName: "Show",
   fieldTypeclass: STD_SHOW,
+  sharesTags: true,
   // A union's member is shown whole.
   handles: { variant: ["index"] },
 
@@ -1763,8 +1828,8 @@ registerBuiltinDerivation("Show", {
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
 
-    const cases = meta.variants
-      .map((v) => `case ${JSON.stringify(v.tag)}: return \`${v.tag}(\${JSON.stringify(a)})\``)
+    const cases = tagsOf(meta)
+      .map((tag) => `case ${JSON.stringify(tag)}: return \`${tag}(\${JSON.stringify(a)})\``)
       .join("; ");
 
     return `({ show: (a: ${typeName}) => { switch (${access("(a as any)", meta.discriminant)}) { ${cases}; default: return String(a) } } })`;
@@ -1778,6 +1843,7 @@ registerBuiltinDerivation("Eq", {
   rejectsFunctionFields: true,
   probeField: (ctx, t) => eqExpr(ctx, t, "a", "b", true) !== null,
   probesSumFields: true,
+  sharesTags: true,
 
   hasFieldInstance: makePrimitiveChecker(
     new Set(["number", "string", "boolean", "bigint", "symbol", "null", "undefined"])
@@ -1818,7 +1884,7 @@ registerBuiltinDerivation("Eq", {
       // the variant's fields inline (no per-variant companion is generated).
       const ref = fieldInstanceRef(ctx, STD_EQ, vt);
       if (ref) {
-        cases.push(`case ${JSON.stringify(v.tag)}: return ${ref}.equals(a as any, b as any);`);
+        cases.push(`return ${ref}.equals(a as any, b as any);`);
         continue;
       }
       // The variant's fields, through locals of the variant's type, so each
@@ -1832,15 +1898,15 @@ registerBuiltinDerivation("Eq", {
       }
       cases.push(
         checks.length === 0
-          ? `case ${JSON.stringify(v.tag)}: return true;`
-          : `case ${JSON.stringify(v.tag)}: { const __a = a as Extract<${typeName}, { ${objKey(disc)}: ${JSON.stringify(v.tag)} }>; ` +
+          ? `return true;`
+          : `{ const __a = a as Extract<${typeName}, { ${objKey(disc)}: ${JSON.stringify(v.tag)} }>; ` +
               `const __b = b as typeof __a; return ${checks.join(" && ")}; }`
       );
     }
 
     const tagA = access("(a as any)", disc);
     const tagB = access("(b as any)", disc);
-    return `(() => { const equals = (a: ${typeName}, b: ${typeName}): boolean => { if (${tagA} !== ${tagB}) return false; switch (${tagA}) { ${cases.join(" ")} default: return false; } }; return { equals, notEquals: (a: ${typeName}, b: ${typeName}): boolean => !equals(a, b) }; })()`;
+    return `(() => { const equals = (a: ${typeName}, b: ${typeName}): boolean => { if (${tagA} !== ${tagB}) return false; switch (${tagA}) { ${casesByTag(ctx, meta, variantTypes, cases)} default: return false; } }; return { equals, notEquals: (a: ${typeName}, b: ${typeName}): boolean => !equals(a, b) }; })()`;
   },
 });
 
@@ -1906,6 +1972,7 @@ registerBuiltinDerivation("Hash", {
   typeclassName: "Hash",
   fieldTypeclass: STD_HASH,
   rejectsFunctionFields: true,
+  sharesTags: true,
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
@@ -1932,10 +1999,10 @@ registerBuiltinDerivation("Hash", {
     for (let vi = 0; vi < meta.variants.length; vi++) {
       const v = meta.variants[vi];
       const vt = variantTypes[vi];
-      const seed = vi * 2654435761;
+      const seed = meta.variants.findIndex((m) => m.tag === v.tag) * 2654435761;
       const ref = fieldInstanceRef(ctx, STD_HASH, vt);
       if (ref) {
-        cases.push(`case ${JSON.stringify(v.tag)}: return (${seed} ^ ${ref}.hash(a as any)) >>> 0`);
+        cases.push(`return (${seed} ^ ${ref}.hash(a as any)) >>> 0;`);
         continue;
       }
       const steps: string[] = [];
@@ -1948,11 +2015,9 @@ registerBuiltinDerivation("Hash", {
         if (!e) return null;
         steps.push(`h = ((h << 5) + h) ^ (${e})`);
       }
-      cases.push(
-        `case ${JSON.stringify(v.tag)}: { let h = ${seed}; ${steps.join("; ")}; return h >>> 0; }`
-      );
+      cases.push(`{ let h = ${seed}; ${steps.join("; ")}; return h >>> 0; }`);
     }
-    return `({ hash: (a: ${typeName}): number => { switch (${access("(a as any)", disc)}) { ${cases.join("; ")}; default: return 0; } } })`;
+    return `({ hash: (a: ${typeName}): number => { switch (${access("(a as any)", disc)}) { ${casesByTag(ctx, meta, variantTypes, cases)} default: return 0; } } })`;
   },
 });
 
@@ -2004,7 +2069,8 @@ const ENTITY_NAME_RE = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 /** State for generating one Clone instance. */
 interface CloneGen {
   ctx: MacroContext;
-  /** What the derivation is for, as the user wrote it (`Feature`). */
+  /** What the derivation is for, and its name as the user wrote it (`Feature`). */
+  root: ts.Type;
   rootTypeName: string;
   /** Hoisted helpers (`const cloneGeometry = <fn>;`), in creation order. */
   helpers: Array<{ name: string; fn: string }>;
@@ -2366,9 +2432,13 @@ function cloneHelperName(g: CloneGen, t: ts.Type, path: string): string {
 function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | undefined {
   const existing = g.helperNames.get(t);
   if (existing) return existing;
-  const members = unionMembers(g.ctx.typeChecker, t);
-  const found = unionDiscriminant(g.ctx.typeChecker, members);
-  if ("problem" in found) return undefined;
+  const checker = g.ctx.typeChecker;
+  const members = unionMembers(checker, t);
+  const unique = unionDiscriminant(checker, members);
+  const found = "problem" in unique ? sharedDiscriminant(checker, members, false) : unique;
+  if (!found) return undefined;
+  // A value may lack the tag, so nothing can switch on it.
+  const untagged = "optional" in found && found.optional;
   const disc = found.name;
   const name = cloneHelperName(g, t, path);
   g.helperNames.set(t, name);
@@ -2376,14 +2446,26 @@ function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | un
   const savedDepth = g.depth;
   g.depth = 0;
   const groups: Array<{ tags: string[]; body: string }> = [];
+  const tagged = new Set<string>();
   try {
     for (const [i, v] of members.entries()) {
       const tag = found.tags[i];
-      const vPath = `Extract<${typeText}, { ${objKey(disc)}: ${JSON.stringify(tag)} }>`;
+      const vPath = untagged
+        ? typeText
+        : `Extract<${typeText}, { ${objKey(disc)}: ${JSON.stringify(tag)} }>`;
       const body = cloneProduct(g, v, "a", vPath);
       const group = groups.find((gr) => gr.body === body);
-      if (group) group.tags.push(tag);
-      else groups.push({ tags: [tag], body });
+      if (untagged ? !group && groups.length > 0 : group === undefined && tagged.has(tag)) {
+        const problem = "problem" in unique ? unique.problem : "";
+        throw new DerivationRefused(
+          `values of type '${checker.typeToString(t)}' can't be cloned: ${problem}, and the ` +
+            `members' fields are not cloned alike. ${DISCRIMINANT_HELP}`,
+          t === g.root ? problem : undefined
+        );
+      }
+      tagged.add(tag);
+      if (!group) groups.push({ tags: [tag], body });
+      else if (!group.tags.includes(tag)) group.tags.push(tag);
     }
   } finally {
     g.depth = savedDepth;
@@ -2393,9 +2475,12 @@ function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | un
       (gr) => `${gr.tags.map((tag) => `case ${JSON.stringify(tag)}:`).join(" ")} return ${gr.body};`
     )
     .join(" ");
+  const signature = `(a: ${typeText}): ${typeText} =>`;
   g.helpers.push({
     name,
-    fn: `(a: ${typeText}): ${typeText} => { switch (${access("a", disc)}) { ${cases} } }`,
+    fn: untagged
+      ? `${signature} (${groups[0].body})`
+      : `${signature} { switch (${access("a", disc)}) { ${cases} } }`,
   });
   return name;
 }
@@ -2630,6 +2715,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
 
   const g: CloneGen = {
     ctx,
+    root: types.self,
     rootTypeName: typeName,
     helpers: [],
     helperRefs: new Map(),
@@ -2670,6 +2756,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
 registerBuiltinDerivation("Clone", {
   typeclassName: "Clone",
   fieldTypeclass: null,
+  sharesTags: true,
   // cloneProductBody copies them, or refuses the type and says why.
   handles: { product: ["private", "symbol", "index"], variant: ["private", "symbol", "index"] },
 
@@ -2690,6 +2777,7 @@ registerBuiltinDerivation("Clone", {
 registerBuiltinDerivation("Debug", {
   typeclassName: "Debug",
   fieldTypeclass: null,
+  sharesTags: true,
   // A union's member is shown whole.
   handles: { variant: ["index"] },
   hasFieldInstance: () => true,
@@ -2704,11 +2792,16 @@ registerBuiltinDerivation("Debug", {
 
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
+    const variantTypes = mirrorTypes.get(meta)?.variantTypes;
+    if (!variantTypes) return null;
     const disc = meta.discriminant;
-    const cases = meta.variants
-      .map((v) => `case ${JSON.stringify(v.tag)}: return \`${v.typeName}(\${JSON.stringify(a)})\``)
-      .join("; ");
-    return `({ debug: (a: ${typeName}): string => { switch (${access("(a as any)", disc)}) { ${cases}; default: return String(a) } } })`;
+    const cases = casesByTag(
+      ctx,
+      meta,
+      variantTypes,
+      meta.variants.map((v) => `return \`${v.typeName}(\${JSON.stringify(a)})\`;`)
+    );
+    return `({ debug: (a: ${typeName}): string => { switch (${access("(a as any)", disc)}) { ${cases} default: return String(a) } } })`;
   },
 });
 
@@ -2744,6 +2837,7 @@ registerBuiltinDerivation("Default", {
 registerBuiltinDerivation("Json", {
   typeclassName: "Json",
   fieldTypeclass: null,
+  sharesTags: true,
   // A union's member is copied whole.
   handles: { variant: ["index"] },
   hasFieldInstance: () => true,
@@ -2779,7 +2873,9 @@ registerBuiltinDerivation("Json", {
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
     const d = access("obj", meta.discriminant);
-    const validTags = meta.variants.map((v) => JSON.stringify(v.tag)).join(", ");
+    const validTags = tagsOf(meta)
+      .map((tag) => JSON.stringify(tag))
+      .join(", ");
     return `({ toJson: (a: ${typeName}): unknown => ({ ...a }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, unknown>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return obj as unknown as ${typeName}; } })`;
   },
 });
@@ -2788,6 +2884,7 @@ registerBuiltinDerivation("Json", {
 registerBuiltinDerivation("TypeGuard", {
   typeclassName: "TypeGuard",
   fieldTypeclass: null,
+  sharesTags: true,
   // Only the tag of a union's member is checked.
   handles: { product: ["open-index"], variant: ["private", "symbol", "index"] },
   hasFieldInstance: () => true,
@@ -2806,7 +2903,9 @@ registerBuiltinDerivation("TypeGuard", {
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
     const d = access("(value as any)", meta.discriminant);
-    const validTags = meta.variants.map((v) => JSON.stringify(v.tag)).join(", ");
+    const validTags = tagsOf(meta)
+      .map((tag) => JSON.stringify(tag))
+      .join(", ");
     return `({ is: (value: unknown): boolean => typeof value === "object" && value !== null && typeof ${d} === "string" && [${validTags}].includes(${d}) })`;
   },
 });
