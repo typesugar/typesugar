@@ -87,6 +87,22 @@ testCases(isBlank, [
     expect(labels(after)).toEqual(labels(before));
   });
 
+  it("keeps the text of a value, where the function is indented", () => {
+    const code = (before: string, after: string) =>
+      `${CASES}export function suite() {\n  ${before}async function t(a: string) { await a; }${after}\n}\n`;
+    const value = "`one\n  two`";
+    const { retired } = transform(code(`@testCases([{ a: ${value} }])\n  `, ""));
+    const [fix] = retired[0].data!.fixes;
+    expect(fix.safe).toBe(true);
+    expect(applyEdits(code(`@testCases([{ a: ${value} }])\n  `, ""), fix.edits)).toBe(
+      code("", `\n  testCases(t, [\n    [${value}]\n]);`)
+    );
+    const [plain] = transform(code(`@testCases([{ a: "" }])\n  `, "")).retired[0].data!.fixes;
+    expect(applyEdits(code(`@testCases([{ a: "" }])\n  `, ""), plain.edits)).toBe(
+      code("", `\n  testCases(t, [\n      [""]\n  ]);`)
+    );
+  });
+
   it.each([
     ["a value that is computed", "a: number", "{ a: Date.now() }", "[Date.now()]"],
     [
@@ -117,6 +133,8 @@ testCases(isBlank, [
     ["a parameter left out", "a: number, b?: number", "{ a: 1 }"],
     ["a name that is no parameter", "a: number", "{ a: 1, why: 2 }"],
     ["a pattern", "{ a }: { a: number }", "{ a: 1 }"],
+    ["a rest parameter", "...a: number[]", "{ a: 1 }"],
+    ["no case", "a: number", ""],
     ["a spread", "a: number", "{ ...{ a: 1 } }"],
     ["a comment", "a: number", "{ /* one */ a: 1 }"],
   ])("with %s has no fix", (_, parameters, testCase) => {
@@ -146,6 +164,17 @@ class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
     const { help, text } = offered(`${LAYER}@layer(Database)\nexport const live = ${effect};\n`);
     expect(help).toMatch(/^Put the implementation in the call\. .* `typeof Tag`\.$/);
     expect(text).toBe(`${LAYER}export const live = layer<Database>(${effect});\n`);
+  });
+
+  it("names a service of a namespace", () => {
+    const services = `namespace Services {
+  export class Mail extends Context.Tag("Mail")<Mail, { send(): void }>() {}
+}\n`;
+    check(
+      `${LAYER}${services}@layer(Services.Mail)\nexport const live = { send() {} };\n`,
+      [report("layer<typeof Services.Mail>")],
+      `${LAYER}${services}export const live = layer<typeof Services.Mail>({ send() {} });\n`
+    );
   });
 
   it("on a const with a type is one to look at", () => {

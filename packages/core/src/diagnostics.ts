@@ -1387,7 +1387,15 @@ Names:
 - @instance, @deriving       -> /** @impl ... */, /** @derive(...) */
 - registerExtension(s)(...)  -> /** @extension */ on the declaration
 - "use extension"            -> nothing: it has no effect
-- @contract                  -> nothing: requires: and ensures: blocks are enough`,
+- @contract                  -> nothing: requires: and ensures: blocks are enough
+
+Decorators:
+- @derive(Eq), @impl(...) and the others that have a tag
+                             -> /** @derive(Eq) */ above the declaration
+- @mock                      -> mock<T>()
+- @testCases(...)            -> testCases(test, [[...], [...]])
+- @layer(Service, ...)       -> layer<Service, [Requires]>(...)
+- @laws(...), @verifyLaws    -> laws(instance, myLaws, ...) in a test file`,
   seeAlso: "https://typesugar.org/errors/TS9232",
 };
 

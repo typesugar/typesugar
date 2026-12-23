@@ -84,6 +84,7 @@ function testCasesFix(
   );
   const isSafe =
     isProgramFile(ctx) &&
+    !isSyntheticNode(test) &&
     returnsNothing(ctx.typeChecker, test) &&
     // The titles list the values in the order of the parameters.
     elements.every((c, i) => isInOrder(c as ts.ObjectLiteralExpression, cases[i])) &&

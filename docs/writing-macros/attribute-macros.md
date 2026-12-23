@@ -35,8 +35,17 @@ globalRegistry.register(
 `"function"`, `"parameter"`, `"interface"` and `"type"`.
 
 A macro with a `module` can also be written as a JSDoc tag, `/** @myMacro */`, in a file that
-imports that module. Set `form: "decorator"` if the macro makes no sense as a tag, for example
-because it needs a function as an argument. A tag of its name is then documentation.
+imports that module. `form` says which of the two is meant:
+
+| `form`        | A decorator                                                                                              | A tag                                |
+| ------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| not set       | works; [TS9232](/errors/TS9232) where TypeScript allows no decorator, such as an interface or a function | works                                |
+| `"tag"`       | works, with TS9232 and a fix that writes the tag                                                         | works                                |
+| `"decorator"` | works                                                                                                    | documentation, `expand` isn't called |
+| `"retired"`   | works; `expand` reports what to write instead, with `reportRetiredForm`                                  | the same                             |
+
+Set `"decorator"` if the macro makes no sense as a tag, for example because it needs a function as
+an argument. A tag can hold only names and literals.
 
 The transformer removes the `@myMacro` decorator from the output even if `expand` returns
 the target unchanged, so the placeholder never runs. Users still need a placeholder to

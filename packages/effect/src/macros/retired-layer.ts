@@ -90,17 +90,12 @@ function layerFix(
   layerType: "succeed" | "effect" | "scoped"
 ): DiagnosticFix | undefined {
   const removal = removeDecoratorEdit(sf, decorator);
-  const list = live.parent;
-  if (
-    !removal ||
-    !live.initializer ||
-    (list as ts.VariableDeclarationList).declarations.length > 1
-  ) {
-    return undefined;
-  }
+  const { initializer: impl, parent: list } = live;
+  const isAlone = ts.isVariableDeclarationList(list) && list.declarations.length === 1;
+  if (!removal || !impl || isSyntheticNode(impl) || !isAlone) return undefined;
   const { fileName: file } = sf;
-  const start = live.initializer.getStart(sf);
-  const { end } = live.initializer;
+  const start = impl.getStart(sf);
+  const { end } = impl;
   return {
     id: "decorator-to-call",
     description: `Write ${callee}(…) around the implementation`,

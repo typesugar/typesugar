@@ -701,7 +701,7 @@ console.log(\`Built at: \${BUILD_TIME}\`);
 console.log(\`Sum of 1-100: \${COMPUTED_VALUE}\`);
 
 // Auto-derived implementations
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   constructor(
     public id: number,
