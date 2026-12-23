@@ -175,41 +175,34 @@ export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: str
       t.isTypeParameter() ? (checker.getBaseConstraintOfType(t) ?? t) : t
     );
   const isBody = (t: ts.Type) =>
-    unionParts(t).some(
+    (t.isUnion() ? t.types : [t]).some(
       (part) =>
         !!(part.flags & ts.TypeFlags.Any) ||
         part === anyFunction ||
         part.getCallSignatures().length > 0
     );
-  return type
-    .getCallSignatures()
-    .flatMap((signature) => argumentLists(checker, signature, location))
-    .some(([title, ...rest]) => isText(title) && rest.slice(0, 2).some(isBody));
+  return type.getCallSignatures().some((signature) => {
+    const [title, ...rest] = argumentTypes(checker, signature, location);
+    return isText(title) && rest.slice(0, 2).some(isBody);
+  });
 }
 
-const unionParts = (type: ts.Type): readonly ts.Type[] => (type.isUnion() ? type.types : [type]);
-
 /**
- * The types of the arguments that `signature` takes, a repeated one twice. Several
- * lists for a rest parameter whose type is a union of tuples, as Deno's `it` has.
+ * The types of the arguments that `signature` takes. A rest parameter counts as
+ * two of its elements, each of any of its types: Deno's `it` has a union of tuples.
  */
-function argumentLists(
+function argumentTypes(
   checker: ts.TypeChecker,
   signature: ts.Signature,
   location: ts.Node
-): Array<readonly ts.Type[]> {
+): readonly ts.Type[] {
   const parameters = signature.getParameters();
   const last = parameters.at(-1)?.valueDeclaration;
   const types = parameters.map((p) => checker.getTypeOfSymbolAtLocation(p, location));
   const rest = last && ts.isParameter(last) && last.dotDotDotToken ? types.pop() : undefined;
-  if (!rest) return [types];
-  return unionParts(checker.getBaseConstraintOfType(rest) ?? rest).map((list) => {
-    if (checker.isTupleType(list)) {
-      return [...types, ...checker.getTypeArguments(list as ts.TypeReference)];
-    }
-    const element = checker.getIndexTypeOfType(list, ts.IndexKind.Number);
-    return element ? [...types, element, element] : types;
-  });
+  if (!rest) return types;
+  const element = checker.getIndexTypeOfType(rest, ts.IndexKind.Number);
+  return element ? [...types, element, element] : types;
 }
 
 /**

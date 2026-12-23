@@ -199,8 +199,16 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
       "the runner's parameters",
       `(...args: Parameters<(name: string, options?: { timeout: number }, fn?: () => void) => void>) => (base as Function)(...args)`,
     ],
+    [
+      "a type parameter for all of them",
+      `<A extends [name: string, fn: () => void]>(...args: A) => base(...args)`,
+    ],
     ["a rest after the title", `(name: string, ...rest: [() => void]) => base(name, ...rest)`],
     ["an array of anything", `(...args: any[]) => (base as Function)(...args)`],
+    [
+      "options before the function",
+      `(name: string, options?: { timeout: number }, fn?: () => void) => (base as Function)(name, options, fn)`,
+    ],
     ["a Function", `(name: string, fn: Function) => base(name, () => fn())`],
     ["any", `(name: string, fn: any) => base(name, fn)`],
     ["a type parameter", `<N extends string>(name: N, fn: () => void) => base(name, fn)`],
