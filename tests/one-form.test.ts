@@ -32,6 +32,12 @@ describe("one form per feature", () => {
   it.each([
     ["match(x, { … })", `const n = match(s, { circle: ({ r }) => r, _: () => 0 });`],
     ["match(x, { … })", `const n = match(s, { a: 1, b: 2 } as const);`],
+    ["match(x, { … })", `const n = match(s, ({ a: 1 } satisfies H));`],
+    ["match(x, { … })", `import { match } from "../src/index.js";\nmatch(s, { a: 1 });`],
+    [
+      "match(x, { … })",
+      `import { match as other } from "ts-pattern";\nimport { match } from "typesugar";\nmatch(s, { a: 1 });`,
+    ],
     ["@derive as a decorator", `@derive(Eq)\ninterface P { x: number }`],
     ["@derive as a decorator", `@derive(Eq) class P { x = 1 }`],
     ["@compiled as a decorator", `class P { @compiled f() {} }`],
@@ -52,6 +58,10 @@ describe("one form per feature", () => {
     ["@mock", `@mock interface S {}`],
     ["@config.when", `@config.when("debug") class P {}`],
     ["let:", `let: { a << f(); } yield: a;`],
+    ["let:", `let: { ... } yield: { ... }`],
+    ["let:", `let: { /* binds */ }`],
+    ["let:", `let: { a = f(); }`],
+    ["let:", `let: {\n  const y = c ? a : b\n  z << f(y)\n} yield: z`],
     ["let:", `const r = let: { a << f(); } yield: a;`],
     ["let:", `const f = () => let: { a << f(); } yield: a;`],
     ["let:", "const s = `${a} and ${b}`;\nconst r =\nlet: { a << f(); } yield: a;"],
@@ -118,11 +128,24 @@ describe("one form per feature", () => {
       "@derive is what a message says",
       "```",
       "```ts",
-      "@derive(Eq) class V {}", // 31
+      "/**",
+      " * ```ts",
+      " * f();",
+      " * ```",
+      " */",
+      "@derive(Eq) class V {}", // 36
+      "```",
+      "```diff",
+      "diff --git a/x.ts b/x.ts",
+      "--- a/x.ts",
+      "+++ b/x.ts",
+      "@@ -1,2 +1,2 @@ class W {",
+      " f();",
+      "@derive(Eq) class W {}", // 44: written by hand, with no space before what stays
     ].join("\n");
     const found = [...codeIn("a.md", page)].flatMap(({ line, code }) =>
       retiredForms(code).map((f) => line + f.line)
     );
-    expect(found).toEqual([5, 9, 19, 22, 25, 31]);
+    expect(found).toEqual([5, 9, 19, 22, 25, 36, 44]);
   });
 });

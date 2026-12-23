@@ -1057,7 +1057,8 @@ What differs, and what to know while a handler form is still in the code:
   - `null` and `undefined` in a project without `strictNullChecks`, where types don't mention them.
 
 - **An unmatched value** throws `MatchError` from the chain, and an `Error` from the handler form. A chain whose arms
-  cover every value of the type gives `undefined` for a value outside it.
+  cover every value of the type has no such check: a value outside the type can run the last arm, give `undefined`, or
+  throw a `TypeError` if it is `null`.
 - **Without the transformer** the handler form runs as an ordinary function; the chain throws. The handler form also
   stays a call when the types don't show that every value is matched on the same property, or when a handler isn't a
   function written in place or the name of a function whose type takes a parameter (`{ a: make("a") }`).

@@ -42,8 +42,9 @@ const FUNCTIONS = new Map([
   ["registerExtensions", "/** @extension */"],
 ]);
 
-/** A fence, which can be in a quote or start a list item. */
+/** A fence, which can be in a quote or start a list item. One that ends a block can't start an item. */
 const FENCE = /^((?:\s|>|(?:[-*+]|\d+[.)])\s)*)(```+|~~~+)\s*([\w-]*)/;
+const FENCE_END = /^[\s>]*(```+|~~~+)\s*$/;
 const TYPESCRIPT = /^(ts|typescript|tsx|mts|cts|js|javascript|jsx|mjs|cjs|diff)$/i;
 
 /** The TypeScript in a file: all of it, or its fenced blocks. `allowed` is set by a `retired-form` comment. */
@@ -58,7 +59,7 @@ export function* codeIn(file, text) {
   for (const [i, line] of lines.entries()) {
     const fence = FENCE.exec(line);
     if (open) {
-      const isEnd = fence?.[2].startsWith(open.mark) && !fence[3];
+      const isEnd = FENCE_END.exec(line)?.[1].startsWith(open.mark);
       if (!isEnd) open.lines.push(line);
       if (isEnd || i === lines.length - 1) {
         if (!open.allowed) yield* codeOf(open);
@@ -81,8 +82,10 @@ function* codeOf({ language, line, lines, isQuoted }) {
     }
   }
   if (!TYPESCRIPT.test(language)) return;
-  // What a diff takes away may be a retired form.
-  if (language === "diff") lines = lines.map((l) => (l.startsWith("-") ? "" : l.slice(1)));
+  // What a diff takes away may be a retired form, and its headers aren't code.
+  if (language === "diff") {
+    lines = lines.map((l) => (/^(-|@@|\+\+\+ |diff )/.test(l) ? "" : l.replace(/^[ +]/, "")));
+  }
   yield { line, code: lines.join("\n"), tsx: /x$/i.test(language) };
 }
 
@@ -118,22 +121,27 @@ export function retiredForms(code, tsx = false) {
     }
   };
   /** `match` of another package, such as a router's. */
-  const isOtherMatch = file.statements.some(
-    (s) =>
-      ts.isImportDeclaration(s) &&
-      !s.moduleSpecifier.getText(file).includes("typesugar") &&
-      /\bmatch\b/.test(s.importClause?.getText(file) ?? "")
-  );
+  const isOtherMatch = file.statements.some((s) => {
+    if (!ts.isImportDeclaration(s) || /^\.|typesugar/.test(s.moduleSpecifier.text)) return false;
+    const { name, namedBindings } = s.importClause ?? {};
+    return [name, ...(namedBindings?.elements ?? []).map((e) => e.name)].some(
+      (n) => n?.text === "match"
+    );
+  });
+  const labels = new Set();
   const visit = (node) => {
     if (ts.isDecorator(node)) visitDecorator(node);
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
       const name = node.expression.text;
       let handlers = node.arguments[1];
-      if (handlers && ts.isAsExpression(handlers)) handlers = handlers.expression;
+      while (handlers && isWrapper(handlers)) handlers = handlers.expression;
       const isHandlers = !!handlers && ts.isObjectLiteralExpression(handlers);
       if (name === "match" && isHandlers && !isOtherMatch) {
         add(node, "match(x, { … })", "match(x).case(…).then(…)");
       }
+    }
+    if (ts.isLabeledStatement(node) && ts.isBlock(node.statement) && LABELS.has(node.label.text)) {
+      labels.add(node.label.getStart(file));
     }
     if (ts.isIdentifier(node) && FUNCTIONS.has(node.text))
       add(node, node.text, FUNCTIONS.get(node.text));
@@ -184,7 +192,7 @@ export function retiredForms(code, tsx = false) {
     before = token;
   }
   for (const [i, { text, at }] of tokens.entries()) {
-    if (!LABELS.has(text) || !isComprehension(tokens, i + 1)) continue;
+    if (!LABELS.has(text) || !(labels.has(at) || isComprehension(tokens, i + 1))) continue;
     const { line } = file.getLineAndCharacterOfPosition(at);
     found.push({ line: line + 1, form: `${text}:`, use: LABELS.get(text) });
   }
@@ -227,6 +235,9 @@ const ENDS_A_VALUE = new Set([
 /** `ts.SyntaxKind[kind]` can be the name of a range: `FirstStatement`. */
 const kindOf = (node) =>
   ts.isVariableStatement(node) ? "VariableStatement" : ts.SyntaxKind[node.kind];
+
+const isWrapper = (e) =>
+  ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e);
 
 const isLiteral = (e) =>
   !!e &&

@@ -338,16 +338,18 @@ class UserService {
   }
   // Compiles to:
   //   static createUserWithPost(name, email, postTitle, postContent) {
-  //     return Effect.flatMap(UserRepoTag, (userRepo) =>
-  //       Effect.flatMap(PostRepoTag, (postRepo) =>
-  //         Effect.flatMap(LoggerTag, (logger) =>
-  //           Effect.flatMap(logger.info(...), () =>
-  //             Effect.flatMap(userRepo.findByEmail(email), (existing) =>
-  //               Effect.flatMap(Effect.when(...), () =>
-  //                 Effect.flatMap(userRepo.save(...), (user) =>
-  //                   Effect.flatMap(logger.info(...), () =>
-  //                     Effect.flatMap(postRepo.create(...), (post) =>
-  //                       Effect.map(logger.info(...), () => ({ user, post }))
+  //     return Effect.suspend(() =>
+  //       Effect.flatMap(UserRepoTag, (userRepo) =>
+  //         Effect.flatMap(PostRepoTag, (postRepo) =>
+  //           Effect.flatMap(LoggerTag, (logger) =>
+  //             Effect.flatMap(logger.info(...), () =>
+  //               Effect.flatMap(userRepo.findByEmail(email), (existing) =>
+  //                 Effect.flatMap(Effect.when(...), () =>
+  //                   Effect.flatMap(userRepo.save(...), (user) =>
+  //                     Effect.flatMap(logger.info(...), () =>
+  //                       Effect.flatMap(postRepo.create(...), (post) =>
+  //                         Effect.map(logger.info(...), () => ({ user, post }))
+  //                       )
   //                     )
   //                   )
   //                 )
