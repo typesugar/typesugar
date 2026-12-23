@@ -436,7 +436,8 @@ export class BodyFacts {
     const variable = parameter.name.getText();
     const of: ElementFacts["of"] = ({ expr, variables, untilEffect }) => {
       if (expr.kind !== "id") return [];
-      const shown = facts(this.terms.show(expr));
+      const named = [...variables].find((v) => this.terms.nameOf(v) === expr.name);
+      const shown = facts(named?.name ?? "element");
       return facts(expr.name).map((fact, i) => {
         const { predicate } = shown[i];
         const trusts: TrustedFact[] = [
