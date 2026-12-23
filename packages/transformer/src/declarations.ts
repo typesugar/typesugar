@@ -31,7 +31,8 @@ import type { RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
 import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
-import { parseTsConfig } from "./tsconfig-utils.js";
+import { commonDirectory } from "./macro-loader.js";
+import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import {
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
@@ -174,6 +175,9 @@ export function expandProgramSources(
  * declaration settings), `expanded` from {@link captureExpandedSource} or
  * {@link expandProgramSources}. Diagnostics in the result refer to the
  * expanded files (their positions are in the printed text).
+ *
+ * Leaves the `.tsbuildinfo` of an `incremental` project to `tsc`: TypeScript
+ * would replace it with one that says nothing about the files.
  */
 export function emitExpandedDeclarations(params: {
   rootNames: readonly string[];
@@ -190,13 +194,24 @@ export function emitExpandedDeclarations(params: {
     // The caller decides about errors (it knows the filtered, original-source
     // diagnostics); the expanded program only emits.
     noEmitOnError: false,
+    // Its default name, so that it can be told from a declaration below.
+    tsBuildInfoFile: undefined,
   };
   const program = ts.createProgram(
     params.rootNames,
     options,
     createExpandedHost(params.host, params.expanded)
   );
-  return program.emit(undefined, params.writeFile, undefined, true);
+  return program.emit(
+    undefined,
+    (fileName, ...rest) => {
+      if (fileName.endsWith(".tsbuildinfo")) return;
+      if (params.writeFile) params.writeFile(fileName, ...rest);
+      else params.host.writeFile(fileName, ...rest);
+    },
+    undefined,
+    true
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -228,25 +243,12 @@ export interface EmitDeclarationsResult {
   errorCount: number;
 }
 
-/** Diagnostics as `file(line,col): error TS1234: message` lines. */
-export function formatDiagnosticsForConsole(diagnostics: readonly ts.Diagnostic[]): string {
-  return diagnostics
-    .map((d) => {
-      const message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-      const category = d.category === ts.DiagnosticCategory.Error ? "error" : "warning";
-      if (d.file && d.start !== undefined) {
-        const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
-        return `${d.file.fileName}(${line + 1},${character + 1}): ${category} TS${d.code}: ${message}`;
-      }
-      return `${category} TS${d.code}: ${message}`;
-    })
-    .join("\n");
-}
-
 /**
  * Type-check a project the way `typesugar check` does and write its `.d.ts`
  * files from the expanded program — `typesugar build --emitDeclarationOnly`
- * as a function. Writes nothing if there are errors.
+ * as a function. Writes nothing if there are errors. Without a `rootDir`, the
+ * layout starts at the folder that holds all the sources, where `build`
+ * reports TS5011.
  */
 export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclarationsResult {
   const cwd = opts.cwd ?? process.cwd();
@@ -255,9 +257,7 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
 
   const parsed = parseTsConfig(project);
   if (parsed.errors.length > 0) {
-    throw new Error(
-      `typesugar: errors in ${project}:\n${formatDiagnosticsForConsole(parsed.errors)}`
-    );
+    throw new Error(`typesugar: ${tsConfigErrorText(project, parsed.errors)}`);
   }
 
   config.load({ searchFrom: configDir });
@@ -308,9 +308,18 @@ export function emitDeclarations(opts: EmitDeclarationsOptions = {}): EmitDeclar
 
   const files: string[] = [];
   const declarationsBySource = new Map<string, string>();
+  const options = { ...parsed.options, declarationDir };
+  if (!options.composite) {
+    options.rootDir ??= commonDirectory(
+      program
+        .getSourceFiles()
+        .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf))
+        .map((sf) => path.resolve(sf.fileName))
+    );
+  }
   const result = emitExpandedDeclarations({
     rootNames: parsed.fileNames,
-    options: { ...parsed.options, declarationDir },
+    options,
     host,
     expanded,
     writeFile: (fileName, text, bom, _onError, sourceFiles) => {

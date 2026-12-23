@@ -125,7 +125,7 @@ function programDirs(program: ts.Program): string[] {
 }
 
 /** The deepest directory containing every one of `files`. */
-function commonDirectory(files: string[]): string | undefined {
+export function commonDirectory(files: string[]): string | undefined {
   if (files.length === 0) return undefined;
   let common = path.dirname(files[0]);
   for (const f of files.slice(1)) {

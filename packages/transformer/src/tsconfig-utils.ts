@@ -29,10 +29,24 @@ export function parseTsConfig(configPath: string): ts.ParsedCommandLine {
   };
 }
 
-/** The problems found in a tsconfig, as a message. */
+/** Diagnostics as `file(line,col): error TS1234: message` lines. */
+export function formatDiagnosticsForConsole(diagnostics: readonly ts.Diagnostic[]): string {
+  return diagnostics
+    .map((d) => {
+      const message = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+      const category = d.category === ts.DiagnosticCategory.Error ? "error" : "warning";
+      if (d.file && d.start !== undefined) {
+        const { line, character } = d.file.getLineAndCharacterOfPosition(d.start);
+        return `${d.file.fileName}(${line + 1},${character + 1}): ${category} TS${d.code}: ${message}`;
+      }
+      return `${category} TS${d.code}: ${message}`;
+    })
+    .join("\n");
+}
+
+/** The problems found in a tsconfig, or in one that it extends, as a message. */
 export function tsConfigErrorText(configPath: string, errors: readonly ts.Diagnostic[]): string {
-  const messages = errors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
-  return `Error in ${configPath}:\n${messages.join("\n")}`;
+  return `Errors in ${configPath}:\n${formatDiagnosticsForConsole(errors)}`;
 }
 
 /** Read a tsconfig, or print its errors and exit; `onErrors` sees them first. */

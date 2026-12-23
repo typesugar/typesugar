@@ -98,7 +98,8 @@ function run(script: string, ...args: string[]): Promise<string[]> {
 /** What the first cycle of `typesugar watch` reports. */
 function firstCycle(...args: string[]): Promise<string[]> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [cliPath, "watch", ...args], { cwd: dir });
+    const watch = [cliPath, "watch", ...args];
+    const child = spawn(process.execPath, watch, { cwd: dir, timeout: 50_000 });
     let output = "";
     const read = (chunk: Buffer): void => {
       output += chunk.toString();
