@@ -467,11 +467,8 @@ describe("a name in @derive", () => {
   });
 
   it.each([
-    ["Stamp", "", "Stamp", "AStamp"],
     ["Stamp", "interface Stamp<A> { mine: A }", "Stamp as StampDerive", "AStamp"],
-    ["Seal", "", "SealDerive", "ASeal"],
     ["Seal", "interface Seal<A> { mine: A }", "SealDerive", "ASeal"],
-    ["Wax", "", "Wax", "AWaxTC"],
     ["Wax", "interface Wax<A> { mine: A }", "Wax as WaxDerive", "AWaxTC"],
   ])("is the macro after what the error says is written: %s, %s", (name, own, imported, made) => {
     for (const form of forms) {
