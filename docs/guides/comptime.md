@@ -59,7 +59,7 @@ The following capabilities are blocked by default but can be explicitly enabled:
 
 - **File system access** — Use `{ fs: 'read' }` or `{ fs: true }`
 - **Environment variables** — Use `{ env: 'read' }` or `{ env: true }`
-- **Network requests** — Planned, not in 1.0 (there is no network access at all today)
+- **Network requests** — Planned, not available yet (there is no network access at all today)
 
 `new Date()` and `Date.now()` need no permission, so a `comptime` value can include the build time.
 

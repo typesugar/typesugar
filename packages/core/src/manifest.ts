@@ -5,7 +5,7 @@
  * declare its typeclasses, instances, extension methods and operators, plus
  * `loadManifest`/`validateManifest` to read and check one.
  *
- * Planned, not in 1.0: the compiler does not discover or read manifests, so a
+ * Planned: the compiler does not discover or read manifests, so a
  * manifest has no effect on a build (see docs/guides/library-manifest.md).
  */
 
