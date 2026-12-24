@@ -478,9 +478,9 @@ export function extensionImportUses(
     const name = callee.name.text;
     const matches = findLocalExtensionMatches(env, call, name, type, rewrittenArgumentCount(call));
     // As for the imports: every candidate counts when the call is ambiguous,
-    // which is an error of its own, or when its receiver isn't known.
+    // which is an error of its own.
     const { match, ambiguous } = chooseExtensionMatch(matches);
-    for (const { declaration } of match && known && !ambiguous ? [match] : matches) {
+    for (const { declaration } of match && !ambiguous ? [match] : matches) {
       const symbol = checker.getSymbolAtLocation(declaration.name);
       // A call inside the declaration doesn't keep it alive. TypeScript says
       // the same of `f()` in `f`, but counts `Ops.f()` in a `const Ops`.

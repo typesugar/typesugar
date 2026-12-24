@@ -117,7 +117,7 @@ function exportEqualsOf(
     const specifier: ts.ImportSpecifier | ts.ExportSpecifier | undefined =
       symbol.declarations?.find((d) => ts.isImportSpecifier(d) || ts.isExportSpecifier(d));
     if (!specifier) return undefined;
-    const name = (specifier.propertyName ?? specifier.name).text;
+    const name: string = (specifier.propertyName ?? specifier.name).text;
     const from = ts.isImportSpecifier(specifier)
       ? specifier.parent.parent.parent.moduleSpecifier
       : specifier.parent.parent.moduleSpecifier;

@@ -283,6 +283,18 @@ export const out = (1).tag();`,
       expect(errors).toEqual([ambiguous("number", "First.tag", "Second.tag")]);
     });
 
+    it("two objects that the same spread may give the member are two", () => {
+      const { errors } = transform({
+        "/main.ts": `declare const custom: { tag?: (n: number) => string };
+/** @extension */
+const A = { tag: (n: number) => "a" + n, ...custom };
+/** @extension */
+const B = { tag: (n: number) => "b" + n, ...custom };
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+    });
+
     it("a method that reads `this` belongs to its object", () => {
       const twice = (second: string) =>
         transform({
@@ -347,7 +359,7 @@ export interface Order<A> extends Same<A> { order(a: A, b: A): number }
 /** @impl Same<number> */
 export const sameNumber: Same<number> = { same: (a, b) => a === b };
 /** @impl Order<number> */
-export const orderNumber: Order<number> = { ...sameNumber, order: (a, b) => a - b };`,
+export const orderNumber: Order<number> = { same: (a, b) => a - b === 0, order: (a, b) => a - b };`,
         "/main.ts": `import { orderNumber, sameNumber } from "./order";
 export const out = [(1).same(2), (1).order(2)];`,
       });
