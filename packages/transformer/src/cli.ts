@@ -102,6 +102,7 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
+  isLinkedSource,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 
@@ -583,6 +584,19 @@ function writeExpandedSources(
   if (verbose) console.log(`🧊 Wrote the expanded text of ${count} file(s) to ${dir}`);
 }
 
+/** Expand the files that are checked but that `emit` skips, and so never transforms. */
+function expandLinkedSources(
+  program: ts.Program,
+  transformerFactory: ts.TransformerFactory<ts.SourceFile>,
+  expandedSources: Map<string, ExpandedCheckFile>,
+  macroReferenced: Map<string, ReadonlySet<string>>
+): void {
+  const include = (file: ts.SourceFile): boolean => isLinkedSource(program, file);
+  const after = [captureMacroReferencedImports(program, macroReferenced)];
+  const expanded = expandProgramSources(program, transformerFactory, { include, after });
+  for (const [f, file] of expanded) expandedSources.set(f, file);
+}
+
 /**
  * `--verbose` under `--check=expanded`: what the expanded check reported,
  * how many of those are only in generated code, and every B diagnostic it
@@ -1033,6 +1047,7 @@ function build(options: CliOptions): void {
         ],
       }
     );
+    expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
     aRawDiagnostics = [...preEmitDiagnostics, ...emitResult.diagnostics];
@@ -2284,7 +2299,9 @@ function preprocessCommand(options: CliOptions): void {
 
         // Write source map if available
         if (result.map) {
-          fs.writeFileSync(outputPath + ".map", JSON.stringify(result.map));
+          const source = path.relative(path.dirname(outputPath), file).split(path.sep).join("/");
+          const map = { ...result.map, sources: [source] };
+          fs.writeFileSync(outputPath + ".map", JSON.stringify(map));
         }
 
         if (options.verbose) {

@@ -79,7 +79,8 @@ macros. Packages under `@typesugar/*` (and `typesugar` itself) are trusted
 automatically. Every other macro package runs code inside your build, so it is
 refused, and the build fails with "…have not been approved. Run
 `typesugar approve-macros`…", until its name is in this list. A package can name
-another one's macros, and approving it runs those too: see
+another one's macros, and approving it runs those too. The list goes by name and
+doesn't protect you from a malicious dependency. For both, see
 [Security](../SECURITY.md#a-malicious-npm-dependency-including-a-transitive-one).
 
 The list is about dependencies: the package a bare import (or a relative path
