@@ -1,5 +1,51 @@
 # @typesugar/collections
 
+## 0.3.0
+
+### Minor Changes
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- 1c0158b: `HashSet` and `HashMap` find every key they were given, including an object that holds `NaN` and an invalid `Date`.
+  Before, such a key was added again on each `add` or `set` and could not be deleted. `Eq.equals` is no longer called to
+  compare a key with itself, so an `Eq` that calls a key unequal to itself no longer makes it a second key.
+
+  They now iterate like native `Set` and `Map`:
+  - Keys that share a hash keep insertion order. `@typesugar/graph` can therefore return a different path among equally
+    short ones.
+  - A key added while iterating is always visited. A loop that keeps adding keys, or deletes and re-adds each one, does
+    not end; before, it could end when the keys shared a hash.
+
+- Updated dependencies [910025f]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [c31f745]
+- Updated dependencies [79b923d]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [5734077]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+  - @typesugar/std@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

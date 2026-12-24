@@ -1,5 +1,171 @@
 # @typesugar/fp
 
+## 0.5.0
+
+### Minor Changes
+
+- 6012746: **Breaking:** the Do builders, `OptionImpl`, `EitherImpl`, `ReaderT` and functions that always threw are gone; `Option.filter` narrows, `Option.toEither` has no `_tag`, and `unite`, `ordDate`, `IdF` and several laws are corrected.
+
+  **Changed**
+  - `Option.filter` narrows with a type guard. TypeScript infers one from `(x) => x !== undefined`, so a later fallback of the wider type no longer compiles.
+  - `Option.toEither` returns the package's own `Either`, `{ left }` or `{ right }`, without a `_tag`. It is also a method.
+  - `unite` flattens, as its type says, and needs an instance with `flatMap`.
+  - `ordDate` treats invalid dates as equal to each other and sorts them after every other date.
+  - `IdF` stands for the exported `Id` class. The `Id<A> = A` alias in `@typesugar/fp/hkt` is gone.
+  - `monadLaws` and `flatMapLaws` check that `ap` agrees with `flatMap`; in `flatMapLaws` this replaces "flatMap consistency". `sequenceLaws` checks "sequence naturality", with two inputs, in place of "sequence via traverse". `monadStackSafetyLaws` recurses through `flatMap`, so only stack-safe monads such as IO pass. Its law is named "recursion stack safety", not "tailRecM stack safety".
+  - `foldableLaws` and `traverseLaws` no longer return "foldMap consistency" and "traverse preserves structure", which repeated other laws.
+
+  **Removed, with what to use**
+  - `Do`, `DoBuilder`, `OptionDo`, `OptionFor`, `EitherDo`, `EitherFor`, `IOFor`, `ComputationBuilder`, `optionCE`:
+    - with the transformer, `let:` / `yield:` for Option, Either, List and IO, after `import "@typesugar/std/syntax/do"`;
+    - without it, or for State, Reader and Writer, `pipe` with the type's own `Do`, `bind` and `let_`, from `@typesugar/fp/data/option`, `@typesugar/fp/data/state` and so on. IO's are on `IODo`;
+    - for your own monad, call its `flatMap`.
+  - `chain(x).map(f).run()`: `pipe(x, f)`.
+  - `asyncDo`, `yieldAsync`: `async` / `await`.
+  - `OptionImpl`, `EitherImpl`: `Option`'s methods, and the functions of `Option` and `Either`.
+  - `fmap`, `bind`, `applyF`, `foldL`, `orElseK`: the instance's `map`, `flatMap`, `ap`, `foldLeft` and `combineK`.
+  - `fpFlatMapInstances`: `flatMapOption`, `flatMapEither()`, `flatMapIO`, `flatMapList`, `flatMapValidated()`.
+  - `many`, `some`, `flatTraverse`, which always threw: `manyBounded` and `someBounded`, which take a maximum count and need `flatMap`, and `flatTraverseK`. All three are in `AlternativeOps` or `TraverseOps` from `@typesugar/fp/typeclasses`.
+  - `ReaderT`, which could not be mapped or chained: a function `(r: R) => M`, or `Reader<R, M>`.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- d4037ca: `--check=expanded` now checks `@opaque` and `@adt` types as declared, and their erasure happens only in the JavaScript (PEP-060 item 3 W2). The text that is type-checked still has `Some(x)`, `None` and `m.value` where the JavaScript has `x`, `null` and `m`, so TypeScript infers, narrows and contextually types them itself, also on names that `match` and `let:` bind and on a rewritten operator's result (`Box(half * half)` is a `Box<Rational>`). `check`, `build`, the bundler plugins' `strict`, `strictOutput`, the ESLint processor and the editor check that text and report the same errors. The editor no longer shows false errors on `Some(...)` and `None` (seven on `docs/examples/fp/option-either.ts`).
+
+  What you may notice:
+  - Some real errors that were hidden now appear, with `--check=expanded` and in the editor.
+  - The `.d.ts` of a declaration with no type annotation has the type TypeScript infers from the expanded code, which can differ from before. Annotate an exported declaration whose type matters.
+  - `build --emit-expanded` and `check --emit-expanded` write the type-checked text, with the calls still in it. `typesugar expand` shows the code that runs. Plain `tsc --noEmit` over that text gives the same errors, except TS9228 below, which only typesugar reports.
+  - `TransformResult` has a new `checked` field (`{ code, sourceMap, mapper, erasedReads }`), set when the file erases something: use `result.checked ?? result` to type-check a transform's output.
+  - A consumer's `m.value` on a library's `@opaque` type is erased to the value; it used to read `undefined` at run time.
+  - An `@opaque` constructor or constant is erased only where nothing else can be meant. The rest stays as written, where it used to be erased:
+    - A constructor whose body does anything but return its parameter is called: one that validates (`if (n < 0) throw …`), rounds, parses or has a default. `Percent(200)` used to be `200`, with the check skipped.
+    - From a library's `.d.ts`, only a constructor marked with the new `/** @opaque-identity */` tag is replaced by its argument. Any other is called, since a `.d.ts` doesn't show what it does. Mark your library's constructors that only return their argument, as `@typesugar/fp` now does with `Some`, to keep them free for consumers. Building the library with typesugar checks the mark against the body; plain `tsc` doesn't.
+    - A constant is replaced only by a literal. `const Marathon = Meters(42195)` is imported; from a `.d.ts` it used to become `null`.
+  - `m.value` is erased unless the type in the tag has a `value` of its own: on `@opaque { value: number; currency: string }`, it reads the field. A `value` declared with another type than the tag's (`value: number` on `@opaque string`) is an error at the declaration, and `m.value` is still `m`. A description may follow the type in the tag (`@opaque number The distance in metres`), and JSDoc's braces are accepted (`@opaque {number}`); a tag that doesn't start with a type is an error. `typesugar-dts-transform` leaves the description out of the alias it writes.
+  - `typesugar watch` emits a file again when the body of a constructor it uses changes.
+  - A power assertion (`assert` from `@typesugar/testing`) shows the value of an erased expression instead of failing on it.
+
+  New error TS9228, under `--check=expanded`: a member of an `@opaque` or `@adt` type that the expansion left in the code and that its run-time value doesn't have (`const { value } = box`, `box["value"]`, `.value` on a name `match` or `let:` binds, or any member used inside the type's own module). It used to read `undefined` or throw with nothing reported. To fix it, read the member directly (`box.value`), or convert explicitly inside the type's own module.
+
+  More accessors are erased: after an optional link (`o?.b.value.k`), called directly (`b.value(42)`), and on a union or constrained type parameter. An instance method that reads an erased member (`twice: (a) => Box(a.value * 2)`) is called rather than inlined, and a function with such a body is not specialised; the copy gave `NaN` or `undefined`. `Box(~1).value ** 2`, `Box(await p).value ** 2` and `Box(...args)` no longer emit invalid code, and an exported `Box(class { … })` keeps its type in the `.d.ts`.
+
+  **Breaking:** under `--check=expanded` (and `--strict`, the unplugin's `strict`), an implicit conversion between an `@opaque` type and its representation is an error: `const o: Option<number> = numberOrNull` and `const n: number = meters` report TS2322, and a representation passed where the type is expected reports TS2345. Today's default check still hides them, except inside `match`, `let:` and contracts: there it reads the expanded code, so it can report an implicit conversion that it used to miss, and a project that builds today can fail. To migrate, convert explicitly: for fp's `Option`, `fromNullable(x)` (or `Some`/`None`) to make one and `toNullable(o)` (or `getOrElse`, `fold`) to read one, both from `@typesugar/fp/data/option`; for your own type, its constructor, its identity accessor (`m.value`), or `x as unknown as Meters` where you mean to change the view. Inside the module that declares an `@opaque` type nothing is rewritten, so convert explicitly there too: `m.value` and method calls on the type itself are not erased in that file, and the expanded check reports them (TS9228).
+
+  **Breaking:** `@typesugar/core` removes `opaqueTypesAsUnderlying`, `opaqueTypesAsUnderlyingServed` and `ServedText` (the runtime view the expanded check used to read `@opaque` types through). It adds `eraseTo`, `eraseTagName`, `isErased`, `erasedValueOf`, `skipErasures`, `parenthesizedErasure`, `exponentBase`, `withKeptForms`, `findErasedReads`, `isTypeNodeNameableAt`, `canonicalSymbol`, `typeInTag`, `writtenFormOf`, `OPAQUE_IDENTITY_TAG`, `returnsItsParameter`, `valueAccessorOf`, `askMember`, `hasMember`, `withoutCasts`, `onlyValueOf`, `getTypeRewriteDeclarations`, `getTypeRewritesWithin` and `forEachTypeWithin`; `@typesugar/transformer-core` adds `CheckedText`, `placementInSource` and `survivingMemberDiagnostics`; `@typesugar/macros` exports `opaqueTagType`, `opaqueIdentityAttribute` and `readsOpaqueMember`. A macro that replaces an `@opaque` constructor call or accessor itself should wrap the value with `eraseTo`, so the check still sees the original.
+
+- 60ea5cd: IO no longer leaks a resource when a program is cancelled or fails part-way, and `memoize` no longer returns another argument's result.
+
+  **IO**
+  - `IO.bracket` runs `release` when `use` throws instead of returning a failing program.
+  - A cancel (from `IO.race`, `IO.timeout` or `runIOCancelable`) no longer interrupts an acquire or a finalizer. It waits for an acquire, then releases; a finalizer runs to its end. So an acquire that waits, such as `sem.acquire()` inside `IO.bracket`, holds up the cancel until it completes: use `Semaphore.withPermit`, whose wait can be cancelled. So can that of `ResourcePool.borrow`, which no longer loses the resource.
+  - Cancelling `IO.both`, `IO.parTraverse` or `IO.parSequence` cancels every branch and waits for their finalizers. Before, the branches ran on. When the function given to `parTraverse` throws, the programs already started are cancelled too.
+  - A program cancelled during its last synchronous step ends as cancelled; its result is discarded.
+  - A cancelled program can't continue through a handler when one of its finalizers fails: the finalizer's error becomes the `cause` of the `IOCancelledError`.
+  - New `IO.timeoutTo(io, ms, fallback)`, for a program whose result can be `null`, which `IO.timeout` can't tell from a timeout.
+
+  **Data types**
+  - `memoize` tells apart Maps, Sets, RegExps, class instances with private state, and functions with the same source. It used to give such arguments one cache entry. Cyclic arguments work. Class instances now share a result only with themselves, so if you create an equal instance for each call, use `memoizeWith`.
+  - `isLeft`, `isRight`, `isValid`, `isInvalid`, `isFailure` and `isSuccess` go by the values, so `{ left: "e", right: undefined }`, which the types allow, is a Left. `match` patterns still go by which key is present.
+  - `List.exists` finds a matching element that is `null`.
+  - `arrayFunctor`, `arrayMonad` and `arrayFoldable` pass a callback only the arguments their types name, not the index.
+  - Accumulating errors or logs from many elements (`Validated.traverse`, `Writer.traverse`, `combineAll`) takes linear time for arrays, List and NonEmptyList.
+
+  **New exports and types**
+  - The package root exports `Option`, `Either`, `List`, `NEL`, `RemoteData`, `LogWriter`, `SumWriter` and `ProductWriter` as values too, so the documented `Option.map(opt, f)` works.
+  - Monad instances for List, NonEmptyList, IO, State, Reader and Writer (`listMonad`, `ioMonad`, `stateMonad()`, …) and `validatedApplicative(semigroup)`, which reports the errors of both sides. `traverseArray` and `sequenceArray` accept them, with the concrete types.
+  - `Option` has the methods `zipWith`, `flatten` and `ap`.
+  - `flatMapEither()` and `flatMapValidated()` have `ap`.
+
+- Updated dependencies [212dc86]
+- Updated dependencies [910025f]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [efab3ab]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [208aedf]
+- Updated dependencies [c2a5970]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [37a72c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [eab2a5f]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [bccf1db]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/std@0.5.0
+  - @typesugar/contracts@0.4.0
+  - @typesugar/core@0.5.0
+  - @typesugar/type-system@0.3.0
+
 ## 0.4.0
 
 ### Minor Changes

@@ -1,5 +1,72 @@
 # @typesugar/strings
 
+## 0.3.0
+
+### Minor Changes
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 485d90c: **Breaking:** `html` refuses a value where escaping can't make it safe, or that has no text form. These are now compile errors:
+  - a value in a script, a style, a comment, an event handler, an unquoted attribute, a tag or attribute name, a tag the template doesn't close, or an attribute `html` doesn't know to be plain text;
+  - a value whose type can be an array, an object, a function, `null`, `undefined` or a boolean (`null` and `undefined` need `strictNullChecks`).
+
+  A value that is a whole URL, or the start of one, is replaced by `about:invalid#blocked` unless its scheme is `http`, `https`, `mailto` or `tel`, or it has none.
+
+### Patch Changes
+
+- 3c622fa: The guide describes the `fmt` specifiers, and says that `regex` checks a pattern without flags.
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [ac73e75]
+  - @typesugar/core@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

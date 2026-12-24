@@ -1,5 +1,143 @@
 # @typesugar/eslint-plugin
 
+## 0.3.0
+
+### Minor Changes
+
+- d25d597: **Breaking:** removed `configs.strict` and `strictConfig`. They had the same rules as
+  `configs.recommended`; use that instead.
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- d4037ca: `--check=expanded` now checks `@opaque` and `@adt` types as declared, and their erasure happens only in the JavaScript (PEP-060 item 3 W2). The text that is type-checked still has `Some(x)`, `None` and `m.value` where the JavaScript has `x`, `null` and `m`, so TypeScript infers, narrows and contextually types them itself, also on names that `match` and `let:` bind and on a rewritten operator's result (`Box(half * half)` is a `Box<Rational>`). `check`, `build`, the bundler plugins' `strict`, `strictOutput`, the ESLint processor and the editor check that text and report the same errors. The editor no longer shows false errors on `Some(...)` and `None` (seven on `docs/examples/fp/option-either.ts`).
+
+  What you may notice:
+  - Some real errors that were hidden now appear, with `--check=expanded` and in the editor.
+  - The `.d.ts` of a declaration with no type annotation has the type TypeScript infers from the expanded code, which can differ from before. Annotate an exported declaration whose type matters.
+  - `build --emit-expanded` and `check --emit-expanded` write the type-checked text, with the calls still in it. `typesugar expand` shows the code that runs. Plain `tsc --noEmit` over that text gives the same errors, except TS9228 below, which only typesugar reports.
+  - `TransformResult` has a new `checked` field (`{ code, sourceMap, mapper, erasedReads }`), set when the file erases something: use `result.checked ?? result` to type-check a transform's output.
+  - A consumer's `m.value` on a library's `@opaque` type is erased to the value; it used to read `undefined` at run time.
+  - An `@opaque` constructor or constant is erased only where nothing else can be meant. The rest stays as written, where it used to be erased:
+    - A constructor whose body does anything but return its parameter is called: one that validates (`if (n < 0) throw …`), rounds, parses or has a default. `Percent(200)` used to be `200`, with the check skipped.
+    - From a library's `.d.ts`, only a constructor marked with the new `/** @opaque-identity */` tag is replaced by its argument. Any other is called, since a `.d.ts` doesn't show what it does. Mark your library's constructors that only return their argument, as `@typesugar/fp` now does with `Some`, to keep them free for consumers. Building the library with typesugar checks the mark against the body; plain `tsc` doesn't.
+    - A constant is replaced only by a literal. `const Marathon = Meters(42195)` is imported; from a `.d.ts` it used to become `null`.
+  - `m.value` is erased unless the type in the tag has a `value` of its own: on `@opaque { value: number; currency: string }`, it reads the field. A `value` declared with another type than the tag's (`value: number` on `@opaque string`) is an error at the declaration, and `m.value` is still `m`. A description may follow the type in the tag (`@opaque number The distance in metres`), and JSDoc's braces are accepted (`@opaque {number}`); a tag that doesn't start with a type is an error. `typesugar-dts-transform` leaves the description out of the alias it writes.
+  - `typesugar watch` emits a file again when the body of a constructor it uses changes.
+  - A power assertion (`assert` from `@typesugar/testing`) shows the value of an erased expression instead of failing on it.
+
+  New error TS9228, under `--check=expanded`: a member of an `@opaque` or `@adt` type that the expansion left in the code and that its run-time value doesn't have (`const { value } = box`, `box["value"]`, `.value` on a name `match` or `let:` binds, or any member used inside the type's own module). It used to read `undefined` or throw with nothing reported. To fix it, read the member directly (`box.value`), or convert explicitly inside the type's own module.
+
+  More accessors are erased: after an optional link (`o?.b.value.k`), called directly (`b.value(42)`), and on a union or constrained type parameter. An instance method that reads an erased member (`twice: (a) => Box(a.value * 2)`) is called rather than inlined, and a function with such a body is not specialised; the copy gave `NaN` or `undefined`. `Box(~1).value ** 2`, `Box(await p).value ** 2` and `Box(...args)` no longer emit invalid code, and an exported `Box(class { … })` keeps its type in the `.d.ts`.
+
+  **Breaking:** under `--check=expanded` (and `--strict`, the unplugin's `strict`), an implicit conversion between an `@opaque` type and its representation is an error: `const o: Option<number> = numberOrNull` and `const n: number = meters` report TS2322, and a representation passed where the type is expected reports TS2345. Today's default check still hides them, except inside `match`, `let:` and contracts: there it reads the expanded code, so it can report an implicit conversion that it used to miss, and a project that builds today can fail. To migrate, convert explicitly: for fp's `Option`, `fromNullable(x)` (or `Some`/`None`) to make one and `toNullable(o)` (or `getOrElse`, `fold`) to read one, both from `@typesugar/fp/data/option`; for your own type, its constructor, its identity accessor (`m.value`), or `x as unknown as Meters` where you mean to change the view. Inside the module that declares an `@opaque` type nothing is rewritten, so convert explicitly there too: `m.value` and method calls on the type itself are not erased in that file, and the expanded check reports them (TS9228).
+
+  **Breaking:** `@typesugar/core` removes `opaqueTypesAsUnderlying`, `opaqueTypesAsUnderlyingServed` and `ServedText` (the runtime view the expanded check used to read `@opaque` types through). It adds `eraseTo`, `eraseTagName`, `isErased`, `erasedValueOf`, `skipErasures`, `parenthesizedErasure`, `exponentBase`, `withKeptForms`, `findErasedReads`, `isTypeNodeNameableAt`, `canonicalSymbol`, `typeInTag`, `writtenFormOf`, `OPAQUE_IDENTITY_TAG`, `returnsItsParameter`, `valueAccessorOf`, `askMember`, `hasMember`, `withoutCasts`, `onlyValueOf`, `getTypeRewriteDeclarations`, `getTypeRewritesWithin` and `forEachTypeWithin`; `@typesugar/transformer-core` adds `CheckedText`, `placementInSource` and `survivingMemberDiagnostics`; `@typesugar/macros` exports `opaqueTagType`, `opaqueIdentityAttribute` and `readsOpaqueMember`. A macro that replaces an `@opaque` constructor call or accessor itself should wrap the value with `eraseTo`, so the check still sees the original.
+
+- d334c3a: `configs.recommended` and `configs.full` now select `.ts` and `.tsx` files themselves. With
+  only a typesugar config in `eslint.config.js`, ESLint used to ignore every TypeScript file.
+  They still set no parser: put `...tseslint.configs.recommended` from `typescript-eslint`
+  before them. They no longer change rules for `.mts` and `.cts` files, which the processors skip.
+- e2af23d: `eslint --fix` no longer deletes code that macros use.
+  - `configs.recommended` reported names used only in a decorator, a contract block, a JSDoc `@derive`
+    or an extension call as unused, and `--fix` could remove their imports. It now lints contract
+    blocks and class decorators as written, and counts the names macros use.
+  - `--fix` and editor suggestions no longer remove an unused import, or apply
+    `consistent-type-imports`, under `configs.recommended`: only the type checker knows whether a macro
+    uses the import. Both are still reported.
+  - `configs.full` turns off `no-unused-labels` and `no-labels`. In a file it didn't expand, `--fix`
+    deleted labels such as `requires:`. The lightweight processor now also ignores those rules on macro
+    labels when it is used without a preset.
+  - Any decorator is accepted on an interface, function, type alias, variable, enum or namespace, for
+    example `@tailrec`, `@cfgAttr` and `@service`. ESLint used to stop with "Decorators are not valid here".
+  - `configs.recommended` covers `.mts` and `.cts` files.
+  - An unused import from a package whose name only starts with `typesugar` is reported.
+
+  Class decorators now reach the parser, so the config needs a TypeScript parser, as the setup shows.
+
+- d4200c6: `/** @extension */` works on a `const` object. Every function in the object is an extension method in the file that declares it, as for a namespace:
+
+  ```ts
+  /** @extension */
+  const NumberOps = { double: (n: number) => n * 2 };
+
+  (5).double(); // NumberOps.double(5)
+  ```
+
+  A `let` object, a destructuring pattern, and a call at the top level above the object are errors. Another file still needs the tag on its import.
+
+  `typesugar check`, the editor and the ESLint plugin no longer report a file's own `@extension` function, object or namespace as unused when an extension call uses it. A function's own properties are never extension methods.
+
+  `mayHaveLocalExtension` takes the type checker and the program as a third argument.
+
+- d6a7b0b: The contracts prover uses what the function body establishes, and `assert:` blocks state it (PEP-069 Wave 3).
+  - With `proveAtCompileTime`, a check can be proven from branches, early exits, checks that ran before it and constants of the file, not only from parameter types. A postcondition is proven at every `return`.
+  - New `assert: { ... }` block, in any block of a function: a check at that point, which throws `AssertionError`, or nothing if it is proven there. `mode` strips it together with preconditions.
+  - **Breaking:** `assert` is a contract label in every file that imports `@typesugar/contracts/syntax`.
+  - **Breaking:** a `requires:` or `ensures:` block inside another statement is a compile error. It was never checked there.
+  - A condition without braces (`requires: x > 0;`) is checked when it is the function's only contract. It was silently ignored.
+  - A condition with a message, such as `(n > 0, "n must be positive")`, is no longer reported as TS2695, nor `result` in an `ensures:` block as TS2448 when the body declares its own `result`.
+  - `comptime(...)` is evaluated once per call, also when a proof needs its value.
+
+- Updated dependencies [31771c6]
+- Updated dependencies [7f0d81f]
+- Updated dependencies [4e23e7d]
+- Updated dependencies [3e35deb]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [60feef5]
+- Updated dependencies [e256d1b]
+- Updated dependencies [a2d56e4]
+- Updated dependencies [a2919d8]
+- Updated dependencies [c3d6fd4]
+- Updated dependencies [890e508]
+- Updated dependencies [6d15cb8]
+- Updated dependencies [ec95ba9]
+- Updated dependencies [9160714]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [5e8f935]
+- Updated dependencies [13a3309]
+- Updated dependencies [84396d3]
+- Updated dependencies [07bae76]
+- Updated dependencies [3ca6158]
+- Updated dependencies [7baf1dc]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [4a5ca7f]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [ed512e9]
+- Updated dependencies [3a72f2b]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [ad6f75f]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [f4740f7]
+- Updated dependencies [9410050]
+- Updated dependencies [d058060]
+- Updated dependencies [890c909]
+- Updated dependencies [90ae0bb]
+- Updated dependencies [9053698]
+- Updated dependencies [2329b8f]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [23e2753]
+- Updated dependencies [d1efc98]
+- Updated dependencies [ac73e75]
+  - @typesugar/transformer@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

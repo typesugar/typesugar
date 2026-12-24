@@ -1,5 +1,172 @@
 # @typesugar/type-system
 
+## 0.3.0
+
+### Minor Changes
+
+- 208aedf: Contracts prover: cases where a runtime check was removed although it could fail (`contracts.proveAtCompileTime` only, except the constant named `result`).
+  - **Breaking:** a refinement of an array or object gives the prover no facts, because the value can change after it was refined: `xs.pop()` on a `NonEmptyArray` left `xs.length > 0` "proven". Conditions on `NonEmptyArray`, `MaxLength` and `MinLength` parameters are checked at runtime again, and those types are now `@decidable runtime`. `Vec` is frozen and keeps its facts, and so does a type of your own that is `Frozen`: those about properties that hold primitives (not a `Date`, a getter, an `accessor` field or a `Map`'s `size`).
+  - **Breaking:** a `@refinement` predicate may name only `$`, `${N}` and standard globals. `$ <= MAX` used to be compared with whatever the caller's file called `MAX`; such a predicate is now reported and gives no facts.
+  - A parameter that can be `undefined` or `null` (optional, or any parameter without `strictNullChecks`) gives no facts, nor does one that the body redeclares with `var`.
+  - **Breaking:** a method parameter gives no facts when the member it overrides or implements accepts a wider type (`scale(by: Positive)` behind `scale(by: number)`), and no parameter does without `strictFunctionTypes`. A method in an object literal gives facts only when every type the literal is written for declares it with a parameter no wider. A parameter with a default gives none.
+  - **Breaking:** `Vec.from(t)` infers no length from a mutable tuple variable, since `push` changes it. Pass the length: `Vec.from(t, 2)`. In a generic function, `Vec.from(t)` with `t: T` gives `Vec<T[number], number>`.
+  - In a module with a constant called `result`, `ensures: { result >= 200; }` was judged by that constant: the check was dropped, or reported as statically false. This happened with proving off too.
+  - Sums of `bigint`s are not proven by the rules for floating-point sums. A fact passed by hand names variables that are not numbers with the new `valueTypes`.
+  - A literal too big for a double (`1e999`) bounds nothing, `v == 5` no longer proves `v === 5`, and `TRUE` is an identifier, not `true`.
+
+- 37a72c3: `forall`, `exists` and `range` in contracts (PEP-069 Wave 5).
+  - `forall(xs, (x) => x >= 0)` and `exists(xs, ...)` test the elements of an array, holes included; `forall(range(0, n), (i) => ...)` tests integers. They are ordinary functions, and cost O(n) per call.
+  - With `proveAtCompileTime`, a `forall` that ran proves its predicate for the variable of a `for…of` over the same array and for `xs[i]` with `i` in bounds. A `forall` is proven from another one, or from the elements' refined type when the array's type is frozen (`Frozen<Positive[]>`, `Vec<Positive, 3>`). `readonly Positive[]` proves nothing of its elements, because a caller can write to it as a `number[]`.
+  - `typesugar check --contracts-report` has a new source, `refined-element`: what the type of a frozen array says of its elements.
+  - A `requires:` about a frozen array's elements can be proven from their type too.
+  - **Breaking:** `isVec(value)` says of the elements only what the value's own type says. `isVec<Positive>(value)` made any `Vec` a `Vec<Positive, number>` without looking at an element, and is a type error for an `unknown` or a `Vec<number, 2>`.
+  - In a function's body, a condition `a || b` is proven when either side is, unless reading `a` could throw.
+
+- 96ae2ca: `Frozen<T>`: objects and arrays that can't change after they were checked (PEP-069).
+  - New `Frozen<T>` in `@typesugar/type-system`: `Readonly<T>`, and a `T` or a `Readonly<T>` is not assignable to it. `Map`, `Set`, `Date` and typed arrays are refused, because freezing doesn't reach what they hold, and so are functions.
+  - New `frozen(refinement)`: `.refine`, `.from` and `.safe` test a value and then freeze it, and `.is` is true only for a value that is frozen already. Its values are `Frozen<Refined<Base, Brand>>`. It freezes the object it is given; pass a copy to go on changing the original.
+  - New `freeze(value)`: `Object.freeze`, with the type `Frozen<T>`. It refuses a refined value, which may have changed since it was tested. In a generic function, bound the type parameter by `Freezable`.
+  - With `proveAtCompileTime`, a `@refinement` tag on a `Frozen` type gives facts about properties that hold primitives, and `Frozen<Positive[]>` says that each element is positive.
+  - A `forall` proven from the type of a frozen array is guarded, not removed: `if (!Object.isFrozen(xs) && !forall(xs, ...)) throw ...`. A frozen array skips the loop, and one that plain JavaScript passes unfrozen gets the full check. `typesugar check --contracts-report` counts and lists these apart, as `guarded`.
+  - New `unsafeFrozenRefine<T>(value)`, which freezes and tests nothing. `typesugar check --contracts-report` lists its uses.
+  - **Breaking:** `Vec<T, N>` is `Frozen`. A value typed `Refined<readonly T[], "Vec<…>">` by hand is no longer a `Vec`: make it with `Vec.from`.
+  - **Breaking:** a copy with a frozen type is an error, because it is not frozen: `structuredClone(v)`, `Object.assign({}, v)`, and `{ ...x }` where `x` is of a type parameter bound to a frozen type. Refine or `freeze` the copy, or give it a type that isn't frozen.
+  - `@typesugar/core` exports `isFrozenType(type)` and `excludesRefined(type)`.
+
+- 0881a6e: A JSDoc macro tag can pass string, number and boolean literals, and objects and lists of them,
+  to its macro. `/** @effect("io") */` and `/** @decidable("runtime", "linear") */` do what
+  their decorators do, and `/** @cfgAttr("debug") */` also works on a class's methods, accessors and
+  fields. Any other expression in the list is an error at that argument. Such a tag after other text on
+  its line, or in a comment above the last one, runs nothing, and is now a warning. A mention in backticks,
+  an `@example` or a `@see` is not.
+
+  `/** @effect io */`, with names of built-in effects and no parentheses, is a warning. Other text after
+  `@effect` is documentation.
+
+  Two options for an attribute macro: `takesTagArguments` passes it the arguments of its JSDoc tag, and
+  `expandsTaggedMembers` expands it for a tag on a class member.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- dce3090: Contract conditions must be pure (PEP-069 Wave 1).
+  - **Breaking:** a condition in `requires:`, `ensures:`, `requires()`, `ensures()` or `@invariant` that can have a side effect is a compile error: an assignment, `++`/`--` or `delete` of anything but a callback's own variables, `new` of anything but a built-in value, `await`, `yield`, `using`, a tagged template, using up an iterator, or a call to anything not marked `@pure` and not a built-in that only computes a result. Its effect used to vanish with its check when the check was proven or stripped. To keep a call, mark the function `@pure` (the decorator from `@typesugar/type-system`, or a `/** @pure */` tag). Reading an unmarked getter is a warning.
+  - An impure `@refinement` predicate that the prover can read is reported and gives no facts.
+  - Nothing is proven about a parameter that another parameter's default value assigns, and an inline `requires()` is proven only after calls of this package's own `requires`, not any function of that name.
+  - **Breaking:** an `old()` that reads a callback's variable or the result is a compile error. It runs at function entry, where neither exists.
+  - An `old()` behind a test (`x === null || old(x.n) > 0`) no longer throws at entry when the test would have kept it from being read. What it throws at entry is thrown where the condition reads the value.
+  - `old` is recognised by its import: `import { old as prev }` works, and your own function called `old` is left alone.
+  - **Breaking:** a `@pure` function that assigns a variable it does not declare, or writes to a property or element of an object it did not create, is a compile error. A `/** @pure */` tag is checked the same way, on methods, getters, class fields and object properties too.
+  - `@pure` is allowed on getters and setters, and as a `/** @pure */` tag on any `const`: a promise when it holds a call's result (`memo(...)`).
+  - `@pure` leaves a `/** @pure */` tag on the function, so a published `.d.ts` keeps it. `@typesugar/core` exports the helpers for this, `withJsDocTag` and `hasJsDocTag`, `assignmentTargets`, the places a node assigns, `isOwnTarget`, whether one belongs to the code that writes it, and `isStructuredClone`. An attribute macro can check a class member or object property that carries it as a JSDoc tag (`checkMember`).
+
+- 2d8a801: A refined value comes from a check, and a removed contract check names what it trusts (PEP-069 Wave 2).
+  - **Breaking:** a cast to a refined type (`5 as Positive`, `JSON.parse(s) as Config` where `Config` has a refined property) is a compile error, unless the value's own type already says that the part is refined. So is `any` where a refined type is expected (`const rows: Row[] = JSON.parse(s)` too, up to three levels deep), `++`/`--` on a refined variable, and a write through a cast (`(p as number) = -5`). Use the refinement's `.refine()`, `.from()`, `.safe()` or `.is()`.
+  - New `unsafeRefine<T>(value)` in `@typesugar/type-system`, for a value you know is right. It compiles to the value.
+  - **Breaking:** `widen` and `widenTo` are errors unless the source type's `@widens` tags reach the target. `widen<Positive>(Negative.refine(-5))` used to compile, and the prover then removed a check that failed. Passing `widen` as a value is an error.
+  - `typesugar check --contracts-report` (`=json` for CI) lists every contract check the prover removed, with the facts, custom rules and plugins its proof used, and every place that makes a refined value unchecked.
+  - `ProofResult` has `trusts`, and `TypeFact` has `source`.
+  - `@typesugar/core` exports `registerFileCheck`, for a package's check over whole files, and `refinedBrandOf`, `ImportedUses` and the report's record functions.
+
+### Patch Changes
+
+- 7d789bb: Macros now ask for what TypeScript's public checker API doesn't tell (is this an unresolved type, is this property computed as readonly, what are a mapped type's keys) through functions in `@typesugar/core`. Output is unchanged.
+- e3736dc: Macros go by what the file imports, not by the written name.
+
+  `compileGen`, `@compiled`, `fusePipeline`, `@fused` and `specializeSchema` find effect's `Effect` and `Schema` under another name
+  (`import { Effect as Fx } from "effect"`), as a module (`import * as Effect from "effect/Effect"`) and through a file that passes them on. A module
+  of your own named `Effect` or `Schema` is left alone, and `compileGen` says so.
+
+  So do the macros that read the decorators of a declaration:
+  - **Codec's `@since`, `@removed`, `@renamed` and `@defaultValue`.** A project's own `@since(2)` no longer reaches the schema.
+  - **`@codec`.** Two of them under another name (`import { codec as c }`) are reported. Before, the schema was declared twice.
+  - **`@pure`, `@effect` and `@transition`** of `@typesugar/type-system` are found under another name, and a function of the project with one
+    of these names is left alone.
+
+  So does a name in `@derive(...)`. `@derive(Read)` and `@derive(Codec)` ran `@typesugar/sql`'s derive even where the file imports another
+  package's `Read` or `Codec`, or declares one. Now the import decides, and it may rename the derive:
+  `import type { Read as Row } from "@typesugar/sql"`, then `/** @derive(Row) */`. A derive of a package must be imported from that package, or
+  from a file or package that passes it on. If it isn't, the "Unknown derive" error gives the import and the `@derive(...)` to write.
+
+  A name that the file neither declares nor imports still means typesugar's.
+
+  `typesugarDecoratorName(checker, decorator)` and `deriveMacroAt(checker, name, declaration)` in `@typesugar/core` answer this for a macro of
+  your own. `hasExtensionDecorator` is gone from `@typesugar/macros` and `@typesugar/transformer-core`: it was true only for a class, which can't be
+  an extension.
+
+- 607bec7: `@pure` reports a write to a row of a table when another array may have got into the table through a method that returns it (`d.reverse().push(row)`, `d.sort().unshift(row)`) or hands it to a callback (`d.forEach((_, i, all) => all.push(row))`).
+- 733ea6b: Decorators are retired (TS9232, a warning). They work as before, and `typesugar fix --code TS9232` rewrites them:
+
+  | Retired                                                                                                 | Write                                                                        |
+  | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+  | `@derive(Eq)`, `@impl("Eq<P>")`, `@typeclass`, `@opaque`, `@service` and every other one that has a tag | `/** @derive(Eq) */`                                                         |
+  | `@since(2)`, `@renamed(…)`, `@removed(…)` and `@defaultValue(…)` on a field of a codec                  | `/** @since(2) */`                                                           |
+  | `@mock`                                                                                                 | `const mockUsers = mock<Users>()`                                            |
+  | `@testCases([{ a: 1 }])`                                                                                | `testCases(test, [[1]])` after the function                                  |
+  | `@layer(Repo, { requires: [Db] })`                                                                      | `const live = layer<Repo, [Db]>(impl)`                                       |
+  | `@laws(…)`, `@verifyLaws(…)`                                                                            | `laws(instance, myLaws, { arbitrary })` in a test file; no automatic rewrite |
+
+  Most of these decorators were never valid TypeScript: `tsc` allows none on an interface, a type, a function or a `const`. A tag is valid everywhere. The old fix for TS1206 is gone, since TS9232 has the same one.
+
+  A macro of your own says how it is written with `form`: `"tag"`, `"decorator"` or `"retired"`. Without it, its decorator gets the warning only where TypeScript allows none.
+
+  Also fixed:
+  - An import that only a JSDoc tag uses under another name (`import { derive as d }`) is no longer reported as unused.
+  - `@typesugar/macros` and `@typesugar/transformer-core` no longer export `hasExtensionDecorator`. `decoratorMacro` of `@typesugar/core` tells what a decorator's name means.
+  - `@phantom` and the effect annotations of `@typesugar/type-system` find a decorator by the file's imports, not by its name.
+  - `@layer(Cache)` and `requires: [Cache]` find the file's own `interface Cache`. The browser's global `Cache` was taken for the service.
+
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [ac73e75]
+  - @typesugar/core@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

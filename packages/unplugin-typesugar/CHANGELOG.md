@@ -1,5 +1,139 @@
 # unplugin-typesugar
 
+## 0.5.0
+
+### Minor Changes
+
+- 012d3b6: **Breaking:** the bundler plugins transform more files and look for the tsconfig in a different place.
+  - **`.mts`, `.cts`, `.mjs` and `.cjs` files are transformed by default.** A macro in a `.mts` or `.cts` file stayed in the output with no message. As with `.js`, macros in `.mjs` and `.cjs` files need `allowJs` in the tsconfig. To keep the old default, pass `include: /\.[jt]sx?$/`.
+  - **The project root is esbuild's `absWorkingDir`, or webpack's or Rspack's `context`,** instead of the process's working directory. The tsconfig search starts there, and a relative `tsconfig` option and relative `include` and `exclude` globs resolve against it. If your tsconfig is somewhere else, pass its absolute path as `tsconfig`.
+  - **esbuild:** builds with different working directories can't share one plugin object. Call `typesugar()` once for each build.
+  - Relative globs also match when the project root is a symlink.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- 6fc82a4: Bundler plugin fixes:
+  - **esbuild and `tsup --watch`:** a rebuild expands macros again after an edit to a file that is bundled and that a macro reads types from. It kept the first build's expansion.
+  - **Vite:** `./user.ts?raw`, `?url` and `?worker` imports no longer replace the source of `user.ts` for other files' macros.
+  - **Rollup:** TypeScript files without a macro are compiled too, so the plugin works without another TypeScript plugin. Plugins listed after it still receive those files as TypeScript.
+  - **Config edits:** a change to the tsconfig, a config it extends or the typesugar config file takes effect on the next rebuild. A rebuild with a broken config fails, and the one after it is fixed works. With `diskCache` on, clear the cache after an edit to the typesugar config.
+  - **Errors:** esbuild gets each macro error with its position. webpack reports a macro error once, and its warnings name the line. Under Rollup, `strict` no longer adds type errors to a build that has already failed.
+  - **webpack's filesystem cache** is discarded when the plugin options change.
+  - **`withTypesugar`:** declarations leave out files that a `!` entry excludes, directories included, and use the plugin options' `tsconfig`. It takes an array of configs, and each config has its own declarations directory.
+
+- 3e35deb: `typesugar build --cache` no longer writes a cache. It never read what it wrote, so it only cost time. The option still works for `typesugar run`, where a second run skips the transform, and the bundler plugins have `diskCache`. On `build`, `check` and `watch` it does nothing and says so.
+
+  With `strict: "incremental"`, the bundler plugins now check every file again after an installed package was updated, also one that only another package imports. Until now, files that weren't edited kept their last result, so a build could pass over errors from the new types.
+
+- 60feef5: `typesugar build` and `check` now handle these files as `watch` and the bundler plugins do, instead of reporting errors in correct code:
+  - A file with `F<A>` on a type parameter that only an import reaches (`tsconfig.json` often lists the entry alone).
+  - A file with an import below a labeled block in a template (`${seq: { … } yield: { … }}`). The import of the label itself still has to come first.
+
+  `F<A>` below such a block is now rewritten too, also by `watch` and the bundler plugins, and so is `F<A>` in `.mts` and `.cts` files, by `typesugar preprocess` too. In a file without imports, `#!` and `// @ts-nocheck` stay above the import of `Kind` that typesugar adds.
+
+  `build`, `check` and `watch` report errors in a file with `F<A>` at the right line. Until now each was one line too low when typesugar added an import of `Kind` to the file. `--json` was right, and so was `--strict` except about declaration files.
+
+  `build` and `check` name a label that a file uses in expression position but doesn't import (TS9224), as the bundler plugins do. The fix that `--json` offers, and `typesugar fix` applies, adds the import after the file's last one.
+
+  `typesugar run` can load `.mts` and `.cts` files with macros, and `typesugar expand --ast` shows a labeled block in expression position as it is compiled.
+
+- 7baf1dc: An error in a declaration whose value is a labeled block (`const names: string[] = seq: { … }`), or in `if (…) return seq: { … }`, is reported where it is. With a block of more than one line it was reported below: `check --strict` and the bundler plugins' `strict` put it on the next statement and called a `// @ts-expect-error` above it unused, and `check` and `build` put an unknown name in the type annotation there.
+- 3a72f2b: In a project without `strictNullChecks`, a method call on a variable that starts as `null` or `undefined` (`let worker = null; worker.postMessage(m)`) is no longer an error. typesugar took the variable to be `null` for good and said the call would fail at run time.
+- 5a81048: An incremental check no longer reads and hashes a file that macros read once per source that uses it. It checks the file's size and times, and reads it again only when they changed.
+
+  In the editor, a script that a macro read now counts as changed when its unsaved text changes too, not only once it is saved. In webpack and Rspack, a file that a macro looked for and didn't find is watched as a missing dependency.
+
+- 90ae0bb: The bundler plugins' `strict` check now covers the files of your project that only an import reaches. When `tsconfig.json` listed the entry alone, `strict: true` checked the imported files without expanding their macros, so correct code failed the build, and `strict: "incremental"` didn't report their errors at all. An error that `strict: "incremental"` missed this way can now fail your build.
+
+  `strict: "incremental"` also sees an edit to an imported `.d.ts` or JSON file, and a file that is deleted or created. Until now, creating a file after importing it left a false "Cannot find module" error. When the import goes through `paths`, a rebuild in watch mode or from the disk cache now sees such a file too, also without `strict`.
+
+- 2401fc5: With Vitest 5, tests no longer run on old expansions. Vitest keeps transformed files on disk and looks only at a file's own text, so after a field was added to a type in one file, a `derived<Eq<T>>()` in another still compared the old fields. A change of a `TYPESUGAR_*` variable had no effect either. The plugin now keeps the files it transforms out of that cache. The Vitest guide lists two setups that need `fsModuleCache: false`.
+- Updated dependencies [31771c6]
+- Updated dependencies [7f0d81f]
+- Updated dependencies [4e23e7d]
+- Updated dependencies [3e35deb]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [60feef5]
+- Updated dependencies [cbf9846]
+- Updated dependencies [e256d1b]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [a2d56e4]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [c3d6fd4]
+- Updated dependencies [890e508]
+- Updated dependencies [6d15cb8]
+- Updated dependencies [ec95ba9]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [9160714]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [5e8f935]
+- Updated dependencies [c31f745]
+- Updated dependencies [13a3309]
+- Updated dependencies [84396d3]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [07bae76]
+- Updated dependencies [3ca6158]
+- Updated dependencies [7baf1dc]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [4a5ca7f]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [ed512e9]
+- Updated dependencies [3a72f2b]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [ad6f75f]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [f4740f7]
+- Updated dependencies [9410050]
+- Updated dependencies [d058060]
+- Updated dependencies [890c909]
+- Updated dependencies [90ae0bb]
+- Updated dependencies [9053698]
+- Updated dependencies [2329b8f]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [23e2753]
+- Updated dependencies [d1efc98]
+- Updated dependencies [ac73e75]
+  - @typesugar/transformer@0.5.0
+  - @typesugar/core@0.5.0
+
 ## 0.4.0
 
 ### Minor Changes

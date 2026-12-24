@@ -1,5 +1,159 @@
 # @typesugar/sql
 
+## 0.3.0
+
+### Minor Changes
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 75b2dc0: **Breaking:** the AND combinators print different SQL text, and a nested `transact()` no longer
+  starts a second transaction.
+
+  What to change:
+  - `and`, `whereAnd`, `andTyped` and `whereAndTyped` put parentheses around each condition, so one
+    containing `OR` keeps its meaning. Tests that compare SQL text need the new text.
+  - A `transact()` inside a transaction no longer sends a second `BEGIN`. It uses the new optional
+    `DbConnection.savepoint` method. Without that method it joins the outer transaction, which can't
+    commit after a nested failure, even one the program handled.
+  - `Fragment.or([])`, `orTyped()`, `Fragment.set({})`, `setTyped(write, {})`, `Fragment.values([])`
+    and `valuesManyTyped(write, [])` throw instead of rendering incomplete SQL. `Fragment.set` leaves
+    out `undefined` values, and also takes `[name, value]` pairs for names that need
+    `Fragment.ident`.
+  - `Meta.nullable(m).unsafeGet(null)` returns `null` instead of throwing.
+  - `let:` blocks work on `ConnectionIO`: the package exports the `FlatMap` instance they need. If you
+    export your own `FlatMap<ConnectionIO>` instance from another module, delete it: two of them are
+    reported as ambiguous.
+  - `@schema`, `parZip` and `parSequence` are gone. `@schema` had no effect. The other two ran their
+    programs one after the other: use `zip` and `sequence`.
+  - `@derive(Read)` and the other derives reject a generic type unless its type parameters have
+    defaults, and a field whose type is your own class or interface named `Date`.
+  - `Meta.json` returns a string that is not JSON text as it is. It returned `null`, which lost JSON
+    strings that `pg` had already parsed.
+
+  Fixed as well: a trailing line comment no longer swallows what is appended after it, `OFFSET`
+  without `LIMIT` works in MySQL and SQLite, `RETURNING` inside a string literal or a CTE is not mistaken
+  for the statement's own, `sql$` types `WITH … SELECT` rows and reports the same syntax warnings as `sql`, and
+  the warnings ignore string literals.
+
+- fa2e7ce: Fixes to tags, column values and transaction errors:
+  - The `sql` and `sql$` macros only expand tags that come from `@typesugar/sql`. Drizzle's and Kysely's `sql` tags were rewritten as ours in a project that also used this package. A file that uses `sql` without importing it no longer gets the import added.
+  - `Meta.dateOnly` writes back the day it read. A `Date` at local midnight, as `pg` returns for a `DATE` column, was written as the day before in time zones east of Greenwich.
+  - `Meta.boolean` reads MySQL `BIT(1)` zero and `"0"` as `false`.
+  - `Meta.nullable` writes NULL for `undefined`, so `@derive(Write)` accepts an omitted `Date | null` field.
+  - `@derive` accepts `Buffer` fields with current `@types/node`.
+  - When a rollback fails, `transact` throws the error that caused it, with the second one as `rollbackError`. A failed `BEGIN` is reported as itself, not as the failed rollback after it, and with `Transactor.fromConnection` it no longer rolls back a transaction that another call has open on the same connection.
+
+- 4aad43f: **Breaking, security:** an unchecked string or a parsed JSON value can no longer end up in the SQL text where a
+  name or a fragment is expected.
+
+  What to change:
+  - `select().join(table, on)` and `leftJoin`: `on` must be a fragment. Write
+    `` sql$`p.user_id = u.id` ``, or `Fragment.raw(text)` for text you control.
+  - An object shaped like a fragment (`{ segments, params }`) is no longer accepted as one anywhere:
+    a parsed JSON body could be one, and its text went into the SQL. Build fragments with `sql`,
+    `sql$` or `new Fragment(...)`.
+  - Names with quotes around them (`'"order"'`) throw in `select()`, `Fragment.set`, `inList` and the
+    other APIs that take a name. Pass `Fragment.ident("order")`, which `select()`, `inList`,
+    `inListTyped`, `executeWithKeys` and `withGeneratedKeys` now accept.
+  - `Fragment.ident(name, dialect)` is now `Fragment.ident(name)`. The name is quoted for the dialect
+    the query is rendered with, so it is right for MySQL without saying so.
+
+### Patch Changes
+
+- 981455c: **Breaking, for macro authors:** a macro definition must say its `module`, the package that exports the macro. Without one, a macro was known only by its name, so it also ran for a function of that name imported from another package. `globalRegistry.register` now throws for it, and a file that imports the macro package gets an error (TS9707) that names the macro. If the source already says it, the built macros file is from before that: delete it and build again.
+
+  The fix is in the macro's definition:
+
+  ```ts
+  defineExpressionMacro({
+    name: "myMacro",
+    module: "my-macros", // the package that exports myMacro
+    expand(ctx, call, args) { ... },
+  });
+  ```
+
+  For a project's own macros, the module is the `name` in the project's `package.json`. A labeled-block macro still has a `syntaxModule` instead.
+
+  The types ask for it too: `module` is required in every `define…Macro` call, in the options of `defineCustomDerive`, `defineCustomDeriveAst`, `defineFieldDerive` and `defineTypeFunctionDerive`, and as the last argument of `defineSyntaxMacro`, `defineRewrite` and `pipeline`. `registry.isImportScoped` is gone, since every macro now is.
+
+  The derives `Generic`, `Arbitrary`, `Read`, `Write`, `Codec` and `Meta` had no `module` and now do. They also say their `exportName`. On a derive this now means that a `/** @derive(Name) */` tag needs `Name`, or that export, imported by its name: an import of something else from the package, or `import * as`, doesn't turn the tag on. A derive that says no `exportName` works as before.
+
+  A package that defines one macro twice now gets the warning TS9704, which `tspc` counts as a failure. Until now the second definition was dropped without a word.
+
+  With `--cache`, a warning or error about a macro package that couldn't be used came back from the cache after the package had been fixed. It is no longer cached.
+
+- Updated dependencies [212dc86]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [efab3ab]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [bccf1db]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/core@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

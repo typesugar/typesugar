@@ -1,5 +1,95 @@
 # @typesugar/reflect
 
+## 0.3.0
+
+### Minor Changes
+
+- 4809b5a: **Breaking:** `@typesugar/typeclass`, `@typesugar/derive` and `@typesugar/reflect` no longer export macro definitions and macro-authoring helpers. Import these from `@typesugar/macros` instead:
+  - from `typeclass`: `typeclassAttribute`, `implAttribute`, `summonMacro`, `derivedMacro`, `extendMacro`, `tryExtractSumType`, `instanceVarName`, `registerHKTExpansion`
+  - from `derive`, functions: `createDerivedFunctionName`, `defineCustomDerive`, `defineCustomDeriveAst`, `defineFieldDerive`, `defineTypeFunctionDerive`, `genericDerive`, `showProduct`, `showSum`, `eqProduct`, `eqSum`, `ordProduct`, `hashProduct`, `deriveShowViaGeneric`, `deriveEqViaGeneric`, `registerGenericDerivation`, `stdTypeclass`, `getGenericDerivation`, `hasGenericDerivation`, `tryDeriveViaGeneric`, `clearDerivationCaches`, `makePrimitiveChecker`
+  - from `derive`, types: `SimpleFieldInfo`, `SimpleTypeInfo`, `Product`, `Sum`, `Field`, `Variant`, `Generic`, `Rep`, `GenericMeta`, `GenericDerivation`, `DerivationResult`, `TypeclassKey`
+  - from `reflect`: `reflectAttribute`, `typeInfoMacro`, `fieldNamesMacro`, `validatorMacro`
+
+  Importing one of the three packages no longer registers the built-in macros. A script that relied on that needs `import "@typesugar/macros"`. The transformer and the bundler plugins load them as before.
+
+  The functions, markers and types an application uses (`summon`, `implicit`, `derive`, `Eq`, `typeInfo`, `TypeInfo`, ...) are unchanged. Importing one no longer bundles the TypeScript compiler: an app that used `implicit` from `@typesugar/typeclass` was 3.9 MB minified, and its browser bundle failed to build.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 0286567: - **`typeInfo<T>()`, `fieldNames<T>()` and `@reflect` no longer list private members.**
+  `#private`, `private` and `protected` members and symbol keys are gone from `fields`, `methods`
+  and `fieldNames<T>()`.
+  - **`kind` changes for types that are not declarations.** `typeInfo<T>()` gives `"primitive"`,
+    `"union"`, `"intersection"`, `"tuple"` or `"function"` where it gave `"type"`, and `"array"` where
+    it gave `"interface"`. An enum member is `"enum"`; `typeof` a class or enum is `"type"`. A
+    primitive, array, tuple or enum has no fields and no methods, also as part of a union or a brand;
+    it listed the standard library's.
+  - **`@reflect` on a type alias describes the type the alias names.** An alias of an interface, class
+    or enum has that `kind`, a union or intersection lists its fields, and methods are in `methods`.
+  - **`@reflect` types a method as the type checker does.** An unannotated return type was `"void"`
+    and an unannotated parameter `"unknown"`; a return type `this` is now the class's name; a
+    parameter with a default is `optional`; a destructured parameter is named `__0`. An interface's
+    methods move from `fields` to `methods`, where nothing says that a method is optional.
+  - **`readonly` is the type checker's answer.** It ignored `-readonly`, `Readonly<T>` in a base,
+    `as const` and accessors, and was always `false` for `@reflect` on a type alias.
+  - A mapped type's member that can't be called is a field; it was missing. An optional one has the
+    mapped type's type, not the source's.
+  - Long types are written out, without `... 28 more ...`. A type guard's return type is its
+    predicate, `x is string`.
+  - Static methods are listed, with `isStatic: true`. A declaration's `extends` (names without type
+    arguments) and a union's `variants` are in the metadata.
+
+### Patch Changes
+
+- Updated dependencies [212dc86]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [efab3ab]
+- Updated dependencies [e3736dc]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [c79e079]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [bccf1db]
+  - @typesugar/macros@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

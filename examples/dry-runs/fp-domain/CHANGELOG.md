@@ -1,5 +1,106 @@
 # typesugar-example-dry-run-fp-domain
 
+## 0.0.5
+
+### Patch Changes
+
+- Updated dependencies [31771c6]
+- Updated dependencies [7f0d81f]
+- Updated dependencies [910025f]
+- Updated dependencies [4e23e7d]
+- Updated dependencies [3e35deb]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [60feef5]
+- Updated dependencies [194b964]
+- Updated dependencies [cbf9846]
+- Updated dependencies [f9925a4]
+- Updated dependencies [1c0158b]
+- Updated dependencies [e256d1b]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [208aedf]
+- Updated dependencies [c2a5970]
+- Updated dependencies [a2d56e4]
+- Updated dependencies [e3736dc]
+- Updated dependencies [a2919d8]
+- Updated dependencies [c3d6fd4]
+- Updated dependencies [890e508]
+- Updated dependencies [6d15cb8]
+- Updated dependencies [ec95ba9]
+- Updated dependencies [b52438e]
+- Updated dependencies [9160714]
+- Updated dependencies [4809b5a]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [37a72c3]
+- Updated dependencies [6012746]
+- Updated dependencies [60ea5cd]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [5e8f935]
+- Updated dependencies [c31f745]
+- Updated dependencies [13a3309]
+- Updated dependencies [84396d3]
+- Updated dependencies [0881a6e]
+- Updated dependencies [07bae76]
+- Updated dependencies [3ca6158]
+- Updated dependencies [7baf1dc]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [4a5ca7f]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [c79e079]
+- Updated dependencies [ed512e9]
+- Updated dependencies [3a72f2b]
+- Updated dependencies [eab2a5f]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [ad6f75f]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [f4740f7]
+- Updated dependencies [9410050]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [d058060]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+- Updated dependencies [90ae0bb]
+- Updated dependencies [9053698]
+- Updated dependencies [2329b8f]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [23e2753]
+- Updated dependencies [b76aa15]
+- Updated dependencies [ca2ec5d]
+- Updated dependencies [d1efc98]
+- Updated dependencies [ac73e75]
+  - @typesugar/transformer@0.5.0
+  - @typesugar/std@0.5.0
+  - @typesugar/contracts@0.4.0
+  - @typesugar/fp@0.5.0
+  - @typesugar/type-system@0.3.0
+  - @typesugar/codec@0.3.0
+  - @typesugar/collections@0.3.0
+  - @typesugar/derive@0.4.0
+  - @typesugar/reflect@0.3.0
+  - typesugar@0.5.0
+
 ## 0.0.4
 
 ### Patch Changes

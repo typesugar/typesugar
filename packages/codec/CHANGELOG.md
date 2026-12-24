@@ -1,5 +1,155 @@
 # @typesugar/codec
 
+## 0.3.0
+
+### Minor Changes
+
+- 194b964: Breaking: the JSON codec and `@codec` now refuse schemas, types and data they used to accept and get wrong.
+
+  `@codec` reports a compile error for:
+  - a field JSON can't give back: `Set`, `Map`, typed arrays, functions, objects with methods or getters, an `undefined` array item, and a `Date` or `bigint` inside an array, object or union. A field that is itself a `Date` or `bigint` still works.
+  - a `private` or `protected` field, which was written to the data. Make it public, or name it `#field` to leave it out.
+  - a broken evolution rule, such as `@since(5)` in a version 2 schema. These were found only when a codec was built.
+  - a file where a value called `<Name>Schema`, the constant it generates, is already in scope.
+
+  It now records the annotations of inherited fields, keeps fields whose names start with `__` (such as `__typename`), and marks a field optional when its type admits `undefined` or is `any` or `unknown`.
+
+  `decode` and `decodeAny` throw for data that isn't an object, a malformed `__v`, a missing required field, a `"date"` that isn't `YYYY-MM-DD` with an optional time, and a `"bigint"` that isn't a string of digits. An absent field with a `defaultValue` gets it. `encode` throws for a missing required field, and for a `"date"` or `"bigint"` field that holds anything else.
+
+  `validateSchema` also finds duplicate names, unknown field types, versions that aren't integers of at least 1, renames outside the versions that have the field, renames whose old field stays, defaults of the wrong type for a `date` or `bigint`, a field or old name `__v`, and a field name `__proto__`. A field that starts as a rename of a declared field no longer needs a `defaultValue`. `createJsonCodec` throws for a schema that breaks a rule or has the format `"binary"`.
+
+  In `@typesugar/codec/macros`, `readFieldMeta(member)` replaces `collectFieldMeta(declaration)`.
+
+- cbf9846: `@codec` reads a field's `@since(2)`, `@removed(3)`, `@renamed(3, "old")` and `@defaultValue("")`
+  from JSDoc tags too, on interface members and class fields, with the same result as the decorators.
+  `@codec 2`, `@codec v2`, `@codec {version: 2}`, `@codec({ version: V })` and other versions it can't read are now
+  errors, and `{ "version": 3 }` is read; before, all of them meant version 1. `@since 1.2.0` on a type is documentation.
+  A `format` that isn't the literal `"json"` or `"binary"`, such as `format: FORMAT` or `"json" as const`, is now an
+  error; before, it was ignored.
+  A field with two annotations of one kind, or a type with two `@codec`, is now an error; before, one of them was
+  silently used.
+
+  New `codecSchema<User>(2, { theme: DEFAULT_THEME })` generates a type's schema with defaults that aren't
+  literals, which TypeScript checks against the members' types.
+
+  An attribute macro can set `tagArgumentsAdvice`, which ends the error for an argument that its JSDoc tag can't pass.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 733ea6b: Decorators are retired (TS9232, a warning). They work as before, and `typesugar fix --code TS9232` rewrites them:
+
+  | Retired                                                                                                 | Write                                                                        |
+  | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+  | `@derive(Eq)`, `@impl("Eq<P>")`, `@typeclass`, `@opaque`, `@service` and every other one that has a tag | `/** @derive(Eq) */`                                                         |
+  | `@since(2)`, `@renamed(…)`, `@removed(…)` and `@defaultValue(…)` on a field of a codec                  | `/** @since(2) */`                                                           |
+  | `@mock`                                                                                                 | `const mockUsers = mock<Users>()`                                            |
+  | `@testCases([{ a: 1 }])`                                                                                | `testCases(test, [[1]])` after the function                                  |
+  | `@layer(Repo, { requires: [Db] })`                                                                      | `const live = layer<Repo, [Db]>(impl)`                                       |
+  | `@laws(…)`, `@verifyLaws(…)`                                                                            | `laws(instance, myLaws, { arbitrary })` in a test file; no automatic rewrite |
+
+  Most of these decorators were never valid TypeScript: `tsc` allows none on an interface, a type, a function or a `const`. A tag is valid everywhere. The old fix for TS1206 is gone, since TS9232 has the same one.
+
+  A macro of your own says how it is written with `form`: `"tag"`, `"decorator"` or `"retired"`. Without it, its decorator gets the warning only where TypeScript allows none.
+
+  Also fixed:
+  - An import that only a JSDoc tag uses under another name (`import { derive as d }`) is no longer reported as unused.
+  - `@typesugar/macros` and `@typesugar/transformer-core` no longer export `hasExtensionDecorator`. `decoratorMacro` of `@typesugar/core` tells what a decorator's name means.
+  - `@phantom` and the effect annotations of `@typesugar/type-system` find a decorator by the file's imports, not by its name.
+  - `@layer(Cache)` and `requires: [Cache]` find the file's own `interface Cache`. The browser's global `Cache` was taken for the service.
+
+### Patch Changes
+
+- f9925a4: Migrations no longer lose data when a version reuses a name from the version before it. Swapping two fields' names, shifting names along, renaming onto a removed field's name, and replacing a removed field with a new one of the same name all dropped or mixed up values, although `validateSchema` accepted the schema.
+
+  A field added after version 1 and renamed later now gets its default under its old name until the rename. It could overwrite, or be lost to, another field that used either name.
+
+  Also fixed: `fieldsAtVersion` gives a renamed field its old name for versions before the rename; an added field called `constructor` or `toString` gets its default; `build()` returns a schema that later `.field()` calls don't change; a malformed `bigint` error names the field; the binary codec keeps a string's leading byte-order mark.
+
+- e3736dc: Macros go by what the file imports, not by the written name.
+
+  `compileGen`, `@compiled`, `fusePipeline`, `@fused` and `specializeSchema` find effect's `Effect` and `Schema` under another name
+  (`import { Effect as Fx } from "effect"`), as a module (`import * as Effect from "effect/Effect"`) and through a file that passes them on. A module
+  of your own named `Effect` or `Schema` is left alone, and `compileGen` says so.
+
+  So do the macros that read the decorators of a declaration:
+  - **Codec's `@since`, `@removed`, `@renamed` and `@defaultValue`.** A project's own `@since(2)` no longer reaches the schema.
+  - **`@codec`.** Two of them under another name (`import { codec as c }`) are reported. Before, the schema was declared twice.
+  - **`@pure`, `@effect` and `@transition`** of `@typesugar/type-system` are found under another name, and a function of the project with one
+    of these names is left alone.
+
+  So does a name in `@derive(...)`. `@derive(Read)` and `@derive(Codec)` ran `@typesugar/sql`'s derive even where the file imports another
+  package's `Read` or `Codec`, or declares one. Now the import decides, and it may rename the derive:
+  `import type { Read as Row } from "@typesugar/sql"`, then `/** @derive(Row) */`. A derive of a package must be imported from that package, or
+  from a file or package that passes it on. If it isn't, the "Unknown derive" error gives the import and the `@derive(...)` to write.
+
+  A name that the file neither declares nor imports still means typesugar's.
+
+  `typesugarDecoratorName(checker, decorator)` and `deriveMacroAt(checker, name, declaration)` in `@typesugar/core` answer this for a macro of
+  your own. `hasExtensionDecorator` is gone from `@typesugar/macros` and `@typesugar/transformer-core`: it was true only for a class, which can't be
+  an extension.
+
+- b52438e: A name that the same file exports is now found where a macro looks a name up:
+  - `/** @impl Eq<Pt> */` on `derived<Eq<Pt>>()` no longer reports that the tag doesn't match when the
+    file exports `Pt`. The same goes for an exported alias of it and for a type in an exported namespace.
+  - An `@impl Eq<Pt>` instance in an exported namespace, beside its `Pt`, is now used. Until now `summon<Eq<geo.Pt>>()`
+    derived another one, and `===` on two of them stayed as it was. Code that relied on that changes, and a second
+    instance for the type is now an "Ambiguous" error.
+  - `@layer(Out, { requires: [Clock] })` finds the layer of an exported `Clock` whose tag is a `GenericTag<Clock>`.
+  - An inherited field's `@defaultValue(NONE)` with `export const NONE` in the same file is no longer
+    refused with "can't be copied here".
+
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [ac73e75]
+  - @typesugar/core@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes
