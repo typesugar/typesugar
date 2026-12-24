@@ -232,6 +232,21 @@ export const f = (x: number, o: { n: number }) => match(x).case(n).if(${guard}).
     ).toEqual([]);
   });
 
+  it("is not about a constant that has no value yet", () => {
+    const MATCH = `match(x).case({ n: LIMIT }).then(1).else(0)`;
+    const LIMIT = "const LIMIT = 3;";
+    const inF = (body: string) => `export function f(x: { n: number }) { ${body} }`;
+    expect(warned(inF(`${LIMIT} return ${MATCH};`))).toEqual(["LIMIT"]);
+    expect(warned(inF(`const r = ${MATCH}; ${LIMIT} return r + LIMIT;`))).toEqual([]);
+    // A function is called later, when it has one.
+    expect(warned(`${inF(`return ${MATCH};`)}\n${LIMIT}`)).toEqual(["LIMIT"]);
+    // The cases of a switch are one scope.
+    const inSwitch = (first: string, second: string) =>
+      inF(`switch (x.n) { case 1: ${first} default: ${second} }`);
+    expect(warned(inSwitch(`${LIMIT} return LIMIT;`, `return ${MATCH};`))).toEqual([]);
+    expect(warned(inSwitch(`${LIMIT} return ${MATCH};`, `return 0;`))).toEqual(["LIMIT"]);
+  });
+
   it("leaves what is compared alone: an enum member, a field of an object, _", () => {
     expect(
       warned(arm("Role.Admin", `import { Role } from "./__match_constants.js";\nconst _ = 1;`))
@@ -293,6 +308,25 @@ describe("TS9231 in a match: switch", () => {
     expect(warned(inSwitch("{ role: ADMIN }", "{ role: number }"))).toEqual([]);
   });
 
+  it("says nothing about a constant that another case declares", () => {
+    const label = "{ kind: 1, n: total }";
+    for (const rest of [
+      "default: const total = 0; return total;",
+      "case { kind: 2 }: const total = 0; return total;\n    default: return 0;",
+    ]) {
+      expect(warned(inSwitch(label, "{ kind: number; n: number }", rest)), rest).toEqual([]);
+    }
+    expect(warned(`const total = 0;\n${inSwitch(label)}`)).toEqual(["total"]);
+  });
+
+  it("knows what an extractor takes out", () => {
+    const IMPORT = `import { Some, None, type Option } from "@typesugar/fp";\n`;
+    const of = (label: string, type: string) => warned(IMPORT + inSwitch(label, type));
+    expect(of("Some(ADMIN)", "Option<string>")).toEqual(["ADMIN"]);
+    expect(of("Some(ADMIN)", "Option<number>")).toEqual([]);
+    expect(of("{ o: None }", "{ o: Option<string> }")).toEqual([]);
+  });
+
   it.each([
     ["{ role: ADMIN }", "case { role: v } && v === ADMIN:"],
     ["{ role: ADMIN, n: ONE }", "case { role: v, n: v2 } && v === ADMIN && v2 === ONE:"],
@@ -327,7 +361,8 @@ describe("TS9231 in a match: switch", () => {
       diagnose(HEADER + inSwitch("{ role: ADMIN }", "{ role: string }", rest)).find(
         (d) => d.code === 9231
       )!.message;
-    const NEEDED = "An arm with a guard covers no value, so this match may need a default:";
+    const NEEDED =
+      "An arm with a guard covers no value, so this match may need a default: that doesn't throw";
     expect(help("")).toContain(NEEDED);
     expect(help(`default: throw new Error("no");`)).toContain(NEEDED);
     expect(help("default: return 0;")).not.toContain("may need");

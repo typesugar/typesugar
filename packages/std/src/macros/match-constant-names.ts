@@ -49,7 +49,7 @@ const CHAIN = {
 const SWITCH: typeof CHAIN = {
   value: (literal) => `case { field: ${literal} }:`,
   guard: (name, constant) => `case { field: ${name} } && ${name} === ${constant}:`,
-  rest: "a default:",
+  rest: "a default: that doesn't throw",
 };
 
 interface MatchNames {
@@ -247,8 +247,7 @@ const ONE_VALUE =
  * The `const` that `id` names, when it holds one known value, and that value's
  * type. Read from the declaration the name resolves to in scope (through an
  * import too): its type, or its initializer's, since `const MAX: number = 10`
- * doesn't say it. `const n: "a" | "b"` narrowed to `"a"` is no constant. Nor is
- * a `const` in its own initializer, which has no value yet.
+ * doesn't say it. `const n: "a" | "b"` narrowed to `"a"` is no constant.
  */
 function constantNamed(
   checker: ts.TypeChecker,
@@ -268,12 +267,30 @@ function constantNamed(
   const variable = ts.isBindingElement(declaration)
     ? ts.walkUpBindingElementsAndPatterns(declaration)
     : declaration;
-  if (ts.findAncestor(id, (n) => n === variable)) return undefined;
+  if (!hasValueAt(variable, id)) return undefined;
   const type = checker.getTypeOfSymbol(symbol);
   if (type.flags & ONE_VALUE) return { symbol, type };
   if (declaration !== variable || !variable.initializer) return undefined;
   const value = checker.getTypeAtLocation(withoutCasts(variable.initializer));
   return value.flags & ONE_VALUE ? { symbol, type: value } : undefined;
+}
+
+/**
+ * Does `variable` have its value where `id` is written? Not in its own initializer,
+ * and not above it, unless `id` is in a function, which is called later. The cases
+ * of a switch are one scope, but a case doesn't run another case's declarations.
+ */
+function hasValueAt(
+  variable: ts.VariableDeclaration | ts.ParameterDeclaration,
+  id: ts.Identifier
+): boolean {
+  const isInside = (node: ts.Node): boolean => !!ts.findAncestor(id, (n) => n === node);
+  if (isInside(variable)) return false;
+  const scope = variable.parent.parent.parent;
+  if (ts.isCaseOrDefaultClause(scope) && !isInside(scope)) return false;
+  const functionOf = (node: ts.Node) =>
+    ts.findAncestor(node, (n) => ts.isFunctionLike(n) || ts.isSourceFile(n));
+  return variable.end <= id.pos || functionOf(variable) !== functionOf(id);
 }
 
 /** The expression inside parentheses and casts, which can say less of its value. */
