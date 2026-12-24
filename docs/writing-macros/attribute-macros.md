@@ -18,6 +18,7 @@ import * as ts from "typescript";
 globalRegistry.register(
   defineAttributeMacro({
     name: "myMacro",
+    module: "my-macros",
     validTargets: ["class"], // required: where the decorator may appear
     expand(ctx, decorator, target, args) {
       // decorator: the @myMacro(...) node
@@ -69,6 +70,7 @@ function logStatement(ctx: MacroContext, text: string): ts.Statement {
 globalRegistry.register(
   defineAttributeMacro({
     name: "logged",
+    module: "my-macros",
     validTargets: ["method"],
     expand(ctx, decorator, target) {
       if (!ts.isMethodDeclaration(target) || !target.body) {
@@ -141,6 +143,7 @@ import { quoteStatements, ident } from "@typesugar/macros";
 globalRegistry.register(
   defineAttributeMacro({
     name: "singleton",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target) || !target.name) {
@@ -242,6 +245,7 @@ after it:
 globalRegistry.register(
   defineAttributeMacro({
     name: "withFactory",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target) || !target.name) {
@@ -299,6 +303,7 @@ Add methods to a class:
 globalRegistry.register(
   defineAttributeMacro({
     name: "addToString",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target)) return target;
@@ -340,6 +345,7 @@ to say which must run first:
 globalRegistry.register(
   defineAttributeMacro({
     name: "dependent",
+    module: "my-macros",
     validTargets: ["class"],
     expandAfter: ["prerequisite"], // @prerequisite expands before @dependent
     expand(ctx, decorator, target) {
@@ -361,6 +367,7 @@ class's property names:
 globalRegistry.register(
   defineAttributeMacro({
     name: "fieldList",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target) || !target.name) return target;
@@ -407,6 +414,7 @@ Report errors and return the original:
 globalRegistry.register(
   defineAttributeMacro({
     name: "requireClass",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target)) {

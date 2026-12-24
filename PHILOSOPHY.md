@@ -857,12 +857,14 @@ Four macro categories with type-safe definition helpers:
 // Expression macro
 const myMacro = defineExpressionMacro({
   name: "myMacro",
+  module: "my-macros",
   expand(ctx, callExpr, args) { ... },
 });
 
 // Tagged template macro (first-class, not shoehorned through expression macros)
 const sql = defineTaggedTemplateMacro({
   name: "sql",
+  module: "my-macros",
   validate(ctx, node) { ... },  // optional compile-time validation
   expand(ctx, node) { ... },
 });
@@ -870,12 +872,14 @@ const sql = defineTaggedTemplateMacro({
 // Derive macro
 const Eq = defineDeriveMacro({
   name: "Eq",
+  module: "my-macros",
   expand(ctx, target, typeInfo) { ... },
 });
 
 // Attribute macro
 const reflect = defineAttributeMacro({
   name: "reflect",
+  module: "my-macros",
   validTargets: ["class"],
   expand(ctx, decorator, target, args) { ... },
 });

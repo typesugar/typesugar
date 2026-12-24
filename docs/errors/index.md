@@ -120,6 +120,7 @@ compiler.
 | [TS9703](./TS9703.md) *(reserved)* | Error | `Ambiguous resolution: both '{source1}' and '{source2}' provide '{symbol}'` |
 | [TS9704](./TS9704.md) | Warning | `macro package '{package}' could not be resolved or loaded; its macros will not be expanded` |
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
+| [TS9707](./TS9707.md) | Warning | ``macro package '{package}' defines {macros} without a `module`, so an import of that name from any other package is taken for the macro too`` |
 
 ## Operators
 

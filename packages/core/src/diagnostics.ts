@@ -1684,6 +1684,31 @@ To turn the warning off for a project, set \`requiredGuard: "off"\` in typesugar
   seeAlso: "https://typesugar.org/errors/TS9705",
 };
 
+export const TS9707: DiagnosticDescriptor = {
+  code: 9707,
+  severity: "warning",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "macro package '{package}' defines {macros} without a `module`, so an import of that name from any other package is taken for the macro too",
+  explanation: `A file's imports decide what its names mean. A macro definition without a \`module\`
+doesn't say which import it belongs to, so typesugar can match it only by its name: in a
+file that imports another package's function of that name, the macro runs instead.
+
+The definition is in the macro package, so its author fixes it, with the package that
+exports the macro's name:
+
+  export const myMacro = defineExpressionMacro({
+    name: "myMacro",
+    module: "my-macros",
+    expand(ctx, call, args) { ... },
+  });
+
+If the name is exported under another name, say that too: \`exportName\`.
+
+The warning is on one import of the package: the first that the build comes to.`,
+  seeAlso: "https://typesugar.org/errors/TS9707",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -1963,6 +1988,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9703, TS9703],
   [9704, TS9704],
   [9705, TS9705],
+  [9707, TS9707],
 
   // Operator System (9800-9899)
   [9800, TS9800],

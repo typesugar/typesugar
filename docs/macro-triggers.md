@@ -143,6 +143,7 @@ Built-in derives (Eq, Ord, Show, Clone, etc.) are registered via `registerTypecl
 ```typescript
 defineDeriveMacro({
   name: "TypeGuard",
+  module: "my-macros",
   expand(ctx, target, typeInfo) {
     // typeInfo contains: name, fields, kind, variants (for sum types), etc.
     const code = `export function is${typeInfo.name}(x: unknown): x is ${typeInfo.name} { ... }`;
@@ -372,6 +373,7 @@ Built-in derives (Eq, Ord, Show, Clone, etc.) are registered via `registerTypecl
 ```typescript
 defineDeriveMacro({
   name: "TypeGuard",
+  module: "my-macros",
   expand(ctx, target, typeInfo) {
     // typeInfo contains: name, fields, kind, variants (for sum types), etc.
     const code = `export function is${typeInfo.name}(x: unknown): x is ${typeInfo.name} { ... }`;

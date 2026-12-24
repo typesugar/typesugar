@@ -10,7 +10,7 @@ import * as os from "os";
 import * as path from "path";
 import { createRequire } from "module";
 import * as ts from "typescript";
-import { config, globalRegistry, TS9704 } from "@typesugar/core";
+import { config, globalRegistry, TS9704, TS9707 } from "@typesugar/core";
 import tsPatchEntry from "../src/index.js";
 import {
   loadMacroPackagesFromFile,
@@ -20,7 +20,7 @@ import {
 
 const PKG = "@typesugar/fixture-installed-later";
 
-function install(tmpDir: string): void {
+function install(tmpDir: string, module = `module: "${PKG}", `): void {
   const pkgDir = path.join(tmpDir, "node_modules", ...PKG.split("/"));
   fs.mkdirSync(pkgDir, { recursive: true });
   fs.writeFileSync(
@@ -30,7 +30,7 @@ function install(tmpDir: string): void {
   fs.writeFileSync(
     path.join(pkgDir, "macros.js"),
     `module.exports.__typesugar_macros__ = [{ kind: "expression", name: "laterAnswer", ` +
-      `module: ${JSON.stringify(PKG)}, description: "", expand: (_c, call) => call }];`
+      `${module}description: "", expand: (_c, call) => call }];`
   );
 }
 
@@ -86,11 +86,20 @@ describe("a macro package installed while the host runs", () => {
   });
 });
 
-describe("the warning for a macro package that could not be loaded", () => {
-  it("is reported as TS9704, not the internal-error code TS9999", () => {
-    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-ts9704-")));
+describe("the warning for a macro package", () => {
+  it.each([
+    ["that could not be loaded", TS9704, "could not be resolved", () => {}],
+    [
+      "whose macro has no module",
+      TS9707,
+      "defines 'laterAnswer' without a `module`",
+      (dir: string) => install(dir, ""),
+    ],
+  ])("%s has its code, not the internal error's", (_name, descriptor, text, setUp) => {
+    const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-ts970x-")));
     try {
       resetLoadedPackages();
+      setUp(tmpDir);
       const mainPath = path.join(tmpDir, "main.ts");
       fs.writeFileSync(mainPath, `import { laterAnswer } from "${PKG}";\nexport const x = 1;\n`);
       const program = ts.createProgram([mainPath], {
@@ -109,9 +118,9 @@ describe("the warning for a macro package that could not be loaded", () => {
         before: [factory],
       });
       const warning = added.find((d) =>
-        ts.flattenDiagnosticMessageText(d.messageText, " ").includes("could not be resolved")
+        ts.flattenDiagnosticMessageText(d.messageText, " ").includes(text)
       );
-      expect(warning?.code).toBe(TS9704.code);
+      expect(warning?.code).toBe(descriptor.code);
       expect(warning?.category).toBe(ts.DiagnosticCategory.Warning);
     } finally {
       resetLoadedPackages();

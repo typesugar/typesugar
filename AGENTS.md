@@ -245,7 +245,7 @@ If you add a new `@typesugar/*` package with runtime exports:
 | Inline a method body           | `inlineMethod(ctx, method, callArgs)`                                    | `packages/macros/src/specialize.ts`                       |
 | Define an expression macro     | `defineExpressionMacro({ name, module, expand })` (returns it)           | `packages/core/src/registry.ts`                           |
 | Define an attribute macro      | `defineAttributeMacro({ name, module, validTargets, expand })`           | `packages/core/src/registry.ts`                           |
-| Define a derive macro          | `defineDeriveMacro({ name, expand })`                                    | `packages/core/src/registry.ts`                           |
+| Define a derive macro          | `defineDeriveMacro({ name, module, expand })`                            | `packages/core/src/registry.ts`                           |
 | Register macros                | `globalRegistry.register(m)`, `registerMacros(globalRegistry, ...ms)`    | `packages/core/src/registry.ts`                           |
 | Build AST nodes                | `ctx.factory.create*` (`ts.factory`)                                     | TypeScript API                                            |
 | Create AST from code string    | `ctx.parseExpression(code)` — exception list only, see CLAUDE.md         | `packages/core/src/context.ts`                            |

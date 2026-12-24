@@ -60,6 +60,7 @@ import * as ts from "typescript";
 globalRegistry.register(
   defineExpressionMacro({
     name: "check",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       const [condition, message] = args;
       if (!condition) {
@@ -148,6 +149,7 @@ import { quote } from "@typesugar/macros";
 globalRegistry.register(
   defineExpressionMacro({
     name: "check",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       const [condition, message] = args;
       if (!condition) {
@@ -170,6 +172,7 @@ This produces the same output as the factory version. See [Quasiquoting](./quasi
 globalRegistry.register(
   defineExpressionMacro({
     name: "example",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       // Check argument count first
       if (args.length < 2) {
@@ -207,6 +210,7 @@ Use the type checker for conditional behavior:
 globalRegistry.register(
   defineExpressionMacro({
     name: "stringify",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       const arg = args[0];
       if (!arg) {
@@ -245,6 +249,7 @@ object such as `{ kind: "number", value: 42 }` or `{ kind: "error", message }`, 
 globalRegistry.register(
   defineExpressionMacro({
     name: "constant",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       const arg = args[0];
       if (!arg || !ctx.isComptime(arg)) {
@@ -287,6 +292,7 @@ Always handle edge cases gracefully:
 globalRegistry.register(
   defineExpressionMacro({
     name: "safe",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       // Check arguments
       if (args.length === 0) {
@@ -317,6 +323,7 @@ better still:
 globalRegistry.register(
   defineExpressionMacro({
     name: "swap",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       const [a, b] = args;
       if (!a || !b || !ts.isIdentifier(a) || !ts.isIdentifier(b)) {
