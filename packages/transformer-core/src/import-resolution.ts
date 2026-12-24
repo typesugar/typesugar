@@ -17,6 +17,7 @@ import {
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
   packageNameOfFile,
+  packageOfSpecifier,
   cloneNodeDeep,
   isProjectSource,
 } from "@typesugar/core";
@@ -368,7 +369,13 @@ export function runsReexportingFile(
   }
   const ownMacros = new Set<string>();
   for (const m of globalRegistry.getAll()) {
-    if (m.module === own) ownMacros.add(m.exportName ?? m.name);
+    if (m.kind === "labeled-block") {
+      // A label macro is exported by its labels, from its syntax module.
+      if (!m.syntaxModule || packageOfSpecifier(m.syntaxModule) !== own) continue;
+      for (const label of [m.label].flat()) ownMacros.add(label);
+    } else if (m.module === own) {
+      ownMacros.add(m.exportName ?? m.name);
+    }
   }
   return !typeChecker
     .getExportsOfModule(module)

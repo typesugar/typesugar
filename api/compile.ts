@@ -6,8 +6,10 @@ import { AMBIENT_DECLARATIONS } from "./playground-declarations.js";
 import {
   registerTypeRewriteProvider,
   globalRegistry,
+  packageOfSpecifier,
   type ConstructorRewrite,
   type ErasedReads,
+  type MacroDefinition,
   type MethodInlinePattern,
 } from "@typesugar/core";
 import { survivingMemberDiagnostics } from "@typesugar/transformer-core";
@@ -93,13 +95,18 @@ const EXPECTED_MACROS: ReadonlyArray<{ name: string; from: string }> = [
 
 {
   // Macros are identified by (module, name): `assert` from @typesugar/testing
-  // and from @typesugar/validate are two different macros. `from: "typesugar"`
-  // (the umbrella) accepts any @typesugar/* module, as imports from it do.
+  // and from @typesugar/validate are two different macros. A label macro names
+  // the module of its labels instead, a subpath of the package. `from:
+  // "typesugar"` (the umbrella) accepts any @typesugar/* package, as imports
+  // from it do.
   const all = globalRegistry.getAll();
-  const provides = (module: string | undefined, from: string) =>
-    module === from || (from === "typesugar" && !!module?.startsWith("@typesugar/"));
+  const provides = (macro: MacroDefinition, from: string) => {
+    const module = macro.kind === "labeled-block" ? macro.syntaxModule : macro.module;
+    const owner = module && packageOfSpecifier(module);
+    return owner === from || (from === "typesugar" && !!owner?.startsWith("@typesugar/"));
+  };
   const missing = EXPECTED_MACROS.filter(
-    (e) => !all.some((m) => m.name === e.name && provides(m.module, e.from))
+    (e) => !all.some((m) => m.name === e.name && provides(m, e.from))
   );
   if (missing.length > 0) {
     const list = missing.map((m) => `  - ${m.name} (from ${m.from})`).join("\n");
