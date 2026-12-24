@@ -30,3 +30,4 @@ Also fixed:
 - An import that only a JSDoc tag uses under another name (`import { derive as d }`) is no longer reported as unused.
 - `@typesugar/macros` and `@typesugar/transformer-core` no longer export `hasExtensionDecorator`. `decoratorMacro` of `@typesugar/core` tells what a decorator's name means.
 - `@phantom` and the effect annotations of `@typesugar/type-system` find a decorator by the file's imports, not by its name.
+- `@layer(Cache)` and `requires: [Cache]` find the file's own `interface Cache`. The browser's global `Cache` was taken for the service.
