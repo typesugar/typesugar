@@ -78,14 +78,15 @@ export function checkerKey(options: ts.CompilerOptions, wanted: unknown): string
 function open(program: ts.Program): ts.TypeChecker | string {
   const { configFilePath } = program.getCompilerOptions();
   if (typeof configFilePath !== "string") return "there is no tsconfig.json";
-  const typescript = runnableTypeScript(configFilePath);
+  const configFile = path.resolve(configFilePath);
+  const typescript = runnableTypeScript(configFile);
   if (typeof typescript === "string") {
     return `it needs TypeScript 7.1 or later, and the project has ${typescript}`;
   }
-  const api = startApi(typescript, path.dirname(path.resolve(configFilePath)));
+  const api = startApi(typescript, path.dirname(configFile));
   if (typeof api === "string") return `the project has ${api}`;
   try {
-    const program7 = openProgram(program, configFilePath, api);
+    const program7 = openProgram(program, configFile, api);
     if (typeof program7 === "string") return `with TypeScript ${api.version}, ${program7}`;
     const failures = new Failures(api.version, () => stopApi(api));
     const checker = createChecker(program, api, program7, failures);

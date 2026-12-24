@@ -555,6 +555,30 @@ export const eqRow = derived<Eq<Row>>();
     expect(code).toContain("=> a.id === b.id,");
   });
 
+  it.each([
+    ["with a file that can hold JSX", { "view.tsx": `export const view = <p />;\n` }],
+    ["without one", {}],
+  ])("opens a project whose JSX imports its runtime, %s", (_, views: Record<string, string>) => {
+    const main = `import "typesugar/required";
+import { derived, type Eq } from "typesugar";
+export const eqShared = derived<Eq<Shared>>();
+`;
+    const dir = makeProject({ "main.ts": main, ...views }, { jsx: "react-jsx" });
+    const react = path.join(dir, "node_modules/react");
+    fs.mkdirSync(react);
+    fs.writeFileSync(path.join(react, "package.json"), `{ "name": "react" }`);
+    fs.writeFileSync(
+      path.join(react, "jsx-runtime.d.ts"),
+      `declare global { interface Shared { id: number } }
+export namespace JSX { interface IntrinsicElements { p: {} } }
+`
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { code } = pipelineOf(dir).transform(path.join(dir, "src/main.ts"));
+    expect(warn).not.toHaveBeenCalled();
+    expect(code).toContain("=> a.id === b.id,");
+  });
+
   it("asks TypeScript 6 where TypeScript 7 loads a file more", () => {
     const main = withGlobals(
       `, "typesVersions": { ">=7": { "*": ["seven/*"] } }`,

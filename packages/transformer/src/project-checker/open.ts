@@ -5,7 +5,7 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isProjectSource } from "@typesugar/core";
+import { isProjectSource, isSyntheticNode } from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
@@ -27,8 +27,8 @@ export function openProgram(
     readDisk(file.fileName) === file.text ? [] : [[file.fileName, file.text]]
   );
   const fileSystem = api.fs.createFileSystemLayer(rewritten);
-  const open = (moduleResolver?: Sync.ModuleResolver) => {
-    const rootFiles = [...program.getRootFileNames()];
+  const open = (moduleResolver?: Sync.ModuleResolver, added: Iterable<ts.SourceFile> = []) => {
+    const rootFiles = [...program.getRootFileNames(), ...[...added].map((file) => file.fileName)];
     const created = { rootFiles, compilerOptions: options, options: { moduleResolver } };
     const snapshot = server.createSnapshot({ createPrograms: [created], fileSystem });
     return snapshot.operation.createdPrograms[0] as Sync.Program;
@@ -37,11 +37,19 @@ export function openProgram(
   let program7 = open();
   let notLoaded = notLoadedBy(program7, program);
   const entries = otherResolutions(program, program7, notLoaded, api);
+  let resolver: Sync.ModuleResolver | undefined;
   if (entries.length > 0) {
     // Under node16, typesugar also finds an import without its extension, as a bundler
     // would. 7 is told where those lead, and finds the others itself.
     const moduleResolutions = { fallback: "resolve" as const, entries };
-    program7 = open(server.createModuleResolver(options, { moduleResolutions }));
+    resolver = server.createModuleResolver(options, { moduleResolutions });
+    program7 = open(resolver);
+    notLoaded = notLoadedBy(program7, program);
+  }
+  if (notLoaded.size > 0 && ![...notLoaded].some(isSecondCopy)) {
+    // Typesugar has every file import the JSX runtime, 7 only those that can hold JSX. In a
+    // project without one, 7 still has to know what the runtime's types declare globally.
+    program7 = open(resolver, notLoaded);
     notLoaded = notLoadedBy(program7, program);
   }
   const [missing] = notLoaded;
@@ -64,6 +72,10 @@ function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.Source
   const names = new Set<string>(program7.getSourceFileNames().map(canonical));
   return new Set(program.getSourceFiles().filter((file) => !names.has(canonical(file.fileName))));
 }
+
+/** Of a package installed twice, 7 loads one copy, and typesugar has both in its program. */
+const isSecondCopy = (file: ts.SourceFile): boolean =>
+  (file as unknown as { redirectInfo?: unknown }).redirectInfo !== undefined;
 
 /** The files whose macros are expanded, and declarations outside `node_modules`: `F<A>` is rewritten there too. */
 const mayBeRewritten = (program: ts.Program): ts.SourceFile[] =>
@@ -119,11 +131,19 @@ function otherResolutions(
   return [...others.values()];
 }
 
-/** The modules a file imports, or adds declarations to (`declare module "./other"`). */
+/**
+ * The modules a file imports, or adds declarations to (`declare module "./other"`). Without the
+ * JSX runtime where the file can't hold JSX: TypeScript 6 adds that import to every module.
+ */
 function moduleNamesOf(file: ts.SourceFile): ts.StringLiteralLike[] {
   const { imports, moduleAugmentations } = file as unknown as {
     imports: readonly ts.StringLiteralLike[];
     moduleAugmentations: readonly (ts.StringLiteral | ts.Identifier)[];
   };
-  return [...imports, ...moduleAugmentations.filter(ts.isStringLiteral)];
+  const { languageVariant } = file as unknown as { languageVariant: ts.LanguageVariant };
+  const written =
+    languageVariant === ts.LanguageVariant.JSX
+      ? imports
+      : imports.filter((specifier) => !isSyntheticNode(specifier));
+  return [...written, ...moduleAugmentations.filter(ts.isStringLiteral)];
 }
