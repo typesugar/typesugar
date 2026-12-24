@@ -864,7 +864,8 @@ that fallback is deprecated.
 
 The instance declared for the value's own type wins, wherever it is declared: for a `Point` value, an imported
 `Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same fields. A type with no instance of its own is served by one
-for a type with exactly the same fields, as [a field of a derive](./derive.md#which-instance-a-field-uses) is.
+for a type with exactly the same fields, all the way down, whatever the types are called. A class is served only by its own.
+[Which instance a field uses](./derive.md#which-instance-a-field-uses) has the details, which are the same here.
 
 Any other instance could leave part of the value out, so using it is [TS9001](../errors/TS9001.md), and a note names it:
 

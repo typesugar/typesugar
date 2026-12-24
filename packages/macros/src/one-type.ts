@@ -11,13 +11,14 @@ import * as ts from "typescript";
  * it does. The two can be assigned to each other, which says less: a `Memo`
  * can be passed to an `Eq<Note>`, which then never compares its optional `by`.
  *
- * An instance serves its own type, and one with exactly the same fields
- * ({@link difference}); for one generic, the same goes for its arguments. A
- * value can also have a type that nobody declared, and is served by an
+ * An instance serves every value of its own type, which is any type with the
+ * same fields, all the way down ({@link isOneType}); a class is itself only.
+ * A value can also have a type that nobody declared, and is served by an
  * instance that reads all of it:
  * - a primitive has no parts (an enum or a branded string for `number`, `string`);
  * - a union's instance reads each of its members;
- * - what a literal holds is known ({@link isReadWhole}).
+ * - what a literal holds is known: nobody wrote `{ text: string }` for
+ *   `{ text: "a" }`, so that value has no `by`, and an `Eq<Memo>` reads all of it.
  *
  * `isBuiltin` types have many methods, and which one differs says nothing.
  */
@@ -26,58 +27,41 @@ export function whyNotServed(
   type: ts.Type,
   own: ts.Type,
   isBuiltin: (type: ts.Type) => boolean = () => false,
-  depth = 0
+  within?: TypeComparison
 ): (() => string) | undefined {
-  if (isOneType(checker, type, own)) return undefined;
+  const state = within ?? newComparison();
+  if (isOneType(checker, type, own, state)) return undefined;
+  if (state.left <= 0) return () => "is too big to compare";
   const isAnother = () => "is another type";
-  if (depth > 10 || (type.flags | own.flags) & ts.TypeFlags.Any) return isAnother;
+  const isAny = (t: ts.Type) => (t.flags & ts.TypeFlags.Any) !== 0;
+  if (isAny(type) || isAny(own)) return isAnother;
   // Inside another type this can be so (`Unit<"km">` for `Unit<"m">`); else
   // only when `own` is a generic's bare name, `Box`, and stands for its default.
   if (!checker.isTypeAssignableTo(type, own) || !checker.isTypeAssignableTo(own, type)) {
-    return (!depth && !isBuiltin(type) && difference(checker, type, own)) || isAnother;
+    return (!within && !isBuiltin(type) && difference(checker, type, own)) || isAnother;
   }
   if (isPrimitive(type)) return undefined;
-  const pairs = argumentPairs(checker, type, own);
-  for (const [mine, theirs] of pairs ?? []) {
-    const inside = whyNotServed(checker, mine, theirs, isBuiltin, depth + 1);
-    if (inside) return () => `holds ${checker.typeToString(theirs)}, which ${inside()}`;
+  // Met again inside itself, the pair is served if everything else in it is.
+  state.pairs.push([type, own]);
+  try {
+    const inside = (t: ts.Type, u: ts.Type) => whyNotServed(checker, t, u, undefined, state);
+    const pairs = argumentPairs(checker, type, own);
+    for (const [mine, theirs] of pairs ?? []) {
+      const why = inside(mine, theirs);
+      if (why) return () => `holds ${checker.typeToString(theirs)}, which ${why()}`;
+    }
+    if (pairs) return undefined;
+    if (own.isUnion()) {
+      const members = type.isUnion() ? type.types : [type];
+      if (members.every((t) => own.types.some((u) => !inside(t, u)))) return undefined;
+    }
+    const isRead = (t: ts.Type, u: ts.Type) => isAny(t) || isAny(u) || !inside(t, u);
+    const why = difference(checker, type, own, state, isFromLiteral(type) ? isRead : undefined);
+    if (state.left <= 0) return () => "is too big to compare";
+    return why && isBuiltin(type) ? isAnother : why;
+  } finally {
+    state.pairs.pop();
   }
-  if (pairs || isReadWhole(checker, type, own, depth)) return undefined;
-  const why = difference(checker, type, own);
-  return why && isBuiltin(type) ? isAnother : why;
-}
-
-/**
- * Does an instance for `own` read all of a value whose type comes from a
- * literal, or is a member of the union `own`? Nobody wrote `{ text: string }`
- * for `{ text: "a" }`: that value has no `by`, so an `Eq<Memo>` reads all of it.
- */
-function isReadWhole(checker: ts.TypeChecker, type: ts.Type, own: ts.Type, depth: number): boolean {
-  const isRead = (t: ts.Type, u: ts.Type) => !whyNotServed(checker, t, u, undefined, depth + 1);
-  if (own.isUnion()) {
-    const members = type.isUnion() ? type.types : [type];
-    return members.every((t) => own.types.some((u) => isRead(t, u)));
-  }
-  if (isFunctionType(type)) {
-    const { Function: fn, Method } = ts.SymbolFlags;
-    const isValue = ((type.symbol?.flags ?? 0) & (fn | Method)) !== 0;
-    return isValue && isFunctionType(own) && type.getProperties().length === 0;
-  }
-  const theirs = isFromLiteral(type) ? fieldsOf(own) : undefined;
-  if (!theirs) return false;
-  const isAny = (t: ts.Type) => (t.flags & ts.TypeFlags.Any) !== 0;
-  const isPartRead = (t: ts.Type, u: ts.Type | undefined) =>
-    u !== undefined && (isAny(t) || isAny(u) || isRead(t, u));
-  const indexes = checker.getIndexInfosOfType(own);
-  return (
-    type.getProperties().every((p) => {
-      const q = theirs.get(p.escapedName);
-      return isPartRead(checker.getTypeOfSymbol(p), q && checker.getTypeOfSymbol(q));
-    }) &&
-    checker
-      .getIndexInfosOfType(type)
-      .every((i) => isPartRead(i.type, indexes.find((o) => o.keyType === i.keyType)?.type))
-  );
 }
 
 /** Is `t` the type of an object literal, or made from one (`Object.freeze({ … })`)? */
@@ -136,43 +120,70 @@ interface TypeComparison {
   left: number;
 }
 
+const newComparison = (): TypeComparison => ({ pairs: [], left: 10_000 });
+
 /**
- * Are `a` and `b` one type? An interface or a class is its declaration
- * (CLAUDE.md: identity, not names), with arguments that are one type too. A
- * type without a declaration of its own (a union, an intersection, a literal,
- * a mapped type such as `Readonly<Point>`), whatever aliases name it, is its
- * parts. No after 10,000 comparisons, or 50 inside one another: such a type
- * can go on for ever.
+ * Are `a` and `b` one type? They are when they have the same fields (or
+ * members, or elements), and those are one type each: it doesn't matter how a
+ * type is written, or what it is called. A class is itself only: see
+ * {@link difference}. No after 10,000 comparisons, or 50 inside one another,
+ * and `state.left` is 0 then: such a type can go on for ever.
  */
 export function isOneType(
   checker: ts.TypeChecker,
   a: ts.Type,
   b: ts.Type,
-  state: TypeComparison = { pairs: [], left: 10_000 }
+  state = newComparison()
 ): boolean {
-  if (a === b) return true;
-  const isMapped = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Mapped);
-  const isMadeOfParts = (t: ts.Type) =>
-    t.isUnionOrIntersection() || isMapped(t) || hasObjectFlag(t, ts.ObjectFlags.Anonymous);
-  const areReferences = [a, b].every((t) => hasObjectFlag(t, ts.ObjectFlags.Reference));
-  const hasParts = (isMadeOfParts(a) && isMadeOfParts(b)) || isMapped(a) || isMapped(b);
-  if (!areReferences && !hasParts) return false;
+  // The checker has several `any`s: one for a name that it can't find, for example.
+  if (a === b || (a.flags & b.flags & ts.TypeFlags.Any) !== 0) return true;
   // Met again inside itself, a pair is one type if everything else in it is.
   if (state.pairs.some(([x, y]) => x === a && y === b)) return true;
-  if (state.pairs.length >= 50 || state.left-- <= 0) return false;
+  if (state.pairs.length >= 50 || state.left <= 0) {
+    state.left = 0;
+    return false;
+  }
+  state.left--;
   state.pairs.push([a, b]);
   try {
-    if (!areReferences) return !difference(checker, a, b, state);
-    const [x, y] = [a as ts.TypeReference, b as ts.TypeReference];
-    const [args, others] = [checker.getTypeArguments(x), checker.getTypeArguments(y)];
-    return (
-      x.target === y.target &&
-      args.length === others.length &&
-      args.every((t, i) => isOneType(checker, t, others[i], state))
-    );
+    const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
+    // Enough for one generic, whose methods can be generic too (`Array.map`).
+    if (argumentPairs(checker, a, b)?.every(([x, y]) => isSame(x, y))) return true;
+    if (checker.isArrayLikeType(a) && checker.isArrayLikeType(b)) return false;
+    if (isFunctionType(a) && isFunctionType(b)) return isSameFunction(checker, a, b, isSame);
+    return !difference(checker, a, b, state);
   } finally {
     state.pairs.pop();
   }
+}
+
+/**
+ * Two functions with no properties of their own, and one signature each that
+ * isn't generic, whose parameters and results are one type each.
+ */
+function isSameFunction(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type,
+  isSame: (x: ts.Type, y: ts.Type) => boolean
+): boolean {
+  if ([a, b].some((t) => t.getProperties().length + t.getConstructSignatures().length > 0))
+    return false;
+  const [[s, ...more], [t, ...others]] = [a.getCallSignatures(), b.getCallSignatures()];
+  if (more.length + others.length > 0 || s.typeParameters || t.typeParameters) return false;
+  const kindOf = ({ valueDeclaration: d }: ts.Symbol) =>
+    d && ts.isParameter(d) && (d.dotDotDotToken ? "rest" : checker.isOptionalParameter(d));
+  return (
+    s.parameters.length === t.parameters.length &&
+    s.parameters.every((p, i) => {
+      const [mine, theirs] = [p, t.parameters[i]];
+      return (
+        kindOf(mine) === kindOf(theirs) &&
+        isSame(checker.getTypeOfSymbol(mine), checker.getTypeOfSymbol(theirs))
+      );
+    }) &&
+    isSame(s.getReturnType(), t.getReturnType())
+  );
 }
 
 /**
@@ -184,8 +195,8 @@ export function isSameReference(checker: ts.TypeChecker, a: ts.Type, b: ts.Type)
   if (a === b) return true;
   // `b` may have another name for `a`, as in `type UserPage = Page<User>`.
   if (!a.aliasSymbol) {
-    const isReference = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Reference);
-    return isReference(a) && isReference(b) && isOneType(checker, a, b);
+    // By the arguments, also one that no field uses: `Page<string>` isn't `Page<User>`.
+    return argumentPairs(checker, a, b)?.every(([x, y]) => isOneType(checker, x, y)) ?? false;
   }
   const [args, others] = [a.aliasTypeArguments ?? [], b.aliasTypeArguments ?? []];
   return (
@@ -208,15 +219,19 @@ function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
  * read. A class's values also have a prototype and may hold what no field
  * shows, so a class, or a field that one declares (`Readonly<Point>`), is
  * only read by an instance for that class.
+ *
+ * With `isRead`, `a` is the type of a literal: `b` may have more fields, which
+ * the value lacks, and `isRead` compares the parts.
  */
 export function difference(
   checker: ts.TypeChecker,
   a: ts.Type,
   b: ts.Type,
-  state?: TypeComparison
+  state?: TypeComparison,
+  isRead?: (x: ts.Type, y: ts.Type) => boolean
 ): (() => string) | undefined {
   const text = (t: ts.Type) => checker.typeToString(t);
-  const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
+  const isSame = isRead ?? ((x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state));
   const declares = (what: string, theirs: ts.Type, mine: ts.Type) => () =>
     `declares ${what} as ` +
     (text(theirs) === text(mine) ? "another type" : `${text(theirs)}, not ${text(mine)}`);
@@ -242,20 +257,22 @@ export function difference(
   const [mine, theirs] = [fieldsOf(a), fieldsOf(b)];
   if (!mine || !theirs) return () => "is another type";
   const [indexes, others] = [a, b].map((t) => checker.getIndexInfosOfType(t));
-  if (mine.size + indexes.length === 0) return () => "is another type";
+  if (!isRead && mine.size + indexes.length === 0) return () => "is another type";
   const nameOf = (field: ts.Symbol) => `\`${checker.symbolToString(field)}\``;
   // First of all, what the instance wouldn't read.
   for (const [key, p] of mine) if (!theirs.has(key)) return () => `has no ${nameOf(p)}`;
-  for (const [key, q] of theirs) if (!mine.has(key)) return () => `also has ${nameOf(q)}`;
-  if (((a.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0) {
+  for (const [key, q] of theirs) {
+    if (!isRead && !mine.has(key)) return () => `also has ${nameOf(q)}`;
+  }
+  if (((a.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0 && a.symbol !== b.symbol) {
     return () => "is another type, and a class needs an instance of its own";
   }
   for (const [key, p] of mine) {
     const q = theirs.get(key)!;
-    if (isOptional(p) !== isOptional(q)) {
+    if (!isRead && isOptional(p) !== isOptional(q)) {
       return () => `declares ${nameOf(q)} as ${isOptional(q) ? "optional" : "required"}`;
     }
-    if (isClassMember(p) && !p.declarations!.some((d) => q.declarations?.includes(d))) {
+    if (!isRead && isClassMember(p) && !p.declarations!.some((d) => q.declarations?.includes(d))) {
       return () => `doesn't take ${nameOf(q)} from the class that ${text(a)} is made from`;
     }
     const [has, wants] = [q, p].map((field) => checker.getTypeOfSymbol(field));
@@ -268,7 +285,9 @@ export function difference(
       return declares(`[key: ${text(i.keyType)}]`, other.type, i.type);
     }
   }
-  return others.length > indexes.length ? () => "also has an index signature" : undefined;
+  return !isRead && others.length > indexes.length
+    ? () => "also has an index signature"
+    : undefined;
 }
 
 /** Is `p` declared in a class, also when the type is made from the class, as `Pick<C, "x">` is? */

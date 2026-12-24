@@ -366,7 +366,7 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
       ],
       ["{ b: number }", "{ b: number; [k: string]: number }", "which has no [key: string]"],
       ["{ e: 1; [k: string]: 1 }", "{ e: 1 }", "which also has an index signature"],
-      ["{ c: 1; m(): void }", "{ c: 1; m(): void }", "which declares `m` as another type"],
+      ["{ c: 1; m<T>(v: T): T }", "{ c: 1; m<T>(v: T): T }", "which declares `m` as another type"],
       [
         "{ d: Sink<{ x: string | undefined; }> }",
         "{ d: Sink<{ x?: string; }> }",
@@ -375,13 +375,8 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
     ]);
     expectPassedOver(
       `class Base { constructor(public n: number) {} }
-class Same { constructor(public n: number) {} }
-class Fluent { s = "s"; self(): this { return this; } }
-interface Fluent2 extends Fluent {}\n`,
-      [
-        ["Base", "Same", "which is another type, and a class needs an instance of its own"],
-        ["Fluent", "Fluent2", "which declares `self` as () => Fluent, not () => Fluent2"],
-      ]
+class Same { constructor(public n: number) {} }\n`,
+      [["Base", "Same", "which is another type, and a class needs an instance of its own"]]
     );
     expectPassedOver(`class Base { x = 1; }\nclass Same { x = 1; }\n`, [
       [
@@ -486,14 +481,14 @@ interface A { t: T }
 ${eq("A", "JSON.stringify(a) === JSON.stringify(b)", "eqA")}${type.replace(/\bMore\b/g, "Other").replace(/\bT\b/g, "U")}
 interface B { t: U }
 /** @derive(Eq) */ interface Doc { b: B }`);
-      const reason = "`eqA` is for A, which declares `t` as ";
-      expect(errors, type).toEqual(errors.map(() => expect.stringContaining(reason)));
+      const why = `\`eqA\` is for A, which is too big to compare`;
+      expect(errors, type).toEqual(errors.map(() => expect.stringContaining(why)));
       return errors.length > 0;
     };
-    // Two literals with the same parts are one type, however deep; two interfaces aren't.
+    // The same parts, however deep: one type.
     expect(isRefused("type T = [number, T?];")).toBe(false);
     expect(isRefused("type T = { v: number; next?: T } | T[];")).toBe(false);
-    expect(isRefused("interface T { v: number; next?: T }")).toBe(true);
+    expect(isRefused("interface T { v: number; next?: T }")).toBe(false);
     // Ever larger, and what it comes to has no name.
     const more = "type More<X> = X extends string ? 0 : { v?: More<X[]>; w?: More<[X]> };";
     expect(isRefused(`${more}\ntype T = More<1>;`)).toBe(true);
@@ -522,8 +517,8 @@ export const yes = same({ f: { n: 1 } });`,
       expect(error, use).toContain(why);
     }
     expect(
-      errorsOf(`type Callback = () => void;
-${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done: () => void }`)[0]
+      errorsOf(`type Callback = <T>(v: T) => void;
+${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done: <T>(v: T) => void }`)[0]
     ).toMatch(/^TS9101 [^]*`eqCallback` is for Callback, which is another type/);
     // An instance that the error isn't about isn't in it.
     expect(

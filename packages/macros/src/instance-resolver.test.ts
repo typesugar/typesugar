@@ -509,6 +509,21 @@ class Tagged extends Base { tag?: string }
 enum Color { Red, Green }
 type Brand = string & { __brand?: "id" };
 type Callback = () => void;
+interface Address { street: string }
+interface User { address: Address[] }
+interface Tree { kids: Tree[] }
+type Forest = { kids: Forest[] };
+interface Shape { area(): number; self(): this }
+interface Same2 extends Shape {}
+class Fluent { s = "s"; self(): this { return this; } }
+interface Fluent2 extends Fluent {}
+interface Id<T> { id: string }
+class Tag<T> { constructor(public name: string) {} }
+interface Empty {}
+type Deep<T, N extends 1[] = []> = N["length"] extends 60 ? T : { x: Deep<T, [...N, 1]> };
+type Deep2<T, N extends 1[] = []> = N["length"] extends 60 ? T : { x: Deep2<T, [...N, 1]> };
+type Nested = Nested[] | { n: 1 };
+type Nested2 = Nested2[] | { n: 1; by?: 2 };
 declare const memo: Memo;
 `;
   const of = (type: string) => `null! as ${type}`;
@@ -521,10 +536,27 @@ declare const memo: Memo;
     ["a tuple with labels", "[number, Note]", of("[n: number, note: Note]")],
     ["an object literal without an optional field", "Memo", `{ text: "a" }`],
     ["a frozen one", "Memo", `Object.freeze({ text: "a" as string })`],
+    ["an empty literal", "Empty", `{}`],
+    ["one inside a literal", "{ a: Empty; b?: 1 }", `{ a: {} }`],
     ["a literal inside a literal", "Doc", `{ kind: "a" as const, m: { text: "a" } }`],
     ["a literal with a computed key", "Record<string, Memo>", `{ [memo.text]: { text: "a" } }`],
     ["a literal with an `any` in it", "Memo", `{ text: JSON.parse("1") }`],
     ["a function that was written in place", "Callback", `() => {}`],
+    ["a function type written out", "Callback", of("() => void")],
+    ["a field's type written out", "User", of("{ address: { street: string }[] }")],
+    ["a field's tuple with labels", "{ v: [number] }", of("{ v: [n: number] }")],
+    ["a type inside itself", "Tree", of("Forest")],
+    [
+      "a function field written again",
+      "{ f(a: Address, b?: 1): void }",
+      of("{ f(x: { street: string }, y?: 1): void }"),
+    ],
+    ["a method that returns `this`", "Shape", of("Same2")],
+    ["an interface that adds nothing to a class", "Fluent", of("Fluent2")],
+    ["an argument that no field uses", "Id<unknown>", of("Id<User>")],
+    ["one that no field of a class uses", "Tag<1>", of("Tag<2>")],
+    ["any", "any", of("any")],
+    ["a name that can't be found, for `any`", "{ v: any }", of("{ v: Missing }")],
     ["a member of a union", "Note | Memo", of("Memo")],
     ["fewer members of a union", "1 | Note | Memo", of("1 | Memo")],
     ["an enum", "number", of("Color")],
@@ -542,8 +574,23 @@ declare const memo: Memo;
     ["{ at: Note }", `{ at: memo }`, "which declares `at` as Note, not Memo"],
     ["Base", of("Tagged"), "for Base, which has no `tag`"],
     ["Base", of("Same"), "and a class needs an instance of its own"],
-    ["Callback", of("() => void"), "for Callback, which is another type"],
+    ["(a: 1) => void", of("(a: 1, b?: 1) => void"), "which is another type"],
+    ["{ f: (a?: 1) => void }", of("{ f: (a: 1 | undefined) => void }"), "declares `f` as"],
+    ["{ f(...a: 1[]): void }", of("{ f(a: 1[]): void }"), undefined],
+    ["{ f(): Note }", of("{ f(): Memo }"), "declares `f` as"],
+    ["{ f(a: Note): void }", of("{ f(a: Memo): void }"), "declares `f` as"],
+    ["{ f<T>(a: T): T }", of("{ f<U>(a: U): U }"), "declares `f` as"],
+    ["{ f: Callback & { n?: 1 } }", of("{ f: Callback }"), "declares `f` as"],
+    ["{ p: Base }", of("{ p: Same }"), "declares `p` as Base, not Same"],
+    ["{ v: any }", of("{ v: number }"), "declares `v` as any, not number"],
+    ["{ v: number }", of("{ v: any }"), "declares `v` as number, not any"],
+    ["Empty", of("{}"), "which is another type"],
+    ["Map<string, Note>", of("Map<string, Memo>"), "which holds Note, which has no `by`"],
+    ["Deep<string>", of("Deep2<string>"), "which is too big to compare"],
+    ["Nested", of("Nested2"), "for Nested, which has"],
+    ["{ at: Note; n?: 1 }", `{ at: memo }`, "which declares `at` as Note, not Memo"],
     ["number[]", of("any[]"), "which holds number, which is another type"],
+    ["any[]", of("number[]"), "which holds any, which is another type"],
     ["{ other: number }", of("Memo"), undefined], // unrelated, so not named
   ];
 

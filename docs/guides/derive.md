@@ -389,7 +389,7 @@ The generated Eq checks the tag first, then compares variant-specific fields. Or
 
 ### Which Instance a Field Uses
 
-`Eq`, `Semigroup` and `Monoid` use the own derive of a field's type, above or below in the file, or an instance in scope for that type. (`Ord`, `Hash` and `Show` look none up: a field with an object type is an error, TS9106.) Failing that, they take an instance for a type with exactly the same fields, each of the same type. So an `Eq<Point>` also serves `Readonly<Point>`, `Pick<Point, "x" | "y">` and an interface that extends `Point` and adds nothing. An index signature counts as a field. Any other instance could ignore part of the value, so it isn't used:
+`Eq`, `Semigroup` and `Monoid` use the own derive of a field's type, above or below in the file, or an instance in scope for that type. (`Ord`, `Hash` and `Show` look none up: a field with an object type is an error, TS9106.) Failing that, they take an instance for a type with exactly the same fields, all the way down. It doesn't matter what the types are called or how they are written: an `Eq<User>` with a field `address: Address` also serves `{ address: { street: string } }`, `Readonly<User>` and an interface that extends `User` and adds nothing. An index signature counts as a field. Any other instance could ignore part of the value, so it isn't used:
 
 ```typescript
 import type { Eq } from "typesugar";
@@ -413,8 +413,8 @@ Derive `Eq` for `Memo`, or write one. The same rule picks the instance for a mem
 
 Methods and classes count too:
 
-- **A method** is part of the type: two interfaces that each declare `area(): number` are two types. One that returns `this` differs in every type that inherits it, so an instance for the type that declares it doesn't serve an interface that extends that type.
-- **A class** is served only by an instance for that class. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
+- **A method**, or a field that holds a function, is the same when it takes and returns the same types. A generic or overloaded one is the same only where both types get it from one declaration.
+- **A class** is itself only, also inside another type: it is served by an instance for that class, and not by one for another class with the same fields. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
 
 `summon`, `= implicit()`, operators and method syntax follow [the same rule](./typeclasses.md#which-types-an-instance-serves). `Clone` doesn't. It copies a field through any instance whose type values can pass to and from, so with a `Clone` for `Note` the copy of a `Memo` can lose `by`. Derive `Clone` for `Memo` above the type that uses it or in another file, or write one.
 
