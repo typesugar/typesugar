@@ -81,6 +81,7 @@ type Animal = Dog | Cat;
     globalRegistry.register({
       kind: "derive",
       name: "TestSum",
+      module: "test-macros",
       expand(_ctx, _target, typeInfo) {
         receivedTypeInfo = typeInfo;
         return [];
@@ -255,6 +256,7 @@ describe("Derive argument dependency sorting", () => {
     globalRegistry.register({
       kind: "derive",
       name: "Eq",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Eq");
         return [];
@@ -264,6 +266,7 @@ describe("Derive argument dependency sorting", () => {
     globalRegistry.register({
       kind: "derive",
       name: "Ord",
+      module: "test-macros",
       expandAfter: ["Eq"],
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Ord");
@@ -272,7 +275,7 @@ describe("Derive argument dependency sorting", () => {
     });
 
     const code = `
-import type { Eq, Ord } from "typesugar";
+import type { Eq, Ord } from "test-macros";
 @derive(Ord, Eq)
 interface Val { n: number; }
     `.trim();
@@ -288,6 +291,7 @@ interface Val { n: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Semigroup",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Semigroup");
         return [];
@@ -297,6 +301,7 @@ interface Val { n: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Monoid",
+      module: "test-macros",
       expandAfter: ["Semigroup"],
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Monoid");
@@ -305,7 +310,7 @@ interface Val { n: number; }
     });
 
     const code = `
-import type { Monoid, Semigroup } from "typesugar";
+import type { Monoid, Semigroup } from "test-macros";
 @derive(Monoid, Semigroup)
 interface Accum { total: number; }
     `.trim();
@@ -321,6 +326,7 @@ interface Accum { total: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Foo",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Foo");
         return [];
@@ -330,6 +336,7 @@ interface Accum { total: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Bar",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Bar");
         return [];
@@ -352,6 +359,7 @@ interface Item { id: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Base",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Base");
         return [];
@@ -361,6 +369,7 @@ interface Item { id: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Left",
+      module: "test-macros",
       expandAfter: ["Base"],
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Left");
@@ -371,6 +380,7 @@ interface Item { id: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Right",
+      module: "test-macros",
       expandAfter: ["Base"],
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Right");
@@ -381,6 +391,7 @@ interface Item { id: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Top",
+      module: "test-macros",
       expandAfter: ["Left", "Right"],
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("Top");
@@ -407,6 +418,7 @@ interface Thing { v: number; }
     globalRegistry.register({
       kind: "derive",
       name: "CycA",
+      module: "test-macros",
       expandAfter: ["CycB"],
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("CycA");
@@ -417,6 +429,7 @@ interface Thing { v: number; }
     globalRegistry.register({
       kind: "derive",
       name: "CycB",
+      module: "test-macros",
       expandAfter: ["CycA"],
       expand(_ctx, _target, _typeInfo) {
         expandOrder.push("CycB");
@@ -448,6 +461,7 @@ describe("Primitive type alias detection", () => {
     globalRegistry.register({
       kind: "derive",
       name: "TestPrim",
+      module: "test-macros",
       expand(_ctx, _target, typeInfo) {
         receivedKind = typeInfo.kind;
         return [];
@@ -470,6 +484,7 @@ type UserId = string;
     globalRegistry.register({
       kind: "derive",
       name: "TestProd",
+      module: "test-macros",
       expand(_ctx, _target, typeInfo) {
         receivedKind = typeInfo.kind;
         return [];
@@ -498,6 +513,7 @@ describe("Recursive type detection", () => {
     globalRegistry.register({
       kind: "derive",
       name: "TestRec",
+      module: "test-macros",
       expand(_ctx, _target, typeInfo) {
         receivedTypeInfo = typeInfo;
         return [];
@@ -525,6 +541,7 @@ interface TreeNode {
     globalRegistry.register({
       kind: "derive",
       name: "TestFlat",
+      module: "test-macros",
       expand(_ctx, _target, typeInfo) {
         receivedTypeInfo = typeInfo;
         return [];
@@ -589,6 +606,7 @@ describe("{Name}TC convention macros", () => {
     globalRegistry.register({
       kind: "derive",
       name: "CustomTC",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         tcExpanded = true;
         return [];
@@ -612,6 +630,7 @@ interface Widget { id: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Direct",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         directExpanded = true;
         return [];
@@ -621,6 +640,7 @@ interface Widget { id: number; }
     globalRegistry.register({
       kind: "derive",
       name: "DirectTC",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         tcExpanded = true;
         return [];
@@ -648,6 +668,7 @@ describe("Decorator stripping", () => {
     globalRegistry.register({
       kind: "derive",
       name: "Strip",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         return [];
       },
@@ -668,6 +689,7 @@ interface Clean { v: number; }
     globalRegistry.register({
       kind: "derive",
       name: "StripAlias",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         return [];
       },
@@ -696,6 +718,7 @@ describe("Derive edge cases", () => {
     globalRegistry.register({
       kind: "derive",
       name: "TestClass",
+      module: "test-macros",
       expand(_ctx, _target, typeInfo) {
         expandCalled = true;
         expect(typeInfo.kind).toBe("product");
@@ -734,6 +757,7 @@ interface Z { v: number; }
     globalRegistry.register({
       kind: "derive",
       name: "Broken",
+      module: "test-macros",
       expand(_ctx, _target, _typeInfo) {
         throw new Error("intentional failure");
       },
@@ -760,6 +784,7 @@ interface Oops { v: number; }
     globalRegistry.register({
       kind: "derive",
       name: "TestAlias",
+      module: "test-macros",
       expand(_ctx, _target, typeInfo) {
         receivedTypeInfo = typeInfo;
         return [];

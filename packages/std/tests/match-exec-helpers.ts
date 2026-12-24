@@ -11,6 +11,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as std from "@typesugar/std";
 import * as stdDo from "@typesugar/std/syntax/do";
+import type { MacroDiagnostic } from "@typesugar/core";
 
 import "@typesugar/macros";
 import "@typesugar/std/macros";
@@ -21,7 +22,9 @@ export interface ExecResult {
   code: string;
   js: string;
   errors: string[];
+  /** Not TS9232, which each `match(value, { … })` has. */
   warnings: string[];
+  diagnostics: readonly MacroDiagnostic[];
   /** Exports of the executed module (undefined when the output failed to run). */
   exports: Record<string, unknown>;
   /** Error thrown while compiling/running the emitted JS, if any. */
@@ -55,10 +58,11 @@ export function transformAndRun(
   });
   const result = pipeline.transform(fileName);
   const diags = result.diagnostics ?? [];
+  const diagnostics = diags as readonly MacroDiagnostic[];
   const msg = (d: { message?: string; messageText?: unknown }) =>
     String(d.message ?? d.messageText ?? "");
   const errors = diags.filter((d: { severity?: string }) => d.severity === "error").map(msg);
-  const warnings = diags.filter((d: { severity?: string }) => d.severity === "warning").map(msg);
+  const warnings = diags.filter((d) => d.severity === "warning" && d.code !== 9232).map(msg);
 
   const js = ts.transpileModule(result.code, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
@@ -78,5 +82,5 @@ export function transformAndRun(
   } catch (e) {
     runError = e;
   }
-  return { code: result.code, js, errors, warnings, exports: mod.exports, runError };
+  return { code: result.code, js, errors, warnings, diagnostics, exports: mod.exports, runError };
 }

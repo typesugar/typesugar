@@ -68,6 +68,8 @@ function expand(files: Files, order = Object.keys(files), effect?: string): Expa
     const result = pipeline.transform(path.join(DIR, rel));
     out.code[rel] = result.code;
     for (const d of result.diagnostics ?? []) {
+      // The warning that `@layer` is a retired form, which is still tested here.
+      if (d.code === 9232) continue;
       const list = d.severity === "error" ? out.errors : out.warnings;
       list.push(String(d.message ?? d.messageText));
     }
@@ -665,6 +667,22 @@ export const app = resolveLayer<typeof Out>();`,
 const TimeTag = Context.GenericTag<Time>("Time");
 @layer(TimeTag) const timeLive = { now: () => 5 };
 @layer(Out, { requires: [Time] }) const outLive = Effect.map(TimeTag, (c) => c.now());
+export const app = resolveLayer<typeof Out>();`,
+    ],
+    [
+      "for an exported interface",
+      `export interface Time { now(): number }
+const TimeTag = Context.GenericTag<Time>("Time");
+@layer(TimeTag) const timeLive = { now: () => 5 };
+@layer(Out, { requires: [Time] }) const outLive = Effect.map(TimeTag, (c) => c.now());
+export const app = resolveLayer<typeof Out>();`,
+    ],
+    [
+      "for an interface named like a global",
+      `interface Cache { now(): number }
+const CacheTag = Context.GenericTag<Cache>("Cache");
+@layer(CacheTag) const cacheLive = { now: () => 5 };
+@layer(Out, { requires: [Cache] }) const outLive = Effect.map(CacheTag, (c) => c.now());
 export const app = resolveLayer<typeof Out>();`,
     ],
     [

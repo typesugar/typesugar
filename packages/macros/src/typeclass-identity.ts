@@ -76,7 +76,7 @@ export function instanceTypeclassRef(instance: {
 }
 
 /**
- * std's do-notation typeclasses, by `(module, name)`: `let:`/`yield:` and
+ * std's do-notation typeclasses, by `(module, name)`: `seq:`/`yield:` and
  * `par:` look up instances of these declarations (an fp or user typeclass that
  * is also called `FlatMap` is a different typeclass).
  */

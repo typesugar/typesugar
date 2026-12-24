@@ -29,10 +29,10 @@
  * **@macro-only** — This interface is designed for macro-only use and is not
  * intended for direct consumption by end users. The `F` type parameter is
  * phantom (unused in the interface body) and all values are typed as `unknown`
- * because the let:/yield: macro handles type safety at the call site through
+ * because the seq:/yield: macro handles type safety at the call site through
  * compile-time code generation.
  *
- * This is the minimal typeclass required for do-notation (`let:/yield:`).
+ * This is the minimal typeclass required for do-notation (`seq:/yield:`).
  * It uses a simplified interface without HKT to avoid TypeScript's
  * type instantiation depth limits.
  *

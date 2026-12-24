@@ -1,5 +1,3 @@
-"use extension";
-
 import type { Range } from "../data/range.js";
 
 /**

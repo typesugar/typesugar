@@ -19,7 +19,7 @@ import "@typesugar/std/syntax/do";
 // Each file needs both rewrites, and has its errors below what they change. In the first,
 // the import and the `F<A>` stand below a block in a template, which hides them from TypeScript.
 const FILES = {
-  "entry.ts": `${LABELS}export const label = \`\${let: { a << [1] } yield: { a }}\`;
+  "entry.ts": `${LABELS}export const label = \`\${seq: { a << [1] } yield: { a }}\`;
 import { list } from "./block.js";
 export interface Shelf<F> { add<A>(fa: F<A>): F<A> }
 export const text: string = 1;
@@ -27,7 +27,7 @@ export const text: string = 1;
 export const numbers: number[] = list;
 `,
   "block.ts": `${LABELS}export type { Box } from "./kinds.mjs";
-export const list = let: { a << [1] } yield: { a + 1 };
+export const list = seq: { a << [1] } yield: { a + 1 };
 export interface Shelf<F> { add<A>(fa: F<A>): F<A> }
 export const text: string = 1;
 `,
@@ -66,7 +66,7 @@ describe
     it("expand --ast", async () => {
       p.write(
         "arrow.ts",
-        `${LABELS}export const f = (xs: number[]) => let: { x << xs } yield: { x };\n`
+        `${LABELS}export const f = (xs: number[]) => seq: { x << xs } yield: { x };\n`
       );
       const { stdout } = await p.cli("expand", "--ast", "arrow.ts");
       const names = [...stdout.matchAll(/"escapedText": "(\w+)"/g)].map(([, name]) => name);
@@ -90,7 +90,7 @@ describe
 
 describe.runIf(hasBuild).concurrent("the CLI", { timeout: CLI_TIMEOUT }, () => {
   it.each(COMMANDS)("names the label that a file doesn't import (TS9224): %s", async (command) => {
-    const block = "(xs: number[]) => let: { x << xs } yield: { x }";
+    const block = "(xs: number[]) => seq: { x << xs } yield: { x }";
     const files = {
       // One loads the package that offers the label, and one imports nothing.
       "a.ts": `import "typesugar/required";
@@ -130,7 +130,7 @@ export function nothing(xs: number[]) {
 import { let as doLet } from "@typesugar/std/syntax/do";
 export const f = (xs: number[]) => doLet: { x << xs } yield: { x };
 import { n } from "./b.js";
-export const g = (xs: number[]) => let: { x << xs } yield: { x + n };
+export const g = (xs: number[]) => seq: { x << xs } yield: { x + n };
 `;
     const { cli } = project("offers", { "a.ts": text, "b.ts": "export const n = 1;\n" });
     const { diagnostics } = JSON.parse((await cli("check", "--json")).stdout);

@@ -17,20 +17,27 @@ import { createJsonCodec } from "../src/json-codec.js";
 // Helpers
 // ---------------------------------------------------------------------------
 
-/** Parse source into an AST and return the first class declaration. */
-function parseClass(source: string): ts.ClassDeclaration {
+interface Parsed {
+  cls: ts.ClassDeclaration;
+  checker: ts.TypeChecker;
+}
+
+/** The first class declaration of `source`, in a program of its own. */
+function parseClass(source: string): Parsed {
   const sf = ts.createSourceFile("test.ts", source, ts.ScriptTarget.Latest, true);
-  for (const stmt of sf.statements) {
-    if (ts.isClassDeclaration(stmt)) return stmt;
-  }
-  throw new Error("No class declaration found");
+  const host = ts.createCompilerHost({});
+  host.getSourceFile = (name) => (name === "test.ts" ? sf : undefined);
+  const checker = ts.createProgram(["test.ts"], { noLib: true, types: [] }, host).getTypeChecker();
+  const cls = sf.statements.find(ts.isClassDeclaration);
+  if (!cls) throw new Error("No class declaration found");
+  return { cls, checker };
 }
 
 /** The metadata of every member that has any. */
-function metaByName(cls: ts.ClassDeclaration): Map<string, ReturnType<typeof readFieldMeta>> {
+function metaByName({ cls, checker }: Parsed): Map<string, ReturnType<typeof readFieldMeta>> {
   return new Map(
     cls.members
-      .map((m) => [m.name!.getText(), readFieldMeta(m)] as const)
+      .map((m) => [m.name!.getText(), readFieldMeta(checker, m)] as const)
       .filter(([, meta]) => Object.keys(meta).length > 0)
   );
 }

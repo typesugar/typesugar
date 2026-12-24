@@ -12,7 +12,7 @@
  *
  * Input:
  * ```typescript
- * @compiled
+ * /** @compiled *\/
  * const createUser = (user: UserCreate) =>
  *   Effect.gen(function*() {
  *     const account = yield* accountRepo.insert(Account.make({}))
@@ -44,6 +44,7 @@
 
 import * as ts from "typescript";
 import { type MacroContext, defineAttributeMacro, defineExpressionMacro } from "@typesugar/core";
+import { effectMember } from "./effect-module.js";
 
 /**
  * Find the first construct in `node` that the straight-line compiler can't
@@ -207,20 +208,10 @@ function compileStatements(
   return { pure, effect: factory.createPropertyAccessExpression(effectId, "void") };
 }
 
-/**
- * Check if an expression is an Effect.gen call.
- */
-function isEffectGenCall(node: ts.Node): node is ts.CallExpression {
-  if (!ts.isCallExpression(node)) return false;
-
-  const callee = node.expression;
-  if (!ts.isPropertyAccessExpression(callee)) return false;
-
-  const obj = callee.expression;
-  const prop = callee.name;
-
+/** Is `node` a call of effect's `Effect.gen`? */
+function isEffectGenCall(ctx: MacroContext, node: ts.Node): node is ts.CallExpression {
   return (
-    ts.isIdentifier(obj) && obj.text === "Effect" && ts.isIdentifier(prop) && prop.text === "gen"
+    ts.isCallExpression(node) && effectMember(ctx.typeChecker, "Effect", node.expression) === "gen"
   );
 }
 
@@ -295,7 +286,7 @@ function transformEffectGen(ctx: MacroContext, call: ts.CallExpression): ts.Expr
  */
 function transformExpression(ctx: MacroContext, node: ts.Node): ts.Node {
   // If this is an Effect.gen call, transform it
-  if (isEffectGenCall(node)) {
+  if (isEffectGenCall(ctx, node)) {
     const transformed = transformEffectGen(ctx, node);
     if (transformed) {
       return transformed;
@@ -324,6 +315,7 @@ export const compiledAttribute = defineAttributeMacro({
   module: "@typesugar/effect",
   description: "Compile Effect.gen to direct flatMap chains for zero-cost abstraction",
   validTargets: ["property", "function"],
+  form: "tag",
   expandsTaggedMembers: true,
 
   expand(ctx, decorator, target) {
@@ -367,8 +359,11 @@ export const compileGenExpression = defineExpressionMacro({
     const arg = args[0];
 
     // Check if argument is an Effect.gen call
-    if (!isEffectGenCall(arg)) {
-      ctx.reportError(arg, "compileGen() argument must be an Effect.gen(function*() { ... }) call");
+    if (!isEffectGenCall(ctx, arg)) {
+      ctx.reportError(
+        arg,
+        'compileGen() argument must be an Effect.gen(function*() { ... }) call, of the `Effect` from "effect"'
+      );
       return call;
     }
 

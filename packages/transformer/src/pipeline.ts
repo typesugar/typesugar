@@ -31,6 +31,7 @@ import {
   forEachDescendant,
   TS9704,
   TS9705,
+  TS9707,
   TS9224,
   isInOptedOutScope,
   registerProgramHost,
@@ -542,23 +543,27 @@ export function macroTransformerFactory(
       // A macro package the file imports but whose macros could not be
       // loaded (unresolvable from the project, or its macro entry threw)
       // would otherwise leave its calls unexpanded with no trace, so each
-      // one becomes a warning on the import (docs review 2026-10).
-      for (const w of loadMacroPackagesFromFile(sourceFile, verbose)) {
-        const start = w.node.getStart(sourceFile);
-        const warning: ts.Diagnostic = {
+      // one becomes a warning on the import (docs review 2026-10), or an error
+      // where a macro doesn't say its `module` (TS9707).
+      for (const { node, message, descriptor } of loadMacroPackagesFromFile(sourceFile, verbose)) {
+        const start = node.getStart(sourceFile);
+        const diagnostic: ts.Diagnostic = {
           file: sourceFile,
           start,
-          length: w.node.end - start,
-          messageText: `[typesugar] ${w.message}`,
-          category: ts.DiagnosticCategory.Warning,
-          code: TS9704.code,
+          length: node.end - start,
+          messageText: `[typesugar] ${message}`,
+          category:
+            descriptor.severity === "error"
+              ? ts.DiagnosticCategory.Error
+              : ts.DiagnosticCategory.Warning,
+          code: descriptor.code,
           source: "typesugar",
         };
-        attachDiagnosticData(warning, diagnosticDataFromDescriptor(TS9704, { message: w.message }));
+        attachDiagnosticData(diagnostic, diagnosticDataFromDescriptor(descriptor, { message }));
         (
           context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
-        ).addDiagnostic?.(warning);
-        reportDiagnostic(warning);
+        ).addDiagnostic?.(diagnostic);
+        reportDiagnostic(diagnostic);
       }
 
       // Scan for imports and opt-out directives
@@ -1589,7 +1594,7 @@ export class TransformationPipeline {
     const preprocessMap = preprocessed?.map ?? null;
     let codeForTransform = preprocessed?.code ?? original;
 
-    // Labeled blocks in expression position (`const r = let: {...}`, PEP-066):
+    // Labeled blocks in expression position (`const r = seq: {...}`, PEP-066):
     // move them to statement position and report TS9223 for `yield:` inside a
     // generator (arrow-comprehension-preprocess.ts). Only for the labels the
     // file imports whose macro returns a value: the text rewrite commits to
@@ -2729,10 +2734,12 @@ export class TransformationPipeline {
     });
 
     // Write to disk cache if enabled and this is a fresh transform. Not a
-    // result with TS9705: a guard added to a file it loads only indirectly,
-    // which an entry's dependencies don't list, makes the warning stale.
-    const missingGuard = result.diagnostics.some((d) => d.code === TS9705.code);
-    if (writeToDisk && this.diskCache && !missingGuard) {
+    // result with a diagnostic about what an entry's dependencies don't list:
+    // the files that lead to a guard (TS9705), or a macro package's (TS9704, TS9707).
+    const isOfOtherFiles = result.diagnostics.some(
+      ({ code }) => code === TS9705.code || code === TS9704.code || code === TS9707.code
+    );
+    if (writeToDisk && this.diskCache && !isOfOtherFiles) {
       const depHashRecord: Record<string, string> = {};
       for (const [dep, hash] of dependencyHashes) {
         depHashRecord[dep] = hash;

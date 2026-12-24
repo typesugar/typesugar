@@ -78,12 +78,13 @@ describe("a comprehension that fails to expand keeps its yield: continuation", (
     const ls = languageService(file, FAILING);
     const diags = [...ls.getSemanticDiagnostics(file), ...ls.getSyntacticDiagnostics(file)];
     // What check reports, at the positions written: the undefined names in
-    // both continuations and the two expansion failures -- and nothing on the
+    // both continuations, the two expansion failures and `let` as a retired
+    // form -- and nothing on the
     // preprocessor's `__labelvalue_N` tag or the unexpanded block's own syntax.
     const reported = diags
       .map((d) => `${d.code} ${FAILING.slice(d.start!, d.start! + d.length!)}`)
       .sort();
-    expect(reported).toEqual(["2304 nope", "2304 nope2", "9999 42", "9999 42"]);
+    expect(reported).toEqual(["2304 nope", "2304 nope2", "9232 let", "9999 42", "9999 42"]);
   });
 
   it.skipIf(!fs.existsSync(cliPath))(

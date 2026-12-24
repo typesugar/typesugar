@@ -144,12 +144,9 @@ For `CallExpression` nodes, the order of checks matters: expression macros are c
 
 ### Macro Resolution
 
-The transformer supports two resolution modes:
-
-1. **Name-based** (legacy) — Macros matched by function/decorator name alone
-2. **Import-scoped** — Macros only activate when imported from a specific module
-
-Import-scoped resolution tracks the `module` and `exportName` fields on `MacroDefinition`.
+A macro activates only where its placeholder is imported from the module it belongs to: the `module`
+and `exportName` fields on `MacroDefinition`. `globalRegistry.register()` refuses a macro without a
+`module` ([TS9707](./errors/TS9707.md)).
 
 ### Labeled-Block Macro Dispatch
 
@@ -537,27 +534,25 @@ The derive system generates implementations from type structure, similar to Rust
 
 **Built-in Derives:** `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Default`, `Json`, `TypeGuard`, `Show`, `Semigroup`, `Monoid`, and `Destructure` (extractor functions and instances for `match`, in `@typesugar/std`)
 
-All derives handle both product types (records/interfaces) and sum types (discriminated unions). For sum types, the `DeriveTypeInfo.discriminant` field specifies the tag property name. `derived<TC<T>>()` runs the same structural derivation for a type that can't carry `@derive` (one from a library), once, as the initializer of a top-level `const` that is then an ordinary instance in scope.
+Every derive handles product types (records/interfaces). All but `Default`, `Semigroup` and `Monoid` handle sum types (discriminated unions) too. For sum types, the `DeriveTypeInfo.discriminant` field specifies the tag property name. `derived<TC<T>>()` runs the same structural derivation for a type that can't carry `@derive` (one from a library), once, as the initializer of a top-level `const` that is then an ordinary instance in scope.
 
 **Custom Derive API:**
 
 ```typescript
-// String-based (returns code as string)
-defineCustomDerive("MyDerive", (typeInfo) => {
-  return `export function process${typeInfo.name}(x: ${typeInfo.name}) { ... }`;
-});
-
-// AST-based (returns ts.Statement[])
-defineCustomDeriveAst("MyDerive", (ctx, typeInfo) => {
-  return [
+// `info` has the type's name, fields and type parameters. Returns ts.Statement[].
+defineCustomDerive(
+  "MyDerive",
+  (ctx, info) => [
     /* ts.Statement nodes */
-  ];
-});
+  ],
+  { module: "my-macros" }
+);
 
-// Per-field derive
-defineFieldDerive("Validate", (field) => {
-  return `if (!isValid(value.${field.name})) throw new Error("invalid");`;
-});
+// The same with the whole DeriveTypeInfo, such as a union's variants
+defineCustomDeriveAst("MyDerive", (ctx, info, rawInfo) => [], { module: "my-macros" });
+
+// Once per field
+defineFieldDerive("Validate", (ctx, typeName, field) => [], { module: "my-macros" });
 ```
 
 ### Conditional Compilation (`packages/macros/src/cfg.ts`)
@@ -578,17 +573,21 @@ The condition evaluator supports `&&`, `||`, `!`, `==`, `!=`, parentheses, and d
 Implements a small Rust `macro_rules!`-style capture-and-template system for **expression** macros. Experimental: the API may change.
 
 ```typescript
-defineSyntaxMacro("unless", {
-  arms: [
-    {
-      pattern: "$cond:expr, $body:expr",
-      expand: "($cond) ? undefined : ($body)",
-    },
-  ],
-});
+defineSyntaxMacro(
+  "unless",
+  {
+    arms: [
+      {
+        pattern: "$cond:expr, $body:expr",
+        expand: "($cond) ? undefined : ($body)",
+      },
+    ],
+  },
+  "my-macros" // the package that exports it
+);
 
 // Shorthand for single-arm macros
-defineRewrite("double", "$x:expr", "($x) + ($x)");
+defineRewrite("double", "$x:expr", "($x) + ($x)", "my-macros");
 ```
 
 **Capture kinds:** `expr`, `ident`, `literal`, `type`. A pattern is a capture list matched positionally against the call's arguments (`"$a, $b"` or `"unless($a, $b)"`); other literal syntax and `stmts` captures are rejected when the macro is defined, and an arm matches only a call with exactly as many arguments. Captures are substituted as AST nodes (parenthesised as needed, macros inside them still expand). There is no hygiene for names the template introduces.
