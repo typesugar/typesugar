@@ -32,6 +32,7 @@ import {
   withoutDeclarations,
 } from "./declarations.js";
 import { VirtualCompilerHost } from "./virtual-host.js";
+import { bindGeneratedNames } from "./bind-names.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
@@ -1045,6 +1046,7 @@ function build(options: CliOptions): void {
           captureMacroReferencedImports(program, macroReferenced),
           bareWriteTargets(),
           keepMacroReferencedImports(program),
+          bindGeneratedNames(program),
         ],
       }
     );
@@ -1733,6 +1735,7 @@ function watch(options: CliOptions): void {
           captureMacroReferencedImports(program, macroReferenced),
           bareWriteTargets(),
           keepMacroReferencedImports(program),
+          bindGeneratedNames(program),
           ...(customTransformers?.before ?? []),
         ],
       };

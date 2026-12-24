@@ -218,10 +218,10 @@ The rules for registering:
 - A labeled-block label (`seq:`) belongs to one macro. A label is syntax with no import to
   tell two macros apart, so a second macro claiming a taken label throws.
 
-Lookups that only have a name, such as `@derive(Name)` arguments and JSDoc tags, use the one
-macro of that name if only one exists. If several modules provide it, they use the one whose
-module the file imports. If that still leaves more than one, the name is left unexpanded and
-the transformer prints a warning.
+A name in `@derive(...)` follows the file's import of it in the same way. Lookups that only
+have a name, such as a JSDoc tag, use the one macro of that name if only one exists. If
+several modules provide it, they use the one whose module the file imports. If that still
+leaves more than one, the name is left unexpanded and the transformer prints a warning.
 
 ## Best Practices
 

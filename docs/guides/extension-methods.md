@@ -178,7 +178,8 @@ const NumberOps = {
 ```
 
 - Only the object's own functions count, not those of an object nested in it.
-- When two objects in the file have a matching member, the first one is used.
+- When two objects in the file have a member that fits the call, the call is an error
+  ([Ambiguity Detection](#ambiguity-detection)).
 - The object must be a `const`. A `let`, a `var` or a destructuring pattern is an error.
 - `as const`, `satisfies T` and a type that names the members (`const NumberOps: NumOps = …`) all
   work. A type that doesn't name them (`Record<string, …>`) is an error: use `satisfies` instead.
@@ -316,7 +317,7 @@ warning.
 
 ## Ambiguity Detection
 
-If multiple extension functions match the same receiver type and method name, the transformer emits a compile error:
+If multiple extension functions match the same receiver type and method name, the transformer emits a compile error. For imports:
 
 ```typescript
 import * as dateA from "./date-utils-a";
@@ -334,6 +335,37 @@ Fix by using qualified calls:
 ```typescript
 dateA.format(date, pattern); // Explicit choice
 ```
+
+The same goes for a file's own `@extension` declarations. A declaration matches when its first
+parameter takes the receiver and it can be called with that number of arguments. So two objects may
+share a method name when they take different types:
+
+```typescript
+/** @extension */
+const Numbers = { label: (n: number) => `#${n}` };
+/** @extension */
+const Strings = { label: (s: string) => `"${s}"` };
+/** @extension */
+const Anything = { show: (x: unknown) => String(x) };
+/** @extension */
+const Dates = { show: (d: Date) => d.toISOString() };
+
+(5).label(); // → Numbers.label(5)
+new Date().show();
+// Error: Ambiguous extension method 'show' for type 'Date'. Several extensions
+// declared in this file match:
+//   - Anything.show
+//   - Dates.show
+```
+
+One function under two names is one extension: `{ tag }` or `{ tag: First.tag }` beside the
+declaration it names, `{ ...First }`, `Object.freeze(First)`, or `const Second = First`. typesugar
+reads this from the code as written, not from the types. What a call or a condition gives
+(`Object.assign({}, First)`, `wrap(First)`) is an extension of its own, and so is an object of a
+declaration file. A copy of a method that reads `this` is one too, since each object gives it another
+`this`.
+
+A matching `@extension` declaration in the file is used before any import, so the two never clash.
 
 ## Typeclass Extensions
 

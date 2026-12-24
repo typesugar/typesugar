@@ -7,7 +7,10 @@
  * that isn't rewritten has its TS2339.
  */
 
-import { describe, it, expect } from "vitest";
+import { afterAll, describe, it, expect } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as ts from "typescript";
 import { filterDiagnostics } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
@@ -22,6 +25,7 @@ const options: ts.CompilerOptions = {
   strict: true,
   noUnusedLocals: true,
   noEmit: true,
+  esModuleInterop: true,
   skipLibCheck: true,
   types: [],
 };
@@ -37,6 +41,8 @@ function transform(files: Record<string, string>, entry = "/main.ts") {
   };
   host.fileExists = (fn) => fn in files || ts.sys.fileExists(fn);
   host.readFile = (fn) => files[fn] ?? ts.sys.readFile(fn);
+  host.directoryExists = (dir) =>
+    Object.keys(files).some((fn) => fn.startsWith(`${dir}/`)) || ts.sys.directoryExists(dir);
   const program = ts.createProgram(Object.keys(files), options, host);
   const sf = program.getSourceFile(entry)!;
   const errorsLeft = filterDiagnostics(
@@ -105,16 +111,411 @@ export const out = (1).inc();`)
     ).toBe(2);
   });
 
-  it("the first object in the file wins, and only for a receiver it accepts", () => {
+  it("objects that share a method name serve the receivers each accepts", () => {
     expect(
       run(`/** @extension */
 const Strings = { tag: (s: string) => "s" + s };
 /** @extension */
-const First = { tag: (n: number) => "first" + n };
+const Numbers = { tag: (n: number) => "n" + n, pad: (n: number, by: number) => n + by };
 /** @extension */
-export const Second = { tag: (n: number) => "second" + n };
-export const out = ["a".tag(), (1).tag()];`)
-    ).toEqual(["sa", "first1"]);
+const Pads = { pad: (n: number) => -n };
+export const out = ["a".tag(), (1).tag(), (1).pad(2), (1).pad()];`)
+    ).toEqual(["sa", "n1", 3, -1]);
+  });
+
+  describe("two declarations that both serve a call", () => {
+    const ambiguous = (type: string, ...names: string[]) =>
+      `Ambiguous extension method 'tag' for type '${type}'. Several extensions declared in this ` +
+      `file match:\n${names.map((n) => `  - ${n}`).join("\n")}\nCall the one you mean by name ` +
+      `(${names[0]}(...)), or make only one of them an extension.`;
+    const first = `const First = { tag: (n: number) => "first" + n };`;
+
+    // Both count as used: no TS6133 on either, only the error.
+    it.each([
+      ["objects", `const Second = { tag: (n: number) => "second" + n };`, "Second.tag"],
+      ["one of them generic", `const Any = { tag: <T,>(x: T) => x };`, "Any.tag"],
+      ["a namespace", `namespace NS { export function tag(n: number) { return n; } }`, "NS.tag"],
+      ["a function", `function tag(n: number) { return n; }`, "tag"],
+    ])("%s: an error that names both", (_name, second, name) => {
+      const source = `/** @extension */\n${first}\n/** @extension */\n${second}`;
+      expect(transform({ "/main.ts": `${source}\nexport const out = (1).tag();` })).toMatchObject({
+        errors: [ambiguous("number", "First.tag", name)],
+        errorsLeft: [],
+      });
+    });
+
+    it("once per call, naming each of three, and the first is used", () => {
+      const { code, errors } = transform({
+        "/main.ts": `/** @extension */
+const A = { tag: (n: number) => n }, B = { tag: (n: number) => n };
+/** @extension */
+const C = { tag: (n: number) => n };
+export const out = [1, 2].map((n) => n.tag());
+export const again = (3).tag();`,
+      });
+      const each = ambiguous("number", "A.tag", "B.tag", "C.tag");
+      expect(errors).toEqual([each, each]);
+      expect(code).toContain("again = A.tag((3))");
+    });
+
+    it("not where a local hides one, nor for a call by name", () => {
+      expect(
+        run(`/** @extension */
+${first}
+/** @extension */
+const Second = { tag: (n: number) => "second" + n };
+const f = (First: string, n: number) => First + n.tag();
+export const out = [f("x", 1), First.tag(2), Second.tag(3)];`)
+      ).toEqual(["xsecond1", "first2", "second3"]);
+    });
+
+    // The type of these objects says the same member for both, but each has a function of its own.
+    it.each([
+      [
+        "an interface",
+        `interface Format { tag(n: number): string }`,
+        `Format = { tag: (n) => "a" + n }`,
+        `Format = { tag: (n) => "b" + n }`,
+      ],
+      [
+        "a class",
+        `class K { constructor(private p: string) {} tag(n: number) { return this.p + n; } }`,
+        `K = new K("a")`,
+        `K = new K("b")`,
+      ],
+      [
+        "a factory's result",
+        `const make = (p: string) => ({ tag: (n: number) => p + n });\ntype Made = ReturnType<typeof make>;`,
+        `Made = make("a")`,
+        `Made = make("b")`,
+      ],
+      [
+        "a class's field",
+        `class K { ops = { tag: (n: number) => n }; }\ntype Ops = K["ops"];`,
+        `Ops = new K().ops`,
+        `Ops = new K().ops`,
+      ],
+    ])("two objects of one type, %s: an error", (_name, type, a, b) => {
+      const { errors } = transform({
+        "/main.ts": `${type}
+/** @extension */
+const A: ${a}, B: ${b};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+    });
+
+    it.each([
+      ["a member that is the tagged function", `function tag`, `{ tag }`, "tag"],
+      ["the same with a colon", `function tag`, `{ tag: tag }`, "tag"],
+      ["another object's member", `const First =`, `{ tag: First.tag }`, "First.tag"],
+      ["the same with its name in quotes", `const First =`, `{ tag: First["tag"] }`, "First.tag"],
+      ["another name for the object", `const First =`, `First`, "First.tag"],
+      ["a spread", `const First =`, `{ ...First, other: 1 }`, "First.tag"],
+      ["frozen", `const First =`, `Object.freeze(First)`, "First.tag"],
+      ["another name for an object of a named type", `const First: Format =`, `First`, "First.tag"],
+    ])("not for one function reached two ways: %s", (_name, declared, second, used) => {
+      const tagged = declared.startsWith("function")
+        ? `${declared}(n: number) { return "f" + n; }`
+        : `${declared} { tag: (n: number) => "f" + n };`;
+      const { code, errors } = transform({
+        "/main.ts": `export interface Format { tag(n: number): string }
+/** @extension */
+${tagged}
+/** @extension */
+export const Second = ${second};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain(`out = ${used}((1))`);
+    });
+
+    it.each([
+      ["a name of its own", `const { tag } = First;`, `{ tag }`],
+      ["another name", `const { tag: other } = First;`, `{ tag: other }`],
+    ])("nor for a member taken out of the object: %s", (_name, taken, second) => {
+      const { code, errors } = transform({
+        "/main.ts": `/** @extension */
+const First = { tag: (n: number) => "f" + n };
+${taken}
+/** @extension */
+export const Second = ${second};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain("out = First.tag((1))");
+    });
+
+    it.each([
+      ["a spread of an object of a named type", `Format = { tag: (n) => "f" + n }`, `{ ...First }`],
+      ["a spread of a factory's result", `Format = make("f")`, `{ ...First, other: 1 }`],
+      ["frozen, of a named type", `Format = { tag: (n) => "f" + n }`, `Object.freeze(First)`],
+      ["another name with a type", `Format = make("f")`, `First as Format`],
+      ["a member of a factory's result", `Format = make("f")`, `{ tag: First.tag }`],
+      ["an object in an object", `Format = make("f")`, `{ ops: { ...First } }.ops`],
+      ["a spread after one without the member", `Format = make("f")`, `{ ...First, ...{ a: 1 } }`],
+      ["and after empty ones", `Format = make("f")`, `{ ...First, ...{}, ...none, ...rest }`],
+    ])("nor through a named type: %s", (_name, first, second) => {
+      const { code, errors } = transform({
+        "/main.ts": `interface Format { tag(n: number): string }
+const make = (p: string): Format => ({ tag: (n) => p + n });
+const none = {};
+export const { a, ...rest } = { a: 1 };
+/** @extension */
+const First: ${first};
+const nested = ${second.endsWith(".ops") ? second.slice(0, -4) : "{ ops: 0 }"};
+/** @extension */
+export const Second = ${second.endsWith(".ops") ? "nested.ops" : second};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain("out = First.tag((1))");
+    });
+
+    // The types say that the second object has the first one's member.
+    it.each([
+      ["Object.assign", `Object.assign({}, First, { tag: (n: number) => "b" + n })`],
+      ["a condition", `Math.random() > 2 ? First : { tag: (n: number) => "b" + n }`],
+      [
+        "a spread that may replace it",
+        `{ ...First, ...(Math.random() > 2 ? { tag: (n: number) => "b" + n } : {}) }`,
+      ],
+      ["a computed name that may replace it", `{ ...First, [key]: (n: number) => "b" + n }`],
+      ["a wrapper with a mapped type", `loud(First)`],
+      ["a wrapper that returns the same type", `same(First)`],
+      ["a member that is wrapped", `{ tag: same(First.tag) }`],
+      ["another member of it", `{ tag: First.other }`],
+      ["a member that reads another `this`", `{ ...First, tag: First.prefixed }`],
+      ["a spread of an `object`", `{ ...First, ...(First as object) }`],
+      ["a spread of a `{}`", `{ ...First, ...(First as {}) }`],
+      ["a spread of an empty interface", `{ ...First, ...(First as Nothing) }`],
+      ["a name that can be assigned again", `{ tag: assignable }`],
+      ["a name with a default", `{ tag: orElse }`],
+    ])("two functions that look like one, %s: an error", (_name, second) => {
+      const { errors } = transform({
+        "/main.ts": `type Fn = (n: number) => string;
+declare const key: string;
+declare function loud<T extends Record<string, Fn>>(o: T): { [K in keyof T]: T[K] };
+declare function same<T>(o: T): T;
+interface Nothing {}
+interface Ops extends Record<string, Fn> { tag: Fn; other: Fn; prefixed: Fn }
+declare const made: Ops;
+/** @extension */
+const First = made;
+let { tag: assignable } = First;
+const { tag: orElse = First.other } = First;
+/** @extension */
+export const Second = ${second};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "First.tag", "Second.tag")]);
+    });
+
+    it("two objects that the same spread may give the member are two", () => {
+      const { errors } = transform({
+        "/main.ts": `declare const custom: { tag?: (n: number) => string };
+/** @extension */
+const A = { tag: (n: number) => "a" + n, ...custom };
+/** @extension */
+const B = { tag: (n: number) => "b" + n, ...custom };
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+    });
+
+    it("a method that reads `this` belongs to its object", () => {
+      const twice = (second: string) =>
+        transform({
+          "/main.ts": `/** @extension */
+const First = { p: "a", tag(n: number) { return [n].map((m) => this.p + m); } };
+/** @extension */
+const Second = ${second};
+export const out = (1).tag();`,
+        }).errors;
+      expect(twice(`{ ...First, p: "b" }`)).toEqual([
+        ambiguous("number", "First.tag", "Second.tag"),
+      ]);
+      expect(twice(`First`)).toEqual([]);
+    });
+
+    // As lodash's types are: the named import is a member of the type of `_`.
+    it.each([
+      ["and its namespace", `import { head } from "lodash";\nimport * as _ from "lodash";`],
+      ["and its default import", `/** @extension */\nimport _, { head } from "lodash";`],
+      [
+        "passed on by a file of the project",
+        `import { head } from "./own";\nimport * as _ from "lodash";`,
+      ],
+      ["and a file for it alone", `import head from "lodash/head";\nimport * as _ from "lodash";`],
+      [
+        "and the default of a file of the project",
+        `import head from "./default";\nimport * as _ from "lodash";`,
+      ],
+    ])("a function of a package that exports one value, %s: one function", (_name, imports) => {
+      const { code, errors, errorsLeft } = transform({
+        "/node_modules/lodash/package.json": `{ "name": "lodash", "types": "index.d.ts" }`,
+        "/node_modules/lodash/index.d.ts": `export = _;
+declare const _: _.LoDashStatic;
+declare namespace _ {
+  interface LoDashStatic { head<T>(a: T[]): T | undefined }
+}`,
+        "/node_modules/lodash/head.d.ts": `import { head } from "./index";\nexport = head;`,
+        "/own.ts": `export { head } from "lodash";`,
+        "/default.ts": `export { head as default } from "lodash";`,
+        "/main.ts": `${imports}\nexport const out = [[1].head(), _.head([2])];`,
+      });
+      expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: [] });
+      expect(code).toContain("head([1])");
+    });
+
+    it("imported objects of one type are two extensions as well, and two names for one are one", () => {
+      const imported = (names: string) =>
+        transform({
+          "/formats.ts": `interface Format { tag(n: number): string }
+export const Hex: Format = { tag: (n) => n.toString(16) };
+export const Bin: Format = { tag: (n) => n.toString(2) };
+export const Same = Hex;`,
+          "/main.ts": `/** @extension */
+import { ${names} } from "./formats";
+export const out = (5).tag();`,
+        });
+      expect(imported("Hex, Bin").errors).toEqual([
+        expect.stringMatching(/^Ambiguous extension method 'tag'[^]*Hex\.tag[^]*Bin\.tag/),
+      ]);
+      expect(imported("Hex, Same").errors).toEqual([]);
+    });
+
+    it("a member that a file exports as its default is that object's", () => {
+      const both = (a: string, b: string) =>
+        transform({
+          "/formats.ts": `interface Format { tag(n: number): string }
+export const Hex: Format = { tag: (n) => n.toString(16) };
+export const Bin: Format = { tag: (n) => n.toString(2) };`,
+          "/hex.ts": `import { Hex } from "./formats";\nexport default Hex.tag;`,
+          "/bin.ts": `import { Bin } from "./formats";\nexport default Bin.tag;`,
+          "/again.ts": `export { default as own } from "./hex";`,
+          "/main.ts": `${a}\n${b}
+/** @extension */
+const A = { tag: a };
+/** @extension */
+const B = { tag: b };
+export const out = (5).tag();`,
+        }).errors;
+      const hex = `import a from "./hex";`;
+      expect(both(hex, `import b from "./bin";`)).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+      expect(both(hex, `import { own as b } from "./again";`)).toEqual([]);
+      expect(both(hex, `import { Hex } from "./formats"; const b = Hex.tag;`)).toEqual([]);
+    });
+
+    it("two imported instances with a method of one typeclass are not ambiguous", () => {
+      const { code, errors } = transform({
+        "/order.ts": `/** @typeclass */
+export interface Same<A> { same(a: A, b: A): boolean }
+/** @typeclass */
+export interface Order<A> extends Same<A> { order(a: A, b: A): number }
+/** @impl Same<number> */
+export const sameNumber: Same<number> = { same: (a, b) => a === b };
+/** @impl Order<number> */
+export const orderNumber: Order<number> = { same: (a, b) => a - b === 0, order: (a, b) => a - b };`,
+        "/main.ts": `import { orderNumber, sameNumber } from "./order";
+export const out = [(1).same(2), (1).order(2)];`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain("[orderNumber.same((1), 2), orderNumber.order((1), 2)]");
+    });
+
+    it.each([
+      ["an object's", `const h = { get next() { return made(); } };`, `h.next`, `h.next`],
+      [
+        "a class's",
+        `const h = new (class { get next() { return made(); } })();`,
+        `h.next`,
+        `h.next`,
+      ],
+      ["taken out", `const h = { get next() { return made(); } };`, `out1`, `out2`],
+      [
+        "copied by a spread",
+        `const h: Format = { get tag() { return made().tag; } };`,
+        `{ ...h }`,
+        `{ ...h }`,
+      ],
+    ])("two reads of a getter are two functions: %s", (_name, holder, a, b) => {
+      const { errors } = transform({
+        "/main.ts": `interface Format { tag(n: number): string }
+let calls = 0;
+const made = (): Format => { const c = calls++; return { tag: (n) => c + ":" + n }; };
+${holder}
+${a === "out1" ? "const { next: out1 } = h, { next: out2 } = h;" : ""}
+/** @extension */
+const A = ${a};
+/** @extension */
+const B = ${b};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+    });
+
+    it("a copy of a variable that changes is a function of its own", () => {
+      const { errors } = transform({
+        "/main.ts": `let tag = (n: number) => n;
+/** @extension */
+const A = { tag };
+tag = (n) => -n;
+/** @extension */
+const B = { tag };
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+    });
+
+    it("names a class by its name for `this`", () => {
+      const { errors } = transform({
+        "/main.ts": `/** @extension */
+const A = { tag: (c: C) => c }, B = { tag: (c: { v: number }) => c };
+export class C { v = 1; m() { return this.tag(); } }`,
+      });
+      expect(errors).toEqual([ambiguous("C", "A.tag", "B.tag")]);
+    });
+
+    // On disk: which package a name comes from is read from its package.json.
+    describe("registered objects", () => {
+      const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "registered-"));
+      const pkg = path.join(dir, "node_modules/typesugar");
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.writeFileSync(
+        path.join(pkg, "package.json"),
+        `{ "name": "typesugar", "types": "index.d.ts" }`
+      );
+      fs.writeFileSync(
+        path.join(pkg, "index.d.ts"),
+        `export declare function registerExtensions(type: string, object: object): void;`
+      );
+      afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const main = path.join(dir, "main.ts");
+      const registered = (source: string) =>
+        transform(
+          {
+            [main]: `import { registerExtensions } from "typesugar";\n${source}\nexport const out = (1).tag();`,
+          },
+          main
+        );
+
+      it("one that is tagged too is one extension", () => {
+        const { code, errors } = registered(
+          `/** @extension */\n${first}\nregisterExtensions("number", First);`
+        );
+        expect(errors).toEqual([]);
+        expect(code).toContain("out = First.tag((1))");
+      });
+
+      it("two that fit the call: an error", () => {
+        const { errors } = registered(
+          `${first}\nconst Second = { tag: (n: number) => n };\n` +
+            `registerExtensions("number", First);\nregisterExtensions("number", Second);`
+        );
+        expect(errors).toEqual([ambiguous("number", "First.tag", "Second.tag")]);
+      });
+    });
   });
 
   it("a member the receiver has already is left alone", () => {
@@ -323,15 +724,15 @@ export const out = ${use};`,
     expect(left(`(1).aa()`)).toEqual(["TS6199"]);
   });
 
-  it("of two objects with the same member, only the first is used", () => {
-    const { errorsLeft } = transform({
+  it("an object whose member serves no call is unused beside one that does", () => {
+    const { errors, errorsLeft } = transform({
       "/main.ts": `/** @extension */
 const A = { go: (n: number) => n };
 /** @extension */
-const B = { go: (n: number) => n };
+const B = { go: (s: string) => s };
 export const out = (1).go();`,
     });
-    expect(errorsLeft).toEqual(["TS6133 B"]);
+    expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: ["TS6133 B"] });
   });
 
   it("no signature of an overloaded function is unused when a call uses it", () => {

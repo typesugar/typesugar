@@ -59,7 +59,12 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, defineExpressionMacro, globalRegistry } from "@typesugar/core";
+import {
+  defineAttributeMacro,
+  defineExpressionMacro,
+  deriveMacroAt,
+  globalRegistry,
+} from "@typesugar/core";
 import {
   type DiagnosticFix,
   MacroContext,
@@ -3190,7 +3195,7 @@ function derivedInstanceExpression(
   const builder = ctx.diagnostic(TS9106).at(callExpr).withArgs(withArgs);
   if (!hasGenericDerivation(typeclass)) {
     builder.note(
-      globalRegistry.getDerive(tcName)
+      deriveMacroAt(ctx.typeChecker, tcName, callExpr)
         ? `${tcName} is derived by a @derive macro, which needs the type's own declaration; ` +
             `derived<...>() works for the typeclasses with a structural derivation ` +
             `(@typesugar/std's Eq, Ord, Clone, Debug, Hash, Default, Json, TypeGuard, Show, ` +

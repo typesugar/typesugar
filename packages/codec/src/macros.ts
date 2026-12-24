@@ -15,7 +15,6 @@
 import * as ts from "typescript";
 import {
   cloneWithoutPositions,
-  decoratorMacro,
   defineAttributeMacro,
   defineExpressionMacro,
   globalRegistry,
@@ -28,6 +27,7 @@ import {
   readJSDocTagArguments,
   reportRetiredDecorators,
   tagsOfEarlierComments,
+  typesugarDecoratorName,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { validateSchema } from "./schema.js";
@@ -192,24 +192,13 @@ function isPrivateName(prop: ts.Symbol): boolean {
 // Decorator argument extraction helpers
 // -------------------------------------------------------------------------
 
-/** The annotations of a field, as decorators or JSDoc tags. By name: none is exported. */
+/** The annotations of a field, as decorators or JSDoc tags. None is exported: any name in scope is another's. */
 const FIELD_ANNOTATIONS: ReadonlySet<string> = new Set([
   "since",
   "removed",
   "renamed",
   "defaultValue",
 ]);
-
-/**
- * The macro that `@foo` or `@foo(args)` names, by the imports of its file
- * (`decoratorMacro`). Without a checker, the name as it is written.
- */
-function getDecoratorName(decorator: ts.Decorator, checker?: ts.TypeChecker): string | undefined {
-  const { expression } = decorator;
-  const callee = ts.isCallExpression(expression) ? expression.expression : expression;
-  if (!ts.isIdentifier(callee)) return undefined;
-  return checker ? decoratorMacro(checker, callee)?.name : callee.text;
-}
 
 /**
  * Extract the arguments from a decorator call expression.
@@ -383,10 +372,10 @@ function taggedAnnotations(
  * declaration.
  */
 export function readFieldMeta(
+  checker: ts.TypeChecker,
   member: ts.Declaration,
   onError?: FieldMetaErrorReporter,
-  onWarning?: FieldMetaErrorReporter,
-  checker?: ts.TypeChecker
+  onWarning?: FieldMetaErrorReporter
 ): FieldDecoratorMeta {
   const meta: FieldDecoratorMeta = {};
   // A library's `@since 2` is most likely its own documentation, and the user
@@ -446,10 +435,10 @@ export function readFieldMeta(
 /** The annotations of `member` written as decorators. */
 function fieldDecorators(
   member: ts.Node,
-  checker?: ts.TypeChecker
+  checker: ts.TypeChecker
 ): (FieldAnnotation & { node: ts.Decorator })[] {
   return memberDecorators(member).flatMap((node) => {
-    const name = getDecoratorName(node, checker);
+    const name = typesugarDecoratorName(checker, node);
     return name && FIELD_ANNOTATIONS.has(name) ? { name, node, args: getDecoratorArgs(node) } : [];
   });
 }
@@ -723,13 +712,13 @@ function schemaCall(
     // inherited field keeps the annotations its base class gives it.
     const meta = decl
       ? readFieldMeta(
+          ctx.typeChecker,
           decl,
           (node, message) => {
             malformed = true;
             reportAt(node, message);
           },
-          warnAt,
-          checker
+          warnAt
         )
       : {};
 
@@ -868,7 +857,7 @@ const CODEC: ReadonlySet<string> = new Set(["codec"]);
 function codecAnnotations(checker: ts.TypeChecker, declaration: ts.Node): ts.Node[] {
   return [
     ...codecTags(declaration, CODEC).map(({ tag }) => tag),
-    ...memberDecorators(declaration).filter((d) => getDecoratorName(d, checker) === "codec"),
+    ...memberDecorators(declaration).filter((d) => typesugarDecoratorName(checker, d) === "codec"),
   ];
 }
 

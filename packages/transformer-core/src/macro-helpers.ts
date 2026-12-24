@@ -33,10 +33,10 @@ import {
   MacroContextImpl,
   type MacroDefinition,
   type AttributeMacro,
-  type DeriveMacro,
   DeriveTypeInfo,
   DeriveFieldInfo,
   DeriveVariantInfo,
+  globalRegistry,
   globalResolutionScope,
   isInOptedOutScope,
   isMacroOptedOut,
@@ -56,6 +56,7 @@ import {
   jsDocTagSpelledNames,
   readJSDocTagArguments,
   isDeriveName,
+  deriveMacroAt,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -182,44 +183,124 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
     const name = jsDocTagMacroName(tag, node);
     if (name && isJSDocTagAtLineStart(tag)) return true;
   }
-  return ignoredArgumentTags(node).length > 0;
+  return ignoredTags(node).length > 0;
 }
 
+/** The tags whose macro reads the text after them (`@impl Eq<Point>`): there it is no prose. */
+const TAGS_WITH_TEXT: ReadonlySet<string> = new Set([
+  "typeclass",
+  "impl",
+  "instance",
+  "adt",
+  "opaque",
+]);
+
 /**
- * The tags of macros, with their arguments, that run nothing where they are
- * (as prose doesn't), and why. They are reported, since they may be meant.
+ * The macro tags that run nothing where they are, and why. They are reported,
+ * since they may be meant: above the last comment, each that does something in
+ * it; later on a line, one with its arguments (`a @pure function` is prose).
+ * A built-in tag only in a file that imports a macro package: `@instance` and
+ * `@extension` are words of other tools too.
  */
-function ignoredArgumentTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
+function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
   const file = sourceFileOf(node);
-  const hasArguments = (tag: ts.JSDocTag): boolean => {
-    if (file?.text[tag.tagName.end] !== "(") return false;
-    const name = jsDocTagMacroName(tag, node);
-    return name !== undefined && !!tagArgumentsMacro(file, name);
-  };
   const tags = ts.getJSDocTags(node);
-  const midLine = tags.filter(
-    (tag) =>
-      hasArguments(tag) &&
-      jsDocTagPosition(tag) === "mid-line" &&
-      // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
-      !tags.some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos)
-  );
-  const earlier = tagsOfEarlierComments(node).filter(
-    (tag) => hasArguments(tag) && isJSDocTagAtLineStart(tag)
-  );
+  const above = tagsOfEarlierComments(node);
+  if (!file || tags.length + above.length === 0) return [];
+  const isType =
+    ts.isInterfaceDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node);
+  const hasList = (tag: ts.JSDocTag): boolean => file.text[tag.tagName.end] === "(";
+  const textBeside = (tag: ts.JSDocTag): string =>
+    /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(file.text.slice(tag.tagName.end))![0].trim();
+  // As a decorator is written: `pure`, `cfgAttr("debug")`, `impl Eq<Point>`.
+  const written = (tag: ts.JSDocTag): string => {
+    const name = tag.tagName.text;
+    if (hasList(tag)) {
+      return file.text.slice(tag.tagName.pos, readJSDocTagArguments(tag).end ?? tag.end).trim();
+    }
+    return TAGS_WITH_TEXT.has(name) ? `${name} ${textBeside(tag)}` : name;
+  };
+
+  // What runs on the node: a tag that repeats it misses nothing.
+  const running = new Set<string>();
+  // An expansion may have written the decorator: `getText` throws on that.
+  const textOf = (n: ts.Node): string => (isSyntheticNode(n) ? "" : n.getText(file));
+  for (const tag of tags) {
+    if (!isJSDocTagAtLineStart(tag)) continue;
+    if (!isDeriveName(tag.tagName.text)) running.add(written(tag));
+    else for (const name of deriveTagNames(tag)) running.add(`derive ${name}`);
+  }
+  for (const { expression } of (ts.canHaveDecorators(node) && ts.getDecorators(node)) || []) {
+    const isDerive =
+      ts.isCallExpression(expression) &&
+      ts.isIdentifier(expression.expression) &&
+      isDeriveName(expression.expression.text);
+    if (!isDerive) running.add(textOf(expression));
+    else for (const name of expression.arguments) running.add(`derive ${textOf(name)}`);
+  }
+
+  const mayBeMeant = (tag: ts.JSDocTag, isAbove: boolean): boolean => {
+    const name = jsDocTagMacroName(tag, node);
+    // Any other tag has a name only where the file imports its macro's package.
+    if (!name || (JSDOC_MACRO_TAGS.has(name) && !importsMacroModule(file))) return false;
+    if (isDeriveName(name)) {
+      const names = deriveTagNames(tag);
+      if (
+        names.every((n) => running.has(`derive ${n}`)) ||
+        isInOptedOutScope(file, node, globalResolutionScope, "derive")
+      ) {
+        return false;
+      }
+      return isAbove
+        ? isType || (isJSDocMacroTargetNode(node) && !isDeriveProse(tag))
+        : isType && !isDeriveProse(tag) && names.some((n) => isJSDocDeriveActive(file, n));
+    }
+    const macro = lookupMacroByName(file, name, "attribute");
+    if (
+      macro?.kind !== "attribute" ||
+      running.has(written(tag)) ||
+      isMacroOptedOut(file, node, macro)
+    ) {
+      return false;
+    }
+    if (!isAbove) return macro.takesTagArguments === true;
+    const runsHere =
+      isJSDocMacroTargetNode(node) ||
+      macro.checkMember !== undefined ||
+      (macro.expandsTaggedMembers === true && ts.isClassElement(node));
+    // `@effect of the change`, `@pure helpers only below`: that is prose.
+    return runsHere && (hasList(tag) || TAGS_WITH_TEXT.has(name) || textBeside(tag) === "");
+  };
+  // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
+  const isInList = (tag: ts.JSDocTag): boolean =>
+    tags.some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos);
+
+  const spelled = (tag: ts.JSDocTag) => `@${tag.tagName.text}${hasList(tag) ? "(...)" : ""}`;
   return [
-    ...midLine.map((tag) => ({
-      tag,
-      message:
-        `@${tag.tagName.text}(...) is ignored here: a macro's tag must start a line of the comment. ` +
-        `Put it on a line of its own, or put it in backticks if it is only a mention.`,
-    })),
-    ...earlier.map((tag) => ({
-      tag,
-      message:
-        `@${tag.tagName.text}(...) is ignored here: TypeScript reads only the last of the comments ` +
-        `above a declaration. Move the tag to that one.`,
-    })),
+    ...tags
+      .filter(
+        (tag) =>
+          hasList(tag) &&
+          jsDocTagPosition(tag) === "mid-line" &&
+          mayBeMeant(tag, false) &&
+          !isInList(tag)
+      )
+      .map((tag) => ({
+        tag,
+        message:
+          `${spelled(tag)} is ignored here: a macro's tag must start a line of the comment. ` +
+          `Put it on a line of its own, or put it in backticks if it is only a mention.`,
+      })),
+    ...above
+      .filter((tag) => isJSDocTagAtLineStart(tag) && mayBeMeant(tag, true))
+      .map((tag) => ({
+        tag,
+        message:
+          `${spelled(tag)} is ignored here: TypeScript reads only the last of the comments ` +
+          `above a declaration. Move the tag to that one, or delete it.`,
+      })),
   ];
 }
 
@@ -258,7 +339,7 @@ export function applyMemberTags(
     return undefined;
   }
   const sources: AttributeSource[] = [];
-  for (const { tag, message } of ignoredArgumentTags(member)) ctx.reportWarning(tag, message);
+  for (const { tag, message } of ignoredTags(member)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(member)) {
     const name = jsDocTagMacroName(tag, member);
     if (!name || !isJSDocTagAtLineStart(tag)) continue;
@@ -353,7 +434,7 @@ export function jsDocSources(
   const derived = new Set(
     decorators.flatMap((d) => (d.isDerive ? d.args.filter(ts.isIdentifier) : [])).map((a) => a.text)
   );
-  for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
+  for (const { tag, message } of ignoredTags(node)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
@@ -654,6 +735,7 @@ export function parseJSDocMacroArgs(
 
   const trimmed = comment?.trim() ?? "";
 
+  // A tag whose text is read here belongs in TAGS_WITH_TEXT too.
   switch (macroName) {
     case "typeclass":
       if (!trimmed) return [];
@@ -749,25 +831,32 @@ export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]):
  * `dependsOn` typeclasses (std's `Ord` after `Eq`), matched against the
  * other arguments by identity through `typeclassOf` (the typeclass each
  * argument's name resolves to at the annotated declaration). Without
- * `typeclassOf` only derive macros' dependencies apply.
+ * `typeclassOf` only derive macros' dependencies apply. `macrosOf` gives the
+ * derive macros that an argument may mean.
  */
 export function sortDeriveArgsByDependency(
   args: ts.Expression[],
-  typeclassOf?: (arg: ts.Identifier) => TypeclassRef | undefined
+  typeclassOf?: (arg: ts.Identifier) => TypeclassRef | undefined,
+  macrosOf: (arg: ts.Identifier) => readonly (MacroDefinition | undefined)[] = (arg) =>
+    ["", "TC"].map((suffix) => lookupMacroByName(sourceFileOf(arg), arg.text + suffix, "derive"))
 ): ts.Expression[] {
   const identArgs = args.filter(ts.isIdentifier);
   if (identArgs.length < 2) return [...args];
 
   const nameToIndex = new Map<string, number>();
   const keys: Array<TypeclassKey | undefined> = [];
+  const macros = args.map((a) =>
+    ts.isIdentifier(a) ? macrosOf(a).filter((m) => m !== undefined) : []
+  );
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (ts.isIdentifier(a)) nameToIndex.set(a.text, i);
+    // `expandAfter` has the macro's own name, which the file may import under another.
+    for (const macro of macros[i]) nameToIndex.set(macro.name, i);
     const ref = ts.isIdentifier(a) ? typeclassOf?.(a) : undefined;
     keys.push(ref ? typeclassKeyOf(ref) : undefined);
   }
 
-  const sf = sourceFileOf(identArgs[0]);
   let hasDeps = false;
   const n = args.length;
   const inDegree = new Array<number>(n).fill(0);
@@ -777,19 +866,7 @@ export function sortDeriveArgsByDependency(
   for (let i = 0; i < n; i++) {
     const a = args[i];
     if (!ts.isIdentifier(a)) continue;
-    const name = a.text;
-
-    const deps: string[] = [];
-
-    const deriveMacro = lookupMacroByName(sf, name, "derive");
-    if (deriveMacro?.expandAfter) {
-      deps.push(...deriveMacro.expandAfter);
-    }
-
-    const tcMacro = lookupMacroByName(sf, `${name}TC`, "derive");
-    if (tcMacro?.expandAfter) {
-      deps.push(...tcMacro.expandAfter);
-    }
+    const deps = macros[i].flatMap((macro) => macro.expandAfter ?? []);
 
     const depIdxs = new Set<number>();
     for (const dep of deps) {
@@ -891,7 +968,17 @@ export function expandDeriveDecorator(
     return tc;
   };
 
-  const sortedArgs = sortDeriveArgsByDependency(args, typeclassOf);
+  // The derive macro that an argument means, by the file's import of its name.
+  const macroOf = (arg: ts.Identifier, suffix = "") =>
+    deriveMacroAt(ctx.typeChecker, arg.text, node, {
+      suffix,
+      byName: (name) => lookupMacroByName(ctx.sourceFile, name, "derive"),
+    });
+
+  const sortedArgs = sortDeriveArgsByDependency(args, typeclassOf, (arg) => [
+    macroOf(arg),
+    macroOf(arg, "TC"),
+  ]);
   const statements: ts.Statement[] = [];
   const typeInfo = extractTypeInfo(ctx, node);
   const typeName = node.name?.text ?? "Anonymous";
@@ -908,11 +995,7 @@ export function expandDeriveDecorator(
     const at = isSyntheticNode(arg) ? (node.name ?? node) : arg;
 
     // 1. Check for a registered derive macro (code-gen derives)
-    // `@derive(X)` names X without an import binding we resolve: the file's
-    // imports pick among several modules' derive macros named X.
-    const deriveMacro = lookupMacroByName(ctx.sourceFile, deriveName, "derive") as
-      | DeriveMacro
-      | undefined;
+    const deriveMacro = macroOf(arg);
     if (deriveMacro) {
       if (verbose) {
         console.log(`[typesugar] Expanding derive macro: ${deriveName}`);
@@ -1013,9 +1096,7 @@ export function expandDeriveDecorator(
     }
 
     // 3. Check for a "{Name}TC" derive macro (typeclass derive convention)
-    const tcDeriveMacro = lookupMacroByName(ctx.sourceFile, `${deriveName}TC`, "derive") as
-      | DeriveMacro
-      | undefined;
+    const tcDeriveMacro = macroOf(arg, "TC");
     if (tcDeriveMacro) {
       if (verbose) {
         console.log(`[typesugar] Expanding typeclass derive macro: ${deriveName}TC`);
@@ -1034,14 +1115,18 @@ export function expandDeriveDecorator(
     // 4. Nothing found — provide import suggestions
     const suggestions = getSuggestionsForSymbol(deriveName);
     const suggestionMsg = formatSuggestionsMessage(suggestions);
+    const elsewhere = derivesNamed(deriveName, topLevelNames(ctx.sourceFile));
     const why = typeclass
       ? `'${deriveName}' is a typeclass of ${typeclassKeyOf(typeclass)?.module ?? "an unknown module"} ` +
         `with no derivation registered for it (a derivation applies to a typeclass by ` +
-        `the module that declares it), ` +
-        `and not a registered derive macro or typeclass derive macro ('${deriveName}TC').`
-      : `Not a registered derive macro or typeclass derive macro ('${deriveName}TC'), ` +
-        `and '${deriveName}' names no typeclass in scope here: import the typeclass ` +
-        `(\`import type\` is enough), e.g. from "@typesugar/std" or "typesugar".`;
+        `the module that declares it)` +
+        (elsewhere
+          ? `. ${elsewhere}`
+          : `, and not a registered derive macro or typeclass derive macro ('${deriveName}TC').`)
+      : (elsewhere ??
+        `Not a registered derive macro or typeclass derive macro ('${deriveName}TC'), ` +
+          `and '${deriveName}' names no typeclass in scope here: import the typeclass ` +
+          `(\`import type\` is enough), e.g. from "@typesugar/std" or "typesugar".`);
     const message = suggestionMsg
       ? `Unknown derive: '${deriveName}'. ${why}\n\n${suggestionMsg}`
       : `Unknown derive: '${deriveName}'. ${why}`;
@@ -1049,6 +1134,35 @@ export function expandDeriveDecorator(
   }
 
   return statements.length > 0 ? functionsFirst(statements) : undefined;
+}
+
+/**
+ * The packages that have a derive macro `name`, for a file whose `name` isn't
+ * one of theirs, and what to write to use it. Undefined when there are none.
+ * `bound` has the names that the file already gives a meaning.
+ */
+function derivesNamed(name: string, bound: ReadonlySet<string>): string | undefined {
+  const uses = new Map<string, string>();
+  for (const [suffix, macros] of [
+    ["", globalRegistry.getCandidates(name, "derive")],
+    ["TC", globalRegistry.getCandidates(`${name}TC`, "derive")],
+  ] as const) {
+    for (const { module, exportName } of macros) {
+      if (!module) continue;
+      const exported = suffix || !exportName ? name : exportName;
+      const free = bound.has(exported) ? `${exported}Derive` : exported;
+      const specifier = free === exported ? exported : `${exported} as ${free}`;
+      uses.set(
+        module,
+        `\`import type { ${specifier} } from "${module}"\` and \`@derive(${free})\``
+      );
+    }
+  }
+  if (uses.size === 0) return undefined;
+  return (
+    `There is a derive macro '${name}' in ${[...uses.keys()].join(" and ")}, but this file ` +
+    `doesn't import it from there. To use it, write ${[...uses.values()].join(", or ")}.`
+  );
 }
 
 /**

@@ -192,7 +192,7 @@ function addDeriveFix(
   };
   for (const decl of declarations) {
     const sf = decl.getSourceFile();
-    const tag = addDeriveEdit(sf, decl, typeclass.name);
+    const tag = addDeriveEdit(sf, decl, typeclass.name, ctx.typeChecker);
     const imported = typeclassImport(ctx, typeclass, sf, decl);
     if (!tag || imported === undefined) return undefined;
     if (imported) add(imported);
