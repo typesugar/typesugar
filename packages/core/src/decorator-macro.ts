@@ -198,11 +198,17 @@ function macroOf(module: string, name: string, kind: MacroKind): MacroDefinition
     (own === "typesugar" || packageName === "typesugar") &&
     isTypesugarModule(own) &&
     isTypesugarModule(packageName);
-  return globalRegistry.getCandidates(name, kind).find((m) => {
-    if ((m.exportName ?? m.name) !== name || m.module === undefined) return false;
+  const macros = globalRegistry.getCandidates(name, kind).filter((m) => {
+    if (m.module === undefined) return false;
     const own = packageOfSpecifier(m.module);
     return own === packageName || isPassedOn(own);
   });
+  return (
+    macros.find((m) => (m.exportName ?? m.name) === name) ??
+    // `Shape` in `@derive(Shape)` may be the package's typeclass, whose macro is exported as
+    // `ShapeDerive`.
+    (kind === "derive" ? macros.find((m) => m.name === name) : undefined)
+  );
 }
 
 /** The macro known only by `name`: it doesn't say its module. */

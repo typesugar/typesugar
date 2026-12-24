@@ -359,11 +359,11 @@ export const same = summon<Eq<P>>().equals(new P(1), new P(1));`,
 
 describe("a name in @derive", () => {
   // `stamp` is a derive macro of @acme/stamps, which declares its name for the import.
-  const derive = (name: string, expandAfter?: string[]) =>
+  const derive = (name: string, expandAfter?: string[], exportName = name) =>
     defineDeriveMacro({
       name,
       module: "@acme/stamps",
-      exportName: name,
+      exportName,
       expandAfter,
       expand: (ctx, target) => {
         const { factory } = ctx;
@@ -378,8 +378,9 @@ describe("a name in @derive", () => {
     });
   for (const name of ["Stamp", "Eq"]) globalRegistry.register(derive(name));
   globalRegistry.register(derive("After", ["Stamp"]));
+  globalRegistry.register(derive("Seal", undefined, "SealDerive"));
   const stamps = {
-    "stamps.d.ts": ["Stamp", "Eq", "After"]
+    "stamps.d.ts": ["Stamp", "Eq", "After", "Seal", "SealDerive"]
       .map((n) => `export interface ${n}<A> { a: A }`)
       .join("\n"),
   };
@@ -407,6 +408,20 @@ describe("a name in @derive", () => {
       expect(errors).toEqual([]);
       expect(code).toContain(`AStamp = "@acme/stamps"`);
     }
+  });
+
+  it.each([
+    ["Seal", "Seal"],
+    ["SealDerive", "Seal"],
+    ["SealDerive", "SealDerive"],
+    ["Seal as S", "S"],
+    ["SealDerive as S", "S"],
+  ])("exported by another name: { %s }, @derive(%s)", (imported, name) => {
+    const { code, errors } = expand({
+      "a.ts": `import type { ${imported} } from "@acme/stamps";\n${forms[0](name)}`,
+    });
+    expect(errors).toEqual([]);
+    expect(code).toContain(`ASeal = "@acme/stamps"`);
   });
 
   it.each([
