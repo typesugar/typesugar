@@ -378,12 +378,12 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
       expect(reported(pkg, path.join(tmpDir, "node_modules"), pkg, files)).toEqual([said, said]);
     });
 
-    it("is an error where the package is the project's own, whose author can fix it", () => {
+    it("is an error where the package is the project's own, and a warning in its own files", () => {
       const pkg = "@typesugar/fixture-ide";
       const files = { "macros.js": macrosJs([nameless("noModuleOwn")]) };
       const said = [expect.stringMatching(/^error TS9707: .*'noModuleOwn'/)];
       expect(reported(`./${pkg}/index.js`, tmpDir, pkg, files)).toEqual([said, said]);
-      // Its other load failures are silent in its own files: it may not be built yet.
+      // An error in its own files would stop the build that brings an older one up to date.
       const inside = path.join(tmpDir, pkg, "example.ts");
       const file = ts.createSourceFile(
         inside,
@@ -391,7 +391,13 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
         ts.ScriptTarget.Latest,
         true
       );
-      expect(loadMacroPackagesFromFile(file).map((w) => w.descriptor.code)).toEqual([9707]);
+      expect(
+        loadMacroPackagesFromFile(file).map(
+          ({ message, descriptor }) => `${descriptor.severity} TS${descriptor.code}: ${message}`
+        )
+      ).toEqual([
+        expect.stringMatching(/^warning TS9707: .*'noModuleOwn'.*its last build is older/),
+      ]);
     });
   });
 
