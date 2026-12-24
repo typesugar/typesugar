@@ -29,6 +29,7 @@
 import * as ts from "typescript";
 import { isSyntheticNode, isTypeNodeNameableAt, typeToPortableTypeNode } from "@typesugar/core";
 import { hasInlinedCallSites, isInlinedCallSite } from "@typesugar/transformer-core";
+import { ProjectCheckerError } from "./project-checker/failure.js";
 
 /**
  * `expanded` (the macro transformer's output for `original`, a file of
@@ -289,6 +290,7 @@ class Annotator {
       const node = typeToPortableTypeNode(this.program, this.checker, this.file, type, enclosing);
       return node && nameableAt(this.checker, node, enclosing) ? node : undefined;
     } catch (e) {
+      if (e instanceof ProjectCheckerError) throw e; // The command fails with it.
       // Degrade to the expanded program's own inference, visibly.
       console.warn(
         `[typesugar] declarations: kept the expanded type of a declaration in ${this.file.fileName}: ${

@@ -58,7 +58,10 @@ export class Scope {
       const symbol = this.questions.ask("resolveName", about(name), () =>
         this.checker7.resolveName(text, meaning as number, node7, excludeGlobals)
       );
-      return this.declaredAs(visible.get(name), symbol && this.objects.symbol(symbol)) ?? [];
+      const bound = visible.get(name);
+      const found = this.declaredAs(bound, symbol && this.objects.symbol(symbol));
+      const isLocal = found && bound && "exportSymbol" in bound && bound.exportSymbol;
+      return (isLocal ? this.objects.localSymbol(found, bound) : found) ?? [];
     });
     const seen = new Set(names);
     return [...local, ...this.globalsOf(meaning).filter((s) => !seen.has(s.escapedName))];

@@ -58,9 +58,18 @@ function isOtherUndefined(checker: ts.TypeChecker, type: ts.Type, which: string)
  */
 export function isComputedReadonly(property: ts.Symbol): boolean {
   const CHECK_FLAGS_READONLY = 1 << 3;
-  if (!(property.flags & ts.SymbolFlags.Transient)) return false;
-  const { links } = property as { links?: { checkFlags?: number } };
-  return ((links?.checkFlags ?? 0) & CHECK_FLAGS_READONLY) !== 0;
+  return (checkFlagsOf(property) & CHECK_FLAGS_READONLY) !== 0;
+}
+
+/** Was `property` made by a mapped type (`Omit`, `Record`)? The checker then has them in the order of its keys. */
+export function isMappedProperty(property: ts.Symbol): boolean {
+  const CHECK_FLAGS_MAPPED = 1 << 18;
+  return (checkFlagsOf(property) & CHECK_FLAGS_MAPPED) !== 0;
+}
+
+function checkFlagsOf(symbol: ts.Symbol): number {
+  if (!(symbol.flags & ts.SymbolFlags.Transient)) return 0;
+  return (symbol as { links?: { checkFlags?: number } }).links?.checkFlags ?? 0;
 }
 
 /** What `K` ranges over in the mapped type `{ [K in …]: … }`; undefined for any other type. */
@@ -97,15 +106,28 @@ export function isInstantiable(type: ts.Type): boolean {
   );
 }
 
-/** Does `type` use a type parameter other than `except` and what it infers itself? */
+/**
+ * Does `type` use a type parameter other than `except` and those it declares or infers
+ * itself? True also when that can't be told.
+ */
 function usesParameter(
   checker: ts.TypeChecker,
   type: ts.Type,
   except: ts.Type | undefined
 ): boolean {
+  const own = new Set<ts.Type | undefined>([except]);
   const seen = new Set<ts.Type>();
+  const usesIn = (signature: ts.Signature): boolean => {
+    signature.typeParameters?.forEach((p) => own.add(p));
+    return (
+      signature.parameters.some((p) => uses(checker.getTypeOfSymbol(p))) ||
+      uses(checker.getTypePredicateOfSignature(signature)?.type) ||
+      uses(signature.getReturnType())
+    );
+  };
   const uses = (type: ts.Type | undefined): boolean => {
-    if (!type || type === except || seen.has(type)) return false;
+    if (!type || own.has(type) || seen.has(type)) return false;
+    if (seen.size > 1000) return true; // It may have no end.
     seen.add(type);
     const { flags } = type;
     if (flags & ts.TypeFlags.TypeParameter) {
@@ -125,12 +147,30 @@ function usesParameter(
         type as ts.ConditionalType;
       return [checkType, extendsType, resolvedTrueType, resolvedFalseType].some(uses);
     }
-    const { objectFlags = 0 } = type as ts.ObjectType;
+    if (!(flags & ts.TypeFlags.Object)) return (flags & ts.TypeFlags.Instantiable) !== 0;
+
+    const { objectFlags } = type as ts.ObjectType;
     if (objectFlags & ts.ObjectFlags.Reference) {
       return checker.getTypeArguments(type as ts.TypeReference).some(uses);
     }
-    if (!(objectFlags & ts.ObjectFlags.Anonymous)) return false;
-    return type.getProperties().some((property) => uses(checker.getTypeOfSymbol(property)));
+    if (objectFlags & ts.ObjectFlags.ClassOrInterface) return false; // One that isn't generic.
+    if (objectFlags & ts.ObjectFlags.Mapped) {
+      type.getProperties(); // The checker stores the parts when it resolves the members.
+      const mapped = type as {
+        typeParameter?: ts.Type;
+        constraintType?: ts.Type;
+        nameType?: ts.Type;
+        templateType?: ts.Type;
+      };
+      own.add(mapped.typeParameter);
+      return [mapped.constraintType, mapped.nameType, mapped.templateType].some(uses);
+    }
+    return (
+      type.getProperties().some((property) => uses(checker.getTypeOfSymbol(property))) ||
+      type.getCallSignatures().some(usesIn) ||
+      type.getConstructSignatures().some(usesIn) ||
+      checker.getIndexInfosOfType(type).some((info) => uses(info.keyType) || uses(info.type))
+    );
   };
   return uses(type);
 }

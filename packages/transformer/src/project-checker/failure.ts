@@ -13,12 +13,16 @@ export class ProjectCheckerError extends Error {
 export class Failures {
   private kept: ProjectCheckerError | undefined;
   /**
-   * The message being answered. Still set after it only when the stack ran out in the middle
-   * and left no room to `record` that. The answer is then unread, and the next message would get it.
+   * The message being answered. Still set after it when the stack ran out in the middle, also
+   * if that left no room to `record` it. The answer is then unread, and the next message would get it.
    */
   private asking: string | undefined;
 
-  constructor(private readonly version: string) {}
+  /** `lost` is called when the process can't be asked anything more. */
+  constructor(
+    private readonly version: string,
+    private readonly lost: () => void = () => {}
+  ) {}
 
   /** The first one: later ones often follow from it. */
   get first(): ProjectCheckerError | undefined {
@@ -35,13 +39,14 @@ export class Failures {
       this.asking = undefined;
       return answer;
     } catch (error) {
-      const failure = this.record(`${what} failed (${messageOf(error)})`);
+      if (error instanceof RangeError) throw this.interrupted();
       this.asking = undefined;
-      throw failure;
+      throw this.record(`${what} failed (${messageOf(error)})`);
     }
   }
 
   private interrupted(): ProjectCheckerError {
+    this.lost();
     return this.record(`the stack ran out during ${this.asking}`);
   }
 

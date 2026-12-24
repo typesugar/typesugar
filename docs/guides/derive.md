@@ -131,6 +131,8 @@ summon<Ord<Version>>().compare(v1, v2); // -1 (less than)
 v1 < v2; // true (operator overloading)
 ```
 
+`Ord` compares fields in the order they are written, also for `Omit` and `Pick` of a type. `Record<"y" | "x", number>` has no written order, because TypeScript doesn't keep that of a union written in place, so `Ord` refuses it: give the keys a name (`type Axis = "y" | "x"`), or declare the fields in an interface.
+
 `undefined` (or an absent field) comes first, then `null`, then the values. An array field is compared element by element, and then by length: `[9]` is less than `[10]`, and `[1]` less than `[1, 2]`.
 
 ### Clone — Field-Wise Copy

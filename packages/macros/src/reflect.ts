@@ -35,6 +35,7 @@ import {
   isComputedReadonly,
   isSyntheticNode,
 } from "@typesugar/core";
+import { fieldsAsWritten } from "./field-order.js";
 
 const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
 const dummySource = ts.createSourceFile("__dummy__.ts", "", ts.ScriptTarget.Latest);
@@ -140,7 +141,7 @@ export const reflectAttribute = defineAttributeMacro({
     );
     const info: TypeInfo = {
       ...(type
-        ? buildTypeInfo(ctx.typeChecker, type, name, target, failures)
+        ? buildTypeInfo(ctx, type, name, target, failures)
         : { name, kind: declaredKind(target), fields: [], methods: [] }),
       typeParameters: target.typeParameters?.map((tp) => tp.name.text) ?? [],
     };
@@ -306,15 +307,16 @@ class ReflectFailures {
  * in it is the checker's, seen from `location`.
  */
 function buildTypeInfo(
-  checker: ts.TypeChecker,
+  ctx: MacroContext,
   type: ts.Type,
   name: string,
   location: ts.Node,
   failures: ReflectFailures
 ): TypeInfo {
+  const checker = ctx.typeChecker;
   const kind =
     failures.attempt('its kind (shown as "type")', () => kindOf(checker, type)) ?? "type";
-  const { fields, methods } = splitMembers(checker, type, location, failures);
+  const { fields, methods } = splitMembers(ctx, type, location, failures);
   const extended = kind === "interface" || kind === "class" ? heritageNames(type) : [];
   const statics =
     kind === "class"
@@ -349,15 +351,15 @@ function buildTypeInfo(
 
 /** The fields of `type`, and its methods with the signatures they have from `location`. */
 function splitMembers(
-  checker: ts.TypeChecker,
+  ctx: MacroContext,
   type: ts.Type,
   location: ts.Node,
   failures: ReflectFailures
 ): { fields: ts.Symbol[]; methods: MethodInfo[] } {
+  const checker = ctx.typeChecker;
   const fields: ts.Symbol[] = [];
   const methods: MethodInfo[] = [];
-  const members =
-    failures.attempt("every field and method", () => publicMembers(checker, type)) ?? [];
+  const members = failures.attempt("every field and method", () => publicMembers(ctx, type)) ?? [];
   for (const prop of members) {
     if (!isDeclaredAsMethod(prop)) {
       fields.push(prop);
@@ -414,11 +416,11 @@ function kindOf(checker: ts.TypeChecker, type: ts.Type): TypeInfo["kind"] {
  * array's or tuple's own (`length`, `map`) are the standard library's, so it
  * counts as having none.
  */
-function publicMembers(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] {
-  const own = ownMemberNames(checker, type);
-  return checker
-    .getPropertiesOfType(type)
-    .filter((prop) => own.has(prop.escapedName) && isPublicNamed(prop));
+function publicMembers({ program, typeChecker }: MacroContext, type: ts.Type): ts.Symbol[] {
+  const own = ownMemberNames(typeChecker, type);
+  return fieldsAsWritten(program, type).fields.filter(
+    (prop) => own.has(prop.escapedName) && isPublicNamed(prop)
+  );
 }
 
 function ownMemberNames(checker: ts.TypeChecker, type: ts.Type): Set<ts.__String> {
@@ -578,7 +580,7 @@ export const typeInfoMacro = defineExpressionMacro({
     // Read from the type checker on every expansion: no state shared between
     // files, so the order they are transformed in doesn't matter.
     const failures = new ReflectFailures();
-    const info = buildTypeInfo(ctx.typeChecker, type, typeName, callExpr, failures);
+    const info = buildTypeInfo(ctx, type, typeName, callExpr, failures);
     failures.report(ctx, callExpr, `typeInfo<${typeName}>()`);
     return typeInfoLiteral(ctx.factory, info);
   },
@@ -672,7 +674,7 @@ export const fieldNamesMacro = defineExpressionMacro({
     const type = ctx.typeChecker.getTypeFromTypeNode(typeArgs[0]);
     // The fields `typeInfo<T>().fields` lists.
     const failures = new ReflectFailures();
-    const { fields } = splitMembers(ctx.typeChecker, type, callExpr, failures);
+    const { fields } = splitMembers(ctx, type, callExpr, failures);
     failures.report(ctx, callExpr, "fieldNames<T>()");
 
     return factory.createArrayLiteralExpression(

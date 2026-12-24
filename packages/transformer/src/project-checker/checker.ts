@@ -12,7 +12,7 @@ import { isProjectSource } from "@typesugar/core";
 import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
-import { Objects, refusingUnknown, sevenOf } from "./objects.js";
+import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
 import { prefetch } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
@@ -155,10 +155,10 @@ export function createChecker(
       const node7 = counterpart(node);
       return node7 ? objects.type(of("getTypeOfSymbolAtLocation", symbol, node7))! : errorType();
     },
-    getTypeOfSymbol: typeOf("getTypeOfSymbol") as ts.TypeChecker["getTypeOfSymbol"],
-    getDeclaredTypeOfSymbol: typeOf(
-      "getDeclaredTypeOfSymbol"
-    ) as ts.TypeChecker["getDeclaredTypeOfSymbol"],
+    getTypeOfSymbol: (symbol) =>
+      isLocalSymbol(symbol) ? errorType() : objects.type(of("getTypeOfSymbol", symbol))!,
+    getDeclaredTypeOfSymbol: (symbol) =>
+      isLocalSymbol(symbol) ? errorType() : objects.type(of("getDeclaredTypeOfSymbol", symbol))!,
     getAliasedSymbol: symbolOf("getAliasedSymbol") as ts.TypeChecker["getAliasedSymbol"],
     getImmediateAliasedSymbol: symbolOf("getImmediateAliasedSymbol"),
     getExportSymbolOfSymbol: symbolOf(

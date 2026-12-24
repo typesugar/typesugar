@@ -8,7 +8,7 @@
 import * as ts from "typescript";
 import { config } from "@typesugar/core";
 import { runnableTypeScript } from "../project-typescript.js";
-import { messageOf, startApi } from "./api.js";
+import { messageOf, startApi, stopApi } from "./api.js";
 export { ProjectCheckerError } from "./failure.js";
 import { createChecker } from "./checker.js";
 import { Failures, ProjectCheckerError } from "./failure.js";
@@ -86,7 +86,7 @@ function open(program: ts.Program): ts.TypeChecker | string {
   try {
     const program7 = openProgram(program, configFilePath, api);
     if (typeof program7 === "string") return `with TypeScript ${api.version}, ${program7}`;
-    const failures = new Failures(api.version);
+    const failures = new Failures(api.version, () => stopApi(api));
     const checker = createChecker(program, api, program7, failures);
     failuresOf.set(program, failures);
     return checker;

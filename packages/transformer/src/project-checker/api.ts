@@ -59,16 +59,19 @@ export function startApi(typescript: RunnableTypeScript): Api | string {
   return api;
 }
 
+/** Ends the process of `api`: the next program gets another. */
+export function stopApi(api: Api): void {
+  for (const [manifest, known] of running) if (known === api) running.delete(manifest);
+  try {
+    api.process.close();
+  } catch {
+    // It has ended already.
+  }
+}
+
 /** Ends the processes. For tests: they end with this one. */
 export function stopApis(): void {
-  for (const api of running.values()) {
-    try {
-      api.process.close();
-    } catch {
-      // It has ended already.
-    }
-  }
-  running.clear();
+  [...running.values()].forEach(stopApi);
 }
 
 /**

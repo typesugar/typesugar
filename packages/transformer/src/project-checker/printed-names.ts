@@ -1,7 +1,7 @@
 /**
  * What a name in a printed type stands for. TypeScript 6 says so on the name
  * (`symbolOfPrintedName` in `@typesugar/core`), 7 doesn't: the symbol is found among
- * those the type is made of.
+ * those the type is made of, or where a declaration of the type writes the name.
  */
 
 import * as ts from "typescript";
@@ -46,10 +46,17 @@ export function meaningIn(
     return false;
   };
 
+  /** 7 writes a type as its declaration does where the names mean the same: `Maybe<User> | "gone"`. */
+  const isWrittenWith = (name: string, symbol: ts.Symbol): boolean => {
+    const meant = [...declarations].flatMap((d) => meaningsWrittenIn(d, name, checker));
+    return meant.length > 0 && meant.every((s) => canonicalSymbol(checker, s) === symbol);
+  };
+
   let symbols: readonly ts.Symbol[] | undefined;
+  const declarations = new Set<ts.Node>();
   return (name) => {
     const here = lookUp(name);
-    symbols ??= [...new Set(symbolsOf(part, checker, isByName))];
+    symbols ??= [...new Set(symbolsOf(part, checker, isByName, declarations))];
     const meant = new Set<ts.Symbol>();
     for (const symbol of symbols) {
       const canonical = canonicalSymbol(checker, symbol);
@@ -62,15 +69,49 @@ export function meaningIn(
     if (meant.size === 1) return [...meant][0];
     // A type parameter renamed to be unique (`T_1`), which means nothing here.
     if (meant.size === 0 && !here) return undefined;
+    if (meant.size === 0 && here && isWrittenWith(name, here)) return here;
     throw failures.record(`it doesn't say which \`${name}\` it wrote in a type`);
   };
 }
 
-/** The symbols that a type or signature can be written with, those of what it is made of too. */
+/** What `name` stands for in the types that `declaration` writes, wherever it starts a name there. */
+function meaningsWrittenIn(
+  declaration: ts.Node,
+  name: string,
+  checker: ts.TypeChecker
+): ts.Symbol[] {
+  const found: ts.Symbol[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isBlock(node)) return;
+    const isLater =
+      (ts.isQualifiedName(node.parent) && node.parent.right === node) ||
+      (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node);
+    if (ts.isIdentifier(node) && node.text === name && !isLater && isInType(node)) {
+      const symbol = checker.getSymbolAtLocation(node);
+      if (symbol) found.push(symbol);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(declaration);
+  return found;
+}
+
+/** Is `name` the first of a type's name, or of `typeof name`? */
+function isInType(name: ts.Identifier): boolean {
+  let whole: ts.Node = name;
+  while (ts.isQualifiedName(whole.parent)) whole = whole.parent;
+  return ts.isTypeQueryNode(whole.parent) || ts.isPartOfTypeNode(name);
+}
+
+/**
+ * The symbols that a type or signature can be written with, those of what it is made of too.
+ * Adds what declares its members and signatures to `declarations`.
+ */
 function* symbolsOf(
   part: Part,
   checker: ts.TypeChecker,
-  isByName: (alias: ts.Symbol) => boolean
+  isByName: (alias: ts.Symbol) => boolean,
+  declarations: Set<ts.Node>
 ): Iterable<ts.Symbol> {
   const seen = new Set<ts.Type>();
   const queue: ts.Type[] = [];
@@ -81,6 +122,7 @@ function* symbolsOf(
     }
   };
   const addSignature = (signature: ts.Signature) => {
+    if (signature.declaration) declarations.add(signature.declaration);
     signature.typeParameters?.forEach(add);
     const { thisParameter } = signature as { thisParameter?: ts.Symbol };
     for (const parameter of [...(thisParameter ? [thisParameter] : []), ...signature.parameters]) {
@@ -134,6 +176,7 @@ function* symbolsOf(
       const byName = SymbolFlags.Class | SymbolFlags.Enum | SymbolFlags.ValueModule;
       if (symbol && symbol.flags & byName) continue;
       for (const property of type.getProperties()) {
+        property.declarations?.forEach((d) => declarations.add(d));
         yield* symbolsOfComputedName(property, checker);
         add(checker.getTypeOfSymbol(property));
       }

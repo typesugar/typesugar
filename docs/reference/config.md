@@ -109,8 +109,15 @@ import { defineConfig } from "@typesugar/core";
 export default defineConfig({ checker: "project" });
 ```
 
-- **Use it when the two versions disagree about a type** a macro depends on. The generated code is
-  otherwise the same. Expanding can take longer, because each question goes to another process.
+- **Use it when the two versions disagree about a type** a macro depends on. Expanding takes longer,
+  because each question goes to another process: about 10–60% more CPU for a whole check of a project
+  with many macros, and up to twice the time.
+- **TypeScript 7 lists the members of some unions in another order,** in its own errors too. So can
+  text that a macro makes of a type: a validation message, the `type` in `typeInfo<T>()`, the missing
+  cases of a `match`. A derived `Hash` can differ for a `Record` whose keys are written in place, as in
+  `Record<"y" | "x", number>`.
+- **A declaration can keep a type as you wrote it** where TypeScript 6 works it out: `(...a: Parameters<typeof load>)`
+  stays, instead of `(id: number)`. It means the same.
 - **It applies to `typesugar build`, `check` and `expand`.** `watch`, bundler plugins, the Node
   loader and editors always use TypeScript 6's.
 - **TypeScript 6 still parses your files,** so syntax newer than 6.0 doesn't work in a file that uses a macro.
@@ -118,6 +125,8 @@ export default defineConfig({ checker: "project" });
   fails. The known case is a contract that spreads `result` in `ensures:`, or something read from `self`
   in `@invariant`, when that is a `Set`, a `Map` or another iterable that isn't an array or a string.
   Say its type there: `[...(result as Set<number>)].every(…)`.
+- **`is<T>()` and its like refuse some generic types** they accept with TypeScript 6's: a mapped type
+  whose `as` clause mentions a type parameter of the function, where the keys don't depend on it.
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
   the project is on 6 or 7.0, for example, or sets `moduleResolution: "node10"`, which 7.1 has removed.
 

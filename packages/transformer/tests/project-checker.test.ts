@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { isTypeNodeNameableAt } from "@typesugar/core";
 import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
-import { startApi, stopApis } from "../src/project-checker/api.js";
+import { startApi, stopApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
 import { Failures } from "../src/project-checker/failure.js";
 import { openProgram } from "../src/project-checker/open.js";
@@ -80,17 +80,24 @@ function makeProject(
   return dir;
 }
 
-/** The TypeScript files of a folder of the repo, whose macros give the same result each time. */
+/**
+ * The TypeScript files of a folder of the repo, whose macros give the same result each time.
+ * It doesn't look inside `node_modules`: `readdirSync` follows the links there from package to
+ * package, for a minute or more, and the test runner takes the silence for a failure.
+ */
 function filesOf(folder: string, under = ""): Record<string, string> {
-  const root = path.join(repoRoot, folder);
-  const files = fs.readdirSync(root, { recursive: true, encoding: "utf-8" });
   const found: Record<string, string> = {};
-  for (const file of files) {
-    if (!/\.tsx?$/.test(file) || /node_modules|dist/.test(file)) continue;
-    found[path.posix.join(under, file)] = fs
-      .readFileSync(path.join(root, file), "utf-8")
-      .replaceAll("new Date()", "new Date(0)")
-      .replaceAll("Math.random()", "0.5");
+  for (const entry of fs.readdirSync(path.join(repoRoot, folder), { withFileTypes: true })) {
+    const name = path.posix.join(under, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === "dist") continue;
+      Object.assign(found, filesOf(path.join(folder, entry.name), name));
+    } else if (/\.tsx?$/.test(entry.name)) {
+      found[name] = fs
+        .readFileSync(path.join(repoRoot, folder, entry.name), "utf-8")
+        .replaceAll("new Date()", "new Date(0)")
+        .replaceAll("Math.random()", "0.5");
+    }
   }
   return found;
 }
@@ -164,6 +171,41 @@ export function unknown<T, S extends string>(x: unknown) {
   type Filtered = { [K in "a" | "b" as K extends S ? K : never]: string };
   return [is<Prefixed>()(x), is<Filtered>()(x), is<Partial<T>>()(x)];
 }
+type Nest<S extends string> = { [K in "a" | "b" as keyof { [P in K as \`\${P}_\${S}\`]: 1 }]: string };
+type Fn<S> = { [K in "a" | "b" as (() => S) extends () => string ? K : never]: string };
+type Shape<S> = { [P in "a"]: S };
+type ByShape<S> = { [K in "a" | "b" as Shape<S> extends { a: string } ? K : never]: string };
+export const nested = <S extends string>(x: unknown) => is<Nest<S>>()(x);
+export const returned = <S,>(x: unknown) => is<Fn<S>>()(x);
+export const shaped = <S,>(x: unknown) => is<ByShape<S>>()(x);
+`;
+
+  /** Declarations typesugar writes, of types that TypeScript 7 prints as they are written. */
+  const PRINTED = `import "typesugar/required";
+import { implicit, type Show } from "typesugar";
+import { load, type User, type Maybe } from "./printed-lib";
+/** @impl Show<User> */
+export const showUser: Show<User> = { show: (u) => u.name };
+export function shown<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
+export function service(u: User) {
+  const title = shown(u);
+  return { title, last: (): Awaited<ReturnType<typeof load>> | "none" => "none" };
+}
+export const cached = { title: shown({ id: 1, name: "b" } as User), find: (id: number): Maybe<User> | "gone" => null };
+`;
+  const PRINTED_LIB = `export interface User { id: number; name: string }
+export type Maybe<T> = T | null | undefined;
+export async function load(id: number): Promise<User> { return { id, name: "a" }; }
+`;
+  /** An export that has another name in its own file, and exported types a copy goes through. */
+  const DEFAULT = `import "typesugar/required";
+import { derived, type Clone } from "typesugar";
+/** @extension */
+export default function doubled(n: number): number { return n * 2; }
+export const x = (4).doubled();
+export interface Leaf { v: number; kids: Leaf[]; at?: Date }
+export interface Tree { l: Leaf; m: Map<string, Leaf>; r?: Tree }
+export const cloneTree = derived<Clone<Tree>>();
 `;
 
   /** Unions whose members TypeScript 7 has in another order, and types without end. */
@@ -200,7 +242,7 @@ interface B { t: U }
     ],
     ["the documentation examples", () => filesOf("docs/examples"), 30],
     [
-      "the examples, contracts that spread their subject, mapped types, unions and growing types",
+      "the examples, and types that the two checkers describe differently",
       () => ({
         ...Object.assign({}, ...examples.map((e) => filesOf(`examples/dry-runs/${e}`, e))),
         ...filesOf("examples/basic/src", "basic"),
@@ -209,6 +251,9 @@ interface B { t: U }
         "keys.ts": KEYS,
         "unions.ts": UNIONS,
         "grows.ts": GROWS,
+        "printed.ts": PRINTED,
+        "printed-lib.ts": PRINTED_LIB,
+        "default.ts": DEFAULT,
       }),
       8,
     ],
@@ -260,7 +305,7 @@ export interface User { id: Id; name: string }
       if (typeof api === "string") throw new Error(api);
       const program7 = openProgram(program, configFile, api);
       if (typeof program7 === "string") throw new Error(program7);
-      const failures = new Failures(api.version);
+      const failures = new Failures(api.version, () => stopApi(api));
       const checker = createChecker(program, api, program7, failures);
       const file = program.getSourceFile(path.join(dir, "src/main.ts"))!;
       return { program, checker, failures, file };
@@ -406,6 +451,20 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     expect(failures.first?.message).toContain("the stack ran out during getPropertiesOfType");
   });
 
+  it("doesn't ask a process again that has an answer left unread", () => {
+    const { checker, file } = open({ "main.ts": "export const a = { b: 1 };" });
+    const read = vi
+      .spyOn(process.getBuiltinModule("node:fs"), "readSync")
+      .mockImplementationOnce(() => {
+        throw new RangeError("Maximum call stack size exceeded");
+      });
+    expect(() => checker.getSymbolsInScope(file, ts.SymbolFlags.Enum)).toThrow(/stack ran out/);
+    read.mockRestore();
+    expect(() => checker.getTypeAtLocation(file.statements[0])).toThrow(/stack ran out/);
+    const next = open({ "main.ts": "export const a = { b: 1 };" });
+    expect(next.checker.getSymbolAtLocation(next.file)?.exports?.size).toBe(1);
+  });
+
   it("knows what the names in a printed type stand for", () => {
     const shadowed = "class L { inner = 1 }";
     const { program, checker, failures, file } = open({
@@ -459,6 +518,15 @@ enum E { Here } interface I<A> { here: A }`,
       {},
     ],
     [
+      "exports, which have a symbol of their own in their file",
+      {
+        "main.ts": `export default function named() { return 1; }
+export interface I { a: I } export class C {} export const c = 1; interface Own {}
+export namespace N { export type T = I; export const t = c; }`,
+      },
+      {},
+    ],
+    [
       "globals without a library",
       { "lib.ts": NO_LIB, "main.ts": "export function f(x: number) { return x; }" },
       { noLib: true },
@@ -468,9 +536,18 @@ enum E { Here } interface I<A> { here: A }`,
     const six = program.getTypeChecker();
     const visit = (node: ts.Node) => {
       for (const meaning of [ts.SymbolFlags.Value, ts.SymbolFlags.Type, ts.SymbolFlags.Namespace]) {
-        const names = (c: ts.TypeChecker) =>
-          [...new Set(c.getSymbolsInScope(node, meaning).map((s) => s.name))].sort();
-        expect(names(checker), node.getText()).toEqual(names(six));
+        const inScope = (c: ts.TypeChecker) => {
+          const own = c.getSymbolsInScope(node, meaning).flatMap((s) => {
+            const isOwn = s.declarations?.some((d) => d.getSourceFile() === file);
+            // The symbol, its type and the exported one it stands for.
+            const exported = c.getExportSymbolOfSymbol(s);
+            const types = [s, exported].map((of) => c.typeToString(c.getDeclaredTypeOfSymbol(of)));
+            return isOwn ? [[s.name, s.flags, s === exported, ...types].join()] : [];
+          });
+          const names = c.getSymbolsInScope(node, meaning).map((s) => s.name);
+          return [...new Set(names)].sort().concat(own.sort());
+        };
+        expect(inScope(checker), node.getText()).toEqual(inScope(six));
       }
       ts.forEachChild(node, visit);
     };
@@ -545,8 +622,11 @@ export function set(x: Set<number>): Set<number> { ensures: { [...result].every(
     const { diagnostics } = JSON.parse(runs[1].output.replace(/^[^{]*/, ""));
     expect(diagnostics).toEqual([expect.objectContaining({ code: "TS9706", severity: "error" })]);
     // Nothing is written from what the macro made: no output, declarations or cache.
-    const written = fs.readdirSync(dir, { recursive: true, encoding: "utf-8" });
-    expect(written.filter((f) => /^(out|cache|\.typesugar-cache)\b.*\.\w+$/.test(f))).toEqual([]);
+    const written = ["out", "cache", ".typesugar-cache"]
+      .map((name) => path.join(dir, name))
+      .filter((folder) => fs.existsSync(folder))
+      .flatMap((folder) => fs.readdirSync(folder, { recursive: true, encoding: "utf-8" }));
+    expect(written.filter((f) => /\.\w+$/.test(f))).toEqual([]);
   });
 
   it("isn't used unless the configuration asks for it, nor by a host that doesn't", () => {

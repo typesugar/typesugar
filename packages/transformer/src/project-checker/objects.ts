@@ -382,6 +382,7 @@ complete(ProjectSignature, "signature", objectAllocator.getSignatureConstructor(
 export class Objects {
   private readonly typeOf = new Map<Type7, ts.Type>();
   private readonly symbolOf = new Map<Symbol7, ts.Symbol>();
+  private readonly localOf = new Map<ts.Symbol, ts.Symbol>();
   private readonly signatureOf = new Map<Signature7, ts.Signature>();
   readonly objectFlags: (flags: number) => ts.ObjectFlags;
   readonly checkFlags: (flags: number) => number;
@@ -423,6 +424,24 @@ export class Objects {
     }
     return symbol;
   }
+  /**
+   * The symbol that an exported declaration has in its own file, where it has the name
+   * it is written with (`default` is the other one's). As TypeScript 6's binder made it, `bound`.
+   */
+  localSymbol(exported: ts.Symbol, bound: ts.Symbol): ts.Symbol {
+    let symbol = this.localOf.get(bound);
+    if (!symbol) {
+      symbol = new ProjectSymbol(this, sevenOf(exported)) as unknown as ts.Symbol;
+      const { flags, escapedName, name, declarations, valueDeclaration } = bound;
+      const own = { flags, escapedName, name, declarations, valueDeclaration };
+      const none = { parent: undefined, members: undefined, exports: undefined };
+      for (const [key, value] of Object.entries({ ...own, ...none, exportSymbol: exported })) {
+        Object.defineProperty(symbol, key, { value, configurable: true });
+      }
+      this.localOf.set(bound, symbol);
+    }
+    return symbol;
+  }
   signature(seven: Signature7 | undefined): ts.Signature | undefined {
     if (!seven) return undefined;
     let signature = this.signatureOf.get(seven);
@@ -442,6 +461,9 @@ export class Objects {
 export const sevenOf = <T extends Type7 | Symbol7 | Signature7>(
   object: ts.Type | ts.Symbol | ts.Signature
 ): T => (object as unknown as { seven: T }).seven;
+
+/** Is it one of {@link Objects.localSymbol}? TypeScript 6 has no type for those. */
+export const isLocalSymbol = (symbol: ts.Symbol): boolean => Object.hasOwn(symbol, "exportSymbol");
 
 /** Puts what a getter found in its place. */
 function keep<T>(object: object, name: string, value: T): T {
