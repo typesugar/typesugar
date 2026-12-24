@@ -11,6 +11,9 @@ import type { Api, Sync } from "./api.js";
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
 type ResolutionEntry = NonNullable<Resolution["moduleResolutions"]>["entries"][number];
 
+/** Taken before `typesugar fix` has `ts.sys` serve its edits (`installOverlay`): 7 reads the disk. */
+const readDisk = ts.sys.readFile.bind(ts.sys);
+
 /** 7's program for the same files; the reason in words if it wouldn't be the same program. */
 export function openProgram(
   program: ts.Program,
@@ -19,9 +22,9 @@ export function openProgram(
 ): Sync.Program | string {
   const { process: server } = api;
   const { options } = server.parseConfigFile(configFile);
-  // What typesugar rewrote before the program was made isn't what is on disk.
+  // What typesugar rewrote before the program was made, or is to fix, isn't what is on disk.
   const rewritten = ownFiles(program).flatMap((file): [string, string][] =>
-    ts.sys.readFile(file.fileName) === file.text ? [] : [[file.fileName, file.text]]
+    readDisk(file.fileName) === file.text ? [] : [[file.fileName, file.text]]
   );
   const fileSystem = api.fs.createFileSystemLayer(rewritten);
   const open = (moduleResolver?: Sync.ModuleResolver) => {

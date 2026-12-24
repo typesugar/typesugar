@@ -118,7 +118,7 @@ export interface TypesugarConfig {
    */
   requiredGuard?: "warn" | "off";
   /**
-   * Whose type checker macros ask in `typesugar build`, `check` and `expand`:
+   * Whose type checker macros ask in `typesugar build`, `check`, `fix` and `expand`:
    * the one of the TypeScript 6 that typesugar has (`"built-in"`, the default) or
    * the one of the project's TypeScript 7.1 or later (`"project"`). What 7.1 can't
    * answer is an error, TS9706.

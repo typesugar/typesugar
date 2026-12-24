@@ -340,6 +340,23 @@ interface B { t: U }
   });
 });
 
+it("lets `fix` check its edits with the project's checker", { timeout: 180_000 }, async () => {
+  const source = `import "typesugar/required";
+import { type Eq } from "typesugar";
+interface Point { x: number }
+export const same = (a: Point, b: Point) => summon<Eq<Point>>().equals(a, b);
+`;
+  const fixed = async (checker: string) => {
+    const dir = makeProject({ "main.ts": source });
+    const { output } = await runCli(dir, ["fix"], { TYPESUGAR_CHECKER: checker });
+    expect(output).not.toContain("TS9706");
+    return fs.readFileSync(path.join(dir, "src/main.ts"), "utf-8");
+  };
+  const [six, seven] = await Promise.all([fixed("built-in"), fixed("project")]);
+  expect(six).toContain("derived<Eq<Point>>()");
+  expect(seven).toBe(six);
+});
+
 describe("the project's checker", { timeout: 60_000 }, () => {
   afterEach(() => {
     delete process.env.TYPESUGAR_CHECKER;

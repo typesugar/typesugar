@@ -114,14 +114,15 @@ export default defineConfig({ checker: "project" });
   with many macros, and up to twice the time.
 - **TypeScript 7 lists the members of some unions in another order,** in its own errors too. So can
   an inferred type in a declaration, and text that a macro makes of a type: a validation message,
-  the `type` in `typeInfo<T>()`, the missing cases of a `match`. A derived `Hash` can
-  differ for a type whose fields no declaration puts in an order, such as `Record<"y" | "x", number>`,
-  or whose order TypeScript 7 doesn't show, such as a generic `{ [K in keyof (A & B)]: … }`. A derived
-  `Ord` refuses both. `fieldNames<typeof ns>()` of an imported module has its functions where they are
-  written, where TypeScript 6 has them first.
+  the `type` in `typeInfo<T>()`, the missing cases of a `match`.
+- **Fields without a written order can come in another one,** as in `Record<"y" | "x", number>`, or where
+  TypeScript 7 doesn't show whose fields they are, as in a generic `{ [K in keyof (A & B)]: … }`. A
+  derived `Hash` can differ then, and `Eq` compares the fields in that order. `Ord` refuses both types.
+  `fieldNames<typeof ns>()` of an imported module has its functions where they are written, where
+  TypeScript 6 has them first.
 - **A declaration can keep a type as you wrote it** where TypeScript 6 works it out: `(...a: Parameters<typeof load>)`
   stays, instead of `(id: number)`. It means the same.
-- **It applies to `typesugar build`, `check` and `expand`.** `watch`, bundler plugins, the Node
+- **It applies to `typesugar build`, `check`, `fix` and `expand`.** `watch`, bundler plugins, the Node
   loader and editors always use TypeScript 6's.
 - **TypeScript 6 still parses your files,** so syntax newer than 6.0 doesn't work in a file that uses a macro.
 - **A question TypeScript 7 can't answer is an error,** [TS9706](../errors/TS9706.md), and the command
