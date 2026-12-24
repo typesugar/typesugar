@@ -458,7 +458,7 @@ describe("a name in @derive", () => {
       });
       expect(errors).toEqual([
         expect.stringMatching(
-          /^Unknown derive: 'Stamp'\. .* There is a derive macro 'Stamp' in @acme\/stamps, .* write `import type \{ Stamp \} from "@acme\/stamps"`\.$/
+          /^\[typesugar\] Unknown derive: 'Stamp'\. .* There is a derive macro 'Stamp' in @acme\/stamps, .* write `import type \{ Stamp \} from "@acme\/stamps"`\.$/
         ),
       ]);
       expect(code).not.toContain("AStamp");
