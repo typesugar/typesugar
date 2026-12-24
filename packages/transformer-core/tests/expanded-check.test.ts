@@ -498,6 +498,114 @@ describe("checkExpandedProgram: policy 8, discarded code", () => {
   });
 });
 
+describe("checkExpandedProgram: policy 9, erasableSyntaxOnly", () => {
+  const options = { erasableSyntaxOnly: true };
+  const types = "export interface User {\n  name: string;\n}\n";
+  const companion = "export namespace User {\n  export const eq = 1;\n}\n";
+
+  it("accepts a namespace that a macro generates, beside or inside the user's types", () => {
+    for (const [a, b] of [
+      [types, types + companion],
+      [`namespace Types {\n${types}}\n`, `namespace Types {\n${types}${companion}}\n`],
+    ]) {
+      const { reported, dropped } = run({ a, b, pairs: [], options });
+      expect(reported).toEqual([]);
+      expect(dropped).toContain("read-from-the-source:TS1294@User");
+    }
+  });
+
+  const everything = `
+import fs = require("node:fs");
+import Alias = Values.Inner;
+export enum Plain { A }
+export const enum Constant { A }
+declare enum Ambient { A }
+declare namespace AmbientSpace { enum Inner { A } namespace Values { const x: number } }
+declare global { enum InGlobal { A } }
+export namespace Values { export namespace Inner { export const x = 1; } }
+export namespace Dotted.Path { export const x = 1; }
+export namespace Types { export interface T {} type U = string; }
+export namespace TypesAndAlias { import P = Values.Inner; export type U = typeof P; }
+export namespace OnlyConstEnum { export const enum E { A } }
+export namespace Merged { export type T = 1; }
+export namespace Merged { export const x = 1; }
+export class Box {
+  constructor(
+    /** Documented. */ public a: number,
+    readonly b = <number>1,
+    c?: string
+  ) {}
+}
+export const cast = (x: unknown) => { return <string>/* why */ <any>x; };
+export const generic = <T>(x: T) => [x as unknown, x!, x satisfies unknown];
+`;
+  it.each<ts.CompilerOptions>([
+    { module: ts.ModuleKind.CommonJS },
+    { module: ts.ModuleKind.CommonJS, isolatedModules: true },
+    { module: ts.ModuleKind.CommonJS, preserveConstEnums: true },
+  ])("reports what TypeScript reports for the source, whatever the map says: %j", (given) => {
+    for (const a of [everything, "class C {}\nexport = C;\n"]) {
+      // Every token of the expansion is mapped to one place.
+      const b = `const generated = 1;\n${a}namespace User { export const eq = 1; }\n`;
+      const pairs = [...b.matchAll(/\w+/g)].map((m): [number, number] => [m.index, 0]);
+      const { result } = run({ a, b, pairs, options: { ...options, ...given } });
+      const program = ts.createProgram(
+        [FILE],
+        { ...OPTIONS, ...options, ...given },
+        hostFor({ [FILE]: a })
+      );
+      const spans = (ds: readonly ts.Diagnostic[]) =>
+        ds
+          .filter((d) => d.code === 1294)
+          .map((d) => `${d.start}+${d.length}: ${a.slice(d.start, d.start! + d.length!)}`)
+          .sort();
+      const expected = program.getSemanticDiagnostics(program.getSourceFile(FILE));
+      expect(spans(expected).length).toBeGreaterThan(0);
+      expect(spans(result.diagnostics)).toEqual(spans(expected));
+    }
+  });
+
+  it("reports what the host found where the text as written has it", () => {
+    const { reported } = run({
+      a: types,
+      b: types + companion,
+      pairs: [],
+      options,
+      extra: { unerasable: () => [{ start: types.indexOf("name"), length: 4 }] },
+    });
+    expect(reported).toEqual(["TS1294@name"]);
+  });
+
+  it("reports nothing with `noCheck`, as TypeScript", () => {
+    const a = "export enum Colour { Red }\n" + types;
+    const given = { a, b: a + companion, pairs: [], options: { ...options, noCheck: true } };
+    expect(run(given).reported).toEqual([]);
+  });
+
+  it("applies the directives and `@ts-nocheck` of the source", () => {
+    const own = "// @ts-expect-error erased by our build\nexport enum Colour { Red }\n";
+    for (const [a, expected] of [
+      [own, []],
+      [own + "export enum Size { Big }\n", ["TS1294@Size"]],
+      ["// @ts-nocheck\nexport enum Colour { Red }\n", []],
+    ] as const) {
+      const b = "// @ts-expect-error\n\n" + a.replace(/^\/\/ @ts-expect.*/, "") + types + companion;
+      expect(run({ a: a + types, b, pairs: [], options }).reported).toEqual(expected);
+    }
+  });
+
+  it("is about the expanded text where that is what is checked", () => {
+    const { reported } = run({
+      a: types,
+      b: types + companion,
+      pairs: [],
+      options,
+      extra: { mapPositions: false },
+    });
+    expect(reported).toEqual(["TS1294@User"]);
+  });
+});
+
 describe("checkExpandedProgram: policy 1, one map through the preprocessing layers", () => {
   it("an error in a file the macros left alone lands where it was written", () => {
     // A's text has a line the preprocessor added (as the HKT rewrite adds

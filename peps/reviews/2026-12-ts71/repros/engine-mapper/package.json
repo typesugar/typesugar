@@ -1,0 +1,1 @@
+{ "name": "engine-mapper", "version": "1.0.0", "type": "module", "typescript": { "contentMapper": { "exec": ["node", "server.mjs"], "extensions": [".sts"] } } }

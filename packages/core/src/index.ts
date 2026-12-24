@@ -78,6 +78,7 @@ export {
 export * from "./diagnostics.js";
 export * from "./diagnostic-data.js";
 export * from "./import-fixes.js";
+export * from "./project-source.js";
 
 // Resolution Scope Tracking
 export {
@@ -268,8 +269,10 @@ export {
 export {
   isJSDocDeriveActive,
   appliedDeriveTagNames,
+  deriveNamesOf,
   fileImportsModule,
 } from "./derive-activation.js";
+export { decoratorMacro, isDeriveName, type DecoratorMacro } from "./decorator-macro.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
 
 // The literal arguments of a JSDoc macro tag

@@ -11,6 +11,9 @@ import * as ts from "typescript";
 import {
   tryExpandGenericDerive,
   tryExtractSumType,
+  describeSumTypeProblem,
+  reportUnionProblem,
+  type SumType,
   instanceScanner,
   resolveTypeclassNameAt,
   reportGenericDeriveFailure,
@@ -44,7 +47,6 @@ import {
   TS9060,
   TS9101,
   TS9102,
-  TS9103,
   TS9104,
   isJSDocTagAtLineStart,
   jsDocTagPosition,
@@ -52,6 +54,7 @@ import {
   deriveTagNames,
   jsDocTagSpelledNames,
   readJSDocTagArguments,
+  isDeriveName,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -138,7 +141,7 @@ export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | und
   // Several modules may register an attribute macro of this name (PEP-060
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
-  if (!macro?.module) return undefined;
+  if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return undefined;
   return sf && fileImportsModule(sf, macro.module) ? name : undefined;
 }
 
@@ -281,7 +284,8 @@ function tagSource(
   optOutAt: ts.Node
 ): AttributeSource {
   const decorator = createSyntheticDecorator(ctx, tag, macroName, args);
-  return { macroName, args, decorator, reportAt: tag, optOutAt };
+  const isDerive = isDeriveName(macroName);
+  return { macroName, isDerive, args, decorator, reportAt: tag, optOutAt };
 }
 
 // ---------------------------------------------------------------------------
@@ -344,7 +348,8 @@ export function tryExpandJSDocMacros(
 
     let args: ts.Expression[];
     let prose: boolean | undefined;
-    if (macroName === "derive" || macroName === "deriving") {
+    const isDerive = isDeriveName(macroName);
+    if (isDerive) {
       const tagArgs = parseJSDocMacroArgs(ctx, tag, macroName);
       // Import-scoped like every other trigger (PEP-052): only the derivables
       // the file imports or declares apply (isJSDocDeriveActive, the gate
@@ -649,7 +654,7 @@ export function createSyntheticDecorator(
 export function parseDecorator(decorator: ts.Decorator): {
   macroName: string;
   args: ts.Expression[];
-  identNode: ts.Node | undefined;
+  identNode: ts.Identifier | undefined;
 } {
   const expr = decorator.expression;
 
@@ -673,7 +678,12 @@ export function parseDecorator(decorator: ts.Decorator): {
 export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]): ts.Decorator[] {
   const parsed = decorators.map((decorator) => ({ decorator, ...parseDecorator(decorator) }));
   const sf = decorators.length > 0 ? sourceFileOf(decorators[0]) : undefined;
-  return sortSourcesByDependency(sf, parsed).map((p) => p.decorator);
+  // The file's imports pick among same-named macros of different modules (PEP-060 item 8).
+  const macroOf = (name: string) =>
+    lookupMacroByName(sf, name, "attribute") ?? lookupMacroByName(sf, name, "derive");
+  return sortSourcesByDependency(parsed, ({ macroName }) =>
+    macroName ? macroOf(macroName)?.expandAfter : undefined
+  ).map((p) => p.decorator);
 }
 
 // ---------------------------------------------------------------------------
@@ -800,14 +810,6 @@ export function expandDeriveDecorator(
   node: ts.Node,
   args: ts.Expression[]
 ): ts.Statement[] | undefined {
-  // Covers both forms: the JSDoc path builds a synthetic `deriving` decorator.
-  const callee = ts.isCallExpression(decorator.expression)
-    ? decorator.expression.expression
-    : decorator.expression;
-  if (ts.isIdentifier(callee) && callee.text === "deriving") {
-    ctx.reportWarning(decorator, "@deriving is deprecated: use @derive(...) (identical behaviour)");
-  }
-
   if (
     !ts.isInterfaceDeclaration(node) &&
     !ts.isClassDeclaration(node) &&
@@ -877,19 +879,22 @@ export function expandDeriveDecorator(
 
     // Diagnostic checks for typeclass derivation (applies to both builtin and generic paths)
 
+    const typeclass = typeclassOf(arg);
+    const strategy = typeclass ? getGenericDerivation(typeclass) : undefined;
+    // Clone's checks go by the fields that a declaration writes without `get`.
+    const fields = typeInfo.fields.filter((f) => {
+      const decl = f.symbol?.declarations?.[0];
+      return !strategy?.readsType || (decl && !ts.isAccessor(decl));
+    });
+
     // Check for empty types (no fields to derive from)
-    if (typeInfo.fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
+    if (fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
       ctx.diagnostic(TS9104).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
       continue;
     }
 
-    const typeclass = typeclassOf(arg);
-    const strategy = typeclass ? getGenericDerivation(typeclass) : undefined;
-
-    // Check for non-derivable field types (functions), for a strategy that
-    // can't build them (std's Eq, Ord, Hash, Clone).
-    if (strategy?.rejectsFunctionFields) {
-      for (const field of typeInfo.fields) {
+    if (strategy?.readsType) {
+      for (const field of fields) {
         if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
           ctx
             .diagnostic(TS9101)
@@ -905,11 +910,12 @@ export function expandDeriveDecorator(
       }
     }
 
-    // Check for union without discriminant
+    // Check for a union whose members nothing tells apart
+    // (a strategy that reads only the tag takes members that share one).
     if (ts.isTypeAliasDeclaration(node)) {
-      const sumCheck = tryExtractSumType(ctx, node);
-      if (!sumCheck && ts.isUnionTypeNode(node.type)) {
-        ctx.diagnostic(TS9103).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
+      const problem = describeSumTypeProblem(ctx, node, strategy?.readsOnlyTag);
+      if (problem) {
+        reportUnionProblem(ctx, at, deriveName, typeName, problem);
         continue;
       }
     }
@@ -1049,6 +1055,11 @@ export function extractTypeInfo(
     return { name, fields: [], typeParameters, type, kind: "primitive" };
   }
 
+  // A union whose members nothing tells apart: a derive macro must not take its
+  // common fields for all of them.
+  const kind = type.isUnion() ? "sum" : "product";
+  const variants = kind === "sum" ? [] : undefined;
+
   const fields: DeriveFieldInfo[] = [];
   let properties: ts.Symbol[];
   try {
@@ -1059,22 +1070,23 @@ export function extractTypeInfo(
       `could not list the properties of '${name}' (${e instanceof Error ? e.message : String(e)}); ` +
         `derived code will see no fields`
     );
-    return { name, fields: [], typeParameters, type, kind: "product" };
+    return { name, fields: [], typeParameters, type, kind, variants };
   }
 
   let isRecursive = false;
   for (const prop of properties) {
-    const declarations = prop.getDeclarations();
-    if (!declarations || declarations.length === 0) continue;
+    // `Record<"n", T>`'s have none.
+    const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
 
-    const decl = declarations[0];
-
-    // Skip method declarations and accessors — only derive for data fields
+    // Skip methods, and a class's accessors, which hold nothing of their own.
+    // An interface's `get x(): T` declares a field, and so does `Pick<C, "x">`.
     if (
-      ts.isMethodDeclaration(decl) ||
-      ts.isMethodSignature(decl) ||
-      ts.isGetAccessorDeclaration(decl) ||
-      ts.isSetAccessorDeclaration(decl)
+      decl &&
+      (ts.isMethodDeclaration(decl) ||
+        ts.isMethodSignature(decl) ||
+        ((prop.flags & ts.SymbolFlags.Accessor) !== 0 &&
+          ts.isAccessor(decl) &&
+          ts.isClassLike(decl.parent)))
     ) {
       continue;
     }
@@ -1082,7 +1094,9 @@ export function extractTypeInfo(
     let propType: ts.Type;
     let propTypeString: string;
     try {
-      propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
+      propType = decl
+        ? ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl)
+        : ctx.typeChecker.getTypeOfSymbol(prop);
       propTypeString = ctx.typeChecker.typeToString(propType);
     } catch {
       propType = type;
@@ -1095,7 +1109,7 @@ export function extractTypeInfo(
 
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
     const readonly =
-      ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
+      decl && (ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl))
         ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
         : false;
 
@@ -1109,7 +1123,7 @@ export function extractTypeInfo(
     });
   }
 
-  return { name, fields, typeParameters, type, kind: "product", isRecursive };
+  return { name, fields, typeParameters, type, kind, variants, isRecursive };
 }
 
 function extractSumTypeInfo(
@@ -1118,102 +1132,65 @@ function extractSumTypeInfo(
   name: string,
   typeParameters: ts.TypeParameterDeclaration[],
   type: ts.Type,
-  sumInfo: { discriminant: string; variants: Array<{ tag: string; typeName: string }> }
+  sumInfo: SumType
 ): DeriveTypeInfo {
   const variants: DeriveVariantInfo[] = [];
   let isRecursive = false;
 
-  if (ts.isUnionTypeNode(node.type)) {
-    for (const member of node.type.types) {
-      let memberType: ts.Type;
-      let variantInfo: { tag: string; typeName: string } | undefined;
-      try {
-        memberType = ctx.typeChecker.getTypeFromTypeNode(member);
-      } catch (e) {
-        ctx.reportWarning(
-          member,
-          `could not resolve a variant of '${name}' (${e instanceof Error ? e.message : String(e)}); ` +
-            `derived code will not handle it`
-        );
-        continue;
-      }
-      if (ts.isTypeReferenceNode(member)) {
-        const memberTypeName = ts.isIdentifier(member.typeName)
-          ? member.typeName.text
-          : safeGetNodeText(member.typeName, ctx.sourceFile);
-        variantInfo = sumInfo.variants.find((v) => v.typeName === memberTypeName);
-      } else if (ts.isTypeLiteralNode(member)) {
-        // Inline `{ kind: "square"; ... }`: tryExtractSumType names it
-        // `${alias}_${tag}`; recover its tag from the discriminant's type.
-        const discProp = memberType.getProperty(sumInfo.discriminant);
-        const discDecl = discProp?.getDeclarations()?.[0];
-        const discType =
-          discProp && discDecl
-            ? ctx.typeChecker.getTypeOfSymbolAtLocation(discProp, discDecl)
-            : undefined;
-        if (discType?.isStringLiteral()) {
-          const tag = discType.value;
-          variantInfo = sumInfo.variants.find(
-            (v) => v.tag === tag && v.typeName === `${name}_${tag}`
-          );
+  for (const variantInfo of sumInfo.variants) {
+    const memberType = variantInfo.type;
+    const fields: DeriveFieldInfo[] = [];
+
+    try {
+      const props = ctx.typeChecker.getPropertiesOfType(memberType);
+      for (const prop of props) {
+        if (prop.name === sumInfo.discriminant) continue;
+
+        const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
+        let propType: ts.Type;
+        let propTypeString: string;
+        try {
+          propType = decl
+            ? ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl)
+            : ctx.typeChecker.getTypeOfSymbol(prop);
+          propTypeString = ctx.typeChecker.typeToString(propType);
+        } catch {
+          propType = memberType;
+          propTypeString = "unknown";
         }
-      }
-      if (!variantInfo) continue;
 
-      const fields: DeriveFieldInfo[] = [];
-
-      try {
-        const props = ctx.typeChecker.getPropertiesOfType(memberType);
-        for (const prop of props) {
-          if (prop.name === sumInfo.discriminant) continue;
-
-          const declarations = prop.getDeclarations();
-          if (!declarations || declarations.length === 0) continue;
-
-          const decl = declarations[0];
-          let propType: ts.Type;
-          let propTypeString: string;
-          try {
-            propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
-            propTypeString = ctx.typeChecker.typeToString(propType);
-          } catch {
-            propType = memberType;
-            propTypeString = "unknown";
-          }
-
-          if (propTypeString === name || propTypeString.includes(`${name}<`)) {
-            isRecursive = true;
-          }
-
-          const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-          const readonly =
-            ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
-              ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
-              : false;
-
-          fields.push({
-            name: prop.name,
-            typeString: propTypeString,
-            type: propType,
-            optional,
-            readonly,
-            symbol: prop,
-          });
+        if (propTypeString === name || propTypeString.includes(`${name}<`)) {
+          isRecursive = true;
         }
-      } catch (e) {
-        ctx.reportWarning(
-          member,
-          `could not list the fields of variant '${variantInfo.tag}' of '${name}' ` +
-            `(${e instanceof Error ? e.message : String(e)}); derived code will see no fields`
-        );
-      }
 
-      variants.push({
-        tag: variantInfo.tag,
-        typeName: variantInfo.typeName,
-        fields,
-      });
+        const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
+        const readonly =
+          decl && (ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl))
+            ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
+            : false;
+
+        fields.push({
+          name: prop.name,
+          typeString: propTypeString,
+          type: propType,
+          optional,
+          readonly,
+          symbol: prop,
+        });
+      }
+    } catch (e) {
+      ctx.reportWarning(
+        node,
+        `could not list the fields of variant '${variantInfo.tag}' of '${name}' ` +
+          `(${e instanceof Error ? e.message : String(e)}); derived code will see no fields`
+      );
     }
+
+    variants.push({
+      tag: variantInfo.tag,
+      typeName: variantInfo.typeName,
+      fields,
+    });
   }
 
   return {

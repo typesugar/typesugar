@@ -455,6 +455,8 @@ export interface DiskCacheEntry {
   diagnostics?: unknown[];
   /** `TransformResult.expectedErrors` of that expansion */
   expectedErrors?: readonly number[];
+  /** `TransformResult.unerasable` of that expansion */
+  unerasable?: readonly ts.TextSpan[];
   /** Timestamp when entry was created */
   timestamp: number;
 }
@@ -478,9 +480,10 @@ interface ManifestEntry {
  * where it erased something, and `checked` is what to type-check. "4": entries
  * say which `// @ts-expect-error` comments accepted a macro's error. "5": entries
  * carry the imports that led to their dependencies. "6": the dependencies
- * include the files that macros read.
+ * include the files that macros read. "7": entries say what `erasableSyntaxOnly`
+ * rejects in the source.
  */
-const DISK_CACHE_VERSION = "6";
+const DISK_CACHE_VERSION = "7";
 
 let cachedTypesugarVersion: string | undefined;
 
@@ -688,7 +691,8 @@ export class DiskTransformCache {
     diagnostics: unknown[] = [],
     checked?: DiskCacheEntry["checked"],
     expectedErrors?: readonly number[],
-    imports: readonly ResolvedImport[] = []
+    imports: readonly ResolvedImport[] = [],
+    unerasable?: readonly ts.TextSpan[]
   ): void {
     // Compute cache key from content + dependencies + configuration
     const cacheKey = this.computeCacheKey(fileName, contentHash, dependencyHashes);
@@ -705,6 +709,7 @@ export class DiskTransformCache {
       configKey: this.configKey,
       diagnostics,
       expectedErrors,
+      unerasable,
       timestamp: Date.now(),
     };
     const previousKey = this.manifest.get(fileName)?.cacheKey;
