@@ -599,10 +599,8 @@ function nameNotAt(ctx: MacroContext, expr: ts.Expression, target: ts.Node): str
   const at = ts.getOriginalNode(target);
   // `resolveName`, as the checker reads a name: for an exported constant of the
   // file, `getSymbolsInScope` lists a stand-in that is no one's symbol.
-  const meantAt = (place: ts.Node, name: string) =>
-    isSyntheticNode(place)
-      ? undefined
-      : checker.resolveName(name, place, ts.SymbolFlags.Value, false);
+  const meantHere = (name: string) =>
+    isSyntheticNode(at) ? undefined : checker.resolveName(name, at, ts.SymbolFlags.Value, false);
   const otherFile = expr.getSourceFile() !== ctx.sourceFile;
   let found: string | undefined;
   const visit = (node: ts.Node): void => {
@@ -615,17 +613,14 @@ function nameNotAt(ctx: MacroContext, expr: ts.Expression, target: ts.Node): str
         (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
         (ts.isPropertyAssignment(parent) && parent.name === node) ||
         (ts.isBindingElement(parent) && parent.propertyName === node);
-      // At `{ name }` the checker gives the property, or what an import stands for.
       const symbol = ts.isShorthandPropertyAssignment(parent)
-        ? meantAt(node, node.text)
+        ? checker.getShorthandAssignmentValueSymbol(parent)
         : checker.getSymbolAtLocation(node);
       const inside = (symbol?.declarations ?? []).some(
         (d) => d.getSourceFile() === expr.getSourceFile() && d.pos >= expr.pos && d.end <= expr.end
       );
       const same =
-        symbol &&
-        meantAt(at, node.text) === symbol &&
-        !(otherFile && PER_FILE_NAMES.has(node.text));
+        symbol && meantHere(node.text) === symbol && !(otherFile && PER_FILE_NAMES.has(node.text));
       if (!isKey && !inside && !same) found = node.text;
     }
     ts.forEachChild(node, visit);

@@ -536,9 +536,10 @@ export declare namespace Money {
     expect(results[0].forType).toBeDefined();
   });
 
-  it("the type of a tag beside it in the namespace, exported or not", () => {
+  it("the type of a tag beside it in the namespace, exported or not, and not the file's", () => {
     const mod = createTestModule(
       `export interface Eq<A> { equals(a: A, b: A): boolean }
+export interface Pt { q: string }
 export namespace geo {
   export interface Pt { x: number }
   interface Own { y: number }

@@ -219,9 +219,9 @@ function resolveNameInScope(
   location: ts.Node,
   name: string
 ): ts.Symbol | undefined {
-  const symbol = checker
-    .getSymbolsInScope(location, ts.SymbolFlags.Type | ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .find((s) => s.name === name);
+  // Not `getSymbolsInScope`: it lists a stand-in without a type for what the file exports.
+  const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Value;
+  const symbol = checker.resolveName(name, location, meaning, false);
   return symbol ? aliasTarget(checker, symbol) : undefined;
 }
 

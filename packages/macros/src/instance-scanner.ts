@@ -1294,54 +1294,19 @@ function resolveTypeString(
   return undefined;
 }
 
-/**
- * Resolve a plain type name as seen from `location`'s file: a top-level
- * interface/type alias/class/enum declared there, a named/default import
- * bound to that name, or (last) any type symbol in scope (globals). Uses only
- * real source nodes — the scanner only ever runs over pre-transform source.
- */
+/** The type that the plain name `name` means at `location`, a node of a parsed file. */
 function resolveTypeNameInScope(
   typeChecker: ts.TypeChecker,
   name: string,
   location: ts.Node,
   onFailure?: ScannerCheckerFailure
 ): ts.Type | undefined {
-  const sourceFile = location.getSourceFile();
-  if (!sourceFile) return undefined;
-  const declaredTypeOf = (nameNode: ts.Identifier): ts.Type | undefined => {
-    try {
-      let sym = typeChecker.getSymbolAtLocation(nameNode);
-      if (sym && sym.flags & ts.SymbolFlags.Alias) sym = typeChecker.getAliasedSymbol(sym);
-      if (!sym || !(sym.flags & ts.SymbolFlags.Type)) return undefined;
-      return typeChecker.getDeclaredTypeOfSymbol(sym);
-    } catch (error) {
-      onFailure?.(nameNode, error, `the type '${name}' an @impl tag names (matched by name only)`);
-      return undefined;
-    }
-  };
-  for (const stmt of sourceFile.statements) {
-    if (
-      (ts.isInterfaceDeclaration(stmt) ||
-        ts.isTypeAliasDeclaration(stmt) ||
-        ts.isClassDeclaration(stmt) ||
-        ts.isEnumDeclaration(stmt)) &&
-      stmt.name?.text === name
-    ) {
-      return declaredTypeOf(stmt.name);
-    }
-    if (ts.isImportDeclaration(stmt) && stmt.importClause) {
-      const clause = stmt.importClause;
-      if (clause.name?.text === name) return declaredTypeOf(clause.name);
-      if (clause.namedBindings && ts.isNamedImports(clause.namedBindings)) {
-        for (const el of clause.namedBindings.elements) {
-          if (el.name.text === name) return declaredTypeOf(el.name);
-        }
-      }
-    }
-  }
   try {
-    const sym = typeChecker.resolveName(name, location, ts.SymbolFlags.Type, false);
-    return sym ? typeChecker.getDeclaredTypeOfSymbol(sym) : undefined;
+    let sym = typeChecker.resolveName(name, location, ts.SymbolFlags.Type, false);
+    if (sym && sym.flags & ts.SymbolFlags.Alias) sym = typeChecker.getAliasedSymbol(sym);
+    // An import that doesn't resolve is no type.
+    if (!sym || !(sym.flags & ts.SymbolFlags.Type)) return undefined;
+    return typeChecker.getDeclaredTypeOfSymbol(sym);
   } catch (error) {
     onFailure?.(location, error, `the type '${name}' an @impl tag names (matched by name only)`);
     return undefined;

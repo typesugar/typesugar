@@ -680,10 +680,13 @@ export const app = resolveLayer<typeof Out>();`,
 const outLive = layer<typeof Out, [Clock]>(now);
 export const app = resolveLayer<typeof Out>();`,
     ],
-  ])("is found by the name of its type: %s", (_name, source) => {
-    const e = expandOne(CLOCK + source);
-    expect(e.errors).toEqual([]);
-    expect(provided(run(e.code))).toBe(5);
+  ])("is found by the name of its type, exported or not: %s", (_name, source) => {
+    const local = CLOCK + source;
+    for (const code of [local, local.replace(/^(?=interface |type )/gm, "export ")]) {
+      const e = expandOne(code);
+      expect(e.errors).toEqual([]);
+      expect(provided(run(e.code))).toBe(5);
+    }
   });
 
   it("and by the name of a generic interface, in a decorator", () => {
