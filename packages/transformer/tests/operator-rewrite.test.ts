@@ -8,6 +8,7 @@
  * left operand's type has a matching instance.
  */
 
+import * as path from "node:path";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { transformCode } from "../src/pipeline.js";
 import { config } from "@typesugar/core";
@@ -743,8 +744,8 @@ const numNote: Num<Note> = {
   equals: (a, b) => a.n === b.n,
 };
 `;
-  const transform = (code: string) => {
-    const { code: out, diagnostics } = transformCode(code, { fileName: "op-near.ts" });
+  const transform = (code: string, fileName = "op-near.ts") => {
+    const { code: out, diagnostics } = transformCode(code, { fileName });
     return { out, errors: diagnostics.filter((d) => d.severity === "error").map((d) => d.message) };
   };
 
@@ -767,11 +768,16 @@ const numNote: Num<Note> = {
   });
 
   it("is left alone when the only instance is in the typeclass's package, which the file doesn't import", () => {
-    const { out, errors } = transform(`import "@typesugar/std/syntax/eq/ops";
+    // In this folder, where the package can be found.
+    const { out, errors } = transform(
+      `import type { Eq, Ord } from "typesugar";
+import "@typesugar/std/syntax/eq/ops";
 import "@typesugar/std/syntax/ord/ops";
 class Day extends Date {}
 declare const x: Day, y: Day;
-export const r = [x === y, x < y];`);
+export const r = [x === y, x < y];`,
+      path.join(__dirname, "op-near.ts")
+    );
     expect(errors).toEqual([]);
     expect(out).toContain("[x === y, x < y]");
   });

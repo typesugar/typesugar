@@ -592,6 +592,7 @@ declare const memo: Memo;
     ["Empty", of("{}"), "which is another type"],
     ["Map<string, Note>", of("Map<string, Memo>"), "which holds Note, which has no `by`"],
     ["Deep<string>", of("Deep2<string>"), "which is too big to compare"],
+    ["{ a: Deep<1>; n?: 1 }", `{ a: null! as Deep2<1> }`, "which is too big to compare"],
     ["Growing<1>", of("Growing2<1>"), "which is too big to compare"],
     ["Nested", of("Nested2"), "for Nested, which has"],
     ["{ at: Note; n?: 1 }", `{ at: memo }`, "which declares `at` as Note, not Memo"],

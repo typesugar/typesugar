@@ -136,6 +136,16 @@ interface Memo { text: string; by?: string }`,
       expect(out).toContain("Memo.Eq.equals(a, b)");
     });
 
+    it("is an error for an array too", () => {
+      const errors = errorsOf(
+        code("")
+          .replaceAll("Label<Note>", "Label<Note[]>")
+          .replace("n.text", '""')
+          .replace("extend(memo)", "extend([memo])")
+      );
+      expect(errors).toEqual([expect.stringContaining("which holds Note, which has no `by`")]);
+    });
+
     it("an extension of the file is used", () => {
       const own = `/** @extension */\nfunction label(m: Memo): string { return m.by ?? ""; }`;
       expect(errorsOf(code("", own))).toEqual([]);

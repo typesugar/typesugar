@@ -166,11 +166,14 @@ console.log(summon<Eq<Memo>>().equals(a, b));
     );
   });
 
-  it("names one in the typeclass's package, where summon looks too", () => {
-    const { errors } = transformAndRun(`import { summon } from "typesugar";
-import type { Eq } from "@typesugar/std";
+  it.each([
+    ["summon", "summon<Eq<Day>>();"],
+    ["implicit", "const f = (d: Day, E: Eq<Day> = implicit()) => E;\nf(new Day());"],
+  ])("%s names one in the typeclass's package, where it looks too", (name, use) => {
+    const { errors } = transformAndRun(`import { ${name} } from "typesugar";
+import type { Eq } from "typesugar";
 class Day extends Date { zone?: { id: symbol } }
-summon<Eq<Day>>();
+${use}
 `);
     expect(errors.join("\n")).toContain("`eqDate` is for Date, which has no `zone`");
   });
