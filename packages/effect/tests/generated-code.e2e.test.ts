@@ -841,7 +841,7 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
     );
     expect(e.errors).toHaveLength(1);
     expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Database`/);
-    expect(e.errors[0]).toMatch(/@layer\(Database\)/);
+    expect(e.errors[0]).toContain("layer<Database>(…)");
   });
 
   it("reports EFFECT020 for a layer cycle", () => {

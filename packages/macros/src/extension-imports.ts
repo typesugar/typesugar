@@ -57,6 +57,7 @@ import {
   isSyntheticNode,
   receiverMatchesFirstParam,
   rewrittenArgumentCount,
+  type MacroContext,
   type StandaloneExtensionInfo,
 } from "@typesugar/core";
 import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
@@ -708,8 +709,8 @@ export interface LocalExtensionDeclaration {
 
 const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
 
-/** Has `node` an `@extension` JSDoc tag at a real tag position? */
-function hasExtensionTag(node: ts.Node): boolean {
+/** Is `node` marked `@extension`, with a JSDoc tag at a real tag position? */
+export function hasExtensionMarker(node: ts.Node): boolean {
   return ts
     .getJSDocTags(node)
     .some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t));
@@ -739,13 +740,13 @@ export function localExtensionDeclarations(
   const scan = (statements: readonly ts.Statement[]) => {
     for (const stmt of statements) {
       if (ts.isFunctionDeclaration(stmt)) {
-        if (stmt.name && hasExtensionTag(stmt)) {
+        if (stmt.name && hasExtensionMarker(stmt)) {
           found.push({ declaration: stmt, name: stmt.name, isObject: false });
         }
       } else if (ts.isVariableStatement(stmt)) {
-        const marked = hasExtensionTag(stmt);
+        const marked = hasExtensionMarker(stmt);
         for (const decl of stmt.declarationList.declarations) {
-          if (ts.isIdentifier(decl.name) && (marked || hasExtensionTag(decl))) {
+          if (ts.isIdentifier(decl.name) && (marked || hasExtensionMarker(decl))) {
             const shape = variableShape(decl);
             if (shape) found.push({ declaration: decl, name: decl.name, ...shape });
           }
@@ -753,7 +754,7 @@ export function localExtensionDeclarations(
       } else if (ts.isModuleDeclaration(stmt) && ts.isIdentifier(stmt.name)) {
         const body = stmt.body;
         if (!body || !ts.isModuleBlock(body)) continue;
-        if (hasExtensionTag(stmt)) {
+        if (hasExtensionMarker(stmt)) {
           const members = new Set<string>();
           for (const m of body.statements) {
             if (ts.isFunctionDeclaration(m) && m.name && hasExportModifierFlag(m)) {
@@ -772,6 +773,42 @@ export function localExtensionDeclarations(
   scan(sf.statements);
   localExtensionCache.set(sf, found);
   return found;
+}
+
+/**
+ * What is wrong with an `@extension` variable that is not a function, or
+ * undefined for a `const` object with at least one function that takes a
+ * receiver. The rewrite reads the same declaration (`variableShape`).
+ */
+export function extensionObjectProblem(
+  ctx: Pick<MacroContext, "typeChecker" | "program">,
+  target: ts.VariableDeclaration,
+  type: ts.Type
+): string | undefined {
+  const name = (target.name as ts.Identifier).text;
+  const functions = type
+    .getProperties()
+    // An array's or a Date's own methods are not extensions, as at the call.
+    .filter((p) => !isDefaultLibMember(p, ctx.program))
+    .flatMap((p) => ctx.typeChecker.getTypeOfSymbolAtLocation(p, target).getCallSignatures());
+  if (functions.length === 0) {
+    const what = "@extension variable must be a function or an object of functions";
+    // `const Ops: Record<string, F> = { ... }`: the type hides the names.
+    return type.getStringIndexType()
+      ? `${what}. The type annotation of '${name}' hides the names of its functions: ` +
+          `write \`{ ... } satisfies T\` instead of \`${name}: T\``
+      : what;
+  }
+  if (!functions.some((sig) => sig.getParameters().length > 0)) {
+    return `No function of the @extension object '${name}' has a parameter (the receiver type)`;
+  }
+  if ((ts.getCombinedNodeFlags(target) & ts.NodeFlags.Const) === 0) {
+    return (
+      `An @extension object must be declared with const: '${name}' could hold another ` +
+      `object when an extension method is called. Write \`const ${name} = ...\``
+    );
+  }
+  return undefined;
 }
 
 /**

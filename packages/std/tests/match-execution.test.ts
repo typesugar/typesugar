@@ -416,6 +416,28 @@ export async function f(x: number) {
     await expect(f(7)).resolves.toBe("L7");
   });
 
+  it("a comment on the line before an arm's value doesn't end its `return`", () => {
+    const r = run(`${SHAPE}
+export const f = (s: Shape) => match(s)
+  .case({ kind: "circle", radius }).then(
+    // Up.
+    radius + 1
+  )
+  .case({ kind: "ring" }).then(
+    /* No
+       hole. */ 2
+  )
+  .else(
+    // The rest.
+    3
+  );`);
+    const f = r.exports.f as Fn;
+    expect([f({ kind: "circle", radius: 1 }), f({ kind: "ring" }), f({ kind: "sq" })]).toEqual([
+      2, 2, 3,
+    ]);
+    expect(r.code).toContain("// Up.");
+  });
+
   it("yield inside an arm is a compile error, not a SyntaxError (#4)", () => {
     // The guard keeps this off the literal conditional-chain path (which has
     // no IIFE, so a yield there is fine — see the test below).

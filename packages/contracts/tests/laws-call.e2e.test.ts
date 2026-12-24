@@ -39,7 +39,9 @@ const OPTIONS = `{ eq: eqNumber, arbitrary: arbNumber, iterations: 7 }`;
 
 function expand(source: string) {
   const r = transformCode(DECLARATIONS + source, { fileName: "laws-call.ts" });
-  return { code: r.code, messages: r.diagnostics.map((d) => `${d.severity} ${d.message}`) };
+  // TS9232 is the warning about the decorator, which gives the same tests until it is removed.
+  const messages = r.diagnostics.filter((d) => d.code !== 9232);
+  return { code: r.code, messages: messages.map((d) => `${d.severity} ${d.message}`) };
 }
 
 /** `describe` and `it` that note each test's outcome in `results`. */

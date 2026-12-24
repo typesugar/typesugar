@@ -23,7 +23,9 @@ import {
   isJSDocTagWithoutList,
   jsDocTagPosition,
   isSyntheticNode,
+  literalArgumentsTag,
   readJSDocTagArguments,
+  reportRetiredDecorators,
   tagsOfEarlierComments,
   typesugarDecoratorName,
 } from "@typesugar/core";
@@ -380,12 +382,7 @@ export function readFieldMeta(
   // can't change it: only its well-formed annotations count.
   if (member.getSourceFile().isDeclarationFile) onError = onWarning = undefined;
   const annotations = taggedAnnotations(member, onError, onWarning);
-  for (const dec of memberDecorators(member)) {
-    const name = typesugarDecoratorName(checker, dec);
-    if (name && FIELD_ANNOTATIONS.has(name)) {
-      annotations.push({ name, node: dec, args: getDecoratorArgs(dec) });
-    }
-  }
+  annotations.push(...fieldDecorators(member, checker));
 
   const seen = new Set<string>();
   for (const { name, node: dec, args } of annotations) {
@@ -433,6 +430,34 @@ export function readFieldMeta(
   }
 
   return meta;
+}
+
+/** The annotations of `member` written as decorators. */
+function fieldDecorators(
+  member: ts.Node,
+  checker: ts.TypeChecker
+): (FieldAnnotation & { node: ts.Decorator })[] {
+  return memberDecorators(member).flatMap((node) => {
+    const name = typesugarDecoratorName(checker, node);
+    return name && FIELD_ANNOTATIONS.has(name) ? { name, node, args: getDecoratorArgs(node) } : [];
+  });
+}
+
+/** Report the decorators of a field, which a JSDoc tag replaces (TS9232). */
+function reportFieldDecorators(ctx: MacroContext, member: ts.Declaration): void {
+  if (member.getSourceFile() !== ctx.sourceFile) return;
+  reportRetiredDecorators(
+    ctx,
+    member,
+    fieldDecorators(member, ctx.typeChecker).map(({ name, node, args }) => ({
+      decorator: node,
+      name,
+      tag: literalArgumentsTag(ctx.sourceFile, name, args),
+      help:
+        "A tag can hold only literals. Remove `@codec` and the decorator, and pass this default " +
+        "to `codecSchema<T>(version, { field: value })`.",
+    }))
+  );
 }
 
 /**
@@ -674,7 +699,7 @@ function schemaCall(
     ctx.reportWarning(node.getSourceFile() === ctx.sourceFile ? node : at, message);
 
   const fields: FieldDescriptor[] = [];
-  const declarations = new Map<string, ts.Node>();
+  const fieldDeclarations = new Map<string, ts.Declaration>();
   let malformed = false;
   for (const prop of properties) {
     const propName = prop.getName();
@@ -761,7 +786,7 @@ function schemaCall(
       }
     }
 
-    if (decl) declarations.set(propName, decl);
+    if (decl) fieldDeclarations.set(propName, decl);
     fields.push({
       name: propName,
       type: fieldType ? schemaTypeOf(ctx, fieldType) : "unknown",
@@ -789,9 +814,11 @@ function schemaCall(
       })),
     });
     for (const e of errors) {
-      reportAt(declarations.get(e.field) ?? at, `${label}: field '${e.field}': ${e.message}`);
+      reportAt(fieldDeclarations.get(e.field) ?? at, `${label}: field '${e.field}': ${e.message}`);
     }
   }
+
+  if (!malformed) for (const decl of fieldDeclarations.values()) reportFieldDecorators(ctx, decl);
 
   const f = ctx.factory;
   const optionProps: ts.ObjectLiteralElementLike[] = [
@@ -839,6 +866,7 @@ export const codecMacro = defineAttributeMacro({
   module: "@typesugar/codec",
   description: "Generate versioned codec for a type with schema evolution",
   validTargets: ["interface", "class"],
+  form: "tag",
   takesTagArguments: true,
   tagArgumentsAdvice:
     'Write the version as a number, such as @codec(3), and a format as "json" or "binary".',

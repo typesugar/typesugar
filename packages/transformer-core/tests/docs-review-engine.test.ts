@@ -504,6 +504,23 @@ describe("each diagnostic is reported once per site (docs C#27, S#29)", () => {
     expect(message).not.toContain('@impl("');
   });
 
+  it("`@impl` on a class says where it goes", () => {
+    const result = transformCode(
+      [
+        `/** @typeclass */`,
+        `interface Show<A> { show(a: A): string }`,
+        `interface Point { x: number }`,
+        `/** @impl Show<Point> */`,
+        "class ShowPoint implements Show<Point> { show(p: Point) { return `${p.x}`; } }",
+      ].join("\n"),
+      { fileName: "/virtual/impl-on-class.ts" }
+    );
+    expect(result.diagnostics.map((d) => d.message)).toEqual([
+      "@impl goes on a const that holds the instance, not on a class. Write " +
+        "/** @impl Typeclass<Type> */ on a const whose value is `new ShowPoint()`",
+    ]);
+  });
+
   it("a duplicate @impl warns once (TS9006 page)", () => {
     const result = transformCode(
       [
@@ -624,9 +641,9 @@ describe("static companion calls on a derived class (docs S#24)", () => {
   });
 });
 
-describe("@deriving is a deprecated alias of @derive", () => {
+describe("@deriving is the retired name of @derive", () => {
   const deprecation = (r: TransformCodeResult) =>
-    r.diagnostics.filter((d) => /@deriving is deprecated/.test(d.message)).length;
+    r.diagnostics.filter((d) => d.code === 9232).length;
 
   it("the decorator form derives and warns", () => {
     const r = transformCode(
@@ -654,14 +671,14 @@ describe("@deriving is a deprecated alias of @derive", () => {
     expect(deprecation(r)).toBe(1);
   });
 
-  it("@derive itself does not warn", () => {
+  it("the @derive tag does not warn", () => {
     const r = transformCode(
       [
         `import type { Eq } from "typesugar";`,
-        `@derive(Eq)`,
+        `/** @derive Eq */`,
         `class P { constructor(public x: number) {} }`,
       ].join("\n"),
-      { fileName: "/virtual/derive-decorator.ts" }
+      { fileName: "/virtual/derive-tag.ts" }
     );
     expect(r.code).toMatch(/export const Eq/);
     expect(deprecation(r)).toBe(0);

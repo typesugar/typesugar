@@ -172,13 +172,22 @@ export class User {
       DIR,
       { typesugar: [path.resolve(__dirname, "../../typesugar/src/index.ts")] }
     );
-    expect([...errors, ...warnings]).toEqual([]);
+    const others = warnings.filter((w) => !w.includes("as a decorator is a retired form"));
+    expect([...errors, ...others]).toEqual([]);
     // The derive compares the field, and the schema has what is said about it.
     expect(code).toMatch(/const Eq\b[^;]*\.email === /);
     expect(schemaIn(code, "UserSchema").fields).toEqual([
       { name: "name", type: "string" },
       { name: "email", type: "string", since: 2, defaultValue: "" },
     ]);
+  });
+
+  it("that another file writes as decorators are that file's to report", () => {
+    const base = `import { since } from "@typesugar/codec";\nexport class Base { @since(2) tag?: string; }`;
+    const main = `${IMPORT}import { Base } from "./base";\n/** @codec(2) */\nclass User extends Base { name: string }`;
+    const { code, errors, warnings } = expand(main, { "base.ts": base });
+    expect([...errors, ...warnings]).toEqual([]);
+    expect(code).toMatch(/name: "tag",[^}]*since: 2/);
   });
 
   it("leave documentation alone", () => {

@@ -471,7 +471,7 @@ export function app(x: number): number {
     write({
       "src/app.ts": `import { pure } from "@typesugar/type-system";
 import { first } from "./first";
-@pure
+/** @pure */
 export function app(xs: number[]): number[] {
   const d = xs.map((x) => [x]);
   const s = d.map(first);

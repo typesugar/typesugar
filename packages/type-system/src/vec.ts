@@ -28,7 +28,6 @@
  * const two = Vec.tail(three);                 // Vec<string, 2>
  *
  * // Proofs work with length information
- * @contract
  * function needsAtLeast2<T>(v: Vec<T, 2>): T {
  *   requires: { v.length >= 2 }  // Provable from type!
  *   return v[0];

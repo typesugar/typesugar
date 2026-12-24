@@ -90,7 +90,7 @@ describe("JSDoc edits", () => {
 
   it("extends the comment there is", () => {
     expect(derive(`/** A point. */\ninterface P {}\n`)).toBe(
-      `/** A point.\n * @derive(Eq)\n */\ninterface P {}\n`
+      `/**\n * A point.\n * @derive(Eq)\n */\ninterface P {}\n`
     );
     expect(derive(`/**\n * A point.\n */\ninterface P {}\n`)).toBe(
       `/**\n * A point.\n * @derive(Eq)\n */\ninterface P {}\n`

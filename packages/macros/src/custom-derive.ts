@@ -24,7 +24,7 @@
  * // Usage:
  * import { ToString } from "my-macros";
  *
- * @derive(ToString)
+ * /** @derive(ToString) *\/
  * interface Point { x: number; y: number; }
  * ```
  */

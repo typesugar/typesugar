@@ -56,7 +56,6 @@ describe("one form per feature", () => {
     ["@instance", `@instance("Eq<P>") const eq = {};`],
     ["/** @contract */", `/** @contract */ function f() {}`],
     ["@mock", `@mock interface S {}`],
-    ["@config.when", `@config.when("debug") class P {}`],
     ["let:", `let: { a << f(); } yield: a;`],
     ["let:", `let: { ... } yield: { ... }`],
     ["let:", `let: { /* binds */ }`],
@@ -84,6 +83,7 @@ describe("one form per feature", () => {
 
   it.each([
     `const n = match(s).case({ kind: "circle", r }).then(r).else(0);`,
+    `@config.when("debug") class P {}`,
     `match: switch (s) { case { kind: "circle", r }: return r; }`,
     `/** @derive(Eq) */ class P { x = 1 }`,
     `const live = layer<Repo, [Db]>(impl);`,

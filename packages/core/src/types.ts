@@ -223,10 +223,10 @@ export interface MacroContext {
 
   /**
    * What `label` means in this file: the label macro the file's imports bind
-   * it to, and the label's own name (`let` for `doLet:` after
-   * `import { let as doLet }`); undefined when the file does not import that
+   * it to, and the label's own name (`seq` for `doSeq:` after
+   * `import { seq as doSeq }`); undefined when the file does not import that
    * label (PEP-066 §6). A macro that tells labels apart (a nested `par:`
-   * inside `let:`, `requires:` vs `ensures:`) asks this instead of comparing
+   * inside `seq:`, `requires:` vs `ensures:`) asks this instead of comparing
    * label text, so renamed imports work.
    */
   labelBinding(label: string): import("./label-scope.js").LabelBinding | undefined;
@@ -306,6 +306,13 @@ export interface MacroDefinitionBase {
    * `Name` or that export imported, and not only something from the package.
    */
   exportName?: string;
+
+  /**
+   * This macro is a retired name of another one, which its package exports
+   * under the name given here (`includeText` is `includeStr`). Using it is a
+   * warning (TS9232), and its fix renames it throughout the file.
+   */
+  renamedTo?: string;
 
   /**
    * The `"use no typesugar <feature>"` opt-out that also turns this macro off,
@@ -460,12 +467,6 @@ export interface AttributeMacro extends MacroDefinitionBase {
   checkMember?(ctx: MacroContext, member: ts.Node): void;
 
   /**
-   * `"decorator"`: the macro has no JSDoc tag. A tag of its name is then
-   * documentation, such as `/** @invariant the balance is never negative *\/`.
-   */
-  form?: "decorator";
-
-  /**
    * Run `expand` for a JSDoc tag on a class member, a constructor too. Off by
    * default: a macro that takes a `const` or a function may not know what to
    * do with a member.
@@ -486,6 +487,20 @@ export interface AttributeMacro extends MacroDefinitionBase {
    * macro that takes no other expression in its decorator either.
    */
   tagArgumentsAdvice?: string;
+
+  /**
+   * How the macro is written:
+   *
+   * - `"tag"`: as a JSDoc tag. Its decorator still works, with a warning
+   *   (TS9232) whose fix writes the tag.
+   * - `"decorator"`: as a decorator only. A tag of its name is documentation,
+   *   such as `/** @invariant the balance is never negative *\/`.
+   * - `"retired"`: as neither. `expand` says what to write instead.
+   *
+   * By default as either. A decorator then gets the warning only where
+   * TypeScript allows none, such as an interface or a function.
+   */
+  form?: "tag" | "decorator" | "retired";
 }
 
 export type AttributeTarget =
@@ -628,7 +643,7 @@ export interface TaggedTemplateMacroDef extends MacroDefinitionBase {
   validate?(ctx: MacroContext, node: ts.TaggedTemplateExpression): boolean;
 }
 
-/** Labeled block macro - transforms labeled statement blocks (e.g., `let: { ... } yield: { ... }`) */
+/** Labeled block macro - transforms labeled statement blocks (e.g., `seq: { ... } yield: { ... }`) */
 export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
   kind: "labeled-block";
 
@@ -636,10 +651,17 @@ export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
   module?: string;
 
   /**
-   * The label(s) that start this macro block (e.g., "let" for `let: { ... }`).
+   * The label(s) that start this macro block (e.g., "seq" for `seq: { ... }`).
    * Can be a single string or an array of aliases (e.g., ["let", "seq"]).
    */
   label: string | string[];
+
+  /**
+   * Labels of this macro that are retired, each with the one to write in its
+   * place (`{ let: "seq" }`). Using one is a warning (TS9232), and its fix
+   * renames it throughout the file.
+   */
+  retiredLabels?: Readonly<Record<string, string>>;
 
   /**
    * Optional continuation labels that follow the main block.
@@ -650,7 +672,7 @@ export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
 
   /**
    * The statement the label must be attached to for the macro to apply:
-   * `"block"` (the default, `let: { ... }`) or `"switch"` (`match: switch
+   * `"block"` (the default, `seq: { ... }`) or `"switch"` (`match: switch
    * (x) { ... }`). A label on any other statement is an ordinary JavaScript
    * label and is never a dispatch candidate (`all: for (...)` must not be
    * hijacked).
@@ -660,7 +682,7 @@ export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
   /**
    * Whether the expansion produces a value (vs. a side-effecting block).
    *
-   * Comprehensions like `let:/yield:`, `par:/yield:` evaluate to a value
+   * Comprehensions like `seq:/yield:`, `par:/yield:` evaluate to a value
    * (a monadic container). When true and the macro is used at statement
    * position (not assigned, not returned), the transformer emits a
    * discarded-value warning — analogous to TypeScript's `no-unused-expressions`
@@ -677,7 +699,7 @@ export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
    * The syntax module that exports this macro's labels (PEP-066 §6): a module
    * carrying a `@syntax-labels` marker that exports each label under its own
    * name (`export { marker as let }`). A file brings a label into scope by
-   * importing it from there, by name (renameable: `import { let as doLet }`)
+   * importing it from there, by name (renameable: `import { seq as doSeq }`)
    * or all at once with a side-effect import (`import "<syntaxModule>"`). A
    * label's identity is (this module's package, the label), so two packages
    * may offer the same label. Continuation labels are not exported: they
@@ -706,7 +728,7 @@ export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
    * Expand the labeled block to statements. A macro defines this,
    * {@link expandExpression}, or both.
    * @param ctx - The macro context
-   * @param mainBlock - The main labeled statement (e.g., `let: { ... }`, or
+   * @param mainBlock - The main labeled statement (e.g., `seq: { ... }`, or
    *   `match: switch (...) { ... }` for a `statement: "switch"` macro)
    * @param continuation - The optional continuation labeled statement (e.g., `yield: { ... }`)
    * @returns The expansion. On failure, report the error and return `mainBlock`
@@ -742,7 +764,7 @@ export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
 
 /**
  * A macro a file uses through a label (PEP-066 §6): a labeled-block macro
- * (`let:`), or an attribute macro applied by its trigger labels
+ * (`seq:`), or an attribute macro applied by its trigger labels
  * (`requires:`).
  */
 export type LabelMacro = LabeledBlockMacro | AttributeMacro;

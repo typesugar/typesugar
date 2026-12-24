@@ -48,7 +48,8 @@ function transform(files: Record<string, string>, paths: Record<string, string[]
       fileExists: (f) => project.has(f) || ts.sys.fileExists(f),
     }
   ).transform([...project.keys()].at(-1)!);
-  return { code, errors: diagnostics.map((d) => d.message) };
+  const fixes = diagnostics.flatMap((d) => d.data?.fixes.map((f) => f.description) ?? []);
+  return { code, errors: diagnostics.map((d) => d.message), fixes };
 }
 
 const NAMES = ["adt", "extension", "hkt", "opaque", "typeclass", "derive"];
@@ -345,16 +346,16 @@ describe("the macros of other packages", () => {
 
 describe("@derive under another name", () => {
   it.each([
-    ["derive as d", []],
-    ["deriving as d", [expect.stringContaining("@deriving is deprecated")]],
-  ])("import { %s }", (specifier, reported) => {
+    ["derive as d", "`@derive` as a decorator is a retired form"],
+    ["deriving as d", "`@deriving` is a retired form"],
+  ])("import { %s }", (specifier, retired) => {
     const { code, errors } = transform({
       "a.ts": `import { ${specifier}, summon, type Eq } from "typesugar";
 @d(Eq)
 export class P { constructor(public x: number) {} }
 export const same = summon<Eq<P>>().equals(new P(1), new P(1));`,
     });
-    expect(errors).toEqual(reported);
+    expect(errors).toEqual([expect.stringContaining(retired)]);
     expect(code).toContain("const Eq");
     expect(code).not.toMatch(/@d\b/);
     expect(code).toContain("P.Eq");
@@ -389,8 +390,8 @@ describe("a name in @derive", () => {
       .map((n) => `export interface ${n}<A> { a: A }`)
       .join("\n"),
   };
-  const expand = (files: Record<string, string>) =>
-    transform(
+  const expand = (files: Record<string, string>) => {
+    const { code, errors } = transform(
       { ...stamps, "kit.d.ts": `export * from "@acme/stamps";`, ...files },
       {
         "@acme/stamps": ["stamps.d.ts"],
@@ -398,6 +399,8 @@ describe("a name in @derive", () => {
         "@acme/kit": ["kit.d.ts"],
       }
     );
+    return { code, errors: errors.filter((e) => !e.includes("as a decorator is a retired form")) };
+  };
 
   // As a tag, and as a decorator.
   const forms = [
@@ -516,5 +519,45 @@ export const same = new A() === new A();`,
     expect(errors).toEqual([]);
     expect(code.indexOf("AAfter")).toBeGreaterThan(code.indexOf("AStamp"));
     expect(code).toContain("AStamp");
+  });
+});
+
+describe("the warning that a decorator has a tag", () => {
+  const FORM = (name: string) => `\`@${name}\` as a decorator is a retired form: `;
+
+  it("has no fix in a file where the tag would do nothing", () => {
+    const { errors, fixes } = transform({
+      "sugar.ts": `export { cfgAttr } from "typesugar";`,
+      "a.ts": `import { cfgAttr } from "./sugar.js";\n@cfgAttr("debug")\nexport function f(): void {}`,
+    });
+    expect(errors).toEqual([expect.stringContaining(FORM("cfgAttr") + "write a JSDoc tag")]);
+    expect(errors[0]).toContain('Import something from "typesugar" in this file first');
+    expect(fixes).toEqual([]);
+  });
+
+  it("is about another package's macro only where TypeScript allows no decorator", () => {
+    globalRegistry.register(
+      defineAttributeMacro({
+        name: "traced",
+        module: "@acme/tracing",
+        validTargets: ["class", "interface"],
+        expand: (_ctx, _decorator, target) => target,
+      })
+    );
+    const { errors, fixes } = transform(
+      {
+        "acme.d.ts": `export declare const traced: any;`,
+        "a.ts": `import { traced } from "@acme/tracing";
+@traced
+export class A {}
+@traced
+export interface B {}
+@traced("x")
+export interface C {}`,
+      },
+      { "@acme/tracing": ["acme.d.ts"] }
+    );
+    expect(errors).toEqual([expect.stringContaining(FORM("traced") + "write `/** @traced */`")]);
+    expect(fixes).toEqual(["Write @traced as a JSDoc tag"]);
   });
 });

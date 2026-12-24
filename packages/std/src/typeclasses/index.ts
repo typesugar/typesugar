@@ -587,7 +587,7 @@ export function monoidArray<A>(): Monoid<A[]> {
   };
 }
 
-// Re-export FlatMap typeclass (HKT-based, for let:/yield: macro)
+// Re-export FlatMap typeclass (HKT-based, for seq:/yield: macro)
 export * from "./flatmap.js";
 
 // Re-export ParCombine typeclass + runtime instances (for par:/yield: macro).

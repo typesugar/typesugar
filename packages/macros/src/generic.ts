@@ -254,6 +254,7 @@ export const genericDerive = defineAttributeMacro({
   module: "typesugar",
   description: "Derive Generic instance for structural programming",
   validTargets: ["interface", "class", "type"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,

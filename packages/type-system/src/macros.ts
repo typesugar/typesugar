@@ -136,7 +136,7 @@ export const newtypeCtorMacro = defineExpressionMacro({
  *
  * @example
  * ```typescript
- * @existential
+ * /** @existential *\/
  * interface Handler<T> {
  *   handle(event: T): void;
  *   eventType: string;
@@ -153,6 +153,7 @@ export const existentialAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description: "Generate existential type wrappers for a parameterized interface",
   validTargets: ["interface"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1265,6 +1266,7 @@ export const phantomAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description: "Add phantom type state tracking to a class for type-safe state machines",
   validTargets: ["class"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1396,6 +1398,7 @@ export const pureAttribute = defineAttributeMacro({
     "Mark a function as pure (no side effects). Compile error if it calls effectful functions " +
     "or writes to anything but its own variables and the objects it creates.",
   validTargets: ["function", "method"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1569,6 +1572,7 @@ export const effectAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description: "Declare the side effects of a function. Enables compile-time effect checking.",
   validTargets: ["function", "method"] as AttributeTarget[],
+  form: "tag",
   expandsTaggedMembers: true,
   takesTagArguments: true,
 
@@ -1660,9 +1664,9 @@ function readEffectAnnotation(
     if (!ts.isDecorator(mod)) continue;
     const name = typesugarDecoratorName(checker, mod);
     if (name === "pure") return { name: declName(decl), pure: true, effects: new Set() };
-    if (name === "effect" && ts.isCallExpression(mod.expression)) {
-      const effects = new Set(effectKindsFromArgs(mod.expression.arguments));
-      return { name: declName(decl), pure: false, effects };
+    if (name === "effect") {
+      const args = ts.isCallExpression(mod.expression) ? mod.expression.arguments : [];
+      return { name: declName(decl), pure: false, effects: new Set(effectKindsFromArgs(args)) };
     }
   }
   const file = decl.getSourceFile();

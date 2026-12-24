@@ -226,7 +226,7 @@ import { summon } from "typesugar";
 import { Eq } from "@typesugar/std";
 /** @derive(Eq) */
 ${POINT}export const origin: Point = { x: 0 };
-export const list = let: { a << [1, 2] } yield: { a + 1 };
+export const list = seq: { a << [1, 2] } yield: { a + 1 };
 export const isSame = summon<Eq<Point>>().equals(origin, origin);
 `;
       fs.writeFileSync(path.join(lib, "index.ts"), text);
