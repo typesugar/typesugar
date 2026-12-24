@@ -23,7 +23,7 @@ So do the macros that read the decorators of a declaration:
 So does a name in `@derive(...)`. `@derive(Read)` and `@derive(Codec)` ran `@typesugar/sql`'s derive even where the file imports another
 package's `Read` or `Codec`, or declares one. Now the import decides, and it may rename the derive:
 `import type { Read as Row } from "@typesugar/sql"`, then `/** @derive(Row) */`. A derive of a package must be imported from that package, or
-from a file or package that passes it on. If it isn't, the "Unknown derive" error names the package and the import to write.
+from a file or package that passes it on. If it isn't, the "Unknown derive" error gives the import and the `@derive(...)` to write.
 
 A name that the file neither declares nor imports still means typesugar's.
 
