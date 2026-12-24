@@ -3,7 +3,9 @@
  * contract block: both rebuild the declaration, and a rebuilt one has no JSDoc.
  * Each case compiles to what it does with the tag written as a decorator too.
  */
+import * as ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
+import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import { setCfgConfig } from "@typesugar/macros";
 import { transformCode } from "../src/pipeline.js";
 
@@ -17,7 +19,10 @@ function compile(code: string) {
 }
 
 function transform(source: string) {
-  const { code, diagnostics } = compile(source);
+  const compiled = compile(source);
+  // TS9232: the decorator form is retired. Only the decorator gives it.
+  const diagnostics = compiled.diagnostics.filter((d) => d.code !== 9232);
+  const { code } = compiled;
   return {
     // A decorator keeps the import of its macro, or a tag does: TypeScript removes both.
     code: code
@@ -75,6 +80,13 @@ describe("a tag does what its decorator does", () => {
     const removed = both(IMPORTS, `@cfgAttr("debug")`, rest);
     expect(removed.messages).toEqual([]);
     expect(removed.code).not.toMatch(/dump|\bP\b/);
+  });
+
+  it("derive, before a cfgAttr that removes the class", () => {
+    setCfgConfig({ debug: false });
+    const removed = both(IMPORTS, "@derive(Eq)", `@cfgAttr("debug")\n${P}`);
+    expect(removed.messages).toEqual([]);
+    expect(removed.code).not.toMatch(/\bP\b/);
   });
 
   describe("tailrec, on a function with", () => {
@@ -162,6 +174,27 @@ describe("a tag beside a decorator of its macro", () => {
   });
 });
 
+// `@testCases` replaces the function by its tests, each with a copy of the body.
+it.each(["", "/** @pure */"])("each test of @testCases has the check of requires: %s", (tag) => {
+  const { code, messages } = transform(`import "@typesugar/contracts/syntax";
+import { testCases } from "@typesugar/testing";
+import { pure } from "@typesugar/type-system";
+${tag}\n@testCases([{ n: 1 }, { n: 2 }])\nexport function adds(n: number) { ${CONTRACT} n + 1; }\n`);
+  expect(messages).toEqual([]);
+  expect(code.match(/it\("adds .*?Precondition failed: n >= 0/g)).toHaveLength(2);
+});
+
+it("a macro that leaves no function has no contract to check", () => {
+  const name = "asNumber";
+  const expand = () => ts.factory.createExpressionStatement(ts.factory.createNumericLiteral(1));
+  globalRegistry.register(defineAttributeMacro({ name, validTargets: ["function"], expand }));
+  const { code, messages } = transform(
+    `${IMPORTS}declare const asNumber: any;\n@asNumber\nexport function f(n: number) { ${CONTRACT} return n; }\n`
+  );
+  expect(messages).toEqual([]);
+  expect(code.trim()).toMatch(/ 1;$/);
+});
+
 describe("the labels of a contract", () => {
   const misplaced = `export function f(n: number): number {\n  if (n) { requires: { n >= 0; } }\n  return n;\n}`;
 
@@ -176,6 +209,17 @@ describe("the labels of a contract", () => {
     }
   );
 
+  it.each(["@pure", "/** @pure */", ""])(
+    "in the wrong place are reported once, on a method of a class that a macro rebuilds, with %s",
+    (macro) => {
+      const method = misplaced.replace("export function f", `${macro}\nm`);
+      const { messages } = transform(
+        `${IMPORTS}@invariant((self) => self.x >= 0)\nexport class Q {\nx = 1;\n${method}\n}\n`
+      );
+      expect(messages).toEqual([expect.stringMatching(/`requires:` belongs at the top/)]);
+    }
+  );
+
   it("that aren't imported are reported where they are, once", () => {
     const rest = `export function f(n: number): number {\n  requires: { n >= 0; }\n  return n ? f(n - 1) : n;\n}`;
     for (const macro of ["/** @tailrec */", "@tailrec", ""]) {
@@ -185,5 +229,15 @@ describe("the labels of a contract", () => {
       expect(messages).toEqual([expect.stringContaining("'requires:' matches the contract macro")]);
       expect(at).toEqual([expect.stringMatching(/^requires: \{/)]);
     }
+  });
+
+  it("that aren't imported need no import with @contract", () => {
+    const { code, messages } = both(
+      `import { contract } from "@typesugar/contracts";\n`,
+      "@contract",
+      `export function f(n: number): number {\n  requires: { n >= 0; }\n  return n;\n}`
+    );
+    expect(messages).toEqual([]);
+    expect(code).not.toContain("requires:");
   });
 });

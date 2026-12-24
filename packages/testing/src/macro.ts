@@ -456,6 +456,8 @@ export const testCasesAttribute = defineAttributeMacro({
   description: "Expand a single test function into multiple parameterized test cases",
   validTargets: ["function"] as AttributeTarget[],
   form: "retired",
+  // Each case is a copy of the body, with the checks of its `requires:` block.
+  expandAfter: ["contract"],
 
   expand(
     ctx: MacroContext,
@@ -469,10 +471,7 @@ export const testCasesAttribute = defineAttributeMacro({
     }
 
     if (args.length !== 1 || !ts.isArrayLiteralExpression(args[0])) {
-      ctx.reportError(
-        decorator,
-        "@testCases expects a single array argument of test case objects"
-      );
+      ctx.reportError(decorator, "@testCases expects a single array argument of test case objects");
       return target;
     }
 

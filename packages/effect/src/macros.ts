@@ -39,9 +39,11 @@ import { EffectHashDerive } from "./derive/hash.js";
 
 // Re-export the macro definitions and compile-time utilities so the build-time
 // entry exposes the full macro surface (attributes, expression macros, derive
-// macros, the per-program @layer index and the layer-graph helpers).
+// macros, the per-program @layer index, the layer-graph helpers and the
+// EFFECT0xx diagnostics).
 export * from "./macros/index.js";
 export * from "./derive/index.js";
+export * from "./diagnostics.js";
 
 // ============================================================================
 // Registration

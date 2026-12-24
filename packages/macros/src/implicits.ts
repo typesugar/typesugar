@@ -1013,6 +1013,13 @@ export function transformImplicitsCall(
           result: "not-found",
           reason: "no @impl value for this type in scope",
         },
+        {
+          step: "auto-derive via Generic",
+          target: `${typeclassName}<${concreteType}>`,
+          result: "rejected",
+          reason: "see child attempts",
+          children: derivationResult.trace,
+        },
       ];
 
       const trace: ResolutionTrace = {
@@ -1044,8 +1051,8 @@ export function transformImplicitsCall(
         );
       }
 
-      for (const { localName, exportName, instanceType } of near.values()) {
-        const own = instanceType ? ctx.typeChecker.typeToString(instanceType) : "another type";
+      for (const { localName, exportName, declaredFor } of near.values()) {
+        const own = declaredFor ? ctx.typeChecker.typeToString(declaredFor) : "another type";
         builder.note(
           `'${localName ?? exportName}' is for '${own}', which is not the same type: it could ` +
             `leave a part of the value out. Pass it explicitly if it is meant`

@@ -2543,7 +2543,6 @@ class MacroTransformer {
         recordExpansion: this.attributeExpansionRecorder(node),
       }
     );
-    if (expansion.ranBlock) this.implicitLabelApplied.add(node);
     let currentNode = expansion.target;
     const extraStatements = expansion.extras;
     const attributeExtras = expansion.visitExtras;
@@ -2576,6 +2575,10 @@ class MacroTransformer {
       }
     } else if (remainingDecorators.length !== decorators.length) {
       currentNode = updateNodeDecorators(this.ctx.factory, currentNode, remainingDecorators);
+    }
+    if (expansion.ranBlock) {
+      this.implicitLabelApplied.add(node);
+      this.implicitLabelApplied.add(currentNode);
     }
 
     let visited: ts.Node;

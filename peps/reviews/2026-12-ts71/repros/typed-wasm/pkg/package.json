@@ -1,0 +1,1 @@
+{ "name": "typed-wasm-probe", "version": "0.0.0", "private": true, "type": "module", "types": "./index.d.ts", "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" }, "./macros": "./macros.cjs", "./package.json": "./package.json" }, "typesugar": { "macros": "./macros" }, "sideEffects": false }

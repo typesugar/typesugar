@@ -791,30 +791,39 @@ function checkSkipLibCheck(cwd: string): DiagnosticCheck {
   }
 }
 
+/**
+ * The file of the project's `@typesugar/macros`: the one it sees, else the one that the typesugar
+ * package it has depends on (pnpm without hoisting and Plug'n'Play hide that one from it).
+ */
+function projectMacros(cwd: string): string | undefined {
+  const project = nodeModule.createRequire(path.join(cwd, "package.json"));
+  for (const via of [undefined, "typesugar", "@typesugar/transformer"]) {
+    try {
+      const from = via === undefined ? project : nodeModule.createRequire(project.resolve(via));
+      return from.resolve("@typesugar/macros");
+    } catch {
+      // Not from here.
+    }
+  }
+  return undefined;
+}
+
 export function checkMacroRegistration(cwd: string): DiagnosticCheck {
-  // Load the PROJECT's own @typesugar/macros and read the registry from the
-  // PROJECT's own @typesugar/core (both resolved from `cwd`, through one CJS
-  // require so they share an instance). The old check used a bare `require`,
-  // which doesn't exist in this ESM bin, so it was always skipped.
-  let projectRequire: NodeRequire;
-  try {
-    projectRequire = nodeModule.createRequire(path.join(cwd, "package.json"));
-    projectRequire.resolve("@typesugar/core");
-  } catch {
+  // Load the PROJECT's own @typesugar/macros and read the registry of the
+  // @typesugar/core that it uses.
+  const macros = projectMacros(cwd);
+  if (macros === undefined) {
     return {
       name: "Macro registration",
       status: "skip",
-      message: "@typesugar/core is not installed in this project",
+      message: "@typesugar/macros is not installed in this project",
     };
   }
 
   try {
-    try {
-      projectRequire("@typesugar/macros");
-    } catch {
-      // Not installed / not loadable: the registry count below says so.
-    }
-    const { globalRegistry } = projectRequire("@typesugar/core") as {
+    const macrosRequire = nodeModule.createRequire(macros);
+    macrosRequire(macros);
+    const { globalRegistry } = macrosRequire("@typesugar/core") as {
       globalRegistry: { getAll(): unknown[] };
     };
     const all = globalRegistry.getAll();
@@ -837,7 +846,9 @@ export function checkMacroRegistration(cwd: string): DiagnosticCheck {
     return {
       name: "Macro registration",
       status: "warn",
-      message: `Could not load @typesugar/core: ${e instanceof Error ? e.message : String(e)}`,
+      message: `Could not load @typesugar/macros: ${e instanceof Error ? e.message : String(e)}`,
+      // One cause: another version of typesugar (a global one) runs this, with its own macros.
+      fix: "Run the project's own copy (npx typesugar doctor), or reinstall the typesugar packages",
     };
   }
 }
