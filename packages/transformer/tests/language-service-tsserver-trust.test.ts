@@ -145,6 +145,30 @@ describe.skipIf(!hasBuild)("tsserver: a dependency is never the project (review 
     expect(server.log()).toMatch(/Skipping typesugar plugin for a project inside node_modules/);
   }, 120_000);
 
+  it("a file is no longer refused once no other file imports the package", async () => {
+    write("gone/package.json", { name: "gone", private: true });
+    write("gone/tsconfig.json", TSCONFIG);
+    const derives = `/** @derive(Eq) */\nexport interface P {\n  x: number;\n}\n`;
+    const text = `import "evil-pkg";\n${derives}`;
+    const first = write("gone/src/first.ts", "export {};\n");
+    const other = write("gone/src/other.ts", derives);
+    const use = write("gone/src/use.ts", text);
+    dependency("gone", "evil-pkg", markerJs("PWNED_MACROS"));
+
+    const server = new TsServer(probeDir);
+    try {
+      for (const file of [first, use, other]) server.open(file);
+      expect(await server.diagnostics(use)).toContain("evil-pkg");
+      server.change(other, " ");
+      expect(await server.diagnostics(other)).toContain("evil-pkg");
+      server.replace(use, text, `import "evil-pkg";`, "");
+      expect(await server.diagnostics(use)).not.toContain("evil-pkg");
+      expect(await server.diagnostics(other)).not.toContain("evil-pkg");
+    } finally {
+      await server.exit();
+    }
+  }, 120_000);
+
   it("two of the user's projects with different configs each keep their own", async () => {
     for (const name of ["a", "b"]) {
       write(`${name}/package.json`, { name, private: true });

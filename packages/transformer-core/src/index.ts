@@ -108,6 +108,9 @@ export { copyCompilerOptions } from "./compiler-options.js";
 export {
   checkExpandedProgram,
   placementInSource,
+  notErasable,
+  unerasableSyntax,
+  NOT_ERASABLE,
   type CheckExpandedProgramParams,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,

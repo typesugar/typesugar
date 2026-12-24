@@ -659,6 +659,39 @@ export type Shape = { kind: "circle"; r: number } | { kind: "rect"; w: number };
     expect(() => Schema.decodeUnknownSync(m.ShapeSchema)({ kind: "rect", r: 1 })).toThrow();
   });
 
+  it("sees a field that no declaration writes, as Record<'n', number> has", () => {
+    const e = expand(`
+import { EffectEqual, EffectHash } from "@typesugar/effect";
+/** @derive(EffectEqual, EffectHash) */
+export type U = (Record<"n", number> & { kind: "a" }) | { kind: "b" };
+/** @derive(EffectEqual) */
+export type P = Record<"n" | "m", number>;
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    const a = (n: number) => ({ kind: "a", n });
+    expect([m.UEqual(a(1), a(1)), m.UEqual(a(1), a(2))]).toEqual([true, false]);
+    expect(m.UHash(a(1))).not.toBe(m.UHash(a(2)));
+    expect(m.PEqual({ n: 1, m: 1 }, { n: 1, m: 2 })).toBe(false);
+  });
+
+  it("sees a field that an interface declares with `get`, and no getter of a class", () => {
+    const e = expand(`
+import { EffectEqual } from "@typesugar/effect";
+/** @derive(EffectEqual) */
+export interface P { id: number; get x(): number }
+/** @derive(EffectEqual) */
+export class C { id = 1; get x(): number { return Math.random(); } }
+/** @derive(EffectEqual) */
+export type Picked = Pick<C, "x">;
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(m.PEqual({ id: 1, x: 1 }, { id: 1, x: 2 })).toBe(false);
+    expect(m.CEqual(new m.C(), new m.C())).toBe(true);
+    expect(m.PickedEqual({ x: 1 }, { x: 2 })).toBe(false);
+  });
+
   it("schema, hash and equality all discriminate on the tag", () => {
     const e = expand(src);
     expect(e.errors).toEqual([]);

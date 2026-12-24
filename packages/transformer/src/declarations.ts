@@ -25,6 +25,7 @@ import {
   getDiagnosticSuppressionRules,
   withoutUsedDirectives,
   withKeptForms,
+  isProjectSource,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
@@ -143,18 +144,20 @@ export function captureExpandedSource(
 }
 
 /**
- * Expand every source file of `program` without emitting JavaScript, and
- * return the checked text of the files the macros changed (none when `print`
- * is false: the expansion then runs only for its diagnostics). Run it only
- * after the program's own diagnostics are collected: the transform attaches
- * synthetic nodes to the program's trees (see cli.ts `check`). `after` runs
- * on each expanded tree, after the macro transformer.
+ * Expand every source file of `program` (or those that `include` accepts)
+ * without emitting JavaScript, and return the checked text of the files the
+ * macros changed (none when `print` is false: the expansion then runs only for
+ * its diagnostics). Run it only after the program's own diagnostics are
+ * collected: the transform attaches synthetic nodes to the program's trees
+ * (see cli.ts `check`). `after` runs on each expanded tree, after the macro
+ * transformer.
  */
 export function expandProgramSources(
   program: ts.Program,
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   options: {
     print?: boolean;
+    include?: (file: ts.SourceFile) => boolean;
     after?: readonly ts.TransformerFactory<ts.SourceFile>[];
   } = {}
 ): Map<string, ExpandedCheckFile> {
@@ -162,9 +165,7 @@ export function expandProgramSources(
   const transformers = [transformerFactory, ...(options.after ?? [])];
   if (options.print !== false) transformers.push(captureExpandedSource(program, expanded));
   for (const sourceFile of program.getSourceFiles()) {
-    if (sourceFile.isDeclarationFile || program.isSourceFileFromExternalLibrary(sourceFile)) {
-      continue;
-    }
+    if (!isProjectSource(program, sourceFile) || options.include?.(sourceFile) === false) continue;
     ts.transform(sourceFile, transformers, program.getCompilerOptions()).dispose();
   }
   return expanded;

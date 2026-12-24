@@ -85,7 +85,12 @@ import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
 // Static: instance-resolver imports nothing from this module, so there is no
 // cycle (a lazy require() of it doesn't resolve when tests run the sources).
-import { resolveInstance, buildInstanceReference } from "./instance-resolver.js";
+import {
+  buildInstanceReference,
+  isDefaultInstantiation,
+  resolveInstance,
+  scanWarnings,
+} from "./instance-resolver.js";
 import {
   sameTypeclassRef,
   typeclassCacheKey,
@@ -95,6 +100,13 @@ import {
 } from "./typeclass-identity.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
 import type { TryDerive } from "./instance-fixes.js";
+import {
+  DISCRIMINANT_HELP,
+  nullsHidden,
+  unionDiscriminant,
+  unionMembers,
+  unwrittenMembers,
+} from "./union-members.js";
 import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
@@ -147,6 +159,14 @@ export interface DerivationResult {
    * belongs to). `derived<TC<T>>()` reports it as TS9107.
    */
   failedField?: { name: string; type: string; variant?: string };
+  /**
+   * The fields that hold a function, which the typeclass can't work with
+   * (`variant` as in `failedField`): reported as TS9101. `passedOver`: why
+   * the instances found for its type aren't used.
+   */
+  functionFields?: { name: string; type: string; variant?: string; passedOver: string[] }[];
+  /** Why nothing tells the members of the union apart: reported as TS9103 by `@derive`. */
+  unionProblem?: string;
   /** The type of every field with no instance (undefined: not known), for the TS9001 fix. */
   failedFieldTypes?: (ts.Type | undefined)[];
   /** The type is a built-in (TypeScript's lib), which is never derived. */
@@ -156,6 +176,17 @@ export interface DerivationResult {
 // ============================================================================
 // Derivation Strategy (≈ Scala 3 TC.derived)
 // ============================================================================
+
+/**
+ * State of a value that `value.name` can't read for any declared name: a
+ * `#private` field, a field with a `unique symbol` as its key (`named-symbol`
+ * when the file has a name for the symbol), and what an index signature
+ * allows (`open-index` when its values can be anything, so a check of them has
+ * nothing to look at). A strategy that handles `symbol` or `index` handles the
+ * narrower one too. `call`: the values are functions themselves, which may
+ * have fields as well.
+ */
+export type UnnamedPart = "private" | "symbol" | "named-symbol" | "index" | "open-index" | "call";
 
 /**
  * A strategy for deriving a typeclass instance from a type mirror.
@@ -193,6 +224,29 @@ export interface GenericDerivation {
    * callback field): reported as TS9101 on the derive.
    */
   readonly rejectsFunctionFields?: boolean;
+
+  /**
+   * The {@link UnnamedPart}s of a value that this strategy handles itself, or
+   * that don't matter to it, in a product and in a union's member. A type that
+   * has any other is refused: `meta` doesn't list them. @internal
+   */
+  readonly handles?: {
+    readonly product?: readonly UnnamedPart[];
+    readonly variant?: readonly UnnamedPart[];
+  };
+
+  /**
+   * `deriveSum` reads only the tag of a union's member, so members may share
+   * one. For the others, a union's tags all differ. @internal
+   */
+  readonly readsOnlyTag?: boolean;
+
+  /**
+   * The strategy (Clone's) reads the type itself, so no type is refused for
+   * what `meta` leaves out. Only `@derive` refuses a function field, going by
+   * the text of its type. @internal
+   */
+  readonly readsType?: boolean;
 
   /**
    * Check whether an element-level instance exists for a given type.
@@ -302,13 +356,16 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   cache.
  * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
  *   index names.
+ * - `passedOver`: for the error of the derivation in progress, why it didn't
+ *   use an instance that the resolver found for a type.
  */
-const derivationStore = sharedAcrossBuilds("derivations@2", () => ({
+const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   strategies: new Map<string, GenericDerivation>(),
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
   structureDependence: 0,
   lambdaDepth: 0,
+  passedOver: [] as string[],
 }));
 const genericDerivations = derivationStore.strategies;
 
@@ -411,7 +468,7 @@ export function hasGenericDerivation(typeclass: TypeclassRef | TypeclassKey): bo
  * shape changes, so persisted derivations from an older version (e.g. an
  * `Ord` instance with only `compare`) are never served again.
  */
-const DERIVATION_OUTPUT_FORMAT = 6;
+const DERIVATION_OUTPUT_FORMAT = 7;
 
 interface DerivationCaches {
   /** Keyed by the type's symbol, or by the concrete type when one was given. */
@@ -453,6 +510,8 @@ interface MirrorTypes {
   variantTypes?: ts.Type[];
   /** The type the mirror describes (the product, or the union for a sum). */
   self: ts.Type;
+  /** Why no field tells all of the union's members apart, if none does. */
+  unionProblem?: string;
 }
 
 /**
@@ -546,11 +605,32 @@ export function tryDeriveViaGeneric(
   knownSymbol?: ts.Symbol
 ): DerivationResult {
   const outer = derivingTypeclass;
+  const outerPassedOver = deriveState.passedOver;
   derivingTypeclass = typeclassRefOf(typeclass);
+  deriveState.passedOver = [];
   try {
-    return deriveViaGeneric(ctx, derivingTypeclass, typeName, node, concreteType, knownSymbol);
+    const result = deriveViaGeneric(
+      ctx,
+      derivingTypeclass,
+      typeName,
+      node,
+      concreteType,
+      knownSymbol
+    );
+    if (!result.expression) {
+      for (const reason of new Set(deriveState.passedOver)) {
+        result.trace.push({
+          step: "explicit-instance",
+          target: derivingTypeclass.name,
+          result: "not-found",
+          reason,
+        });
+      }
+    }
+    return result;
   } finally {
     derivingTypeclass = outer;
+    deriveState.passedOver = outerPassedOver;
   }
 }
 
@@ -701,31 +781,56 @@ function deriveViaGeneric(
   {
     const mirrorKey = concreteType ?? typeSymbol;
     const mirrorCached = mirrorKey ? caches.mirror.get(mirrorKey) : undefined;
-    if (mirrorCached === false || !typeSymbol) {
+    const noStructure = (symbol: ts.Symbol): DerivationResult => {
+      const type = concreteType ?? ctx.typeChecker.getDeclaredTypeOfSymbol(symbol);
+      const functionFields =
+        strategy.rejectsFunctionFields && !type.isUnion()
+          ? functionFieldsIn(ctx, strategy, type)
+          : [];
       trace.push({
         step: "generic-meta",
         target: `GenericMeta for ${typeName}`,
         result: "not-found",
-        reason: typeSymbol ? "type has no derivable structure (cached)" : "type not found in scope",
+        reason: noStructureReason(ctx, type),
+      });
+      return {
+        expression: null,
+        trace,
+        unionProblem: unionProblemOf(ctx, type),
+        functionFields: functionFields.length > 0 ? functionFields : undefined,
+      };
+    };
+    if (!typeSymbol) {
+      trace.push({
+        step: "generic-meta",
+        target: `GenericMeta for ${typeName}`,
+        result: "not-found",
+        reason: "type not found in scope",
       });
       return { expression: null, trace };
     }
-    if (mirrorCached) {
-      meta = mirrorCached;
+    if (mirrorCached !== undefined) {
+      meta = mirrorCached || null;
     } else {
       meta = extractMetaFromSymbol(ctx, typeName, typeSymbol, concreteType);
       caches.mirror.set(mirrorKey!, meta ?? false);
-      if (!meta) {
-        trace.push({
-          step: "generic-meta",
-          target: `GenericMeta for ${typeName}`,
-          result: "not-found",
-          reason:
-            "type has no data properties, or is a union without a string-literal discriminant",
-        });
-        return { expression: null, trace };
+    }
+    // Every field is a function with an instance, or one that `meta` can't
+    // name: only for a strategy that takes them, so not in the mirror, which
+    // all of them share.
+    const self = concreteType ?? ctx.typeChecker.getDeclaredTypeOfSymbol(typeSymbol);
+    if (!meta && !self.isUnion()) {
+      const takesFields = strategy.readsType
+        ? dataProperties(ctx, self, false, true).length > 0
+        : strategy.rejectsFunctionFields &&
+          functionProperties(ctx, self).length > 0 &&
+          functionFieldsIn(ctx, strategy, self).length === 0;
+      if (takesFields) {
+        meta = { kind: "product", fieldNames: [], fieldTypes: [] };
+        mirrorTypes.set(meta, { fieldTypes: [], optional: [], self });
       }
     }
+    if (!meta) return noStructure(typeSymbol);
   }
 
   // Record the successful GenericMeta extraction
@@ -743,9 +848,34 @@ function deriveViaGeneric(
     children: [],
   };
 
+  const types = mirrorTypes.get(meta);
+  if (types?.unionProblem && !strategy.readsOnlyTag) {
+    genericMetaAttempt.result = "rejected";
+    genericMetaAttempt.reason = notApart(types.unionProblem);
+    trace.push(genericMetaAttempt);
+    return { expression: null, trace, unionProblem: types.unionProblem };
+  }
+  const unnamed = types && !strategy.readsType && unnamedPartProblem(ctx, strategy, meta, types);
+  if (unnamed) {
+    genericMetaAttempt.result = "rejected";
+    genericMetaAttempt.reason = unnamed;
+    trace.push(genericMetaAttempt);
+    return { expression: null, trace };
+  }
+  if (types && strategy.rejectsFunctionFields) {
+    const functionFields = functionFieldsOf(ctx, strategy, meta, types);
+    if (functionFields.length > 0) {
+      genericMetaAttempt.result = "rejected";
+      genericMetaAttempt.reason = `${functionFields
+        .map((f) => `\`${f.variant ? `${f.variant}.` : ""}${f.name}\``)
+        .join(", ")} can hold a function`;
+      trace.push(genericMetaAttempt);
+      return { expression: null, trace, functionFields };
+    }
+  }
+
   // Step 3: Check all fields have the required instances (product types only —
   // sum types are checked per variant during code generation)
-  const types = mirrorTypes.get(meta);
   let failedField: DerivationResult["failedField"];
   const failedFieldTypes: (ts.Type | undefined)[] = [];
   /**
@@ -761,6 +891,7 @@ function deriveViaGeneric(
     variant?: string
   ): boolean => {
     const tc = strategy.fieldTypeclass!;
+    const passedOver = deriveState.passedOver.length;
     let hasInstance = strategy.hasFieldInstance(fieldType);
     let via = "";
     if (!hasInstance && fieldTsType && strategy.probeField) {
@@ -775,7 +906,8 @@ function deriveViaGeneric(
       result: hasInstance ? "found" : "rejected",
       reason: hasInstance ? `${fieldType} has ${tc.name}${via}` : `${fieldType} lacks ${tc.name}`,
     });
-    if (!hasInstance) failedFieldTypes.push(fieldTsType);
+    if (hasInstance) deriveState.passedOver.length = passedOver;
+    else failedFieldTypes.push(fieldTsType);
     if (!hasInstance && !failedField) failedField = { name: fieldName, type: fieldType, variant };
     return hasInstance;
   };
@@ -786,6 +918,11 @@ function deriveViaGeneric(
       if (!checkField(meta.fieldNames[i], meta.fieldTypes[i], types?.fieldTypes[i])) {
         allFieldsOk = false;
       }
+    }
+    for (const f of strategy.handles?.product?.includes("named-symbol")
+      ? unlistedSymbols(ctx, meta)
+      : []) {
+      if (!checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type)) allFieldsOk = false;
     }
     if (!allFieldsOk) {
       genericMetaAttempt.result = "rejected";
@@ -808,12 +945,14 @@ function deriveViaGeneric(
   ) {
     let allFieldsOk = true;
     types.variantTypes.forEach((vt, vi) => {
+      const passedOver = deriveState.passedOver.length;
       if (fieldInstanceRef(ctx, strategy.fieldTypeclass!, vt, true)) return;
       const variant = meta.variants?.[vi]?.typeName;
-      for (const f of variantFields(ctx, vt, meta.discriminant!)) {
-        const text = ctx.typeChecker.typeToString(f.type);
-        if (!checkField(f.name, text, f.type, variant)) allFieldsOk = false;
-      }
+      const missing = variantFields(ctx, vt, meta.discriminant!).filter(
+        (f) => !checkField(f.name, ctx.typeChecker.typeToString(f.type), f.type, variant)
+      );
+      if (missing.length > 0) allFieldsOk = false;
+      else deriveState.passedOver.length = passedOver;
     });
     if (!allFieldsOk) {
       genericMetaAttempt.result = "rejected";
@@ -842,8 +981,15 @@ function deriveViaGeneric(
           // Optionality changes the output (Json's fromJson rejects a missing
           // REQUIRED field), so it must be part of the key.
           optional: mirrorTypes.get(meta)?.optional,
+          // Hash guards every field when types don't say what can be null.
+          nullsHidden: nullsHidden(ctx),
           discriminant: meta.discriminant,
-          variants: meta.variants?.map((v) => ({ tag: v.tag, typeName: v.typeName })),
+          variants: meta.variants?.map((v, i) => ({
+            tag: v.tag,
+            typeName: v.typeName,
+            shape: types?.variantTypes && shapeText(ctx, types.variantTypes[i]),
+          })),
+          shape: types && shapeText(ctx, types.self),
         })
       )
     : undefined;
@@ -890,6 +1036,19 @@ function deriveViaGeneric(
     });
     return { expression: null, trace };
   }
+  const expression = parseDerivedExpression(ctx, code);
+  const hidden = strategy.handles && hiddenSymbolKey(expression);
+  if (hidden) {
+    trace.push({
+      step: "code-generation",
+      target: `${typeclassName}<${typeName}>`,
+      result: "rejected",
+      reason:
+        `derived code can't read the field '[${hidden}]': it uses the name '${hidden}' ` +
+        `itself. Rename the symbol's constant.`,
+    });
+    return { expression: null, trace };
+  }
 
   // Scope-dependent output (field instances resolved from this file's scope,
   // possibly with an import injected into THIS pass's context) is not cached
@@ -906,7 +1065,43 @@ function deriveViaGeneric(
     result: "found",
   });
 
-  return { expression: parseDerivedExpression(ctx, code), trace };
+  return { expression, trace };
+}
+
+/**
+ * A symbol key ({@link symbolKey}) that `code` reads where a parameter or
+ * variable of its own has the same name. The built-in strategies use no other
+ * name as a key but the indexes of their loops, `__i0`, `__i1`, ….
+ */
+function hiddenSymbolKey(code: ts.Expression): string | undefined {
+  const visit = (node: ts.Node, own: ReadonlySet<string>): string | undefined => {
+    let inside = own;
+    if (ts.isFunctionLike(node) || ts.isBlock(node) || ts.isForStatement(node)) {
+      const declared = ts.isFunctionLike(node)
+        ? node.parameters
+        : ts.isBlock(node)
+          ? node.statements.flatMap((s) =>
+              ts.isVariableStatement(s) ? [...s.declarationList.declarations] : []
+            )
+          : node.initializer && ts.isVariableDeclarationList(node.initializer)
+            ? node.initializer.declarations
+            : [];
+      inside = new Set([
+        ...own,
+        ...declared.flatMap((d) => (ts.isIdentifier(d.name) ? [d.name.text] : [])),
+      ]);
+    }
+    const key = ts.isElementAccessExpression(node)
+      ? node.argumentExpression
+      : ts.isComputedPropertyName(node)
+        ? node.expression
+        : undefined;
+    if (key && ts.isIdentifier(key) && inside.has(key.text) && !/^__i\d+$/.test(key.text)) {
+      return key.text;
+    }
+    return ts.forEachChild(node, (child) => visit(child, inside));
+  };
+  return visit(code, new Set());
 }
 
 /**
@@ -943,25 +1138,57 @@ function generateDerivationCode(
   if (meta.kind === "product") {
     return strategy.deriveProduct(ctx, typeName, meta);
   }
-  if (meta.kind === "sum" && strategy.deriveSum) {
-    return strategy.deriveSum(ctx, typeName, meta);
-  }
-  return null;
+  if (meta.kind !== "sum" || !strategy.deriveSum) return null;
+  return strategy.deriveSum(ctx, typeName, meta);
 }
 
 // ============================================================================
 // Mirror Synthesis via TypeChecker
 // ============================================================================
 
-/** Data (non-method) properties of a type, with their types. */
+/** The {@link UnnamedPart} that `prop` is, when `value.name` can't read it. */
+function unnamedProperty(prop: ts.Symbol): "private" | "symbol" | undefined {
+  // The checker's own names for the two; a name as written never starts so.
+  const name = prop.escapedName as string;
+  return name.startsWith("__#") ? "private" : name.startsWith("__@") ? "symbol" : undefined;
+}
+
+/**
+ * A class's `get`/`set` pair: computed from other state, holding none of its
+ * own. By declaration, so also in a type made from the class (`Readonly<C>`).
+ */
+function isComputedProperty(prop: ts.Symbol): boolean {
+  return prop.declarations?.some((d) => ts.isAccessor(d) && ts.isClassLike(d.parent)) ?? false;
+}
+
+/** Values of this type are functions or constructors. */
+function isFunctionType(t: ts.Type): boolean {
+  return t.getCallSignatures().length > 0 || t.getConstructSignatures().length > 0;
+}
+
+/** A data (non-method) property of a type. */
+interface DataProperty {
+  readonly name: string;
+  /** The symbol that is its key, as an expression; its `name` is then for messages. */
+  readonly key?: string;
+  readonly type: ts.Type;
+  readonly optional: boolean;
+}
+
+/**
+ * Data properties of a type that `value.name` reads, with their types; with
+ * `unnamed`, also the others, by the checker's own names for them.
+ */
 function dataProperties(
   ctx: MacroContext,
   type: ts.Type,
-  warn: boolean
-): Array<{ name: string; type: ts.Type; optional: boolean }> {
+  warn: boolean,
+  unnamed = false
+): DataProperty[] {
   const checker = ctx.typeChecker;
-  const out: Array<{ name: string; type: ts.Type; optional: boolean }> = [];
+  const out: DataProperty[] = [];
   for (const prop of type.getProperties()) {
+    if (!unnamed && unnamedProperty(prop)) continue;
     const propType = checker.getTypeOfSymbolAtLocation(
       prop,
       prop.valueDeclaration ?? ctx.sourceFile
@@ -983,6 +1210,322 @@ function dataProperties(
   return out;
 }
 
+/** The fields {@link dataProperties} leaves out because their values are functions. */
+function functionProperties(
+  ctx: MacroContext,
+  type: ts.Type
+): Array<Pick<DataProperty, "name" | "type">> {
+  return type
+    .getProperties()
+    .filter(
+      (p) => !(p.flags & ts.SymbolFlags.Method) && !isComputedProperty(p) && !unnamedProperty(p)
+    )
+    .map((p) => ({ name: p.name, type: ctx.typeChecker.getTypeOfSymbol(p) }))
+    .filter((p) => p.type.getCallSignatures().length > 0);
+}
+
+/**
+ * {@link functionProperties} of the product that `meta` describes. For a
+ * strategy that `rejectsFunctionFields`, each has an instance of its own by
+ * the time the code is generated.
+ */
+function unlistedFunctions(
+  ctx: MacroContext,
+  meta: GenericMeta
+): Array<Pick<DataProperty, "name" | "type">> {
+  const types = mirrorTypes.get(meta);
+  return types ? functionProperties(ctx, types.self) : [];
+}
+
+/** Everything a type declares, as text for a cache key. */
+function shapeText(ctx: MacroContext, type: ts.Type): string {
+  const checker = ctx.typeChecker;
+  return JSON.stringify([
+    type
+      .getProperties()
+      .map((p) => [p.name, p.flags, checker.typeToString(checker.getTypeOfSymbol(p))]),
+    checker
+      .getIndexInfosOfType(type)
+      .map((i) => [checker.typeToString(i.keyType), checker.typeToString(i.type)]),
+  ]);
+}
+
+/** Why {@link extractMetaFromSymbol} gives nothing for a type. */
+function noStructureReason(ctx: MacroContext, type: ts.Type): string {
+  if (!type.isUnion()) {
+    return unnamedPartsOf(ctx, type)[0]?.reason ?? "type has no data properties";
+  }
+  const problem = unionProblemOf(ctx, type);
+  return problem ? notApart(problem) : "type has no derivable structure";
+}
+
+function notApart(problem: string): string {
+  return `nothing tells the union's members apart: ${problem}. ${DISCRIMINANT_HELP}`;
+}
+
+/** Why no field tells the members of the union `type` apart, if none does. */
+function unionProblemOf(ctx: MacroContext, type: ts.Type): string | undefined {
+  if (!type.isUnion()) return undefined;
+  const found = unionDiscriminant(ctx.typeChecker, unionMembers(ctx.typeChecker, type));
+  return "problem" in found ? found.problem : undefined;
+}
+
+/** The {@link UnnamedPart}s of a type's values, each with why it can't be read. */
+function unnamedPartsOf(
+  ctx: MacroContext,
+  type: ts.Type
+): Array<{ part: UnnamedPart; reason: string }> {
+  const checker = ctx.typeChecker;
+  const out: Array<{ part: UnnamedPart; reason: string }> = [];
+  for (const prop of type.getProperties()) {
+    const part = unnamedProperty(prop);
+    if (!part || prop.flags & ts.SymbolFlags.Method || isComputedProperty(prop)) continue;
+    if (part === "symbol" && isBrandField(checker, prop)) continue;
+    const name = checker.symbolToString(prop);
+    if (part === "symbol" && symbolKey(ctx, prop)) {
+      out.push({
+        part: "named-symbol",
+        reason: `its field '${name}' has a unique symbol as its key, so the instance would leave it out`,
+      });
+      continue;
+    }
+    out.push({
+      part,
+      reason:
+        part === "private"
+          ? `its field '${name}' is #private, so code outside the class can't read it`
+          : `its field '${name}' has a unique symbol as its key, which derived code can't name`,
+    });
+  }
+  if (isFunctionType(type)) {
+    out.push({
+      part: "call",
+      reason: "its values are functions, and derived code reads only a function's fields",
+    });
+  }
+  const indexes = checker.getIndexInfosOfType(type);
+  if (indexes.length > 0) {
+    const open = ts.TypeFlags.Any | ts.TypeFlags.Unknown;
+    out.push({
+      part: indexes.every((i) => i.type.flags & open) ? "open-index" : "index",
+      reason: "its index signature allows fields that it doesn't declare, which would be ignored",
+    });
+  }
+  return out;
+}
+
+/** Is a symbol-keyed field only a mark on the type, so that no two values differ in it? */
+function isBrandField(checker: ts.TypeChecker, prop: ts.Symbol): boolean {
+  const type = checker.getTypeOfSymbol(prop);
+  const nothing = ts.TypeFlags.Never | ts.TypeFlags.Undefined | ts.TypeFlags.Void;
+  const some = (type.isUnion() ? type.types : [type]).filter((t) => !(t.flags & nothing));
+  if (some.length === 0) return true;
+  if (some.length > 1 || !hasOneValue(checker, some[0])) return false;
+  // One possible value: `[brand]: "UserId"`.
+  if (type === some[0] && !(prop.flags & ts.SymbolFlags.Optional)) return true;
+  // `[brand]?: "UserId"`: present or not is a difference, unless nothing sets
+  // it, which is what a key from `declare const` is for. In a declaration file
+  // every key is declared that way, so it says nothing there.
+  const name = prop.valueDeclaration && ts.getNameOfDeclaration(prop.valueDeclaration);
+  if (!name || !ts.isComputedPropertyName(name)) return false;
+  let key = checker.getSymbolAtLocation(name.expression);
+  if (key && key.flags & ts.SymbolFlags.Alias) key = checker.getAliasedSymbol(key);
+  const decl = key?.valueDeclaration;
+  return (
+    decl !== undefined &&
+    ts.isVariableDeclaration(decl) &&
+    (ts.getCombinedModifierFlags(decl) & ts.ModifierFlags.Ambient) !== 0 &&
+    !decl.getSourceFile().isDeclarationFile
+  );
+}
+
+/** A literal, or an object of them (`{ readonly Person: true }`): its values are all alike. */
+function hasOneValue(checker: ts.TypeChecker, type: ts.Type, depth = 0): boolean {
+  if (type.flags & ts.TypeFlags.Unit) return true;
+  const fields = type.getProperties();
+  return (
+    depth < 3 &&
+    (type.flags & (ts.TypeFlags.Object | ts.TypeFlags.Intersection)) !== 0 &&
+    fields.length > 0 &&
+    !isFunctionType(type) &&
+    checker.getIndexInfosOfType(type).length === 0 &&
+    fields.every(
+      (f) =>
+        !(f.flags & ts.SymbolFlags.Optional) &&
+        hasOneValue(checker, checker.getTypeOfSymbol(f), depth + 1)
+    )
+  );
+}
+
+/**
+ * The expression that names a field's symbol key in the file being
+ * transformed (`immerable`, `Symbol.toStringTag`), if one does.
+ */
+function symbolKey(ctx: MacroContext, prop: ts.Symbol): string | undefined {
+  const checker = ctx.typeChecker;
+  const decl = prop.valueDeclaration;
+  const name = decl && ts.getNameOfDeclaration(decl);
+  if (!name || !ts.isComputedPropertyName(name)) return undefined;
+  const target = (node: ts.Node): ts.Symbol | undefined => {
+    const symbol = checker.getSymbolAtLocation(node);
+    return symbol && symbol.flags & ts.SymbolFlags.Alias
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  };
+  // By identity: what each name means at the top of this file.
+  const nameHere = (symbol: ts.Symbol): string | undefined =>
+    checker
+      .getSymbolsInScope(ctx.sourceFile, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
+      .find((s) =>
+        s.flags & ts.SymbolFlags.Alias
+          ? checker.getAliasedSymbol(s) === symbol && valueImportOf(ctx.sourceFile, s.name)
+          : checker.getExportSymbolOfSymbol(s) === checker.getExportSymbolOfSymbol(symbol)
+      )?.name;
+
+  const at = name.expression;
+  if (ts.isPropertyAccessExpression(at)) {
+    // Only the lib's: another object's member may not exist at run time.
+    const owner = target(at.expression);
+    const isLib = owner?.declarations?.every((d) =>
+      ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
+    );
+    const ownerHere = owner && isLib ? nameHere(owner) : undefined;
+    return ownerHere && `${ownerHere}.${at.name.text}`;
+  }
+  const key = target(at);
+  const keyDecl = key?.valueDeclaration;
+  if (!key || !keyDecl || !ts.isVariableDeclaration(keyDecl)) return undefined;
+  // `declare const` may name nothing at run time, unless a class sets the field with it.
+  const ambient =
+    keyDecl.getSourceFile().isDeclarationFile ||
+    (ts.getCombinedModifierFlags(keyDecl) & ts.ModifierFlags.Ambient) !== 0;
+  if (ambient && !(ts.isPropertyDeclaration(decl) && decl.initializer)) return undefined;
+  return nameHere(key);
+}
+
+/** The fields of `type` whose key is a symbol that the file can name ({@link symbolKey}). */
+function symbolFields(ctx: MacroContext, type: ts.Type): DataProperty[] {
+  const checker = ctx.typeChecker;
+  const out: DataProperty[] = [];
+  for (const prop of type.getProperties()) {
+    if (unnamedProperty(prop) !== "symbol") continue;
+    if (prop.flags & ts.SymbolFlags.Method || isComputedProperty(prop)) continue;
+    const key = isBrandField(checker, prop) ? undefined : symbolKey(ctx, prop);
+    if (key === undefined) continue;
+    // The name is this file's.
+    deriveState.scopeDependence++;
+    out.push({
+      name: `[${key}]`,
+      key,
+      type: checker.getTypeOfSymbol(prop),
+      optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
+    });
+  }
+  return out;
+}
+
+/** {@link symbolFields} of the product that `meta` describes, which leaves them out. */
+function unlistedSymbols(ctx: MacroContext, meta: GenericMeta): DataProperty[] {
+  const types = mirrorTypes.get(meta);
+  return types ? symbolFields(ctx, types.self) : [];
+}
+
+/** Is a value of the union member `variant` handled by its own instance, from scope? */
+function hasVariantInstance(
+  ctx: MacroContext,
+  strategy: GenericDerivation,
+  variant: ts.Type
+): boolean {
+  return (
+    strategy.fieldTypeclass !== null &&
+    fieldInstanceRef(ctx, strategy.fieldTypeclass, variant, true) !== undefined
+  );
+}
+
+/** Why `strategy` would leave part of the type's values out, if it would. */
+function unnamedPartProblem(
+  ctx: MacroContext,
+  strategy: GenericDerivation,
+  meta: GenericMeta,
+  types: MirrorTypes
+): string | undefined {
+  const unhandled = (type: ts.Type, handled: readonly UnnamedPart[] = []) =>
+    unnamedPartsOf(ctx, type).find(
+      (p) =>
+        !handled.includes(p.part) &&
+        !(p.part === "open-index" && handled.includes("index")) &&
+        !(p.part === "named-symbol" && handled.includes("symbol"))
+    )?.reason;
+  if (meta.kind === "product") return unhandled(types.self, strategy.handles?.product);
+  const members = types.variantTypes ?? [];
+  for (const [i, variant] of members.entries()) {
+    const reason = unhandled(variant, strategy.handles?.variant);
+    if (reason && !hasVariantInstance(ctx, strategy, variant)) {
+      return `in ${meta.variants?.[i]?.typeName ?? "a member"}, ${reason}`;
+    }
+  }
+  return undefined;
+}
+
+/** The fields of `type` that can hold a function that `strategy` has no instance for. */
+function functionFieldsIn(
+  ctx: MacroContext,
+  strategy: GenericDerivation,
+  type: ts.Type,
+  variant?: string
+): NonNullable<DerivationResult["functionFields"]> {
+  const checker = ctx.typeChecker;
+  return type
+    .getProperties()
+    .filter((p) => !(p.flags & ts.SymbolFlags.Method) && !isComputedProperty(p))
+    .map((p) => ({
+      name: unnamedProperty(p) ? checker.symbolToString(p) : p.name,
+      type: checker.getTypeOfSymbol(p),
+    }))
+    .filter((p) => holdsFunction(ctx, p.type))
+    .flatMap((p) => {
+      const before = deriveState.passedOver.length;
+      const hasInstance = strategy.probeField?.(ctx, p.type);
+      const passedOver = deriveState.passedOver.splice(before);
+      return hasInstance
+        ? []
+        : [{ name: p.name, type: checker.typeToString(p.type), variant, passedOver }];
+    });
+}
+
+/** {@link functionFieldsIn} the type, or in the members of the union that have no instance. */
+function functionFieldsOf(
+  ctx: MacroContext,
+  strategy: GenericDerivation,
+  meta: GenericMeta,
+  types: MirrorTypes
+): NonNullable<DerivationResult["functionFields"]> {
+  if (meta.kind === "product") return functionFieldsIn(ctx, strategy, types.self);
+  const members = types.variantTypes ?? [];
+  return members.flatMap((variant, i) => {
+    const found = functionFieldsIn(ctx, strategy, variant, meta.variants?.[i]?.typeName);
+    return found.length > 0 && !hasVariantInstance(ctx, strategy, variant) ? found : [];
+  });
+}
+
+/** Is a value of `type` a function, or an array of them, `null` and `undefined` aside? */
+function holdsFunction(ctx: MacroContext, type: ts.Type, depth = 0): boolean {
+  const checker = ctx.typeChecker;
+  if (depth > 5) return false;
+  if (type.isUnion()) return type.types.some((t) => holdsFunction(ctx, t, depth));
+  if (checker.isArrayType(type) || checker.isTupleType(type)) {
+    return checker
+      .getTypeArguments(type as ts.TypeReference)
+      .some((t) => holdsFunction(ctx, t, depth + 1));
+  }
+  return isFunctionType(type) || isLibFunction(ctx, type);
+}
+
+/** The lib's `Function`, which has no signature. */
+function isLibFunction(ctx: MacroContext, type: ts.Type): boolean {
+  return type.symbol?.name === "Function" && isLibType(ctx, type);
+}
+
 /**
  * Synthesize a Mirror (GenericMeta) from the TypeChecker.
  *
@@ -998,38 +1541,18 @@ function extractMetaFromSymbol(
   const typeChecker = ctx.typeChecker;
   const type = concreteType ?? typeChecker.getDeclaredTypeOfSymbol(typeSymbol);
 
-  // Discriminated union (sum type): EVERY member must carry the same
-  // string-literal discriminant. A union without one is not derivable —
+  // Discriminated union (sum type). One that nothing tells apart
+  // ({@link unionDiscriminant}) is not derivable —
   // treating it as a product of its common properties would compare only
   // those (e.g. only `kind`) and silently call different values equal.
   if (type.isUnion()) {
-    const unionTypes = type.types;
-    const candidates = type.getProperties().map((p) => p.name);
-    let discriminant: string | undefined;
-    for (const fname of candidates) {
-      const allLiteral = unionTypes.every((ut) => {
-        const prop = ut.getProperty(fname);
-        if (!prop) return false;
-        const propType = typeChecker.getTypeOfSymbolAtLocation(
-          prop,
-          prop.valueDeclaration ?? ctx.sourceFile
-        );
-        return propType.isStringLiteral();
-      });
-      if (allLiteral) {
-        discriminant = fname;
-        break;
-      }
-    }
+    const unionTypes = unionMembers(typeChecker, type);
+    const found = unionDiscriminant(typeChecker, unionTypes);
+    const discriminant = "problem" in found ? found.shared : found;
     if (!discriminant) return null;
 
-    const variants = unionTypes.map((ut) => {
-      const discProp = ut.getProperty(discriminant!)!;
-      const discType = typeChecker.getTypeOfSymbolAtLocation(
-        discProp,
-        discProp.valueDeclaration ?? ctx.sourceFile
-      );
-      const tag = (discType as ts.StringLiteralType).value;
+    const variants = unionTypes.map((ut, i) => {
+      const tag = discriminant.tags[i];
       // Variant type name — the symbol name when it has one; inline literal
       // variants get a synthesized display name (never referenced as a value).
       const variantTypeName =
@@ -1039,7 +1562,7 @@ function extractMetaFromSymbol(
     const common = dataProperties(ctx, type, false);
     const meta: GenericMeta = {
       kind: "sum" as const,
-      discriminant,
+      discriminant: discriminant.name,
       variants,
       fieldNames: common.map((p) => p.name),
       fieldTypes: common.map((p) => typeChecker.typeToString(p.type)),
@@ -1049,6 +1572,7 @@ function extractMetaFromSymbol(
       optional: common.map((p) => p.optional),
       variantTypes: [...unionTypes],
       self: type,
+      unionProblem: "problem" in found ? found.problem : undefined,
     });
     return meta;
   }
@@ -1091,6 +1615,11 @@ function access(obj: string, name: string): string {
   return IDENT_RE.test(name) ? `${obj}.${name}` : `${obj}[${JSON.stringify(name)}]`;
 }
 
+/** {@link access}, for a field that may have a symbol as its key. */
+function accessField(obj: string, field: Pick<DataProperty, "name" | "key">): string {
+  return field.key === undefined ? access(obj, field.name) : `${obj}[${field.key}]`;
+}
+
 /** An object-literal key: `name` or `"content-type"`. */
 function objKey(name: string): string {
   return IDENT_RE.test(name) ? name : JSON.stringify(name);
@@ -1126,6 +1655,22 @@ function splitNullable(ctx: MacroContext, t: ts.Type): { base: ts.Type; nullable
 function isPrimitiveLike(t: ts.Type): boolean {
   if (t.isUnion()) return t.types.every(isPrimitiveLike);
   return (t.flags & PRIMITIVE_FLAGS) !== 0 || isBrandedPrimitive(t);
+}
+
+/** Primitives of one kind, which `<` puts in order, or nothing but `null` and `undefined`. */
+function isOrderedPrimitive(t: ts.Type): boolean {
+  if (isNullish(t) || t.flags & ts.TypeFlags.Never) return true;
+  const kinds = [
+    ts.TypeFlags.StringLike,
+    ts.TypeFlags.NumberLike,
+    ts.TypeFlags.BigIntLike,
+    ts.TypeFlags.BooleanLike,
+  ];
+  const is = (t: ts.Type, kind: ts.TypeFlags): boolean =>
+    t.isUnion()
+      ? t.types.every((m) => is(m, kind))
+      : (t.flags & kind) !== 0 || (t.isIntersection() && t.types.some((m) => is(m, kind)));
+  return kinds.some((kind) => is(t, kind));
 }
 
 /**
@@ -1202,6 +1747,40 @@ function valueImportOf(sf: ts.SourceFile, name: string): boolean {
 }
 
 /**
+ * The name by which `ctx.sourceFile` can reach the companion of the type
+ * `symbol`: its own if the file declares it, or that of a value import of it.
+ * Types are compared by symbol: the file may use the name for another type.
+ */
+function valueNameOf(ctx: MacroContext, symbol: ts.Symbol): string | undefined {
+  const { typeChecker: checker, sourceFile: sf } = ctx;
+  const isType = (d: ts.Node) =>
+    ts.isInterfaceDeclaration(d) || ts.isClassDeclaration(d) || ts.isTypeAliasDeclaration(d);
+  const here = (symbol.declarations ?? [])
+    .filter(isType)
+    .filter((d) => d.getSourceFile().fileName === sf.fileName);
+  if (here.length > 0) {
+    // The symbol of an `export default` is named `default`.
+    const name = here[0].name?.text;
+    // One in a namespace may have the name of another at the top of the file.
+    const top = sf.statements.filter(isType).find((s) => s.name?.text === name);
+    return !top || here.some((d) => d.pos === top.pos) ? name : undefined;
+  }
+  for (const stmt of sf.statements) {
+    if (!ts.isImportDeclaration(stmt) || !stmt.importClause || stmt.importClause.isTypeOnly) {
+      continue;
+    }
+    const named = stmt.importClause.namedBindings;
+    if (!named || !ts.isNamedImports(named) || isSyntheticNode(named)) continue;
+    for (const e of named.elements) {
+      const local = e.isTypeOnly ? undefined : checker.getSymbolAtLocation(e.name);
+      if (!local || !(local.flags & ts.SymbolFlags.Alias)) continue;
+      if (checker.getAliasedSymbol(local) === symbol) return e.name.text;
+    }
+  }
+  return undefined;
+}
+
+/**
  * Code text referencing an instance of `tc` for the (non-nullish) type `t`,
  * as seen from `ctx.sourceFile`: an in-scope `@impl`/`@instance` value
  * (imported on demand for a module-scan hit), or the `Type.TC` companion of
@@ -1217,10 +1796,38 @@ function fieldInstanceRef(
   /** Look up `t` as written, `null`/`undefined` included (default: its non-nullish part). */
   exact = false
 ): string | undefined {
+  const checker = ctx.typeChecker;
   const base = exact ? t : splitNullable(ctx, t).base;
+  const companion = (): string | undefined => {
+    const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
+    const symbol = base.aliasSymbol ?? base.symbol;
+    const name = derive && symbol && valueNameOf(ctx, symbol);
+    if (!name || !IDENT_RE.test(name)) return undefined;
+    if (!probe) deriveState.scopeDependence++;
+    return `${name}.${derive.member}`;
+  };
   try {
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
     if (r && r.kind === "resolved") {
+      const { declaredFor } = r;
+      if (declaredFor && !isSameReference(checker, base, declaredFor)) {
+        // The type's own derive goes first. The resolver doesn't see one that
+        // comes later in the file, which isn't expanded yet.
+        const own = companion();
+        if (own) return own;
+        // The resolver takes an instance for any type that values can pass to
+        // and from, which may not read all of this one's fields.
+        const isSame = (a: ts.Type, b: ts.Type) => isOneType(checker, a, b);
+        const why = !isSame(base, declaredFor) && difference(checker, base, declaredFor);
+        if (why && !isDefaultInstantiation(checker, base, declaredFor, scanWarnings(ctx), isSame)) {
+          deriveState.passedOver.push(
+            `\`${r.localName ?? r.exportName}\` is for ${checker.typeToString(declaredFor)}, ` +
+              `which ${isLibType(ctx, base) ? "is another type" : why()}. ` +
+              `Derive ${tc.name} for ${checker.typeToString(base)}, or write an instance for it.`
+          );
+          return undefined;
+        }
+      }
       if (probe) return r.localName ?? r.exportName;
       deriveState.scopeDependence++;
       return printRef(buildInstanceReference(ctx, r));
@@ -1228,20 +1835,172 @@ function fieldInstanceRef(
   } catch (e) {
     ctx.reportWarning(
       ctx.sourceFile,
-      `derive: instance lookup for ${tc.name}<${ctx.typeChecker.typeToString(base)}> failed ` +
+      `derive: instance lookup for ${tc.name}<${checker.typeToString(base)}> failed ` +
         `(${e instanceof Error ? e.message : String(e)}); trying the @derive companion instead.`
     );
   }
-  const derive = declaresDerive(ctx, base, fieldTypeclassRef(tc));
-  const name = (base.aliasSymbol ?? base.symbol)?.name;
-  if (derive && name && IDENT_RE.test(name)) {
-    const sameFile = derive.decl.getSourceFile().fileName === ctx.sourceFile.fileName;
-    if (sameFile || valueImportOf(ctx.sourceFile, name)) {
-      if (!probe) deriveState.scopeDependence++;
-      return `${name}.${derive.member}`;
+  return companion();
+}
+
+/** What {@link isOneType} is in the middle of comparing, and how many more comparisons it may start. */
+interface TypeComparison {
+  readonly pairs: Array<readonly [ts.Type, ts.Type]>;
+  left: number;
+}
+
+/**
+ * Are `a` and `b` one type? An interface or a class is its declaration
+ * (CLAUDE.md: identity, not names), with arguments that are one type too. A
+ * type without a declaration of its own (a union, an intersection, a literal,
+ * a mapped type such as `Readonly<Point>`), whatever aliases name it, is its
+ * parts. No after 10,000 comparisons, or 50 inside one another: such a type
+ * can go on for ever.
+ */
+function isOneType(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type,
+  state: TypeComparison = { pairs: [], left: 10_000 }
+): boolean {
+  if (a === b) return true;
+  const isMapped = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Mapped);
+  const isMadeOfParts = (t: ts.Type) =>
+    t.isUnionOrIntersection() || isMapped(t) || hasObjectFlag(t, ts.ObjectFlags.Anonymous);
+  const areReferences = [a, b].every((t) => hasObjectFlag(t, ts.ObjectFlags.Reference));
+  const hasParts = (isMadeOfParts(a) && isMadeOfParts(b)) || isMapped(a) || isMapped(b);
+  if (!areReferences && !hasParts) return false;
+  // Met again inside itself, a pair is one type if everything else in it is.
+  if (state.pairs.some(([x, y]) => x === a && y === b)) return true;
+  if (state.pairs.length >= 50 || state.left-- <= 0) return false;
+  state.pairs.push([a, b]);
+  try {
+    if (!areReferences) return !difference(checker, a, b, state);
+    const [x, y] = [a as ts.TypeReference, b as ts.TypeReference];
+    const [args, others] = [checker.getTypeArguments(x), checker.getTypeArguments(y)];
+    return (
+      x.target === y.target &&
+      args.length === others.length &&
+      args.every((t, i) => isOneType(checker, t, others[i], state))
+    );
+  } finally {
+    state.pairs.pop();
+  }
+}
+
+/**
+ * Is an instance for `b` one for a field that is written as `a`? For the type
+ * itself, or for one generic with arguments that are one type each: the checker
+ * makes a type for each `Box<{ n: number }>` that is written.
+ */
+function isSameReference(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
+  if (a === b) return true;
+  // `b` may have another name for `a`, as in `type UserPage = Page<User>`.
+  if (!a.aliasSymbol) {
+    const isReference = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Reference);
+    return isReference(a) && isReference(b) && isOneType(checker, a, b);
+  }
+  const [args, others] = [a.aliasTypeArguments ?? [], b.aliasTypeArguments ?? []];
+  return (
+    a.aliasSymbol === b.aliasSymbol &&
+    args.length > 0 &&
+    args.length === others.length &&
+    args.every((t, i) => isOneType(checker, t, others[i]))
+  );
+}
+
+function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
+  return (t.flags & ts.TypeFlags.Object) !== 0 && ((t as ts.ObjectType).objectFlags & flag) !== 0;
+}
+
+/**
+ * Why an instance for `b` doesn't read all of an `a`, as what `b` "has" or
+ * "is" (a function, because the text is for errors only), or undefined when
+ * it does: `a` and `b` have the same members (two unions) or the same fields
+ * and index signatures, each of one type. `readonly` changes nothing that is
+ * read. A class's values also have a prototype and may hold what no field
+ * shows, so a class, or a field that one declares (`Readonly<Point>`), is
+ * only read by an instance for that class.
+ */
+function difference(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type,
+  state?: TypeComparison
+): (() => string) | undefined {
+  const text = (t: ts.Type) => checker.typeToString(t);
+  const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
+  const declares = (what: string, theirs: ts.Type, mine: ts.Type) => () =>
+    `declares ${what} as ` +
+    (text(theirs) === text(mine) ? "another type" : `${text(theirs)}, not ${text(mine)}`);
+  if (a.isUnion() && b.isUnion()) {
+    const added = a.types.find((t) => !b.types.some((u) => isSame(t, u)));
+    if (added) {
+      return () => {
+        const near = b.types.find(
+          (t) =>
+            !checker.isArrayLikeType(t) &&
+            checker.isTypeAssignableTo(added, t) &&
+            checker.isTypeAssignableTo(t, added)
+        );
+        const why = near && difference(checker, added, near);
+        return why
+          ? `has the member ${text(near)}, which ${why()}`
+          : `has no member ${text(added)}`;
+      };
+    }
+    const hasMore = b.types.some((u) => !a.types.some((t) => isSame(t, u)));
+    return hasMore ? () => "has other members too" : undefined;
+  }
+  const [mine, theirs] = [fieldsOf(a), fieldsOf(b)];
+  if (!mine || !theirs) return () => "is another type";
+  const [indexes, others] = [a, b].map((t) => checker.getIndexInfosOfType(t));
+  if (mine.size + indexes.length === 0) return () => "is another type";
+  const nameOf = (field: ts.Symbol) => `\`${checker.symbolToString(field)}\``;
+  // First of all, what the instance wouldn't read.
+  for (const [key, p] of mine) if (!theirs.has(key)) return () => `has no ${nameOf(p)}`;
+  for (const [key, q] of theirs) if (!mine.has(key)) return () => `also has ${nameOf(q)}`;
+  if (((a.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0) {
+    return () => "is another type, and a class needs an instance of its own";
+  }
+  for (const [key, p] of mine) {
+    const q = theirs.get(key)!;
+    if (isOptional(p) !== isOptional(q)) {
+      return () => `declares ${nameOf(q)} as ${isOptional(q) ? "optional" : "required"}`;
+    }
+    if (isClassMember(p) && !p.declarations!.some((d) => q.declarations?.includes(d))) {
+      return () => `doesn't take ${nameOf(q)} from the class that ${text(a)} is made from`;
+    }
+    const [has, wants] = [q, p].map((field) => checker.getTypeOfSymbol(field));
+    if (!isSame(wants, has)) return declares(nameOf(q), has, wants);
+  }
+  for (const i of indexes) {
+    const other = others.find((o) => o.keyType === i.keyType);
+    if (!other) return () => `has no [key: ${text(i.keyType)}]`;
+    if (!isSame(i.type, other.type)) {
+      return declares(`[key: ${text(i.keyType)}]`, other.type, i.type);
     }
   }
-  return undefined;
+  return others.length > indexes.length ? () => "also has an index signature" : undefined;
+}
+
+/** Is `p` declared in a class, also when the type is made from the class, as `Pick<C, "x">` is? */
+function isClassMember(p: ts.Symbol): boolean {
+  const isIn = (d: ts.Declaration) =>
+    ts.isClassLike(d.parent) || ts.isParameterPropertyDeclaration(d, d.parent);
+  return p.declarations?.some(isIn) ?? false;
+}
+
+function isOptional(field: ts.Symbol): boolean {
+  return (field.flags & ts.SymbolFlags.Optional) !== 0;
+}
+
+/** The fields and methods of `t` by key. Not for a branded primitive or a function. */
+function fieldsOf(t: ts.Type): ReadonlyMap<ts.__String, ts.Symbol> | undefined {
+  const constituents = t.isIntersection() ? t.types : [t];
+  if (!constituents.every((m) => m.flags & ts.TypeFlags.Object) || isFunctionType(t)) {
+    return undefined;
+  }
+  return new Map(t.getProperties().map((p) => [p.escapedName, p]));
 }
 
 function printRef(e: ts.Expression): string {
@@ -1385,12 +2144,16 @@ function fieldEq(
 }
 
 /** Data fields of a sum variant, excluding the discriminant. */
-function variantFields(
-  ctx: MacroContext,
-  vt: ts.Type,
-  discriminant: string
-): Array<{ name: string; type: ts.Type; optional: boolean }> {
-  return dataProperties(ctx, vt, false).filter((p) => p.name !== discriminant);
+function variantFields(ctx: MacroContext, vt: ts.Type, discriminant: string): DataProperty[] {
+  return [
+    ...dataProperties(ctx, vt, false).filter((p) => p.name !== discriminant),
+    ...symbolFields(ctx, vt),
+  ];
+}
+
+/** Each tag once, for a strategy that {@link GenericDerivation.readsOnlyTag}. */
+function tagsOf(meta: GenericMeta): string[] {
+  return [...new Set(meta.variants?.map((v) => v.tag))];
 }
 
 /** Combine expression for Semigroup/Monoid fields. */
@@ -1487,7 +2250,10 @@ export function makePrimitiveChecker(
 // Show derivation via Generic
 registerBuiltinDerivation("Show", {
   typeclassName: "Show",
+  readsOnlyTag: true,
   fieldTypeclass: STD_SHOW,
+  // A union's member is shown whole, with JSON.stringify, which leaves symbol keys out.
+  handles: { product: ["named-symbol", "call"], variant: ["index"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
@@ -1500,6 +2266,11 @@ registerBuiltinDerivation("Show", {
       return `\`${name} = \${${showExpr}}\``;
     });
 
+    for (const f of unlistedSymbols(ctx, meta)) {
+      const e = showFieldExpr(ctx.typeChecker.typeToString(f.type), accessField("a", f));
+      parts.push(e && `\`${f.name} = \${${e}}\``);
+    }
+
     if (parts.some((p) => p === null)) return null;
 
     return `({ show: (a: ${typeName}) => \`${typeName}(\${[${parts.join(", ")}].join(", ")})\` })`;
@@ -1508,8 +2279,8 @@ registerBuiltinDerivation("Show", {
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
 
-    const cases = meta.variants
-      .map((v) => `case ${JSON.stringify(v.tag)}: return \`${v.tag}(\${JSON.stringify(a)})\``)
+    const cases = tagsOf(meta)
+      .map((tag) => `case ${JSON.stringify(tag)}: return \`${tag}(\${JSON.stringify(a)})\``)
       .join("; ");
 
     return `({ show: (a: ${typeName}) => { switch (${access("(a as any)", meta.discriminant)}) { ${cases}; default: return String(a) } } })`;
@@ -1521,6 +2292,7 @@ registerBuiltinDerivation("Eq", {
   typeclassName: "Eq",
   fieldTypeclass: STD_EQ,
   rejectsFunctionFields: true,
+  handles: { product: ["named-symbol"], variant: ["named-symbol"] },
   probeField: (ctx, t) => eqExpr(ctx, t, "a", "b", true) !== null,
   probesSumFields: true,
 
@@ -1530,11 +2302,16 @@ registerBuiltinDerivation("Eq", {
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
-    const types = mirrorTypes.get(meta)?.fieldTypes;
+    const types = mirrorTypes.get(meta);
 
     const checks: string[] = [];
     for (let i = 0; i < meta.fieldNames.length; i++) {
-      const c = fieldEq(ctx, meta, i, meta.fieldNames[i], types);
+      const c = fieldEq(ctx, meta, i, meta.fieldNames[i], types?.fieldTypes);
+      if (c === null) return null;
+      checks.push(c);
+    }
+    for (const f of [...unlistedFunctions(ctx, meta), ...unlistedSymbols(ctx, meta)]) {
+      const c = eqExpr(ctx, f.type, accessField("a", f), accessField("b", f));
       if (c === null) return null;
       checks.push(c);
     }
@@ -1562,10 +2339,9 @@ registerBuiltinDerivation("Eq", {
       }
       // The variant's fields, through locals of the variant's type, so each
       // comparison is type-checked (and array callbacks are typed).
-      const fields = variantFields(ctx, vt, disc);
       const checks: string[] = [];
-      for (const f of fields) {
-        const c = eqExpr(ctx, f.type, access("__a", f.name), access("__b", f.name));
+      for (const f of [...variantFields(ctx, vt, disc), ...functionProperties(ctx, vt)]) {
+        const c = eqExpr(ctx, f.type, accessField("__a", f), accessField("__b", f));
         if (c === null) return null;
         checks.push(c);
       }
@@ -1589,18 +2365,37 @@ registerBuiltinDerivation("Ord", {
   fieldTypeclass: STD_ORD,
   dependsOn: [STD_EQ],
   rejectsFunctionFields: true,
+  handles: { product: ["named-symbol"], variant: ["named-symbol"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
   deriveProduct(ctx, typeName, meta) {
-    if (!meta.fieldNames) return null;
-    return ordFromCompare(typeName, `${lexCompare(meta.fieldNames, "a", "b")} return 0;`);
+    if (!meta.fieldNames || !meta.fieldTypes) return null;
+    const types = mirrorTypes.get(meta);
+    const fields = meta.fieldNames.map((name, i) => ({
+      name,
+      shape: types
+        ? maybeAbsent(ordShape(ctx, types.fieldTypes[i]), types.optional[i])
+        : ordShapeFromText(meta.fieldTypes![i]),
+    }));
+    const symbols = unlistedSymbols(ctx, meta).map((f) => ordField(ctx, f));
+    return ordFromCompare(typeName, `${lexCompare([...fields, ...symbols], "a", "b")} return 0;`);
   },
 
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
-    const variantTypes = mirrorTypes.get(meta)?.variantTypes;
-    if (!variantTypes) return null;
+    const types = mirrorTypes.get(meta);
+    const variantTypes = types?.variantTypes;
+    if (!types || !variantTypes) return null;
+    const unwritten = types.self.isUnion() ? unwrittenMembers(ctx.typeChecker, types.self) : [];
+    if (unwritten.length > 0) {
+      const names = unwritten.map((t) => ctx.typeChecker.typeToString(t)).join(", ");
+      throw new DerivationRefused(
+        `Ord puts a union's members in the order they are written, and no declaration writes ` +
+          `one for ${names}. Write the union as a type of its own (\`type T = A | B\`) and ` +
+          `derive Ord for that type.`
+      );
+    }
     const disc = meta.discriminant;
     const tagOrder = meta.variants.map((v, i) => `${JSON.stringify(v.tag)}: ${i}`).join(", ");
     const cases: string[] = [];
@@ -1613,10 +2408,16 @@ registerBuiltinDerivation("Ord", {
         continue;
       }
       const fields = variantFields(ctx, vt, disc);
-      if (!fields.every((f) => isPrimitiveLike(splitNullable(ctx, f.type).base))) return null;
+      const unordered = fields.find((f) => !isOrderedPrimitive(splitNullable(ctx, f.type).base));
+      if (unordered) {
+        throw new DerivationRefused(
+          `Ord can't order the values of field '${unordered.name}' of ${v.typeName}, whose type ` +
+            `is ${ctx.typeChecker.typeToString(unordered.type)}`
+        );
+      }
       cases.push(
         `case ${JSON.stringify(v.tag)}: { ${lexCompare(
-          fields.map((f) => f.name),
+          fields.map((f) => ordField(ctx, f)),
           "(a as any)",
           "(b as any)"
         )} return 0; }`
@@ -1636,6 +2437,7 @@ registerBuiltinDerivation("Hash", {
   typeclassName: "Hash",
   fieldTypeclass: STD_HASH,
   rejectsFunctionFields: true,
+  handles: { product: ["named-symbol"], variant: ["named-symbol"] },
 
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean", "bigint"])),
 
@@ -1643,10 +2445,17 @@ registerBuiltinDerivation("Hash", {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
 
     const hashSteps = meta.fieldNames.map((name, i) => {
-      const hashExpr = primitiveHashExpr(meta.fieldTypes![i], access("a", name));
+      const maybeNull = nullsHidden(ctx) || mirrorTypes.get(meta)?.optional[i] === true;
+      const hashExpr = primitiveHashExpr(meta.fieldTypes![i], access("a", name), maybeNull);
       if (!hashExpr) return null;
       return `h = ((h << 5) + h) ^ (${hashExpr})`;
     });
+
+    for (const f of unlistedSymbols(ctx, meta)) {
+      const text = ctx.typeChecker.typeToString(f.type);
+      const e = primitiveHashExpr(text, accessField("a", f), nullsHidden(ctx) || f.optional);
+      hashSteps.push(e && `h = ((h << 5) + h) ^ (${e})`);
+    }
 
     if (hashSteps.some((s) => s === null)) return null;
 
@@ -1665,14 +2474,17 @@ registerBuiltinDerivation("Hash", {
       const seed = vi * 2654435761;
       const ref = fieldInstanceRef(ctx, STD_HASH, vt);
       if (ref) {
-        cases.push(`case ${JSON.stringify(v.tag)}: return (${seed} ^ ${ref}.hash(a as any)) >>> 0`);
+        cases.push(
+          `case ${JSON.stringify(v.tag)}: return (${seed} ^ ${ref}.hash(a as any)) >>> 0;`
+        );
         continue;
       }
       const steps: string[] = [];
       for (const f of variantFields(ctx, vt, disc)) {
         const e = primitiveHashExpr(
           ctx.typeChecker.typeToString(f.type),
-          access("(a as any)", f.name)
+          accessField("(a as any)", f),
+          nullsHidden(ctx) || f.optional
         );
         if (!e) return null;
         steps.push(`h = ((h << 5) + h) ^ (${e})`);
@@ -1681,7 +2493,7 @@ registerBuiltinDerivation("Hash", {
         `case ${JSON.stringify(v.tag)}: { let h = ${seed}; ${steps.join("; ")}; return h >>> 0; }`
       );
     }
-    return `({ hash: (a: ${typeName}): number => { switch (${access("(a as any)", disc)}) { ${cases.join("; ")}; default: return 0; } } })`;
+    return `({ hash: (a: ${typeName}): number => { switch (${access("(a as any)", disc)}) { ${cases.join(" ")} default: return 0; } } })`;
   },
 });
 
@@ -1830,15 +2642,47 @@ function isLibType(ctx: MacroContext, t: ts.Type): boolean {
 }
 
 /**
+ * {@link fieldInstanceRef} for Clone, which takes any instance the resolver
+ * finds, also one for a type that lacks some of `t`'s fields, and knows the
+ * companion of an imported type by the type's name.
+ */
+function cloneInstanceRef(ctx: MacroContext, t: ts.Type, exact: boolean): string | undefined {
+  const base = exact ? t : splitNullable(ctx, t).base;
+  try {
+    const r = resolveInstance(ctx, fieldTypeclassRef(STD_CLONE), base);
+    if (r && r.kind === "resolved") {
+      deriveState.scopeDependence++;
+      return printRef(buildInstanceReference(ctx, r));
+    }
+  } catch (e) {
+    ctx.reportWarning(
+      ctx.sourceFile,
+      `derive: instance lookup for Clone<${ctx.typeChecker.typeToString(base)}> failed ` +
+        `(${e instanceof Error ? e.message : String(e)}); trying the @derive companion instead.`
+    );
+  }
+  const derive = declaresDerive(ctx, base, fieldTypeclassRef(STD_CLONE));
+  const name = (base.aliasSymbol ?? base.symbol)?.name;
+  if (derive && name && IDENT_RE.test(name)) {
+    const sameFile = derive.decl.getSourceFile().fileName === ctx.sourceFile.fileName;
+    if (sameFile || valueImportOf(ctx.sourceFile, name)) {
+      deriveState.scopeDependence++;
+      return `${name}.${derive.member}`;
+    }
+  }
+  return undefined;
+}
+
+/**
  * `Clone` instance call for `t` from scope, or undefined. Registry shape
- * (CLAUDE.md "Resolving things a macro just generated"): fieldInstanceRef goes
+ * (CLAUDE.md "Resolving things a macro just generated"): cloneInstanceRef goes
  * through resolveInstance, which reads the live same-pass `getSynthesized`
  * table, so a `@derive(Clone)` companion generated earlier in this pass is
  * found; its `@derive` fallback reads the type's own declaration, which exists
  * before the pass.
  */
 function cloneInstanceCall(g: CloneGen, t: ts.Type, x: string, exact: boolean): string | undefined {
-  const ref = fieldInstanceRef(g.ctx, STD_CLONE, t, false, exact);
+  const ref = cloneInstanceRef(g.ctx, t, exact);
   return ref ? `${ref}.clone(${x})` : undefined;
 }
 
@@ -2098,10 +2942,14 @@ function cloneHelperName(g: CloneGen, t: ts.Type, path: string): string {
  * Registered before its body is generated, so a variant that contains the
  * union (a GeometryCollection's `geometries`) calls the helper.
  */
-function cloneSumHelper(g: CloneGen, t: ts.UnionType, path: string): string | undefined {
+function cloneSumHelper(
+  g: CloneGen,
+  t: ts.UnionType,
+  path: string,
+  disc = cloneDiscriminant(g.ctx, t.types)
+): string | undefined {
   const existing = g.helperNames.get(t);
   if (existing) return existing;
-  const disc = cloneDiscriminant(g.ctx, t.types);
   if (!disc) return undefined;
   const name = cloneHelperName(g, t, path);
   g.helperNames.set(t, name);
@@ -2259,7 +3107,7 @@ function cloneProductBody(g: CloneGen, t: ts.Type, x: string, path: string): str
     }
   }
   const parts: string[] = [`...${x}`];
-  const props = dataProperties(ctx, t, false);
+  const props = dataProperties(ctx, t, false, true);
   for (const p of props) {
     const acc = access(x, p.name);
     const pPath = `${path}[${JSON.stringify(p.name)}]`;
@@ -2363,7 +3211,8 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
   let member: string;
   if (meta.kind === "sum") {
     if (!root.isUnion()) return null;
-    const helper = cloneSumHelper(g, root, typeName);
+    // By the field that the union was accepted for: another may not tell all members apart.
+    const helper = cloneSumHelper(g, root, typeName, meta.discriminant);
     if (!helper) return null;
     member = helper;
   } else {
@@ -2389,7 +3238,7 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
 registerBuiltinDerivation("Clone", {
   typeclassName: "Clone",
   fieldTypeclass: null,
-  rejectsFunctionFields: true,
+  readsType: true,
 
   hasFieldInstance: () => true,
 
@@ -2408,12 +3257,18 @@ registerBuiltinDerivation("Clone", {
 registerBuiltinDerivation("Debug", {
   typeclassName: "Debug",
   fieldTypeclass: null,
+  // A union's member is shown whole, with JSON.stringify, which leaves symbol keys out.
+  handles: { product: ["named-symbol", "call"], variant: ["index"] },
   hasFieldInstance: () => true,
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames) return null;
-    const pairs = meta.fieldNames
-      .map((name) => `${name}: \${JSON.stringify(${access("a", name)})}`)
+    const fields = [
+      ...meta.fieldNames.map((name) => ({ name, key: undefined })),
+      ...unlistedSymbols(ctx, meta).filter((f) => !isFunctionType(f.type)),
+    ];
+    const pairs = fields
+      .map((f) => `${f.name}: \${JSON.stringify(${accessField("a", f)})}`)
       .join(", ");
     return `({ debug: (a: ${typeName}): string => \`${typeName} { ${pairs} }\` })`;
   },
@@ -2422,9 +3277,9 @@ registerBuiltinDerivation("Debug", {
     if (!meta.variants || !meta.discriminant) return null;
     const disc = meta.discriminant;
     const cases = meta.variants
-      .map((v) => `case ${JSON.stringify(v.tag)}: return \`${v.typeName}(\${JSON.stringify(a)})\``)
-      .join("; ");
-    return `({ debug: (a: ${typeName}): string => { switch (${access("(a as any)", disc)}) { ${cases}; default: return String(a) } } })`;
+      .map((v) => `case ${JSON.stringify(v.tag)}: return \`${v.typeName}(\${JSON.stringify(a)})\`;`)
+      .join(" ");
+    return `({ debug: (a: ${typeName}): string => { switch (${access("(a as any)", disc)}) { ${cases} default: return String(a) } } })`;
   },
 });
 
@@ -2432,16 +3287,27 @@ registerBuiltinDerivation("Debug", {
 registerBuiltinDerivation("Default", {
   typeclassName: "Default",
   fieldTypeclass: null,
+  rejectsFunctionFields: true,
+  // `undefined` and `[]`, whatever the type says of the other values.
+  probeField: (ctx, t) => {
+    const { base, nullable } = splitNullable(ctx, t);
+    return nullable || arrayElementType(ctx, base) !== undefined;
+  },
+  // The default value has none of the fields it allows.
+  handles: { product: ["index"] },
   hasFieldInstance: () => true,
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
+    const types = mirrorTypes.get(meta)?.fieldTypes;
     const defaults = meta.fieldNames
       .map((name, i) => {
         const ft = meta.fieldTypes![i];
         const stripped = stripNullableText(ft);
+        const split = types && splitNullable(ctx, types[i]);
         let val: string;
-        if (stripped !== ft.trim()) val = "undefined";
+        if (split ? split.nullable : stripped !== ft.trim()) val = "undefined";
+        else if (split && arrayElementType(ctx, split.base)) val = "[]";
         else if (ft === "number") val = "0";
         else if (ft === "string") val = '""';
         else if (ft === "boolean") val = "false";
@@ -2457,7 +3323,10 @@ registerBuiltinDerivation("Default", {
 // Json derivation via Generic
 registerBuiltinDerivation("Json", {
   typeclassName: "Json",
+  readsOnlyTag: true,
   fieldTypeclass: null,
+  // A union's member is copied whole.
+  handles: { product: ["call"], variant: ["index"] },
   hasFieldInstance: () => true,
 
   deriveProduct(ctx, typeName, meta) {
@@ -2491,7 +3360,9 @@ registerBuiltinDerivation("Json", {
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
     const d = access("obj", meta.discriminant);
-    const validTags = meta.variants.map((v) => JSON.stringify(v.tag)).join(", ");
+    const validTags = tagsOf(meta)
+      .map((tag) => JSON.stringify(tag))
+      .join(", ");
     return `({ toJson: (a: ${typeName}): unknown => ({ ...a }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, unknown>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return obj as unknown as ${typeName}; } })`;
   },
 });
@@ -2499,24 +3370,45 @@ registerBuiltinDerivation("Json", {
 // TypeGuard derivation via Generic
 registerBuiltinDerivation("TypeGuard", {
   typeclassName: "TypeGuard",
+  readsOnlyTag: true,
   fieldTypeclass: null,
+  // Only the tag of a union's member is checked.
+  handles: {
+    product: ["open-index", "named-symbol"],
+    variant: ["private", "symbol", "index"],
+  },
   hasFieldInstance: () => true,
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
-    if (meta.fieldNames.length === 0) {
-      return `({ is: (value: unknown): boolean => typeof value === "object" && value !== null })`;
-    }
-    const checks = meta.fieldNames
-      .map((name, i) => runtimeTypeCheck(meta.fieldTypes![i], access("(value as any)", name)))
-      .join(" && ");
-    return `({ is: (value: unknown): boolean => typeof value === "object" && value !== null && ${checks} })`;
+    const types = mirrorTypes.get(meta)?.fieldTypes;
+    const checks = [
+      `typeof value === "object"`,
+      `value !== null`,
+      ...meta.fieldNames.map((name, i) =>
+        guardExpr(ctx, types?.[i], meta.fieldTypes![i], access("(value as any)", name))
+      ),
+      ...unlistedFunctions(ctx, meta).map(
+        (f) => `typeof ${access("(value as any)", f.name)} === "function"`
+      ),
+      ...unlistedSymbols(ctx, meta).map((f) =>
+        guardExpr(
+          ctx,
+          f.type,
+          ctx.typeChecker.typeToString(f.type),
+          accessField("(value as any)", f)
+        )
+      ),
+    ];
+    return `({ is: (value: unknown): boolean => ${checks.join(" && ")} })`;
   },
 
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
     const d = access("(value as any)", meta.discriminant);
-    const validTags = meta.variants.map((v) => JSON.stringify(v.tag)).join(", ");
+    const validTags = tagsOf(meta)
+      .map((tag) => JSON.stringify(tag))
+      .join(", ");
     return `({ is: (value: unknown): boolean => typeof value === "object" && value !== null && typeof ${d} === "string" && [${validTags}].includes(${d}) })`;
   },
 });
@@ -2525,6 +3417,7 @@ registerBuiltinDerivation("TypeGuard", {
 registerBuiltinDerivation("Semigroup", {
   typeclassName: "Semigroup",
   fieldTypeclass: STD_SEMIGROUP,
+  rejectsFunctionFields: true,
   probeField: (ctx, t) => combineExpr(ctx, STD_SEMIGROUP, t, "a", "b", true) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
 
@@ -2542,6 +3435,11 @@ registerBuiltinDerivation("Semigroup", {
       if (c === null) return null;
       combines.push(`${objKey(name)}: ${c}`);
     }
+    for (const f of unlistedFunctions(ctx, meta)) {
+      const c = combineExpr(ctx, STD_SEMIGROUP, f.type, access("a", f.name), access("b", f.name));
+      if (c === null) return null;
+      combines.push(`${objKey(f.name)}: ${c}`);
+    }
     return `({ combine: (a: ${typeName}, b: ${typeName}): ${typeName} => ({ ${combines.join(", ")} }) })`;
   },
 });
@@ -2551,6 +3449,7 @@ registerBuiltinDerivation("Monoid", {
   typeclassName: "Monoid",
   fieldTypeclass: STD_MONOID,
   dependsOn: [STD_SEMIGROUP],
+  rejectsFunctionFields: true,
   probeField: (ctx, t) =>
     combineExpr(ctx, STD_MONOID, t, "a", "b", true) !== null && emptyExpr(ctx, t, true) !== null,
   hasFieldInstance: makePrimitiveChecker(new Set(["number", "string", "boolean"])),
@@ -2571,6 +3470,13 @@ registerBuiltinDerivation("Monoid", {
       if (e === null || c === null) return null;
       empties.push(`${objKey(name)}: ${e}`);
       combines.push(`${objKey(name)}: ${c}`);
+    }
+    for (const f of unlistedFunctions(ctx, meta)) {
+      const e = emptyExpr(ctx, f.type);
+      const c = combineExpr(ctx, STD_MONOID, f.type, access("a", f.name), access("b", f.name));
+      if (e === null || c === null) return null;
+      empties.push(`${objKey(f.name)}: ${e}`);
+      combines.push(`${objKey(f.name)}: ${c}`);
     }
     return `({ empty: (): ${typeName} => ({ ${empties.join(", ")} }), combine: (a: ${typeName}, b: ${typeName}): ${typeName} => ({ ${combines.join(", ")} }) })`;
   },
@@ -2596,14 +3502,72 @@ function ordFromCompare(typeName: string, compareBody: string): string {
   );
 }
 
-/** Lexicographic comparison statements over primitive fields. */
-function lexCompare(names: string[], a: string, b: string): string {
-  return names
-    .map((name) => {
-      const x = access(a, name);
-      const y = access(b, name);
-      return `{ const c = ${x} < ${y} ? -1 : ${x} > ${y} ? 1 : 0; if (c !== 0) return c; }`;
-    })
+/** How `Ord` reads a field: its values are primitives, or arrays of them. */
+interface OrdShape {
+  /** It can be `null`, `undefined` or absent. */
+  readonly nullable: boolean;
+  readonly element?: OrdShape;
+}
+
+function ordShape(ctx: MacroContext, t: ts.Type): OrdShape {
+  const { base, nullable } = splitNullable(ctx, t);
+  const element = arrayElementType(ctx, base);
+  return {
+    nullable: nullable || nullsHidden(ctx),
+    element: element && ordShape(ctx, element),
+  };
+}
+
+/** With `exactOptionalPropertyTypes`, an optional field's type doesn't say that it can be absent. */
+function maybeAbsent(shape: OrdShape, optional: boolean): OrdShape {
+  return optional ? { ...shape, nullable: true } : shape;
+}
+
+function ordField(ctx: MacroContext, f: DataProperty): DataProperty & { shape: OrdShape } {
+  return { ...f, shape: maybeAbsent(ordShape(ctx, f.type), f.optional) };
+}
+
+/** {@link ordShape}, for a GenericMeta without ts.Types (a strategy called directly). */
+function ordShapeFromText(fieldType: string): OrdShape {
+  const text = stripNullableText(fieldType);
+  const array = /^(.+)\[\]$/.exec(text) ?? /^Array<(.+)>$/.exec(text);
+  return {
+    nullable: text !== fieldType.trim(),
+    element: array ? ordShapeFromText(array[1].trim()) : undefined,
+  };
+}
+
+/**
+ * Statements that return how `x` and `y` compare, unless they are equal.
+ * `undefined` comes first and `null` next: `<` and `>` say of either that it
+ * equals every string, which is no order.
+ */
+function compareStatements(shape: OrdShape, x: string, y: string, depth = 0): string {
+  let code: string;
+  if (shape.element) {
+    const i = `__i${depth}`;
+    const each = compareStatements(shape.element, `__x${depth}`, `__y${depth}`, depth + 1);
+    code =
+      `for (let ${i} = 0; ${i} < ${x}.length && ${i} < ${y}.length; ${i}++) { ` +
+      `const __x${depth} = ${x}[${i}]!; const __y${depth} = ${y}[${i}]!; ${each} } ` +
+      `if (${x}.length !== ${y}.length) return ${x}.length < ${y}.length ? -1 : 1;`;
+  } else {
+    code = `{ const c = ${x} < ${y} ? -1 : ${x} > ${y} ? 1 : 0; if (c !== 0) return c; }`;
+  }
+  if (!shape.nullable) return code;
+  const first = (nothing: string): string =>
+    `if (${x} === ${nothing} || ${y} === ${nothing}) return ${x} === ${nothing} ? -1 : 1;`;
+  return `if (${x} !== ${y}) { ${first("undefined")} ${first("null")} ${code} }`;
+}
+
+/** Lexicographic comparison statements over the fields. */
+function lexCompare(
+  fields: Array<Pick<DataProperty, "name" | "key"> & { shape: OrdShape }>,
+  a: string,
+  b: string
+): string {
+  return fields
+    .map((f) => compareStatements(f.shape, accessField(a, f), accessField(b, f)))
     .join(" ");
 }
 
@@ -2630,6 +3594,19 @@ function runtimeTypeCheck(ft: string, v: string): string {
   });
   if (checks.includes("true")) return "true";
   return checks.length === 1 ? checks[0] : `(${checks.join(" || ")})`;
+}
+
+/** {@link runtimeTypeCheck}, by the type for a value that can be a function. */
+function guardExpr(ctx: MacroContext, t: ts.Type | undefined, ft: string, v: string): string {
+  const members = t?.isUnion() ? t.types : t ? [t] : [];
+  const isFunction = (m: ts.Type): boolean => isFunctionType(m) || isLibFunction(ctx, m);
+  if (!members.some(isFunction)) return runtimeTypeCheck(ft, v);
+  const checks = members.map((m) =>
+    isFunction(m)
+      ? `typeof ${v} === "function"`
+      : runtimeTypeCheck(ctx.typeChecker.typeToString(m), v)
+  );
+  return `(${[...new Set(checks)].join(" || ")})`;
 }
 
 /** Split a union type string at top-level `|` (outside <>, (), {}, []). */
@@ -2695,18 +3672,30 @@ function primitiveShowExpr(fieldType: string | undefined): string | null {
   }
 }
 
-function primitiveHashExpr(fieldType: string | undefined, accessor: string): string | null {
+function primitiveHashExpr(
+  fieldType: string | undefined,
+  accessor: string,
+  /**
+   * The value may be null though its type doesn't say so ({@link nullsHidden},
+   * or an optional field with `exactOptionalPropertyTypes`).
+   */
+  maybeNull: boolean
+): string | null {
   if (!fieldType) return null;
   const stripped = stripNullableText(fieldType);
-  const nullable = stripped !== fieldType.trim();
+  const nullable = maybeNull || stripped !== fieldType.trim();
+  const hashText = (text: string): string =>
+    `Array.from(${text}).reduce((h, c) => ((h << 5) + h) ^ c.charCodeAt(0), 0)`;
 
   let inner: string | null;
   switch (stripped) {
     case "number":
-      inner = `(${accessor} | 0)`;
+      // `| 0` keeps a 32-bit integer and cuts any other number down to one
+      // (1.5 to 1, NaN to 0), so those are hashed by their digits.
+      inner = `((${accessor} | 0) === ${accessor} ? ${accessor} | 0 : ${hashText(`String(${accessor})`)})`;
       break;
     case "string":
-      inner = `Array.from(${accessor}).reduce((h, c) => ((h << 5) + h) ^ c.charCodeAt(0), 0)`;
+      inner = hashText(accessor);
       break;
     case "boolean":
       inner = `(${accessor} ? 1 : 0)`;

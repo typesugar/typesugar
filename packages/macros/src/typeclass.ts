@@ -98,7 +98,25 @@ import {
   cloneWithoutPositions,
   unresolvedImportRef,
 } from "@typesugar/core";
-import { TS9001, TS9005, TS9008, TS9010, TS9011, TS9106, TS9107, TS9305 } from "@typesugar/core";
+import {
+  TS9001,
+  TS9005,
+  TS9008,
+  TS9010,
+  TS9011,
+  TS9101,
+  TS9103,
+  TS9106,
+  TS9107,
+  TS9305,
+} from "@typesugar/core";
+import {
+  DISCRIMINANT_HELP,
+  hiddenNull,
+  unionDiscriminant,
+  writtenUnionMembers,
+  type UnionMember,
+} from "./union-members.js";
 import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -2071,101 +2089,72 @@ function expandHKTInSignatureWithPartialApp(
 // Generic Type Derivation Helpers
 // ============================================================================
 
+/** A discriminated union: the field that tells its members apart, and its members. */
+export interface SumType {
+  discriminant: string;
+  variants: Array<{
+    /** The member's value of the discriminant. */
+    tag: string;
+    /** The member's name as written; `Alias_tag` for one written as `{ … }`. */
+    typeName: string;
+    type: ts.Type;
+  }>;
+}
+
 /**
- * Try to extract sum type information from a type alias declaration.
- * Looks for discriminated unions like:
- *   type Shape = Circle | Rectangle
- * where each variant has a common discriminant field (e.g., "kind" or "_tag").
+ * The discriminated union that a type alias declares (`type Shape = Circle |
+ * Rectangle`), by the rule every derivation uses ({@link unionDiscriminant}).
+ * Undefined for any other type; {@link describeSumTypeProblem} says why a
+ * union isn't one.
  */
 export function tryExtractSumType(
   ctx: MacroContext,
   target: ts.TypeAliasDeclaration
-): { discriminant: string; variants: Array<{ tag: string; typeName: string }> } | undefined {
-  if (!ts.isUnionTypeNode(target.type)) {
-    return undefined;
-  }
+): SumType | undefined {
+  const members = aliasedUnionMembers(ctx, target);
+  if (!members || hiddenNull(ctx, target)) return undefined;
+  const types = members.map((m) => m.type);
+  const found = unionDiscriminant(ctx.typeChecker, types);
+  if ("problem" in found) return undefined;
+  return {
+    discriminant: found.name,
+    variants: members.map(({ type, name }, i) => ({
+      tag: found.tags[i],
+      typeName: name ?? `${target.name.text}_${found.tags[i]}`,
+      type,
+    })),
+  };
+}
 
-  /** Well-known discriminant field names — see JSDoc at the other call site above. */
-  const KNOWN_DISCRIMINANTS = ["kind", "_tag", "type", "tag", "__typename"];
-  const variants: Array<{ tag: string; typeName: string }> = [];
-  let discriminant: string | undefined;
+/**
+ * Why the union that `target` declares isn't a discriminated one, or undefined
+ * when it is. For a derive that `readsOnlyTag`, only a member that it can't see.
+ */
+export function describeSumTypeProblem(
+  ctx: MacroContext,
+  target: ts.TypeAliasDeclaration,
+  readsOnlyTag = false
+): string | undefined {
+  const hidden = hiddenNull(ctx, target);
+  if (hidden || readsOnlyTag) return hidden;
+  const members = aliasedUnionMembers(ctx, target);
+  const found =
+    members &&
+    unionDiscriminant(
+      ctx.typeChecker,
+      members.map((m) => m.type)
+    );
+  return found && "problem" in found ? found.problem : undefined;
+}
 
-  for (const member of target.type.types) {
-    let props: ts.Symbol[];
-
-    if (ts.isTypeReferenceNode(member)) {
-      const memberTypeName = member.typeName.getText();
-      try {
-        const type = ctx.typeChecker.getTypeFromTypeNode(member);
-        props = ctx.typeChecker.getPropertiesOfType(type) as ts.Symbol[];
-      } catch {
-        return undefined;
-      }
-
-      for (const prop of props) {
-        if (!prop) continue;
-        if (!KNOWN_DISCRIMINANTS.includes(prop.name)) continue;
-        if (!discriminant) {
-          discriminant = prop.name;
-        } else if (discriminant !== prop.name) {
-          continue;
-        }
-
-        const declarations = prop.getDeclarations();
-        if (declarations && declarations.length > 0) {
-          try {
-            const propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, declarations[0]);
-            if (propType.isStringLiteral()) {
-              variants.push({ tag: propType.value, typeName: memberTypeName });
-            }
-          } catch {
-            continue;
-          }
-        }
-      }
-    } else if (ts.isTypeLiteralNode(member)) {
-      try {
-        const type = ctx.typeChecker.getTypeFromTypeNode(member);
-        props = ctx.typeChecker.getPropertiesOfType(type) as ts.Symbol[];
-      } catch {
-        return undefined;
-      }
-
-      for (const prop of props) {
-        if (!prop) continue;
-        if (!KNOWN_DISCRIMINANTS.includes(prop.name)) continue;
-        if (!discriminant) {
-          discriminant = prop.name;
-        } else if (discriminant !== prop.name) {
-          continue;
-        }
-
-        const declarations = prop.getDeclarations();
-        if (declarations && declarations.length > 0) {
-          try {
-            const propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, declarations[0]);
-            if (propType.isStringLiteral()) {
-              const tag = propType.value;
-              variants.push({ tag, typeName: `${target.name.text}_${tag}` });
-            }
-          } catch {
-            continue;
-          }
-        }
-      }
-    } else {
-      return undefined;
-    }
-  }
-
-  // Every union member must contribute exactly one variant with a string-literal
-  // discriminant — a member without one (e.g. `kind: string`) would otherwise
-  // be silently dropped and the derived instance would mishandle its values.
-  if (discriminant && variants.length > 0 && variants.length === target.type.types.length) {
-    return { discriminant, variants };
-  }
-
-  return undefined;
+function aliasedUnionMembers(
+  ctx: MacroContext,
+  target: ts.TypeAliasDeclaration
+): UnionMember[] | undefined {
+  // The checker knows a declaration that another macro rebuilt as it was written.
+  const written = ts.getParseTreeNode(target, ts.isTypeAliasDeclaration);
+  if (!written || !ctx.typeChecker.getTypeAtLocation(written).isUnion()) return undefined;
+  return writtenUnionMembers(ctx.typeChecker, written.type);
 }
 
 // ============================================================================
@@ -3160,6 +3149,11 @@ function derivedInstanceExpression(
     return expr;
   }
 
+  if (result.functionFields) {
+    reportFunctionFields(ctx, callExpr, tcName, typeText, result.functionFields);
+    return undefined;
+  }
+
   if (result.failedField) {
     const f = result.failedField;
     const builder = ctx
@@ -3508,6 +3502,40 @@ registerTypeclassMacros();
 // GenericDerivation expansion for @derive (shared by both transformers)
 // ============================================================================
 
+/** TS9101 for each field that holds a function, which `typeclass` can't work with. */
+function reportFunctionFields(
+  ctx: MacroContext,
+  at: ts.Node,
+  typeclass: string,
+  type: string,
+  fields: NonNullable<DerivationResult["functionFields"]>
+): void {
+  for (const f of fields) {
+    const field = f.variant ? `${f.variant}.${f.name}` : f.name;
+    const builder = ctx.diagnostic(TS9101).at(at);
+    builder.withArgs({ typeclass, type, field, fieldType: f.type });
+    for (const reason of new Set(f.passedOver)) builder.note(reason);
+    builder.emit();
+  }
+}
+
+/** TS9103 for a union whose members nothing tells apart. */
+export function reportUnionProblem(
+  ctx: MacroContext,
+  at: ts.Node,
+  typeclass: string,
+  type: string,
+  problem: string
+): void {
+  ctx
+    .diagnostic(TS9103)
+    .at(at)
+    .withArgs({ typeclass, type })
+    .note(problem)
+    .help(DISCRIMINANT_HELP)
+    .emit();
+}
+
 /**
  * Thrown by {@link tryExpandGenericDerive} when a GenericDerivation strategy
  * exists for the typeclass but could not build an instance. The message keeps
@@ -3520,7 +3548,11 @@ export class GenericDeriveError extends Error {
     readonly typeName: string,
     readonly traceNotes: string[],
     /** How to supply the instances its fields lack, when that is known. */
-    readonly remedy: { help?: string; fix?: DiagnosticFix } = {}
+    readonly remedy: { help?: string; fix?: DiagnosticFix } = {},
+    /** The fields that hold a function, when they are why (TS9101). */
+    readonly functionFields?: DerivationResult["functionFields"],
+    /** Why nothing tells the union's members apart, when that is why (TS9103). */
+    readonly unionProblem?: string
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3542,6 +3574,14 @@ export function reportGenericDeriveFailure(
   error: unknown
 ): void {
   if (error instanceof GenericDeriveError) {
+    if (error.functionFields) {
+      reportFunctionFields(ctx, node, error.typeclass, error.typeName, error.functionFields);
+      return;
+    }
+    if (error.unionProblem) {
+      reportUnionProblem(ctx, node, error.typeclass, error.typeName, error.unionProblem);
+      return;
+    }
     const builder = ctx
       .diagnostic(TS9106)
       .at(node)
@@ -3608,7 +3648,14 @@ export function tryExpandGenericDerive(
       finalResult: "failed",
     });
     const remedy = missingInstancesRemedy(ctx, typeclass, result);
-    throw new GenericDeriveError(deriveName, typeName, notes, remedy);
+    throw new GenericDeriveError(
+      deriveName,
+      typeName,
+      notes,
+      remedy,
+      result.functionFields,
+      result.unionProblem
+    );
   }
 
   const uncap = deriveName.charAt(0).toLowerCase() + deriveName.slice(1);

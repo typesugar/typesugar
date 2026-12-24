@@ -1,5 +1,6 @@
 import { defineConfig } from "tsup";
 import typesugar from "unplugin-typesugar/esbuild";
+import { exportLet } from "../../scripts/tsup-export-let.js";
 
 export default defineConfig({
   entry: {
@@ -41,4 +42,5 @@ export default defineConfig({
   clean: true,
   external: ["typescript", "@typesugar/core", "@typesugar/macros"],
   esbuildPlugins: [typesugar()],
+  plugins: [exportLet()],
 });
