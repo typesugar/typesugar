@@ -7,7 +7,7 @@
  */
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
-import { defineLabeledBlockMacro, globalRegistry } from "@typesugar/core";
+import { defineAttributeMacro, defineLabeledBlockMacro, globalRegistry } from "@typesugar/core";
 import { run, transformAll, transformErrors, typecheck } from "./external-types-harness.js";
 
 const INSTANCE = `
@@ -119,21 +119,34 @@ export type Conf = number;
     delete global.preludeRan;
   });
 
-  it("a project file that exports a label macro of the project's own doesn't run", () => {
+  it("a project file that exports a label of the project's own macro doesn't run", () => {
+    // The virtual project is inside this package.
+    const syntaxModule = "@typesugar/transformer/syntax/guards";
     globalRegistry.register(
       defineLabeledBlockMacro({
         name: "importRoutesUnless",
         label: "unless",
-        // The virtual project is inside this package.
-        syntaxModule: "@typesugar/transformer/syntax/unless",
+        syntaxModule,
         expand: () => [],
       })
     );
-    const t = transformAll({
-      "prelude.ts": `${PRELUDE}export const unless = 1;\n`,
-      "main.ts": `import { comptime } from "./prelude";\nexport const r = comptime(() => 6 * 7);\n`,
-    });
-    expect(t.code["main.ts"].trim()).toBe("export const r = 42;");
+    globalRegistry.register(
+      defineAttributeMacro({
+        name: "importRoutesGuarded",
+        module: "@typesugar/transformer",
+        syntaxModule,
+        triggerLabels: ["guards"],
+        validTargets: ["function"],
+        expand: (_ctx, _decorator, target) => target,
+      })
+    );
+    for (const label of ["unless", "guards"]) {
+      const t = transformAll({
+        "prelude.ts": `${PRELUDE}export const ${label} = 1;\n`,
+        "main.ts": `import { comptime } from "./prelude";\nexport const r = comptime(() => 6 * 7);\n`,
+      });
+      expect(t.code["main.ts"].trim()).toBe("export const r = 42;");
+    }
   });
 
   it("a namespace call under moduleResolution node10, where the package's types lead nowhere", () => {

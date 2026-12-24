@@ -1710,7 +1710,10 @@ arguments of their own take the module last: \`defineSyntaxMacro(name, options, 
 
 A labeled-block macro has a \`syntaxModule\` instead, which exports its labels.
 
-\`globalRegistry.register\` throws the same error, so a test of the macro shows it too.`,
+\`globalRegistry.register\` throws the same error, so a test of the macro shows it too.
+
+In the macro package's own files it is a warning. Its last build may be older than a source that
+says the \`module\`: build it again.`,
   seeAlso: "https://typesugar.org/errors/TS9707",
 };
 

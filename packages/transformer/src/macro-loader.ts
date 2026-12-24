@@ -566,18 +566,27 @@ export interface MacroPackageWarning {
   pkg: string;
   /** Human-readable explanation, naming the package. */
   message: string;
-  /** TS9704, or TS9707 for a package with a macro that doesn't say its `module`: an error. */
+  /** TS9704, or TS9707 for a package with a macro that doesn't say its `module`. */
   descriptor: DiagnosticDescriptor;
 }
 
-/** TS9707 for `pkg`, if `failure` is that. */
-function refusal(pkg: string, failure: LoadFailure): MacroPackageWarning | undefined {
+/** TS9707 for `pkg`, if `failure` is that: a warning in the build of the package itself. */
+function refusal(
+  pkg: string,
+  failure: LoadFailure,
+  isOwnBuild = false
+): MacroPackageWarning | undefined {
   if (!failure.withoutModule) return undefined;
   const macros = failure.withoutModule.map((name) => `'${name}'`).join(", ");
   const message = TS9707.messageTemplate
     .replace("{package}", () => pkg)
     .replace("{macros}", () => macros);
-  return { pkg, message, descriptor: TS9707 };
+  if (!isOwnBuild) return { pkg, message, descriptor: TS9707 };
+  return {
+    pkg,
+    message: `${message}. If the source says it, its last build is older: build it again`,
+    descriptor: { ...TS9707, severity: "warning" },
+  };
 }
 
 /**
@@ -1169,7 +1178,8 @@ function addProjectImport(
  * failure is a warning, except when every importing file is inside the
  * package itself: that is the package's own build (its macros entry may not
  * be built yet), where its bare-name load is silent too. A macro without a
- * `module` is an error there as well: its author can fix it.
+ * `module` is a warning there: the entry may be an older build of a source that
+ * says it, which an error would keep from being built again (`noEmitOnError`).
  */
 function loadProjectMacroPackages(
   found: Map<string, ProjectImport>,
@@ -1191,7 +1201,7 @@ function loadProjectMacroPackages(
     }
     const failure = tryLoadModule(rel.pkg, resolved.entry, verbose, rel.info.req, false);
     if (failure === undefined) continue;
-    const refused = refusal(rel.pkg, failure);
+    const refused = refusal(rel.pkg, failure, insideOnly);
     if (refused) warnings.push({ ...refused, dir: rel.dir });
     if (refused || insideOnly) continue;
     warnings.push({

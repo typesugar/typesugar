@@ -16,6 +16,7 @@ import {
   isSyntheticNode,
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
+  labelsOfMacro,
   packageNameOfFile,
   packageOfSpecifier,
   cloneNodeDeep,
@@ -369,13 +370,11 @@ export function runsReexportingFile(
   }
   const ownMacros = new Set<string>();
   for (const m of globalRegistry.getAll()) {
-    if (m.kind === "labeled-block") {
-      // A label macro is exported by its labels, from its syntax module.
-      if (!m.syntaxModule || packageOfSpecifier(m.syntaxModule) !== own) continue;
-      for (const label of [m.label].flat()) ownMacros.add(label);
-    } else if (m.module === own) {
-      ownMacros.add(m.exportName ?? m.name);
-    }
+    if (m.module === own) ownMacros.add(m.exportName ?? m.name);
+    if (m.kind !== "labeled-block" && m.kind !== "attribute") continue;
+    // Its labels are exported from its syntax module.
+    if (!m.syntaxModule || packageOfSpecifier(m.syntaxModule) !== own) continue;
+    for (const label of labelsOfMacro(m)) ownMacros.add(label);
   }
   return !typeChecker
     .getExportsOfModule(module)

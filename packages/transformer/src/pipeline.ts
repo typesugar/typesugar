@@ -29,7 +29,9 @@ import {
   assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   forEachDescendant,
+  TS9704,
   TS9705,
+  TS9707,
   TS9224,
   isInOptedOutScope,
   registerProgramHost,
@@ -2735,10 +2737,12 @@ export class TransformationPipeline {
     });
 
     // Write to disk cache if enabled and this is a fresh transform. Not a
-    // result with TS9705: a guard added to a file it loads only indirectly,
-    // which an entry's dependencies don't list, makes the warning stale.
-    const missingGuard = result.diagnostics.some((d) => d.code === TS9705.code);
-    if (writeToDisk && this.diskCache && !missingGuard) {
+    // result with a diagnostic about what an entry's dependencies don't list:
+    // the files that lead to a guard (TS9705), or a macro package's (TS9704, TS9707).
+    const isOfOtherFiles = result.diagnostics.some(
+      ({ code }) => code === TS9705.code || code === TS9704.code || code === TS9707.code
+    );
+    if (writeToDisk && this.diskCache && !isOfOtherFiles) {
       const depHashRecord: Record<string, string> = {};
       for (const [dep, hash] of dependencyHashes) {
         depHashRecord[dep] = hash;
