@@ -431,7 +431,9 @@ describe("a name in @derive", () => {
       expect(defined.code).toMatch(/namespace A \{[^}]*export const Eq = /);
       const used = expand({
         "a.ts": a,
-        "b.ts": `import { A } from "./a.js";\nexport const same = new A() === new A();`,
+        "b.ts": `import { A } from "./a.js";
+import "@typesugar/std/syntax/eq/ops";
+export const same = new A() === new A();`,
       });
       expect(used.errors).toEqual([]);
       expect(used.code).toContain("A.Eq.equals(");

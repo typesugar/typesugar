@@ -25,11 +25,17 @@ const OPTIONS: ts.CompilerOptions = {
 
 const IMPORT = `import "@typesugar/codec";\n`;
 
-function expand(main: string, others: Record<string, string> = {}, dir = DIR) {
+function expand(
+  main: string,
+  others: Record<string, string> = {},
+  dir = DIR,
+  paths: Record<string, string[]> = {}
+) {
   const mainFile = path.join(dir, "main.ts");
   const files = new Map([[mainFile, main]]);
   for (const [name, text] of Object.entries(others)) files.set(path.join(dir, name), text);
-  const pipeline = new TransformationPipeline(OPTIONS, [...files.keys()], {
+  const options = { ...OPTIONS, paths: { ...OPTIONS.paths, ...paths } };
+  const pipeline = new TransformationPipeline(options, [...files.keys()], {
     readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
     fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
   });
@@ -147,6 +153,32 @@ describe("codec's annotations as JSDoc tags", () => {
     const broken = expand(main, { "base.ts": base.replace("@since(2)", "@since(V)") });
     expect(broken.errors).toEqual([expect.stringMatching(/`V` isn't one/)]);
     expect(broken.at[0]).toMatch(/^@codec\(2\)/);
+  });
+
+  it.each([
+    ["tags", "/**\n * @derive(Eq)\n * @codec(2)\n */", '/** @since(2) @defaultValue("") */'],
+    ["decorators", "@derive(Eq)\n@codec({ version: 2 })", '@since(2) @defaultValue("")'],
+  ])("stand on a class with a derive, as %s", (_, onClass, onField) => {
+    const { code, errors, warnings } = expand(
+      `import { codec, defaultValue, since } from "@typesugar/codec";
+import { derive } from "typesugar";
+import type { Eq } from "typesugar";
+${onClass}
+export class User {
+  constructor(public name: string) {}
+  ${onField} email: string = "";
+}`,
+      {},
+      DIR,
+      { typesugar: [path.resolve(__dirname, "../../typesugar/src/index.ts")] }
+    );
+    expect([...errors, ...warnings]).toEqual([]);
+    // The derive compares the field, and the schema has what is said about it.
+    expect(code).toMatch(/const Eq\b[^;]*\.email === /);
+    expect(schemaIn(code, "UserSchema").fields).toEqual([
+      { name: "name", type: "string" },
+      { name: "email", type: "string", since: 2, defaultValue: "" },
+    ]);
   });
 
   it("leave documentation alone", () => {
