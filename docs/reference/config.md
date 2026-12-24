@@ -115,8 +115,9 @@ export default defineConfig({ checker: "project" });
   loader and editors always use TypeScript 6's.
 - **TypeScript 6 still parses your files,** so syntax newer than 6.0 doesn't work in a file that uses a macro.
 - **A question TypeScript 7 can't answer is an error,** [TS9706](../errors/TS9706.md), and the command
-  fails. The known case is a `@contract` condition that spreads a `Set`, a `Map` or another iterable
-  that isn't an array or a string, as in `[...seen].every(…)`.
+  fails. The known case is a contract that spreads `result` in `ensures:`, or something read from `self`
+  in `@invariant`, when that is a `Set`, a `Map` or another iterable that isn't an array or a string.
+  Say its type there: `[...(result as Set<number>)].every(…)`.
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
   the project is on 6 or 7.0, for example, or sets `moduleResolution: "node10"`, which 7.1 has removed.
 

@@ -166,6 +166,32 @@ export function unknown<T, S extends string>(x: unknown) {
 }
 `;
 
+  /** Unions whose members TypeScript 7 has in another order, and types without end. */
+  const UNIONS = `import "typesugar/required";
+import { derived, type Clone, type Ord, type TypeGuard } from "typesugar";
+interface Leaf<T> { k: "leaf"; v: T }
+interface Branch<C> { k: "branch"; kids: C[] }
+type Tree<T> = Leaf<T> | Branch<Tree<T>>;
+export const clone = derived<Clone<Tree<number>>>();
+/** @derive(Clone, Ord) */ export interface Doc { root: Leaf<string> | { k: "empty" } }
+interface Box<K extends string, T> { kind: K; v: T }
+type Grow<T> = Box<"a", Grow<T[]>[]> | Box<"b", T>;
+export const guard = derived<TypeGuard<Grow<number>>>();
+`;
+  /** The fix for \`Eq\` looks at 5,000 types here: too many to nest a call for each. */
+  const GROWS = `import "typesugar/required";
+import type { Eq } from "typesugar";
+type More<X> = X extends string ? 0 : { v?: More<X[]>; w?: More<[X]> };
+type T = More<1>;
+interface A { t: T }
+/** @impl Eq<A> */
+export const eqA: Eq<A> = { equals: () => true, notEquals: () => false };
+type Other<X> = X extends string ? 0 : { v?: Other<X[]>; w?: Other<[X]> };
+type U = Other<1>;
+interface B { t: U }
+/** @derive(Eq) */ interface Doc { b: B }
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -174,13 +200,15 @@ export function unknown<T, S extends string>(x: unknown) {
     ],
     ["the documentation examples", () => filesOf("docs/examples"), 30],
     [
-      "the examples, contracts that spread their subject, and mapped types",
+      "the examples, contracts that spread their subject, mapped types, unions and growing types",
       () => ({
         ...Object.assign({}, ...examples.map((e) => filesOf(`examples/dry-runs/${e}`, e))),
         ...filesOf("examples/basic/src", "basic"),
         ...filesOf("examples/implicits", "implicits"),
         "spreads.ts": SPREADS,
         "keys.ts": KEYS,
+        "unions.ts": UNIONS,
+        "grows.ts": GROWS,
       }),
       8,
     ],
@@ -191,6 +219,7 @@ export function unknown<T, S extends string>(x: unknown) {
       atLeast
     );
     expect(Object.keys(six).some((f) => f.endsWith(".js.map"))).toBe(true);
+    expect(six.output).not.toContain("RangeError");
     // One file at a time: the difference is then readable.
     for (const file of new Set([...Object.keys(six), ...Object.keys(seven)])) {
       expect(seven[file], file).toBe(six[file]);
@@ -359,6 +388,22 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     expect(() => checker.getTypeAtLocation(own.statements[0])).toThrow(
       /a tree that isn't the prog/
     );
+  });
+
+  it("knows that an answer was left unread, also when there was no stack left to say so", () => {
+    const failures = new Failures("7.1.2");
+    const outOfStack = () => {
+      throw new RangeError("Maximum call stack size exceeded");
+    };
+    vi.spyOn(failures, "record").mockImplementationOnce(outOfStack);
+    // A macro may catch this one: it is what TypeScript 6's checker would throw.
+    expect(() => failures.ask("getPropertiesOfType", outOfStack)).toThrow(RangeError);
+    const next = vi.fn();
+    expect(() => failures.ask("getTypeAtLocation", next)).toThrow(
+      /the stack ran out during getPropertiesOfType/
+    );
+    expect(next).not.toHaveBeenCalled();
+    expect(failures.first?.message).toContain("the stack ran out during getPropertiesOfType");
   });
 
   it("knows what the names in a printed type stand for", () => {

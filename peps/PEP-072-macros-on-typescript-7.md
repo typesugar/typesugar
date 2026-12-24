@@ -124,10 +124,10 @@ Each wave is one or more draft pull requests into `main`, each with an independe
 
 ### Wave 2 as built
 
-`checker: "project"` in the configuration turns the layer on ([reference](../docs/reference/config.md#checker)). `check` gives the same expanded code, errors and exit code with both checkers on 33 projects: the check corpus, the examples, the documentation examples, 13 of typesugar's packages, projects of 16 and 60 files, and code from the neverthrow, dinero and remeda ports. `project-checker.test.ts` keeps the first three that way, and compares the source maps and declarations that `build` writes too.
+`checker: "project"` in the configuration turns the layer on ([reference](../docs/reference/config.md#checker)). `check` gives the same expanded code, errors and exit code with both checkers on 35 projects: the check corpus, the examples, the documentation examples, the 164 modules of the test that derives see every field, 13 of typesugar's packages, projects of 16 and 60 files, and code from the neverthrow, dinero and remeda ports. `project-checker.test.ts` keeps the first three that way, and compares the source maps and declarations that `build` writes too.
 
 - **An unanswered question ends the command** with one error, TS9706, before it checks the expanded code or writes declarations or a cache. `build` may have written JavaScript by then, unless `noEmitOnError` is set.
-- **A contract that spreads a `Set`, a `Map` or another iterable** is such a question. Arrays, tuples and strings work.
+- **A contract that spreads a `Set`, a `Map` or another iterable** is such a question, when what it spreads is `result` or comes from an invariant's `self`. Arrays, tuples and strings work, and so does `[...(result as Set<number>)]`.
 - **7.1 doesn't say what a name in a printed type stands for.** The layer finds it among the symbols the type is made of, and reports TS9706 if two could be meant.
 - **A project whose options 7.1 has removed,** such as `moduleResolution: "node10"`, falls back to TypeScript 6 with a warning. So does one where 7.1 can't be given the same files and imports.
 - **Not tested:** JavaScript projects, project references, Windows, and third-party macro packages.

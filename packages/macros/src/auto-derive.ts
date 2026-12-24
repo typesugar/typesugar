@@ -2958,7 +2958,7 @@ function cloneSumHelper(
   g.depth = 0;
   const groups: Array<{ tags: string[]; body: string }> = [];
   try {
-    for (const v of t.types) {
+    for (const v of unionMembers(g.ctx.typeChecker, t)) {
       const prop = v.getProperty(disc)!;
       const tag = (
         g.ctx.typeChecker.getTypeOfSymbolAtLocation(
