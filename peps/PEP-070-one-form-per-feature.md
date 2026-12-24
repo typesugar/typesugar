@@ -171,9 +171,10 @@ names up in different settings. `config.when` can become an alias only once `cfg
 
 What Wave 4 left, and why:
 
-- **The error's own recovery.** After TS9232, `let:`, `all:`, `@instance`, `@deriving` and a decorator that has a tag still
+- **The error's own recovery.** After TS9232, `let:`, `all:`, `@deriving` and a decorator that has a tag still
   expand, through the kept form's code, so one old name doesn't cause a page of other errors. `typesugar fix` renames
-  them. The stubs `instance` and `deriving` stay for that: without the export, the import couldn't be renamed.
+  them. `@instance`
+  makes no instance: one found by its type annotation still resolves, any other gives TS9001 until it is renamed. The stubs `instance` and `deriving` stay for that: without the export, the import couldn't be renamed.
 - **The larger rewrites are in 0.5 only.** `typesugar fix` no longer turns `match(x, { … })`, `@layer`, `@mock`, `@testCases`,
   `registerExtension(s)` or `@contract` into the kept form, because each rewrite needed the old form's code. The page of
   [TS9232](../docs/errors/TS9232.md) says to run 0.5's `fix` first.

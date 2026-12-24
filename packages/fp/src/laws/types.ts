@@ -19,8 +19,6 @@ export {
   type ProofHint,
   type Arbitrary,
   // Verification types
-  type VerificationMode,
-  type UndecidableAction,
   type LawVerificationResult,
   type VerificationSummary,
   // Builder utilities

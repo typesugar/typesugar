@@ -174,54 +174,18 @@ export interface Arbitrary<A> {
 // ============================================================================
 
 /**
- * Verification mode for laws.
- * - `false`: Laws not checked, decorators erase completely
- * - `"compile-time"`: Use prover for static verification
- * - `"property-test"`: Generate forAll() property tests
- */
-export type VerificationMode = false | "compile-time" | "property-test";
-
-/**
- * What to do when a law cannot be proven at compile time.
- * - `"error"`: Fail compilation
- * - `"warn"`: Emit warning and continue
- * - `"fallback"`: Silently fall back to property test
- * - `"ignore"`: Skip undecidable laws entirely
- */
-export type UndecidableAction = "error" | "warn" | "fallback" | "ignore";
-
-/**
  * Options for law verification.
  *
  * @template A - The type of values being tested
  */
 export interface VerifyOptions<A = unknown> {
   /**
-   * Override the default verification mode from config.
-   */
-  readonly mode?: VerificationMode;
-
-  /**
    * Arbitrary instance for generating test values.
-   * Required for property-test mode.
    */
   readonly arbitrary?: Arbitrary<A>;
 
   /**
-   * What to do when a law cannot be proven at compile time.
-   * Default: "warn"
-   */
-  readonly onUndecidable?: UndecidableAction;
-
-  /**
-   * Whether to fail compilation on undecidable laws.
-   * Shorthand for `onUndecidable: "error"`.
-   * @deprecated Use `onUndecidable` instead
-   */
-  readonly strict?: boolean;
-
-  /**
-   * Number of test iterations for property-test mode.
+   * Number of test iterations.
    * Default: 100
    */
   readonly iterations?: number;

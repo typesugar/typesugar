@@ -58,6 +58,7 @@ import {
   resolveServiceName,
   serviceNameText,
   serviceKey,
+  hasServiceTag,
   serviceTagForm,
   tagPropertyError,
   tagIdentifier,
@@ -342,7 +343,10 @@ function callService(
       node,
       property
         ? `layer<…>(…): ${property}`
-        : `layer<${node.getText()}>(…): '${text}' is not a service. Name an interface with ` +
+        : symbol?.declarations?.some(hasServiceTag)
+          ? `layer<${node.getText()}>(…): the @service tag of '${text}' does nothing in its file. ` +
+            `Add \`import "@typesugar/effect"\` there.`
+          : `layer<${node.getText()}>(…): '${text}' is not a service. Name an interface with ` +
             `/** @service */ on it, or a Context.Tag as layer<typeof ${text}>(…).`
     );
     return undefined;

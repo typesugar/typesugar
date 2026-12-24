@@ -30,8 +30,6 @@ export type {
   LawGenerator,
   ProofHint,
   Arbitrary,
-  VerificationMode,
-  UndecidableAction,
   LawVerificationResult,
   VerificationSummary,
   // @typesugar/fp-specific types

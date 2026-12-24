@@ -138,7 +138,26 @@ function sourceFileOf(node: ts.Node): ts.SourceFile | undefined {
  */
 export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | undefined {
   const name = tag.tagName.text;
-  return isMacroTagName(sourceFileOf(node), name) ? name : undefined;
+  const file = sourceFileOf(node);
+  if (!isMacroTagName(file, name)) return undefined;
+  const macro = lookupMacroByName(file, name, "attribute");
+  const isRemoved = macro?.kind === "attribute" && macro.form === "retired";
+  return isRemoved && !isRemovedFormTag(file, tag, macro) ? undefined : name;
+}
+
+/**
+ * Is `tag` a use of the removed macro of its name, and not documentation?
+ * `@instance` is a tag of JSDoc itself, and `@contract callers hold the lock`
+ * or `@layer infrastructure` is prose.
+ */
+function isRemovedFormTag(
+  file: ts.SourceFile | undefined,
+  tag: ts.JSDocTag,
+  macro: AttributeMacro
+): boolean {
+  if (!file || !importsMacroModule(file)) return false;
+  // `@instance Show<P>` had its instance as text.
+  return !!macro.renamedTo || file.text[tag.tagName.end] === "(" || !tag.comment;
 }
 
 /** Does a tag called `name` run a macro in the file `sf`? See {@link jsDocTagMacroName}. */
@@ -341,7 +360,9 @@ export function applyMemberTags(
     if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
       macro.checkMember?.(ctx, member);
       if (macro.checkMember || macro.expandsTaggedMembers) appliedTagNames.add(name);
-      if (!macro.expandsTaggedMembers || !ts.isClassElement(member)) continue;
+      // `/** @instance */` on a member is JSDoc's own tag.
+      const isRemoved = macro.form === "retired" && !macro.renamedTo;
+      if (!(macro.expandsTaggedMembers || isRemoved) || !ts.isClassElement(member)) continue;
       const args = literalTagArgs(ctx, tag, name);
       if (args) sources.push({ ...tagSource(ctx, tag, name, args, member), macro });
     }

@@ -22,13 +22,9 @@
         "args": ["Eq", "Ord", "Clone", "Debug", "Hash", "Default", "Json", "Show"]
       },
       "typeclass": { "module": "@typesugar/typeclass", "description": "Define a typeclass" },
-      "instance": {
-        "module": "@typesugar/typeclass",
-        "description": "Define a typeclass instance"
-      },
       "impl": {
         "module": "@typesugar/typeclass",
-        "description": "Define a typeclass instance (alias)"
+        "description": "Define a typeclass instance"
       },
       "operator": { "module": "@typesugar/macros", "description": "Operator overloading" },
       "extension": { "module": "@typesugar/macros", "description": "Extension method" }

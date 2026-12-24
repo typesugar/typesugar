@@ -63,7 +63,8 @@ export function rewrittenSyntax(
     // TypeScript counts the `mk(x)` of `extends mk(x)` as a type node too.
     if (found || (ts.isTypeNode(n) && !ts.isExpressionWithTypeArguments(n))) return;
     try {
-      const what = rewrittenNode(host, n);
+      const tag = n === body ? undefined : macroTag(n);
+      const what = tag ? `the tag '@${tag.tagName.text}'` : rewrittenNode(host, n);
       found = what && `it uses ${what}, which typesugar rewrites only in the function itself`;
       if (!found && ts.isCallExpression(n) && !isSyntheticNode(n)) {
         const callee = unfilledImplicitCallee(host, n);
@@ -102,8 +103,6 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
   if (ts.isDecorator(node)) {
     return isSyntheticNode(node) ? "a decorator" : `the decorator '${node.getText()}'`;
   }
-  const tag = macroTag(node);
-  if (tag) return `the tag '@${tag.tagName.text}'`;
   // The rest asks for types: a synthetic node is outside the checker's
   // contract (CLAUDE.md).
   if (isSyntheticNode(node) || !node.parent) return undefined;
@@ -120,17 +119,21 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
 }
 
 /**
- * A JSDoc tag on `node` itself that may run a macro. By the tag's name alone,
- * whatever the file imports: where it runs none, the body is called and not
- * copied, which is as correct.
+ * A JSDoc tag on the declaration `node` that may run a macro. By the tag's name
+ * alone, whatever the file imports: where it runs none, the body is called and
+ * not copied, which is as correct. Not a tag on a member, which most macros
+ * leave as documentation, and not one that runs nothing anywhere.
  */
 function macroTag(node: ts.Node): ts.JSDocTag | undefined {
+  if (!ts.isDeclarationStatement(node) && !ts.isVariableStatement(node)) return undefined;
   const [comment] = ((node as { jsDoc?: readonly ts.JSDoc[] }).jsDoc ?? []).slice(-1);
   return comment?.tags?.find(
-    (t) =>
-      (isDeriveName(t.tagName.text) ||
-        globalRegistry.getCandidates(t.tagName.text, "attribute").length > 0) &&
-      isJSDocTagAtLineStart(t)
+    (tag) =>
+      (isDeriveName(tag.tagName.text) ||
+        globalRegistry
+          .getCandidates(tag.tagName.text, "attribute")
+          .some((m) => m.kind === "attribute" && m.form !== "decorator" && m.form !== "retired")) &&
+      isJSDocTagAtLineStart(tag)
   );
 }
 

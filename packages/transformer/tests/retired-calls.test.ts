@@ -73,6 +73,25 @@ describe("a form that was removed", () => {
     expect(transform(code).retired).toHaveLength(1);
   });
 
+  it("is an error on a class member too", () => {
+    const member = "m(n: number): number { requires: { n > 0; } return n; }";
+    const { retired } = transform(
+      `import { requires } from "@typesugar/contracts/syntax";\nexport class K {\n/** @contract */\n${member}\n}\n`
+    );
+    expect(retired).toEqual([expect.stringContaining("`@contract` was removed")]);
+  });
+
+  it("a tag of the name with prose after it is documentation", () => {
+    const prose = `/** @contract callers hold the lock */\nexport ${ROOT}/** @mock of the real store */\nexport ${REPO}`;
+    const imports = `import "@typesugar/contracts";\nimport "@typesugar/testing";\n`;
+    expect(transform(imports + prose).retired).toEqual([]);
+  });
+
+  it("a tag of the name is documentation in a file without typesugar", () => {
+    const code = `/** @instance */\nexport const shared = { a: 1 };\n/** @contract */\nexport ${ROOT}`;
+    expect(transform(code).retired).toEqual([]);
+  });
+
   it("another function or decorator of the name is not it", () => {
     const own = `const mock = (..._: unknown[]): any => {};\nfunction registerExtension(..._: unknown[]) {}\n`;
     const { retired } = transform(

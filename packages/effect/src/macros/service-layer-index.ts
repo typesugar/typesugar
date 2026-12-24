@@ -336,12 +336,16 @@ export function serviceReferencesOf(checker: ts.TypeChecker, typeNode: ts.TypeNo
 
 /** Is `declaration` an interface carrying this package's `@service`? */
 export function isServiceInterface(declaration: ts.Declaration): boolean {
-  if (!ts.isInterfaceDeclaration(declaration)) return false;
+  return hasServiceTag(declaration) && importsEffectMacros(declaration.getSourceFile());
+}
+
+/** Is `declaration` an interface with a `@service` tag, which counts only where the file imports it? */
+export function hasServiceTag(declaration: ts.Declaration): boolean {
   return (
+    ts.isInterfaceDeclaration(declaration) &&
     ts
       .getJSDocTags(declaration)
-      .some((tag) => tag.tagName.text === "service" && isJSDocTagAtLineStart(tag)) &&
-    importsEffectMacros(declaration.getSourceFile())
+      .some((tag) => tag.tagName.text === "service" && isJSDocTagAtLineStart(tag))
   );
 }
 

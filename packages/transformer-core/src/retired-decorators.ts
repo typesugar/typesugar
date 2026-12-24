@@ -38,9 +38,9 @@ export function reportDecoratorForms(
     if (isSyntheticNode(source.decorator) || isJSDocTagDecorator(source.decorator)) continue;
     const written = macro ? tagOf(ctx.sourceFile, node, source, macro) : deriveTag(ctx, source);
     if (macro && macro.form !== "tag") {
-      // Another package's macro: where its decorator is valid TypeScript, and
-      // where it has no tag, a decorator is its author's choice.
-      if (macro.form || !macro.module || ts.canHaveDecorators(node) || !written.tag) continue;
+      // Another package's macro: where its decorator is valid TypeScript, a
+      // decorator is its author's choice.
+      if (macro.form || !macro.module || ts.canHaveDecorators(node)) continue;
     }
     if (macro && isMember(node) && !macro.expandsTaggedMembers && !macro.checkMember) continue;
     retired.push({ decorator: source.decorator, name: source.macroName, macro, ...written });
@@ -99,7 +99,12 @@ function tagOf(
       : args.length === 0
         ? `@${macroName}`
         : undefined;
-  return tag === undefined ? { help: "A tag can hold only names and literals." } : { tag };
+  if (tag !== undefined) return { tag };
+  return {
+    help: macro.takesTagArguments
+      ? "A tag can hold only names and literals."
+      : `A \`@${macroName}\` tag passes no arguments to its macro. The macro's author can allow them.`,
+  };
 }
 
 /** `@impl("Eq<Point>")` and `@impl(Eq, Point)` are `@impl Eq<Point>`. */

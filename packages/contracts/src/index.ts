@@ -203,8 +203,6 @@ export {
   type ProofHint,
   type Arbitrary,
   // Verification types
-  type VerificationMode,
-  type UndecidableAction,
   type VerifyOptions,
   type LawVerificationResult,
   type VerificationSummary,

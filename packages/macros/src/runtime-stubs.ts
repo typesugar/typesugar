@@ -209,16 +209,6 @@ export function extend<T>(_value: T): T & Record<string, (...args: any[]) => any
 }
 
 // ============================================================================
-// Extension Registration Stubs
-// ============================================================================
-
-/**
- * Make the functions of an object extension methods in the file that declares it.
- *
- * @deprecated Put `/**
- * Make a function an extension method in the file that declares it.
- *
- * @deprecated Put `// ============================================================================
 // Implicit Parameter Resolution Stub
 // ============================================================================
 

@@ -1059,6 +1059,21 @@ export const live = layer<typeof Watch>({ now: () => 1 });
 });
 
 describe("wrong uses say what to write", () => {
+  it("a @service tag in a file that doesn't import @typesugar/effect", () => {
+    const { errors } = expand({
+      "store.ts": `import { Effect } from "effect";
+/** @service */
+export interface Store { find(id: string): Effect.Effect<string> }`,
+      "a.ts": `import { Effect } from "effect";
+import { layer } from "@typesugar/effect";
+import type { Store } from "./store.js";
+export const live = layer<Store>({ find: (id: string) => Effect.succeed(id) });`,
+    });
+    expect(errors).toEqual([
+      expect.stringMatching(/@service tag of 'Store' does nothing.*import "@typesugar\/effect"/),
+    ]);
+  });
+
   const plain = `{ find: (id: string) => Effect.succeed(id) }`;
   it.each([
     [

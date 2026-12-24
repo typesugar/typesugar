@@ -41,8 +41,9 @@ describe("match(value, handlers), which was removed", () => {
   });
 
   it("throws at run time without the transformer", () => {
+    expect(() => runtimeMatch("a")).toThrow(/requires the typesugar transformer/);
     expect(() => (runtimeMatch as (...a: unknown[]) => unknown)("a", { a: () => 1 })).toThrow(
-      /requires the typesugar transformer/
+      /was removed: write match\(value\)\.case/
     );
   });
 });

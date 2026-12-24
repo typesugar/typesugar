@@ -76,7 +76,14 @@ export type FluentMatchArms<T, R> = [R] extends [never]
  *
  * @see https://typesugar.org/guides/pattern-matching
  */
-export function match<T>(_value: T): FluentMatch<T> {
+export function match<T>(_value: T): FluentMatch<T>;
+export function match(...args: unknown[]): never {
+  if (args.length > 1) {
+    throw new Error(
+      "match(value, { … }) was removed: write match(value).case(…).then(…). " +
+        "See https://typesugar.org/errors/TS9232"
+    );
+  }
   throw new Error(
     "match() requires the typesugar transformer. " +
       "The .case().then().else() chain is expanded at compile time. " +

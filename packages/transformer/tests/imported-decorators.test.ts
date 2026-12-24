@@ -557,7 +557,10 @@ export interface C {}`,
       },
       { "@acme/tracing": ["acme.d.ts"] }
     );
-    expect(errors).toEqual([expect.stringContaining(FORM("traced") + "write `/** @traced */`")]);
+    expect(errors).toEqual([
+      expect.stringContaining(FORM("traced") + "write `/** @traced */`"),
+      expect.stringContaining("tag passes no arguments to its macro"),
+    ]);
     expect(fixes).toEqual(["Write @traced as a JSDoc tag"]);
   });
 });

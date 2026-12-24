@@ -388,6 +388,20 @@ describe("a body in, or a type from, another file", () => {
   });
 });
 
+it.each(["@since 1.2.0", "@pure", "@invariant the result is even", "@effect none"])(
+  "a method documented with %s is inlined",
+  (tag) => {
+    const { code, result } = check(`${SIZE}/** @impl Size<number> */
+      const sizeNumber: Size<number> = {
+        /** ${tag} */
+        size(n: number): number { return n * 2; }
+      };
+      function run() { return sizeNumber.size(4); }`);
+    expect(result).toBe(8);
+    expect(code).toMatch(/function run\(\) \{ return 4 \* 2; \}/);
+  }
+);
+
 describe("forward() advice with syntax the transformer rewrites is called, not copied", () => {
   it.each([
     ["(2).twice() + comptime(() => 1 + 2)", 7],
