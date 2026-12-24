@@ -327,12 +327,11 @@ export const appLayer = resolveLayer<Database>();
       `import "typesugar/required";
 import { Effect } from "effect";
 import { layer, service } from "@typesugar/effect";
-@service
+/** @service */
 export interface Database {
   query(sql: string): Effect.Effect<string>;
 }
-@layer(Database)
-export const databaseLive = { query: (sql: string) => Effect.succeed(sql) };
+export const databaseLive = layer<Database>({ query: (sql) => Effect.succeed(sql) });
 `
     );
     expect(project.run("check --strict")).toEqual([]);
