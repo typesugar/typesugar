@@ -209,22 +209,23 @@ own type parameter (`clone(a: A): A`). For anything else, annotate the variable:
 
 **Other causes:**
 
-1. Check decorator syntax:
+1. Check the tag. It starts its own line, in the last comment before the declaration
+   ([more](../guides/jsdoc-vs-decorators.md#a-jsdoc-tag-must-start-its-own-comment-line)):
 
 ```typescript
 // Correct
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class User { ... }
 
-// Wrong - derive is called as function
-@derive()(Eq, Clone)
+// Wrong - text before the tag on the same line
+/** A user. @derive(Eq, Clone) */
 class User { ... }
 ```
 
 2. Import derives explicitly:
 
 ```typescript
-import { derive, Eq, Clone } from "@typesugar/derive";
+import type { Eq, Clone } from "@typesugar/derive";
 ```
 
 3. Check expanded output for errors.

@@ -384,17 +384,17 @@ Compile-time side-effect tracking with `@pure` and `@effect(...)`.
 ```typescript
 import { pure, effect, assertPure } from "@typesugar/type-system";
 
-@effect("io")
+/** @effect("io") */
 function log(msg: string): void {
   console.log(msg);
 }
 
-@pure
+/** @pure */
 function add(a: number, b: number): number {
   return a + b;
 }
 
-@pure
+/** @pure */
 function bad(): void {
   log("hello"); // ✗ Compile error: @pure function calls an @effect("io") function
 }
@@ -419,18 +419,18 @@ An instance of your own class does not count as created, since its constructor a
 Nor does an object held in a `let`. Build the value first and pass it to the constructor, or use a `const`.
 
 A call to a function with neither mark is allowed, so `@pure` stays a promise you make. There is no `@io`
-or `@async` decorator; use `@effect("io")`, `@effect("async")`, etc. The `pure`, `io` and
+or `@async` tag; use `/** @effect("io") */`, `/** @effect("async") */`, etc. The `pure`, `io` and
 `async` exports are value wrappers that tag a value with the `Pure<T>`, `IO<T>` and
 `Async<T>` types.
 
-`@effect` works as a JSDoc tag too, on a function or a method: `/** @effect("io") */`. Without
+`@effect` goes on a function or a method. Without
 parentheses, `/** @effect Clears the cache. */`, it is documentation; `/** @effect io */`, where all of
 the text is names of built-in effects, gives a warning. The names are yours to choose, so a
 misspelled one is a new effect, not an error. Callers in other
 files see the tag if the file it is in imports `@typesugar/type-system`, or is a `.d.ts`.
 
-The macro replaces `@pure` with the JSDoc tag `/** @pure */`, which a published `.d.ts` keeps. You can
-write the tag yourself, also on a `const`, a class member or an object property: the macro checks a function
+A published `.d.ts` keeps the `/** @pure */` tag. You can
+write it on a `const`, a class member or an object property too: the macro checks a function
 written there, and takes the tag as a promise when it holds a call's result (`const isEven = memo(...)`). A
 [contract condition](/guides/contracts#conditions-must-be-pure) may call only functions marked either
 way.

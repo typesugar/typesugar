@@ -152,8 +152,12 @@ export function hasSourceText(node: ts.Node): boolean {
 /**
  * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
  * file imports or declares, so that generated code can use the name there. False
- * for a global. It is told by its type: a signature takes a string first and a
- * function second. An import whose types are missing counts too.
+ * for a global. It is told by its type: a signature takes a string and then a
+ * function, also through a rest parameter. One that takes its options in between
+ * is not: called with a title and a function, it would run no test, and report
+ * none. Nor is a wrapper typed `(...args: Parameters<typeof it>)` for vitest or
+ * `node:test`: `Parameters` reads the last overload, which has the options there.
+ * An import whose types are missing counts too.
  */
 export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
   const parsed = ts.getParseTreeNode(at);
@@ -164,14 +168,55 @@ export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: str
   if (!symbol || symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
   const type = checker.getTypeOfSymbolAtLocation(symbol, location);
   if (type.flags & ts.TypeFlags.Any) return (symbol.flags & ts.SymbolFlags.Alias) !== 0;
-  return type.getCallSignatures().some((signature) => {
-    const [title, body] = signature
-      .getParameters()
-      .map((p) => checker.getTypeOfSymbolAtLocation(p, location));
-    if (!title || !body || !checker.isTypeAssignableTo(checker.getStringType(), title))
-      return false;
-    return (body.isUnion() ? body.types : [body]).some((t) => t.getCallSignatures().length > 0);
-  });
+  const global = checker.resolveName("Function", undefined, ts.SymbolFlags.Interface, false);
+  const anyFunction = global && checker.getDeclaredTypeOfSymbol(global);
+  const isText = (t: ts.Type | undefined) =>
+    !!t &&
+    checker.isTypeAssignableTo(
+      checker.getStringType(),
+      t.isTypeParameter() ? (checker.getBaseConstraintOfType(t) ?? t) : t
+    );
+  const isBody = (t: ts.Type) =>
+    (t.isUnion() ? t.types : [t]).some(
+      (part) =>
+        !!(part.flags & ts.TypeFlags.Any) ||
+        part === anyFunction ||
+        part.getCallSignatures().length > 0
+    );
+  const isRunner = (t: ts.Type) =>
+    t.getCallSignatures().some((signature) => {
+      const body = argumentType(checker, signature, 1, location);
+      return isText(argumentType(checker, signature, 0, location)) && !!body && isBody(body);
+    });
+  // Each one that a condition can pick: a union's own signature has their parameters merged.
+  return (type.isUnion() ? type.types : [type]).every(isRunner);
+}
+
+/**
+ * The type of the argument that `signature` takes at `index`. In a rest parameter
+ * that is a tuple it is found by its place; in an array, or in a union of tuples
+ * of which some are shorter (Deno's `it`), it is any of the elements' types.
+ */
+function argumentType(
+  checker: ts.TypeChecker,
+  signature: ts.Signature,
+  index: number,
+  location: ts.Node
+): ts.Type | undefined {
+  const parameters = signature.getParameters();
+  const last = parameters.at(-1);
+  if (!last) return undefined;
+  // A parameter the checker made has no declaration.
+  const declaration = last.valueDeclaration;
+  const isRest = !!declaration && ts.isParameter(declaration) && !!declaration.dotDotDotToken;
+  const rest = isRest ? parameters.length - 1 : parameters.length;
+  if (index < rest) return checker.getTypeOfSymbolAtLocation(parameters[index], location);
+  if (!isRest) return undefined;
+  const list = checker.getTypeOfSymbolAtLocation(last, location);
+  const element = checker.getPropertyOfType(list, String(index - rest));
+  return element
+    ? checker.getTypeOfSymbolAtLocation(element, location)
+    : checker.getIndexTypeOfType(list, ts.IndexKind.Number);
 }
 
 /**
@@ -775,7 +820,7 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
   // below an example.
   if (inFence || prefix.includes("/**")) return "example";
   if (/^[ \t]*$/.test(prefix)) return "line start";
-  if (prefix.split("`").length % 2 === 0) return "example"; // an open backtick
+  if (hasOpenBackticks(prefix)) return "example";
   // The text of a tag runs to the next one that starts a line.
   for (const other of [...((jsDoc as ts.JSDoc).tags ?? [])].reverse()) {
     if (other.pos >= tagPos) continue;
@@ -783,6 +828,16 @@ export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | 
     if (/^[ \t]*$/.test(before(other.pos))) break;
   }
   return "mid-line";
+}
+
+/** Does `text` end inside code in backticks? Two backticks are closed by two. */
+function hasOpenBackticks(text: string): boolean {
+  let open = "";
+  for (const [run] of text.matchAll(/`+/g)) {
+    if (!open) open = run;
+    else if (run === open) open = "";
+  }
+  return open !== "";
 }
 
 /**

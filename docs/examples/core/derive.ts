@@ -2,7 +2,7 @@
 //! Auto-generate typeclass instances + operator overloading
 
 import "typesugar/required";
-import { derive, Eq, Clone, Debug, summon } from "typesugar";
+import { Eq, Clone, Debug, summon } from "typesugar";
 // Opt this file into Eq's operator syntax (PEP-052) — without this import,
 // === stays the native, unrewritten operator.
 import "@typesugar/std/syntax/eq/ops";
@@ -11,7 +11,7 @@ import "@typesugar/std/syntax/eq/ops";
 // With Eq derived, === is rewritten to use structural equality!
 // 👀 Check JS Output — each derived instance becomes a companion property on the class
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Point {
   constructor(
     public x: number,

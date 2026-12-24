@@ -9,7 +9,7 @@ typesugar transforms TypeScript source code in two phases:
 1. **HKT Rewriting** — Rewrites higher-kinded type applications (`F<A>` where `F` is a type parameter) to `Kind<F, A>`
 2. **AST Transformation** — Macro expansion, specialization, and extension method rewriting
 
-All source is standard TypeScript (`.ts` / `.tsx`). There is no custom file extension or surface syntax — every feature is driven by JSDoc macros (`/** @typeclass */`, `let:`, etc.) and the type-parameter HKT rewrite. This keeps plain `.ts` files compatible with any TypeScript tool.
+All source is standard TypeScript (`.ts` / `.tsx`). There is no custom file extension or surface syntax — every feature is driven by JSDoc macros (`/** @typeclass */`), labeled blocks (`seq:`) and the type-parameter HKT rewrite. This keeps plain `.ts` files compatible with any TypeScript tool.
 
 ```
                     ┌─────────────────┐
@@ -136,7 +136,7 @@ For `CallExpression` nodes, the order of checks matters: expression macros are c
 | `expandAttributeSources()`    | The dispatcher both of the above share             |
 | `tryExpandTaggedTemplate()`   | Handles `` tag`...` `` macros                      |
 | `tryExpandTypeMacro()`        | Handles `TypeMacro<T>` references                  |
-| `visitStatementContainer()`   | Handles labeled block macros (`let: { }`)          |
+| `visitStatementContainer()`   | Handles labeled block macros (`seq: { }`)          |
 | `tryRewriteExtensionMethod()` | Rewrites `value.method()` to typeclass calls       |
 | `tryAutoSpecialize()`         | Inlines dictionary methods when instances detected |
 | `resolveMacroFromSymbol()`    | Import-scoped macro resolution through aliases     |
@@ -153,15 +153,15 @@ Import-scoped resolution tracks the `module` and `exportName` fields on `MacroDe
 
 ### Labeled-Block Macro Dispatch
 
-Labeled-block macros (`let:`/`seq:`, `par:`/`all:`) and attribute-macro trigger
-labels (`requires:`/`ensures:`/`assert:` implicitly applying `@contract`) are gated on
+Labeled-block macros (`seq:`, `par:`) and attribute-macro trigger
+labels (`requires:`/`ensures:`/`assert:`, which run the contract macro on their function) are gated on
 the file's imports (PEP-066 §6), the same rule as every other macro. When
 `visitStatementContainer()` encounters `label: { ... }` (or `label: switch (...) { ... }`
 for a macro registered with `statement: "switch"`, such as std's `match:`):
 
 1. Look up what the label means in this file: its imports bind it (PEP-066 §6).
    `scanImportsForScope` builds each file's label table (`@typesugar/core`
-   `label-scope.ts`): a named import (`import { let as doLet } from
+   `label-scope.ts`): a named import (`import { seq as step } from
 "@typesugar/std/syntax/do"`) is followed through the checker, re-exports
    included, to an export whose (package, name) is a registered label
    (`globalRegistry.getLabelMacro(pkg, name)`); a side-effect import of a module
@@ -178,15 +178,13 @@ for a macro registered with `statement: "switch"`, such as std's `match:`):
    (`removeLabelImports`), and their TS6133 is suppressed (`LabelImport` rule).
 
 Ordinary loop labels that collide with a macro label name (e.g.
-`all: for (...) { ... }`) are never hijacked — only labels on the statement kind the
-macro declares (a block by default) are candidates — and produce no warning. The explicit `@contract` decorator form
-needs no marker: importing the `contract` symbol is the opt-in; only the bare
-`requires:`/`ensures:`/`assert:` block form is gated.
+`par: for (...) { ... }`) are never hijacked — only labels on the statement kind the
+macro declares (a block by default) are candidates — and produce no warning.
 
 The do-notation comprehensions' `FlatMap`/`ParCombine` instance lookup is
 scope-based too (PEP-052 Wave 3 — no process-global registry). The macro
 infers the effect's type-constructor brand, then resolves an instance visible
-from the file: top-level `@impl`/`@instance` declarations in the file itself
+from the file: top-level `@impl` declarations in the file itself
 (exported or not), then the exports of every imported module (side-effect
 imports and re-exports included). An instance's declared type matches brand
 `B` under three spellings: `B` itself (`@impl FlatMap<Effect>`), the HKT-tag
@@ -280,7 +278,7 @@ typesugar supports six kinds of macros:
 | Kind            | Trigger              | Signature                                            |
 | --------------- | -------------------- | ---------------------------------------------------- |
 | Expression      | `macroName(...)`     | `expand(ctx, callExpr, args) → Expression`           |
-| Attribute       | `@macroName(...)`    | `expand(ctx, decorator, target, args) → Node[]`      |
+| Attribute       | `/** @macroName */`  | `expand(ctx, decorator, target, args) → Node[]`      |
 | Derive          | `@derive(MacroName)` | `expand(ctx, target, typeInfo) → Statement[]`        |
 | Tagged Template | `` tag`...` ``       | `expand(ctx, node) → Expression`                     |
 | Type            | `MacroType<...>`     | `expand(ctx, typeRef, args) → TypeNode`              |
@@ -390,7 +388,7 @@ The typeclass system implements Scala 3-style typeclasses with zero-cost special
 | Macro                | Kind       | Purpose                                                                           |
 | -------------------- | ---------- | --------------------------------------------------------------------------------- |
 | `@typeclass`         | Attribute  | Declares a typeclass interface                                                    |
-| `@instance`          | Attribute  | Registers a typeclass instance                                                    |
+| `@impl`              | Attribute  | Registers a typeclass instance                                                    |
 | `@derive`            | Attribute  | Auto-derives typeclass instances                                                  |
 | `summon<TC<T>>()`    | Expression | Resolves a typeclass instance                                                     |
 | `derived<TC<T>>()`   | Expression | Declares a derived instance on a top-level `const`, for a type declared elsewhere |
@@ -412,7 +410,7 @@ When the transformer encounters `value.method(args)`, it resolves the method thr
    you define"). No activation → the call is left unrewritten. Once activated,
    candidates come from the registry-free op-index (`getMethodCandidates`,
    scoped to the activated typeclass set), and the instance is resolved purely
-   from scope (an imported/local `@impl`/`@instance` value, or a `@derive(TC)`
+   from scope (an imported/local `@impl` value, or a `@derive(TC)`
    companion on the receiver's type) — no process-global instance registry.
 
 ### Operator Overloading
@@ -569,7 +567,7 @@ Provides compile-time conditional code inclusion, similar to Rust's `#[cfg()]`:
 ```typescript
 const value = cfg("debug", debugImpl, releaseImpl);
 
-@cfgAttr("feature.experimental")
+/** @cfgAttr("feature.experimental") */
 function experimentalFeature() { ... } // removed if condition is false
 ```
 
@@ -600,13 +598,16 @@ defineRewrite("double", "$x:expr", "($x) + ($x)");
 Compile-time type introspection:
 
 ```typescript
-@reflect
-interface User { name: string; age: number; }
+/** @reflect */
+interface User {
+  name: string;
+  age: number;
+}
 // Generates: export const __User_meta__ = { name: "User", fields: [...] }
 
-const info = typeInfo<User>();     // inline type metadata object
-const names = fieldNames<User>();  // ["name", "age"]
-const guard = validator<User>();   // runtime type guard function
+const info = typeInfo<User>(); // inline type metadata object
+const names = fieldNames<User>(); // ["name", "age"]
+const guard = validator<User>(); // runtime type guard function
 ```
 
 ### Tail-Call Optimization (`packages/macros/src/tailrec.ts`)
@@ -614,7 +615,7 @@ const guard = validator<User>();   // runtime type guard function
 Transforms tail-recursive functions into `while(true)` loops:
 
 ```typescript
-@tailrec
+/** @tailrec */
 function factorial(n: number, acc: number = 1): number {
   if (n <= 1) return acc;
   return factorial(n - 1, n * acc);
@@ -698,14 +699,13 @@ import { clamp, abs } from "@typesugar/std";
 (42).clamp(0, 100); // → clamp(42, 0, 100)
 ```
 
-For library authors, mark a file with `"use extension"` to make all exports callable as methods:
+A library's exported functions work the same way:
 
 ```typescript
-"use extension";
 export function double(n: number): number {
   return n * 2;
 }
-// Users can write: (5).double()
+// A file that imports double can write: (5).double()
 ```
 
 Extensions are resolved via import-scoped scanning and take priority over typeclasses.

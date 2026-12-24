@@ -404,6 +404,29 @@ export const prog = (id: string) => compileGen(Effect.gen(function* () {
     expect(m.log).toEqual(["get 7", "loaded ann", "after"]);
   });
 
+  it("compiles a method that carries the macro as a tag or as a decorator", () => {
+    const e = expand(`
+import { Effect } from "effect";
+import { compiled, fused } from "@typesugar/effect";
+export class Users {
+  /** @compiled */
+  tagged(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
+  @compiled
+  decorated(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
+  /** @fused */
+  twice(id: number) { return Effect.map(Effect.map(Effect.succeed(id), (n) => n + 1), (n) => n * 2); }
+}
+`);
+    expect(e.errors).toEqual([]);
+    expect(e.code).not.toMatch(/Effect\.gen/);
+    // One for each method: `twice` had two.
+    expect(e.code.match(/Effect\.map\(/g)).toHaveLength(3);
+    const users = new (run(e.code).Users)();
+    expect([users.tagged(1), users.decorated(1), users.twice(1)].map(Effect.runSync)).toEqual([
+      2, 2, 4,
+    ]);
+  });
+
   it("reports an error (and leaves Effect.gen) for unsupported control flow", () => {
     const e = expand(`
 import { Effect } from "effect";

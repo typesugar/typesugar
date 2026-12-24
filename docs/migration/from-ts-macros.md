@@ -211,9 +211,10 @@ export const loggedMacro = defineAttributeMacro({
 });
 globalRegistry.register(loggedMacro);
 
-// Usage: the decorator form triggers a custom attribute macro. The JSDoc form
-// (`/** @logged */`) works too, in files that import the macro's `module`.
-@logged
+// Usage: a JSDoc tag, in a file that imports the macro's `module`.
+import "my-macros";
+
+/** @logged */
 function greet(name: string) {
   return "hi " + name;
 }

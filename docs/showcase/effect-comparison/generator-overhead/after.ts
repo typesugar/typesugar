@@ -101,7 +101,7 @@ const TransactionService = {
 
 // @compiled transforms the generator into direct flatMap chains
 class ConfigService {
-  @compiled
+  /** @compiled */
   static getConfiguredUser(userId: string) {
     return Effect.gen(function* () {
       const config = yield* Config.get;
@@ -125,7 +125,7 @@ class ConfigService {
 
 // Nested generators also get flattened
 class UserAccountService {
-  @compiled
+  /** @compiled */
   static getUserWithAccount(userId: string) {
     return Effect.gen(function* () {
       const { config, user } = yield* ConfigService.getConfiguredUser(userId);
@@ -149,7 +149,7 @@ class UserAccountService {
 
 // Complex logic with conditionals
 class PaymentService {
-  @compiled
+  /** @compiled */
   static processPayment(userId: string, amount: number) {
     return Effect.gen(function* () {
       const { user, account } = yield* UserAccountService.getUserWithAccount(userId).pipe(
@@ -195,7 +195,7 @@ class PaymentService {
 
 // @fused combines consecutive map calls into a single map
 class UserTransformService {
-  @fused
+  /** @fused */
   static transformUserData(userId: string) {
     return pipe(
       UserService.findById(userId),
@@ -237,8 +237,10 @@ class UserTransformService {
 
 // Combining @compiled and @fused for maximum optimization
 class ProfileService {
-  @compiled
-  @fused
+  /**
+   * @compiled
+   * @fused
+   */
   static fullUserProfile(userId: string) {
     return Effect.gen(function* () {
       const user = yield* UserService.findById(userId);
@@ -299,8 +301,10 @@ const inlineFused = fusePipeline(
 
 // The same hot path as before, but with @compiled
 class RequestHandler {
-  @compiled
-  @fused
+  /**
+   * @compiled
+   * @fused
+   */
   static validateAndProcessRequest(requestData: {
     userId: string;
     action: string;
