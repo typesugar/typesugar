@@ -214,12 +214,20 @@ Add the language service plugin to `tsconfig.json`:
 
 ### Slow test startup
 
-The first run compiles all macros. Subsequent runs use Vitest's cache:
+Macros are expanded again on every run. Vitest 5 keeps transformed files on disk between runs, but the plugin keeps
+the files it transforms out of that cache: an expansion depends on the types of other files, which Vitest doesn't check.
+To reuse expansions between runs, turn on typesugar's own cache, which does check them:
 
-```bash
-# Clear cache if needed
-npx vitest --clearCache
+```typescript
+plugins: [typesugar({ diskCache: true })];
 ```
+
+### Tests run on an old expansion
+
+Vitest 5 doesn't tell the plugin about two kinds of file, so they can still come from its cache: those loaded by a
+`globalSetup` in a root config that has `test.projects`, and those of a project added with `injectTestProjects`. If one of
+them uses macros, set `fsModuleCache: false` under `test` in the root config, or run `npx vitest --clearCache` after a
+change.
 
 ## Next Steps
 
