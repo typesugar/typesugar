@@ -24,7 +24,7 @@ import "@typesugar/macros";
 
 import { transformCode, type TransformCodeResult } from "../src/transform.js";
 
-function transform(main: string): TransformCodeResult {
+function transform(main: string, options: ts.CompilerOptions = {}): TransformCodeResult {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "generic-ext-chains-")));
   try {
     const files: Record<string, string> = {
@@ -49,6 +49,7 @@ function transform(main: string): TransformCodeResult {
       strict: true,
       noEmit: true,
       skipLibCheck: true,
+      ...options,
     });
     const sf = program.getSourceFile(fileName)!;
     return transformCode(sf.text, { program, fileName });
@@ -215,4 +216,23 @@ describe("extension chains through generic mapped/conditional return types (reme
     expect(result.code).toContain("first(names)?.toUpperCase()");
     expect(run(result.code)).toEqual(["AB"]);
   });
+
+  it.each(["null", "undefined"])(
+    "no error for a variable that starts as %s without strictNullChecks (Actual Budget)",
+    (start) => {
+      // `let worker = null` is `any` there, and is assigned a worker later.
+      const result = transform(
+        [
+          PRELUDE,
+          `let worker = ${start};`,
+          `function start() { worker = { post: (s: string) => log(s) }; }`,
+          `function send() { worker.post("sent"); }`,
+          `start(); send();`,
+        ].join("\n"),
+        { strict: false }
+      );
+      expect(errors(result)).toEqual([]);
+      expect(run(result.code)).toEqual(["sent"]);
+    }
+  );
 });

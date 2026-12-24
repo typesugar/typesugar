@@ -474,7 +474,9 @@ export function reportUnrewrittenSugaredReceiverCall(
  * have the method (`names.first()?.toUpperCase()`). So `null`/`undefined`
  * are set aside (optional chaining), and the answer is no when any member of
  * a union has the method, or is a type that says nothing about its members
- * (`unknown`, `object`, `{}`, a type parameter or other deferred type).
+ * (`unknown`, `object`, `{}`, a type parameter or other deferred type). Without
+ * `strictNullChecks`, `let worker = null` is `any` and `getNonNullableType`
+ * leaves the `null` it starts with: that says nothing of what it holds later.
  */
 function surelyLacksMethod(checker: ts.TypeChecker, type: ts.Type, methodName: string): boolean {
   const target = checker.getNonNullableType(type);
@@ -484,6 +486,8 @@ function surelyLacksMethod(checker: ts.TypeChecker, type: ts.Type, methodName: s
     ts.TypeFlags.Any |
     ts.TypeFlags.Unknown |
     ts.TypeFlags.Never |
+    ts.TypeFlags.Null |
+    ts.TypeFlags.Undefined |
     ts.TypeFlags.NonPrimitive |
     ts.TypeFlags.Instantiable;
   for (const part of parts) {
