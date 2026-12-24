@@ -59,7 +59,12 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, defineExpressionMacro, deriveMacroAt, globalRegistry } from "@typesugar/core";
+import {
+  defineAttributeMacro,
+  defineExpressionMacro,
+  deriveMacroAt,
+  globalRegistry,
+} from "@typesugar/core";
 import {
   type DiagnosticFix,
   MacroContext,

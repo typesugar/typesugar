@@ -42,6 +42,10 @@ as `@typesugar/effect` does for `EffectSchema` (`export const EffectSchema =
 so with `exportName: "MyDerive"`: the tag needs that import from then on, and an
 import of something else from your package no longer turns it on.
 
+The import decides which macro a name in `@derive(...)` means. It may rename
+yours (`import { MyDerive as Mine }`, then `@derive(Mine)`). A `MyDerive` that
+the file declares, or imports from another package, is not your macro.
+
 ## DeriveTypeInfo Structure
 
 ```typescript
