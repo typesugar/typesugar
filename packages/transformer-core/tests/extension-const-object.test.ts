@@ -254,10 +254,13 @@ export const out = (1).tag();`,
       ["a member of a factory's result", `Format = make("f")`, `{ tag: First.tag }`],
       ["an object in an object", `Format = make("f")`, `{ ops: { ...First } }.ops`],
       ["a spread after one without the member", `Format = make("f")`, `{ ...First, ...{ a: 1 } }`],
+      ["and after empty ones", `Format = make("f")`, `{ ...First, ...{}, ...none, ...rest }`],
     ])("nor through a named type: %s", (_name, first, second) => {
       const { code, errors } = transform({
         "/main.ts": `interface Format { tag(n: number): string }
 const make = (p: string): Format => ({ tag: (n) => p + n });
+const none = {};
+export const { a, ...rest } = { a: 1 };
 /** @extension */
 const First: ${first};
 const nested = ${second.endsWith(".ops") ? second.slice(0, -4) : "{ ops: 0 }"};
@@ -285,6 +288,7 @@ export const out = (1).tag();`,
       ["a member that reads another `this`", `{ ...First, tag: First.prefixed }`],
       ["a spread of an `object`", `{ ...First, ...(First as object) }`],
       ["a spread of a `{}`", `{ ...First, ...(First as {}) }`],
+      ["a spread of an empty interface", `{ ...First, ...(First as Nothing) }`],
       ["a name that can be assigned again", `{ tag: assignable }`],
       ["a name with a default", `{ tag: orElse }`],
     ])("two functions that look like one, %s: an error", (_name, second) => {
@@ -293,6 +297,7 @@ export const out = (1).tag();`,
 declare const key: string;
 declare function loud<T extends Record<string, Fn>>(o: T): { [K in keyof T]: T[K] };
 declare function same<T>(o: T): T;
+interface Nothing {}
 interface Ops extends Record<string, Fn> { tag: Fn; other: Fn; prefixed: Fn }
 declare const made: Ops;
 /** @extension */
@@ -378,6 +383,28 @@ export const out = (5).tag();`,
         expect.stringMatching(/^Ambiguous extension method 'tag'[^]*Hex\.tag[^]*Bin\.tag/),
       ]);
       expect(imported("Hex, Same").errors).toEqual([]);
+    });
+
+    it("a member that a file exports as its default is that object's", () => {
+      const both = (a: string, b: string) =>
+        transform({
+          "/formats.ts": `interface Format { tag(n: number): string }
+export const Hex: Format = { tag: (n) => n.toString(16) };
+export const Bin: Format = { tag: (n) => n.toString(2) };`,
+          "/hex.ts": `import { Hex } from "./formats";\nexport default Hex.tag;`,
+          "/bin.ts": `import { Bin } from "./formats";\nexport default Bin.tag;`,
+          "/again.ts": `export { default as own } from "./hex";`,
+          "/main.ts": `${a}\n${b}
+/** @extension */
+const A = { tag: a };
+/** @extension */
+const B = { tag: b };
+export const out = (5).tag();`,
+        }).errors;
+      const hex = `import a from "./hex";`;
+      expect(both(hex, `import b from "./bin";`)).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+      expect(both(hex, `import { own as b } from "./again";`)).toEqual([]);
+      expect(both(hex, `import { Hex } from "./formats"; const b = Hex.tag;`)).toEqual([]);
     });
 
     it("two imported instances with a method of one typeclass are not ambiguous", () => {

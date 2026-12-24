@@ -10,7 +10,8 @@
  *
  * So one function may be taken for two, which is an error that the user sees.
  * Two are taken for one, without a word, where a member is assigned after the
- * object was copied, or where the type of a spread leaves the member out.
+ * object was copied, and where a type hides what the code does: a spread whose
+ * type leaves the member out, a getter declared as a property.
  *
  * Not read from the types: a mapped type and `Object.assign` give a new
  * function the original's declaration, and `const Hex: Format` and
@@ -76,11 +77,8 @@ function namedValue(
 ): ExtensionTarget {
   const named = symbol.flags & ts.SymbolFlags.Alias ? env.checker.getAliasedSymbol(symbol) : symbol;
   if (named !== symbol && named.flags & ts.SymbolFlags.ClassMember) {
-    const whole = exportEqualsOf(env, symbol);
-    if (whole) {
-      const object = namedValue(env, whole.value, at, steps + 1);
-      return memberOf(env, object, whole.name, steps + 1);
-    }
+    const member = importedMember(env, symbol, at, steps + 1);
+    if (member) return member;
   }
   const declaration = named.valueDeclaration ?? named.declarations?.[0];
   if (!declaration) return valueAt(at);
@@ -127,44 +125,52 @@ function unpackedValue(env: TargetEnv, element: ts.BindingElement, steps: number
 }
 
 /**
- * The module value and the name in it that an import reaches, where the module
- * exports one value (`import { head } from "lodash"`, with `export = _`): the
- * import names a member of that value's type, which other values can share.
+ * What an import reaches where the checker says only which member of a type it
+ * is, which other values share: the export of a module that is one value
+ * (`import { head } from "lodash"`, with `export = _`), or an exported
+ * expression (`export default First.tag`).
  */
-function exportEqualsOf(
+function importedMember(
   env: TargetEnv,
-  alias: ts.Symbol
-): { value: ts.Symbol; name: string } | undefined {
+  alias: ts.Symbol,
+  at: ts.Node,
+  steps: number
+): ExtensionTarget | undefined {
   let symbol: ts.Symbol | undefined = alias;
-  for (let step = 0; symbol && step < MAX_STEPS; step++) {
-    const specifier: ts.ImportSpecifier | ts.ExportSpecifier | ts.ImportClause | undefined =
-      symbol.declarations?.find(
-        (d) => ts.isImportSpecifier(d) || ts.isExportSpecifier(d) || ts.isImportClause(d)
-      );
-    if (!specifier) return undefined;
-    const name: string = ts.isImportClause(specifier)
+  for (let step = steps; symbol && step < MAX_STEPS; step++) {
+    const link: AliasLink | undefined = symbol.declarations?.find(isAliasLink);
+    if (!link) return undefined;
+    if (ts.isExportAssignment(link)) return copiedValue(env, link.expression, step + 1);
+    const name: string = ts.isImportClause(link)
       ? "default"
-      : (specifier.propertyName ?? specifier.name).text;
-    const from = ts.isImportClause(specifier)
-      ? specifier.parent.moduleSpecifier
-      : ts.isImportSpecifier(specifier)
-        ? specifier.parent.parent.parent.moduleSpecifier
-        : specifier.parent.parent.moduleSpecifier;
+      : (link.propertyName ?? link.name).text;
+    const from = ts.isImportClause(link)
+      ? link.parent.moduleSpecifier
+      : ts.isImportSpecifier(link)
+        ? link.parent.parent.parent.moduleSpecifier
+        : link.parent.parent.moduleSpecifier;
     if (from) {
       const module: ts.Symbol | undefined = env.checker.getSymbolAtLocation(from);
-      const value = module?.exports?.get(ts.InternalSymbolName.ExportEquals as ts.__String);
-      if (value && name !== "default") return { value, name };
-      // The default import is the value itself, which `export = head` can import.
-      const whole = value?.declarations?.find(ts.isExportAssignment)?.expression;
-      symbol = whole
-        ? env.checker.getSymbolAtLocation(whole)
-        : module && env.checker.tryGetMemberInModuleExports(name, module);
+      const whole = module?.exports?.get(ts.InternalSymbolName.ExportEquals as ts.__String);
+      if (whole && name !== "default") {
+        return memberOf(env, namedValue(env, whole, at, step + 1), name, step + 1);
+      }
+      // The default import of such a module is the value itself.
+      symbol = whole ?? (module && env.checker.tryGetMemberInModuleExports(name, module));
     } else {
-      symbol = env.checker.getExportSpecifierLocalTargetSymbol(specifier as ts.ExportSpecifier);
+      symbol = env.checker.getExportSpecifierLocalTargetSymbol(link as ts.ExportSpecifier);
     }
   }
   return undefined;
 }
+
+type AliasLink = ts.ImportSpecifier | ts.ExportSpecifier | ts.ImportClause | ts.ExportAssignment;
+
+const isAliasLink = (node: ts.Node): node is AliasLink =>
+  ts.isImportSpecifier(node) ||
+  ts.isExportSpecifier(node) ||
+  ts.isImportClause(node) ||
+  ts.isExportAssignment(node);
 
 /** The value that `expression` gives to what it initializes. */
 function copiedValue(env: TargetEnv, expression: ts.Expression, steps: number): ExtensionTarget {
@@ -301,11 +307,12 @@ function hasMember(env: TargetEnv, type: ts.Type, name: string): "yes" | "no" | 
   return answers.every((a) => a === answers[0]) ? answers[0] : "maybe";
 }
 
-/** `object`, `{}` and an empty interface take any object. The type of a literal `{}` is exact. */
+/** `object`, `{}` and an empty interface take any object. The type of an object literal is its own. */
 function saysNothing(type: ts.Type): boolean {
   if (type.flags & ts.TypeFlags.NonPrimitive) return true;
   if (!(type.flags & ts.TypeFlags.Object) || type.getProperties().length > 0) return false;
-  return ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.ObjectLiteral) === 0;
+  const symbol = type.symbol as ts.Symbol | undefined;
+  return !symbol || (symbol.flags & (ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.Interface)) !== 0;
 }
 
 /** A property's name; "" for a symbol, undefined for a computed name that isn't known. */
