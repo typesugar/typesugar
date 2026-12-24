@@ -57,6 +57,7 @@ import {
   isSyntheticNode,
   receiverMatchesFirstParam,
   rewrittenArgumentCount,
+  type MacroContext,
   type StandaloneExtensionInfo,
 } from "@typesugar/core";
 import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
@@ -708,12 +709,11 @@ export interface LocalExtensionDeclaration {
 
 const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
 
-/** Is `node` marked `@extension`: a decorator, or a JSDoc tag at a real tag position? */
-function hasExtensionMarker(node: ts.Node): boolean {
-  return (
-    hasExtensionDecorator(node) ||
-    ts.getJSDocTags(node).some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t))
-  );
+/** Is `node` marked `@extension`, with a JSDoc tag at a real tag position? */
+export function hasExtensionMarker(node: ts.Node): boolean {
+  return ts
+    .getJSDocTags(node)
+    .some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t));
 }
 
 /**
@@ -773,6 +773,42 @@ export function localExtensionDeclarations(
   scan(sf.statements);
   localExtensionCache.set(sf, found);
   return found;
+}
+
+/**
+ * What is wrong with an `@extension` variable that is not a function, or
+ * undefined for a `const` object with at least one function that takes a
+ * receiver. The rewrite reads the same declaration (`variableShape`).
+ */
+export function extensionObjectProblem(
+  ctx: Pick<MacroContext, "typeChecker" | "program">,
+  target: ts.VariableDeclaration,
+  type: ts.Type
+): string | undefined {
+  const name = (target.name as ts.Identifier).text;
+  const functions = type
+    .getProperties()
+    // An array's or a Date's own methods are not extensions, as at the call.
+    .filter((p) => !isDefaultLibMember(p, ctx.program))
+    .flatMap((p) => ctx.typeChecker.getTypeOfSymbolAtLocation(p, target).getCallSignatures());
+  if (functions.length === 0) {
+    const what = "@extension variable must be a function or an object of functions";
+    // `const Ops: Record<string, F> = { ... }`: the type hides the names.
+    return type.getStringIndexType()
+      ? `${what}. The type annotation of '${name}' hides the names of its functions: ` +
+          `write \`{ ... } satisfies T\` instead of \`${name}: T\``
+      : what;
+  }
+  if (!functions.some((sig) => sig.getParameters().length > 0)) {
+    return `No function of the @extension object '${name}' has a parameter (the receiver type)`;
+  }
+  if ((ts.getCombinedNodeFlags(target) & ts.NodeFlags.Const) === 0) {
+    return (
+      `An @extension object must be declared with const: '${name}' could hold another ` +
+      `object when an extension method is called. Write \`const ${name} = ...\``
+    );
+  }
+  return undefined;
 }
 
 /**
@@ -1148,25 +1184,6 @@ export function checkImportedSymbolForExtension(
   }
 
   return undefined;
-}
-
-/** Check if a declaration has the @extension decorator. */
-export function hasExtensionDecorator(node: ts.Node): boolean {
-  if (!ts.canHaveDecorators(node)) return false;
-  const decorators = ts.getDecorators(node);
-  if (!decorators) return false;
-  for (const decorator of decorators) {
-    const expr = decorator.expression;
-    if (ts.isIdentifier(expr) && expr.text === "extension") return true;
-    if (
-      ts.isCallExpression(expr) &&
-      ts.isIdentifier(expr.expression) &&
-      expr.expression.text === "extension"
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**

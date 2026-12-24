@@ -217,7 +217,7 @@ async function expandMacro(outputChannel: vscode.OutputChannel): Promise<void> {
       return;
     }
 
-    // A label macro's name ends in a colon (`let:`).
+    // A label macro's name ends in a colon (`seq:`).
     const name = result.macroName.replace(/[^\w$-]/g, "");
     const extension = file.endsWith("x") ? ".tsx" : ".ts";
     const previewUri = expansions.add(name + extension, result.expandedText);

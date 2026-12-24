@@ -8,7 +8,7 @@
  * - `old(expr)` — Capture pre-call value (inside ensures)
  * - `forall(xs, predicate)`, `exists(xs, predicate)` — Conditions about the elements of an
  *   array, or the integers in a `range(from, to)`
- * - `@contract` — Decorator enabling requires:/ensures:/assert: labeled blocks
+ * - `@contract` — a retired form (TS9232): requires:/ensures:/assert: labeled blocks work without it
  * - `@invariant(predicate, message?)` — Class invariant
  * - `comptime(() => expr)` — Compile-time constant evaluation
  *
@@ -47,7 +47,8 @@
  *
  * @example Basic contracts
  * ```typescript
- * import { requires, ensures, old, contract, invariant } from "@typesugar/contracts";
+ * import "@typesugar/contracts/syntax";
+ * import { requires, ensures, old, invariant } from "@typesugar/contracts";
  *
  * // Inline style
  * function withdraw(account: Account, amount: Positive): number {
@@ -58,7 +59,6 @@
  * }
  *
  * // Block style
- * @contract
  * function deposit(account: Account, amount: Positive): void {
  *   requires: { amount > 0; }
  *   ensures: { account.balance === old(account.balance) + amount; }

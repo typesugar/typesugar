@@ -4,12 +4,12 @@
  * A label macro's labels are exports of its syntax module (`let`, `seq`,
  * `requires`, ...), and a file brings a label into scope by importing it:
  *
- * - by name, renameable: `import { let as doLet } from "@typesugar/std/syntax/do"`
- *   makes `doLet:` the label in this file;
+ * - by name, renameable: `import { seq as doSeq } from "@typesugar/std/syntax/do"`
+ *   makes `doSeq:` the label in this file;
  * - all at once, under their own names, with a side-effect import of the
  *   syntax module: `import "@typesugar/std/syntax/do"`. This is the one place
  *   a file gets names it didn't list (CLAUDE.md, "What a name means in a
- *   file"): label syntax is used as a set (`let:` with `yield:`), and some
+ *   file"): label syntax is used as a set (`seq:` with `yield:`), and some
  *   labels are reserved words that cannot be imported under their own name
  *   (`import { let }` is a syntax error in a module).
  *
@@ -56,7 +56,7 @@ export function importSpanOf(node: ts.Node, sourceFile: ts.SourceFile): ImportSp
 
 /** One label in scope in a file. */
 export interface LabelBinding {
-  /** The label as written in this file (`doLet` for `import { let as doLet }`). */
+  /** The label as written in this file (`doSeq` for `import { seq as doSeq }`). */
   label: string;
   /** The macro the label belongs to. */
   macro: LabelMacro;

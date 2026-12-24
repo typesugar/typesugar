@@ -1,5 +1,3 @@
-"use extension";
-
 /**
  * Range Extension Methods
  *

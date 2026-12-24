@@ -23,8 +23,11 @@ import {
   isJSDocTagWithoutList,
   jsDocTagPosition,
   isSyntheticNode,
+  literalArgumentsTag,
   readJSDocTagArguments,
+  reportRetiredDecorators,
   tagsOfEarlierComments,
+  typesugarDecoratorName,
 } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { validateSchema } from "./schema.js";
@@ -189,26 +192,13 @@ function isPrivateName(prop: ts.Symbol): boolean {
 // Decorator argument extraction helpers
 // -------------------------------------------------------------------------
 
-/** The annotations of a field, as decorators or JSDoc tags. By name: none is exported. */
+/** The annotations of a field, as decorators or JSDoc tags. None is exported: any name in scope is another's. */
 const FIELD_ANNOTATIONS: ReadonlySet<string> = new Set([
   "since",
   "removed",
   "renamed",
   "defaultValue",
 ]);
-
-/**
- * Extract the name from a decorator expression.
- * Handles both `@foo` and `@foo(args)` forms.
- */
-function getDecoratorName(decorator: ts.Decorator): string | undefined {
-  const expr = decorator.expression;
-  if (ts.isIdentifier(expr)) return expr.text;
-  if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
-    return expr.expression.text;
-  }
-  return undefined;
-}
 
 /**
  * Extract the arguments from a decorator call expression.
@@ -382,6 +372,7 @@ function taggedAnnotations(
  * declaration.
  */
 export function readFieldMeta(
+  checker: ts.TypeChecker,
   member: ts.Declaration,
   onError?: FieldMetaErrorReporter,
   onWarning?: FieldMetaErrorReporter
@@ -391,12 +382,7 @@ export function readFieldMeta(
   // can't change it: only its well-formed annotations count.
   if (member.getSourceFile().isDeclarationFile) onError = onWarning = undefined;
   const annotations = taggedAnnotations(member, onError, onWarning);
-  for (const dec of memberDecorators(member)) {
-    const name = getDecoratorName(dec);
-    if (name && FIELD_ANNOTATIONS.has(name)) {
-      annotations.push({ name, node: dec, args: getDecoratorArgs(dec) });
-    }
-  }
+  annotations.push(...fieldDecorators(member, checker));
 
   const seen = new Set<string>();
   for (const { name, node: dec, args } of annotations) {
@@ -444,6 +430,34 @@ export function readFieldMeta(
   }
 
   return meta;
+}
+
+/** The annotations of `member` written as decorators. */
+function fieldDecorators(
+  member: ts.Node,
+  checker: ts.TypeChecker
+): (FieldAnnotation & { node: ts.Decorator })[] {
+  return memberDecorators(member).flatMap((node) => {
+    const name = typesugarDecoratorName(checker, node);
+    return name && FIELD_ANNOTATIONS.has(name) ? { name, node, args: getDecoratorArgs(node) } : [];
+  });
+}
+
+/** Report the decorators of a field, which a JSDoc tag replaces (TS9232). */
+function reportFieldDecorators(ctx: MacroContext, member: ts.Declaration): void {
+  if (member.getSourceFile() !== ctx.sourceFile) return;
+  reportRetiredDecorators(
+    ctx,
+    member,
+    fieldDecorators(member, ctx.typeChecker).map(({ name, node, args }) => ({
+      decorator: node,
+      name,
+      tag: literalArgumentsTag(ctx.sourceFile, name, args),
+      help:
+        "A tag can hold only literals. Remove `@codec` and the decorator, and pass this default " +
+        "to `codecSchema<T>(version, { field: value })`.",
+    }))
+  );
 }
 
 /**
@@ -685,7 +699,7 @@ function schemaCall(
     ctx.reportWarning(node.getSourceFile() === ctx.sourceFile ? node : at, message);
 
   const fields: FieldDescriptor[] = [];
-  const declarations = new Map<string, ts.Node>();
+  const fieldDeclarations = new Map<string, ts.Declaration>();
   let malformed = false;
   for (const prop of properties) {
     const propName = prop.getName();
@@ -698,6 +712,7 @@ function schemaCall(
     // inherited field keeps the annotations its base class gives it.
     const meta = decl
       ? readFieldMeta(
+          ctx.typeChecker,
           decl,
           (node, message) => {
             malformed = true;
@@ -771,7 +786,7 @@ function schemaCall(
       }
     }
 
-    if (decl) declarations.set(propName, decl);
+    if (decl) fieldDeclarations.set(propName, decl);
     fields.push({
       name: propName,
       type: fieldType ? schemaTypeOf(ctx, fieldType) : "unknown",
@@ -799,9 +814,11 @@ function schemaCall(
       })),
     });
     for (const e of errors) {
-      reportAt(declarations.get(e.field) ?? at, `${label}: field '${e.field}': ${e.message}`);
+      reportAt(fieldDeclarations.get(e.field) ?? at, `${label}: field '${e.field}': ${e.message}`);
     }
   }
+
+  if (!malformed) for (const decl of fieldDeclarations.values()) reportFieldDecorators(ctx, decl);
 
   const f = ctx.factory;
   const optionProps: ts.ObjectLiteralElementLike[] = [
@@ -837,10 +854,10 @@ function schemaCall(
 const CODEC: ReadonlySet<string> = new Set(["codec"]);
 
 /** Every `@codec` on a declaration, as a decorator or a JSDoc tag. */
-function codecAnnotations(declaration: ts.Node): ts.Node[] {
+function codecAnnotations(checker: ts.TypeChecker, declaration: ts.Node): ts.Node[] {
   return [
     ...codecTags(declaration, CODEC).map(({ tag }) => tag),
-    ...memberDecorators(declaration).filter((d) => getDecoratorName(d) === "codec"),
+    ...memberDecorators(declaration).filter((d) => typesugarDecoratorName(checker, d) === "codec"),
   ];
 }
 
@@ -849,6 +866,7 @@ export const codecMacro = defineAttributeMacro({
   module: "@typesugar/codec",
   description: "Generate versioned codec for a type with schema evolution",
   validTargets: ["interface", "class"],
+  form: "tag",
   takesTagArguments: true,
   tagArgumentsAdvice:
     'Write the version as a number, such as @codec(3), and a format as "json" or "binary".',
@@ -862,7 +880,7 @@ export const codecMacro = defineAttributeMacro({
       return target;
     }
 
-    const written = codecAnnotations(ts.getOriginalNode(target));
+    const written = codecAnnotations(ctx.typeChecker, ts.getOriginalNode(target));
     if (written.length > 1) {
       // Each tag runs the macro: report at the first.
       const tags = written.filter(ts.isJSDocUnknownTag);
@@ -945,7 +963,7 @@ export const codecSchemaMacro = defineExpressionMacro({
     );
     const name = declarations[0]?.name?.text;
     if (!name) return fail(typeNode, "the type must be a named interface or class.");
-    if (declarations.some((d) => codecAnnotations(d).length > 0)) {
+    if (declarations.some((d) => codecAnnotations(checker, d).length > 0)) {
       return fail(callExpr, `'${name}' already has a @codec. Remove it, or this call.`);
     }
 

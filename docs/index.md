@@ -375,7 +375,7 @@ For `summon<Eq<Palette>>()` where `Palette` has a field of type `Color` with no 
 ```
 error [TS9001] No instance found for `Eq<Palette>`
   = note: resolution trace for Eq<Palette>:
-  = note:   1. explicit-instance: Eq<Palette> — not found — no @impl/@instance value for this type in scope
+  = note:   1. explicit-instance: Eq<Palette> — not found — no @impl value for this type in scope
   = note:   2. auto-derive via Generic: Eq<Palette> — FAILED — see child attempts
   = note:     derivation-strategy: Eq — ok
   = note:     generic-meta: GenericMeta for Palette: { primary: Color } — FAILED — one or more fields lack required instance

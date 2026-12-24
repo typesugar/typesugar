@@ -4,13 +4,13 @@
  * Deliberate exception to the CLAUDE.md "AST over string manipulation" rule:
  *
  * TypeScript's parser produces error-recovered ASTs when a labeled block
- * (`let: {…} yield: {…}`, or any label whose macro returns a value) appears in
+ * (`seq: {…} yield: {…}`, or any label whose macro returns a value) appears in
  * expression position:
  *
  *   const fn = (x) =>
- *   let: { ... } yield: { ... }
+ *   seq: { ... } yield: { ... }
  *
- * The arrow's body is parsed as the bare identifier `let`, the `yield:` block's
+ * The arrow's body is parsed as the bare identifier `seq`, the `yield:` block's
  * `{ user }` becomes an ObjectBindingPattern on a sibling `VariableDeclaration`,
  * and subsequent `name << expr` statements are error-recovered BinaryExpressions.
  * The recovered AST is too fragile to stitch with `ts.factory.update*`.
@@ -39,7 +39,7 @@
  * keeps the order of evaluation where moving the block out would change it. It
  * is `(await (async () => …)())` when the block awaits. Because the block is parsed
  * as an ordinary statement, every form works in every one of these positions:
- * for do-notation `par:`/`all:`, nested `par:` groups, a `||`/`??` fallback on
+ * for do-notation `par:`, nested `par:` groups, a `||`/`??` fallback on
  * the first bind, and `yield: <expr>` continuations.
  *
  * A position is a value position only where `name: {` can't be valid
@@ -596,16 +596,16 @@ class BlockFinder {
   /**
    * Parse the labeled block that starts at `labelStart` the way it parses in
    * STATEMENT position — i.e. parse `text.slice(labelStart)` on its own, where
-   * `let: { … }` is a real LabeledStatement and the continuation
+   * `seq: { … }` is a real LabeledStatement and the continuation
    * (`yield: { … }` or `yield: <expr>`) is its sibling. Undefined when the text
    * there is not a block of `syntax` (e.g. a genuine variable named `par`).
    *
    * Blocks used as values inside it break that parse in turn (`yield: () =>
-   * let: { … } yield: y`), so each is masked and the text parsed again.
+   * seq: { … } yield: y`), so each is masked and the text parsed again.
    *
    * `endAtComma`: the block stands where a comma ends the expression (an arrow's
    * body, an initializer, an argument), so `yield: <expr>` stops at its first
-   * top-level comma: in `later(() => let: {…} yield: f(x), 1000)`, `1000` is
+   * top-level comma: in `later(() => seq: {…} yield: f(x), 1000)`, `1000` is
    * `later`'s.
    */
   private parseBlock(
@@ -937,7 +937,7 @@ function placementOf(
     const start = parent.getStart(sf);
     return { kind: "hoist", start, valueStart, prefix: textFrom(start) };
   }
-  // A later declarator (`const a = f(), r = let: {...}`) splits the statement
+  // A later declarator (`const a = f(), r = seq: {...}`) splits the statement
   // there, so `f()` still runs first.
   const statement = parent && ts.isVariableDeclaration(parent) ? parent.parent.parent : undefined;
   if (statement && ts.isVariableStatement(statement) && isStatementList(statement.parent)) {

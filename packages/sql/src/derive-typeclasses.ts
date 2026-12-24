@@ -7,7 +7,7 @@
  * ## Usage
  *
  * ```typescript
- * @derive(Read, Write)
+ * /** @derive(Read, Write) *\/
  * interface User {
  *   id: number;
  *   name: string;
@@ -119,6 +119,8 @@ function emittedFor(ctx: MacroContext, target: DeriveTarget): Set<string> {
  */
 export const deriveReadMacro = defineDeriveMacro({
   name: "Read",
+  module: "@typesugar/sql",
+  exportName: "Read",
   expand(ctx: MacroContext, target: DeriveTarget, typeInfo: DeriveTypeInfo): ts.Statement[] {
     if (!checkProduct(ctx, "Read", target, typeInfo)) return [];
     const typeName = typeInfo.name;
@@ -143,6 +145,8 @@ export const deriveReadMacro = defineDeriveMacro({
  */
 export const deriveWriteMacro = defineDeriveMacro({
   name: "Write",
+  module: "@typesugar/sql",
+  exportName: "Write",
   expand(ctx: MacroContext, target: DeriveTarget, typeInfo: DeriveTypeInfo): ts.Statement[] {
     if (!checkProduct(ctx, "Write", target, typeInfo)) return [];
     const typeName = typeInfo.name;
@@ -175,6 +179,8 @@ export const deriveWriteMacro = defineDeriveMacro({
  */
 export const deriveCodecMacro = defineDeriveMacro({
   name: "Codec",
+  module: "@typesugar/sql",
+  exportName: "Codec",
   // Expand after Read/Write when they are in the same list, so their
   // declarations come first and Codec reuses them.
   expandAfter: ["Read", "Write"],

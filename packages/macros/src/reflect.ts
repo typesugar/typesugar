@@ -11,7 +11,7 @@
  *
  * @example
  * ```typescript
- * @reflect
+ * /** @reflect *\/
  * interface User {
  *   id: number;
  *   name: string;
@@ -119,6 +119,7 @@ export const reflectAttribute = defineAttributeMacro({
   module: "typesugar",
   description: "Enable compile-time reflection for a type",
   validTargets: ["interface", "class", "type"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,

@@ -11,7 +11,7 @@
  * - the `@derive` tokens (`EffectSchema`, `EffectEqual`, `EffectHash`),
  * - the Effect typeclass instances, extension namespaces and testing utilities, and
  * - the `FlatMap`/`ParCombine` instances for Effect that power @typesugar/std's
- *   generic `let:/yield:`/`par:` do-notation (PEP-052: resolved from scope —
+ *   generic `seq:/yield:`/`par:` do-notation (PEP-052: resolved from scope —
  *   bring them in with `import "@typesugar/effect/syntax/do"`).
  *
  * The macro *definitions* and their diagnostics (which import `typescript`) live in
@@ -25,7 +25,7 @@ import type { Context, Layer, Scope } from "effect";
 // std's do-notation typeclasses: the instances below are THEIR instances, by
 // declaration (PEP-060 item 13). Without this import the `@impl FlatMap<Effect>`
 // tag in the bundled `.d.ts` resolves to this package's own HKT `FlatMap`
-// (instances.ts), and std's `let:`/`par:` would not find these instances.
+// (instances.ts), and std's `seq:`/`par:` would not find these instances.
 import type { FlatMap, ParCombine } from "@typesugar/std";
 
 // ============================================================================
@@ -296,7 +296,7 @@ export interface _EffectTag {
  * FlatMap instance for Effect-TS.
  *
  * Delegates to Effect.map and Effect.flatMap from the Effect module.
- * This enables the generic `let:/yield:` syntax from @typesugar/std.
+ * This enables the generic `seq:/yield:` syntax from @typesugar/std.
  *
  * Effect is imported statically from the 'effect' peer dependency (the
  * package's typeclass instances already require it; a lazy CJS `require`
