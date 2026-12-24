@@ -131,6 +131,8 @@ summon<Ord<Version>>().compare(v1, v2); // -1 (less than)
 v1 < v2; // true (operator overloading)
 ```
 
+`undefined` (or an absent field) comes first, then `null`, then the values. An array field is compared element by element, and then by length: `[9]` is less than `[10]`, and `[1]` less than `[1, 2]`.
+
 ### Clone — Field-Wise Copy
 
 Like Rust's `#[derive(Clone)]`: each field is cloned through its own `Clone`, so mutating the clone never changes the original.
@@ -202,7 +204,7 @@ summon<Debug<User>>().debug(new User(1, "Alice"));
 
 ### Hash — Hash Code Generation
 
-Produces a consistent integer hash from all fields. Enables use in `HashSet` and `HashMap`.
+Produces a consistent integer hash from all fields. Enables use in `HashSet` and `HashMap`. Don't store the hashes: they can change between versions of typesugar.
 
 ```typescript
 @derive(Hash)
@@ -294,6 +296,8 @@ function handle(data: unknown) {
 }
 ```
 
+For a field declared as a function, it checks that the value is one, not what it takes or returns. For a discriminated union, it checks only the tag.
+
 ### Semigroup — Associative Combination
 
 Combines two values of the same type.
@@ -370,14 +374,72 @@ class Point {
 }
 ```
 
-**Sum types** (discriminated unions) derive by switching on the discriminant tag:
+**Sum types** (discriminated unions) derive by switching on the field that tells the members apart:
 
 ```typescript
 /** @derive(Eq, Debug, Json) */
 type Shape = { tag: "circle"; radius: number } | { tag: "rect"; width: number; height: number };
 ```
 
-The generated Eq checks the tag first, then compares variant-specific fields. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
+That field can have any name. It must be required in every member, with a string-literal type and a different value in each; if several qualify, the first one the first member declares is used. If none does, the derive is an error ([TS9103](../errors/TS9103.md)) that says why. So is one for a union with `null` or `undefined` as a member. Without `strictNullChecks`, the derive sees a `null` that the union, or an alias it names, is written with. It doesn't see one that comes from `Exclude`, `Api["item"]` or `typeof x`, and that instance fails on `null`. A member can itself be a union, whose members then count one by one: write an instance for a member, not for the inner union.
+
+Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members. `Clone` checks the union it is derived for, but not one inside a field.
+
+The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
+
+### Which Instance a Field Uses
+
+A derive uses the own derive of a field's type, above or below in the file, or an instance in scope for that type. Failing that, it takes an instance for a type with exactly the same fields, each of the same type. So an `Eq<Point>` also serves `Readonly<Point>`, `Pick<Point, "x" | "y">` and an interface that extends `Point` and adds nothing. An index signature counts as a field. Any other instance could ignore part of the value, so it isn't used:
+
+```typescript
+import type { Eq } from "typesugar";
+/** @derive(Eq) */
+interface Note {
+  text: string;
+}
+interface Memo {
+  text: string;
+  by?: string;
+}
+
+/** @derive(Eq) */
+// error: TS9106 — `Note.Eq` is for Note, which has no `by`
+interface Doc {
+  memo: Memo;
+}
+```
+
+Derive `Eq` for `Memo`, or write one. The same rule picks the instance for a member of a union, but a member with none is read field by field.
+
+Methods and classes count too:
+
+- **A method** is part of the type: two interfaces that each declare `area(): number` are two types. One that returns `this` differs in every type that inherits it, so an instance for the type that declares it doesn't serve an interface that extends that type.
+- **A class** is served only by an instance for that class. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
+
+With an `Eq` for `Note` and one for `Memo` in scope, a field declared as `Memo` uses its own, but `Readonly<Memo>` matches both and the derive is an error. Declare the field as `Memo`, or write an instance for `Readonly<Memo>`.
+
+`Clone` doesn't follow this rule. It copies a field through any instance whose type values can pass to and from, so with a `Clone` for `Note` the copy of a `Memo` can lose `by`. Derive `Clone` for `Memo` above the type that uses it or in another file, or write one.
+
+## Types a Derive Refuses
+
+An instance derived for one of the typeclasses above covers the whole value (`Clone` has rules of its own, in its section). When the generated code can't read or compare part of it, the derive is an error that names the part:
+
+| Part of the type                                          | Refused by                                                                                                                                                                          |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A `#private` field of a class                             | Every derive                                                                                                                                                                        |
+| A field keyed by a `unique symbol` that the file can name | `Json`, `Default`, `Semigroup` and `Monoid`                                                                                                                                         |
+| A field keyed by any other `unique symbol`                | Every derive                                                                                                                                                                        |
+| An index signature                                        | Every derive except `Default`, whose value has only the named fields, and `TypeGuard` when it allows `unknown` or `any`                                                             |
+| A field that holds a function                             | `Ord` and `Hash`; `Eq`, `Semigroup` and `Monoid` unless the function's type has an instance; and `Default` unless the field is optional or an array ([TS9101](../errors/TS9101.md)) |
+| The value itself, when it is a function with fields       | Every derive except `Show`, `Debug` and `Json`                                                                                                                                      |
+
+`Show`, `Debug` and `Json` leave a field that is always a function out of their output. `Show` refuses one that can also be something else (`onClose?: () => void`), and `Debug` prints it as `undefined`.
+
+A file can name a symbol that it declares or imports as a `const`, and the well-known ones such as `Symbol.toStringTag`. A key declared in a `.d.ts`, such as Immer's `immerable`, counts when a class gives the field a value (`[immerable] = true`). If the constant has a name that the generated code uses itself, such as `a` or `value`, the error says to rename it.
+
+A brand is accepted, because it holds nothing: a symbol-keyed field with one possible value (`readonly [brand]: "UserId"`, or an object of such values, `readonly [brand]: { readonly UserId: true }`), also an optional one when its key is a `declare const` in your own source. In a union, the rule applies only where the derive reads the members' fields: `TypeGuard` checks only the tag, so it accepts them all.
+
+Write the instance by hand for such a type, with `/** @impl Eq<T> */`, and leave out the part that doesn't matter.
 
 ## Operator Overloading
 
