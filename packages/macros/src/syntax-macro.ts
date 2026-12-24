@@ -26,20 +26,28 @@
  * ```typescript
  * import { defineSyntaxMacro } from "typesugar";
  *
- * defineSyntaxMacro("unless", {
- *   pattern: "unless($cond:expr, $then:expr, $else:expr)",
- *   expand: "!($cond) ? $then : $else",
- * });
+ * defineSyntaxMacro(
+ *   "unless",
+ *   {
+ *     pattern: "unless($cond:expr, $then:expr, $else:expr)",
+ *     expand: "!($cond) ? $then : $else",
+ *   },
+ *   "my-macros" // the package that exports it
+ * );
  *
  * // Multiple arms, tried in order
- * defineSyntaxMacro("dbg", {
- *   arms: [
- *     {
- *       pattern: "dbg($e:expr)",
- *       expand: "((__dbg_value) => (console.log(`[$e] =`, __dbg_value), __dbg_value))($e)",
- *     },
- *   ],
- * });
+ * defineSyntaxMacro(
+ *   "dbg",
+ *   {
+ *     arms: [
+ *       {
+ *         pattern: "dbg($e:expr)",
+ *         expand: "((__dbg_value) => (console.log(`[$e] =`, __dbg_value), __dbg_value))($e)",
+ *       },
+ *     ],
+ *   },
+ *   "my-macros"
+ * );
  * ```
  */
 
@@ -573,7 +581,7 @@ export function defineSyntaxMacro(
  *
  * @example
  * ```typescript
- * defineRewrite("todo", "$msg:expr", "(() => { throw new Error($msg) })()");
+ * defineRewrite("todo", "$msg:expr", "(() => { throw new Error($msg) })()", "my-macros");
  * // Usage: todo("implement this") → (() => { throw new Error("implement this") })()
  * ```
  */

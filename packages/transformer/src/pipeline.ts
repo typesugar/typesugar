@@ -29,6 +29,7 @@ import {
   assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   forEachDescendant,
+  TS9704,
   TS9705,
   TS9224,
   isInOptedOutScope,
@@ -546,18 +547,17 @@ export function macroTransformerFactory(
       // would otherwise leave its calls unexpanded with no trace, so each
       // one becomes a warning on the import (docs review 2026-10).
       for (const w of loadMacroPackagesFromFile(sourceFile, verbose)) {
-        const { descriptor, message, node } = w;
-        const start = node.getStart(sourceFile);
+        const start = w.node.getStart(sourceFile);
         const warning: ts.Diagnostic = {
           file: sourceFile,
           start,
-          length: node.end - start,
-          messageText: `[typesugar] ${message}`,
+          length: w.node.end - start,
+          messageText: `[typesugar] ${w.message}`,
           category: ts.DiagnosticCategory.Warning,
-          code: descriptor.code,
+          code: TS9704.code,
           source: "typesugar",
         };
-        attachDiagnosticData(warning, diagnosticDataFromDescriptor(descriptor, { message }));
+        attachDiagnosticData(warning, diagnosticDataFromDescriptor(TS9704, { message: w.message }));
         (
           context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
         ).addDiagnostic?.(warning);

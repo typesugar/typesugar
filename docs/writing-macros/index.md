@@ -194,8 +194,8 @@ Common fields on every definition:
 - `module` / `exportName`: the package that exports the macro's placeholder, and the name it
   exports it by when that isn't `name`. The macro expands only where the user imports the
   placeholder from that package (or from a barrel that re-exports it). Without a `module` it
-  expands for that name from any package, so the build warns about it
-  ([TS9707](../errors/TS9707.md)).
+  expands for that name from any package, so typesugar prints a warning when it loads your
+  package ([TS9707](../errors/TS9707.md)).
 - `expandAfter`: names of macros that must expand first on the same declaration.
 - `description`: shown in tooling.
 

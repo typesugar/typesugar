@@ -5,11 +5,11 @@
  * `derive`, so a custom decorator of that name is never taken over. The JSDoc
  * form is a comment; it applies to a derivable `X` only when the file binds
  * `X` itself — an import of it (named, default or `import X = require(...)`,
- * type-only included) or a top-level declaration of it — or, for a derive
- * macro that says a `module` and no `exportName`, when the file imports that
- * module: such a macro may have no export to import. So another tool's
- * `@derive` tag, or one in a file that asked typesugar for nothing, is left
- * alone (PEP-052: "derivables are imported too").
+ * type-only included) or a top-level declaration of it — or imports the derive
+ * macro of that name from its `module`: by its `exportName`, or in any form
+ * where the macro says none, as it may have no export to import. So another
+ * tool's `@derive` tag, or one in a file that asked typesugar for nothing, is
+ * left alone (PEP-052: "derivables are imported too").
  *
  * Every reader of the tag goes through {@link appliedDeriveTagNames} — the
  * derive's expansion, instance scanning, operator/method sugar, the derive
@@ -58,27 +58,40 @@ function boundNames(sourceFile: ts.SourceFile): ReadonlySet<string> {
   return names;
 }
 
-/** Does `sourceFile` import `moduleName` (or a subpath of it) in any form? */
-export function fileImportsModule(sourceFile: ts.SourceFile, moduleName: string): boolean {
-  return sourceFile.statements.some(
-    (stmt) =>
-      ts.isImportDeclaration(stmt) &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      (stmt.moduleSpecifier.text === moduleName ||
-        stmt.moduleSpecifier.text.startsWith(moduleName + "/"))
-  );
+/**
+ * Does `sourceFile` import `moduleName` (or a subpath of it) in any form? With `exportName`,
+ * only a named import of that counts.
+ */
+export function fileImportsModule(
+  sourceFile: ts.SourceFile,
+  moduleName: string,
+  exportName?: string
+): boolean {
+  return sourceFile.statements.some((stmt) => {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) return false;
+    const { text } = stmt.moduleSpecifier;
+    if (text !== moduleName && !text.startsWith(moduleName + "/")) return false;
+    if (exportName === undefined) return true;
+    const bindings = stmt.importClause?.namedBindings;
+    return (
+      !!bindings &&
+      ts.isNamedImports(bindings) &&
+      bindings.elements.some((e) => (e.propertyName ?? e.name).text === exportName)
+    );
+  });
 }
 
 /** Does a JSDoc `@derive` of `name` apply in `sourceFile`? */
 export function isJSDocDeriveActive(sourceFile: ts.SourceFile, name: string): boolean {
   if (sourceFile.isDeclarationFile) return true;
   if (boundNames(sourceFile).has(name)) return true;
-  // A derive macro that doesn't say it has an export: its package's import.
-  // A side-effect-free registry read (no ambiguity warning for a probe).
+  // By the macro's export, if that has another name (`HShape`, exported as
+  // `HShapeDerive`); a macro that doesn't say it has an export, by any import
+  // of its package. A side-effect-free registry read (no ambiguity warning).
   for (const macroName of [name, `${name}TC`]) {
     for (const macro of globalRegistry.getCandidates(macroName, "derive")) {
-      if (macro.module && macro.exportName === undefined) {
-        if (fileImportsModule(sourceFile, macro.module)) return true;
+      if (macro.module && fileImportsModule(sourceFile, macro.module, macro.exportName)) {
+        return true;
       }
     }
   }

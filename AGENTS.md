@@ -257,8 +257,8 @@ If you add a new `@typesugar/*` package with runtime exports:
 | Mark function as extension     | `/** @extension */` on a function, `const` object or namespace           | `packages/macros/src/extension.ts`                        |
 | Extract type metadata (derive) | `extractTypeInfo(ctx, node)`                                             | `packages/transformer-core/src/macro-helpers.ts`          |
 | Detect discriminated unions    | `tryExtractSumType(ctx, target)`                                         | `packages/macros/src/typeclass.ts`                        |
-| Define pattern-based macro     | `defineSyntaxMacro(name, options)`                                       | `packages/macros/src/syntax-macro.ts`                     |
-| Define custom derive (simple)  | `defineCustomDerive(name, callback)`                                     | `packages/macros/src/custom-derive.ts`                    |
+| Define pattern-based macro     | `defineSyntaxMacro(name, options, module)`                               | `packages/macros/src/syntax-macro.ts`                     |
+| Define custom derive (simple)  | `defineCustomDerive(name, callback, { module })`                         | `packages/macros/src/custom-derive.ts`                    |
 | Chain macro transformations    | `pipeline(name).pipe(...).build()`                                       | `packages/core/src/pipeline.ts`                           |
 | Read config values             | `config.get(path)`, `config.evaluate(condition)`                         | `packages/core/src/config.ts`                             |
 | Include file at compile time   | `includeStr()`, `includeJson()`                                          | `packages/macros/src/include.ts`                          |
