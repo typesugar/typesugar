@@ -471,10 +471,7 @@ export const testCasesAttribute = defineAttributeMacro({
     }
 
     if (args.length !== 1 || !ts.isArrayLiteralExpression(args[0])) {
-      ctx.reportError(
-        decorator,
-        "@testCases expects a single array argument of test case objects"
-      );
+      ctx.reportError(decorator, "@testCases expects a single array argument of test case objects");
       return target;
     }
 
