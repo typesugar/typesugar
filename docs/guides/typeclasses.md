@@ -333,7 +333,7 @@ export const cloneFeature = (() => {
   for `geometry`. A field with no instance that can't be derived is an error at
   the `derived` line that names the field and its type
   ([TS9107](/errors/TS9107)): `derived<Eq<Feature>>()` needs an `Eq` for
-  `GeoJsonProperties` in scope.
+  `Geometry` and one for `GeoJsonProperties` in scope.
 - **Every typeclass `@derive` supports**: `Eq`, `Ord`, `Clone`, `Debug`,
   `Hash`, `Default`, `Json`, `TypeGuard`, `Show`, `Semigroup`, `Monoid`.
 - **Concrete types only.** `derived<Clone<Feature<Point>>>()` is one instance

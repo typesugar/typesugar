@@ -30,7 +30,7 @@
  * - `match()` — zero-cost pattern matching with exhaustiveness checking
  *   (fluent `.case(...).if(...).then(...).else(...)` chains, or a handler
  *   object `match(value, { ... })`)
- * - `let:` / `yield:` and `par:` / `yield:` — do-notation for monadic types
+ * - `seq:` / `yield:` and `par:` / `yield:` — do-notation for monadic types
  *
  * @example
  * ```ts
@@ -73,7 +73,7 @@ export * from "./extensions";
 // Data types
 export * from "./data";
 
-// Macros (let:/yield:, par:/yield:, match).
+// Macros (seq:/yield:, par:/yield:, match).
 //
 // PEP-050 Case-1: the macro *definitions* live in the `./macros` entry (which
 // imports `typescript`) and are loaded by the transformer at build time — they

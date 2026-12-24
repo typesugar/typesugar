@@ -32,6 +32,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
+import { createRequire } from "module";
 import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
@@ -821,6 +822,35 @@ describe("each project's pipeline keeps its own config", () => {
     expect(messagesWhen(["acme-dep"])).toBe("");
     expect(messagesWhen([])).toContain("acme-dep");
     expect(messagesWhen(["acme-dep"])).toBe("");
+  });
+
+  it.each([
+    ["one that doesn't load", `throw new Error("broken");\n`, "broken"],
+    [
+      "one whose macro doesn't say its module",
+      macrosJs("acme-dep", "x").replace(/module: "acme-dep", /, ""),
+      "has no `module`",
+    ],
+  ])("the disk cache keeps nothing that is said of a macro package: %s", (_which, js, says) => {
+    write("tsconfig.json", TSCONFIG);
+    write(".typesugarrc.json", { security: { allowedMacroPackages: ["acme-dep"] } });
+    const file = write("src/use.ts", `import { x } from "acme-dep";\nexport const y = x;\n`);
+    const messagesWith = (entry: string) => {
+      macroPackage("node_modules/acme-dep", "acme-dep", entry);
+      // As in a new process.
+      const { cache } = createRequire(import.meta.url);
+      for (const loaded of Object.keys(cache)) {
+        if (loaded.startsWith(root)) delete cache[loaded];
+      }
+      resetLoadedPackages();
+      const diskCache = path.join(root, "cache");
+      const pipeline = createPipeline(path.join(root, "tsconfig.json"), { diskCache });
+      const { diagnostics } = pipeline.transform(file);
+      pipeline.cleanup();
+      return diagnostics.map((d) => d.message).join("\n");
+    };
+    expect(messagesWith(js)).toContain(says);
+    expect(messagesWith(macrosJs("acme-dep", "x"))).toBe("");
   });
 
   it.each([true, false])(

@@ -22,6 +22,7 @@ import {
 } from "@typesugar/core";
 import { createMacroErrorStatement } from "./transformer-utils.js";
 import { expandDeriveDecorator, functionsFirst } from "./macro-helpers.js";
+import { reportRenamedMacro } from "./retired-names.js";
 
 /** One attribute-macro use: a decorator, or a JSDoc tag. */
 export interface AttributeSource {
@@ -76,6 +77,8 @@ export interface AttributeExpansion {
   visitExtras: Set<ts.Statement>;
   /** Sources left as written: no macro, opted out, refused, failed, or no change. */
   unhandled: AttributeSource[];
+  /** The sources that ran, and those that didn't have to: `@cfgAttr` removed the declaration. */
+  expanded: AttributeSource[];
   /** Whether anything was expanded or reported as handled. */
   transformed: boolean;
   /** Whether the macro of the contract block ran, as `block` or as a source. */
@@ -107,15 +110,18 @@ export function expandAttributeSources(
   const extras: ts.Statement[] = [];
   const visitExtras = new Set<ts.Statement>();
   const unhandled: AttributeSource[] = [];
+  const expanded: AttributeSource[] = [];
   let transformed = false;
 
-  for (const source of sortSourcesByDependency(all, (s) => s.macro?.expandAfter)) {
+  const sorted = sortSourcesByDependency(all, (s) => s.macro?.expandAfter);
+  for (const [i, source] of sorted.entries()) {
     const { macroName, macro, args } = source;
 
     if (source.isDerive) {
       // @derive(Eq, Clone, ...) is handled here: no attribute macro named
       // "derive" exists to look up (PEP-032 deleted it); individual derives
-      // are registered under globalRegistry.getDerive.
+      // are registered under globalRegistry.getDerive. `@deriving(...)` is its
+      // retired name.
       if (
         isInOptedOutScope(ctx.sourceFile, source.optOutAt, globalResolutionScope, "derive") ||
         (source.prose && !isTypeDeclaration(declaration))
@@ -124,8 +130,7 @@ export function expandAttributeSources(
         continue;
       }
       if (macroName === "deriving") {
-        const replacement = "use @derive(...) (identical behaviour)";
-        ctx.reportWarning(source.decorator, `@deriving is deprecated: ${replacement}`);
+        reportRenamedMacro(ctx, source.reportAt, "deriving", "derive", true);
       }
       const derives = expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args);
       if (derives) {
@@ -138,8 +143,12 @@ export function expandAttributeSources(
       // TypeScript on an interface or type alias and would be an undefined
       // decorator on a class. On anything else expandDeriveDecorator reported
       // TS9102 and the source stays.
-      if (derives || isTypeDeclaration(declaration)) transformed = true;
-      else unhandled.push(source);
+      if (derives || isTypeDeclaration(declaration)) {
+        transformed = true;
+        expanded.push(source);
+      } else {
+        unhandled.push(source);
+      }
       continue;
     }
 
@@ -155,6 +164,8 @@ export function expandAttributeSources(
       continue;
     }
 
+    if (macro.renamedTo)
+      reportRenamedMacro(ctx, source.reportAt, macro.name, macro.renamedTo, true);
     if (verbose) console.log(`[typesugar] Expanding attribute macro: @${macroName}`);
     try {
       const result = ctx.hygiene.withScope(() =>
@@ -175,10 +186,12 @@ export function expandAttributeSources(
         current = result;
       }
       transformed = true;
+      expanded.push(source);
       hooks.recordExpansion?.(macroName, current);
       // `@cfgAttr` removed the declaration, and what other macros add to it goes too.
       if (!Array.isArray(result) && ts.isEmptyStatement(result)) {
         extras.length = 0;
+        expanded.push(...sorted.slice(i + 1).filter((s) => s.isDerive || s.macro));
         break;
       }
     } catch (error) {
@@ -200,7 +213,7 @@ export function expandAttributeSources(
   }
 
   const ranBlock = !!block && !all.some((s) => s.macro === block.macro && unhandled.includes(s));
-  return { target: current, extras, visitExtras, unhandled, transformed, ranBlock };
+  return { target: current, extras, visitExtras, unhandled, expanded, transformed, ranBlock };
 }
 
 /**

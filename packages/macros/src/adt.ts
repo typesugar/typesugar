@@ -889,6 +889,7 @@ export const adtAttribute: AttributeMacro = defineAttributeMacro({
   cacheable: false,
   description: "Declare an ADT (Algebraic Data Type) with auto-tag injection and type guards",
   validTargets: ["type"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,

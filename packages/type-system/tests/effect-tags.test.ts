@@ -25,6 +25,10 @@ describe("@effect as a JSDoc tag", () => {
     ],
     ["a callee below", `/** @pure */\nfunction f() { log("x"); }\n${log}`],
     [
+      "a callee decorated under another name",
+      `import { effect as doing } from "@typesugar/type-system";\n@doing("io") function log() {}\n/** @pure */\nfunction f() { log(); }`,
+    ],
+    [
       "a method",
       `class L {\n/** @effect("io") */\nlog() {}\n}\n/** @pure */\nfunction f(l: L) { l.log(); }`,
     ],
@@ -32,6 +36,18 @@ describe("@effect as a JSDoc tag", () => {
     expect(errorsOf(source)).toEqual([
       expect.stringMatching(/@pure function 'f' cannot call @effect\("io"\) function 'log'/),
     ]);
+  });
+
+  it("isn't another decorator called `effect`", () => {
+    const { diagnostics } = transformCode(
+      `import { pure } from "@typesugar/type-system";
+const effect = (..._: string[]): any => {};
+class L { @effect("io") log() {} }
+/** @pure */
+function f(l: L) { l.log(); }\n`,
+      { fileName: `/virtual/effect-tags-${counter++}.ts` }
+    );
+    expect(diagnostics.map((d) => d.message)).toEqual([]);
   });
 
   it.each([

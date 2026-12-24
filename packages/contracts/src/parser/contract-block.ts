@@ -1,11 +1,9 @@
 /**
  * Contract Block Parser
  *
- * Parses `requires:` and `ensures:` labeled blocks from a function body
- * when decorated with @contract.
+ * Parses the `requires:` and `ensures:` labeled blocks of a function body.
  *
  * ```typescript
- * @contract
  * function withdraw(account: Account, amount: Positive): Balance {
  *   requires: {
  *     account.balance >= amount;

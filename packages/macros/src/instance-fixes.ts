@@ -14,16 +14,19 @@ import * as ts from "typescript";
 import {
   addDeriveEdit,
   importEdit,
+  importSpecifierOf,
   indentAt,
   isSyntheticNode,
   newLineOf,
   printFixNode,
+  removeImportEdit,
   replaceNodeEdit,
   resolveModuleFileName,
   resolveModuleInProgram,
   sameTypeclassRef,
   startWithAttachedComments,
   topLevelNames,
+  usesOfImport,
   type DiagnosticFix,
   type FixEdit,
   type MacroContext,
@@ -205,39 +208,13 @@ function addDeriveFix(
   };
 }
 
-/** The import specifier the identifier `id` is bound by. */
-function importSpecifierOf(ctx: MacroContext, id: ts.Identifier): ts.ImportSpecifier | undefined {
-  return ctx.typeChecker.getSymbolAtLocation(id)?.declarations?.find(ts.isImportSpecifier);
-}
-
 /** Is the import `specifier` used anywhere but at `except`? */
 function isUsedElsewhere(
   ctx: MacroContext,
   specifier: ts.ImportSpecifier,
   except: readonly ts.Node[]
 ): boolean {
-  const symbol = ctx.typeChecker.getSymbolAtLocation(specifier.name);
-  const symbolOf = (id: ts.Identifier): ts.Symbol | undefined => {
-    // `{ summon }` and `export { summon }` name a property and an export too.
-    if (ts.isShorthandPropertyAssignment(id.parent)) {
-      return ctx.typeChecker.getShorthandAssignmentValueSymbol(id.parent);
-    }
-    if (ts.isExportSpecifier(id.parent) && !id.parent.parent.parent.moduleSpecifier) {
-      return ctx.typeChecker.getExportSpecifierLocalTargetSymbol(id.parent);
-    }
-    return ctx.typeChecker.getSymbolAtLocation(id);
-  };
-  let used = false;
-  const visit = (n: ts.Node): void => {
-    if (used || n === specifier || except.includes(n)) return;
-    if (ts.isIdentifier(n) && n.text === specifier.name.text && symbolOf(n) === symbol) {
-      used = true;
-      return;
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(ctx.sourceFile);
-  return used;
+  return usesOfImport(ctx, specifier).some((use) => !except.includes(use));
 }
 
 /**
@@ -258,7 +235,7 @@ function derivedCallee(
     const summoned = named.elements.some((e) => (e.propertyName ?? e.name).text === "summon");
     const module = stmt.moduleSpecifier.text;
     if (el && (summoned || module === "typesugar" || module === "@typesugar/macros")) {
-      const removed = unused && removeSpecifierEdit(sf, unused);
+      const removed = unused && removeImportEdit(sf, unused);
       return { name: el.name.text, edits: removed ? [removed] : [] };
     }
   }
@@ -270,35 +247,6 @@ function derivedCallee(
   if (!resolveModuleFileName(ctx.program, "typesugar", sf)) return undefined;
   const edit = importEdit(sf, "typesugar", [{ name: "derived" }]);
   return edit && { name: "derived", edits: [edit] };
-}
-
-/** Remove one name of an import; undefined when a comment would go with it. */
-function removeSpecifierEdit(
-  sf: ts.SourceFile,
-  specifier: ts.ImportSpecifier
-): FixEdit | undefined {
-  const { elements } = specifier.parent;
-  const clause = specifier.parent.parent;
-  const i = elements.indexOf(specifier);
-  const file = sf.fileName;
-  const hasComment = (from: number, to: number): boolean =>
-    sf.text.slice(from, to).replace(",", "").trim() !== "";
-  if (elements.length === 1) {
-    if (clause.name) return undefined;
-    const start = clause.parent.getStart(sf);
-    let end = clause.parent.end;
-    if (sf.text[end] === "\r") end++;
-    if (sf.text[end] === "\n") end++;
-    return { file, start, end, newText: "" };
-  }
-  if (i < elements.length - 1) {
-    const end = elements[i + 1].getStart(sf);
-    if (hasComment(specifier.end, end)) return undefined;
-    return { file, start: specifier.getStart(sf), end, newText: "" };
-  }
-  const start = elements[i - 1].end;
-  if (hasComment(start, specifier.getStart(sf))) return undefined;
-  return { file, start, end: specifier.end, newText: "" };
 }
 
 /** A TS9009 fix of one file, whose edits depend on the file's other ones. */

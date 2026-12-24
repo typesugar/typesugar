@@ -26,29 +26,29 @@
  *
  * @example
  * ```typescript
- * @pure
+ * /** @pure *\/
  * function add(a: number, b: number): number {
  *   return a + b;  // OK: no effects
  * }
  *
- * @effect("io")
+ * /** @effect("io") *\/
  * function readFile(path: string): string {
  *   return fs.readFileSync(path, "utf-8");
  * }
  *
- * @effect("async")
+ * /** @effect("async") *\/
  * async function fetchData(url: string): Promise<string> {
  *   const res = await fetch(url);
  *   return res.text();
  * }
  *
- * @pure
+ * /** @pure *\/
  * function process(data: string): number {
  *   readFile("config.json");  // Compile error! Pure function calling @effect("io")
  *   return data.length;
  * }
  *
- * @effect("io", "async")
+ * /** @effect("io", "async") *\/
  * async function loadAndProcess(path: string): Promise<number> {
  *   const data = readFile(path);   // OK: we declared "io"
  *   const extra = await fetchData("http://example.com"); // OK: we declared "async"
@@ -88,18 +88,7 @@ export type EffectKind = (typeof BUILT_IN_EFFECTS)[number] | string; // Custom e
 /**
  * Effect annotation for a function.
  *
- * This is a plain data interface. Consumers who want Show/Eq instances
- * can use `@deriving(Show, Eq)` from `@typesugar/typeclass` on their own types.
- *
- * @example
- * ```typescript
- * import { deriving } from "@typesugar/typeclass";
- * import type { EffectAnnotation } from "@typesugar/type-system";
- *
- * // Create a type alias and derive instances
- * @deriving(Show, Eq)
- * interface MyEffectAnnotation extends EffectAnnotation {}
- * ```
+ * A plain data interface, without typeclass instances.
  */
 export interface EffectAnnotation {
   /** The function name */

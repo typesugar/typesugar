@@ -243,7 +243,7 @@ If you add a new `@typesugar/*` package with runtime exports:
 | Inline a method body           | `inlineMethod(ctx, method, callArgs)`                                    | `packages/macros/src/specialize.ts`                       |
 | Define an expression macro     | `defineExpressionMacro({ name, module, expand })` (returns it)           | `packages/core/src/registry.ts`                           |
 | Define an attribute macro      | `defineAttributeMacro({ name, module, validTargets, expand })`           | `packages/core/src/registry.ts`                           |
-| Define a derive macro          | `defineDeriveMacro({ name, expand })`                                    | `packages/core/src/registry.ts`                           |
+| Define a derive macro          | `defineDeriveMacro({ name, module, expand })`                            | `packages/core/src/registry.ts`                           |
 | Register macros                | `globalRegistry.register(m)`, `registerMacros(globalRegistry, ...ms)`    | `packages/core/src/registry.ts`                           |
 | Build AST nodes                | `ctx.factory.create*` (`ts.factory`)                                     | TypeScript API                                            |
 | Create AST from code string    | `ctx.parseExpression(code)` — exception list only, see CLAUDE.md         | `packages/core/src/context.ts`                            |
@@ -257,9 +257,9 @@ If you add a new `@typesugar/*` package with runtime exports:
 | Mark function as extension     | `/** @extension */` on a function, `const` object or namespace           | `packages/macros/src/extension.ts`                        |
 | Extract type metadata (derive) | `extractTypeInfo(ctx, node)`                                             | `packages/transformer-core/src/macro-helpers.ts`          |
 | Detect discriminated unions    | `tryExtractSumType(ctx, target)`                                         | `packages/macros/src/typeclass.ts`                        |
-| Define pattern-based macro     | `defineSyntaxMacro(name, options)`                                       | `packages/macros/src/syntax-macro.ts`                     |
-| Define custom derive (simple)  | `defineCustomDerive(name, callback)`                                     | `packages/macros/src/custom-derive.ts`                    |
-| Chain macro transformations    | `pipeline(name).pipe(...).build()`                                       | `packages/core/src/pipeline.ts`                           |
+| Define pattern-based macro     | `defineSyntaxMacro(name, options, module)`                               | `packages/macros/src/syntax-macro.ts`                     |
+| Define custom derive (simple)  | `defineCustomDerive(name, callback, { module })`                         | `packages/macros/src/custom-derive.ts`                    |
+| Chain macro transformations    | `pipeline(name, module).pipe(...).build()`                               | `packages/core/src/pipeline.ts`                           |
 | Read config values             | `config.get(path)`, `config.evaluate(condition)`                         | `packages/core/src/config.ts`                             |
 | Include file at compile time   | `includeStr()`, `includeJson()`                                          | `packages/macros/src/include.ts`                          |
 | Assert at compile time         | `staticAssert(cond, msg)`                                                | `packages/macros/src/static-assert.ts`                    |

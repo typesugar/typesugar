@@ -34,6 +34,7 @@ import {
 
 import { constStatement, dataToExpression, iife, propertyName, runtimeRef } from "./codegen.js";
 import { ArbitraryDerive } from "./arbitrary.js";
+import { reportMockDecorator, reportTestCasesDecorator } from "./retired.js";
 
 export { ArbitraryDerive };
 
@@ -454,12 +455,13 @@ export const testCasesAttribute = defineAttributeMacro({
   module: "@typesugar/testing",
   description: "Expand a single test function into multiple parameterized test cases",
   validTargets: ["function"] as AttributeTarget[],
+  form: "retired",
   // Each case is a copy of the body, with the checks of its `requires:` block.
   expandAfter: ["contract"],
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
@@ -469,10 +471,7 @@ export const testCasesAttribute = defineAttributeMacro({
     }
 
     if (args.length !== 1 || !ts.isArrayLiteralExpression(args[0])) {
-      ctx.reportError(
-        _decorator,
-        "@testCases expects a single array argument of test case objects"
-      );
+      ctx.reportError(decorator, "@testCases expects a single array argument of test case objects");
       return target;
     }
 
@@ -486,6 +485,7 @@ export const testCasesAttribute = defineAttributeMacro({
       ctx.reportError(target, "@testCases: function must have a body");
       return target;
     }
+    reportTestCasesDecorator(ctx, decorator, target, casesArray);
 
     // The generated code reuses the original AST nodes, so macros inside the
     // body or the case values are still expanded.
@@ -1026,7 +1026,8 @@ function createMockObjectCall(
 
 /**
  * `@mock` decorator that generates a mock implementation from an interface
- * or class declaration. The mock tracks all method calls and allows stubbing
+ * or class declaration: a retired form (TS9232), for which `mock<T>()` is
+ * written. The mock tracks all method calls and allows stubbing
  * return values.
  *
  * @example
@@ -1052,10 +1053,11 @@ export const mockAttribute = defineAttributeMacro({
   description:
     "Generate a mock implementation from an interface or class with call tracking and stubbing support",
   validTargets: ["interface", "class"] as AttributeTarget[],
+  form: "retired",
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
@@ -1086,6 +1088,7 @@ export const mockAttribute = defineAttributeMacro({
     if (args.length > 0 && ts.isStringLiteral(args[0])) {
       mockVarName = args[0].text;
     }
+    reportMockDecorator(ctx, decorator, target, mockVarName);
 
     return [
       target,

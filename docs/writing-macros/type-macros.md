@@ -18,6 +18,7 @@ import * as ts from "typescript";
 globalRegistry.register(
   defineTypeMacro({
     name: "MyType",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       // typeRef: the MyType<...> reference; args: its type arguments
       // Return a new type node
@@ -45,6 +46,7 @@ replace every use of that name in files where it is registered.
 globalRegistry.register(
   defineTypeMacro({
     name: "Nullable",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (args.length === 0) {
         ctx.reportError(typeRef, "Nullable requires a type argument");
@@ -65,7 +67,7 @@ globalRegistry.register(
 Usage:
 
 ```typescript
-import type { Nullable } from "./macros"; // export type Nullable<T> = T | null | undefined;
+import type { Nullable } from "my-macros"; // export type Nullable<T> = T | null | undefined;
 
 type MaybeString = Nullable<string>;
 // Expands to: type MaybeString = string | null | undefined;
@@ -77,6 +79,7 @@ type MaybeString = Nullable<string>;
 globalRegistry.register(
   defineTypeMacro({
     name: "OneOf",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (args.length === 0) return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.NeverKeyword);
       return ctx.factory.createUnionTypeNode([...args]);
@@ -94,6 +97,7 @@ globalRegistry.register(
 globalRegistry.register(
   defineTypeMacro({
     name: "AllOf",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (args.length === 0) return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword);
       return ctx.factory.createIntersectionTypeNode([...args]);
@@ -113,6 +117,7 @@ Generate object type literals:
 globalRegistry.register(
   defineTypeMacro({
     name: "WithId",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (args.length === 0) {
         ctx.reportError(typeRef, "WithId requires a type argument");
@@ -147,6 +152,7 @@ Create mapped types programmatically:
 globalRegistry.register(
   defineTypeMacro({
     name: "Frozen",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (!args[0]) return typeRef;
       const f = ctx.factory;
@@ -179,6 +185,7 @@ Generate conditional types:
 globalRegistry.register(
   defineTypeMacro({
     name: "UnwrapPromise",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (!args[0]) return typeRef;
       const f = ctx.factory;
@@ -205,6 +212,7 @@ globalRegistry.register(
 globalRegistry.register(
   defineTypeMacro({
     name: "Pair",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (args.length < 2) {
         ctx.reportError(typeRef, "Pair requires two type arguments");
@@ -225,6 +233,7 @@ globalRegistry.register(
 globalRegistry.register(
   defineTypeMacro({
     name: "Handler",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (!args[0]) return typeRef;
       const f = ctx.factory;
@@ -248,6 +257,7 @@ globalRegistry.register(
 globalRegistry.register(
   defineTypeMacro({
     name: "RequiredArgs",
+    module: "my-macros",
     expand(ctx, typeRef, args) {
       if (args.length < 2) {
         ctx.reportError(typeRef, "RequiredArgs requires exactly 2 type arguments");

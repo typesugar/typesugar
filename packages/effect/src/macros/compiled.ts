@@ -12,7 +12,7 @@
  *
  * Input:
  * ```typescript
- * @compiled
+ * /** @compiled *\/
  * const createUser = (user: UserCreate) =>
  *   Effect.gen(function*() {
  *     const account = yield* accountRepo.insert(Account.make({}))
@@ -324,6 +324,7 @@ export const compiledAttribute = defineAttributeMacro({
   module: "@typesugar/effect",
   description: "Compile Effect.gen to direct flatMap chains for zero-cost abstraction",
   validTargets: ["property", "function"],
+  form: "tag",
   expandsTaggedMembers: true,
 
   expand(ctx, decorator, target) {

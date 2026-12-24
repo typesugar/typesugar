@@ -14,7 +14,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode } from "./ast-utils.js";
+import { isJSDocTagAtLineStart, isSyntheticNode } from "./ast-utils.js";
 import type { DiagnosticDescriptor, RichDiagnostic } from "./diagnostics.js";
 
 /** Replace `[start, end)` of `file` with `newText`; an insertion has `start === end`. */
@@ -341,9 +341,9 @@ export function importEdit(
   return { file, start: at, end: at, newText: printed + gap };
 }
 
-/** The end of `stmt`, with the comments that follow it on its line. */
-function endWithTrailingComments(sourceFile: ts.SourceFile, stmt: ts.Statement): number {
-  return ts.getTrailingCommentRanges(sourceFile.text, stmt.end)?.at(-1)?.end ?? stmt.end;
+/** The end of a node, with the comments that follow it on its line. */
+function endWithTrailingComments(sourceFile: ts.SourceFile, { end }: ts.Node): number {
+  return ts.getTrailingCommentRanges(sourceFile.text, end)?.at(-1)?.end ?? end;
 }
 
 /** `"use strict"`, `"use client"`: a string alone in a statement. */
@@ -390,7 +390,9 @@ export function startWithAttachedComments(sourceFile: ts.SourceFile, stmt: ts.St
  * The edit that puts the tag lines `tags` (such as `@derive(Eq)`) in the JSDoc
  * of `node`: lines of its last JSDoc comment, or a new comment at `at` (by
  * default, the start of the node). Undefined when a tag can't be written in a
- * comment.
+ * comment, or would be in an example that the comment ends with, or a new
+ * comment would follow something on its line: TypeScript doesn't take that for
+ * the JSDoc of `node`.
  */
 export function jsDocTagEdit(
   sourceFile: ts.SourceFile,
@@ -399,19 +401,57 @@ export function jsDocTagEdit(
   at: number = node.getStart(sourceFile)
 ): FixEdit | undefined {
   if (tags.length === 0 || tags.some((t) => t.includes("*/") || t.includes("\n"))) return undefined;
+  const edit = tagLinesEdit(sourceFile, node, tags, at);
+  return edit && readsTags(sourceFile, node, edit, tags) ? edit : undefined;
+}
+
+/** Are `tags` read as tags in the comment that `edit` makes, and not as part of an example? */
+function readsTags(
+  { text }: ts.SourceFile,
+  node: ts.Node,
+  { start, end, newText }: FixEdit,
+  tags: readonly string[]
+): boolean {
+  const from = lastJSDoc(node)?.pos ?? start;
+  const to = lastJSDoc(node)?.end ?? end;
+  const comment = text.slice(from, start) + newText + text.slice(end, to);
+  const probe = ts.createSourceFile("a.ts", `${comment}\nlet x;`, ts.ScriptTarget.Latest, true);
+  const read = ts.getJSDocTags(probe.statements[0]).filter(isJSDocTagAtLineStart);
+  return tags.every((t) => read.some((r) => r.pos >= start - from && comment.startsWith(t, r.pos)));
+}
+
+/** The comment that TypeScript reads as the JSDoc of `node`: its last one. */
+function lastJSDoc(node: ts.Node): ts.JSDoc | undefined {
+  const doc = ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc).at(-1);
+  return doc?.parent === node ? doc : undefined;
+}
+
+function tagLinesEdit(
+  sourceFile: ts.SourceFile,
+  node: ts.Node,
+  tags: readonly string[],
+  at: number
+): FixEdit | undefined {
   const file = sourceFile.fileName;
   const nl = newLineOf(sourceFile);
   const indent = indentAt(sourceFile, at);
   const lines = tags.map((t) => `${nl}${indent} * ${t}`).join("");
-  const docs = ts.getJSDocCommentsAndTags(node).filter(ts.isJSDoc);
-  const doc = docs[docs.length - 1];
-  if (!doc || doc.parent !== node) {
+  const doc = lastJSDoc(node);
+  if (!doc) {
+    const line = sourceFile.text.lastIndexOf("\n", at - 1) + 1;
+    if (sourceFile.text.slice(line, at).trim()) return undefined;
     const comment = tags.length === 1 ? `/** ${tags[0]} */` : `/**${lines}${nl}${indent} */`;
     return { file, start: at, end: at, newText: `${comment}${nl}${indent}` };
   }
-  // Before the closing `*/`, replacing only the whitespace in front of it.
   const text = sourceFile.text;
   const close = doc.end - 2;
+  const content = text.slice(doc.pos + 3, close).trim();
+  if (content && !text.slice(doc.pos, close).includes("\n")) {
+    // `/** Text. */`: the text gets a line of its own, too.
+    const newText = `${nl}${indent} * ${content}${lines}${nl}${indent} `;
+    return { file, start: doc.pos + 3, end: close, newText };
+  }
+  // Before the closing `*/`, replacing only the whitespace in front of it.
   let contentEnd = close;
   while (contentEnd > doc.pos + 3 && /\s/.test(text[contentEnd - 1])) contentEnd--;
   return {
@@ -456,6 +496,236 @@ export function addDeriveEdit(
     return { file, start: close, end: close, newText: separator + name };
   }
   return jsDocTagEdit(sourceFile, node, [`@derive(${name})`]);
+}
+
+/** Remove one name of an import: {@link removeCodeEdits}. Undefined when it stays. */
+export function removeImportEdit(
+  sf: ts.SourceFile,
+  specifier: ts.ImportSpecifier
+): FixEdit | undefined {
+  return removeCodeEdits(sf, [], [specifier])?.[0];
+}
+
+/**
+ * Remove `statements` ({@link removeStatementEdits}), and `names` from their
+ * imports, each import with its last name. A name stays when a comment would go
+ * with it, or apply to the next line. For code that goes together, one call:
+ * what stays next to it is worked out from all of it.
+ */
+export function removeCodeEdits(
+  sf: ts.SourceFile,
+  statements: readonly ts.Statement[],
+  names: readonly ts.ImportSpecifier[]
+): FixEdit[] | undefined {
+  const removed = new Set<ts.Node>([...statements, ...names]);
+  const edits: FixEdit[] = [];
+  for (const name of names) {
+    const { elements, parent: clause } = name.parent;
+    if (elements.some((e) => !removed.has(e))) {
+      const edit = removeNameEdit(sf, name, removed);
+      if (edit) edits.push(edit);
+    } else if (!clause.name && !losesComment(sf, clause.parent as ts.ImportDeclaration)) {
+      removed.add(clause.parent);
+    }
+  }
+  const imports = sf.statements.filter((s) => ts.isImportDeclaration(s) && removed.has(s));
+  // Without an import or export, the file's names would be global ones.
+  if (imports.length > 0 && !sf.statements.some((s) => !removed.has(s) && makesModule(s))) {
+    edits.push(replaceNodeEdit(imports.pop()!, "export {};", sf)!);
+  }
+  const all = [...statements, ...imports].sort((a, b) => a.pos - b.pos);
+  const removals = removeStatementEdits(sf, all);
+  return removals && [...edits, ...removals];
+}
+
+/** Remove `specifier` from an import that keeps a name; the names in `removed` go too. */
+function removeNameEdit(
+  sf: ts.SourceFile,
+  specifier: ts.ImportSpecifier,
+  removed: ReadonlySet<ts.Node>
+): FixEdit | undefined {
+  const { elements } = specifier.parent;
+  const i = elements.indexOf(specifier);
+  const file = sf.fileName;
+  if (hasCommentInside(sf, specifier)) return undefined;
+  if (elements.slice(i + 1).some((e) => !removed.has(e))) {
+    const end = elements[i + 1].getStart(sf);
+    if (hasText(sf, specifier.end, end)) return undefined;
+    return { file, start: specifier.getStart(sf), end, newText: "" };
+  }
+  const start = elements[i - 1].end;
+  if (hasText(sf, start, specifier.getStart(sf))) return undefined;
+  return { file, start, end: specifier.end, newText: "" };
+}
+
+/** Is there more than white space and one comma from `start` to `end`? */
+function hasText(sf: ts.SourceFile, start: number, end: number): boolean {
+  return sf.text.slice(start, end).replace(",", "").trim() !== "";
+}
+
+/** Does `stmt` make its file a module? */
+function makesModule(stmt: ts.Statement): boolean {
+  return (
+    ts.isImportDeclaration(stmt) ||
+    ts.isExportDeclaration(stmt) ||
+    ts.isExportAssignment(stmt) ||
+    (ts.isImportEqualsDeclaration(stmt) && ts.isExternalModuleReference(stmt.moduleReference)) ||
+    (ts.canHaveModifiers(stmt) &&
+      ts.getModifiers(stmt)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) === true)
+  );
+}
+
+/** Is there a comment in `node`, after its first token? */
+function hasCommentInside(sf: ts.SourceFile, node: ts.Node): boolean {
+  let found = false;
+  const visit = (n: ts.Node): void => {
+    if (found) return;
+    found = n.pos > node.pos && sf.text.slice(n.pos, n.getStart(sf)).trim() !== "";
+    n.getChildren(sf).forEach(visit);
+  };
+  visit(node);
+  return found;
+}
+
+/**
+ * The edits of one fix to one file, with those that touch made into one. Text
+ * inserted next to a removal has no certain place, and `typesugar fix` skips
+ * such a fix.
+ */
+export function joinTouchingEdits(edits: readonly FixEdit[]): FixEdit[] {
+  const joined: FixEdit[] = [];
+  for (const e of [...edits].sort((a, b) => a.start - b.start || a.end - b.end)) {
+    const last = joined.at(-1);
+    if (last?.end !== e.start) joined.push(e);
+    else joined[joined.length - 1] = { ...last, end: e.end, newText: last.newText + e.newText };
+  }
+  return joined;
+}
+
+/**
+ * Remove `statements` of one list, in source order, with their line breaks.
+ * Comments stay, before one and after one on its line. When there are blank
+ * lines on both sides, one goes. Undefined when a comment would go with a
+ * statement, or would apply to the next one instead (`// @ts-ignore`).
+ */
+export function removeStatementEdits(
+  sf: ts.SourceFile,
+  statements: readonly ts.Statement[]
+): FixEdit[] | undefined {
+  const runs: Array<{ start: number; end: number; first: ts.Statement; last: ts.Statement }> = [];
+  for (const stmt of statements) {
+    if (losesComment(sf, stmt)) return undefined;
+    const start = stmt.getStart(sf);
+    const run = runs.at(-1);
+    if (run && !sf.text.slice(run.end, start).trim())
+      Object.assign(run, { end: stmt.end, last: stmt });
+    else runs.push({ start, end: stmt.end, first: stmt, last: stmt });
+  }
+  const removed = new Set<ts.Node>(statements);
+  return runs.map(({ start, end, first, last }) => {
+    const edit = removeRunEdit(sf, start, end);
+    const list = (first.parent as Partial<ts.BlockLike>).statements ?? ts.factory.createNodeArray();
+    const before = list
+      .slice(0, list.indexOf(first))
+      .filter((s) => !removed.has(s))
+      .at(-1);
+    const after = list.slice(list.indexOf(last) + 1).find((s) => !removed.has(s));
+    // Without a semicolon of its own, the statement before would go on in the next.
+    const joins =
+      before &&
+      after &&
+      sf.text[before.end - 1] !== ";" &&
+      /[([`+\-/<]/.test(sf.text[after.getStart(sf)]);
+    return joins ? { ...edit, newText: ";" } : edit;
+  });
+}
+
+/** Would a comment go with `stmt`, or apply to the next line instead? */
+function losesComment(sf: ts.SourceFile, stmt: ts.Statement): boolean {
+  const above = sf.text.slice(stmt.getFullStart(), stmt.getStart(sf));
+  return /@ts-(ignore|expect-error)\b/.test(above) || hasCommentInside(sf, stmt);
+}
+
+/** Remove the statements from `start` to `stop`. */
+function removeRunEdit(sf: ts.SourceFile, start: number, stop: number): FixEdit {
+  const { text } = sf;
+  const after = /^[ \t]*(\r?\n)?/.exec(text.slice(stop))!;
+  const isWholeLine = /(^|\n)[ \t]*$/.test(text.slice(0, start));
+  if (!isWholeLine) {
+    const end = after[1] ? stop : stop + after[0].length;
+    return { file: sf.fileName, start, end, newText: "" };
+  }
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+  let end = stop + after[0].length;
+  const isAfterBlank = lineStart === 0 || /\n[ \t]*\r?\n$/.test(text.slice(0, lineStart));
+  const blank = /^[ \t]*\r?\n/.exec(text.slice(end));
+  if (isAfterBlank && blank) end += blank[0].length;
+  return { file: sf.fileName, start: lineStart, end, newText: "" };
+}
+
+/**
+ * Remove a tag that has no text from its JSDoc comment, and the comment with
+ * it when that says nothing else. Undefined for a tag with text.
+ */
+export function removeJsDocTagEdit(sf: ts.SourceFile, tag: ts.JSDocTag): FixEdit | undefined {
+  const { text, fileName: file } = sf;
+  const comment = tag.parent;
+  if (tag.comment || !ts.isJSDoc(comment)) return undefined;
+  if (comment.tags?.length === 1 && !comment.comment) {
+    const rest = /^[ \t]*(\r?\n)?[ \t]*/.exec(text.slice(comment.end))![0];
+    return { file, start: comment.pos, end: comment.end + rest.length, newText: "" };
+  }
+  const lineStart = text.lastIndexOf("\n", tag.pos - 1) + 1;
+  const isOwnLine =
+    lineStart > comment.pos && /^[ \t]*\*?[ \t]*$/.test(text.slice(lineStart, tag.pos));
+  const rest = /^[ \t]*(\r?\n)?/.exec(text.slice(tag.tagName.end))!;
+  if (isOwnLine && rest[1]) {
+    return { file, start: lineStart, end: tag.tagName.end + rest[0].length, newText: "" };
+  }
+  // `/** @contract @pure */`, or the last tag of a comment that closes on its line.
+  return { file, start: tag.pos, end: tag.tagName.end + rest[0].length, newText: "" };
+}
+
+/**
+ * Remove `decorator`, with the white space after it. Undefined when a comment
+ * would go with it, or would apply to the next line instead (`// @ts-ignore`),
+ * or the field before it would go on in its member.
+ */
+export function removeDecoratorEdit(
+  sf: ts.SourceFile,
+  decorator: ts.Decorator
+): FixEdit | undefined {
+  const { text, fileName: file } = sf;
+  const { parent } = decorator;
+  const above = text.slice(parent.getFullStart(), parent.getStart(sf));
+  if (/@ts-(ignore|expect-error)\b/.test(above)) return undefined;
+  const end = decorator.end + /^\s*/.exec(text.slice(decorator.end))![0].length;
+  if (/^\/[/*]/.test(text.slice(end, end + 2)) || hasCommentInside(sf, decorator)) return undefined;
+  if (/^(?:[[*(]|in\b|instanceof\b)/.test(text.slice(end)) && followsOpenField(sf, parent)) {
+    return undefined;
+  }
+  return { file, start: decorator.getStart(sf), end, newText: "" };
+}
+
+/** Is the member before `member` a field without a semicolon, `x = o`? */
+function followsOpenField(sf: ts.SourceFile, member: ts.Node): boolean {
+  const members: readonly ts.Node[] = ts.isClassLike(member.parent) ? member.parent.members : [];
+  const before = members[members.indexOf(member) - 1];
+  return !!before && ts.isPropertyDeclaration(before) && sf.text[before.end - 1] !== ";";
+}
+
+/** Add `statement` on a line of its own after `node`. */
+export function addStatementAfterEdit(
+  sf: ts.SourceFile,
+  node: ts.Node,
+  statement: ts.Statement
+): FixEdit {
+  const at = endWithTrailingComments(sf, node);
+  const line = newLineOf(sf) + indentAt(sf, node.getStart(sf));
+  const text = printFixNode(statement, sf);
+  // Not inside a template literal, where it would be part of the text.
+  const newText = line + (text.includes("`") ? text : text.replace(/\r?\n/g, line));
+  return { file: sf.fileName, start: at, end: at, newText };
 }
 
 /** The names a file binds at its top level: imports and declarations. */

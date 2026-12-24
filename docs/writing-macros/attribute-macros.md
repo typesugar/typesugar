@@ -20,6 +20,7 @@ import * as ts from "typescript";
 globalRegistry.register(
   defineAttributeMacro({
     name: "myMacro",
+    module: "my-macros",
     validTargets: ["class"], // required: where the decorator may appear
     expand(ctx, decorator, target, args) {
       // decorator: the @myMacro(...) node
@@ -37,8 +38,17 @@ globalRegistry.register(
 `"function"`, `"parameter"`, `"interface"` and `"type"`.
 
 A macro with a `module` can also be written as a JSDoc tag, `/** @myMacro */`, in a file that
-imports that module. Set `form: "decorator"` if the macro makes no sense as a tag, for example
-because it needs a function as an argument. A tag of its name is then documentation.
+imports that module. `form` says which of the two is meant:
+
+| `form`        | A decorator                                                                                              | A tag                                |
+| ------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------ |
+| not set       | works; [TS9232](/errors/TS9232) where TypeScript allows no decorator, such as an interface or a function | works                                |
+| `"tag"`       | works, with TS9232 and a fix that writes the tag                                                         | works                                |
+| `"decorator"` | works                                                                                                    | documentation, `expand` isn't called |
+| `"retired"`   | works; `expand` reports what to write instead, with `reportRetiredForm`                                  | the same                             |
+
+Set `"decorator"` if the macro makes no sense as a tag, for example because it needs a function as
+an argument. A tag can hold only names and literals.
 
 The transformer removes the `@myMacro` decorator from the output even if `expand` returns
 the target unchanged, so the placeholder never runs. Users still need a placeholder to
@@ -71,6 +81,7 @@ function logStatement(ctx: MacroContext, text: string): ts.Statement {
 globalRegistry.register(
   defineAttributeMacro({
     name: "logged",
+    module: "my-macros",
     validTargets: ["method"],
     expand(ctx, decorator, target) {
       if (!ts.isMethodDeclaration(target) || !target.body) {
@@ -143,6 +154,7 @@ import { quoteStatements, ident } from "@typesugar/macros";
 globalRegistry.register(
   defineAttributeMacro({
     name: "singleton",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target) || !target.name) {
@@ -244,6 +256,7 @@ after it:
 globalRegistry.register(
   defineAttributeMacro({
     name: "withFactory",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target) || !target.name) {
@@ -301,6 +314,7 @@ Add methods to a class:
 globalRegistry.register(
   defineAttributeMacro({
     name: "addToString",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target)) return target;
@@ -342,6 +356,7 @@ to say which must run first:
 globalRegistry.register(
   defineAttributeMacro({
     name: "dependent",
+    module: "my-macros",
     validTargets: ["class"],
     expandAfter: ["prerequisite"], // @prerequisite expands before @dependent
     expand(ctx, decorator, target) {
@@ -363,6 +378,7 @@ class's property names:
 globalRegistry.register(
   defineAttributeMacro({
     name: "fieldList",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target) || !target.name) return target;
@@ -409,6 +425,7 @@ Report errors and return the original:
 globalRegistry.register(
   defineAttributeMacro({
     name: "requireClass",
+    module: "my-macros",
     validTargets: ["class"],
     expand(ctx, decorator, target) {
       if (!ts.isClassDeclaration(target)) {

@@ -40,7 +40,8 @@ function compile(
   return {
     code: r.code,
     checked: (r.checked ?? r).code,
-    diagnostics: r.diagnostics.map((d) => d.message),
+    // `@mock` and `@testCases` are retired: they warn, and work until they are removed.
+    diagnostics: r.diagnostics.filter((d) => d.code !== 9232).map((d) => d.message),
   };
 }
 
@@ -299,9 +300,9 @@ describe("@derive(Arbitrary) — two derives in one file (finding #12)", () => {
       [
         `import { derive } from "typesugar";`,
         `import { Arbitrary } from "@typesugar/testing";`,
-        `@derive(Arbitrary)`,
+        `/** @derive(Arbitrary) */`,
         `export interface A { x: number; flag: boolean }`,
-        `@derive(Arbitrary)`,
+        `/** @derive(Arbitrary) */`,
         `export interface B { y: string; "weird-key"?: number }`,
       ].join("\n")
     );
@@ -346,7 +347,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
       "Row",
       `export enum Level { Low, High = 5 }
        export enum Color { Red = "red", Blue = "blue" }
-       @derive(Arbitrary)
+       /** @derive(Arbitrary) */
        export interface Row {
          role: "admin" | "user"; one: 1; neg: -2n; on: true; off: false; flag: boolean;
          level: Level; color: Color; single: Color.Red; nick: string | null; age?: number | null;
@@ -376,7 +377,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
       "Order",
       `interface Item { sku: string; qty: number }
        type Tagged = Item & { tag: "t" };
-       @derive(Arbitrary)
+       /** @derive(Arbitrary) */
        export interface Order {
          first: Item; items: Item[]; ro: readonly string[]; pair: [string, number?];
          rest: [boolean, ...number[]]; at: Date; counts: Record<string, number>;
@@ -408,7 +409,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
   it("discriminated unions and recursive types, with a bounded depth", () => {
     const trees = generate(
       "Tree",
-      `@derive(Arbitrary)
+      `/** @derive(Arbitrary) */
        export type Tree =
          | { kind: "leaf"; value: number }
          | { kind: "node"; left: Tree; right: Tree; extra: Tree | null };`
@@ -424,14 +425,14 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
 
     const lists = generate(
       "List",
-      `@derive(Arbitrary)
+      `/** @derive(Arbitrary) */
        export interface List { head: number; next?: List; children: List[] }`
     );
     expect(lists.some((l) => l.next?.next && l.children.length > 0)).toBe(true);
 
     const json = generate(
       "Json",
-      `@derive(Arbitrary)
+      `/** @derive(Arbitrary) */
        export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };`
     );
     for (const v of json) expect(JSON.parse(JSON.stringify(v))).toEqual(v);
@@ -441,7 +442,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
     const wrapped = generate(
       "Box",
       `interface Inner { inner: Inner | null; kids?: Inner[]; n: number }
-       @derive(Arbitrary)
+       /** @derive(Arbitrary) */
        export interface Box { value: Inner }`
     );
     expect(wrapped.every((v) => typeof v.value.n === "number")).toBe(true);
@@ -460,7 +461,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
       `import { Arbitrary } from "@typesugar/testing";`,
       ...names.map((n, i) => `interface ${n} { k: ${i}; l: E; r: E }`),
       `type E = { k: "leaf" } | ${names.join(" | ")};`,
-      `@derive(Arbitrary)`,
+      `/** @derive(Arbitrary) */`,
       `export interface Program { body: E[] }`,
     ].join("\n");
     const { code, diagnostics } = compile(source);
@@ -474,7 +475,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
   it("leaves out absent optional parts, and handles awkward keys", () => {
     const values = generate(
       "Odd",
-      `@derive(Arbitrary)
+      `/** @derive(Arbitrary) */
        export interface Odd {
          gone?: never; maybe?: number; tail: [string, number?, boolean?];
          "__proto__": { z: 1 }; 7: string;
@@ -508,9 +509,9 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
   it("two derives that refer to each other, and a class with public fields", () => {
     const values = generate(
       "Team",
-      `@derive(Arbitrary)
+      `/** @derive(Arbitrary) */
        export class Person { name: string = ""; team: Team | null = null }
-       @derive(Arbitrary)
+       /** @derive(Arbitrary) */
        export interface Team { members: Person[] }`
     );
     const people = values.flatMap((t) => t.members);
@@ -543,7 +544,7 @@ describe("@derive(Arbitrary) — generated values belong to the type", () => {
       [
         `import { derive } from "typesugar";`,
         `import { Arbitrary } from "@typesugar/testing";`,
-        `@derive(Arbitrary)`,
+        `/** @derive(Arbitrary) */`,
         `export ${declaration}`,
       ].join("\n")
     );

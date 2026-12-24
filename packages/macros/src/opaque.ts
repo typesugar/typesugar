@@ -275,6 +275,7 @@ export const opaqueAttribute: AttributeMacro = defineAttributeMacro({
   cacheable: false,
   description: "Declare an opaque type with method-to-function rewriting",
   validTargets: ["interface"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -479,6 +480,7 @@ export const opaqueIdentityAttribute: AttributeMacro = defineAttributeMacro({
   cacheable: false,
   description: "Say that a constructor of an @opaque type returns its argument as it is",
   validTargets: ["function"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,

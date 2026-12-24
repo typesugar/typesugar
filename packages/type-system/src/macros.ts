@@ -26,6 +26,7 @@ import {
   MacroContext,
   AttributeTarget,
   assignmentTargets,
+  decoratorMacro,
   isConstVariable,
   fileImportsModule,
   isJSDocTagAtLineStart,
@@ -135,7 +136,7 @@ export const newtypeCtorMacro = defineExpressionMacro({
  *
  * @example
  * ```typescript
- * @existential
+ * /** @existential *\/
  * interface Handler<T> {
  *   handle(event: T): void;
  *   eventType: string;
@@ -152,6 +153,7 @@ export const existentialAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description: "Generate existential type wrappers for a parameterized interface",
   validTargets: ["interface"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1264,6 +1266,7 @@ export const phantomAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description: "Add phantom type state tracking to a class for type-safe state machines",
   validTargets: ["class"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1294,7 +1297,8 @@ export const phantomAttribute = defineAttributeMacro({
       for (const dec of decorators) {
         if (!ts.isCallExpression(dec.expression)) continue;
         if (!ts.isIdentifier(dec.expression.expression)) continue;
-        if (dec.expression.expression.text !== "transition") continue;
+        const named = decoratorMacro(ctx.typeChecker, dec.expression.expression);
+        if (named?.name !== "transition") continue;
 
         const args = dec.expression.arguments;
         if (args.length >= 2) {
@@ -1396,6 +1400,7 @@ export const pureAttribute = defineAttributeMacro({
     "Mark a function as pure (no side effects). Compile error if it calls effectful functions " +
     "or writes to anything but its own variables and the objects it creates.",
   validTargets: ["function", "method"] as AttributeTarget[],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1569,6 +1574,7 @@ export const effectAttribute = defineAttributeMacro({
   module: TYPE_SYSTEM_MODULE,
   description: "Declare the side effects of a function. Enables compile-time effect checking.",
   validTargets: ["function", "method"] as AttributeTarget[],
+  form: "tag",
   expandsTaggedMembers: true,
   takesTagArguments: true,
 
@@ -1651,25 +1657,22 @@ function effectKindsFromArgs(args: readonly ts.Expression[]): EffectKind[] {
  * A tag counts where it runs the macro, in a file that imports this package,
  * and in a `.d.ts`, which keeps the tag but may have lost that import.
  */
-function readEffectAnnotation(decl: ts.Declaration): EffectAnnotation | undefined {
+function readEffectAnnotation(
+  checker: ts.TypeChecker,
+  decl: ts.Declaration
+): EffectAnnotation | undefined {
   if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return undefined;
   for (const mod of decl.modifiers ?? []) {
     if (!ts.isDecorator(mod)) continue;
-    const expr = mod.expression;
-    if (ts.isIdentifier(expr) && expr.text === "pure") {
-      return { name: declName(decl), pure: true, effects: new Set() };
-    }
-    if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
-      if (expr.expression.text === "effect") {
-        return {
-          name: declName(decl),
-          pure: false,
-          effects: new Set(effectKindsFromArgs(expr.arguments)),
-        };
-      }
-      if (expr.expression.text === "pure") {
-        return { name: declName(decl), pure: true, effects: new Set() };
-      }
+    const { expression } = mod;
+    const [callee, args] = ts.isCallExpression(expression)
+      ? [expression.expression, expression.arguments]
+      : [expression, []];
+    // By the imports of its file, not by the name it is written with.
+    const macro = ts.isIdentifier(callee) ? decoratorMacro(checker, callee)?.name : undefined;
+    if (macro === "pure") return { name: declName(decl), pure: true, effects: new Set() };
+    if (macro === "effect") {
+      return { name: declName(decl), pure: false, effects: new Set(effectKindsFromArgs(args)) };
     }
   }
   const file = decl.getSourceFile();
@@ -1739,7 +1742,7 @@ function resolveCalleeAnnotation(
     return undefined;
   }
   for (const decl of symbol?.declarations ?? []) {
-    const ann = readEffectAnnotation(decl);
+    const ann = readEffectAnnotation(ctx.typeChecker, decl);
     if (ann) return ann;
   }
   return undefined;

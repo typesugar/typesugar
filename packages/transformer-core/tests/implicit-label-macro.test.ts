@@ -28,6 +28,7 @@ beforeAll(() => {
   globalRegistry.register(
     defineAttributeMacro({
       name: "__testTriggerLabelMacro",
+      module: "test-macros",
       description: "test-only macro for implicit trigger-label dispatch",
       validTargets: ["function", "method"],
       triggerLabels: ["ensures"],
@@ -148,7 +149,9 @@ describe("implicit trigger-label attribute macro dispatch", () => {
         `import "${MODULE}";\nimport { onceTag } from "${MODULE}";\n${head}function f(n: number) { once: { n > 0; } }`,
         { fileName: `implicit-label-once-${i}.ts` }
       );
-      expect(result.diagnostics.map((d) => d.message)).toEqual([]);
+      // The decorator is a retired form (TS9232).
+      const messages = result.diagnostics.filter((d) => d.code !== 9232).map((d) => d.message);
+      expect(messages).toEqual([]);
       expect(ran.splice(0), head).toEqual(head ? ["onceTag", "onceBlock"] : ["onceBlock"]);
     }
   });
