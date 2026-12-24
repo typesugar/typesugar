@@ -56,4 +56,4 @@ Without them, `alice === bob` is an ordinary reference comparison.
 
 - [Derive Macros guide](https://typesugar.org/guides/derive) — full feature reference
 - [Typeclasses guide](https://typesugar.org/guides/typeclasses) — how derivation resolves instances
-- [JSDoc vs decorator syntax](https://typesugar.org/guides/jsdoc-vs-decorators)
+- [JSDoc tags and decorators](https://typesugar.org/guides/jsdoc-vs-decorators)

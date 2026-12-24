@@ -529,14 +529,14 @@ const listResult = match([1, 2, 3] as number[])
 assert(listResult === "starts with 1, 2");
 
 // ============================================================================
-// 11. DO-NOTATION — let:, par: and yield:
+// 11. DO-NOTATION — seq:, par: and yield:
 // ============================================================================
 
 // `<<` takes the value out of a container, `=` names a plain value, and an
 // empty `if` keeps only the values that pass it.
 
 // Arrays: every combination that passes the guard
-const triples = let: {
+const triples = seq: {
   a << [3, 4, 5, 6];
   b << [4, 5, 6, 7, 8];
   sum = a * a + b * b;
@@ -546,7 +546,7 @@ const triples = let: {
 yield: `${a},${b},${c}`;
 assert(triples.join(" ") === "3,4,5 6,8,10");
 
-// Promises: `let:` waits for each step, `par:` starts its steps together, and
+// Promises: `seq:` waits for each step, `par:` starts its steps together, and
 // `||` gives a step a fallback for when it fails
 const fetchUser = async (id: number) => ({ id, name: "Ada" });
 const fetchPosts = async (userId: number) => [`Notes ${userId}`, "Draft"];
@@ -554,7 +554,7 @@ const fetchPlan = async (_userId: number): Promise<string> => {
   throw new Error("503");
 };
 
-const profile = let: {
+const profile = seq: {
   user << fetchUser(7);
   par: {
     posts << fetchPosts(user.id);
@@ -582,7 +582,7 @@ export const flatMapTask = {
   flatMap: (ta: Task<unknown>, f: (a: unknown) => Task<unknown>) => ta.flatMap(f),
 };
 
-const task = let: {
+const task = seq: {
   x << new Task(() => 10);
   y << new Task(() => x * 2);
 }

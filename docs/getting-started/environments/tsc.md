@@ -90,7 +90,7 @@ time, after TypeScript has already type-checked the file. So a patched `tsc`:
 
 - type-checks the **original, unexpanded** source. Code that is valid only after
   expansion produces phantom errors — for example `@derive(Eq) interface P {…}`
-  reports `TS1206: Decorators are not valid here`, and method sugar or `let:` labels
+  reports `TS1206: Decorators are not valid here`, and method sugar or `seq:` labels
   are checked as written;
 - reports macro errors (they are added to the emit diagnostics, so `tsc` exits
   non-zero on them), and prints the missing-guard warning

@@ -53,6 +53,12 @@ writeFileSync(
           status: 308,
         },
         { src: "/(.*)\\.html/?$", headers: { Location: "/$1" }, status: 308 },
+        // Pages that moved.
+        {
+          src: "/guides/match/?$",
+          headers: { Location: "/guides/pattern-matching" },
+          status: 308,
+        },
         { handle: "filesystem" },
       ],
       cleanUrls: true,

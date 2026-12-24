@@ -149,10 +149,10 @@ export const lawsMacro = defineExpressionMacro({
     args: readonly ts.Expression[]
   ): ts.Expression {
     if (isStrayDecoratorCall(ctx, callExpr)) {
-      const generator = args.length > 0 ? safeText(args[0]).replace(/\s+/g, " ") : "myLaws";
       ctx.reportError(
         callExpr,
-        `laws needs the instance to test: laws(instance, ${generator}, …). ` +
+        "laws takes the instance to test, its laws and the options: " +
+          "laws(instance, myLaws, { arbitrary }). " +
           "This call only makes a decorator, so it tests nothing."
       );
       return callExpr;

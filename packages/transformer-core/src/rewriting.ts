@@ -738,8 +738,9 @@ function resolveLocalExtension(
  * (`xs.map((n) => n.double())`) and a function called by name may run early or
  * late, so they are not reported: `companionAssignedBefore` counts both as
  * early, which is right for its hint but would make this error a false one.
- * A comprehension (`let: { … } yield: …`) is a callback too: its expansion puts
- * all but the first bind in one.
+ * A comprehension (`seq: { … } yield: …`) counts as a callback too: its expansion
+ * puts the continuation in one, and all but the first bind of `seq:`. The binds
+ * that do run early name the object in the expanded code, so TypeScript reports them.
  */
 function runsBeforeInitialized(
   ctx: MacroContextImpl,
