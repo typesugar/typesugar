@@ -136,7 +136,7 @@ import { withTypesugar } from "unplugin-typesugar/tsup"; // defineConfig(withTyp
 
 ### @typesugar/ts-plugin {#ts-plugin}
 
-TypeScript language service plugin: typesugar's single editor engine for 1.0. It is a thin
+TypeScript language service plugin: typesugar's single editor engine. It is a thin
 wrapper around `@typesugar/transformer/language-service`, which is what most projects list in
 `tsconfig.json` (with `@typesugar/transformer` as a direct devDependency); the VS Code extension
 bundles this wrapper.

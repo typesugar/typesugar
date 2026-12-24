@@ -118,7 +118,7 @@ interface StoredSuggestion {
 
 // ---------------------------------------------------------------------------
 // Editor-facing surface beyond the LanguageService (PEP-060 D5: this plugin is
-// the single editor engine for 1.0, so the VS Code extension's expansion views
+// the single editor engine, so the VS Code extension's expansion views
 // talk to it through custom tsserver requests instead of a separate LSP).
 // ---------------------------------------------------------------------------
 

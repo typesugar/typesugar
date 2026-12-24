@@ -155,7 +155,7 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing a fallback: 
 
 ### Import Suggestion (TS9061, TS9062)
 
-> **Planned, not emitted in 1.0.** TS9061 ("Macro `comptime` is not defined", with an import
+> **Planned, not emitted yet.** TS9061 ("Macro `comptime` is not defined", with an import
 > suggestion) and TS9062 ("Method `clamp` does not exist on type `number`", suggesting
 > `import { clamp } from "@typesugar/std"`) are reserved codes. Today a missing macro import gives
 > TypeScript's own TS2304 ("Cannot find name 'comptime'"), and a missing extension import gives
