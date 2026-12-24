@@ -307,20 +307,6 @@ describe("fallbackNameLookupWithImports", () => {
       fallbackNameLookupWithImports(files.get("/main.ts")!, "ir_unimported", "expression")
     ).toBeUndefined();
   });
-
-  it("returns the macro when it has no module requirement", () => {
-    const macro = defineExpressionMacro({
-      name: "ir_modulefree2",
-      expand: () => ts.factory.createNumericLiteral(0),
-    });
-    globalRegistry.register(macro);
-    const { files } = buildProgram({
-      "/main.ts": `const x = 1;\n`,
-    });
-    expect(
-      fallbackNameLookupWithImports(files.get("/main.ts")!, "ir_modulefree2", "expression")
-    ).toBe(macro);
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -661,30 +647,6 @@ describe("resolveSymbolToMacro", () => {
     expect(resolveSymbolToMacro(typeChecker, main, sym, "ir_simple", "expression")).toBe(macro);
   });
 
-  it("resolves a module-less macro when the symbol is declared in a known package", () => {
-    const macro = defineExpressionMacro({
-      name: "ir_simple_namefree",
-      expand: () => ts.factory.createNumericLiteral(0),
-    });
-    globalRegistry.register(macro);
-
-    const { typeChecker, files } = buildProgram({
-      "/proj/main.ts": `import { ir_simple_namefree } from "@typesugar/test";\nir_simple_namefree();\n`,
-      "/proj/node_modules/@typesugar/test/index.d.ts": `export declare function ir_simple_namefree(): void;\n`,
-    });
-    const main = files.get("/proj/main.ts")!;
-    const ident = getIdentifier(main, "ir_simple_namefree");
-    const sym = typeChecker.getSymbolAtLocation(ident)!;
-    const resolved = resolveSymbolToMacro(
-      typeChecker,
-      main,
-      sym,
-      "ir_simple_namefree",
-      "expression"
-    );
-    expect(resolved).toBe(macro);
-  });
-
   it("resolves through a re-export chain", () => {
     // a → b → main; macro keyed by module of declaring file.
     const macro = defineExpressionMacro({
@@ -776,12 +738,19 @@ describe("resolveSymbolToMacro", () => {
     // should NOT be resolved as a macro — guards against false matches.
     const macro = defineExpressionMacro({
       name: "ir_local_shadow",
+      module: "@typesugar/test",
       expand: () => ts.factory.createNumericLiteral(0),
     });
     globalRegistry.register(macro);
 
+    // The file imports the macro too, so only the declaration that the call names tells them apart.
     const { typeChecker, files } = buildProgram({
-      "/main.ts": `function ir_local_shadow() {}\nir_local_shadow();\n`,
+      "/main.ts": `import { ir_local_shadow } from "@typesugar/test";
+export function outer() {
+  function ir_local_shadow() {}
+  ir_local_shadow();
+}
+`,
     });
     const main = files.get("/main.ts")!;
     const ident = getIdentifier(main, "ir_local_shadow");
@@ -802,6 +771,7 @@ describe("resolveSymbolToMacro", () => {
     // or split/merged ambient declarations across files would false-match.
     const macro = defineExpressionMacro({
       name: "ir_ambient_split",
+      module: "@typesugar/test",
       expand: () => ts.factory.createNumericLiteral(0),
     });
     globalRegistry.register(macro);
@@ -841,6 +811,7 @@ describe("resolveSymbolToMacro", () => {
     // but the resolver must terminate.
     const macro = defineExpressionMacro({
       name: "ir_cycle",
+      module: "@typesugar/b",
       expand: () => ts.factory.createNumericLiteral(0),
     });
     globalRegistry.register(macro);
@@ -979,15 +950,16 @@ describe("resolveMacroFromSymbol", () => {
     expect(captured.length).toBe(1);
   });
 
-  it("falls back to name-based lookup when symbol is undefined", () => {
+  it("falls back to the file's import of the name when symbol is undefined", () => {
     const macro = defineExpressionMacro({
       name: "ir_no_symbol",
+      module: "@typesugar/test",
       expand: () => ts.factory.createNumericLiteral(0),
     });
     globalRegistry.register(macro);
 
     const { typeChecker, files } = buildProgram({
-      "/main.ts": `const x = 1;\n`,
+      "/main.ts": `import { ir_no_symbol } from "@typesugar/test";\n`,
     });
     const main = files.get("/main.ts")!;
     // A synthesized identifier that isn't part of the source — typeChecker

@@ -10,7 +10,7 @@ import * as os from "os";
 import * as path from "path";
 import { createRequire } from "module";
 import * as ts from "typescript";
-import { config, globalRegistry, TS9704 } from "@typesugar/core";
+import { config, globalRegistry, TS9704, TS9707 } from "@typesugar/core";
 import tsPatchEntry from "../src/index.js";
 import {
   loadMacroPackagesFromFile,
@@ -86,11 +86,13 @@ describe("a macro package installed while the host runs", () => {
   });
 });
 
-describe("the warning for a macro package that could not be loaded", () => {
-  it("is reported as TS9704, not the internal-error code TS9999", () => {
+describe("what ts-patch gets for a macro package that could not be loaded", () => {
+  /** The diagnostics of a file that imports it, with `install` having written its package. */
+  function reported(install: (dir: string) => void = () => {}): ts.Diagnostic[] {
     const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-ts9704-")));
     try {
       resetLoadedPackages();
+      install(tmpDir);
       const mainPath = path.join(tmpDir, "main.ts");
       fs.writeFileSync(mainPath, `import { laterAnswer } from "${PKG}";\nexport const x = 1;\n`);
       const program = ts.createProgram([mainPath], {
@@ -108,15 +110,31 @@ describe("the warning for a macro package that could not be loaded", () => {
       program.emit(program.getSourceFile(mainPath), () => {}, undefined, false, {
         before: [factory],
       });
-      const warning = added.find((d) =>
-        ts.flattenDiagnosticMessageText(d.messageText, " ").includes("could not be resolved")
-      );
-      expect(warning?.code).toBe(TS9704.code);
-      expect(warning?.category).toBe(ts.DiagnosticCategory.Warning);
+      return added;
     } finally {
       resetLoadedPackages();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  }
+  const find = (diagnostics: ts.Diagnostic[], text: string) =>
+    diagnostics.find((d) => ts.flattenDiagnosticMessageText(d.messageText, " ").includes(text));
+
+  it("is a warning, TS9704 and not the internal-error code TS9999", () => {
+    const warning = find(reported(), "could not be resolved");
+    expect(warning?.code).toBe(TS9704.code);
+    expect(warning?.category).toBe(ts.DiagnosticCategory.Warning);
+  });
+
+  it("is an error, TS9707, for a macro that doesn't say its module", () => {
+    const withoutModule = (dir: string) => {
+      install(dir);
+      const file = path.join(dir, "node_modules", ...PKG.split("/"), "macros.js");
+      const text = fs.readFileSync(file, "utf-8");
+      fs.writeFileSync(file, `${text}\ndelete module.exports.__typesugar_macros__[0].module;`);
+    };
+    const error = find(reported(withoutModule), "has no `module`");
+    expect(error?.code).toBe(TS9707.code);
+    expect(error?.category).toBe(ts.DiagnosticCategory.Error);
   });
 });
 

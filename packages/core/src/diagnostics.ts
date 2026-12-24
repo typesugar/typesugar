@@ -1722,6 +1722,39 @@ To turn the warning off for a project, set \`requiredGuard: "off"\` in typesugar
   seeAlso: "https://typesugar.org/errors/TS9705",
 };
 
+export const TS9707: DiagnosticDescriptor = {
+  code: 9707,
+  severity: "error",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: \"my-macros\"`",
+  explanation: `A file's imports decide what its names mean. A macro definition without a \`module\`
+doesn't say which import it belongs to: matched by its name alone, it would also run for
+another package's function of that name. So typesugar refuses it.
+
+The author of the definition adds the package that exports the macro's name. For a
+project's own macros, that is the \`name\` in its package.json:
+
+  export const myMacro = defineExpressionMacro({
+    name: "myMacro",
+    module: "my-macros",
+    expand(ctx, call, args) { ... },
+  });
+
+If the name is exported under another name, say that too: \`exportName\`. The definers with
+arguments of their own take the module last: \`defineSyntaxMacro(name, options, "my-macros")\`,
+\`defineRewrite(name, pattern, expand, "my-macros")\` and
+\`defineCustomDerive(name, callback, { module: "my-macros" })\`.
+
+A labeled-block macro has a \`syntaxModule\` instead, which exports its labels.
+
+\`globalRegistry.register\` throws the same error, so a test of the macro shows it too.
+
+If the source of your macro package says the \`module\` and the error stays, its built macros file is
+from before that: delete the file that the error names, and build the package again.`,
+  seeAlso: "https://typesugar.org/errors/TS9707",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -2002,6 +2035,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9703, TS9703],
   [9704, TS9704],
   [9705, TS9705],
+  [9707, TS9707],
 
   // Operator System (9800-9899)
   [9800, TS9800],
