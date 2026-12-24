@@ -15,6 +15,9 @@ const MAIN = path.join(DIR, "main.ts");
 let main = "";
 const files: Record<string, string> = {
   "fx.ts": `export { Effect as Fx, Schema as S } from "effect";`,
+  "constants.ts": `import { Effect } from "effect";\nexport const Fx = Effect;`,
+  // Its package before effect 3.10, which isn't installed here.
+  "old.ts": `export { Schema as S } from "@effect/schema";`,
   "own.ts": `export const Effect: any = {};\nexport const Schema: any = {};`,
 };
 const read = (f: string) => (f === MAIN ? main : files[path.relative(DIR, f)]);
@@ -58,6 +61,8 @@ export const d = fusePipeline(${maps(X)});`;
     [`import * as Effect from "effect/Effect";`, "Effect"],
     [`import * as Fx from "effect/Effect";`, "Fx"],
     [`import { Fx } from "./fx.js";`, "Fx"],
+    [`import { Effect as E } from "effect";\nconst Fx = E;`, "Fx"],
+    [`import { Fx } from "./constants.js";`, "Fx"],
   ])("is rewritten: %s", (imports, X) => {
     const { code, messages } = expand(imports, `${uses(X)}\n${calls(X)}`);
     expect(messages).toEqual([]);
@@ -69,6 +74,7 @@ export const d = fusePipeline(${maps(X)});`;
 
   it.each([
     ["the file's own", `const Effect: any = {};`],
+    ["a variable that can change", `import { Effect as E } from "effect";\nlet Effect = E;`],
     ["another module's", `import { Effect } from "./own.js";`],
     ["another export of effect's", `import { Stream as Effect } from "effect";`],
     ["another module of effect's", `import * as Effect from "effect/Stream";`],
@@ -99,7 +105,7 @@ describe("effect's Schema", () => {
     [`import { Schema as S } from "effect";`, "S"],
     [`import * as S from "effect/Schema";`, "S"],
     [`import { S } from "./fx.js";`, "S"],
-    // Its package before effect 3.10, which isn't installed here.
+    [`import { S } from "./old.js";`, "S"],
     [`import { Schema as S } from "@effect/schema";`, "S"],
     [`import * as S from "@effect/schema/Schema";`, "S"],
   ])("is specialized: %s", (imports, X) => {

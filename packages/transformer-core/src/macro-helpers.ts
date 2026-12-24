@@ -981,14 +981,18 @@ export function expandDeriveDecorator(
     // 4. Nothing found — provide import suggestions
     const suggestions = getSuggestionsForSymbol(deriveName);
     const suggestionMsg = formatSuggestionsMessage(suggestions);
+    const elsewhere = derivesNamed(deriveName);
     const why = typeclass
       ? `'${deriveName}' is a typeclass of ${typeclassKeyOf(typeclass)?.module ?? "an unknown module"} ` +
         `with no derivation registered for it (a derivation applies to a typeclass by ` +
-        `the module that declares it), ` +
-        `and not a registered derive macro or typeclass derive macro ('${deriveName}TC').`
-      : `Not a registered derive macro or typeclass derive macro ('${deriveName}TC'), ` +
-        `and '${deriveName}' names no typeclass in scope here: import the typeclass ` +
-        `(\`import type\` is enough), e.g. from "@typesugar/std" or "typesugar".`;
+        `the module that declares it)` +
+        (elsewhere
+          ? `. ${elsewhere}`
+          : `, and not a registered derive macro or typeclass derive macro ('${deriveName}TC').`)
+      : (elsewhere ??
+        `Not a registered derive macro or typeclass derive macro ('${deriveName}TC'), ` +
+          `and '${deriveName}' names no typeclass in scope here: import the typeclass ` +
+          `(\`import type\` is enough), e.g. from "@typesugar/std" or "typesugar".`);
     const message = suggestionMsg
       ? `Unknown derive: '${deriveName}'. ${why}\n\n${suggestionMsg}`
       : `Unknown derive: '${deriveName}'. ${why}`;
@@ -996,6 +1000,29 @@ export function expandDeriveDecorator(
   }
 
   return statements.length > 0 ? functionsFirst(statements) : undefined;
+}
+
+/**
+ * The packages that have a derive macro `name`, for a file whose `name` isn't
+ * one of theirs, and the import to write. Undefined when there are none.
+ */
+function derivesNamed(name: string): string | undefined {
+  const imports = new Map<string, string>();
+  for (const [suffix, macros] of [
+    ["", globalRegistry.getCandidates(name, "derive")],
+    ["TC", globalRegistry.getCandidates(`${name}TC`, "derive")],
+  ] as const) {
+    for (const { module, exportName } of macros) {
+      if (!module) continue;
+      const exported = suffix || !exportName ? name : exportName;
+      imports.set(module, `\`import type { ${exported} } from "${module}"\``);
+    }
+  }
+  if (imports.size === 0) return undefined;
+  return (
+    `There is a derive macro '${name}' in ${[...imports.keys()].join(" and ")}, but this file ` +
+    `doesn't import it from there. To use it, write ${[...imports.values()].join(" or ")}.`
+  );
 }
 
 /**

@@ -15,6 +15,7 @@
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
+import { decoratorMacro } from "./decorator-macro.js";
 import type { DiagnosticDescriptor, RichDiagnostic } from "./diagnostics.js";
 
 /** Replace `[start, end)` of `file` with `newText`; an insertion has `start === end`. */
@@ -423,14 +424,16 @@ export function jsDocTagEdit(
 }
 
 /**
- * The edit that adds `name` to the JSDoc `@derive(...)` of a type
- * declaration, or gives it one. Undefined when it has a `@derive` whose list
- * isn't in parentheses.
+ * The edit that adds `name` to the `@derive(...)` of a type declaration, or
+ * gives it one. Undefined when it has a `@derive` whose list isn't in
+ * parentheses. Without a `checker`, which knows what a decorator's name means,
+ * by its name.
  */
 export function addDeriveEdit(
   sourceFile: ts.SourceFile,
   node: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
-  name: string
+  name: string,
+  checker?: ts.TypeChecker
 ): FixEdit | undefined {
   const file = sourceFile.fileName;
   const modifiers: readonly ts.Node[] = node.modifiers ?? [];
@@ -438,7 +441,10 @@ export function addDeriveEdit(
     .filter(ts.isDecorator)
     .map((d) => d.expression)
     .filter(ts.isCallExpression)
-    .find((c) => ts.isIdentifier(c.expression) && c.expression.text === "derive");
+    .find(({ expression: callee }) => {
+      if (!ts.isIdentifier(callee)) return false;
+      return checker ? decoratorMacro(checker, callee)?.isDerive : callee.text === "derive";
+    });
   if (call) {
     const args = call.arguments;
     if (args.length === 0) return undefined;

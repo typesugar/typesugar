@@ -31,20 +31,45 @@ function isEffectModule(checker: ts.TypeChecker, module: EffectModule, id: ts.Id
   const symbol = isSyntheticNode(written) ? undefined : checker.getSymbolAtLocation(written);
   // Another macro wrote it, or nothing in the program declares it.
   if (!symbol) return id.text === module;
-  if (!(symbol.flags & ts.SymbolFlags.Alias)) return false;
-  if (symbol.declarations?.some((d) => importsModule(d, module))) return true;
-  // Through a module that passes it on.
-  const { declarations = [] } = checker.getAliasedSymbol(symbol);
-  return declarations.some((d) => ts.isSourceFile(d) && isFileOf(d.fileName, module));
+  const seen = new Set<ts.Symbol>();
+  for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); s = passedOn(checker, s)) {
+    seen.add(s);
+    if (s.declarations?.some((d) => isDeclarationOf(d, module))) return true;
+  }
+  return false;
 }
 
-/** `import { Effect as x } from "effect"`, or `import * as x from "effect/Effect"`. */
+/** What `symbol` is another name for: what it imports or exports, or `const symbol = that`. */
+function passedOn(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol | undefined {
+  if (symbol.flags & ts.SymbolFlags.Alias) return checker.getImmediateAliasedSymbol(symbol);
+  const d = symbol.valueDeclaration;
+  if (!d || !ts.isVariableDeclaration(d) || !(ts.getCombinedNodeFlags(d) & ts.NodeFlags.Const)) {
+    return undefined;
+  }
+  return d.initializer && ts.isIdentifier(d.initializer)
+    ? checker.getSymbolAtLocation(d.initializer)
+    : undefined;
+}
+
+const isDeclarationOf = (d: ts.Declaration, module: EffectModule): boolean =>
+  ts.isSourceFile(d) ? isFileOf(d.fileName, module) : importsModule(d, module);
+
+/**
+ * `import { Effect as x } from "effect"`, an `export` like it, or
+ * `import * as x from "effect/Effect"`.
+ */
 function importsModule(declaration: ts.Declaration, module: EffectModule): boolean {
-  const isFrom = ({ moduleSpecifier: from }: { moduleSpecifier: ts.Expression }, path: string) =>
-    ts.isStringLiteral(from) && PACKAGES[module].some((name) => from.text === name + path);
+  const isFrom = ({ moduleSpecifier: from }: { moduleSpecifier?: ts.Expression }, path: string) =>
+    !!from &&
+    ts.isStringLiteral(from) &&
+    PACKAGES[module].some((name) => from.text === name + path);
   if (ts.isImportSpecifier(declaration)) {
     const { propertyName, name, parent } = declaration;
     return (propertyName ?? name).text === module && isFrom(parent.parent.parent, "");
+  }
+  if (ts.isExportSpecifier(declaration)) {
+    const { propertyName, name, parent } = declaration;
+    return (propertyName ?? name).text === module && isFrom(parent.parent, "");
   }
   return ts.isNamespaceImport(declaration) && isFrom(declaration.parent.parent, `/${module}`);
 }

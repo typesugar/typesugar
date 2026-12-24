@@ -389,7 +389,10 @@ describe("a name in @derive", () => {
       .join("\n"),
   };
   const expand = (files: Record<string, string>) =>
-    transform({ ...stamps, ...files }, { "@acme/stamps": ["stamps.d.ts"] });
+    transform(
+      { ...stamps, "kit.d.ts": `export * from "@acme/stamps";`, ...files },
+      { "@acme/stamps": ["stamps.d.ts"], "@acme/kit": ["kit.d.ts"] }
+    );
 
   // As a tag, and as a decorator.
   const forms = [
@@ -402,11 +405,20 @@ describe("a name in @derive", () => {
     ["by its name", `import type { Stamp } from "@acme/stamps";`, "Stamp"],
     ["by another name", `import type { Stamp as S } from "@acme/stamps";`, "S"],
     ["through a file of the project", `import type { S } from "./own.js";`, "S"],
+    ["through one that passes everything on", `import type { Stamp } from "./all.js";`, "Stamp"],
+    ["through another package", `import type { Stamp } from "@acme/kit";`, "Stamp"],
+    ["through both", `import type { Stamp as S } from "./kit.js";`, "S"],
+    ["through a package that isn't there", `import type { Stamp } from "./gone.js";`, "Stamp"],
   ])("is the macro that the file imports %s", (_, imported, name) => {
-    const own = `export type { Stamp as S } from "@acme/stamps";`;
+    const project = {
+      "own.ts": `export type { Stamp as S } from "@acme/stamps";`,
+      "all.ts": `export const other = 1;\nexport * from "@acme/stamps";`,
+      "kit.ts": `export * from "@acme/kit";`,
+      "gone.ts": `export * from "@acme/stamps/gone";`,
+    };
     for (const form of forms) {
       const { code, errors } = expand({
-        "own.ts": own,
+        ...project,
         "a.ts": `${imported}\n${form(name)}`,
       });
       expect(errors).toEqual([]);
@@ -437,9 +449,23 @@ describe("a name in @derive", () => {
         "own.ts": `export interface Stamp<A> { mine: A }`,
         "a.ts": `${bound}\n${form("Stamp")}`,
       });
-      expect(errors).toEqual([expect.stringContaining("Unknown derive: 'Stamp'")]);
+      expect(errors).toEqual([
+        expect.stringMatching(
+          /^Unknown derive: 'Stamp'\. .* There is a derive macro 'Stamp' in @acme\/stamps, .* write `import type \{ Stamp \} from "@acme\/stamps"`\.$/
+        ),
+      ]);
       expect(code).not.toContain("AStamp");
     }
+  });
+
+  it("is not a type parameter of the declaration", () => {
+    const { code, errors } = expand({
+      "a.ts": `import type { Stamp } from "@acme/stamps";
+/** @derive(Stamp) */
+export class A<Stamp> { x?: Stamp }`,
+    });
+    expect(errors).toEqual([]);
+    expect(code).toContain(`AStamp = "@acme/stamps"`);
   });
 
   it("is std's Eq where the file imports that, and another file finds the instance", () => {

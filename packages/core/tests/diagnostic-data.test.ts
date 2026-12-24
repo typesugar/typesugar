@@ -107,6 +107,23 @@ describe("JSDoc edits", () => {
     expect(derive(`@derive(Show)\nclass P {}\n`)).toBe(`@derive(Show, Eq)\nclass P {}\n`);
   });
 
+  it("extends the decorator that is typesugar's by the file's imports", () => {
+    const derive = (text: string) => {
+      const sf = ts.createSourceFile("a.ts", text, ts.ScriptTarget.Latest, true);
+      const options = { noLib: true, noResolve: true };
+      const host = { ...ts.createCompilerHost(options), getSourceFile: () => sf };
+      const checker = ts.createProgram(["a.ts"], options, host).getTypeChecker();
+      const target = sf.statements.find(ts.isClassDeclaration)!;
+      return apply(text, addDeriveEdit(sf, target, "Eq", checker));
+    };
+    const renamed = `import { derive as d } from "typesugar";\n`;
+    expect(derive(`${renamed}@d(Show)\nclass P {}\n`)).toBe(`${renamed}@d(Show, Eq)\nclass P {}\n`);
+    const own = `const derive = (n: number): any => {};\n`;
+    expect(derive(`${own}@derive(1)\nclass P {}\n`)).toBe(
+      `${own}/** @derive(Eq) */\n@derive(1)\nclass P {}\n`
+    );
+  });
+
   it("refuses text that would end the comment", () => {
     const sf = parse(`interface P {}`);
     expect(jsDocTagEdit(sf, sf.statements[0], ["@x */ evil()"])).toBeUndefined();

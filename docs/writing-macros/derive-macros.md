@@ -45,7 +45,10 @@ tag on too.
 
 The import decides which macro a name in `@derive(...)` means. It may rename
 yours (`import { MyDerive as Mine }`, then `@derive(Mine)`). A `MyDerive` that
-the file declares, or imports from another package, is not your macro.
+the file declares, or imports from another package, is not your macro. So `module`
+must be the package that exports the name: the one that people import it from,
+directly or through a file or package that passes it on. For a project's own
+macros it is the `name` in its `package.json`.
 
 ## DeriveTypeInfo Structure
 

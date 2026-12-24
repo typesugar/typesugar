@@ -359,7 +359,10 @@ export const compileGenExpression = defineExpressionMacro({
 
     // Check if argument is an Effect.gen call
     if (!isEffectGenCall(ctx, arg)) {
-      ctx.reportError(arg, "compileGen() argument must be an Effect.gen(function*() { ... }) call");
+      ctx.reportError(
+        arg,
+        'compileGen() argument must be an Effect.gen(function*() { ... }) call, of the `Effect` from "effect"'
+      );
       return call;
     }
 
