@@ -7,7 +7,10 @@
  * that isn't rewritten has its TS2339.
  */
 
-import { describe, it, expect } from "vitest";
+import { afterAll, describe, it, expect } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import * as ts from "typescript";
 import { filterDiagnostics } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
@@ -119,9 +122,9 @@ export const out = ["a".tag(), (1).tag(), (1).pad(2), (1).pad()];`)
 
   describe("two declarations that both serve a call", () => {
     const ambiguous = (type: string, ...names: string[]) =>
-      `Ambiguous extension method 'tag' for type '${type}'. Several @extension declarations in ` +
-      `this file match:\n${names.map((n) => `  - ${n}`).join("\n")}\nCall the one you mean by ` +
-      `name (${names[0]}(...)), or take @extension off the others.`;
+      `Ambiguous extension method 'tag' for type '${type}'. Several extensions declared in this ` +
+      `file match:\n${names.map((n) => `  - ${n}`).join("\n")}\nCall the one you mean by name ` +
+      `(${names[0]}(...)), or make only one of them an extension.`;
     const first = `const First = { tag: (n: number) => "first" + n };`;
 
     // Both count as used: no TS6133 on either, only the error.
@@ -163,23 +166,160 @@ export const out = [f("x", 1), First.tag(2), Second.tag(3)];`)
       ).toEqual(["xsecond1", "first2", "second3"]);
     });
 
+    // The type of these objects says the same member for both, but each has a function of its own.
     it.each([
-      ["a member that is the tagged function", `const Ops = { tag };`],
-      ["registered too", `const Ops = { tag };\nregisterExtensions("number", Ops);`],
-    ])("not for one function reached two ways: %s", (_name, ops) => {
+      [
+        "an interface",
+        `interface Format { tag(n: number): string }`,
+        `Format = { tag: (n) => "a" + n }`,
+        `Format = { tag: (n) => "b" + n }`,
+      ],
+      [
+        "a class",
+        `class K { constructor(private p: string) {} tag(n: number) { return this.p + n; } }`,
+        `K = new K("a")`,
+        `K = new K("b")`,
+      ],
+      [
+        "a factory's result",
+        `const make = (p: string) => ({ tag: (n: number) => p + n });\ntype Made = ReturnType<typeof make>;`,
+        `Made = make("a")`,
+        `Made = make("b")`,
+      ],
+      [
+        "a class's field",
+        `class K { ops = { tag: (n: number) => n }; }\ntype Ops = K["ops"];`,
+        `Ops = new K().ops`,
+        `Ops = new K().ops`,
+      ],
+    ])("two objects of one type, %s: an error", (_name, type, a, b) => {
+      const { errors } = transform({
+        "/main.ts": `${type}
+/** @extension */
+const A: ${a}, B: ${b};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+    });
+
+    it.each([
+      ["a member that is the tagged function", `function tag`, `{ tag }`, "tag"],
+      ["the same with a colon", `function tag`, `{ tag: tag }`, "tag"],
+      ["another object's member", `const First =`, `{ tag: First.tag }`, "First.tag"],
+      ["another name for the object", `const First =`, `First`, "First.tag"],
+      ["a spread", `const First =`, `{ ...First, other: 1 }`, "First.tag"],
+      ["frozen", `const First =`, `Object.freeze(First)`, "First.tag"],
+      ["another name for an object of a named type", `const First: Format =`, `First`, "First.tag"],
+    ])("not for one function reached two ways: %s", (_name, declared, second, used) => {
+      const tagged = declared.startsWith("function")
+        ? `${declared}(n: number) { return "f" + n; }`
+        : `${declared} { tag: (n: number) => "f" + n };`;
       const { code, errors } = transform({
-        "/node_modules/typesugar/package.json": `{ "name": "typesugar", "types": "index.d.ts" }`,
-        "/node_modules/typesugar/index.d.ts": `export declare function registerExtensions(t: string, o: object): void;`,
-        "/main.ts": `import { registerExtensions } from "typesugar";
+        "/main.ts": `export interface Format { tag(n: number): string }
 /** @extension */
-function tag(n: number) { return "f" + n; }
+${tagged}
 /** @extension */
-export ${ops}
-export const out = (1).tag();
-export { registerExtensions };`,
+export const Second = ${second};
+export const out = (1).tag();`,
       });
       expect(errors).toEqual([]);
-      expect(code).toContain("out = tag((1))");
+      expect(code).toContain(`out = ${used}((1))`);
+    });
+
+    it("imported objects of one type are two extensions as well, and two names for one are one", () => {
+      const imported = (names: string) =>
+        transform({
+          "/formats.ts": `interface Format { tag(n: number): string }
+export const Hex: Format = { tag: (n) => n.toString(16) };
+export const Bin: Format = { tag: (n) => n.toString(2) };
+export const Same = Hex;`,
+          "/main.ts": `/** @extension */
+import { ${names} } from "./formats";
+export const out = (5).tag();`,
+        });
+      expect(imported("Hex, Bin").errors).toEqual([
+        expect.stringMatching(/^Ambiguous extension method 'tag'[^]*Hex\.tag[^]*Bin\.tag/),
+      ]);
+      expect(imported("Hex, Same").errors).toEqual([]);
+    });
+
+    it("two imported instances with a method of one typeclass are not ambiguous", () => {
+      const { code, errors } = transform({
+        "/order.ts": `/** @typeclass */
+export interface Same<A> { same(a: A, b: A): boolean }
+/** @typeclass */
+export interface Order<A> extends Same<A> { order(a: A, b: A): number }
+/** @impl Same<number> */
+export const sameNumber: Same<number> = { same: (a, b) => a === b };
+/** @impl Order<number> */
+export const orderNumber: Order<number> = { ...sameNumber, order: (a, b) => a - b };`,
+        "/main.ts": `import { orderNumber, sameNumber } from "./order";
+export const out = [(1).same(2), (1).order(2)];`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain("[orderNumber.same((1), 2), orderNumber.order((1), 2)]");
+    });
+
+    it("a copy of a variable that changes is a function of its own", () => {
+      const { errors } = transform({
+        "/main.ts": `let tag = (n: number) => n;
+/** @extension */
+const A = { tag };
+tag = (n) => -n;
+/** @extension */
+const B = { tag };
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
+    });
+
+    it("names a class by its name for `this`", () => {
+      const { errors } = transform({
+        "/main.ts": `/** @extension */
+const A = { tag: (c: C) => c }, B = { tag: (c: { v: number }) => c };
+export class C { v = 1; m() { return this.tag(); } }`,
+      });
+      expect(errors).toEqual([ambiguous("C", "A.tag", "B.tag")]);
+    });
+
+    // On disk: which package a name comes from is read from its package.json.
+    describe("registered objects", () => {
+      const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "registered-"));
+      const pkg = path.join(dir, "node_modules/typesugar");
+      fs.mkdirSync(pkg, { recursive: true });
+      fs.writeFileSync(
+        path.join(pkg, "package.json"),
+        `{ "name": "typesugar", "types": "index.d.ts" }`
+      );
+      fs.writeFileSync(
+        path.join(pkg, "index.d.ts"),
+        `export declare function registerExtensions(type: string, object: object): void;`
+      );
+      afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const main = path.join(dir, "main.ts");
+      const registered = (source: string) =>
+        transform(
+          {
+            [main]: `import { registerExtensions } from "typesugar";\n${source}\nexport const out = (1).tag();`,
+          },
+          main
+        );
+
+      it("one that is tagged too is one extension", () => {
+        const { code, errors } = registered(
+          `/** @extension */\n${first}\nregisterExtensions("number", First);`
+        );
+        expect(errors).toEqual([]);
+        expect(code).toContain("out = First.tag((1))");
+      });
+
+      it("two that fit the call: an error", () => {
+        const { errors } = registered(
+          `${first}\nconst Second = { tag: (n: number) => n };\n` +
+            `registerExtensions("number", First);\nregisterExtensions("number", Second);`
+        );
+        expect(errors).toEqual([ambiguous("number", "First.tag", "Second.tag")]);
+      });
     });
   });
 

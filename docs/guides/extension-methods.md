@@ -341,8 +341,9 @@ Fix by using qualified calls:
 dateA.format(date, pattern); // Explicit choice
 ```
 
-The same goes for a file's own `@extension` declarations. The first parameter decides what
-matches, so two objects may share a method name when they take different types:
+The same goes for a file's own `@extension` declarations. A declaration matches when its first
+parameter takes the receiver and it can be called with that number of arguments. So two objects may
+share a method name when they take different types:
 
 ```typescript
 /** @extension */
@@ -356,11 +357,14 @@ const Dates = { show: (d: Date) => d.toISOString() };
 
 (5).label(); // → Numbers.label(5)
 new Date().show();
-// Error: Ambiguous extension method 'show' for type 'Date'. Several @extension
-// declarations in this file match:
+// Error: Ambiguous extension method 'show' for type 'Date'. Several extensions
+// declared in this file match:
 //   - Anything.show
 //   - Dates.show
 ```
+
+One function under two names is one extension: `{ tag }` or `{ tag: First.tag }` beside the
+declaration it names, `{ ...First }`, or `const Second = First`.
 
 A matching `@extension` declaration in the file is used before any import, so the two never clash.
 

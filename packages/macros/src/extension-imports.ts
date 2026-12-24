@@ -82,8 +82,8 @@ export interface ImportedExtensionMatch {
   ext: StandaloneExtensionInfo;
   importSource: string;
   ident: ts.Identifier;
-  /** The declaration called (aliases resolved), for de-duplication. */
-  target: ts.Symbol | undefined;
+  /** What the call runs, for de-duplication ({@link extensionTarget}). */
+  target: ts.Declaration | undefined;
 }
 
 /**
@@ -106,7 +106,8 @@ export function findImportedExtensionMatches(
 
   const consider = (ident: ts.Identifier, importSource: string, optedIn: boolean) => {
     let ext: StandaloneExtensionInfo | undefined;
-    let target: ts.Symbol | undefined;
+    let target: ts.Declaration | undefined;
+    let isInstance = false;
     try {
       ext = checkImportedSymbolForExtension(
         checker,
@@ -132,8 +133,9 @@ export function findImportedExtensionMatches(
         // (isTypeclassDeclared), and without a program not at all.
         if (!optedIn && !instances?.some(isDeclarationVisibleInstance)) return;
         if (instances && !instancesServeReceiver(env, instances, receiverType)) return;
+        isInstance = instances !== undefined && instances.length > 0;
       }
-      target = extensionTarget(checker, ident, ext);
+      target = extensionTarget(checker, ident, ext, isInstance);
     } catch (error) {
       env.warn(
         ident,
@@ -986,8 +988,8 @@ export interface LocalExtensionMatch {
   ext: StandaloneExtensionInfo;
   /** The `@extension` declaration supplying it. */
   declaration: LocalExtensionDeclaration;
-  /** The function called, for de-duplication ({@link chooseExtensionMatch}). */
-  target: ts.Symbol | undefined;
+  /** What the call runs, for de-duplication ({@link extensionTarget}). */
+  target: ts.Declaration | undefined;
 }
 
 /**
@@ -1210,26 +1212,118 @@ export function isGlobalAugmentationStub(prop: ts.Symbol): boolean {
 }
 
 /**
- * The declaration symbol an extension match calls, for de-duplication: aliases
- * are resolved, and a shorthand member (`{ double }`) is the value it names.
+ * What an extension match runs, for de-duplication: two matches with the same
+ * target run the same function, whatever names lead to it.
+ *
+ * - A function, or a member that is written once, in an object literal or as a
+ *   module's or namespace's export: its declaration, found through imports,
+ *   aliases, spreads, shorthand (`{ tag }`) and names (`{ tag: First.tag }`).
+ * - A member that only a type names (an interface, a class, the object that a
+ *   factory returns): the declaration of the object. `const Hex: Format` and
+ *   `const Bin: Format` share the member of `Format`, not its function.
+ *   For a typeclass instance (`isInstance`) it is the typeclass's member all
+ *   the same: `eqNumber.equals` and `ordNumber.equals` are both `Eq`'s.
+ *
+ * Compared by declaration, not by symbol: `{ ...First }` and
+ * `Object.freeze(First)` have member symbols of their own, declared by First's.
  */
 function extensionTarget(
   checker: ts.TypeChecker,
   ident: ts.Identifier,
-  ext: StandaloneExtensionInfo
-): ts.Symbol | undefined {
-  const resolve = (s: ts.Symbol | undefined): ts.Symbol | undefined => {
-    const written = s?.valueDeclaration;
-    const named =
-      written && ts.isShorthandPropertyAssignment(written)
-        ? checker.getShorthandAssignmentValueSymbol(written)
-        : s;
-    return named && named.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(named) : named;
-  };
+  ext: StandaloneExtensionInfo,
+  isInstance = false
+): ts.Declaration | undefined {
   const sym = checker.getSymbolAtLocation(ident);
   if (!sym) return undefined;
-  if (ext.qualifier === undefined) return resolve(sym);
-  return resolve(checker.getTypeOfSymbolAtLocation(sym, ident).getProperty(ext.methodName));
+  if (ext.qualifier === undefined) return valueNamed(checker, sym);
+  if (!isInstance) return memberTarget(checker, sym, ident, ext.methodName);
+  const member = checker.getTypeOfSymbolAtLocation(sym, ident).getProperty(ext.methodName);
+  return member && valueNamed(checker, member);
+}
+
+/** How many names {@link valueNamed} follows: a cycle (`const a = b, b = a`) ends. */
+const MAX_NAMES = 16;
+
+/** The declaration that gives `symbol` its value, through aliases and `const a = b`. */
+function valueNamed(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  depth = 0
+): ts.Declaration | undefined {
+  const named = symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  // A mapped type's or a spread's member has declarations and no valueDeclaration.
+  const declaration = named.valueDeclaration ?? named.declarations?.[0];
+  if (!declaration || depth >= MAX_NAMES) return declaration;
+  let from: ts.Symbol | undefined;
+  if (ts.isShorthandPropertyAssignment(declaration)) {
+    from = checker.getShorthandAssignmentValueSymbol(declaration);
+  } else if (
+    ts.isPropertyAssignment(declaration) ||
+    (ts.isVariableDeclaration(declaration) && isConst(declaration))
+  ) {
+    let value = declaration.initializer;
+    while (
+      value &&
+      (ts.isParenthesizedExpression(value) ||
+        ts.isAsExpression(value) ||
+        ts.isSatisfiesExpression(value))
+    ) {
+      value = value.expression;
+    }
+    if (value && ts.isIdentifier(value)) {
+      from = checker.getSymbolAtLocation(value);
+    } else if (value && ts.isPropertyAccessExpression(value)) {
+      const object = checker.getSymbolAtLocation(value.expression);
+      const { expression, name } = value;
+      const target = object && memberTarget(checker, object, expression, name.text, depth + 1);
+      return target ?? declaration;
+    }
+  }
+  const source = from && valueNamed(checker, from, depth + 1);
+  // A copy of a `let` is what the variable held at that moment.
+  if (!source || (ts.isVariableDeclaration(source) && !isConst(source))) return declaration;
+  return source;
+}
+
+function isConst(declaration: ts.VariableDeclaration): boolean {
+  return (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) !== 0;
+}
+
+/** The target ({@link extensionTarget}) of the member `name` of `object`, the value at `at`. */
+function memberTarget(
+  checker: ts.TypeChecker,
+  object: ts.Symbol,
+  at: ts.Node,
+  name: string,
+  depth = 0
+): ts.Declaration | undefined {
+  const member = checker.getTypeOfSymbolAtLocation(object, at).getProperty(name);
+  const holder = valueNamed(checker, object, depth + 1);
+  if (!member) return undefined;
+  return !holder || isWrittenOnceFor(member, holder)
+    ? valueNamed(checker, member, depth + 1)
+    : holder;
+}
+
+/**
+ * Is `member` the one function that `holder` has under that name? A module's
+ * or namespace's export is. So is a member of an object literal that is
+ * evaluated once for `holder`: not inside a function (a factory) or a field of
+ * a class that `holder` is outside of.
+ */
+function isWrittenOnceFor(member: ts.Symbol, holder: ts.Declaration): boolean {
+  if (ts.isSourceFile(holder) || ts.isModuleDeclaration(holder)) return true;
+  const written = member.valueDeclaration ?? member.declarations?.[0];
+  if (!written) return false;
+  if (!ts.isObjectLiteralExpression(written.parent)) {
+    // The namespace of a function or a class that it is merged with.
+    return ts.isFunctionDeclaration(written) || ts.isVariableDeclaration(written);
+  }
+  const evaluatedIn = ts.findAncestor(
+    written.parent,
+    (n) => ts.isFunctionLike(n) || ts.isPropertyDeclaration(n)
+  );
+  return !evaluatedIn || ts.findAncestor(holder, (n) => n === evaluatedIn) !== undefined;
 }
 
 /**

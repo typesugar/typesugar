@@ -693,13 +693,17 @@ function resolveLocalExtension(
     const names = matches.map(({ ext }) =>
       ext.qualifier ? `${ext.qualifier}.${methodName}` : methodName
     );
-    const type = ctx.typeChecker.getBaseTypeOfLiteralType(receiverType);
+    // `this` in a class prints as "this", which names no type.
+    const type =
+      receiverType.isTypeParameter() && receiverType.symbol.flags & ts.SymbolFlags.Class
+        ? ctx.typeChecker.getDeclaredTypeOfSymbol(receiverType.symbol)
+        : ctx.typeChecker.getBaseTypeOfLiteralType(receiverType);
     ctx.reportError(
       node,
       `Ambiguous extension method '${methodName}' for type ` +
-        `'${ctx.typeChecker.typeToString(type)}'. Several @extension declarations in ` +
-        `this file match:\n${names.map((name) => `  - ${name}`).join("\n")}\n` +
-        `Call the one you mean by name (${names[0]}(...)), or take @extension off the others.`
+        `'${ctx.typeChecker.typeToString(type)}'. Several extensions declared in this file ` +
+        `match:\n${names.map((name) => `  - ${name}`).join("\n")}\n` +
+        `Call the one you mean by name (${names[0]}(...)), or make only one of them an extension.`
     );
     return match?.ext;
   }

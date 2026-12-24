@@ -3,7 +3,7 @@
 "@typesugar/transformer-core": minor
 ---
 
-When two `@extension` declarations in one file both fit a method call, the call is now an error that names them, as it already was for two imports. Until now the first in the file was used without a word:
+When two `@extension` declarations in one file both match a method call, the call is now an error that names them, as it already was for two imports. Until now the first in the file was used without a word:
 
 ```ts
 /** @extension */
@@ -15,4 +15,6 @@ new Date().show(); // error: Ambiguous extension method 'show' for type 'Date'
 Dates.show(new Date()); // name the one you mean
 ```
 
-Declarations that take different types can still share a method name.
+A declaration matches when its first parameter takes the receiver and it takes that number of arguments; the types of the other arguments don't count. Declarations that take different types can still share a method name. The same goes for objects registered with `registerExtensions`, whatever type name they are registered under.
+
+Two objects of one interface, class or factory type (`const Hex: Format`, `const Bin: Format`) were taken for one extension. They are now two, also when they are imported with `/** @extension */`: a call that both match is an error. One function under two names (`{ tag }`, `{ tag: First.tag }`, `{ ...First }`) is still one extension.
