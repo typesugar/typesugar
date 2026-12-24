@@ -224,10 +224,13 @@ plugins: [typesugar({ diskCache: true })];
 
 ### Tests run on an old expansion
 
-Vitest 5 doesn't tell the plugin about two kinds of file, so they can still come from its cache: those loaded by a
-`globalSetup` in a root config that has `test.projects`, and those of a project added with `injectTestProjects`. If one of
-them uses macros, set `fsModuleCache: false` under `test` in the root config, or run `npx vitest --clearCache` after a
-change.
+Vitest 5 doesn't tell the plugin about two kinds of file, so they can still come from its cache. If one of them uses
+macros, set `fsModuleCache: false` under `test`:
+
+- for files that a `globalSetup` loads, in a root config that has `test.projects`: in that root config;
+- for a project added with `injectTestProjects`: in that project's own config.
+
+`npx vitest --clearCache` clears old expansions once.
 
 ## Next Steps
 
