@@ -23,7 +23,7 @@ export function openProgram(
   const { process: server } = api;
   const { options } = server.parseConfigFile(configFile);
   // What typesugar rewrote before the program was made, or is to fix, isn't what is on disk.
-  const rewritten = ownFiles(program).flatMap((file): [string, string][] =>
+  const rewritten = mayBeRewritten(program).flatMap((file): [string, string][] =>
     readDisk(file.fileName) === file.text ? [] : [[file.fileName, file.text]]
   );
   const fileSystem = api.fs.createFileSystemLayer(rewritten);
@@ -54,7 +54,13 @@ export function openProgram(
   return missing ? `it doesn't load ${missing.fileName}` : program7;
 }
 
-/** The files whose macros are expanded, so whose text may not be what is on disk. */
+/** The files whose macros are expanded, and declarations outside `node_modules`: `F<A>` is rewritten there too. */
+const mayBeRewritten = (program: ts.Program): ts.SourceFile[] =>
+  program
+    .getSourceFiles()
+    .filter((f) => isProjectSource(program, f) || !f.fileName.includes("node_modules"));
+
+/** The files whose macros are expanded. */
 const ownFiles = (program: ts.Program): ts.SourceFile[] =>
   program.getSourceFiles().filter((file) => isProjectSource(program, file));
 

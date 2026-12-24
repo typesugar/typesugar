@@ -1212,7 +1212,7 @@ export const r = ${call};
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("TS9001");
     expect(errors[0]).toContain(wanted);
-    expect(messages).toContain("'near' is for '");
+    expect(messages).toContain("`near` is for ");
   });
 
   it.each([

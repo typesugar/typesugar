@@ -212,6 +212,35 @@ describe("tryResolveTypeclassMethod", () => {
     expect((rewritten.arguments[1] as ts.Identifier).text).toBe("q");
   });
 
+  it("reports an instance for a similar type instead of leaving the call without a word", () => {
+    const source = [
+      "/** @typeclass */",
+      "interface Eq<A> { equals(a: A, b: A): boolean }",
+      "interface Note { text: string }",
+      "interface Memo { text: string; by?: string }",
+      "/** @impl Eq<Note> */",
+      "const eqNote: Eq<Note> = { equals: (a, b) => a.text === b.text };",
+      "declare const p: Memo;",
+      "p.equals(p);",
+    ].join("\n");
+    const messages = withContext(source, "consumer.ts", (ctx, sf, visit) => {
+      scanImportsForScope(sf, globalResolutionScope, ctx.program);
+      const call = tryResolveTypeclassMethod(
+        ctx,
+        false,
+        visit,
+        noResolveMacroFromSymbol,
+        noResolveExtensionFromImports,
+        lastExpressionStatement(sf)
+      );
+      expect(call).toBeUndefined();
+      return ctx.getDiagnostics().map((d) => d.message);
+    });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("TS9001");
+    expect(messages[0]).toContain("`eqNote` is for Note, which has no `by`");
+  });
+
   it("returns undefined when method syntax is not activated (activation off, negative control)", () => {
     // Same shape as the positive case, but the typeclass is declared in a
     // SEPARATE file and never imported/activated here — the local `@typeclass`

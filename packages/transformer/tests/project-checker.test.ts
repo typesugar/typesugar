@@ -275,6 +275,11 @@ export const ord = derived<Ord<Record<Color, number>>>();
 export const order = derived<Ord<Prettify<Omit<Person, "id"> & { top: string }>>>();
 `;
 
+  /** `F<A>` is rewritten here too, which moves what comes after it. */
+  const KINDS = `export interface Functor<F> { map<A, B>(fa: F<A>, f: (a: A) => B): F<B> }
+export interface Later { x: number; y: string }
+`;
+
   /** Unions whose members TypeScript 7 has in another order, and types without end. */
   const UNIONS = `import "typesugar/required";
 import { derived, type Clone, type Ord, type TypeGuard } from "typesugar";
@@ -322,6 +327,11 @@ interface B { t: U }
         "printed-lib.ts": PRINTED_LIB,
         "default.ts": DEFAULT,
         "fields.ts": FIELDS,
+        "kinds.d.ts": KINDS,
+        "of-kinds.ts": `import { derived, type Eq } from "typesugar";
+import type { Later } from "./kinds";
+export const eqLater = derived<Eq<Later>>();
+`,
       }),
       8,
     ],

@@ -351,9 +351,13 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
 
   it("an instance isn't used for a type that only looks like its own", () => {
     expectPassedOver(`${noteAndMemo}interface Sink<T> { put(v: T): void }\n`, [
-      ["Map<string, Note>", "Map<string, Memo>", "which is another type"],
-      ["Set<Note>", "Set<Memo>", "which is another type"],
-      ["1 | Note | Memo", "1 | Note", "which has other members too"],
+      ["Map<string, Note>", "Map<string, Memo>", "which holds Note, which has no `by`"],
+      ["Set<Note>", "Set<Memo>", "which holds Note, which has no `by`"],
+      [
+        "{ u: 1 | Note }",
+        "{ u: 1 | Note | Memo }",
+        "which declares `u` as Note | 1, not Note | Memo | 1",
+      ],
       ["{ a: 1; by?: string }", "{ a: 1 }", "which also has `by`"],
       [
         "{ [k: string]: Note }",
@@ -362,7 +366,7 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
       ],
       ["{ b: number }", "{ b: number; [k: string]: number }", "which has no [key: string]"],
       ["{ e: 1; [k: string]: 1 }", "{ e: 1 }", "which also has an index signature"],
-      ["{ c: 1; m(): void }", "{ c: 1; m(): void }", "which declares `m` as another type"],
+      ["{ c: 1; m<T>(v: T): T }", "{ c: 1; m<T>(v: T): T }", "which declares `m` as another type"],
       [
         "{ d: Sink<{ x: string | undefined; }> }",
         "{ d: Sink<{ x?: string; }> }",
@@ -371,13 +375,8 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
     ]);
     expectPassedOver(
       `class Base { constructor(public n: number) {} }
-class Same { constructor(public n: number) {} }
-class Fluent { s = "s"; self(): this { return this; } }
-interface Fluent2 extends Fluent {}\n`,
-      [
-        ["Base", "Same", "which is another type, and a class needs an instance of its own"],
-        ["Fluent", "Fluent2", "which declares `self` as () => Fluent, not () => Fluent2"],
-      ]
+class Same { constructor(public n: number) {} }\n`,
+      [["Base", "Same", "which is another type, and a class needs an instance of its own"]]
     );
     expectPassedOver(`class Base { x = 1; }\nclass Same { x = 1; }\n`, [
       [
@@ -439,6 +438,34 @@ const result = [${fields.map((_, n) => `[D${n}.Eq.equals(ab, ac), D${n}.Eq.equal
     }
   });
 
+  it("a union's instance is used for a field with fewer of its members", () => {
+    const module = `${noteAndMemo}type All = Note | Memo;
+${eq("All", "JSON.stringify(a) === JSON.stringify(b)", "eqAll")}/** @derive(Eq) */ interface Doc { f: Memo }`;
+    expect(errorsOf(module)).toEqual([]);
+    expect(
+      outcome(
+        "union-instance-for-a-member",
+        `${module}
+const doc = (by: string): Doc => ({ f: { n: 1, by } });
+const result = [Doc.Eq.equals(doc("a"), doc("a")), Doc.Eq.equals(doc("a"), doc("b"))];`
+      )
+    ).toEqual([true, false]);
+  });
+
+  it("Clone alone still copies a field through the instance of a similar type", () => {
+    expect(
+      outcome(
+        "clone-similar-type",
+        `interface Memo { n: number; by?: string }
+interface Note { n: number }
+/** @impl Clone<Note> */
+export const cloneNote: Clone<Note> = { clone: (a) => ({ n: a.n }) };
+/** @derive(Clone) */ interface Doc { f: Memo }
+const result = Doc.Clone.clone({ f: { n: 1, by: "me" } });`
+      )
+    ).toEqual({ f: { n: 1 } });
+  });
+
   it("an instance for a generic type without its arguments is for the default ones", () => {
     const box = `${noteAndMemo}interface Box<T = Note> { v: T }\n${eq("Box", "a.v.n === b.v.n", "eqBox")}`;
     expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box }`)).toEqual([]);
@@ -454,14 +481,14 @@ interface A { t: T }
 ${eq("A", "JSON.stringify(a) === JSON.stringify(b)", "eqA")}${type.replace(/\bMore\b/g, "Other").replace(/\bT\b/g, "U")}
 interface B { t: U }
 /** @derive(Eq) */ interface Doc { b: B }`);
-      const reason = "`eqA` is for A, which declares `t` as ";
-      expect(errors, type).toEqual(errors.map(() => expect.stringContaining(reason)));
+      const why = `\`eqA\` is for A, which is too big to compare`;
+      expect(errors, type).toEqual(errors.map(() => expect.stringContaining(why)));
       return errors.length > 0;
     };
-    // Two literals with the same parts are one type, however deep; two interfaces aren't.
+    // The same parts, however deep: one type.
     expect(isRefused("type T = [number, T?];")).toBe(false);
     expect(isRefused("type T = { v: number; next?: T } | T[];")).toBe(false);
-    expect(isRefused("interface T { v: number; next?: T }")).toBe(true);
+    expect(isRefused("interface T { v: number; next?: T }")).toBe(false);
     // Ever larger, and what it comes to has no name.
     const more = "type More<X> = X extends string ? 0 : { v?: More<X[]>; w?: More<[X]> };";
     expect(isRefused(`${more}\ntype T = More<1>;`)).toBe(true);
@@ -490,8 +517,8 @@ export const yes = same({ f: { n: 1 } });`,
       expect(error, use).toContain(why);
     }
     expect(
-      errorsOf(`type Callback = () => void;
-${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done: () => void }`)[0]
+      errorsOf(`type Callback = <T>(v: T) => void;
+${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done: <T>(v: T) => void }`)[0]
     ).toMatch(/^TS9101 [^]*`eqCallback` is for Callback, which is another type/);
     // An instance that the error isn't about isn't in it.
     expect(
@@ -567,13 +594,13 @@ const result = [
   });
 
   it("a hand-written instance for one form of a generic type wins over the type's derive below it", () => {
-    // TypeScript makes a type for each `{ a: number }` that is written.
+    // TypeScript makes a type for each `{ a: number }` and `(n: number) => void` that is written.
     const boxes = ["interface Box<T> {", "type Pair<T> = {"].map(
       (declaration) => `/** @derive(Eq) */ ${declaration} t: string; n?: number }`
     );
     const uses = `${eq("Box<{ a: number }>", "true")}
-${eq("Pair<{ a: number }>", "true", "eqPair")}
-/** @derive(Eq) */ interface Same { box: Box<{ a: number }>; pair: Pair<{ a: number }> }
+${eq("Pair<(n: number) => void>", "true", "eqPair")}
+/** @derive(Eq) */ interface Same { box: Box<{ a: number }>; pair: Pair<(n: number) => void> }
 /** @derive(Eq) */ interface Other { box: Box<{ a: bigint }> }`;
     const result = `
 const [a, b] = [{ t: "a" }, { t: "b" }];

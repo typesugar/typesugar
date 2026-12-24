@@ -70,7 +70,7 @@ write anything until the file loads.
 | any other key                      | unknown                                | —            | Custom values, readable with `config.get("your.key")` from `@typesugar/core`                                                      |
 
 `TypesugarConfig` also declares a `resolution` block (`mode`, `fileOverrides`,
-`prelude`, `trace`); the 1.0 macros don't read it, since instance resolution is
+`prelude`, `trace`); no macro reads it, since instance resolution is
 always import-scoped (PEP-052).
 
 ### `security.allowedMacroPackages`

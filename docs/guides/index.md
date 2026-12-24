@@ -96,7 +96,7 @@ When something goes wrong, you should know exactly what happened and how to get 
 | [Opt-Out Directives](./opt-out.md)                    | Disable transformations for debugging                               |
 | [Testing](./testing.md)                               | Power assertions, property testing                                  |
 | [Authoring Libraries](./authoring-libraries.md)       | Ship a standalone+transformer library: macros vs runtime, packaging |
-| [Library Manifest](./library-manifest.md)             | Planned — not in 1.0                                                |
+| [Library Manifest](./library-manifest.md)             | Planned — not available yet                                         |
 | [Interactive Playground](./playground.md)             | Try code in-browser with runtime libraries, 30+ examples            |
 
 ---

@@ -107,6 +107,7 @@ export { copyCompilerOptions } from "./compiler-options.js";
 // CLI, the unplugin pipeline and transformCode; not part of the public API.
 export {
   checkExpandedProgram,
+  diagnosticAsWritten,
   placementInSource,
   notErasable,
   unerasableSyntax,

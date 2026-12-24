@@ -18,7 +18,7 @@ These calls worked and are errors now, or use another instance:
 - `undefined` passed for an implicit parameter (`f(1, undefined)`) is an error, and a value that may be `undefined` is a warning: the default runs then, which throws.
 - Two kinds of call that can't be filled are errors at the call: the parameter's type is not a typeclass applied to a type, or a spread of unknown length, or of a call's result or a getter (`f(...args())`), leaves two or more parameters open.
 
-These calls are filled in now, instead of failing with TS9001 or throwing "implicit() requires the typesugar transformer" when they run. An instance for a type with fewer fields isn't used for them (`Eq<{ n: number }[]>` for a list of `{ n: number; by?: string }`): the TS9001 names it.
+These calls are filled in now, instead of failing with TS9001 or throwing "implicit() requires the typesugar transformer" when they run.
 
 - A name that a `let:` block binds, when what it is bound to says its type: an `A[]`, a `Promise<A>` or another type with one type argument. It gets the enclosing function's instance for that type. A `Result<A, E>` or a fallback (`b << x ?? y`) doesn't say it.
 - A type parameter that comes from a callback's return type, an object's property, a `Map`, a `readonly` array or the type the result is assigned to; `Show<A[]>`; a typeclass behind a namespace import (`S.Show<A>`); and a call that spreads a tuple.

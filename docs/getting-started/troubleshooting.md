@@ -390,8 +390,7 @@ export default [...tseslint.configs.recommended, typesugar.configs.recommended];
 
 **Mitigations:**
 
-1. Enable the disk cache: `typesugar build --cache` (or `diskCache: true` in the
-   bundler plugin)
+1. Enable the disk cache: `diskCache: true` in the bundler plugin
 2. Use Turborepo/Nx for caching in monorepos
 3. Limit scope with `include` patterns
 

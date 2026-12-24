@@ -478,6 +478,15 @@ function isPlainObject(value: object): boolean {
   return proto === null || Object.getPrototypeOf(proto) === null;
 }
 
+/** A property name for an object literal in which the property is called `key`. */
+export function propertyNameFor(f: ts.NodeFactory, key: string): ts.PropertyName {
+  // `{ __proto__: x }` sets the prototype; a computed key makes an own property.
+  if (key === "__proto__") return f.createComputedPropertyName(f.createStringLiteral(key));
+  return /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key)
+    ? f.createIdentifier(key)
+    : f.createStringLiteral(key);
+}
+
 /**
  * Convert a JavaScript value to a TypeScript AST expression.
  *
@@ -569,14 +578,7 @@ function valueToExpression(
 
     const properties: ts.PropertyAssignment[] = [];
     for (const [key, val] of Object.entries(value)) {
-      const name =
-        key === "__proto__"
-          ? // `{ __proto__: x }` sets the prototype; a computed key makes an own property.
-            f.createComputedPropertyName(f.createStringLiteral(key))
-          : /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key)
-            ? f.createIdentifier(key)
-            : f.createStringLiteral(key);
-      properties.push(f.createPropertyAssignment(name, recurse(val)));
+      properties.push(f.createPropertyAssignment(propertyNameFor(f, key), recurse(val)));
     }
     return f.createObjectLiteralExpression(properties, true);
   } finally {

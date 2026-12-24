@@ -6,7 +6,7 @@
  * `@syntax-*` marker imports activate (PEP-052).
  *
  * Each file's scope still records the configured `resolution.mode`, but
- * nothing reads it: 1.0 has no "automatic" or "explicit" modes and no prelude.
+ * nothing reads it: there are no "automatic" or "explicit" modes and no prelude.
  */
 
 import { sharedAcrossBuilds } from "./shared-state.js";

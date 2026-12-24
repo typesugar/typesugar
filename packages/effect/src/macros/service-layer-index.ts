@@ -219,12 +219,10 @@ function resolveNameInScope(
   location: ts.Node,
   name: string
 ): ts.Symbol | undefined {
-  const symbol = checker
-    .getSymbolsInScope(location, ts.SymbolFlags.Type | ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .find((s) => s.name === name);
-  // For an exported declaration of this file, the scope has a stand-in without
-  // the type: `getExportSymbolOfSymbol` gives the declaration's own symbol.
-  return symbol && aliasTarget(checker, checker.getExportSymbolOfSymbol(symbol));
+  // Not `getSymbolsInScope`: it lists a stand-in without a type for what the file exports.
+  const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Value;
+  const symbol = checker.resolveName(name, location, meaning, false);
+  return symbol ? aliasTarget(checker, symbol) : undefined;
 }
 
 /**

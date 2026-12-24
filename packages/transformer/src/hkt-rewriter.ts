@@ -27,6 +27,11 @@ export function hasHKTPatterns(source: string): boolean {
   return /\b[A-Z]\b\s*</.test(source);
 }
 
+/** Is `F<A>` rewritten in this file: TypeScript, and not a package's? */
+export function isHKTSource(fileName: string): boolean {
+  return /\.[cm]?tsx?$/.test(fileName) && !fileName.includes("node_modules");
+}
+
 /**
  * Rewrite HKT type references in a TypeScript source file.
  *
@@ -207,7 +212,14 @@ function injectKindImport(s: MagicString, sourceFile: ts.SourceFile): void {
 
   if (lastImportEnd >= 0) {
     s.appendLeft(lastImportEnd, "\n" + importLine);
-  } else {
-    s.prepend(importLine + "\n");
+    return;
   }
+  // `#!` and `// @ts-nocheck` count only above the code.
+  const { text } = sourceFile;
+  const shebang = ts.getShebang(text)?.length ?? 0;
+  const comments = ts.getLeadingCommentRanges(text, shebang) ?? [];
+  const noCheck = comments.filter(({ pos, end }) => /@ts-nocheck/.test(text.slice(pos, end)));
+  const at = noCheck.at(-1)?.end ?? shebang;
+  if (at > 0) s.appendLeft(at, "\n" + importLine);
+  else s.prepend(importLine + "\n");
 }
