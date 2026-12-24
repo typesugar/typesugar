@@ -182,44 +182,124 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
     const name = jsDocTagMacroName(tag, node);
     if (name && isJSDocTagAtLineStart(tag)) return true;
   }
-  return ignoredArgumentTags(node).length > 0;
+  return ignoredTags(node).length > 0;
 }
 
+/** The tags whose macro reads the text after them (`@impl Eq<Point>`): there it is no prose. */
+const TAGS_WITH_TEXT: ReadonlySet<string> = new Set([
+  "typeclass",
+  "impl",
+  "instance",
+  "adt",
+  "opaque",
+]);
+
 /**
- * The tags of macros, with their arguments, that run nothing where they are
- * (as prose doesn't), and why. They are reported, since they may be meant.
+ * The macro tags that run nothing where they are, and why. They are reported,
+ * since they may be meant: above the last comment, each that does something in
+ * it; later on a line, one with its arguments (`a @pure function` is prose).
+ * A built-in tag only in a file that imports a macro package: `@instance` and
+ * `@extension` are words of other tools too.
  */
-function ignoredArgumentTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
+function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
   const file = sourceFileOf(node);
-  const hasArguments = (tag: ts.JSDocTag): boolean => {
-    if (file?.text[tag.tagName.end] !== "(") return false;
-    const name = jsDocTagMacroName(tag, node);
-    return name !== undefined && !!tagArgumentsMacro(file, name);
-  };
   const tags = ts.getJSDocTags(node);
-  const midLine = tags.filter(
-    (tag) =>
-      hasArguments(tag) &&
-      jsDocTagPosition(tag) === "mid-line" &&
-      // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
-      !tags.some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos)
-  );
-  const earlier = tagsOfEarlierComments(node).filter(
-    (tag) => hasArguments(tag) && isJSDocTagAtLineStart(tag)
-  );
+  const above = tagsOfEarlierComments(node);
+  if (!file || tags.length + above.length === 0) return [];
+  const isType =
+    ts.isInterfaceDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isTypeAliasDeclaration(node);
+  const hasList = (tag: ts.JSDocTag): boolean => file.text[tag.tagName.end] === "(";
+  const textBeside = (tag: ts.JSDocTag): string =>
+    /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(file.text.slice(tag.tagName.end))![0].trim();
+  // As a decorator is written: `pure`, `cfgAttr("debug")`, `impl Eq<Point>`.
+  const written = (tag: ts.JSDocTag): string => {
+    const name = tag.tagName.text;
+    if (hasList(tag)) {
+      return file.text.slice(tag.tagName.pos, readJSDocTagArguments(tag).end ?? tag.end).trim();
+    }
+    return TAGS_WITH_TEXT.has(name) ? `${name} ${textBeside(tag)}` : name;
+  };
+
+  // What runs on the node: a tag that repeats it misses nothing.
+  const running = new Set<string>();
+  // An expansion may have written the decorator: `getText` throws on that.
+  const textOf = (n: ts.Node): string => (isSyntheticNode(n) ? "" : n.getText(file));
+  for (const tag of tags) {
+    if (!isJSDocTagAtLineStart(tag)) continue;
+    if (!isDeriveName(tag.tagName.text)) running.add(written(tag));
+    else for (const name of deriveTagNames(tag)) running.add(`derive ${name}`);
+  }
+  for (const { expression } of (ts.canHaveDecorators(node) && ts.getDecorators(node)) || []) {
+    const isDerive =
+      ts.isCallExpression(expression) &&
+      ts.isIdentifier(expression.expression) &&
+      isDeriveName(expression.expression.text);
+    if (!isDerive) running.add(textOf(expression));
+    else for (const name of expression.arguments) running.add(`derive ${textOf(name)}`);
+  }
+
+  const mayBeMeant = (tag: ts.JSDocTag, isAbove: boolean): boolean => {
+    const name = jsDocTagMacroName(tag, node);
+    // Any other tag has a name only where the file imports its macro's package.
+    if (!name || (JSDOC_MACRO_TAGS.has(name) && !importsMacroModule(file))) return false;
+    if (isDeriveName(name)) {
+      const names = deriveTagNames(tag);
+      if (
+        names.every((n) => running.has(`derive ${n}`)) ||
+        isInOptedOutScope(file, node, globalResolutionScope, "derive")
+      ) {
+        return false;
+      }
+      return isAbove
+        ? isType || (isJSDocMacroTargetNode(node) && !isDeriveProse(tag))
+        : isType && !isDeriveProse(tag) && names.some((n) => isJSDocDeriveActive(file, n));
+    }
+    const macro = lookupMacroByName(file, name, "attribute");
+    if (
+      macro?.kind !== "attribute" ||
+      running.has(written(tag)) ||
+      isMacroOptedOut(file, node, macro)
+    ) {
+      return false;
+    }
+    if (!isAbove) return macro.takesTagArguments === true;
+    const runsHere =
+      isJSDocMacroTargetNode(node) ||
+      macro.checkMember !== undefined ||
+      (macro.expandsTaggedMembers === true && ts.isClassElement(node));
+    // `@effect of the change`, `@pure helpers only below`: that is prose.
+    return runsHere && (hasList(tag) || TAGS_WITH_TEXT.has(name) || textBeside(tag) === "");
+  };
+  // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
+  const isInList = (tag: ts.JSDocTag): boolean =>
+    tags.some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos);
+
+  const spelled = (tag: ts.JSDocTag) => `@${tag.tagName.text}${hasList(tag) ? "(...)" : ""}`;
   return [
-    ...midLine.map((tag) => ({
-      tag,
-      message:
-        `@${tag.tagName.text}(...) is ignored here: a macro's tag must start a line of the comment. ` +
-        `Put it on a line of its own, or put it in backticks if it is only a mention.`,
-    })),
-    ...earlier.map((tag) => ({
-      tag,
-      message:
-        `@${tag.tagName.text}(...) is ignored here: TypeScript reads only the last of the comments ` +
-        `above a declaration. Move the tag to that one.`,
-    })),
+    ...tags
+      .filter(
+        (tag) =>
+          hasList(tag) &&
+          jsDocTagPosition(tag) === "mid-line" &&
+          mayBeMeant(tag, false) &&
+          !isInList(tag)
+      )
+      .map((tag) => ({
+        tag,
+        message:
+          `${spelled(tag)} is ignored here: a macro's tag must start a line of the comment. ` +
+          `Put it on a line of its own, or put it in backticks if it is only a mention.`,
+      })),
+    ...above
+      .filter((tag) => isJSDocTagAtLineStart(tag) && mayBeMeant(tag, true))
+      .map((tag) => ({
+        tag,
+        message:
+          `${spelled(tag)} is ignored here: TypeScript reads only the last of the comments ` +
+          `above a declaration. Move the tag to that one, or delete it.`,
+      })),
   ];
 }
 
@@ -258,7 +338,7 @@ export function applyMemberTags(
     return undefined;
   }
   const sources: AttributeSource[] = [];
-  for (const { tag, message } of ignoredArgumentTags(member)) ctx.reportWarning(tag, message);
+  for (const { tag, message } of ignoredTags(member)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(member)) {
     const name = jsDocTagMacroName(tag, member);
     if (!name || !isJSDocTagAtLineStart(tag)) continue;
@@ -353,7 +433,7 @@ export function jsDocSources(
   const derived = new Set(
     decorators.flatMap((d) => (d.isDerive ? d.args.filter(ts.isIdentifier) : [])).map((a) => a.text)
   );
-  for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
+  for (const { tag, message } of ignoredTags(node)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
@@ -654,6 +734,7 @@ export function parseJSDocMacroArgs(
 
   const trimmed = comment?.trim() ?? "";
 
+  // A tag whose text is read here belongs in TAGS_WITH_TEXT too.
   switch (macroName) {
     case "typeclass":
       if (!trimmed) return [];
