@@ -387,7 +387,7 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
     it("suppresses TS1206 on @derive decorator on interface", () => {
       const result = simulateCliBuild({
         "/test.ts": `
-          function derive(...args: any[]): any { return (target: any) => target; }
+          declare function derive(...args: any[]): any;
           @derive("Eq")
           interface Point { x: number; y: number; }
         `,
@@ -400,7 +400,7 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
     it("suppresses TS1206 on @tailrec decorator on function", () => {
       const result = simulateCliBuild({
         "/test.ts": `
-          function tailrec(target: any): any { return target; }
+          declare function tailrec(target: any): any;
           @tailrec
           function factorial(n: number, acc: number = 1): number {
             if (n <= 1) return acc;
@@ -425,7 +425,7 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
       );
       const result = simulateCliBuild({
         "/test.ts": `
-          function __reflectLike1206(target: any): any { return target; }
+          declare function __reflectLike1206(target: any): any;
           @__reflectLike1206
           interface User { id: number; }
         `,
@@ -433,6 +433,19 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
 
       const ts1206 = result.filteredDiagnostics.filter((d) => d.code === 1206);
       expect(ts1206).toHaveLength(0);
+    });
+
+    it("does NOT suppress TS1206 on the file's own decorator, whatever its name", () => {
+      const result = simulateCliBuild({
+        "/test.ts": `
+          function derive(...args: any[]): any { return (target: any) => target; }
+          @derive("Eq")
+          interface Point { x: number; y: number; }
+        `,
+      });
+
+      const ts1206 = result.filteredDiagnostics.filter((d) => d.code === 1206);
+      expect(ts1206).toHaveLength(1);
     });
 
     it("does NOT suppress TS1206 for unknown decorators", () => {

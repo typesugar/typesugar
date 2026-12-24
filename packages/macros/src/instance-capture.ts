@@ -9,9 +9,13 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext, type TypeclassRef } from "@typesugar/core";
+import {
+  deriveNamesOf,
+  isSyntheticNode,
+  type MacroContext,
+  type TypeclassRef,
+} from "@typesugar/core";
 import { scanWarnings, servesAnotherType } from "./instance-resolver.js";
-import { deriveNamesOf } from "./instance-scanner.js";
 
 /** The types a file may resolve an instance for. */
 interface Uses {
@@ -139,7 +143,7 @@ function usesOf(ctx: MacroContext, sf: ts.SourceFile, typeclass: TypeclassRef): 
     } else if (
       (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n) || ts.isClassDeclaration(n)) &&
       n.name &&
-      deriveNamesOf(n).length > 0
+      deriveNamesOf(checker, n).length > 0
     ) {
       need(checker.getTypeAtLocation(n.name));
     }

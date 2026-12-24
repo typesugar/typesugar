@@ -58,7 +58,7 @@ import {
   TS9602,
   type MacroDefinition,
 } from "@typesugar/core";
-import { resolveMacroFromSymbol } from "./import-resolution.js";
+import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
 
 // ---------------------------------------------------------------------------
 // Void return type detection
@@ -160,28 +160,6 @@ function resolveNameAt(
     warnCheckerFailure(ctx, location, `resolving '${name}' at the call site`, error);
     return "error";
   }
-}
-
-/**
- * Is `symbol` (a name resolved at a call site) bound there only as a TYPE? A
- * `type` import specifier, an `import type` declaration, or an alias chain
- * through a type-only re-export (`export type { Pt } from "./ord.js"`) still
- * resolves under value meaning (the checker reports TS1361 only under
- * `--strict` checking of the output), but emits no binding: a body that uses
- * `Pt` as a value there throws a ReferenceError (review 8). So does a name
- * whose target has no value side at all. Decided on the alias declarations
- * the checker resolves through (`isTypeOnlyImportOrExportDeclaration`), not
- * by name.
- */
-function isTypeOnlyBinding(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
-  let current: ts.Symbol | undefined = symbol;
-  const seen = new Set<ts.Symbol>();
-  while (current && current.flags & ts.SymbolFlags.Alias && !seen.has(current)) {
-    seen.add(current);
-    if (current.declarations?.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return true;
-    current = checker.getImmediateAliasedSymbol(current);
-  }
-  return !!current && !(current.flags & ts.SymbolFlags.Value);
 }
 
 /**

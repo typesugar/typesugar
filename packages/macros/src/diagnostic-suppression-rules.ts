@@ -37,7 +37,8 @@ import {
   scanImportsForScope,
   globalRegistry,
   isInOptedOutScope,
-  appliedDeriveTagNames,
+  decoratorMacro,
+  deriveNamesOf,
   isImportUsedByJSDocTag,
   isLabelValueTag,
   isLabelValueWrapper,
@@ -480,48 +481,9 @@ function derivedTypeclassesAt(
   decl: ts.Node,
   program: ts.Program | undefined
 ): Array<{ name: string; typeclass: TypeclassRef }> {
-  return derivedTypeclassesOf(
-    checker,
-    decl,
-    program,
-    (_name, e) => reportCheckerFailure("DeriveAnnotation", e),
-    deriveNamesFromDeclaration(decl)
+  return derivedTypeclassesOf(checker, decl, program, (_name, e) =>
+    reportCheckerFailure("DeriveAnnotation", e)
   );
-}
-
-/**
- * Extract the typeclass names a declaration derives, from either trigger form:
- * - decorator: `@derive(Eq, Clone)` (stored in `modifiers` even on interfaces)
- * - JSDoc: `/** @derive(Eq, Clone) *\/` or `@deriving Eq, Clone`
- */
-function deriveNamesFromDeclaration(decl: ts.Node): string[] {
-  const names: string[] = [];
-
-  const modifiers = (decl as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers;
-  if (modifiers) {
-    for (const m of modifiers) {
-      if (!ts.isDecorator(m)) continue;
-      const expr = m.expression;
-      if (
-        ts.isCallExpression(expr) &&
-        ts.isIdentifier(expr.expression) &&
-        (expr.expression.text === "derive" || expr.expression.text === "deriving")
-      ) {
-        for (const arg of expr.arguments) {
-          if (ts.isIdentifier(arg)) names.push(arg.text);
-        }
-      }
-    }
-  }
-
-  for (const tag of ts.getJSDocTags(decl)) {
-    const tagName = tag.tagName.text;
-    if (tagName !== "derive" && tagName !== "deriving") continue;
-    // The shared parser, and only the derives that apply (audit F23).
-    names.push(...appliedDeriveTagNames(tag));
-  }
-
-  return names;
 }
 
 /**
@@ -587,7 +549,7 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
       }
       const tcName = accessed.text;
       return (symbol?.getDeclarations() ?? []).some((d) =>
-        deriveNamesFromDeclaration(d).includes(tcName)
+        deriveNamesOf(checker, d).includes(tcName)
       );
     },
   };
@@ -703,7 +665,7 @@ function isDerivableDeclaration(node: ts.Node): node is DerivableDeclaration {
 /** The value names the derives on `decl` declare (each derive's `generatedNames`). */
 function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): string[] {
   const names: string[] = [];
-  for (const derive of deriveNamesFromDeclaration(decl)) {
+  for (const derive of deriveNamesOf(checker, decl)) {
     const macro = globalRegistry.getDerive(derive);
     if (macro?.generatedNames) names.push(...macro.generatedNames(checker, decl));
   }
@@ -1357,7 +1319,7 @@ export function createMacroDecoratorRule(): DiagnosticSuppressionRule {
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
-      _checker: ts.TypeChecker,
+      checker: ts.TypeChecker,
       sourceFile: ts.SourceFile
     ): boolean {
       if (diagnostic.start === undefined) return false;
@@ -1370,19 +1332,13 @@ export function createMacroDecoratorRule(): DiagnosticSuppressionRule {
       let current: ts.Node | undefined = node;
       for (let i = 0; i < 5 && current; i++) {
         if (ts.isDecorator(current)) {
-          // Extract the decorator name
           const expr = current.expression;
-          let name: string | undefined;
-          if (ts.isIdentifier(expr)) {
-            name = expr.text;
-          } else if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
-            name = expr.expression.text;
-          }
+          const callee = ts.isCallExpression(expr) ? expr.expression : expr;
+          const name = ts.isIdentifier(callee) ? decoratorMacro(checker, callee)?.name : undefined;
           // A name in the table, or any registered attribute macro
           // (`@reflect` from @typesugar/reflect was missing from the table,
           // so `typesugar check` reported TS1206 on its documented
-          // `@reflect interface User`). Which macro a decorator names is
-          // syntax, so the name decides.
+          // `@reflect interface User`).
           if (name && (MACRO_DECORATOR_NAMES.has(name) || globalRegistry.getAttribute(name))) {
             return true;
           }

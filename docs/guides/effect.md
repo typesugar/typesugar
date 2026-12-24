@@ -555,8 +555,9 @@ interface Point {
 Effect 3's `Equal`/`Hash` are interfaces a value implements on itself, not type-class instances,
 so these derives produce an `Equivalence` and a hash function rather than `Equal.Equal<T>` objects.
 `@derive(EffectSchema)` references other types' schemas via `Schema.suspend(() => XSchema)`, so
-recursive types work; a discriminated union must be declared from named variant types
-(`type Shape = Circle | Rect`).
+recursive types work. A union needs a field that tells its members apart: a required string literal with a
+different value in each member, whatever its name. Unlike the [typeclass derives](./derive.md#types-a-derive-refuses),
+these don't check for state they can't read: a `#private` field, a symbol key or an index signature is ignored.
 
 ---
 

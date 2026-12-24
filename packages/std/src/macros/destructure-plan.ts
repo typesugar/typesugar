@@ -29,7 +29,7 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, appliedDeriveTagNames } from "@typesugar/core";
+import { deriveNamesOf, isSyntheticNode } from "@typesugar/core";
 
 /** A field an extractor binds, in order. */
 export interface FieldPlan {
@@ -83,38 +83,6 @@ export type ObjectDeclaration =
   | (ts.TypeAliasDeclaration & { type: ts.TypeLiteralNode });
 
 const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
-
-// ---------------------------------------------------------------------------
-// @derive annotations
-// ---------------------------------------------------------------------------
-
-/**
- * The derive names on a declaration: `/** @derive(Eq, Destructure) *\/` JSDoc
- * tags and `@derive(...)` decorators. A syntax check (which derives the
- * user asked for), not a type check.
- */
-export function deriveNamesOf(node: ts.Node): string[] {
-  const names: string[] = [];
-  for (const tag of ts.getJSDocTags(node)) {
-    if (tag.tagName.text !== "derive" && tag.tagName.text !== "deriving") continue;
-    // The shared parser, and only the derives that apply (audit F23).
-    names.push(...appliedDeriveTagNames(tag));
-  }
-  const modifiers = (node as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers ?? [];
-  for (const m of modifiers) {
-    if (!ts.isDecorator(m) || !ts.isCallExpression(m.expression)) continue;
-    const callee = m.expression.expression;
-    if (!ts.isIdentifier(callee) || (callee.text !== "derive" && callee.text !== "deriving")) {
-      continue;
-    }
-    for (const a of m.expression.arguments) if (ts.isIdentifier(a)) names.push(a.text);
-  }
-  return names;
-}
-
-export function derivesDestructure(node: ts.Node): boolean {
-  return deriveNamesOf(node).includes("Destructure");
-}
 
 // ---------------------------------------------------------------------------
 // Planning
@@ -442,7 +410,7 @@ function checkCollisions(checker: ts.TypeChecker, plan: DestructurePlan): PlanEr
     // it; declared before the union, that namespace would precede the function
     // it merges with (TS2434).
     if (e.kind === "named" && e.merges) {
-      const own = deriveNamesOf(e.merges);
+      const own = deriveNamesOf(checker, e.merges);
       if (own.includes("Destructure")) {
         return {
           error:
@@ -550,7 +518,8 @@ export function annotatedDestructures(
   if (!file.isDeclarationFile) {
     for (const stmt of file.statements) {
       if (!ts.isInterfaceDeclaration(stmt) && !ts.isTypeAliasDeclaration(stmt)) continue;
-      if (!stmt.getFullText(file).includes("Destructure") || !derivesDestructure(stmt)) continue;
+      if (!stmt.getFullText(file).includes("Destructure")) continue;
+      if (!deriveNamesOf(checker, stmt).includes("Destructure")) continue;
       let plan: DestructurePlan | PlanError;
       try {
         plan = planDestructure(checker, stmt);
