@@ -670,6 +670,14 @@ const TimeTag = Context.GenericTag<Time>("Time");
 export const app = resolveLayer<typeof Out>();`,
     ],
     [
+      "for an exported interface",
+      `export interface Time { now(): number }
+const TimeTag = Context.GenericTag<Time>("Time");
+@layer(TimeTag) const timeLive = { now: () => 5 };
+@layer(Out, { requires: [Time] }) const outLive = Effect.map(TimeTag, (c) => c.now());
+export const app = resolveLayer<typeof Out>();`,
+    ],
+    [
       "for an alias of the interface",
       `type Watch = Clock;
 @layer(ClockTag) const clockLive = { now: () => 5 };
