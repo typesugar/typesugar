@@ -102,6 +102,8 @@ function bindNames(
       return ts.setEmitFlags(copyOf(id), internal.getEmitFlags(id) | ts.EmitFlags.LocalName);
     }
     if (binding.kind === "import") {
+      // The user's name is a global then: the import of that name is a type.
+      if (own && !imported) return id;
       return internal.setIdentifierGeneratedImportReference(copyOf(id), binding.declaration);
     }
     const declared = inSource(binding.name);
@@ -269,8 +271,15 @@ function moduleScope(sourceFile: ts.SourceFile): Scope {
         const name = declaration.name!;
         scope.set(name.text, { kind: "import", name, declaration });
       }
-    } else if (ts.isVariableStatement(stmt) && isExported(stmt)) {
-      addExported(scope, stmt, sourceFile);
+    }
+  }
+  // A value of the file can share its name with an import that is a type.
+  for (const stmt of sourceFile.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      if (isExported(stmt)) addExported(scope, stmt, sourceFile);
+      else for (const { text } of boundNames(stmt.declarationList.declarations)) scope.delete(text);
+    } else if (isNamedDeclaration(stmt) && stmt.name && ts.isIdentifier(stmt.name)) {
+      scope.delete(stmt.name.text);
     }
   }
   return scope;

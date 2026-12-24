@@ -33,6 +33,8 @@ export const eqBig: Eq<Big> = {
 } as Eq<Big>;
 export const price = { value: 1000 };
 export const v = "v", _m = "_m";
+export interface Only { n: number }
+export interface Response { body: string }
 /** @extension */
 export const triple = (n: number): number => { const m = n * 3; return m; };
 /** @derive(Eq) */
@@ -143,6 +145,27 @@ const isU = is<U>();
 const u = { kind: "a", n: 1 } as U;
 export const result = [isU(u), isU({ kind: "a" }), match(u, { a: () => _m, b: () => v }), v];`,
       [true, false, "_m", "v"],
+    ],
+    [
+      "values with the name of an imported type: a function, a global",
+      `${EQ}import { eqBig, Only, Response, type Big } from "./lib.js";
+const b: Big = { a: 1, tags: [] };
+function Only(n: number): Only { return { n }; }
+const typed: Response = { body: "b" };
+export const result = [Only(3).n, new Response("x").status, typed.body, summon<Eq<Big>>().equals(b, b)];`,
+      [3, 200, "b", true],
+    ],
+    [
+      "an instance with the name of an imported type",
+      `${EQ}import { Only } from "./lib.js";
+interface T { a: Only }
+/** @impl Eq<T> */
+const Only: Eq<T> = {
+  equals: (x: T, y: T) => { const n = x.a.n; return n === y.a.n; },
+  notEquals: (x: T, y: T) => { const n = x.a.n; return n !== y.a.n; },
+} as Eq<T>;
+export const result = summon<Eq<T>>().equals({ a: { n: 1 } }, { a: { n: 1 } });`,
+      true,
     ],
     [
       "an extension in an enum's initializer",
