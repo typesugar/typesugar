@@ -186,6 +186,10 @@ describe("macro metadata", () => {
 // registerExtensionsMacro
 // ===========================================================================
 
+/** Without the warning that the call is a retired form (TS9232). */
+const errorsIn = (diagnostics: ReturnType<typeof runExpressionMacro>["diagnostics"]) =>
+  diagnostics.filter((d) => d.severity === "error");
+
 describe("registerExtensionsMacro", () => {
   it("emits a diagnostic and returns void 0 when arity is below 2", () => {
     const source = `
@@ -205,8 +209,7 @@ describe("registerExtensionsMacro", () => {
         )!
     );
 
-    expect(diagnostics.length).toBe(1);
-    expect(diagnostics[0].severity).toBe("error");
+    expect(errorsIn(diagnostics)).toHaveLength(1);
     expect(expanded.kind).toBe(ts.SyntaxKind.VoidExpression);
   });
 
@@ -228,8 +231,7 @@ describe("registerExtensionsMacro", () => {
             n.expression.text === "registerExtensions"
         )!
     );
-    expect(diagnostics.length).toBe(1);
-    expect(diagnostics[0].severity).toBe("error");
+    expect(errorsIn(diagnostics)).toHaveLength(1);
   });
 });
 
@@ -255,7 +257,7 @@ describe("registerExtensionMacro", () => {
             n.expression.text === "registerExtension"
         )!
     );
-    expect(diagnostics.length).toBe(1);
+    expect(errorsIn(diagnostics)).toHaveLength(1);
   });
 
   it("diagnoses non-string-literal type argument", () => {
@@ -276,7 +278,7 @@ describe("registerExtensionMacro", () => {
             n.expression.text === "registerExtension"
         )!
     );
-    expect(diagnostics.length).toBe(1);
+    expect(errorsIn(diagnostics)).toHaveLength(1);
   });
 
   it("diagnoses when the second argument is not an identifier", () => {
@@ -295,8 +297,7 @@ describe("registerExtensionMacro", () => {
             n.expression.text === "registerExtension"
         )!
     );
-    expect(diagnostics.length).toBe(1);
-    expect(diagnostics[0].severity).toBe("error");
+    expect(errorsIn(diagnostics)).toHaveLength(1);
   });
 });
 

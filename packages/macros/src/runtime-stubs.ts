@@ -770,6 +770,8 @@ export function includeStr(_path: string): string {
 
 /**
  * Include file contents as a string at compile time. Alias for {@link includeStr}.
+ *
+ * @deprecated Use {@link includeStr}, which does the same.
  */
 export function includeText(_path: string): string {
   throw new Error("includeText() must be processed by the typesugar transformer at compile time");

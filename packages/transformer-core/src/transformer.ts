@@ -74,6 +74,7 @@ import {
   reportUnfilledLabelValues,
   valueSlotAt,
 } from "./label-value.js";
+import { reportRenamedMacro, reportRetiredDirective } from "./retired-names.js";
 
 import {
   recordMacroImport,
@@ -1462,6 +1463,7 @@ class MacroTransformer {
       reportInactiveExtensionImportTags(this.ctx, this.extensionQualifiersUsed);
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
+      reportRetiredDirective(this.ctx);
       reportUnfilledLabelValues(this.ctx, cleanedStatements, this.failedLabelValues);
       this.reportUnresolvedSyntaxMarkers();
     }
@@ -2036,6 +2038,9 @@ class MacroTransformer {
       | undefined;
     if (!macro) return undefined;
     if (isMacroOptedOut(this.ctx.sourceFile, node, macro)) return undefined;
+    if (macro.renamedTo) {
+      reportRenamedMacro(this.ctx, node.expression, macro.name, macro.renamedTo, false);
+    }
 
     if (this.verbose) {
       console.log(`[typesugar] Expanding expression macro: ${macroName}`);

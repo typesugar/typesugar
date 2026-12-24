@@ -1,5 +1,5 @@
 /**
- * A labeled block in an expression (`const r = let: {…}`) doesn't parse as written. Its value has
+ * A labeled block in an expression (`const r = seq: {…}`) doesn't parse as written. Its value has
  * its type in every other file, in whatever order a bundler or an editor asks for the files, and
  * when its own file comes from the disk cache.
  */
@@ -20,8 +20,8 @@ afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 const HEADER = `import "typesugar/required";
 import "@typesugar/std/syntax/do";
 `;
-const LIST = "export const values = let: { a << [1, 2] } yield: { a + 1 };\n";
-const PROMISE = "export const values = let: { a << Promise.resolve(1) } yield: { a + 1 };\n";
+const LIST = "export const values = seq: { a << [1, 2] } yield: { a + 1 };\n";
+const PROMISE = "export const values = seq: { a << Promise.resolve(1) } yield: { a + 1 };\n";
 const PLAIN = "export const values = [1, 2];\n";
 
 const values = path.join(dir, "values.ts");
@@ -48,7 +48,7 @@ describe("the value of a labeled block in another file", () => {
     fs.writeFileSync(
       user,
       `${HEADER}import { values } from "./values.js";
-export const doubled = let: { v << values } yield: { v * 2 };
+export const doubled = seq: { v << values } yield: { v * 2 };
 `
     );
   });
@@ -86,7 +86,7 @@ export const doubled = let: { v << values } yield: { v * 2 };
 
   it("has its type in a file that TypeScript finds only behind another block", () => {
     // As written, the import below the block is a part of the template.
-    const text = `${HEADER}export const label = \`\${let: { a << [1] } yield: { a }}\`;
+    const text = `${HEADER}export const label = \`\${seq: { a << [1] } yield: { a }}\`;
 import { doubled } from "./user.js";
 export const total: number[] = doubled;
 `;
@@ -100,8 +100,8 @@ export const total: number[] = doubled;
 
   it("follows a label that its file imports from where another file re-exports it", () => {
     const labels = path.join(dir, "labels.ts");
-    const reExport = `export { let as bind } from "@typesugar/std/syntax/do";\n`;
-    const bound = `${HEADER}import { bind } from "./labels.js";\n${LIST.replace("let:", "bind:")}`;
+    const reExport = `export { seq as bind } from "@typesugar/std/syntax/do";\n`;
+    const bound = `${HEADER}import { bind } from "./labels.js";\n${LIST.replace("seq:", "bind:")}`;
     fs.writeFileSync(labels, reExport);
     fs.writeFileSync(values, bound);
     const pipeline = pipelineWith();
@@ -171,7 +171,7 @@ describe("a labeled block that needs its own file's types or project", () => {
     const project = projectOf("bare-return", {
       "a.ts": `${HEADER}export function f(xs: number[]) {
   return
-  let: { a << xs }
+  seq: { a << xs }
   yield: { a + 1 }
 }
 `,
@@ -185,7 +185,7 @@ describe("a labeled block that needs its own file's types or project", () => {
   it("has the types of its file, and gives its own, in the source of a linked package", () => {
     const project = projectOf("linked", {
       "entry.ts": `${HEADER}import { values } from "lib";
-export const doubled = let: { v << values } yield: { v * 2 };
+export const doubled = seq: { v << values } yield: { v * 2 };
 `,
     });
     const lib = path.join(dir, "lib");

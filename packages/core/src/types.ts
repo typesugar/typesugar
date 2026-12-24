@@ -309,6 +309,13 @@ export interface MacroDefinitionBase {
   exportName?: string;
 
   /**
+   * This macro is a retired name of another one, which its package exports
+   * under the name given here (`includeText` is `includeStr`). Using it is a
+   * warning (TS9232), and its fix renames it throughout the file.
+   */
+  renamedTo?: string;
+
+  /**
    * The `"use no typesugar <feature>"` opt-out that also turns this macro off,
    * beyond `macros` (which turns off every macro). The `@typeclass`, `@impl`
    * and `summon` family declare `"typeclasses"`. The dispatch checks it once
@@ -638,6 +645,13 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * Can be a single string or an array of aliases (e.g., ["let", "seq"]).
    */
   label: string | string[];
+
+  /**
+   * Labels of this macro that are retired, each with the one to write in its
+   * place (`{ let: "seq" }`). Using one is a warning (TS9232), and its fix
+   * renames it throughout the file.
+   */
+  retiredLabels?: Readonly<Record<string, string>>;
 
   /**
    * Optional continuation labels that follow the main block.

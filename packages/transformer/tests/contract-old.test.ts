@@ -73,7 +73,7 @@ function __run__() { return buggyWithdraw({ balance: 100 }, 30); }
 describe("PEP-033 N4: @contract old() pre-state snapshot", () => {
   it("explicit @contract hoists old() to a pre-state snapshot before the body", () => {
     const { code, diagnostics } = transform(EXPLICIT);
-    expect(diagnostics).toHaveLength(0);
+    expect(diagnostics.map((d) => d.code)).toEqual([9232]);
     // old(account.balance) must be captured BEFORE the mutation, not inline.
     expect(code).toMatch(/const __typesugar_old_\w+ = account\.balance;/);
     // The captured snapshot — not the live current value — is used in the check.
@@ -82,7 +82,7 @@ describe("PEP-033 N4: @contract old() pre-state snapshot", () => {
 
   it("captures the value with its error where the types don't rule out null", () => {
     const { code, diagnostics } = transform(EXPLICIT, false);
-    expect(diagnostics).toHaveLength(0);
+    expect(diagnostics.map((d) => d.code)).toEqual([9232]);
     expect(code).toMatch(/const __typesugar_old_\w+ = captureOld\(\(\) => account\.balance\);/);
     expect(code).toMatch(/=== __typesugar_old_\w+\(\) - amount/);
     expect(execRun(code)).toBe(70);

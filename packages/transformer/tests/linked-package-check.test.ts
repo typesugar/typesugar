@@ -32,7 +32,7 @@ export interface Point {
 }
 
 export const isSame = Point.Eq.equals({ x: (1).twice() }, { x: 2 });
-export const values = let: { a << [1, 2] } yield: { a + 1 };
+export const values = seq: { a << [1, 2] } yield: { a + 1 };
 export const total = Metres(1).plus(Metres(2));
 `;
 

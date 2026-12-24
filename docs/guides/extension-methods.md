@@ -470,7 +470,8 @@ in documentation or teaching.
 
 ## Older Spellings
 
-These still work. New code uses the import, or `/** @extension */`.
+These still work, with a warning that says what to write instead ([TS9232](/errors/TS9232)). New code uses
+the import, or `/** @extension */`.
 
 <!-- retired-form: this section documents the older spellings -->
 
