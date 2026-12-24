@@ -21,18 +21,18 @@ const HEAD = `import { Effect } from "effect";\nimport { fused, fusePipeline } f
 const USER = `const user = Effect.succeed({ name: "ann" });\n`;
 
 const texts = new Map<string, string>();
-const pipelineFor = (name: string, text: string) => {
+const pipelineFor = (name: string, text: string, options: ts.CompilerOptions = {}) => {
   const file = path.resolve(__dirname, "..", name);
   texts.set(file, text);
-  const pipeline = new TransformationPipeline(OPTIONS, [file], {
+  const pipeline = new TransformationPipeline({ ...OPTIONS, ...options }, [file], {
     readFile: (f: string) => texts.get(f) ?? ts.sys.readFile(f),
     fileExists: (f: string) => texts.has(f) || ts.sys.fileExists(f),
   });
   return { file, pipeline };
 };
 
-function expand(source: string, name = "__fused_in.ts"): string {
-  const { file, pipeline } = pipelineFor(name, HEAD + source);
+function expand(source: string, name = "__fused_in.ts", options?: ts.CompilerOptions): string {
+  const { file, pipeline } = pipelineFor(name, HEAD + source, options);
   const { code, diagnostics } = pipeline.transform(file);
   expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
   return code;
@@ -72,6 +72,32 @@ export function f(): ${type} { return ${pipeline}; }
   it("and a wrong one is an error", () => {
     const code = expand(`${USER}export const a: Effect.Effect<string> = fusePipeline(${MAP});\n`);
     expect(typeErrors(code)).toEqual([expect.stringContaining("'number' is not assignable")]);
+  });
+
+  // The fused call has no place for them: `"a" | "b"` would be `string`.
+  it.each([
+    [
+      "the inner call",
+      `Effect.map(Effect.map<{ name: string }, never, never, "a" | "b">(user, () => "a"), (k) => sizes[k])`,
+    ],
+    [
+      "the outer call",
+      `Effect.map<string, never, never, number>(Effect.map(user, (u) => u.name), (s) => s.length)`,
+    ],
+  ])("type arguments on %s: left as written", (_, pipeline) => {
+    const code = expand(`${USER}const sizes = { a: 1, b: 2 };
+export const a: Effect.Effect<number> = fusePipeline(${pipeline});
+export const s = sizes;
+`);
+    expect(code).toMatch(/Effect\.map(<[^(]*>)?\(Effect\.map/);
+    expect(typeErrors(code)).toEqual([]);
+  });
+
+  it("a JavaScript file that is type-checked is left as written", () => {
+    const code = expand(`${USER}export const a = fusePipeline(${MAP});\n`, "__fused_in.mjs", {
+      checkJs: true,
+    });
+    expect(code).toContain("Effect.map(Effect.map(");
   });
 
   it("in a JavaScript file no types are written", () => {

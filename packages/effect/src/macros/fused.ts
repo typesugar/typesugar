@@ -11,8 +11,11 @@
  * 1. **map∘map fusion**: `Effect.map(Effect.map(x, f), g)` → `Effect.map(x, compose(f, g))`
  * 2. **map-flatMap fusion**: `Effect.flatMap(Effect.map(x, f), g)` → `Effect.flatMap(x, compose(f, g))`
  *
- * `compose(f, g)` is `((f, g) => (x) => g(f(x)))(f, g)`: `f` and `g` are
- * evaluated once, in source order, and nothing is inlined by name.
+ * `compose(f, g)` is `((f, g) => (x) => g(f(x)))(f, g)`, with its types in a
+ * TypeScript file: `f` and `g` are evaluated once, in source order, and nothing
+ * is inlined by name.
+ * A call with type arguments (`Effect.map<A, E, R, B>(x, f)`) is not fused:
+ * they are the types of that one step.
  * `pipe(x, Effect.map(f), Effect.map(g))` (data-last) is NOT fused.
  *
  * ## Usage
@@ -71,6 +74,8 @@ function extractEffectCallArgs(
 ): { effect: ts.Expression; fn: ts.Expression } | null {
   // Only the data-first `Effect.map(self, f)` form.
   if (call.arguments.length !== 2) return null;
+  // They say what this step gives (`"a" | "b"`, not `string`), and a fused call has no such step.
+  if (call.typeArguments) return null;
   if (call.arguments.some((a) => ts.isSpreadElement(a))) return null;
   return {
     effect: call.arguments[0],
@@ -99,8 +104,7 @@ function composeFunctions(ctx: MacroContext, f: ts.Expression, g: ts.Expression)
   const fName = ctx.generateUniqueName("f");
   const gName = ctx.generateUniqueName("g");
   const xName = ctx.generateUniqueName("x");
-  // A JavaScript file (`allowJs`) can't have types, and needs none.
-  const isTyped = !/\.[cm]?jsx?$/.test(ctx.sourceFile.fileName);
+  const isTyped = !isJavaScript(ctx.sourceFile);
   const type = (name: string) => factory.createTypeReferenceNode(name);
   const param = (n: ts.Identifier | string, of: ts.TypeNode) =>
     factory.createParameterDeclaration(
@@ -140,6 +144,10 @@ function composeFunctions(ctx: MacroContext, f: ts.Expression, g: ts.Expression)
   ]);
 }
 
+function isJavaScript(file: ts.SourceFile): boolean {
+  return /\.[cm]?jsx?$/.test(file.fileName);
+}
+
 /**
  * Fuse a single level of Effect operations.
  * Returns the fused expression and whether any fusion occurred.
@@ -158,7 +166,11 @@ function fuseEffectOps(
   // (There is intentionally no `Effect.flatMap(Effect.succeed(x), f) → f(x)`
   // rule: it ran `f` when the Effect was CONSTRUCTED instead of when it is run,
   // and every time it is run — an observable change for any effectful `f`.)
-  if (isEffectMap(node) || isEffectFlatMap(node)) {
+  //
+  // A JavaScript file can't have the types that keep the callbacks' own, so
+  // one that is type-checked is left as written.
+  const isUntyped = isJavaScript(ctx.sourceFile) && ctx.program.getCompilerOptions().checkJs;
+  if (!isUntyped && (isEffectMap(node) || isEffectFlatMap(node))) {
     const outerArgs = extractEffectCallArgs(node);
     if (outerArgs && isEffectMap(outerArgs.effect)) {
       const innerArgs = extractEffectCallArgs(outerArgs.effect);
