@@ -522,6 +522,8 @@ class Tag<T> { constructor(public name: string) {} }
 interface Empty {}
 type Deep<T, N extends 1[] = []> = N["length"] extends 60 ? T : { x: Deep<T, [...N, 1]> };
 type Deep2<T, N extends 1[] = []> = N["length"] extends 60 ? T : { x: Deep2<T, [...N, 1]> };
+type Growing<T> = Growing<T[]>[] | { n: T };
+type Growing2<T> = Growing2<T[]>[] | { n: T; by?: 2 };
 type Nested = Nested[] | { n: 1 };
 type Nested2 = Nested2[] | { n: 1; by?: 2 };
 declare const memo: Memo;
@@ -580,6 +582,9 @@ declare const memo: Memo;
     ["{ f(): Note }", of("{ f(): Memo }"), "declares `f` as"],
     ["{ f(a: Note): void }", of("{ f(a: Memo): void }"), "declares `f` as"],
     ["{ f<T>(a: T): T }", of("{ f<U>(a: U): U }"), "declares `f` as"],
+    ["{ f<T>(a: 1): void }", of("{ f(a: 1): void }"), "declares `f` as"],
+    ["{ f(a: 1): 1; f(a: 2): 2 }", of("{ f(a: 1): 1; f(a: 2): 2 }"), "declares `f` as"],
+    ["{ f(...a: any[]): void }", of("{ f(a: any[]): void }"), "declares `f` as"],
     ["{ f: Callback & { n?: 1 } }", of("{ f: Callback }"), "declares `f` as"],
     ["{ p: Base }", of("{ p: Same }"), "declares `p` as Base, not Same"],
     ["{ v: any }", of("{ v: number }"), "declares `v` as any, not number"],
@@ -587,6 +592,7 @@ declare const memo: Memo;
     ["Empty", of("{}"), "which is another type"],
     ["Map<string, Note>", of("Map<string, Memo>"), "which holds Note, which has no `by`"],
     ["Deep<string>", of("Deep2<string>"), "which is too big to compare"],
+    ["Growing<1>", of("Growing2<1>"), "which is too big to compare"],
     ["Nested", of("Nested2"), "for Nested, which has"],
     ["{ at: Note; n?: 1 }", `{ at: memo }`, "which declares `at` as Note, not Memo"],
     ["number[]", of("any[]"), "which holds number, which is another type"],

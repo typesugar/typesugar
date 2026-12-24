@@ -149,7 +149,6 @@ export function isOneType(
     const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
     // Enough for one generic, whose methods can be generic too (`Array.map`).
     if (argumentPairs(checker, a, b)?.every(([x, y]) => isSame(x, y))) return true;
-    if (checker.isArrayLikeType(a) && checker.isArrayLikeType(b)) return false;
     if (isFunctionType(a) && isFunctionType(b)) return isSameFunction(checker, a, b, isSame);
     return !difference(checker, a, b, state);
   } finally {
