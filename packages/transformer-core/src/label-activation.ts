@@ -4,7 +4,7 @@
  * `@typesugar/transformer` and this package's pipeline).
  *
  * A label means a macro only in a file that imports it: by name
- * (`import { let as doLet } from "@typesugar/std/syntax/do"`, renameable) or
+ * (`import { seq as doSeq } from "@typesugar/std/syntax/do"`, renameable) or
  * with a side-effect import of its syntax module, which brings in all of that
  * module's labels under their own names. `scanImportsForScope` builds each
  * file's label table (`@typesugar/core` `label-scope.ts`); every dispatch site
@@ -47,7 +47,7 @@ export function getLabelBinding(ctx: GateContext, label: string): LabelBinding |
 
 /**
  * Is `statement` (what a label is attached to) the shape `macro` expects?
- * A labeled-block macro takes a block (`let: { ... }`), or a switch for a
+ * A labeled-block macro takes a block (`seq: { ... }`), or a switch for a
  * `statement: "switch"` macro (`match: switch (...) { ... }`); a trigger
  * label takes a block or an arrow (`ensures: (result) => { ... }`). A label
  * on anything else is an ordinary JavaScript label and is never a dispatch
@@ -287,7 +287,7 @@ export function unimportedTriggerLabelOffers(
 
 /**
  * The local names of the labels `fileName` imports by name
- * (`import { let as doLet }` gives `doLet`), for import elision.
+ * (`import { seq as doSeq }` gives `doSeq`), for import elision.
  */
 export function namedLabelImports(fileName: string): ReadonlySet<string> {
   const out = new Set<string>();

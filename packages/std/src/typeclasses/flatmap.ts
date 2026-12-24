@@ -8,7 +8,7 @@
  * kept as a pure re-export for the historical `@typesugar/std/typeclasses/flatmap`
  * import path.
  *
- * Instance resolution for `let:`/`yield:` is scope-based (PEP-052): the macro
+ * Instance resolution for `seq:`/`yield:` is scope-based (PEP-052): the macro
  * resolves FlatMap instances via `resolveDoNotationInstance` from
  * `@typesugar/macros` — there is no runtime registry.
  */

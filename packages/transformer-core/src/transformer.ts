@@ -907,10 +907,10 @@ class MacroTransformer {
     this.specCache = new SpecializationCache();
 
     // Track a pending `const x = let` declaration that should be merged
-    // with the following `let: { ... } yield: { ... }` labeled block macro.
+    // with the following `seq: { ... } yield: { ... }` labeled block macro.
     // When TS parses `const x =\nlet: { ... }`, ASI splits it into two statements:
     //   1. `const x = let;`  (variable declaration with `let` identifier as initializer)
-    //   2. `let: { ... }`    (labeled statement)
+    //   2. `seq: { ... }`    (labeled statement)
     // We detect this pattern and merge them: `const x = <expanded chain expression>;`
     let pendingVarDecl:
       | { stmt: ts.VariableStatement; name: ts.BindingName; flags: ts.NodeFlags }
@@ -920,7 +920,7 @@ class MacroTransformer {
       const stmt = statements[i];
 
       // ---------------------------------------------------------------
-      // Expression-level do-notation: const x = let: { ... } yield: { ... }
+      // Expression-level do-notation: const x = seq: { ... } yield: { ... }
       //
       // When TS parses `const x =\nlet: { a << e1; b << e2; }\nyield: { a + b }`,
       // it produces these fragments (because `let` is consumed as identifier initializer):
@@ -930,7 +930,7 @@ class MacroTransformer {
       //   ...
       //   [i+n] LabeledStatement: yield: { a + b }      (continuation)
       //
-      // We detect this pattern, reconstruct a synthetic let: block + yield: continuation,
+      // We detect this pattern, reconstruct a synthetic seq: block + yield: continuation,
       // pass them to the macro, and wrap the result in `const x = <expr>`.
       // ---------------------------------------------------------------
       if (ts.isVariableStatement(stmt)) {
@@ -1006,7 +1006,7 @@ class MacroTransformer {
                     j++;
                   }
 
-                  // Reconstruct a synthetic `let: { a << e1; b << e2; ... }` labeled statement
+                  // Reconstruct a synthetic `seq: { a << e1; b << e2; ... }` labeled statement
                   const factory = this.ctx.factory;
 
                   // Build the first bind: `a << e1;`
@@ -1162,7 +1162,7 @@ class MacroTransformer {
             let expanded = expansion.statements;
 
             // A macro that could not expand returns its main block unchanged,
-            // after reporting why (let:/par: do this on every failure path).
+            // after reporting why (seq:/par: do this on every failure path).
             // The continuation was consumed above: put it back after the
             // block, or the output silently loses it, and the language
             // service, which checks the output, never reports the errors in

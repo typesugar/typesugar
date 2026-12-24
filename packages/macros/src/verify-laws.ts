@@ -1,5 +1,6 @@
 /**
- * @verifyLaws Macro — Typeclass Law Verification
+ * @verifyLaws Macro — Typeclass Law Verification, a retired form (TS9232): it
+ * has never verified anything. Write `laws(instance, …, { arbitrary })` in a test.
  *
  * An attribute macro that verifies typeclass law compliance at compile time
  * or generates property-based tests for runtime verification.
@@ -14,8 +15,9 @@
  * @verifyLaws(semigroupLaws, { eq: eqNumber, arbitrary: arbNumber })
  * const semigroupSum: Semigroup<number> = { combine: (x, y) => x + y };
  *
- * // On @instance declarations (auto-detects typeclass)
- * @instance @verifyLaws
+ * // On an instance (auto-detects typeclass)
+ * /** @impl Monad<OptionF> *\/
+ * @verifyLaws
  * const optionMonad: Monad<OptionF> = { ... };
  * ```
  *

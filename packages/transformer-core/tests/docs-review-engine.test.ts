@@ -504,6 +504,23 @@ describe("each diagnostic is reported once per site (docs C#27, S#29)", () => {
     expect(message).not.toContain('@impl("');
   });
 
+  it("`@impl` on a class says where it goes", () => {
+    const result = transformCode(
+      [
+        `/** @typeclass */`,
+        `interface Show<A> { show(a: A): string }`,
+        `interface Point { x: number }`,
+        `/** @impl Show<Point> */`,
+        "class ShowPoint implements Show<Point> { show(p: Point) { return `${p.x}`; } }",
+      ].join("\n"),
+      { fileName: "/virtual/impl-on-class.ts" }
+    );
+    expect(result.diagnostics.map((d) => d.message)).toEqual([
+      "@impl goes on a const that holds the instance, not on a class. Write " +
+        "/** @impl Typeclass<Type> */ on a const whose value is `new ShowPoint()`",
+    ]);
+  });
+
   it("a duplicate @impl warns once (TS9006 page)", () => {
     const result = transformCode(
       [

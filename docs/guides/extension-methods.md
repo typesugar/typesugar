@@ -470,8 +470,8 @@ in documentation or teaching.
 
 ## Older Spellings
 
-These still work, with a warning that says what to write instead ([TS9232](/errors/TS9232)). New code uses
-the import, or `/** @extension */`.
+These still work, with a warning. New code uses the import, or `/** @extension */`, and
+`typesugar fix --code TS9232` rewrites what it can ([TS9232](../errors/TS9232.md)).
 
 <!-- retired-form: this section documents the older spellings -->
 
@@ -484,7 +484,7 @@ registerExtensions("number", MathExt);
 registerExtension("string", myStringFunction);
 ```
 
-- `"use extension"` only says that the file's exports are meant as extensions. A consumer's import enables the method syntax with or without it.
+- `"use extension"` does nothing: a consumer's import enables the method syntax with or without it.
 - `registerExtensions()` and `registerExtension()` work in the file that calls them only. Put `/** @extension */` on
   the declaration instead. They are typesugar's macros only when imported from typesugar (a renamed import works);
   another library's function of the same name is an ordinary call. The object or function must be declared in that

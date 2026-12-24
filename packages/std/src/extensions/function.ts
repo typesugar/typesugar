@@ -1,4 +1,3 @@
-"use extension";
 /**
  * Function Extension Methods
  *

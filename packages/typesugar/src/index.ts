@@ -12,7 +12,7 @@
  *
  * const size = comptime(() => 2 ** 10); // const size = 1024;
  *
- * @derive(Eq)
+ * /** @derive(Eq) *\/
  * class User {
  *   constructor(public id: number, public name: string) {}
  * }

@@ -1,13 +1,13 @@
 /**
- * let:/yield: Labeled Block Macro
+ * seq:/yield: Labeled Block Macro
  *
  * Generic do-notation style syntax that works with any type that has a
- * FlatMap instance. Desugars `let: { x << expr }` blocks into flatMap chains.
+ * FlatMap instance. Desugars `seq: { x << expr }` blocks into flatMap chains.
  *
  * ## Syntax
  *
  * ```typescript
- * let: {
+ * seq: {
  *   x << expr1           // Monadic bind: flatMap
  *   y = x * 2            // Pure map: inline computation
  *   _ << sideEffect()    // Discard: bind but ignore result
@@ -21,7 +21,7 @@
  *
  * ```typescript
  * // With Array
- * let: {
+ * seq: {
  *   x << [1, 2, 3]
  *   y << [x * 10, x * 20]
  * }
@@ -29,7 +29,7 @@
  * // Compiles to: [1,2,3].flatMap(x => [x*10, x*20].map(y => ({ x, y })))
  *
  * // With Promise
- * let: {
+ * seq: {
  *   user << fetchUser(id)
  *   posts << fetchPosts(user.id)
  * }
@@ -37,7 +37,7 @@
  * // Compiles to: fetchUser(id).then(user => fetchPosts(user.id).then(posts => ({ user, posts })))
  *
  * // With guards and orElse
- * let: {
+ * seq: {
  *   x << someOption
  *   if (x > 0) {}           // Guards: short-circuit if false
  *   y << getY() || default  // orElse: fallback on failure
@@ -45,7 +45,7 @@
  * yield: (x + y)
  *
  * // Implicit yield (returns last binding)
- * let: {
+ * seq: {
  *   x << Some(42)
  * }
  * // Returns Some(42) directly
@@ -53,7 +53,7 @@
  *
  * ## How it works
  *
- * 1. The macro parses steps from the `let:` block (binds, maps, guards)
+ * 1. The macro parses steps from the `seq:` block (binds, maps, guards)
  * 2. It infers the type constructor from the first bind's expression
  * 3. It looks up the FlatMap instance for that type constructor
  * 4. It generates a chain: flatMap for intermediate binds, map for the last
@@ -136,11 +136,11 @@ interface MethodNames {
 }
 
 // ============================================================================
-// let:/yield: Labeled Block Macro
+// seq:/yield: Labeled Block Macro
 // ============================================================================
 
 /**
- * The let:/yield: macro transforms labeled block syntax into FlatMap chains.
+ * The seq:/yield: macro transforms labeled block syntax into FlatMap chains.
  *
  * It resolves the FlatMap instance based on the type of the first binding,
  * then generates appropriate map/flatMap calls.
@@ -406,7 +406,7 @@ function extractSteps(
       continue;
     }
 
-    // Nested parallel group: par: { ... } or all: { ... }, under whatever
+    // Nested parallel group: par: { ... }, under whatever
     // name the file imports them (PEP-066 §6).
     if (ts.isLabeledStatement(stmt)) {
       const parLabel = stmt.label.text;
@@ -561,7 +561,7 @@ function applyOrElse(
  * VALUE (the yield, possibly wrapped in pure-map IIFEs) or an EFFECT (after
  * any bind / guard / parallel group). A bind whose continuation is an effect
  * uses the bind method (`flatMap`/`then`); one whose continuation is a value
- * uses `map`. This is what keeps `let:` without `yield:` and binds after a
+ * uses `map`. This is what keeps `seq:` without `yield:` and binds after a
  * guard or a nested `par:` from nesting `F<F<A>>` (deep review #8, #9).
  *
  * - bind steps → `fa.flatMap(x => effect)` / `fa.map(x => value)`
@@ -749,7 +749,7 @@ function buildChain(
 // ============================================================================
 
 /**
- * Register the let:/yield: macro with the global registry.
+ * Register the seq:/yield: macro with the global registry.
  */
 export function registerLetYield(): void {
   globalRegistry.register(letYieldMacro);

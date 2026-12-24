@@ -136,7 +136,7 @@ export const newtypeCtorMacro = defineExpressionMacro({
  *
  * @example
  * ```typescript
- * @existential
+ * /** @existential *\/
  * interface Handler<T> {
  *   handle(event: T): void;
  *   eventType: string;

@@ -683,7 +683,7 @@ export function sourceAnswers(ctx: SourceMethodsContext) {
    *
    * A macro can replace a use of a name or give it another meaning, so neither
    * program knows every place by itself. The expanded code has lost the `p` of
-   * `p + q`; in the source `p + q` has no type, and a name that a `let:` block
+   * `p + q`; in the source `p + q` has no type, and a name that a `seq:` block
    * or a pattern binds looks like one from outside it. Only when both give the
    * same places is the rename complete, so any difference refuses it, and so
    * does a place in generated code, unless `isRenamedByExpansion`.

@@ -7,7 +7,7 @@
  * ## Usage
  *
  * ```typescript
- * @derive(Read, Write)
+ * /** @derive(Read, Write) *\/
  * interface User {
  *   id: number;
  *   name: string;

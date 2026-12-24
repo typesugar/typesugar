@@ -1,7 +1,7 @@
 /**
  * par:/yield: Labeled Block Macro
  *
- * Applicative (parallel) comprehension syntax. Unlike monadic `let:/yield:`,
+ * Applicative (parallel) comprehension syntax. Unlike monadic `seq:/yield:`,
  * all bindings in `par:` must be independent — no binding may reference a
  * previous binding's value.
  *
@@ -16,13 +16,13 @@
  * yield: { f(a, b, c) }
  * ```
  *
- * ## Why use par: instead of let:?
+ * ## Why use par: instead of seq:?
  *
  * 1. **Parallel execution**: For Promises, `par:` emits `Promise.all([...])`,
- *    executing all effects concurrently. `let:` chains them sequentially.
+ *    executing all effects concurrently. `seq:` chains them sequentially.
  *
  * 2. **Error accumulation**: For Validation types, `par:` accumulates ALL errors
- *    from all bindings. `let:` short-circuits on the first error.
+ *    from all bindings. `seq:` short-circuits on the first error.
  *
  * 3. **Static independence check**: The macro validates at compile time that
  *    no binding depends on a previous binding, catching bugs early.
@@ -64,7 +64,7 @@
  *
  * - **No guards**: `if (cond) {}` is not allowed — applicative context
  *   doesn't support short-circuiting.
- * - **No orElse**: `<< expr || alt` is not allowed — use `let:` for fallbacks.
+ * - **No orElse**: `<< expr || alt` is not allowed — use `seq:` for fallbacks.
  * - **Independence required**: Bindings cannot reference previous bindings.
  *
  * ## How it works
@@ -289,7 +289,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
 // ============================================================================
 
 /**
- * Extract only bind and map steps from a `par:` / `all:` block.
+ * Extract only bind and map steps from a `par:` block.
  * Guards and orElse are not supported in applicative context.
  *
  * Exported so `let-yield.ts` can reuse it for nested parallel groups.
@@ -345,7 +345,7 @@ export function extractParSteps(
       continue;
     }
 
-    // Reject orElse (||, ??) in par:/all: blocks
+    // Reject orElse (||, ??) in par: blocks
     if (opKind === ts.SyntaxKind.BarBarToken || opKind === ts.SyntaxKind.QuestionQuestionToken) {
       const lhs = expr.left;
       if (
@@ -388,7 +388,7 @@ export function extractParSteps(
 // ============================================================================
 
 /**
- * Validate that no step in a par:/all: block references a previous step's binding.
+ * Validate that no step in a par: block references a previous step's binding.
  * Returns true if all steps are independent; reports errors and returns false otherwise.
  *
  * Exported so `let-yield.ts` can reuse it for nested parallel groups.
@@ -436,7 +436,7 @@ export function validateIndependence(
  * Metadata-driven parallel join (PEP-052 Wave 3): emit
  * `Receiver.<all>([e1, e2, ...])` + a style-aware mapping continuation from a
  * scoped instance's `@do-methods all=… receiver=…` metadata, via the shared
- * createMetadataJoin (also used by nested parallel groups in let:/seq:).
+ * createMetadataJoin (also used by nested parallel groups in seq:).
  * Single-bind comprehensions skip the join; pure map steps wrap the yield in
  * IIFEs — mirroring the hand-written Promise builder, which survives in
  * par-combine.ts only as the safety net when metadata is unavailable.

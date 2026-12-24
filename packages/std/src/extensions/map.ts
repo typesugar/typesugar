@@ -1,4 +1,3 @@
-"use extension";
 /**
  * Map & Set Extension Methods
  *

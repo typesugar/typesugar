@@ -10,7 +10,7 @@
  * `@layer`, `layer<S>()`, `resolveLayer<R>()`, `layerMake<R>()`, `@compiled`/`compileGen()`,
  * `@fused`/`fusePipeline()`, `specializeSchema()` and the `@derive` macros for
  * Effect Schema/Equal/Hash, plus the FlatMap instance registration that powers
- * @typesugar/std's `let:/yield:` do-notation for Effect.
+ * @typesugar/std's `seq:/yield:` do-notation for Effect.
  *
  * @module
  */
@@ -18,7 +18,7 @@
 import { globalRegistry } from "@typesugar/core";
 
 // Importing the runtime entry registers the Effect `FlatMap` instance as a side
-// effect (so @typesugar/std's let:/yield: do-notation can expand for Effect when
+// effect (so @typesugar/std's seq:/yield: do-notation can expand for Effect when
 // the transformer loads this `./macros` entry at build time).
 import "./index.js";
 
@@ -54,7 +54,7 @@ export * from "./diagnostics.js";
  * side effect on import so the transformer's macro-loader picks them up.
  */
 export function register(): void {
-  // The Effect FlatMap instance (enables let:/yield: from @typesugar/std) is
+  // The Effect FlatMap instance (enables seq:/yield: from @typesugar/std) is
   // registered as a side effect of importing the runtime `./index.js` entry above.
 
   // Register the @service and @layer attribute macros and layer<Service>()

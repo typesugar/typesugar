@@ -37,7 +37,7 @@
  * ## Transformation
  *
  * ```typescript
- * @tailrec
+ * /** @tailrec *\/
  * function factorial(n: number, acc: number = 1): number {
  *   if (n <= 1) return acc;
  *   return factorial(n - 1, n * acc);

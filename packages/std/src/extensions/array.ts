@@ -1,4 +1,3 @@
-"use extension";
 /**
  * Array Extension Methods
  *

@@ -1,5 +1,6 @@
 /**
- * @contract — Attribute Macro for Function Contracts
+ * @contract — Attribute Macro for Function Contracts, a retired form (TS9232):
+ * the blocks are enough, with `import "@typesugar/contracts/syntax"`.
  *
  * Activates `requires:`, `ensures:` and `assert:` labeled block parsing
  * inside the decorated function. Generates runtime checks (strippable) and

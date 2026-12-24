@@ -855,7 +855,7 @@ function build(options: CliOptions): void {
   let program = ts.createProgram(config.fileNames, compilerOptions, host);
   profiler.end("cli.build.createProgram");
 
-  // Stage 2b: expression-position labeled blocks (`(id) => let: {...} yield:
+  // Stage 2b: expression-position labeled blocks (`(id) => seq: {...} yield:
   // ...`), the pipeline's text rewrite (label-expression-gate.ts): it needs the
   // file's activation scan, so it runs on the parsed program, and the
   // rewritten text is served through the host to a rebuilt program, whose

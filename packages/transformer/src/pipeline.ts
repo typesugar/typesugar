@@ -1597,7 +1597,7 @@ export class TransformationPipeline {
     const preprocessMap = preprocessed?.map ?? null;
     let codeForTransform = preprocessed?.code ?? original;
 
-    // Labeled blocks in expression position (`const r = let: {...}`, PEP-066):
+    // Labeled blocks in expression position (`const r = seq: {...}`, PEP-066):
     // move them to statement position and report TS9223 for `yield:` inside a
     // generator (arrow-comprehension-preprocess.ts). Only for the labels the
     // file imports whose macro returns a value: the text rewrite commits to

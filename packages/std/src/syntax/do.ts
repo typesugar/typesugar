@@ -37,7 +37,7 @@ const label = <Name extends string>(name: Name): SyntaxLabel<Name> =>
   Object.freeze({ __typesugarLabel: name });
 
 // `let` is a reserved word in a module, so it is exported under that name
-// from a local binding (`import { let as doLet }` is how a file renames it).
+// from a local binding (`import { seq as doSeq }` is how a file renames it).
 /** @deprecated Write `seq:`, which does the same. */
 const letLabel = label("let");
 export {
