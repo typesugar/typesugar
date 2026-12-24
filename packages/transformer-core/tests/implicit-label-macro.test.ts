@@ -28,6 +28,7 @@ beforeAll(() => {
   globalRegistry.register(
     defineAttributeMacro({
       name: "__testTriggerLabelMacro",
+      module: "test-macros",
       description: "test-only macro for implicit trigger-label dispatch",
       validTargets: ["function", "method"],
       triggerLabels: ["ensures"],

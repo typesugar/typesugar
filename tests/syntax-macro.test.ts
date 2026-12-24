@@ -64,20 +64,28 @@ describe("pattern-based / declarative macros", () => {
 
   describe("defineSyntaxMacro", () => {
     it("should define a single-arm syntax macro", () => {
-      const macro = defineSyntaxMacro("double", {
-        pattern: "double($x:expr)",
-        expand: "($x) * 2",
-      });
+      const macro = defineSyntaxMacro(
+        "double",
+        {
+          pattern: "double($x:expr)",
+          expand: "($x) * 2",
+        },
+        "test-macros"
+      );
 
       expect(macro.kind).toBe("expression");
       expect(macro.name).toBe("double");
     });
 
     it("should expand a single-arm macro", () => {
-      const macro = defineSyntaxMacro("triple_test", {
-        pattern: "triple_test($x:expr)",
-        expand: "($x) * 3",
-      });
+      const macro = defineSyntaxMacro(
+        "triple_test",
+        {
+          pattern: "triple_test($x:expr)",
+          expand: "($x) * 3",
+        },
+        "test-macros"
+      );
 
       const callExpr = ts.factory.createCallExpression(
         ts.factory.createIdentifier("triple_test"),
@@ -93,18 +101,22 @@ describe("pattern-based / declarative macros", () => {
     });
 
     it("should expand a multi-arm macro", () => {
-      const macro = defineSyntaxMacro("multi_test", {
-        arms: [
-          {
-            pattern: "multi_test($x:ident)",
-            expand: "$x.toString()",
-          },
-          {
-            pattern: "multi_test($x:expr)",
-            expand: "String($x)",
-          },
-        ],
-      });
+      const macro = defineSyntaxMacro(
+        "multi_test",
+        {
+          arms: [
+            {
+              pattern: "multi_test($x:ident)",
+              expand: "$x.toString()",
+            },
+            {
+              pattern: "multi_test($x:expr)",
+              expand: "String($x)",
+            },
+          ],
+        },
+        "test-macros"
+      );
 
       // Test with identifier — should match first arm
       const idResult = macro.expand(
@@ -119,10 +131,14 @@ describe("pattern-based / declarative macros", () => {
     });
 
     it("should correctly expand captures containing > characters", () => {
-      const macro = defineSyntaxMacro("check_gt", {
-        pattern: "check_gt($cond:expr)",
-        expand: "($cond) ? 1 : 0",
-      });
+      const macro = defineSyntaxMacro(
+        "check_gt",
+        {
+          pattern: "check_gt($cond:expr)",
+          expand: "($cond) ? 1 : 0",
+        },
+        "test-macros"
+      );
 
       // Build: a > b ? c : d  as the argument (a conditional with > comparison)
       const arg = ts.factory.createConditionalExpression(
@@ -156,17 +172,25 @@ describe("pattern-based / declarative macros", () => {
       // match, so it is rejected up front (deep review #12d) instead of
       // producing an always-failing arm.
       expect(() =>
-        defineSyntaxMacro("stmts_test", {
-          arms: [{ pattern: "stmts_test($s:stmts)", expand: "$s" }],
-        })
+        defineSyntaxMacro(
+          "stmts_test",
+          {
+            arms: [{ pattern: "stmts_test($s:stmts)", expand: "$s" }],
+          },
+          "test-macros"
+        )
       ).toThrow(/stmts/);
     });
 
     it("should return captured node directly for single-capture templates", () => {
-      const macro = defineSyntaxMacro("identity_test", {
-        pattern: "identity_test($x:expr)",
-        expand: "$x",
-      });
+      const macro = defineSyntaxMacro(
+        "identity_test",
+        {
+          pattern: "identity_test($x:expr)",
+          expand: "$x",
+        },
+        "test-macros"
+      );
 
       const arg = ts.factory.createNumericLiteral(42);
       const callExpr = ts.factory.createCallExpression(
@@ -183,7 +207,7 @@ describe("pattern-based / declarative macros", () => {
 
   describe("defineRewrite", () => {
     it("should define a simple rewrite macro", () => {
-      const macro = defineRewrite("negate_test", "negate_test($x:expr)", "!($x)");
+      const macro = defineRewrite("negate_test", "negate_test($x:expr)", "!($x)", "test-macros");
 
       const callExpr = ts.factory.createCallExpression(
         ts.factory.createIdentifier("negate_test"),

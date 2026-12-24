@@ -209,9 +209,11 @@ export function adds(n: number) {\n${body}\n}\n`);
 );
 
 it("a macro that leaves no function has no contract to check", () => {
-  const name = "asNumber";
+  const [name, module] = ["asNumber", "typesugar"];
   const expand = () => ts.factory.createExpressionStatement(ts.factory.createNumericLiteral(1));
-  globalRegistry.register(defineAttributeMacro({ name, validTargets: ["function"], expand }));
+  globalRegistry.register(
+    defineAttributeMacro({ name, module, validTargets: ["function"], expand })
+  );
   const { code, messages } = transform(
     `${IMPORTS}declare const asNumber: any;\n@asNumber\nexport function f(n: number) { ${CONTRACT} return n; }\n`
   );

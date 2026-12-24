@@ -154,7 +154,7 @@ let namesInMatch: ReadonlySet<string> = new Set();
  * Left/Right, Cons/Nil and Valid/Invalid are instances shipped by
  * @typesugar/fp next to the types, and any other type brings its own.
  */
-function extractorFor(name: ts.Identifier): ExtractorDef | undefined {
+export function extractorFor(name: ts.Identifier): ExtractorDef | undefined {
   return extractorContext ? resolveExtractor(extractorContext, name) : undefined;
 }
 
@@ -2263,7 +2263,8 @@ export function isAllPureLiteralArms(arms: CaseArm[]): boolean {
 }
 
 /** Every identifier written in `node`. */
-function identifiersIn(node: ts.Node): Set<string> {
+/** @internal shared with match-switch.ts */
+export function identifiersIn(node: ts.Node): Set<string> {
   const names = new Set<string>();
   const visit = (n: ts.Node): void => {
     if (ts.isIdentifier(n)) names.add(n.text);

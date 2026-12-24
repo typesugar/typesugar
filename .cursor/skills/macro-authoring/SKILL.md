@@ -239,8 +239,9 @@ Custom derives:
 ```typescript
 import { defineCustomDerive, defineFieldDerive } from "@typesugar/macros";
 
-defineCustomDerive("MyDerive", (typeInfo) => `export function process${typeInfo.name}(...) { ... }`);
-defineFieldDerive("Validate", (field) => `if (!isValid(value.${field.name})) throw ...`);
+// Both return ts.Statement[]. `module`: the package that exports the derive.
+defineCustomDerive("MyDerive", (ctx, info) => [...], { module: "my-macros" });
+defineFieldDerive("Validate", (ctx, typeName, field) => [...], { module: "my-macros" });
 ```
 
 ### Compile-Time Evaluation

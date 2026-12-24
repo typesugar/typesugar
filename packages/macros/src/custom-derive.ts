@@ -11,13 +11,19 @@
  * ```typescript
  * import { defineCustomDerive } from "typesugar";
  *
- * defineCustomDerive("ToString", (ctx, info) => {
- *   const factory = ctx.factory;
- *   // Build a toString function via AST factory
- *   return [factory.createFunctionDeclaration(...)];
- * });
+ * defineCustomDerive(
+ *   "ToString",
+ *   (ctx, info) => {
+ *     const factory = ctx.factory;
+ *     // Build a toString function via AST factory
+ *     return [factory.createFunctionDeclaration(...)];
+ *   },
+ *   { module: "my-macros" } // the package that exports it
+ * );
  *
  * // Usage:
+ * import { ToString } from "my-macros";
+ *
  * /** @derive(ToString) *\/
  * interface Point { x: number; y: number; }
  * ```
@@ -130,28 +136,33 @@ export type AstDeriveCallback = (
  *
  * @param name - The derive name (used in `@derive(Name)`)
  * @param callback - Function that generates AST statements from type info
- * @param options - Optional configuration
+ * @param options - `module`, the package that exports the derive, and a description
  * @returns The registered DeriveMacro
  *
  * @example
  * ```typescript
- * defineCustomDerive("Printable", (ctx, info) => {
- *   const factory = ctx.factory;
- *   // Build AST statements using factory.create*
- *   return [factory.createExpressionStatement(...)];
- * });
+ * defineCustomDerive(
+ *   "Printable",
+ *   (ctx, info) => {
+ *     const factory = ctx.factory;
+ *     // Build AST statements using factory.create*
+ *     return [factory.createExpressionStatement(...)];
+ *   },
+ *   { module: "my-macros" }
+ * );
  * ```
  */
 export function defineCustomDerive(
   name: string,
   callback: CustomDeriveCallback,
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
   }
 ): DeriveMacro {
   const macro = defineDeriveMacro({
     name,
+    // The registry says what is missing if JavaScript leaves `options` out.
     module: options?.module,
     description: options?.description ?? `Custom derive macro: ${name}`,
 
@@ -192,19 +203,20 @@ export function defineCustomDerive(
  *
  * @param name - The derive name
  * @param callback - Function that generates AST statements
- * @param options - Optional configuration
+ * @param options - `module`, the package that exports the derive, and a description
  * @returns The registered DeriveMacro
  */
 export function defineCustomDeriveAst(
   name: string,
   callback: AstDeriveCallback,
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
   }
 ): DeriveMacro {
   const macro = defineDeriveMacro({
     name,
+    // The registry says what is missing if JavaScript leaves `options` out.
     module: options?.module,
     description: options?.description ?? `Custom derive macro (AST): ${name}`,
 
@@ -242,18 +254,22 @@ export function defineCustomDeriveAst(
  *
  * @example
  * ```typescript
- * defineFieldDerive("Getter", (ctx, typeName, field) => {
- *   const factory = ctx.factory;
- *   // Build getter function via AST
- *   return [factory.createFunctionDeclaration(...)];
- * });
+ * defineFieldDerive(
+ *   "Getter",
+ *   (ctx, typeName, field) => {
+ *     const factory = ctx.factory;
+ *     // Build getter function via AST
+ *     return [factory.createFunctionDeclaration(...)];
+ *   },
+ *   { module: "my-macros" }
+ * );
  * ```
  */
 export function defineFieldDerive(
   name: string,
   fieldCallback: (ctx: MacroContext, typeName: string, field: SimpleFieldInfo) => ts.Statement[],
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
     /** Optional preamble statements generated once before field statements */
     preamble?: (ctx: MacroContext, info: SimpleTypeInfo) => ts.Statement[];
@@ -292,12 +308,16 @@ export function defineFieldDerive(
  *
  * @example
  * ```typescript
- * defineTypeFunctionDerive("Validate", (ctx, info) => ({
- *   functionName: `validate${info.name}`,
- *   params: [{ name: "value", type: "unknown" }],
- *   returnType: `value is ${info.name}`,
- *   body: [/* AST statements for the function body *\/],
- * }));
+ * defineTypeFunctionDerive(
+ *   "Validate",
+ *   (ctx, info) => ({
+ *     functionName: `validate${info.name}`,
+ *     params: [{ name: "value", type: "unknown" }],
+ *     returnType: `value is ${info.name}`,
+ *     body: [/* AST statements for the function body *\/],
+ *   }),
+ *   { module: "my-macros" }
+ * );
  * ```
  */
 export function defineTypeFunctionDerive(
@@ -312,8 +332,8 @@ export function defineTypeFunctionDerive(
     body: ts.Statement[];
     exported?: boolean;
   },
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
   }
 ): DeriveMacro {

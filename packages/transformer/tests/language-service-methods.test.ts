@@ -12,10 +12,11 @@ import init from "../src/language-service.js";
 import { defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import "@typesugar/macros";
 
-/** A project's own macro, imported from one of its files. */
+/** A macro of the package that the test's files are in, imported from one of them. */
 globalRegistry.register(
   defineExpressionMacro({
     name: "triple",
+    module: "@typesugar/transformer",
     expand: (ctx, _call, [n]) => ctx.factory.createNumericLiteral(3 * Number(n.getText())),
   })
 );
