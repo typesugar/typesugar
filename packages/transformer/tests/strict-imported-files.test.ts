@@ -166,6 +166,28 @@ export const n: number = data.n + twice(1);
   });
 });
 
+it.each([true, "incremental"] as const)("strict: %j sees an update of a package", (strict) => {
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-strict-pkg-")));
+  try {
+    const write = (name: string, text: string) => fs.writeFileSync(path.join(project, name), text);
+    const compilerOptions = { target: "ES2022", module: "NodeNext", strict: true, types: [] };
+    write("tsconfig.json", JSON.stringify({ compilerOptions }));
+    write("other.ts", "export const other = 1;\n");
+    write("user.ts", `import { value } from "lib";\nexport const count: number = value;\n`);
+    fs.mkdirSync(path.join(project, "node_modules/lib"), { recursive: true });
+    write("node_modules/lib/package.json", `{ "name": "lib", "types": "index.d.ts" }`);
+    write("node_modules/lib/index.d.ts", "export declare const value: number;\n");
+    const pipeline = createPipeline(path.join(project, "tsconfig.json"), { strict });
+    const codes = () => pipeline.strictTypecheck().map((d) => d.code);
+    expect(codes()).toEqual([]);
+    write("node_modules/lib/index.d.ts", "export declare const value: string;\n");
+    pipeline.invalidate(path.join(project, "other.ts"));
+    expect(codes()).toEqual([2322]);
+  } finally {
+    fs.rmSync(project, { recursive: true, force: true });
+  }
+});
+
 it('strict: "incremental" checks only the file that was edited, when nothing imports it', () => {
   const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-strict-few-")));
   const log = vi.spyOn(console, "log").mockImplementation(() => {});

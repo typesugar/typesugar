@@ -1328,8 +1328,8 @@ interface StrictTypecheckCache {
   fileDiagnostics: Map<string, readonly ts.Diagnostic[]>;
   /** Previous expanded program for ts.createProgram structural reuse */
   expandedProgram: ts.Program | null;
-  /** The files of the program at the last run */
-  programFiles: ReadonlySet<string>;
+  /** The files of the program at the last run, with the text of the installed ones */
+  programFiles: ReadonlyMap<string, string | undefined>;
 }
 
 export class TransformationPipeline {
@@ -1363,7 +1363,7 @@ export class TransformationPipeline {
     written: new Map(),
     fileDiagnostics: new Map(),
     expandedProgram: null,
-    programFiles: new Set(),
+    programFiles: new Map(),
   };
 
   constructor(
@@ -2162,11 +2162,17 @@ export class TransformationPipeline {
     // 2. Determine which files changed since the last strict typecheck. When a
     //    file came or went, an import may lead somewhere else, also in a file that
     //    didn't change, and the previous expanded program would keep the old
-    //    answer: that counts as a first run.
-    const programFiles = new Set(program.getSourceFiles().map((f) => f.fileName));
+    //    answer: that counts as a first run. So does a change in an installed
+    //    package, whose files can be behind the types of any other.
+    const programFiles = new Map(
+      program
+        .getSourceFiles()
+        .map(({ fileName, text }) => [fileName, isInstalled(fileName) ? text : undefined])
+    );
     const { programFiles: before } = this.strictCache;
     const isFirstRun =
-      before.size !== programFiles.size || [...programFiles].some((f) => !before.has(f));
+      before.size !== programFiles.size ||
+      [...programFiles].some(([f, text]) => !before.has(f) || before.get(f) !== text);
     if (isFirstRun) this.strictCache.expandedProgram = null;
     const changedFiles = new Set<string>();
     if (!isFirstRun) {
