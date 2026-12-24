@@ -776,10 +776,11 @@ combines primitives, arrays and tuples inline, and everything else through an
 instance.
 
 Give the field's type an instance, in scope where \`derived<...>()\` is
-written, and it is used for that field:
+written, and it is used for that field. Each such field needs one:
 
-  \`export const eqProperties: Eq<GeoJsonProperties> = { equals, notEquals };\`
-  \`export const eqFeature = derived<Eq<Feature>>();\`   // compares properties with eqProperties
+  \`export const eqGeometry: Eq<Geometry> = { ... };\`
+  \`export const eqProperties: Eq<GeoJsonProperties> = { ... };\`
+  \`export const eqFeature = derived<Eq<Feature>>();\`   // compares each field with its instance
 
 or derive one for it first (\`derived<{typeclass}<FieldType>>()\`, or \`@derive\` on
 a type you own), or write the whole instance by hand with
@@ -1351,16 +1352,22 @@ a constant matches everything:
   const ADMIN = "admin";
   match(role).case(ADMIN).then(1).else(0);   // always 1
 
+In a match: switch, a name alone is compared (case ADMIN:), as in every switch.
+Inside a pattern it binds (case { role: ADMIN }:).
+
 Reported for the name of a const that holds one known value, on its own or
 inside a pattern: { role: ADMIN }, [ADMIN, rest], Some(ADMIN). Not where the
 name must be meant to bind: the value has a type that can't equal the constant,
-or the arm's own .if() reads the name.
+the arm's own guard reads the name, or the constant has no value there yet (it
+is declared further down, or in another case of the switch).
 
 Fix one of:
 1. Compare in a guard:
      match(role).case(v).if(v === ADMIN).then(1).else(0)
      .case({ role: v }).if(v === ADMIN)
-   An arm with a guard covers no value, so the match may need an .else().
+     case { role: v } && v === ADMIN:       // in a match: switch
+   An arm with a guard covers no value, so the match may need an .else(), or
+   the switch a default: that doesn't throw.
 2. Write the literal, .case("admin"), or a member of an enum or of an
    "as const" object, .case(Role.Admin): both are compared, and count towards
    covering a type that lists its values ("admin" | "user").

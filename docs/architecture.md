@@ -537,7 +537,7 @@ The derive system generates implementations from type structure, similar to Rust
 
 **Built-in Derives:** `Eq`, `Ord`, `Clone`, `Debug`, `Hash`, `Default`, `Json`, `TypeGuard`, `Show`, `Semigroup`, `Monoid`, and `Destructure` (extractor functions and instances for `match`, in `@typesugar/std`)
 
-All derives handle both product types (records/interfaces) and sum types (discriminated unions). For sum types, the `DeriveTypeInfo.discriminant` field specifies the tag property name. `derived<TC<T>>()` runs the same structural derivation for a type that can't carry `@derive` (one from a library), once, as the initializer of a top-level `const` that is then an ordinary instance in scope.
+Every derive handles product types (records/interfaces). All but `Default`, `Semigroup` and `Monoid` handle sum types (discriminated unions) too. For sum types, the `DeriveTypeInfo.discriminant` field specifies the tag property name. `derived<TC<T>>()` runs the same structural derivation for a type that can't carry `@derive` (one from a library), once, as the initializer of a top-level `const` that is then an ordinary instance in scope.
 
 **Custom Derive API:**
 

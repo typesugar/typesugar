@@ -115,7 +115,8 @@ export function retiredForms(code, tsx = false) {
     const target = d.parent;
     const onClass = ts.isClassLike(target) || ts.isClassElement(target);
     if (RETIRED.has(name)) add(d, `@${name}`, RETIRED.get(name));
-    else if (name === "config.when") add(d, "@config.when", '/** @cfgAttr("…") */');
+    // `cfg` doesn't read the typesugar config, so nothing replaces it yet.
+    else if (name === "config.when") return;
     else if (TAGS.has(name)) add(d, `@${name} as a decorator`, `/** @${name} */`);
     else if (!onClass)
       add(d, `@${name} on ${kindOf(target)}`, CALLS.get(name) ?? "a JSDoc tag or a call");
