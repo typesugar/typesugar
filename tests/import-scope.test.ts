@@ -1,9 +1,8 @@
 /**
  * Tests for import-scoped macro resolution
  *
- * Verifies that macros with a `module` field are only activated when
- * the user imports the placeholder from the declared module (or a
- * re-export barrel).
+ * Verifies that macros are only activated when the user imports the
+ * placeholder from the module they declare (or a re-export barrel).
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
@@ -52,12 +51,8 @@ describe("Import-scoped macro resolution - Registry", () => {
     });
   });
 
-  describe("isImportScoped", () => {
-    it("should return false for non-existent macros", () => {
-      expect(registry.isImportScoped("nonExistent", "expression")).toBe(false);
-    });
-
-    it("should work for all macro kinds", () => {
+  describe("every kind of macro", () => {
+    it("is found by its module and name", () => {
       const expr = defineExpressionMacro({
         name: "scopedExpr",
         module: "typesugar",
@@ -88,10 +83,11 @@ describe("Import-scoped macro resolution - Registry", () => {
       registry.register(tagged);
       registry.register(typeMacro);
 
-      expect(registry.isImportScoped("scopedExpr", "expression")).toBe(true);
-      expect(registry.isImportScoped("scopedAttr", "attribute")).toBe(true);
-      expect(registry.isImportScoped("scopedTag", "tagged-template")).toBe(true);
-      expect(registry.isImportScoped("ScopedType", "type")).toBe(true);
+      const find = registry.getByModuleExport.bind(registry, "typesugar");
+      expect(find("scopedExpr", "expression")).toBe(expr);
+      expect(find("scopedAttr", "attribute")).toBe(attr);
+      expect(find("scopedTag", "tagged-template")).toBe(tagged);
+      expect(find("ScopedType", "type")).toBe(typeMacro);
     });
   });
 });

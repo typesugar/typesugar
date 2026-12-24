@@ -289,6 +289,7 @@ export const cfgAttrMacro = defineAttributeMacro({
   module: "typesugar",
   description: "Conditionally include a declaration based on a compile-time condition.",
   validTargets: ["class", "method", "property", "function"] as AttributeTarget[],
+  form: "tag",
   expandsTaggedMembers: true,
   takesTagArguments: true,
 

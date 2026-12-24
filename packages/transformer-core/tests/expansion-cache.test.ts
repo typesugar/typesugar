@@ -138,6 +138,7 @@ describe("expansion cache: opt-in `cacheable: true`", () => {
       globalRegistry.register(
         defineExpressionMacro({
           name: NAME,
+          module: "test-macros",
           description: "pure syntactic test macro",
           cacheable: true,
           expand(ctx, _call, args) {
@@ -149,6 +150,7 @@ describe("expansion cache: opt-in `cacheable: true`", () => {
       globalRegistry.register(
         defineExpressionMacro({
           name: IMPURE,
+          module: "test-macros",
           description: "cacheable but reports a diagnostic (a side effect)",
           cacheable: true,
           expand(ctx, call) {

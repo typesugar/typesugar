@@ -80,6 +80,9 @@ with the constant, use a guard, `.case(v).if(v === ADMIN)`, or `.case({ role: v 
 Where the type lists its values (`"admin" | "user"`), write the literal, `.case("admin")`: a guarded arm doesn't count
 towards covering them.
 
+A `match: switch` compares a name on its own, `case ADMIN:`, as every `switch` does. Inside a pattern the name binds there too:
+write `case { role: v } && v === ADMIN:`, not `case { role: ADMIN }:`.
+
 **Compiles to:**
 
 ```typescript
@@ -999,8 +1002,9 @@ warning: Unreachable pattern — value "ok" is already matched by an earlier arm
 
 ## Moving from the handler form
 
-`match(value, { variant: handler })` is an earlier spelling of the same match, and it still works.
-Write the chain instead: it also has guards, nested patterns and arrays.
+`match(value, { variant: handler })` is an earlier spelling of the same match. It still works, with a warning, and
+`typesugar fix --code TS9232` rewrites the calls it can ([TS9232](../errors/TS9232.md)). The chain also has guards, nested
+patterns and arrays.
 
 <!-- retired-form: the one place that shows how the handler form maps to the chain -->
 

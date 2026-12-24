@@ -42,6 +42,7 @@ beforeAll(() => {
 
   testMacro = defineExpressionMacro({
     name: "benchMacro",
+    module: "bench-macros",
     expand: (_ctx: MacroContext, _callExpr: ts.CallExpression, args: readonly ts.Expression[]) => {
       return args.length > 0 ? args[0] : _ctx.factory.createNumericLiteral(0);
     },
@@ -269,9 +270,11 @@ function generatePlainTypeScript(lines: number): string {
   return parts.join("\n");
 }
 
+const BENCH_IMPORT = `import { benchMacro } from "bench-macros";`;
+
 function generateComptimeCalls(count: number): string {
   const parts: string[] = [];
-  parts.push("// Generated file with many benchMacro() calls");
+  parts.push("// Generated file with many benchMacro() calls", BENCH_IMPORT);
   for (let i = 0; i < count; i++) {
     parts.push(`const r${i} = benchMacro(${i * 7 + 3});`);
   }
@@ -280,7 +283,7 @@ function generateComptimeCalls(count: number): string {
 
 function generateMixedFile(macroCount: number, plainLines: number): string {
   const parts: string[] = [];
-  parts.push("// Mixed file: plain TS + macro calls");
+  parts.push("// Mixed file: plain TS + macro calls", BENCH_IMPORT);
   let macrosPlaced = 0;
   const interval = Math.max(1, Math.floor(plainLines / macroCount));
 

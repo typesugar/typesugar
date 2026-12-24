@@ -18,9 +18,9 @@ import { transformCode, TransformationPipeline } from "@typesugar/transformer/pi
 const MARKER = `import "@typesugar/std/syntax/eq/ops";`;
 
 const DECLS = [
-  `import { derive, Eq } from "typesugar";`,
+  `import { Eq } from "typesugar";`,
   ``,
-  `@derive(Eq)`,
+  `/** @derive Eq */`,
   `interface P { x: number; y: number }`,
   ``,
   `const a: P = { x: 1, y: 2 };`,

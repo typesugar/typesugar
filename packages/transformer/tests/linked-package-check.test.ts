@@ -32,7 +32,7 @@ export interface Point {
 }
 
 export const isSame = Point.Eq.equals({ x: (1).twice() }, { x: 2 });
-export const values = let: { a << [1, 2] } yield: { a + 1 };
+export const values = seq: { a << [1, 2] } yield: { a + 1 };
 export const total = Metres(1).plus(Metres(2));
 `;
 
@@ -327,12 +327,11 @@ export const appLayer = resolveLayer<Database>();
       `import "typesugar/required";
 import { Effect } from "effect";
 import { layer, service } from "@typesugar/effect";
-@service
+/** @service */
 export interface Database {
   query(sql: string): Effect.Effect<string>;
 }
-@layer(Database)
-export const databaseLive = { query: (sql: string) => Effect.succeed(sql) };
+export const databaseLive = layer<Database>({ query: (sql) => Effect.succeed(sql) });
 `
     );
     expect(project.run("check --strict")).toEqual([]);

@@ -1011,7 +1011,7 @@ export function transformImplicitsCall(
           step: "explicit-instance",
           target: asked,
           result: "not-found",
-          reason: "no @impl/@instance value for this type in scope",
+          reason: "no @impl value for this type in scope",
         },
         {
           step: "auto-derive via Generic",

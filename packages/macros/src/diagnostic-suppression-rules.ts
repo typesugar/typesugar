@@ -1400,8 +1400,8 @@ export function createJSDocDeriveImportRule(): DiagnosticSuppressionRule {
 /**
  * Create the LabelImport diagnostic suppression rule.
  *
- * `import { let as doLet } from "@typesugar/std/syntax/do"` brings the label
- * `doLet:` into the file. TypeScript doesn't count a label as a use of the
+ * `import { seq as doSeq } from "@typesugar/std/syntax/do"` brings the label
+ * `doSeq:` into the file. TypeScript doesn't count a label as a use of the
  * import (labels live in their own namespace), so under `noUnusedLocals` the
  * import is reported unused the moment the user writes what PEP-066 asks
  * for. The transform consumes it and elides it from the output. Suppressed
@@ -2813,7 +2813,7 @@ type ComprehensionKind = "seq" | "par";
 
 /**
  * Is `stmt` a comprehension the transformer expands: an activated
- * `let:`/`seq:`/`par:`/`all:` label on a block (transformer.ts dispatches
+ * `seq:`/`par:` label on a block (transformer.ts dispatches
  * only a label on the statement shape its macro expects), outside an
  * opted-out scope.
  */
@@ -2865,7 +2865,7 @@ function comprehensionOfContinuation(
 
 /**
  * The block of steps `block` is, if any: a comprehension's own block, or a
- * `par:`/`all:` group directly inside a sequential one's (let-yield.ts
+ * `par:` group directly inside a sequential one's (let-yield.ts
  * extractSteps reads those as parallel groups).
  */
 function comprehensionBlockKind(
@@ -3144,11 +3144,11 @@ function declarationNamedBy(id: ts.Identifier, checker: ts.TypeChecker): ts.Node
  * The expression that says what kind of value `expr` is, for a bind
  * (`x << expr`): `expr` itself, unless it names a variable that holds a
  * comprehension. That variable is `any` to the checker, and a comprehension's
- * value is of its first bind's type constructor (a `let:` over Promises is a
+ * value is of its first bind's type constructor (a `seq:` over Promises is a
  * Promise), so this is that bind's expression, followed in turn.
  *
  *     const all = par: { a << one; b << two; } yield: a + b;
- *     const more = let: { got << all; } yield: got;   // got << all: `one`
+ *     const more = seq: { got << all; } yield: got;   // got << all: `one`
  *
  * Only a `const` is followed (a reassigned variable may hold something else),
  * and an alias (`const again = all;`) only as far as a comprehension: any other
@@ -3318,14 +3318,14 @@ function isUntypedParameter(
  *
  * In a file that activates do-notation (`import "@typesugar/std/syntax/do"`,
  * or a package's own marker such as `@typesugar/effect/syntax/do`), a
- * comprehension (`let:`/`seq:`/`par:`/`all:` on a block, with the
+ * comprehension (`seq:`/`par:` on a block, with the
  * `yield:`/`pure:`/`return:` statement after it) is expanded into a
  * flatMap/map chain, so the checker's view of the unexpanded syntax has
  * errors the expansion removes:
  *
  * - TS1212/TS1213/TS1214 (`let` and `yield` are reserved words in strict
  *   code) and TS7028 (unused label) on the comprehension's labels, its
- *   continuation's, and a `par:`/`all:` group's inside a `let:`.
+ *   continuation's, and a `par:` group's inside a `seq:`.
  * - TS2304 (and TS2552/TS2662/TS2663, the same with a suggestion; TS18004 for
  *   a shorthand property `({ user })`) for a name a step binds (`user <<
  *   e`, `label = e`), at the step itself, in a later step of a sequential

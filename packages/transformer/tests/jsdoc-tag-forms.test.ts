@@ -9,6 +9,7 @@ import { setCfgConfig } from "@typesugar/macros";
 import "../../contracts/src/macros.js";
 import "../../effect/src/macros.js";
 import "../../type-system/src/macros.js";
+import { applyEdits } from "../src/fix.js";
 import { transformCode } from "../src/pipeline.js";
 
 /** Third-party macros that rebuild a method: `@tagged("t")` adds a first statement. */
@@ -57,6 +58,14 @@ function expand(source: string) {
   const file = ts.createSourceFile("o.ts", code, ts.ScriptTarget.Latest);
   const types = ts.createPrinter({ removeComments: true }).printFile(file);
   return { js, types: types.replace(/\s+/g, " "), errors };
+}
+
+/** What `typesugar fix` makes of `source`, which has one retired form (TS9232). */
+function fixed(source: string) {
+  const { diagnostics } = transformCode(source, { fileName: "/virtual/jsdoc-tag-forms.ts" });
+  const fixes = diagnostics.filter((d) => d.code === 9232).flatMap((d) => d.data!.fixes);
+  expect(fixes.map((f) => f.safe)).toEqual([true]);
+  return applyEdits(source, fixes[0].edits);
 }
 
 /** The source text that each error is reported at. */
@@ -119,13 +128,15 @@ const forms: Array<[string, string, string, string, boolean]> = [
   [`effect("io")`, "a function", "export function f() {}", TYPES, false],
 ];
 
-describe("a macro's JSDoc tag does what its decorator does", () => {
+describe("a macro's JSDoc tag does what its decorator does, and the fix writes it", () => {
   it.each(forms)("@%s on %s", (macro, _kind, declaration, imports, changes) => {
     setCfgConfig({ debug: false });
     const plain = expand(`${imports}${declaration}\n`);
-    const tag = expand(`${imports}/** @${macro} */\n${declaration}\n`);
-    const decorator = expand(`${imports}@${macro}\n${declaration}\n`);
-    expect(tag).toEqual(decorator);
+    const tagged = `${imports}/** @${macro} */\n${declaration}\n`;
+    const decorated = `${imports}@${macro}\n${declaration}\n`;
+    const tag = expand(tagged);
+    expect(tag).toEqual(expand(decorated));
+    expect(fixed(decorated)).toBe(tagged);
     expect(tag.types !== plain.types, tag.types).toBe(changes);
   });
 
@@ -135,8 +146,10 @@ describe("a macro's JSDoc tag does what its decorator does", () => {
     [`effect("io")`, "f() { return 1; }"],
     [`effect("io")`, "static f() { return 1; }"],
   ])("@%s on a class member: %s", (macro, member) => {
-    const inClass = (mark: string) => expand(`${TYPES}export class C {\n${mark}\n${member}\n}\n`);
-    expect(inClass(`/** @${macro} */`)).toEqual(inClass(`@${macro}`));
+    const inClass = (mark: string) => `${TYPES}export class C {\n${mark}\n${member}\n}\n`;
+    const [tagged, decorated] = [inClass(`/** @${macro} */`), inClass(`@${macro}`)];
+    expect(expand(tagged)).toEqual(expand(decorated));
+    expect(fixed(decorated)).toBe(tagged);
   });
 
   it("passes the arguments of a third-party macro, and expands what is in the member it gives", () => {

@@ -11,12 +11,12 @@
  *
  * ## Do-notation
  *
- * With `import "@typesugar/std/syntax/do"`, a `let:` block chains programs with
+ * With `import "@typesugar/std/syntax/do"`, a `seq:` block chains programs with
  * `flatMap` (see do-instances.ts):
  *
  * ```typescript
  * const program =
- *   let: {
+ *   seq: {
  *     user << findUser(userId);
  *     _ << auditLog("Fetched user", userId);
  *   }

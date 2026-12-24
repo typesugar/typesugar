@@ -315,7 +315,6 @@ export {
   inactiveExtensionImportTags,
   type ExtensionImportUses,
   checkImportedSymbolForExtension,
-  hasExtensionDecorator,
   isDefaultLibMember,
   isGlobalAugmentationStub,
   type ExtensionImportEnv,
