@@ -24,7 +24,7 @@ function first<A>(xs: A[], S: Show<A> = implicit()): string { return S.show(xs[0
 function list<A>(xs: readonly A[], S: Show<A[]> = implicit()): string { return S.show([...xs]); }
 `;
 
-describe("= implicit() in a let: block", () => {
+describe("= implicit() in a seq: block", () => {
   it.each([
     ["a binding", "A[]", "Show<A>", "one(b)", "one(b, S)"],
     ["a binding in an object", "A[]", "Show<A>", "item({ v: b })", "item({ v: b }, S)"],
@@ -47,7 +47,7 @@ describe("= implicit() in a let: block", () => {
     const { code, diagnostics } = transformShared(`${HEAD}
 declare const other: any;
 function outer<A>(xs: ${xs}, S: ${show} = implicit()) {
-  return let: { b << xs; } yield: { ${call} }
+  return seq: { b << xs; } yield: { ${call} }
 }
 `);
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -57,7 +57,7 @@ function outer<A>(xs: ${xs}, S: ${show} = implicit()) {
 
   const outerOf = (xs: string, call: string) => `
 function outer<A>(xs: ${xs}, a: A, other: any, S: Show<A> = implicit()) {
-  return let: { b << xs; } yield: { ${call} }
+  return seq: { b << xs; } yield: { ${call} }
 }
 `;
   const errorsOf = (code: string) =>
@@ -88,7 +88,7 @@ function outer<A>(xs: ${xs}, a: A, other: any, S: Show<A> = implicit()) {
   it("a = binding of a method that returns any gets no enclosing instance", () => {
     const code = `${NO_ANY}
 function outer<A>(xs: { json(): any }[], S: Show<A> = implicit()) {
-  return let: { b << xs; v = b.json(); } yield: { one(v) }
+  return seq: { b << xs; v = b.json(); } yield: { one(v) }
 }
 `;
     expect(errorsOf(code)).toEqual([expect.stringContaining("No instance found for `Show<any>`")]);
@@ -113,7 +113,7 @@ declare class Two<A, E> { ok: A; error: E; map<B>(f: (a: A) => B): Two<B, E>; fl
 /** @impl FlatMap<Two> */
 const flatMapTwo = { map: (fa: any, f: any) => fa.map(f), flatMap: (fa: any, f: any) => fa.flatMap(f) };
 function outer<A, E>(${params}, S: Show<A> = implicit(), T: Show<E> = implicit()) {
-  return let: { ${bind}; } yield: { (() => { ${first} return one(${value}); })() }
+  return seq: { ${bind}; } yield: { (() => { ${first} return one(${value}); })() }
 }
 `);
     expect(code).toContain(`_any_0__(${value})`);
@@ -132,7 +132,7 @@ function outer<A, E>(${params}, S: Show<A> = implicit(), T: Show<E> = implicit()
   it("a binding of another type isn't taken for the type parameter", () => {
     const outer = `
 function outer<A extends string>(xs: string[], a: A, S: Show<A> = implicit()) {
-  return let: { b << xs; } yield: { item({ v: b }) }
+  return seq: { b << xs; } yield: { item({ v: b }) }
 }
 `;
     expect(transformShared(HEAD + outer).code).not.toContain("item({ v: b }, S)");
@@ -142,7 +142,7 @@ function outer<A extends string>(xs: string[], a: A, S: Show<A> = implicit()) {
   it("a binding of a type that extends another gets the instance for its own", () => {
     const { code, diagnostics } = transformShared(`${NO_ANY}
 function outer<A, B extends A>(bs: B[], S: Show<A> = implicit(), T: Show<B> = implicit()) {
-  return let: { b << bs; } yield: { item({ v: b }) }
+  return seq: { b << bs; } yield: { item({ v: b }) }
 }
 `);
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -154,7 +154,7 @@ function outer<A, B extends A>(bs: B[], S: Show<A> = implicit(), T: Show<B> = im
 /** @impl Show<string> */
 const showString: Show<string> = { show: (a) => "str:" + a };
 function outer(xs: string[]) {
-  return let: { b << xs; } yield: { item({ v: b + "!" }) }
+  return seq: { b << xs; } yield: { item({ v: b + "!" }) }
 }
 `);
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -180,7 +180,7 @@ function outer(xs: string[]) {
 const showString: Show<string> = { show: (a) => "str:" + a };
 ${fn}
 function outer(xs: string[]) {
-  return let: { b << xs; } yield: { fn({ v: b + "!" }, showString) }
+  return seq: { b << xs; } yield: { fn({ v: b + "!" }, showString) }
 }
 `);
       expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -191,7 +191,7 @@ function outer(xs: string[]) {
   it("bindings of two type parameters each get their own instance", () => {
     const { code, diagnostics } = transformShared(`${HEAD}
 function outer<A, B>(xs: A[], ys: B[], S: Show<A> = implicit(), T: Show<B> = implicit()) {
-  return let: { a << xs; b << ys; } yield: { one(a) + item({ v: b }) }
+  return seq: { a << xs; b << ys; } yield: { one(a) + item({ v: b }) }
 }
 `);
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -203,7 +203,7 @@ function outer<A, B>(xs: A[], ys: B[], S: Show<A> = implicit(), T: Show<B> = imp
   it("a binding of a binding, and a = binding", () => {
     const { code, diagnostics } = transformShared(`${HEAD}
 function outer<A>(xs: A[][], S: Show<A> = implicit()) {
-  return let: { row << xs; b << row; c = b; } yield: { one(c) }
+  return seq: { row << xs; b << row; c = b; } yield: { one(c) }
 }
 `);
     expect(diagnostics.filter((d) => d.severity === "error")).toEqual([]);

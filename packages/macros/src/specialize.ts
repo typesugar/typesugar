@@ -504,7 +504,7 @@ export type MemberMethodResolver = (expr: ts.Expression | ts.Identifier) => Dict
 
 /**
  * Extract method implementations from an object literal expression.
- * Used by @instance and @deriving to register instances for specialization.
+ * Used by @impl and @derive to register instances for specialization.
  *
  * @param objLiteral - The object literal containing method implementations
  * @param hygiene - Optional hygiene context for generating safe placeholder names

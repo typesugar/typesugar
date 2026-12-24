@@ -1199,7 +1199,7 @@ function build(options: CliOptions): void {
   if (retired > 0) {
     const [forms, them] = retired === 1 ? ["form", "it"] : ["forms", "them"];
     console.error(
-      `🧊 ${retired} retired ${forms}: \`typesugar fix --code TS9232\` rewrites ${them} where it can.`
+      `🧊 ${retired} removed ${forms}: \`typesugar fix --code TS9232\` rewrites ${them} where it can.`
     );
   }
 

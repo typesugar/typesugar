@@ -27,7 +27,7 @@ import { Effect } from "effect";
 import "@typesugar/effect/syntax/do";
 
 const getUserWithPosts = (userId: string) =>
-let: {
+seq: {
   user << Effect.succeed({ id: userId, name: "Alice" });
   _    << Effect.log(\`Found user: \${user.name}\`);
   posts << Effect.succeed([
@@ -46,7 +46,7 @@ import "@typesugar/effect/syntax/do";
 
 function compute() {
   return
-  let: {
+  seq: {
     x << Effect.succeed(1);
     y << Effect.succeed(2);
   }
@@ -59,7 +59,7 @@ import { Effect } from "effect";
 import "@typesugar/effect/syntax/do";
 
 export default
-let: {
+seq: {
   x << Effect.succeed(1);
   y << Effect.succeed(2);
 }
@@ -72,7 +72,7 @@ import "@typesugar/effect/syntax/do";
 
 function* gen() {
   const r =
-  let: {
+  seq: {
     x << Effect.succeed(1);
   }
   yield: { x }
@@ -85,7 +85,7 @@ import { Effect } from "effect";
 import "@typesugar/effect/syntax/do";
 
 const prog =
-let: {
+seq: {
   x << Effect.succeed(1);
   y << Effect.succeed(2);
 }
@@ -94,7 +94,7 @@ yield: { x + y }
 
 describe("let:/yield: in expression position", () => {
   describe("arrow body", () => {
-    it("expands `(x) => let: {...} yield: {...}` into a proper Effect chain", async () => {
+    it("expands `(x) => seq: {...} yield: {...}` into a proper Effect chain", async () => {
       const result = await transformCode(ARROW_FN_SOURCE, { fileName: "input.ts" });
       const out = result.code;
 
@@ -121,7 +121,7 @@ describe("let:/yield: in expression position", () => {
   });
 
   describe("return + let:/yield:", () => {
-    it("rewrites `return let: {...} yield: {...}` into `return <chain>`", async () => {
+    it("rewrites `return seq: {...} yield: {...}` into `return <chain>`", async () => {
       const result = await transformCode(RETURN_SOURCE, { fileName: "input.ts" });
       const out = result.code;
 

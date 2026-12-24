@@ -52,20 +52,20 @@ describe("do-notation resolves a FlatMap instance by the bind's type", () => {
   it("a bind typed as the instance's own type (control)", () => {
     const { errors, code } = expand(
       `declare const r: Result<number, string>;
-const a = let: { x << r; } yield: x + 1;`
+const a = seq: { x << r; } yield: x + 1;`
     );
     expect(errors).toEqual([]);
     expect(code).toContain("r.map(");
   });
 
   it("a bind typed as one member of the union (Ok<…>)", () => {
-    const { errors, code } = expand(`const a = let: { x << ok(1); y << ok(x + 1); } yield: x + y;`);
+    const { errors, code } = expand(`const a = seq: { x << ok(1); y << ok(x + 1); } yield: x + y;`);
     expect(errors).toEqual([]);
     expect(code).toContain("ok(1).andThen(");
   });
 
   it("a bind typed as the other member (Err<…>)", () => {
-    const { errors, code } = expand(`const b = let: { x << err("no"); } yield: x;`);
+    const { errors, code } = expand(`const b = seq: { x << err("no"); } yield: x;`);
     expect(errors).toEqual([]);
     expect(code).toContain('err("no").map(');
   });
@@ -74,7 +74,7 @@ const a = let: { x << r; } yield: x + 1;`
     const { errors, code } = expand(
       `type R<T> = Result<T, string>;
 declare const r: R<number>;
-const d = let: { x << r; } yield: x * 2;`
+const d = seq: { x << r; } yield: x * 2;`
     );
     expect(errors).toEqual([]);
     expect(code).toContain("r.map(");
@@ -84,7 +84,7 @@ const d = let: { x << r; } yield: x * 2;`
     const { errors } = expand(
       `declare class Other<T> { andThen(f: (t: T) => Other<T>): Other<T>; map<U>(f: (t: T) => U): Other<U>; }
 declare const o: Other<number>;
-const e = let: { x << o; } yield: x;`
+const e = seq: { x << o; } yield: x;`
     );
     expect(errors.join("\n")).toContain("No FlatMap instance for 'Other'");
   });

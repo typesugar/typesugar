@@ -246,7 +246,6 @@ export {
   isSyntheticNode,
   hasSourceText,
   ownTestFunctionInScope,
-  isStrayDecoratorCall,
   stripPositions,
   stripCommentsDeep,
   cloneWithoutPositions,

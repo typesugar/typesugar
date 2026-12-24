@@ -79,7 +79,7 @@ function buildIndex(program: ts.Program): Map<string, string> {
       let forTypeName: string | undefined;
       for (const tag of ts.getJSDocTags(stmt)) {
         const tagName = tag.tagName.text;
-        if (tagName !== "do-instance-module" && tagName !== "impl" && tagName !== "instance") {
+        if (tagName !== "do-instance-module" && tagName !== "impl") {
           continue;
         }
         const comment =

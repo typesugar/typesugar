@@ -83,12 +83,12 @@ export function impl(..._args: unknown[]): PropertyDecorator & ClassDecorator & 
 }
 
 /**
- * @deprecated Use `impl` instead. This is an alias for backwards compatibility.
+ * @deprecated Removed: write an `@impl` tag (TS9232). The name stays so that `typesugar fix` can rename it.
  */
 export const instance: typeof impl = impl;
 
 /**
- * @deprecated Renamed to `derive`. Use `@derive(Show, Eq, Ord)` instead.
+ * @deprecated Removed: write a `@derive(Show, Eq, Ord)` tag (TS9232). The name stays so that `typesugar fix` can rename it.
  *
  * @param typeclasses - Typeclass names to derive
  */
@@ -215,51 +215,10 @@ export function extend<T>(_value: T): T & Record<string, (...args: any[]) => any
 /**
  * Make the functions of an object extension methods in the file that declares it.
  *
- * @deprecated Put `/** @extension *\/` on the object instead. Works only in
- * the file that calls it, for an object declared there; the type name is not
- * used (each function's first parameter decides which receivers it serves).
- *
- * @param typeName - Not used
- * @param namespace - An object of functions declared in this file
- *
- * @example
- * ```typescript
- * const NumberExt = { clamp, isPrime, toHex };
- * registerExtensions("number", NumberExt);
- *
- * // Now works:
- * extend(42).clamp(0, 100); // → NumberExt.clamp(42, 0, 100)
- * ```
- */
-export function registerExtensions<T extends Record<string, Function>>(
-  _typeName: string,
-  _namespace: T
-): void {
-  // Placeholder - processed by transformer at compile time
-}
-
-/**
+ * @deprecated Put `/**
  * Make a function an extension method in the file that declares it.
  *
- * @deprecated Put `/** @extension *\/` on the function instead. Works only in
- * the file that calls it, for a function declared there.
- *
- * @param typeName - Not used
- * @param fn - A function declared in this file
- *
- * @example
- * ```typescript
- * function clamp(value: number, min: number, max: number): number { ... }
- * registerExtension("number", clamp);
- *
- * extend(42).clamp(0, 100); // → clamp(42, 0, 100)
- * ```
- */
-export function registerExtension<F extends Function>(_typeName: string, _fn: F): void {
-  // Placeholder - processed by transformer at compile time
-}
-
-// ============================================================================
+ * @deprecated Put `// ============================================================================
 // Implicit Parameter Resolution Stub
 // ============================================================================
 
@@ -761,15 +720,6 @@ export function cfgAttr(_condition: string): (target: any, context?: unknown) =>
  */
 export function includeStr(_path: string): string {
   throw new Error("includeStr() must be processed by the typesugar transformer at compile time");
-}
-
-/**
- * Include file contents as a string at compile time. Alias for {@link includeStr}.
- *
- * @deprecated Use {@link includeStr}, which does the same.
- */
-export function includeText(_path: string): string {
-  throw new Error("includeText() must be processed by the typesugar transformer at compile time");
 }
 
 /**

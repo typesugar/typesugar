@@ -69,10 +69,10 @@ function ok(r: ReturnType<typeof run>) {
 // since the docs review (2026-10, A#9) the preprocessor moves them into
 // statement position and they compile and run.
 describe("(1) leading / nested par: in expression position", () => {
-  it("const r = let: { a << ...; par: { b << ... } } yield: {...}", async () => {
+  it("const r = seq: { a << ...; par: { b << ... } } yield: {...}", async () => {
     const ex = ok(
       run(
-        `export const r = let: { a << Promise.resolve(1); par: { b << Promise.resolve(2) } } yield: { a + b }`
+        `export const r = seq: { a << Promise.resolve(1); par: { b << Promise.resolve(2) } } yield: { a + b }`
       )
     );
     await expect(ex.r).resolves.toBe(3);
@@ -90,7 +90,7 @@ describe("(1) leading / nested par: in expression position", () => {
   it("arrow body with a leading par:", async () => {
     const ex = ok(
       run(`export const f = () =>
-let: {
+seq: {
   par: { a << Promise.resolve(1); b << Promise.resolve(2) }
 }
 yield: { a + b }`)
@@ -99,26 +99,26 @@ yield: { a + b }`)
   });
 
   it("a `par:` inside a string does not trigger the error", async () => {
-    const ex = ok(run(`export const r = let: { a << Promise.resolve("par: {"); } yield: { a }`));
+    const ex = ok(run(`export const r = seq: { a << Promise.resolve("par: {"); } yield: { a }`));
     await expect(ex.r).resolves.toBe("par: {");
   });
 });
 
 describe("(2) inside a function body", () => {
-  it("const r = let: ... inside a function", () => {
+  it("const r = seq: ... inside a function", () => {
     const ex = ok(
       run(`export function f() {
-  const r = let: { x << [1, 2]; } yield: { x * 10 };
+  const r = seq: { x << [1, 2]; } yield: { x * 10 };
   return r;
 }`)
     );
     expect((ex.f as () => unknown)()).toEqual([10, 20]);
   });
 
-  it("return let: ... inside a function", () => {
+  it("return seq: ... inside a function", () => {
     const ex = ok(
       run(`export function g() {
-  return let: { x << [1, 2]; } yield: { x + 1 };
+  return seq: { x << [1, 2]; } yield: { x + 1 };
 }`)
     );
     expect((ex.g as () => unknown)()).toEqual([2, 3]);
@@ -130,7 +130,7 @@ describe("(3) arrow body bind of a bare identifier", () => {
     const ex = ok(
       run(`const n = [1, 2];
 export const f = () =>
-let: {
+seq: {
   a << n;
 }
 yield: { a + 1 }`)

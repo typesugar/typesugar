@@ -33,7 +33,7 @@ export function reportDecoratorForms(
   const retired: (RetiredDecorator & { macro?: AttributeMacro })[] = [];
   for (const source of expanded) {
     const { macro } = source;
-    // Under its older name, it is that name's warning first.
+    // Under its older name, it is that name's error first.
     if (source.macroName === "deriving" || macro?.renamedTo) continue;
     if (isSyntheticNode(source.decorator) || isJSDocTagDecorator(source.decorator)) continue;
     const written = macro ? tagOf(ctx.sourceFile, node, source, macro) : deriveTag(ctx, source);

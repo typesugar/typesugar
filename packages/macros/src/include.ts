@@ -6,7 +6,6 @@
  * - `includeBytes(path)` — embed file contents as a Uint8Array literal
  * - `includeJson<T>(path)` — parse JSON at compile time, embed as object literal
  *
- * - `includeText(path)` — alias for `includeStr`
  *
  * Paths are resolved relative to the source file and must stay inside the
  * project (the tsconfig directory or the program's current directory).
@@ -284,27 +283,6 @@ export const includeJsonMacro = defineExpressionMacro({
 });
 
 // =============================================================================
-// includeText — Alias for includeStr with encoding option
-// =============================================================================
-
-export const includeTextMacro = defineExpressionMacro({
-  name: "includeText",
-  renamedTo: "includeStr",
-  cacheable: false, // depends on file contents on disk, not just the call text
-  module: "typesugar",
-  description: "Read a text file at compile time with optional encoding. Alias for includeStr.",
-
-  expand(
-    ctx: MacroContext,
-    callExpr: ts.CallExpression,
-    args: readonly ts.Expression[]
-  ): ts.Expression {
-    // Delegate to includeStr
-    return includeStrMacro.expand(ctx, callExpr, args);
-  },
-});
-
-// =============================================================================
 // JS Value → AST Expression Conversion
 // =============================================================================
 
@@ -315,4 +293,3 @@ export const includeTextMacro = defineExpressionMacro({
 globalRegistry.register(includeStrMacro);
 globalRegistry.register(includeBytesMacro);
 globalRegistry.register(includeJsonMacro);
-globalRegistry.register(includeTextMacro);

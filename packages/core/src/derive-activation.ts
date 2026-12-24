@@ -103,7 +103,7 @@ export function isJSDocDeriveActive(sourceFile: ts.SourceFile, name: string): bo
 }
 
 /**
- * The derives a `@derive` / `@deriving` JSDoc tag applies: none when the tag
+ * The derives a `@derive` JSDoc tag applies: none when the tag
  * is prose or a fenced example ({@link isJSDocTagAtLineStart}), else the
  * names it lists ({@link deriveTagNames}) that {@link isJSDocDeriveActive}.
  * The caller has checked the tag's name.

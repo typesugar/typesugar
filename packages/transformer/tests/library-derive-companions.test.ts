@@ -47,7 +47,7 @@ export interface Point {
 
 // The decorator form leaves no @derive in the .d.ts: the companion's own
 // @impl tag is what a consumer finds.
-@derive(Eq)
+/** @derive(Eq) */
 export class Money {
   constructor(
     public amount: number,

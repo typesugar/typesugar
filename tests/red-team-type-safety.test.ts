@@ -22,7 +22,7 @@ import {
   stdTypeclass,
 } from "@typesugar/macros";
 import type { GenericMeta } from "@typesugar/macros";
-import { summon, extend, implicit, deriving } from "@typesugar/macros";
+import { summon, extend, implicit } from "@typesugar/macros";
 
 // ============================================================================
 // Helpers
@@ -140,16 +140,6 @@ describe("Red Team: Type Safety", () => {
     // Finding TS-14: summon() with no type args
     it("summon<>() runtime stub throws", () => {
       expect(() => summon()).toThrow("must be processed by the typesugar transformer");
-    });
-
-    // Finding TS-17: @deriving decorator is no-op at runtime
-    it("@deriving decorator returns passthrough at runtime", () => {
-      const decorator = deriving("Eq", "Ord", "Hash");
-      expect(typeof decorator).toBe("function");
-
-      class TestClass {}
-      const result = decorator(TestClass);
-      expect(result === TestClass || result === undefined).toBe(true);
     });
 
     // Finding TS-18: extend() without transformer

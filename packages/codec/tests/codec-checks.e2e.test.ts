@@ -75,84 +75,44 @@ const CASES: Record<string, string> = {
   restored:
     HEAD +
     TYPES +
-    RESTORED.map(([n, t]) => `@codec(1) export class ${n} { value!: ${t} }`).join("\n") +
+    RESTORED.map(([n, t]) => `/** @codec(1) */ export class ${n} { value!: ${t} }`).join("\n") +
     `\nexport { ${RESTORED.map(([n]) => `${n}Schema`).join(", ")} };\n`,
   refused:
     HEAD +
     TYPES +
-    REFUSED.map(([n, t]) => `@codec(1) export class ${n} { value!: ${t} }`).join("\n"),
+    REFUSED.map(([n, t]) => `/** @codec(1) */ export class ${n} { value!: ${t} }`).join("\n"),
   refusedOnlyWhenWritten: `${HEAD}
-@codec(2) export class T { a!: string; @removed(2) old?: Set<string>; @removed(2) private gone?: string }
-@codec({ version: 1, format: "binary" }) export class B { bytes!: Uint8Array }
+/** @codec(2) */ export class T {
+  a!: string;
+  /** @removed(2) */ old?: Set<string>;
+  /** @removed(2) */ private gone?: string;
+}
+/** @codec({ version: 1, format: "binary" }) */ export class B { bytes!: Uint8Array }
 export { TSchema, BSchema };
 `,
   inherited: `${HEAD}
-class Base { @since(2) @defaultValue("none") email!: string; @removed(2) legacy?: string }
-@codec(2) export class User extends Base { @renamed(2, "nick") name!: string }
+class Base {
+  /** @since(2) @defaultValue("none") */ email!: string;
+  /** @removed(2) */ legacy?: string }
+/** @codec(2) */ export class User extends Base {
+  /** @renamed(2, "nick") */ name!: string }
 export { UserSchema };
 `,
   base: `
-const DEFAULTS = { tags: ["x"] };
 export class Base {
-  @since(2) @defaultValue("none") email!: string;
-  @since(2) @defaultValue([1, "q", { deep: -42 }]) list!: unknown;
-  @since(2) @defaultValue(new Date(7)) at!: Date;
+  /** @since(2) @defaultValue("none") */
+  email!: string;
+  /** @since(2) @defaultValue([1, "q", { deep: -42 }]) */
+  list!: unknown;
 }
-export const NAME = "Ada";
-export class ScopedBase { @since(2) @defaultValue(DEFAULTS.tags) tags!: string[] }
-export class LocalNames {
-  @since(2) @defaultValue((() => { const deep = 1; return { deep }; })()) made!: { deep: number };
-  @since(2) @defaultValue((({ toFixed: f }) => typeof f)(1)) key!: string;
-}
-declare global { var __filename: string }
-const make = <T>() => [] as T[];
-export class PerFile { @since(2) @defaultValue(__filename) file!: string }
-export class Instantiated { @since(2) @defaultValue((make<string>)()) list!: string[] }
 import "@typesugar/codec";
 `,
   inheritedFromAnotherFile: `${HEAD}import { Base } from "./__codec_base.js";
-@codec(2) export class User extends Base { name!: string }
+/** @codec(2) */ export class User extends Base { name!: string }
 export { UserSchema };
 `,
-  inheritedScopedDefault: `${HEAD}import { ScopedBase } from "./__codec_base.js";
-@codec(2) export class Post extends ScopedBase { title!: string }
-`,
-  inheritedShadowedDefault: `${HEAD}import { Base } from "./__codec_base.js";
-class Date { constructor(readonly at: number) {} }
-@codec(2) export class Entry extends Base { name!: string }
-`,
-  inheritedPerFile: `${HEAD}import { PerFile, Instantiated } from "./__codec_base.js";
-@codec(2) export class A extends PerFile { name!: string }
-@codec(2) export class B extends Instantiated { name!: string }
-`,
-  inheritedInnerName: `${HEAD}
-const EMPTY = "outer";
-class Named { @since(2) @defaultValue(EMPTY) name!: string }
-@codec(2) export class Same extends Named { a!: string }
-export function make() {
-  const EMPTY = "inner";
-  @codec(2) class Inner extends Named { a!: string }
-  return [EMPTY, Inner] as const;
-}
-export { SameSchema };
-`,
-  inheritedNamedDefault: `${HEAD}import { NAME } from "./__codec_base.js";
-export const EMPTY = "none";
-const LIST = ["x"];
-export { LIST };
-class Named {
-  @since(2) @defaultValue(EMPTY) email!: string;
-  @since(2) @defaultValue({ EMPTY, LIST, NAME }) all!: unknown;
-}
-@codec(2) export class Same extends Named { a!: string }
-export { SameSchema };
-`,
-  inheritedLocalNames: `${HEAD}import { LocalNames } from "./__codec_base.js";
-@codec(2) export class Made extends LocalNames { name!: string }
-export { MadeSchema };
-`,
   nonPublic: `${HEAD}
-@codec(1) export class Account {
+/** @codec(1) */ export class Account {
   id!: number;
   private password!: string;
   protected salt!: string;
@@ -162,7 +122,7 @@ export { MadeSchema };
 export { AccountSchema };
 `,
   underscores: `${HEAD}
-@codec(1) export class Reply { __typename!: string; n!: number }
+/** @codec(1) */ export class Reply { __typename!: string; n!: number }
 export { ReplySchema };
 export const out = () => {
   const c = createJsonCodec<Reply>(ReplySchema);
@@ -170,50 +130,63 @@ export const out = () => {
 };
 `,
   undefinedField: `${HEAD}
-@codec(1) export class T { a!: string | undefined; b!: unknown; c!: string }
+/** @codec(1) */ export class T { a!: string | undefined; b!: unknown; c!: string }
 export { TSchema };
 `,
   clash: `${HEAD}
 const UserSchema = { mine: true };
-@codec(1) export class User { a!: string }
+/** @codec(1) */ export class User { a!: string }
 export const out = () => UserSchema;
 `,
   importClash: `import { defineSchema as PointSchema } from "@typesugar/codec";
-@codec(1) export class Point { x!: number }
+/** @codec(1) */ export class Point { x!: number }
 export const out = () => typeof PointSchema;
 `,
   outerClash: `${HEAD}
 const OuterSchema = "outer";
 export function make() {
-  @codec(1) class Outer { a!: string }
+  /** @codec(1) */ class Outer { a!: string }
   return [OuterSchema, Outer] as const;
 }
 `,
   noClash: `${HEAD}
 interface ThingSchema { a: string }
-@codec(1) export class Thing implements ThingSchema { a!: string }
+/** @codec(1) */ export class Thing implements ThingSchema { a!: string }
 `,
   evolution: `${HEAD}
-@codec(2)
+/** @codec(2) */
 export class T {
-  @since(5) @defaultValue("") tooNew!: string;
-  @since(2) noDefault!: string;
-  @since(2) @defaultValue(undefined) undefinedDefault!: string;
-  @removed(1) neverThere?: string;
-  @renamed(1, "x") neverRenamed!: string;
-  @renamed(2, "kept") moved!: string;
+  /** @since(5) @defaultValue("") */ tooNew!: string;
+  /** @since(2) */ noDefault!: string;
+  /** @removed(1) */ neverThere?: string;
+  /** @renamed(1, "x") */ neverRenamed!: string;
+  /** @renamed(2, "kept") */ moved!: string;
   kept!: string;
-  @since(-1) negative!: string;
-  @since(2) @defaultValue(-5n) dateFromBigint!: Date;
-  @since(2) @defaultValue(\`5\`) bigintFromText!: bigint;
-  @since(2) @defaultValue(null) fine!: string | null;
-  @since(2) @defaultValue(0) total!: bigint;
-  @since(2) @defaultValue(0n) goodTotal!: bigint;
-  @since(2) @defaultValue(new Date(0)) goodDate!: Date;
+  /** @since(-1) */ negative!: string;
 }
 `,
+  defaults: `import { codecSchema } from "@typesugar/codec";
+class T {
+  /** @since(2) */ undefinedDefault!: string;
+  /** @since(2) */ dateFromBigint!: Date;
+  /** @since(2) */ bigintFromText!: bigint;
+  /** @since(2) */ fine!: string | null;
+  /** @since(2) */ total!: bigint;
+  /** @since(2) */ goodTotal!: bigint;
+  /** @since(2) */ goodDate!: Date;
+}
+export const TSchema = codecSchema<T>(2, {
+  undefinedDefault: undefined,
+  dateFromBigint: -5n,
+  bigintFromText: \`5\`,
+  fine: null,
+  total: 0,
+  goodTotal: 0n,
+  goodDate: new Date(0),
+});
+`,
   reserved: `${HEAD}
-@codec(1) export class T { __v!: number }
+/** @codec(1) */ export class T { __v!: number }
 `,
 };
 
@@ -309,33 +282,6 @@ describe("which fields", () => {
     const byName = new Map(UserSchema.fields.map((f: any) => [f.name, f.defaultValue]));
     expect(byName.get("email")).toBe("none");
     expect(byName.get("list")).toEqual([1, "q", { deep: -42 }]);
-    expect(byName.get("at")).toEqual(new Date(7));
-  });
-
-  it("refuses an inherited default whose names differ here", () => {
-    expect(errorsOf("inheritedScopedDefault")).toHaveLength(1);
-    expect(errorsOf("inheritedScopedDefault")[0]).toContain("field 'tags' uses 'DEFAULTS'");
-    expect(errorsOf("inheritedShadowedDefault")).toHaveLength(1);
-    expect(errorsOf("inheritedShadowedDefault")[0]).toContain("field 'at' uses 'Date'");
-    expect(errorsOf("inheritedPerFile")).toHaveLength(2);
-    expect(errorsOf("inheritedPerFile")[0]).toContain("field 'file' uses '__filename'");
-    expect(errorsOf("inheritedPerFile")[1]).toContain("field 'list' uses 'make'");
-    expect(errorsOf("inheritedInnerName")).toHaveLength(1);
-    expect(errorsOf("inheritedInnerName")[0]).toContain("field 'name' uses 'EMPTY'");
-  });
-
-  it("copies an inherited default that names constants of this file, exported or imported", () => {
-    expect(errorsOf("inheritedNamedDefault")).toEqual([]);
-    const { SameSchema } = run("inheritedNamedDefault", { NAME: "Ada" });
-    const byName = new Map(SameSchema.fields.map((f: any) => [f.name, f.defaultValue]));
-    expect(byName.get("email")).toBe("none");
-    expect(byName.get("all")).toEqual({ EMPTY: "none", LIST: ["x"], NAME: "Ada" });
-  });
-
-  it("copies an inherited default that declares its own names", () => {
-    expect(errorsOf("inheritedLocalNames")).toEqual([]);
-    const { MadeSchema } = run("inheritedLocalNames", { LocalNames: class {} });
-    expect(MadeSchema.fields.find((f: any) => f.name === "made").defaultValue).toEqual({ deep: 1 });
   });
 
   it("refuses private and protected fields, and leaves #names out", () => {
@@ -372,7 +318,7 @@ describe("the generated constant's name", () => {
 
 describe("evolution rules at build time", () => {
   it("reports each broken rule", () => {
-    const errors = errorsOf("evolution");
+    const errors = [...errorsOf("evolution"), ...errorsOf("defaults")];
     const about = (field: string) =>
       errors.filter((e) => e.includes(`field '${field}'`)).join("\n");
     expect(about("tooNew")).toContain("@since(5) exceeds current schema version 2");

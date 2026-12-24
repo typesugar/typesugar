@@ -662,7 +662,7 @@ export function loadMacroPackages(program: ts.Program, verbose?: boolean): void 
   const { dependencies, project } = collectProgramCandidates(program);
 
   // Every program gets @typesugar/std's macros, also one that imports no typesugar package: a
-  // message about syntax that a file uses and doesn't import (`let:`, `===` on a type with `Eq`)
+  // message about syntax that a file uses and doesn't import (`seq:`, `===` on a type with `Eq`)
   // can say what to import only when std is loaded.
   const importers = dependencies.flatMap(({ pkg, importerDir }) =>
     expectsMacros(pkg) && importerDir !== undefined ? [importerDir] : []

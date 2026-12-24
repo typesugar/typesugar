@@ -22,7 +22,7 @@ afterEach(() => contracts.setContractConfig({ ...FULL, proveAtCompileTime: false
 afterAll(() => projects.forEach((p) => p.dispose()));
 
 const GEOMETRY = `import "@typesugar/contracts/syntax";
-import { contract, forall, old } from "@typesugar/contracts";
+import { forall, old } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
 import type { Finite, Positive, Vec } from "@typesugar/type-system";
 
@@ -39,9 +39,10 @@ export function volumePercent(level: Finite): number {
   const v = clamp(level, 0, 100);
   return v;
 }
-/** Has a bug: it returns what it is given. */
-@contract
-@pure
+/**
+ * Has a bug: it returns what it is given.
+ * @pure
+ */
 export function level(n: number): number { ensures: (r) => { r >= 0; r >= old(n); } return n; }
 export async function later(n: number): Promise<number> { ensures: { result >= 0; } return n; }
 export function first(xs: Vec<Positive, number>): number { ensures: { result >= 0; } for (const x of xs) return x; return 0; }

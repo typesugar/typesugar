@@ -28,7 +28,7 @@ import "./include.js";
 import "./module-graph.js";
 import "./tailrec.js";
 import "./hkt.js"; // Higher-Kinded Type F<_> syntax support
-import "./verify-laws.js"; // Typeclass law verification
+import "./retired.js"; // Removed decorators, to say what to write instead
 import "./extension.js"; // Standalone extension methods for concrete types
 import "./opaque.js"; // @opaque type macro (PEP-012)
 import "./adt.js"; // @adt macro for algebraic data types (PEP-014)
@@ -398,13 +398,10 @@ export { staticAssertMacro, compileErrorMacro, compileWarningMacro } from "./sta
 export { tailrecAttribute } from "./tailrec.js";
 
 // --- Typeclass law verification ---
-export { verifyLawsAttribute, getVerifyLawsConfig } from "./verify-laws.js";
 
 // --- Standalone extension methods for concrete types ---
 export {
   extensionAttribute,
-  registerExtensionsMacro,
-  registerExtensionMacro,
   buildStandaloneExtensionCall,
   type StandaloneExtensionInfo,
 } from "./extension.js";
@@ -426,7 +423,6 @@ export {
   createMacroCallChainRule,
   createMatchSwitchRule,
   createContractBlockRule,
-  createMacroDecoratorRule,
   createOperatorOverloadRule,
   createRewrittenOperatorResultRule,
   createTypeRewriteAssignmentRule,
@@ -449,7 +445,7 @@ export {
 
 // --- Higher-Kinded Types (part of typeclass system) ---
 // HKT enables typeclasses parameterized by type constructors (F<_>).
-// Use @instance("Monad<Option>") for HKT typeclass instances.
+// Use /** @impl Monad<Option> */ for HKT typeclass instances.
 
 // From typeclass.ts - canonical HKT registration.
 // Whether a typeclass is HKT is declaration-derived (PEP-052 Wave 4): see
@@ -483,8 +479,6 @@ export {
   // Extension method decorator
   extension,
   // Extension registration stubs (deprecated, use @extension instead)
-  registerExtensions,
-  registerExtension,
   // Implicit parameter resolution stub
   implicit,
   // Comptime stub
@@ -508,7 +502,6 @@ export {
   includeStr,
   includeJson,
   includeBytes,
-  includeText,
   // Compile-time diagnostics
   compileError,
   compileWarning,

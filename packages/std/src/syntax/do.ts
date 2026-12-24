@@ -1,8 +1,8 @@
 /**
  * The do-notation labels (PEP-066 §6): `seq:` comprehensions (with
  * `yield:`/`pure:`/`return:` continuations) and the parallel `par:` form (with
- * `yield:`/`pure:` continuations), and their retired spellings `let:` and
- * `all:`. A file brings them into scope
+ * `yield:`/`pure:` continuations), and the names they had, `let:` and `all:`,
+ * which give an error and its fix (TS9232). A file brings them into scope
  * by importing them: all at once, under their own names,
  *
  * ```ts

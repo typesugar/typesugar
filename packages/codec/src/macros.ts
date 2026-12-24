@@ -9,7 +9,7 @@
  * Macros registered with the transformer.
  * @codec extracts type structure and generates defineSchema() call,
  * reading @since, @removed, @renamed, @defaultValue annotations from members,
- * written as decorators or as JSDoc tags.
+ * written as JSDoc tags.
  */
 
 import * as ts from "typescript";
@@ -19,7 +19,6 @@ import {
   defineExpressionMacro,
   globalRegistry,
   isJSDocTagAtLineStart,
-  isJSDocTagDecorator,
   isJSDocTagWithoutList,
   jsDocTagPosition,
   isSyntheticNode,
@@ -29,7 +28,7 @@ import {
   tagsOfEarlierComments,
   typesugarDecoratorName,
 } from "@typesugar/core";
-import type { MacroContext } from "@typesugar/core";
+import type { MacroContext, RetiredDecorator } from "@typesugar/core";
 import { validateSchema } from "./schema.js";
 
 /** Types a schema leaves out of a field's type: they say the value may be absent. */
@@ -189,26 +188,16 @@ function isPrivateName(prop: ts.Symbol): boolean {
 }
 
 // -------------------------------------------------------------------------
-// Decorator argument extraction helpers
+// Reading annotations
 // -------------------------------------------------------------------------
 
-/** The annotations of a field, as decorators or JSDoc tags. None is exported: any name in scope is another's. */
+/** The annotations of a field. None is exported: any name in scope is another's. */
 const FIELD_ANNOTATIONS: ReadonlySet<string> = new Set([
   "since",
   "removed",
   "renamed",
   "defaultValue",
 ]);
-
-/**
- * Extract the arguments from a decorator call expression.
- * Returns an empty array for bare `@foo` decorators.
- */
-function getDecoratorArgs(decorator: ts.Decorator): readonly ts.Expression[] {
-  const expr = decorator.expression;
-  if (ts.isCallExpression(expr)) return expr.arguments;
-  return [];
-}
 
 /**
  * Evaluate a simple literal expression to a JS value.
@@ -239,19 +228,19 @@ function evalLiteral(node: ts.Expression): unknown {
   return undefined;
 }
 
-/** Field metadata collected from decorators on a single property. */
-interface FieldDecoratorMeta {
+/** What the annotations of one field say. */
+interface FieldMeta {
   since?: number;
   removed?: number;
   renamed?: { version: number; oldName: string };
-  /** The `@defaultValue(...)` argument as written (emitted as-is, so non-literal defaults work). */
+  /** The literal of `@defaultValue(...)`, or the expression given to `codecSchema`. */
   defaultValueExpr?: ts.Expression;
 }
 
-/** Called for a field decorator whose arguments are not the required literals. */
+/** Called for an annotation whose arguments are not the required literals. */
 export type FieldMetaErrorReporter = (node: ts.Node, message: string) => void;
 
-/** One annotation of a field: a decorator, or a JSDoc tag with an argument list. */
+/** One annotation of a field: a JSDoc tag with an argument list. */
 interface FieldAnnotation {
   name: string;
   node: ts.Node;
@@ -266,7 +255,7 @@ interface CodecTag {
 
 /**
  * The tags of `declaration` with a name in `names`: each starts a line of the
- * comment, or, as decorators do, directly follows the list of the tag before it.
+ * comment, or directly follows the list of the tag before it.
  * A tag in the string of a list, `@defaultValue("see @removed(3)")`, is only text.
  *
  * Read from the declaration as the user wrote it, in whichever file that is.
@@ -352,7 +341,7 @@ function taggedAnnotations(
       onError?.(
         at,
         name === "defaultValue"
-          ? `${message} For an interface, pass it to codecSchema<T>(version, { field: value }).`
+          ? `${message} Pass any other default to codecSchema<T>(version, { field: value }).`
           : reason
             ? `${reason} Write the version as a number, such as @${name}(${name === "renamed" ? '2, "oldName"' : "2"}).`
             : message
@@ -372,22 +361,18 @@ function taggedAnnotations(
  * declaration.
  */
 export function readFieldMeta(
-  checker: ts.TypeChecker,
   member: ts.Declaration,
   onError?: FieldMetaErrorReporter,
   onWarning?: FieldMetaErrorReporter
-): FieldDecoratorMeta {
-  const meta: FieldDecoratorMeta = {};
+): FieldMeta {
+  const meta: FieldMeta = {};
   // A library's `@since 2` is most likely its own documentation, and the user
   // can't change it: only its well-formed annotations count.
   if (member.getSourceFile().isDeclarationFile) onError = onWarning = undefined;
-  const annotations = taggedAnnotations(member, onError, onWarning);
-  annotations.push(...fieldDecorators(member, checker));
-
   const seen = new Set<string>();
-  for (const { name, node: dec, args } of annotations) {
+  for (const { name, node, args } of taggedAnnotations(member, onError, onWarning)) {
     if (seen.has(name)) {
-      onError?.(dec, `This field has more than one @${name}. Keep one, as a tag or a decorator.`);
+      onError?.(node, `This field has more than one @${name}. Keep one.`);
       continue;
     }
     seen.add(name);
@@ -396,13 +381,13 @@ export function readFieldMeta(
       case "since": {
         const v = args[0] ? evalLiteral(args[0]) : undefined;
         if (typeof v === "number") meta.since = v;
-        else onError?.(dec, "@since(version) requires a numeric literal version");
+        else onError?.(node, "@since(version) requires a numeric literal version");
         break;
       }
       case "removed": {
         const v = args[0] ? evalLiteral(args[0]) : undefined;
         if (typeof v === "number") meta.removed = v;
-        else onError?.(dec, "@removed(version) requires a numeric literal version");
+        else onError?.(node, "@removed(version) requires a numeric literal version");
         break;
       }
       case "renamed": {
@@ -412,7 +397,7 @@ export function readFieldMeta(
           meta.renamed = { version: ver, oldName };
         } else {
           onError?.(
-            dec,
+            node,
             "@renamed(version, oldName) requires a numeric literal version and a string literal old name"
           );
         }
@@ -422,7 +407,7 @@ export function readFieldMeta(
         if (args[0]) {
           meta.defaultValueExpr = args[0];
         } else {
-          onError?.(dec, "@defaultValue(value) requires an argument");
+          onError?.(node, "@defaultValue(value) requires an argument");
         }
         break;
       }
@@ -432,32 +417,28 @@ export function readFieldMeta(
   return meta;
 }
 
-/** The annotations of `member` written as decorators. */
-function fieldDecorators(
-  member: ts.Node,
-  checker: ts.TypeChecker
-): (FieldAnnotation & { node: ts.Decorator })[] {
-  return memberDecorators(member).flatMap((node) => {
-    const name = typesugarDecoratorName(checker, node);
-    return name && FIELD_ANNOTATIONS.has(name) ? { name, node, args: getDecoratorArgs(node) } : [];
-  });
-}
-
-/** Report the decorators of a field, which a JSDoc tag replaces (TS9232). */
-function reportFieldDecorators(ctx: MacroContext, member: ts.Declaration): void {
-  if (member.getSourceFile() !== ctx.sourceFile) return;
-  reportRetiredDecorators(
-    ctx,
-    member,
-    fieldDecorators(member, ctx.typeChecker).map(({ name, node, args }) => ({
-      decorator: node,
+/**
+ * Report the annotations of a field that are written as decorators, which were
+ * removed (TS9232). Nothing else reads them. Returns whether it has any. Those
+ * of another file are reported when that file is transformed.
+ */
+function reportFieldDecorators(ctx: MacroContext, member: ts.Node): boolean {
+  const found: RetiredDecorator[] = memberDecorators(member).flatMap((decorator) => {
+    const name = typesugarDecoratorName(ctx.typeChecker, decorator);
+    if (!name || !FIELD_ANNOTATIONS.has(name)) return [];
+    const { expression } = decorator;
+    const args = ts.isCallExpression(expression) ? expression.arguments : [];
+    return {
+      decorator,
       name,
-      tag: literalArgumentsTag(ctx.sourceFile, name, args),
+      tag: literalArgumentsTag(member.getSourceFile(), name, args),
       help:
         "A tag can hold only literals. Remove `@codec` and the decorator, and pass this default " +
         "to `codecSchema<T>(version, { field: value })`.",
-    }))
-  );
+    };
+  });
+  if (member.getSourceFile() === ctx.sourceFile) reportRetiredDecorators(ctx, member, found);
+  return found.length > 0;
 }
 
 /**
@@ -475,7 +456,7 @@ function memberDecorators(member: ts.Node): readonly ts.Decorator[] {
 // AST construction for the generated defineSchema(...) call
 // -------------------------------------------------------------------------
 
-interface FieldDescriptor extends FieldDecoratorMeta {
+interface FieldDescriptor extends FieldMeta {
   name: string;
   type: string;
   optional?: boolean;
@@ -528,8 +509,6 @@ function fieldToAst(f: ts.NodeFactory, d: FieldDescriptor): ts.Expression {
     );
   }
   if (d.defaultValueExpr) {
-    // The decorator argument exactly as written — a non-literal default
-    // (`@defaultValue(DEFAULTS.tags)`) is preserved instead of dropped.
     props.push(f.createPropertyAssignment("defaultValue", d.defaultValueExpr));
   }
   return f.createObjectLiteralExpression(props);
@@ -600,49 +579,6 @@ function defaultToCheck(node: ts.Expression, fieldType: string): unknown {
   return fieldType === "date" ? new Date(0) : fieldType === "bigint" ? 0n : true;
 }
 
-/** Names that Node gives every CommonJS file its own value of. */
-const PER_FILE_NAMES = new Set(["require", "module", "exports", "__filename", "__dirname"]);
-
-/**
- * A name in an inherited default that is something else, or nothing, beside
- * `target`, so the default can't be copied there. Compares symbols, so a
- * shadowed global counts. Names declared inside the default are fine.
- */
-function nameNotAt(ctx: MacroContext, expr: ts.Expression, target: ts.Node): string | undefined {
-  const checker = ctx.typeChecker;
-  const at = ts.getOriginalNode(target);
-  // `resolveName`, as the checker reads a name: for an exported constant of the
-  // file, `getSymbolsInScope` lists a stand-in that is no one's symbol.
-  const meantHere = (name: string) =>
-    isSyntheticNode(at) ? undefined : checker.resolveName(name, at, ts.SymbolFlags.Value, false);
-  const otherFile = expr.getSourceFile() !== ctx.sourceFile;
-  let found: string | undefined;
-  const visit = (node: ts.Node): void => {
-    if (found !== undefined) return;
-    // `make<string>` and the class in `extends Base` count as type nodes, but run.
-    if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
-    if (ts.isIdentifier(node) && node.text !== "undefined") {
-      const parent = node.parent;
-      const isKey =
-        (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
-        (ts.isPropertyAssignment(parent) && parent.name === node) ||
-        (ts.isBindingElement(parent) && parent.propertyName === node);
-      const symbol = ts.isShorthandPropertyAssignment(parent)
-        ? checker.getShorthandAssignmentValueSymbol(parent)
-        : checker.getSymbolAtLocation(node);
-      const inside = (symbol?.declarations ?? []).some(
-        (d) => d.getSourceFile() === expr.getSourceFile() && d.pos >= expr.pos && d.end <= expr.end
-      );
-      const same =
-        symbol && meantHere(node.text) === symbol && !(otherFile && PER_FILE_NAMES.has(node.text));
-      if (!isKey && !inside && !same) found = node.text;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(expr);
-  return found;
-}
-
 /**
  * Whether this file declares or imports a value called `name` that `target`
  * can see. A generated constant would clash with it, or hide it.
@@ -667,7 +603,7 @@ interface SchemaSource {
   name: string;
   type: ts.Type;
   options: { version: number; format?: "json" | "binary" };
-  /** The place the schema is generated beside: names in a default must mean the same there. */
+  /** The place the schema is generated beside. */
   scope: ts.Node;
   /** Where to report what has no better place in this file. */
   at: ts.Node;
@@ -715,7 +651,6 @@ function schemaCall(
     // inherited field keeps the annotations its base class gives it.
     const meta = decl
       ? readFieldMeta(
-          ctx.typeChecker,
           decl,
           (node, message) => {
             malformed = true;
@@ -724,28 +659,7 @@ function schemaCall(
           warnAt
         )
       : {};
-
-    const inheritedDefault = meta.defaultValueExpr;
-    // A tag's default is a literal, which names nothing.
-    if (
-      inheritedDefault &&
-      !isSyntheticNode(inheritedDefault) &&
-      decl?.parent !== ts.getOriginalNode(scope)
-    ) {
-      const outside = nameNotAt(ctx, inheritedDefault, scope);
-      if (outside !== undefined) {
-        malformed = true;
-        ctx.reportError(
-          at,
-          `${label}: the default of inherited field '${propName}' uses '${outside}', which can't ` +
-            `be copied here. Use a literal there, or declare the field in this class.`
-        );
-      }
-      // The printer reads a literal's text at its position, in this file.
-      if (inheritedDefault.getSourceFile() !== ctx.sourceFile) {
-        meta.defaultValueExpr = cloneWithoutPositions(inheritedDefault);
-      }
-    }
+    if (decl && reportFieldDecorators(ctx, decl)) malformed = true;
 
     const givenDefault = defaults?.get(propName);
     if (givenDefault) {
@@ -821,8 +735,6 @@ function schemaCall(
     }
   }
 
-  if (!malformed) for (const decl of fieldDeclarations.values()) reportFieldDecorators(ctx, decl);
-
   const f = ctx.factory;
   const optionProps: ts.ObjectLiteralElementLike[] = [
     f.createPropertyAssignment("version", f.createNumericLiteral(options.version)),
@@ -856,12 +768,9 @@ function schemaCall(
 
 const CODEC: ReadonlySet<string> = new Set(["codec"]);
 
-/** Every `@codec` on a declaration, as a decorator or a JSDoc tag. */
-function codecAnnotations(checker: ts.TypeChecker, declaration: ts.Node): ts.Node[] {
-  return [
-    ...codecTags(declaration, CODEC).map(({ tag }) => tag),
-    ...memberDecorators(declaration).filter((d) => typesugarDecoratorName(checker, d) === "codec"),
-  ];
+/** Every `@codec` tag on a declaration. */
+function codecAnnotations(declaration: ts.Node): ts.Node[] {
+  return codecTags(declaration, CODEC).map(({ tag }) => tag);
 }
 
 export const codecMacro = defineAttributeMacro({
@@ -883,15 +792,11 @@ export const codecMacro = defineAttributeMacro({
       return target;
     }
 
-    const written = codecAnnotations(ctx.typeChecker, ts.getOriginalNode(target));
+    const written = codecAnnotations(ts.getOriginalNode(target));
     if (written.length > 1) {
       // Each tag runs the macro: report at the first.
-      const tags = written.filter(ts.isJSDocUnknownTag);
-      if (!isJSDocTagDecorator(decorator) || decorator.pos === tags[0]?.pos) {
-        ctx.reportError(
-          decorator,
-          `'${name}' has more than one @codec. Keep one, as a tag or a decorator.`
-        );
+      if (decorator.pos === written[0].pos) {
+        ctx.reportError(decorator, `'${name}' has more than one @codec. Keep one.`);
       }
       return target;
     }
@@ -940,8 +845,8 @@ export const codecMacro = defineAttributeMacro({
 
 /**
  * `codecSchema<User>(3, { theme: DEFAULT_THEME })`: the schema `@codec(3)` on
- * `User` generates, with defaults a comment can't hold. An interface member
- * can't have a decorator, and TypeScript checks these against its type.
+ * `User` generates, with defaults a comment can't hold. TypeScript checks them
+ * against the type.
  */
 export const codecSchemaMacro = defineExpressionMacro({
   name: "codecSchema",
@@ -966,7 +871,7 @@ export const codecSchemaMacro = defineExpressionMacro({
     );
     const name = declarations[0]?.name?.text;
     if (!name) return fail(typeNode, "the type must be a named interface or class.");
-    if (declarations.some((d) => codecAnnotations(checker, d).length > 0)) {
+    if (declarations.some((d) => codecAnnotations(d).length > 0)) {
       return fail(callExpr, `'${name}' already has a @codec. Remove it, or this call.`);
     }
 
@@ -1006,12 +911,7 @@ export const codecSchemaMacro = defineExpressionMacro({
   },
 });
 
-/**
- * Field decorators carry metadata that `@codec` reads off the declaration;
- * at expansion they only need to remove THEMSELVES from the member (the
- * decorator has no runtime meaning, and leaving it attached makes the
- * transformer re-visit the member and expand it again, forever).
- */
+/** Takes the decorator off its field: left there, it would be expanded again, forever. */
 function stripDecorator(ctx: MacroContext, decorator: ts.Decorator, target: ts.Node): ts.Node {
   const f = ctx.factory;
   if (ts.isPropertyDeclaration(target)) {
@@ -1035,11 +935,11 @@ function stripDecorator(ctx: MacroContext, decorator: ts.Decorator, target: ts.N
       target.type
     );
   }
-  ctx.reportError(decorator, "codec field decorators can only be applied to properties");
+  ctx.reportError(decorator, "codec's field annotations can only be on properties");
   return target;
 }
 
-function fieldDecoratorMacro(name: string, description: string) {
+function fieldAnnotationMacro(name: string, description: string) {
   return defineAttributeMacro({
     name,
     module: "@typesugar/codec",
@@ -1048,27 +948,28 @@ function fieldDecoratorMacro(name: string, description: string) {
     expand(ctx, decorator, target, _args) {
       // `@since 1.2.0` on a type is documentation.
       if (isJSDocTagWithoutList(decorator, ctx.sourceFile)) return target;
+      reportFieldDecorators(ctx, ts.getOriginalNode(target));
       return stripDecorator(ctx, decorator, target) as typeof target;
     },
   });
 }
 
-export const sinceMacro = fieldDecoratorMacro(
+export const sinceMacro = fieldAnnotationMacro(
   "since",
   "Mark the version in which a field was introduced"
 );
 
-export const removedMacro = fieldDecoratorMacro(
+export const removedMacro = fieldAnnotationMacro(
   "removed",
   "Mark the version in which a field was removed"
 );
 
-export const renamedMacro = fieldDecoratorMacro(
+export const renamedMacro = fieldAnnotationMacro(
   "renamed",
   "Mark that a field was renamed from an older name at a given version"
 );
 
-export const defaultValueMacro = fieldDecoratorMacro(
+export const defaultValueMacro = fieldAnnotationMacro(
   "defaultValue",
   "Provide a default value for decoding older versions"
 );

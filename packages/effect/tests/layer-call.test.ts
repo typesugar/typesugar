@@ -68,8 +68,6 @@ function expand(files: Files, order = Object.keys(files), effect?: string): Expa
     const result = pipeline.transform(path.join(DIR, rel));
     out.code[rel] = result.code;
     for (const d of result.diagnostics ?? []) {
-      // The warning that `@layer` is a retired form, which is still tested here.
-      if (d.code === 9232) continue;
       const list = d.severity === "error" ? out.errors : out.warnings;
       list.push(String(d.message ?? d.messageText));
     }
@@ -177,7 +175,7 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.find("42"));
 const provided = (m: Record<string, any>, app = "app"): unknown =>
   Effect.runSync(Effect.provide(m.prog, m[app]) as Effect.Effect<unknown>);
 
-describe("layer<Service>(impl) gives what @layer(Service) gives", () => {
+describe("layer<Service>(impl) makes the Layer its implementation needs", () => {
   // name, implementation, the Layer constructor, what the service then answers
   const cases: [string, string, string, string][] = [
     ["an object", `{ query: (s: string) => Effect.succeed("o " + s) }`, "succeed", "o x"],
@@ -216,15 +214,10 @@ export const prog = Effect.flatMap(DatabaseTag, (d) => d.query("x"));
 
   it.each(cases)("%s", (_name, impl, constructor, answer) => {
     const call = expandOne(source(`const live = layer<Database>(${impl});`));
-    const decorator = expandOne(source(`@layer(Database)\nconst live = ${impl};`));
     expect(call.errors).toEqual([]);
-    expect(decorator.errors).toEqual([]);
     expect(call.code["a.ts"]).toContain(`const live = Layer.${constructor}(Database.Tag, `);
-    // Only the call has types to check its output against.
-    const compact = (e: Expanded) => e.code["a.ts"].replace(/[\s;]+/g, "");
-    const check = `satisfiesimport("@typesugar/effect").LayerFor<Database>`;
-    expect(compact(call).replace(check, "")).toBe(compact(decorator));
-    expect(compact(call).includes(check)).toBe(constructor !== "succeed");
+    const check = /satisfies\s+import\("@typesugar\/effect"\)\.LayerFor<Database>/;
+    expect(check.test(call.code["a.ts"])).toBe(constructor !== "succeed");
     expect(typeErrors(call.code)).toEqual([]);
     expect(provided(run(call.code))).toBe(answer);
   });
@@ -290,13 +283,12 @@ export const fixed = <F extends Effect.Effect<{ a: number }>>(e: F) => layer<typ
 declare const untyped: any;
 export const unknown = layer<typeof Db>(untyped);
 export function make<R>(e: Effect.Effect<{ a: number }, never, R>) {
-  @layer(Db) const live = e;
-  return live;
+  return layer<typeof Db>(e);
 }
 `);
     expect(e.code["a.ts"]).toContain("=> Layer.effect(Db, e)");
     expect(e.code["a.ts"]).toContain("Layer.scoped(Db, untyped)");
-    expect(e.code["a.ts"]).toContain("live = Layer.scoped(Db, e)");
+    expect(e.code["a.ts"]).toContain("return Layer.scoped(Db, e)");
   });
 
   // Each of these values is an Effect, and is the service (from effect 3.8 a Ref is one).
@@ -315,16 +307,11 @@ ${live}
 export { live as app };
 export const prog = Effect.flatMap(Svc, (s) => ${use});
 `;
-    for (const live of [
-      `const live = layer<typeof Svc>(${impl});`,
-      `@layer(Svc)\nconst live = ${impl};`,
-    ]) {
-      const e = expandOne(source(live));
-      expect(e.errors).toEqual([]);
-      expect(e.code["a.ts"]).toContain("Layer.succeed(Svc, ");
-      expect(provided(run(e.code))).toBe(7);
-      expect(typeErrors(e.code)).toEqual([]);
-    }
+    const e = expandOne(source(`const live = layer<typeof Svc>(${impl});`));
+    expect(e.errors).toEqual([]);
+    expect(e.code["a.ts"]).toContain("Layer.succeed(Svc, ");
+    expect(provided(run(e.code))).toBe(7);
+    expect(typeErrors(e.code)).toEqual([]);
   });
 
   it.each([
@@ -425,23 +412,21 @@ export const app = resolveLayer<UserRepo>();${PROGRAM}`);
     expect(provided(run(e.code))).toBe("user 42");
   });
 
-  it("both spellings in one graph", () => {
+  it("a chain of three layers", () => {
     const e = expandOne(`${SERVICES}
-@layer(Database)
-const databaseLive = { query: (s: string) => Effect.succeed("old " + s) };
+const databaseLive = layer<Database>({ query: (s) => Effect.succeed("db " + s) });
 ${REPO_LIVE}
 /** @service */
 interface App { run(): Effect.Effect<string> }
-@layer(App, { requires: [UserRepo] })
-const appLive = Effect.map(UserRepoTag, (r) => ({ run: () => r.find("7") }));
+const appLive = layer<App, [UserRepo]>(Effect.map(UserRepoTag, (r) => ({ run: () => r.find("7") })));
 export const app = resolveLayer<App>();
 export const made = layerMake<App>(appLive, userRepoLive, databaseLive);
 export const prog = Effect.flatMap(AppTag, (a) => a.run());
 `);
     expect(e.errors).toEqual([]);
     const m = run(e.code);
-    expect(provided(m)).toBe("old user 7");
-    expect(provided(m, "made")).toBe("old user 7");
+    expect(provided(m)).toBe("db user 7");
+    expect(provided(m, "made")).toBe("db user 7");
   });
 
   it("an inline call as an argument of layerMake", () => {
@@ -463,8 +448,6 @@ export const app = layerMake<UserRepo>(
     for (const source of [
       `const live = layer<UserRepo, [Database, Scope.Scope]>(${impl});
 export const app = resolveLayer<UserRepo>();`,
-      `@layer(UserRepo, { requires: [Database, Scope.Scope] }) const live = ${impl};
-export const app = resolveLayer<UserRepo>();`,
       `export const app = layerMake<UserRepo>(databaseLive, layer<UserRepo, [Database, Scope.Scope]>(${impl}));`,
     ]) {
       const e = expandOne(SERVICES + DATABASE_LIVE + PROGRAM + source);
@@ -480,10 +463,9 @@ export const app = resolveLayer<UserRepo>();`,
     expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Database`/);
   });
 
-  it("two layers for one service, one in each spelling, are EFFECT003", () => {
+  it("two layers for one service are EFFECT003", () => {
     const e = expandOne(`${SERVICES}${DATABASE_LIVE}
-@layer(Database)
-const other = { query: (s: string) => Effect.succeed(s) };
+const other = layer<Database>({ query: (s) => Effect.succeed(s) });
 export const app = resolveLayer<Database>();`);
     expect(e.errors).toHaveLength(1);
     expect(e.errors[0]).toMatch(/\[EFFECT003\] Multiple layers provide `Database`/);
@@ -569,7 +551,7 @@ const userRepoLive = layer<UserRepo, [Database]>(Effect.map(DatabaseTag, (db) =>
   find: (id: string) => db.query(id),
 })));
 export const app = resolveLayer<UserRepo>();
-export const prog = let: {
+export const prog = seq: {
   repo << UserRepoTag;
   text << repo.find("9");
 }
@@ -652,50 +634,44 @@ const other: Layer.Layer<Clock> = Layer.succeed(ClockTag, { now: () => 5 });
   it.each([
     [
       "layerMake, from a layer's type",
-      `@layer(Out, { requires: [Clock] }) const outLive = now;
+      `const outLive = layer<typeof Out, [Clock]>(now);
 export const app = layerMake<typeof Out>(outLive, other);`,
     ],
     [
       "resolveLayer, from a layer of the tag",
-      `@layer(ClockTag) const clockLive = { now: () => 5 };
-@layer(Out, { requires: [Clock] }) const outLive = now;
+      `const clockLive = layer<typeof ClockTag>({ now: () => 5 });
+const outLive = layer<typeof Out, [Clock]>(now);
 export const app = resolveLayer<typeof Out>();`,
     ],
     [
       "for a type alias",
       `type Time = { now(): number };
 const TimeTag = Context.GenericTag<Time>("Time");
-@layer(TimeTag) const timeLive = { now: () => 5 };
-@layer(Out, { requires: [Time] }) const outLive = Effect.map(TimeTag, (c) => c.now());
+const timeLive = layer<typeof TimeTag>({ now: () => 5 });
+const outLive = layer<typeof Out, [Time]>(Effect.map(TimeTag, (c) => c.now()));
 export const app = resolveLayer<typeof Out>();`,
     ],
     [
       "for an exported interface",
       `export interface Time { now(): number }
 const TimeTag = Context.GenericTag<Time>("Time");
-@layer(TimeTag) const timeLive = { now: () => 5 };
-@layer(Out, { requires: [Time] }) const outLive = Effect.map(TimeTag, (c) => c.now());
+const timeLive = layer<typeof TimeTag>({ now: () => 5 });
+const outLive = layer<typeof Out, [Time]>(Effect.map(TimeTag, (c) => c.now()));
 export const app = resolveLayer<typeof Out>();`,
     ],
     [
       "for an interface named like a global",
       `interface Cache { now(): number }
 const CacheTag = Context.GenericTag<Cache>("Cache");
-@layer(CacheTag) const cacheLive = { now: () => 5 };
-@layer(Out, { requires: [Cache] }) const outLive = Effect.map(CacheTag, (c) => c.now());
+const cacheLive = layer<typeof CacheTag>({ now: () => 5 });
+const outLive = layer<typeof Out, [Cache]>(Effect.map(CacheTag, (c) => c.now()));
 export const app = resolveLayer<typeof Out>();`,
     ],
     [
       "for an alias of the interface",
       `type Watch = Clock;
-@layer(ClockTag) const clockLive = { now: () => 5 };
-@layer(Out, { requires: [Watch] }) const outLive = now;
-export const app = resolveLayer<typeof Out>();`,
-    ],
-    [
-      "the call",
-      `const clockLive = layer<typeof ClockTag>({ now: () => 5 });
-const outLive = layer<typeof Out, [Clock]>(now);
+const clockLive = layer<typeof ClockTag>({ now: () => 5 });
+const outLive = layer<typeof Out, [Watch]>(now);
 export const app = resolveLayer<typeof Out>();`,
     ],
   ])("is found by the name of its type, exported or not: %s", (_name, source) => {
@@ -707,14 +683,14 @@ export const app = resolveLayer<typeof Out>();`,
     }
   });
 
-  it("and by the name of a generic interface, in a decorator", () => {
+  it("and by a generic interface", () => {
     const e = expandOne(`${HEAD}
 interface Store<T> { get(): T }
 const StoreTag = Context.GenericTag<Store<string>>("Store");
 class Out extends Context.Tag("Out")<Out, string>() {}
 export const prog = Out;
 const storeLive = Layer.succeed(StoreTag, { get: () => "s" });
-@layer(Out, { requires: [Store] }) const outLive = Effect.map(StoreTag, (s) => s.get());
+const outLive = layer<typeof Out, [Store<string>]>(Effect.map(StoreTag, (s) => s.get()));
 export const app = layerMake<typeof Out>(outLive, storeLive);
 `);
     expect(e.errors).toEqual([]);
@@ -724,7 +700,7 @@ export const app = layerMake<typeof Out>(outLive, storeLive);
   it.each([
     [
       "with a tag",
-      `@layer(BoxTag) const boxLive = { get: () => "b" };`,
+      `const boxLive = layer<typeof BoxTag>({ get: () => "b" });`,
       "resolveLayer<typeof Out>()",
     ],
     [
@@ -732,14 +708,14 @@ export const app = layerMake<typeof Out>(outLive, storeLive);
       `const boxLive: Layer.Layer<Box<string>> = Layer.succeed(BoxTag, { get: () => "b" });`,
       "layerMake<typeof Out>(outLive, boxLive)",
     ],
-  ])("and by the name of a generic type alias, %s", (_name, live, wiring) => {
+  ])("and by a generic type alias, %s", (_name, live, wiring) => {
     const e = expandOne(`${HEAD}
 type Box<T> = { get(): T };
 const BoxTag = Context.GenericTag<Box<string>>("Box");
 class Out extends Context.Tag("Out")<Out, string>() {}
 export const prog = Out;
 ${live}
-@layer(Out, { requires: [Box] }) const outLive = Effect.map(BoxTag, (b) => b.get());
+const outLive = layer<typeof Out, [Box<string>]>(Effect.map(BoxTag, (b) => b.get()));
 export const app = ${wiring};
 `);
     expect(e.errors).toEqual([]);
@@ -764,13 +740,6 @@ const repo = Effect.succeed({ find: () => Effect.succeed("") });
       "Replica.Pool",
       `const live = layer<UserRepo, [(typeof Replica.Pool)]>(repo);`,
     ],
-    ["@layer", "Primary.Pool", `@layer(Primary.Pool) const live = impl;`],
-    [
-      "requires",
-      "Replica.Pool",
-      `@layer(UserRepo, { requires: [Replica.Pool] }) const live = repo;
-export const app = resolveLayer<UserRepo>();`,
-    ],
     ["resolveLayer", "Replica.Pool", `export const app = resolveLayer<typeof Replica.Pool>();`],
     [
       "layerMake",
@@ -785,49 +754,11 @@ export const app = resolveLayer<UserRepo>();`,
     expect(e.errors[0]).toContain("Give the tag a const of its own (const Pool = …)");
   });
 
-  it.each([
-    [`{ requires: [Replica["Pool"]] }`, [`Replica["Pool"]`]],
-    ["{ requires: [...others, First] }", ["...others"]],
-    ["{ requires: others }", ["requires: others"]],
-    [`{ "requires": others }`, [`"requires": others`]],
-    ["{ ...options }", ["...options"]],
-    ["options", ["options"]],
-    ["{ requires: [] as const }", []],
-    ["{ requires: undefined }", []],
-    ["{ requires: null }", []],
-    ["undefined", []],
-    ["{ requires: [First, , null] }", ["null"]],
-    [`{ ["requires"]: [First] }`, [`["requires"]: [First]`]],
-    ["{ [key]: [First] }", ["[key]: [First]"]],
-  ])("a part of the options that names no service is a warning: %s", (options, parts) => {
-    const e = expandOne(`${POOLS}const First = Primary.Pool, others = [First];
-const options = { requires: others }, key = "requires";
-@layer(UserRepo, ${options}) const live = repo;`);
-    expect(e.errors).toEqual([]);
-    expect(e.warnings.filter((w) => w.includes("@layer"))).toEqual(
-      parts.map((part) => expect.stringContaining(`@layer: '${part}' is ignored`))
-    );
-  });
-
-  it.each([
-    "{ requires: [(First)] }",
-    "{ requires: [First as any] }",
-    "({ requires: [First] as const })",
-    `{ "requires": [First] }`,
-  ])("a name under a cast is read: %s", (options) => {
-    const e = expandOne(`${POOLS}const First = Primary.Pool;
-@layer(First) const firstLive = impl;
-@layer(UserRepo, ${options}) const live = repo;
-export const app = resolveLayer<UserRepo>();`);
-    expect([e.errors, e.warnings.filter((w) => w.includes("@layer"))]).toEqual([[], []]);
-    expect(Object.values(e.code).join("\n")).toMatch(/app = .*firstLive/);
-  });
-
   it("can be given a const, and two from one factory are two services", () => {
     const e = expandOne(`${POOLS}
 const First = Primary.Pool, Second = Replica.Pool;
 const firstLive = layer<typeof First>({ name: () => "first" });
-@layer(Second) const secondLive = { name: () => "second" };
+const secondLive = layer<typeof Second>({ name: () => "second" });
 export const prog = Effect.map(Replica.Pool, (p) => p.name());
 export const app = resolveLayer<typeof Second>();
 `);
@@ -860,20 +791,15 @@ class Out extends Context.Tag("Out")<Out, string>() {}
 const make = Effect.map(${tag}, (p) => p.name());
 export const prog = Out;
 `;
-    for (const lives of [
-      `const poolLive = layer<typeof ${tag}>({ name: () => "p" });
-const outLive = layer<typeof Out, [typeof ${tag}]>(make);`,
-      `@layer(${tag}) const poolLive = { name: () => "p" };
-@layer(Out, { requires: [${tag}] }) const outLive = make;`,
-    ]) {
-      const e = expand({
-        "tags.ts": TAGS,
-        "a.ts": `${head}${lives}\nexport const app = resolveLayer<typeof Out>();\n`,
-      });
-      expect(e.errors).toEqual([]);
-      expect(provided(run(e.code))).toBe("p");
-      expect(typeErrors(e.code)).toEqual([]);
-    }
+    const lives = `const poolLive = layer<typeof ${tag}>({ name: () => "p" });
+const outLive = layer<typeof Out, [typeof ${tag}]>(make);`;
+    const e = expand({
+      "tags.ts": TAGS,
+      "a.ts": `${head}${lives}\nexport const app = resolveLayer<typeof Out>();\n`,
+    });
+    expect(e.errors).toEqual([]);
+    expect(provided(run(e.code))).toBe("p");
+    expect(typeErrors(e.code)).toEqual([]);
   });
 
   it("is not the module's export of the same name, when its import is type-only", () => {
@@ -906,12 +832,9 @@ const make = Effect.gen(function* () {
 });
 `;
   const REPLICA = `const replicaLive = layer<typeof Replica>({ query: (s) => "replica " + s });\n`;
-  const lives = [
-    `const appLive = layer<App, [typeof Primary, typeof Replica]>(make);\n`,
-    `@layer(App, { requires: [Primary, Replica] })\nconst appLive = make;\n`,
-  ];
+  const live = `const appLive = layer<App, [typeof Primary, typeof Replica]>(make);\n`;
 
-  it.each(lives)("each gets its own layer: %s", (live) => {
+  it("each gets its own layer", () => {
     for (const wiring of [
       "resolveLayer<App>()",
       "layerMake<App>(appLive, primaryLive, replicaLive)",
@@ -922,7 +845,7 @@ const make = Effect.gen(function* () {
     }
   });
 
-  it.each(lives)("the one without a layer is EFFECT001: %s", (live) => {
+  it("the one without a layer is EFFECT001", () => {
     const e = expandOne(`${POOLS}${live}export const app = resolveLayer<App>();`);
     expect(e.errors).toHaveLength(1);
     expect(e.errors[0]).toMatch(/\[EFFECT001\] No layer provides `Replica`/);
@@ -1183,24 +1106,12 @@ export const live = ${call};`);
     expect(e.errors[0]).toMatch(message);
   });
 
-  it("both spellings on one const", () => {
-    const e = expandOne(
-      `${SERVICES}\n@layer(Database)${DATABASE_LIVE}`.replace(
-        "\nexport const databaseLive",
-        "\nconst databaseLive"
-      )
-    );
-    expect(e.errors).toHaveLength(1);
-    expect(e.errors[0]).toMatch(/already a layer<…>\(…\): remove the @layer decorator/);
-  });
-
-  it.each([
-    ["class Live {}", /@layer can only be applied to const declarations/],
-    ["const a = {}, b = {};", /needs exactly one declaration/],
-  ])("the decorator in a wrong place has only its own error: %s", (target, message) => {
-    const e = expandOne(`${SERVICES}\n@layer(Database)\n${target}`);
-    expect(e.errors).toHaveLength(1);
-    expect(e.errors[0]).toMatch(message);
+  it("the decorator, which was removed, is one error", () => {
+    const e = expandOne(`${SERVICES}
+@layer(Database) const databaseLive = { query: (s: string) => Effect.succeed(s) };`);
+    expect(e.errors).toEqual([
+      expect.stringMatching(/`@layer` was removed: write `layer<Service, \[Requires\]>\(impl\)`/),
+    ]);
   });
 
   it("a declaration without an initializer is no layer", () => {

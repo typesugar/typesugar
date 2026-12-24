@@ -1367,28 +1367,15 @@ function findCompanionHost(
 }
 
 // ============================================================================
-// @instance - Attribute Macro
+// @impl - Attribute Macro
 // ============================================================================
 // Registers a typeclass instance for a specific type.
 //
-// Supports multiple syntaxes:
-//
-// 1. Simple type (original):
-//    @instance("number")
+//    /** @impl Show<number> */
 //    const showNumber: Show<number> = { show: (a) => String(a) };
 //
-// 2. Typeclass<Type> string (RECOMMENDED for HKT):
-//    @instance("Monad<Option>")
+//    /** @impl Monad<Option> */
 //    const optionMonad = { pure: ..., flatMap: ... };
-//
-// 3. Two identifiers (Scala-like):
-//    @instance(Monad, Option)
-//    const optionMonad = { pure: ..., flatMap: ... };
-//
-//    CAVEAT: The identifier form requires `Monad` and `Option` to be
-//    runtime values in scope (e.g., namespace names or string constants).
-//    The string form @instance("Monad<Option>") is recommended as it
-//    works purely at compile-time without runtime dependencies.
 //
 // For HKT typeclasses (Functor, Monad, etc.), the macro automatically
 // generates the concrete expanded type annotation to avoid TypeScript's
@@ -1414,7 +1401,7 @@ function parseTypeclassInstantiation(
 }
 
 /**
- * The typeclass and type of a bare `@impl`/`@instance` tag, read from the
+ * The typeclass and type of a bare `@impl` tag, read from the
  * target const's `: TC<T>` annotation (one type argument, a plain typeclass
  * name) — the shape the instance scanner's annotation fallback accepts
  * (`extractFromTypeAnnotation` in instance-scanner.ts), minus its PascalCase
@@ -1478,7 +1465,7 @@ export const implAttribute = defineAttributeMacro({
     const firstArg = args[0];
 
     if (args.length === 0) {
-      // Bare `/** @instance */` (PEP-052's design example): the typeclass and
+      // Bare `/** @impl */` (PEP-052's design example): the typeclass and
       // type come from the const's `: TC<T>` annotation, as the instance
       // scanner already reads it (audit/FABLE-AUDIT-2026-11.md F19).
       const fromAnnotation = implArgsFromAnnotation(target);
@@ -2065,7 +2052,7 @@ function expandHKTInSignatureWithPartialApp(
 }
 
 // ============================================================================
-// @deriving - Derive Macro for Auto-Derivation
+// @derive - Derive Macro for Auto-Derivation
 // ============================================================================
 // Auto-derives typeclass instances for product types (structs) and sum types
 // (discriminated unions) following Scala 3 derivation rules.
@@ -2079,7 +2066,7 @@ function expandHKTInSignatureWithPartialApp(
 //   derived for the sum type by dispatching on the discriminant.
 //
 // Input:
-//   @deriving(Show, Eq)
+//   /** @derive(Show, Eq) */
 //   interface Point {
 //     x: number;
 //     y: number;
@@ -2175,7 +2162,7 @@ function aliasedUnionMembers(
 // Scala 3-style implicit resolution at compile time.
 //
 // Resolution order:
-// 1. Explicit instance (@instance or @deriving) → inline reference
+// 1. Explicit instance (@impl or @derive) → inline reference
 // 2. Auto-derivation via TypeChecker → inspect A's fields, derive if possible
 //    (deprecated: warns TS9009; declare the instance with derived<TC<A>>())
 // 3. Compile error — no silent runtime fallback
@@ -2473,7 +2460,7 @@ export function summonInstanceExpression(
   const attempts: ResolutionAttempt[] = [];
 
   // 1. Resolve an explicit instance from scope (PEP-052): a local, imported,
-  //    or imported-module `@impl`/`@instance` value for this typeclass +
+  //    or imported-module `@impl` value for this typeclass +
   //    concrete type. Registry-free — the file brings the instance into scope
   //    by importing (or defining) it. Registry shape (CLAUDE.md): resolveInstance
   //    reads the live same-pass `getSynthesized` table alongside the pass-start
@@ -2888,10 +2875,10 @@ function freeTypeParameters(ctx: MacroContext, typeNode: ts.TypeNode): string[] 
   return names;
 }
 
-/** The `@impl`/`@instance` tag text on the statement declaring `decl`, if any. */
+/** The `@impl` tag text on the statement declaring `decl`, if any. */
 function implTagText(decl: ts.VariableDeclaration): string | undefined {
   for (const tag of ts.getJSDocTags(decl.parent.parent)) {
-    if (tag.tagName.text !== "impl" && tag.tagName.text !== "instance") continue;
+    if (tag.tagName.text !== "impl") continue;
     const c = typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
     if (c) return c.replace(/^["'()\s]+|["'()\s]+$/g, "").trim();
   }
@@ -3497,10 +3484,10 @@ export function registerTypeclassMacros(): void {
       renamedTo: "impl",
       module: "@typesugar/typeclass",
       optOutFeature: "typeclasses",
-      cacheable: implAttribute.cacheable,
-      description: "@deprecated Use @impl instead",
+      description: "Removed: write @impl",
       validTargets: implAttribute.validTargets,
-      expand: implAttribute.expand,
+      form: "retired",
+      expand: (_ctx, _decorator, target) => target,
     })
   );
   globalRegistry.register(summonMacro);

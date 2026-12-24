@@ -184,10 +184,10 @@ describe("a method with syntax the transformer rewrites is not inlined", () => {
       3,
     ],
     [
-      "a decorator macro",
+      "a macro that a tag names",
       `import { tailrec } from "typesugar";
        ${CODEC}const codec: Codec<number> = { enc: (n: number): number => {
-         @tailrec
+         /** @tailrec */
          function count(k: number, acc: number): number { return k === 0 ? acc : count(k - 1, acc + 1); }
          return count(n, 0);
        } };

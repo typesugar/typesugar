@@ -58,7 +58,7 @@ const GLOBAL_COPIES = words("Object.entries Object.keys Object.values Set");
 
 /** The macros that evaluate their arguments and leave no reference to them in the output. */
 const EVALUATING_MACROS = words(
-  "comptime staticAssert compileError compileWarning includeStr includeText includeBytes includeJson"
+  "comptime staticAssert compileError compileWarning includeStr includeBytes includeJson"
 );
 
 export const COMPTIME = words("comptime");

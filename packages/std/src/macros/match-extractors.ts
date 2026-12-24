@@ -233,7 +233,7 @@ function instanceTarget(
     if (sym) return resolveAlias(checker, sym);
   }
   for (const tag of ts.getJSDocTags(stmt)) {
-    if (tag.tagName.text !== "impl" && tag.tagName.text !== "instance") continue;
+    if (tag.tagName.text !== "impl") continue;
     const m = IMPL_DESTRUCTURE_TAG.exec(jsDocTagText(tag));
     if (!m) continue;
     // The tag's typeclass, resolved where the instance is declared (a name in

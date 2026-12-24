@@ -159,7 +159,7 @@ describe("labels are the ones the file imports", () => {
   it("do-notation works under another name, continuation included", () => {
     const code = ok(
       "const r = go: { x << [1, 2]; } yield: { x + 1 }\nconst f = () => go: { x << [1]; } yield: x",
-      `import { let as go } from "@typesugar/std/syntax/do";`
+      `import { seq as go } from "@typesugar/std/syntax/do";`
     );
     expect(code).toMatch(/const r = \[1, 2\]\.map\(/);
     expect(code).toMatch(/const f = \(\) => \[1\]\.map\(/);
@@ -299,22 +299,22 @@ describe("where the value ends", () => {
   const DO = `import "@typesugar/std/syntax/do";\ndeclare function later(f: () => unknown, ms?: number, n?: number): void;`;
 
   it("a comma after `yield: <expr>` belongs to the call around the arrow", () => {
-    const code = ok("later(() => let: { x << [1]; } yield: x + 1, 1000);", DO);
+    const code = ok("later(() => seq: { x << [1]; } yield: x + 1, 1000);", DO);
     expect(code.replace(/\s+/g, " ")).toMatch(/later\(\(\) => \[1\]\.map\(.*x \+ 1\), 1000\);/);
   });
 
   it("two arguments after it are both kept", () => {
-    const code = ok("later(() => let: { x << [1]; } yield: x, 1000, 2);", DO);
+    const code = ok("later(() => seq: { x << [1]; } yield: x, 1000, 2);", DO);
     expect(code).toMatch(/, 1000, 2\);/);
   });
 
   it("a comma in an initializer starts the next declarator", () => {
-    const code = ok("const r = let: { x << [1]; } yield: x, other = 2;\nother;", DO);
+    const code = ok("const r = seq: { x << [1]; } yield: x, other = 2;\nother;", DO);
     expect(code.replace(/\s+/g, " ")).toMatch(/const r = \[1\]\.map\(.*\), other = 2;/);
   });
 
   it("a parenthesised comma expression is the value", () => {
-    expect(ok("const f = () => let: { x << [1]; } yield: (0, x);", DO)).toContain("(0, x)");
+    expect(ok("const f = () => seq: { x << [1]; } yield: (0, x);", DO)).toContain("(0, x)");
   });
 
   it("a later declarator keeps the order of evaluation", () => {
@@ -355,7 +355,7 @@ describe("where the value ends", () => {
 
   it("the `;` after a nested block still ends the outer statement", () => {
     const code = ok(
-      "const f = () => let: { x << [1]; } yield: () => let: { y << [x]; } yield: y;\n(later)(f);",
+      "const f = () => seq: { x << [1]; } yield: () => seq: { y << [x]; } yield: y;\n(later)(f);",
       DO
     );
     expect(code).toMatch(/;\s*\(?later\)?\(f\);\s*$/);
@@ -398,7 +398,7 @@ describe("where the value ends", () => {
 
   it("a block in the arrow a `yield:` returns", () => {
     const code = ok(
-      "const f = () => let: { x << [1]; } yield: () => let: { y << [x]; } yield: y;",
+      "const f = () => seq: { x << [1]; } yield: () => seq: { y << [x]; } yield: y;",
       DO
     );
     expect(code.replace(/\s+/g, " ")).toMatch(/\[1\]\.map\(.*=> \(?\(\) => \[x\]\.map\(/);
@@ -406,7 +406,7 @@ describe("where the value ends", () => {
 
   it("a block in a call in `yield:`", () => {
     const code = ok(
-      "later(() => let: { x << [1]; } yield: later(() => sum: { x; 2; }, 5), 7);",
+      "later(() => seq: { x << [1]; } yield: later(() => sum: { x; 2; }, 5), 7);",
       `${DO}\nimport "${SUM}";`
     );
     expect(code.replace(/\s+/g, " ")).toMatch(/later\(\(\) => x \+ 2, 5\)\), 7\);/);
@@ -416,9 +416,9 @@ describe("where the value ends", () => {
     "`yield: %s` without a semicolon leaves valid text",
     (value) => {
       const r = preprocessLabelExpressions(
-        `const f = () => let: { x << [1]; } yield: ${value}\n`,
+        `const f = () => seq: { x << [1]; } yield: ${value}\n`,
         "a.ts",
-        new Map([["let", new Set(["yield"])]])
+        new Map([["seq", new Set(["yield"])]])
       );
       expect(r.source).toContain(`${value}; return __labelvalue_0; }`);
     }
@@ -510,11 +510,11 @@ const out = o.run();`
 
   it("do-notation as an argument, awaited, and with an `await` inside", () => {
     const DO = `import "@typesugar/std/syntax/do";`;
-    expect(flat("f(let: { x << [1]; } yield: { x + 1 }, 2);", DO)).toMatch(
+    expect(flat("f(seq: { x << [1]; } yield: { x + 1 }, 2);", DO)).toMatch(
       /f\(\[1\]\.map\(.*x \+ 1\), 2\);/
     );
     const awaited = flat(
-      "async function g() { return f(await let: { x << Promise.resolve(1); } yield: x); }",
+      "async function g() { return f(await seq: { x << Promise.resolve(1); } yield: x); }",
       DO
     );
     expect(awaited).toMatch(/f\(await Promise\.resolve\(1\)\.then\(/);
@@ -718,7 +718,7 @@ const out = o.run();`
 });
 
 describe("generators", () => {
-  const GEN = "function* g() { let: { x << [1]; } yield: { x } }";
+  const GEN = "function* g() { seq: { x << [1]; } yield: { x } }";
   const code9223 = (r: { diagnostics: { code?: number }[] }) =>
     r.diagnostics.filter((d) => d.code === 9223).length;
 
@@ -728,16 +728,16 @@ describe("generators", () => {
   });
 
   it.each([
-    ["a const", "function* g() { const r = let: { x << [1]; } yield: { x + 1 }\n yield r; }"],
-    ["a method", "class C { *g() { const r = let: { x << [1]; } yield: { x + 1 }\n yield r; } }"],
+    ["a const", "function* g() { const r = seq: { x << [1]; } yield: { x + 1 }\n yield r; }"],
+    ["a method", "class C { *g() { const r = seq: { x << [1]; } yield: { x + 1 }\n yield r; } }"],
     [
       "a value with an expression continuation",
-      "function* g() { const r = let: { x << [1]; } yield: x + 1; yield r; }",
+      "function* g() { const r = seq: { x << [1]; } yield: x + 1; yield r; }",
     ],
-    ["a return", "function* g() { return let: { x << [1]; } yield: { x } }"],
+    ["a return", "function* g() { return seq: { x << [1]; } yield: { x } }"],
     [
       "a later declarator",
-      "function* g() { const a = 1, r = let: { x << [1]; } yield: { x }\n yield r; }",
+      "function* g() { const a = 1, r = seq: { x << [1]; } yield: { x }\n yield r; }",
     ],
   ])("TS9223 for the value form in %s, once and at the label", (_name, body) => {
     const r = run(body, `import "@typesugar/std/syntax/do";`);
@@ -758,12 +758,12 @@ describe("generators", () => {
     ["a template", "const s = `; yield: { ${1} }`;"],
     ["a type's member", "type T = { a: {}\n yield: number };"],
     ["a property", "const o = { a: 1, yield: { x: 1 } };"],
-    ["a nested arrow's value", "const f = () => let: { x << [1]; } yield: { x };"],
+    ["a nested arrow's value", "const f = () => seq: { x << [1]; } yield: { x };"],
     [
       "a value in a nested function",
-      "const f = () => { const r = let: { x << [1]; } yield: { x }; return r; };",
+      "const f = () => { const r = seq: { x << [1]; } yield: { x }; return r; };",
     ],
-    ["a nested function", "const f = () => { let: { x << [1]; } yield: { x } };"],
+    ["a nested function", "const f = () => { seq: { x << [1]; } yield: { x } };"],
   ])("%s is not a `yield:` label", (_name, body) => {
     const r = run(`function* g() {\n  ${body}\n}`, `import "@typesugar/std/syntax/do";`);
     expect(code9223(r)).toBe(0);

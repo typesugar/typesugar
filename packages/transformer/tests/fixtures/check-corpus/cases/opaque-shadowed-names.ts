@@ -15,16 +15,16 @@ type Line = { kind: "line"; price: { value: string } } | { kind: "none" };
 
 export const load = (user: User | undefined): Promise<Box<User>> => {
   void user;
-  return let: { user << getUser(1); } yield: Box(user);
+  return seq: { user << getUser(1); } yield: Box(user);
 };
-export const ids = (title: User[]): Promise<Box<number[]>> => let: {
+export const ids = (title: User[]): Promise<Box<number[]>> => seq: {
   q << getUser(1);
 } yield: Box(title.map((title) => title.id + q.id));
 
 export function rename(title: string) {
   const name = title;
   void title;
-  return let: { title << getUser(1); } yield: Box({ name, title });
+  return seq: { title << getUser(1); } yield: Box({ name, title });
 }
 export const renamed: Promise<Box<{ name: string; title: User }>> = rename("x");
 export const /*!TS2322@expanded*/renamedWrong: Promise<Box<{ name: string; title: string }>> = rename("x");
@@ -41,14 +41,12 @@ export function sum(xs: readonly number[], i: number, acc: Box<number>): number 
   if (i >= xs.length) return acc.value;
   return sum(xs, i + 1, Box(acc.value + xs[i]));
 }
-/** @contract */
 export function half(n: number): number {
   requires: { n > 0; }
   const b = Box({ n, next: n > 1 ? { half: n / 2 } : null });
   if (b.value.next) return b.value.next.half;
   return b.value.n;
 }
-/** @contract */
 export function pair(n: number): Box<[number, "lo" | "hi"]> {
   requires: { n > 0; }
   const c = n * 2;

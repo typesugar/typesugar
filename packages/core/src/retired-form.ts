@@ -1,9 +1,10 @@
 /**
- * TS9232: a retired form of a feature, and the fix that rewrites it (PEP-070).
+ * TS9232: a removed form of a feature, and the fix that rewrites it where that
+ * is a matter of names (PEP-070).
  *
- * The macro that expands the form reports it, or the transformer where it
- * dispatches a label or a name to the macro. By then the file's imports have
- * decided what the name means, so there is no list of retired names here.
+ * Nothing expands these forms any more. What is left of one is this error: from
+ * a {@link defineRetiredDecorator} stub, from the macro whose name it shares, or
+ * from the transformer where it reads the file's imports and labels.
  */
 
 import * as ts from "typescript";
@@ -16,7 +17,8 @@ import {
   type FixEdit,
 } from "./diagnostic-data.js";
 import { TS9232 } from "./diagnostics.js";
-import type { MacroContext } from "./types.js";
+import { defineAttributeMacro } from "./registry.js";
+import type { AttributeMacro, MacroContext } from "./types.js";
 
 export interface RetiredForm {
   /** What is written, as the message shows it: `` `let:` ``. */
@@ -28,17 +30,41 @@ export interface RetiredForm {
   fix?: DiagnosticFix;
 }
 
-/** Warn that `at` is a retired form. Not for code that another macro generated. */
+/** Report that `at` is a retired form. Not for code that another macro generated. */
 export function reportRetiredForm(
   ctx: Pick<MacroContext, "diagnostic">,
   at: ts.Node,
   { form, instead, help, fix }: RetiredForm
 ): void {
   if (isSyntheticNode(at)) return;
-  const warning = ctx.diagnostic(TS9232).at(at).withArgs({ form, instead });
+  const error = ctx.diagnostic(TS9232).at(at).withArgs({ form, instead });
   const line = fix?.preferred && fix.safe ? "`typesugar fix` rewrites it in this file." : help;
-  if (line) warning.help(line);
-  warning.fix(fix).emit();
+  if (line) error.help(line);
+  error.fix(fix).emit();
+}
+
+/**
+ * A decorator that is gone: using it, or its tag, is TS9232, and the declaration
+ * stays as it is. Its name is registered so that a file's imports still decide
+ * what it means.
+ */
+export function defineRetiredDecorator({
+  name,
+  module,
+  ...retired
+}: { name: string; module: string } & Pick<RetiredForm, "instead" | "help">): AttributeMacro {
+  return defineAttributeMacro({
+    name,
+    module,
+    description: `Removed: ${retired.instead}`,
+    validTargets: ["interface", "class", "type", "function", "method", "property"],
+    form: "retired",
+    cacheable: false,
+    expand(ctx, decorator, target) {
+      reportRetiredForm(ctx, decorator, { form: `\`@${name}\``, ...retired });
+      return target;
+    },
+  });
 }
 
 /** The retired names reported in a file's transform (its context). */

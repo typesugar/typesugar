@@ -174,17 +174,31 @@ describe("a tag beside a decorator of its macro", () => {
   });
 });
 
-// `@testCases` replaces the function by its tests, each with a copy of the body.
-it.each(["", "/** @pure */"])("each test of @testCases has the check of requires: %s", (tag) => {
-  const { code, messages } = transform(`import "@typesugar/contracts/syntax";
-import { testCases } from "@typesugar/testing";
-import { pure } from "@typesugar/type-system";
-${tag}\n@testCases([{ n: 1 }, { n: 2 }])\nexport function adds(n: number) { ${CONTRACT} n + 1; }\n`);
-  expect(messages).toEqual([]);
-  expect(code.match(/it\("adds .*?Precondition failed: n >= 0/g)).toHaveLength(2);
-});
+// A macro that gives the function twice: both copies share the nodes inside.
+globalRegistry.register(
+  defineAttributeMacro({
+    name: "doubled",
+    module: "typesugar",
+    validTargets: ["function"],
+    expand(ctx, _decorator, target) {
+      if (!ts.isFunctionDeclaration(target)) return target;
+      const { factory: f } = ctx;
+      const { modifiers, asteriskToken, typeParameters, parameters, type, body } = target;
+      const named = (name: string) =>
+        f.createFunctionDeclaration(
+          modifiers,
+          asteriskToken,
+          name,
+          typeParameters,
+          parameters,
+          type,
+          body
+        );
+      return [named("first"), named("second")];
+    },
+  })
+);
 
-// Those copies share the nodes inside.
 describe.each(["", "@pure", "/** @pure */"])(
   "each has the check of what is inside it: %s",
   (head) => {
@@ -198,8 +212,8 @@ describe.each(["", "@pure", "/** @pure */"])(
       ],
     ])("%s", (_, body) => {
       const { code, messages } = transform(`${IMPORTS}
-import { testCases } from "@typesugar/testing";
-@testCases([{ n: 6 }, { n: 7 }])
+declare const doubled: any;
+@doubled
 export function adds(n: number) {\n${body}\n}\n`);
       expect(messages).toEqual([]);
       expect(code.match(/if \(!\(k > 5\)\)/g)).toHaveLength(2);
@@ -224,12 +238,10 @@ it("a macro that leaves no function has no contract to check", () => {
 describe("the labels of a contract", () => {
   const misplaced = `export function f(n: number): number {\n  if (n) { requires: { n >= 0; } }\n  return n;\n}`;
 
-  it.each(["/** @contract */", "@contract", "/** @pure */"])(
+  it.each(["", "@pure", "/** @pure */"])(
     "in the wrong place are reported once, with %s",
     (macro) => {
-      const { messages, at } = transform(
-        `${IMPORTS.replace("{ invariant", "{ contract, invariant")}${macro}\n${misplaced}\n`
-      );
+      const { messages, at } = transform(`${IMPORTS}${macro}\n${misplaced}\n`);
       expect(messages).toEqual([expect.stringMatching(/`requires:` belongs at the top/)]);
       expect(at).toEqual([expect.stringMatching(/^requires: \{/)]);
     }
@@ -255,15 +267,5 @@ describe("the labels of a contract", () => {
       expect(messages).toEqual([expect.stringContaining("'requires:' matches the contract macro")]);
       expect(at).toEqual([expect.stringMatching(/^requires: \{/)]);
     }
-  });
-
-  it("that aren't imported need no import with @contract", () => {
-    const { code, messages } = both(
-      `import { contract } from "@typesugar/contracts";\n`,
-      "@contract",
-      `export function f(n: number): number {\n  requires: { n >= 0; }\n  return n;\n}`
-    );
-    expect(messages).toEqual([]);
-    expect(code).not.toContain("requires:");
   });
 });

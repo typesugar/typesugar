@@ -19,7 +19,9 @@ import * as ts from "typescript";
 import {
   getTypeRewritesWithin,
   globalRegistry,
+  isDeriveName,
   isInOptedOutScope,
+  isJSDocTagAtLineStart,
   isSyntheticNode,
   rewrittenArgumentCount,
   tagParts,
@@ -100,6 +102,8 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
   if (ts.isDecorator(node)) {
     return isSyntheticNode(node) ? "a decorator" : `the decorator '${node.getText()}'`;
   }
+  const tag = macroTag(node);
+  if (tag) return `the tag '@${tag.tagName.text}'`;
   // The rest asks for types: a synthetic node is outside the checker's
   // contract (CLAUDE.md).
   if (isSyntheticNode(node) || !node.parent) return undefined;
@@ -113,6 +117,21 @@ function rewrittenNode(host: RewriteCheckHost, node: ts.Node): string | undefine
     return `the operator '${ts.tokenToString(operator)}'`;
   }
   return undefined;
+}
+
+/**
+ * A JSDoc tag on `node` itself that may run a macro. By the tag's name alone,
+ * whatever the file imports: where it runs none, the body is called and not
+ * copied, which is as correct.
+ */
+function macroTag(node: ts.Node): ts.JSDocTag | undefined {
+  const [comment] = ((node as { jsDoc?: readonly ts.JSDoc[] }).jsDoc ?? []).slice(-1);
+  return comment?.tags?.find(
+    (t) =>
+      (isDeriveName(t.tagName.text) ||
+        globalRegistry.getCandidates(t.tagName.text, "attribute").length > 0) &&
+      isJSDocTagAtLineStart(t)
+  );
 }
 
 /** What an operator is rewritten to call, in the file it is written in, if anything. */

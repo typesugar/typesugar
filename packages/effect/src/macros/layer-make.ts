@@ -66,14 +66,10 @@ import type { ServiceId } from "../index.js";
 /**
  * What a `layerMake` argument provides and requires.
  *
- * 1. An identifier that resolves (through import aliases) to a `layer<…>(…)` or
- *    `@layer` const: from that declaration (service-layer-index.ts). The
- *    checker cannot type a decorated one as a Layer — `@layer(Database) const live =
- *    {...}` is rewritten to `Layer.succeed(...)` during THIS pass, so the
- *    Program still sees the undecorated initializer — so the decorator is
- *    read first. Derived from the declaration, not from anything a pass
- *    wrote, so it does not matter whether the declaring file was transformed
- *    yet, and a const that has lost its `@layer` is not an @layer any more.
+ * 1. An identifier that resolves (through import aliases) to a `layer<…>(…)`
+ *    const: from that declaration (service-layer-index.ts), not from
+ *    anything a pass wrote, so it does not matter whether the declaring file
+ *    was transformed yet.
  * 2. Any other expression typed `Layer<ROut, E, RIn>` (effect's `Layer`), an
  *    inline `layer<…>(…)` included:
  *    from the declarations of `ROut` and `RIn`.

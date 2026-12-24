@@ -260,13 +260,6 @@ const defaultExports: ExportedSymbol[] = [
     description: "Define typeclass (JSDoc @typeclass preferred)",
   },
   {
-    name: "instance",
-    module: "typesugar",
-    kind: "macro",
-    isReexport: false,
-    description: "@deprecated Use impl instead",
-  },
-  {
     name: "summon",
     module: "typesugar",
     kind: "macro",
@@ -321,13 +314,6 @@ const defaultExports: ExportedSymbol[] = [
     kind: "macro",
     isReexport: false,
     description: "Generate a runtime validator for a type",
-  },
-  {
-    name: "includeText",
-    module: "typesugar",
-    kind: "macro",
-    isReexport: false,
-    description: "Inline a text file at compile time",
   },
   {
     name: "includeBytes",

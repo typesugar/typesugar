@@ -57,7 +57,7 @@ export const tag = "${tag}";
 const FILES: Record<string, string> = {
   // Two unrelated Points; only a's derives Generic.
   "src/a/point.ts": `import { Generic } from "typesugar";
-@derive(Generic)
+/** @derive(Generic) */
 export class Point {
   constructor(public x: number, public y: number) {}
 }

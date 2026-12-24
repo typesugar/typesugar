@@ -72,15 +72,6 @@ function tscErrors(source: string): string[] {
     .map((d) => `TS${d.code} ${ts.flattenDiagnosticMessageText(d.messageText, " ")}`);
 }
 
-const DECORATED = `${IMPORT}@codec({ version: 3, format: "json" })
-class User {
-  name: string;
-  @since(2) @defaultValue("") email: string;
-  @since(2) @defaultValue(-1) score: number;
-  @since(3) @defaultValue({ theme: "light", sizes: [1, 2] }) settings: object;
-  @removed(3) legacy?: string;
-  @renamed(3, "mail") contact: string;
-}`;
 const TAGGED = `${IMPORT}/** @codec({ version: 3, format: "json" }) */
 interface User {
   name: string;
@@ -107,12 +98,28 @@ interface User {
 }`;
 
 describe("codec's annotations as JSDoc tags", () => {
-  it("give the schema that the decorators give", () => {
-    const [decorated, tagged] = [DECORATED, TAGGED].map((source) => expand(source));
-    expect(tagged!.errors).toEqual([]);
-    expect(decorated!.errors).toEqual([]);
-    const schema = schemaIn(tagged!.code, "UserSchema");
-    expect(schema).toEqual(schemaIn(decorated!.code, "UserSchema"));
+  it("give the schema", () => {
+    const { code, errors } = expand(TAGGED);
+    expect(errors).toEqual([]);
+    const schema = schemaIn(code, "UserSchema");
+    expect(schema).toEqual({
+      name: "User",
+      version: 3,
+      format: "json",
+      fields: [
+        { name: "name", type: "string" },
+        { name: "email", type: "string", since: 2, defaultValue: "" },
+        { name: "score", type: "number", since: 2, defaultValue: -1 },
+        {
+          name: "settings",
+          type: "object",
+          since: 3,
+          defaultValue: { theme: "light", sizes: [1, 2] },
+        },
+        { name: "legacy", type: "string", optional: true, removed: 3 },
+        { name: "contact", type: "string", renamed: { version: 3, oldName: "mail" } },
+      ],
+    });
     expect(
       runtime.createJsonCodec(schema).decodeAny('{"name":"a","mail":"m","legacy":"x"}')
     ).toEqual({
@@ -124,14 +131,16 @@ describe("codec's annotations as JSDoc tags", () => {
     });
   });
 
-  it("work on a class's fields, beside decorators with other names", () => {
-    const { code, errors } = expand(
-      `${IMPORT}/** @codec(2) */\nclass A {\n/** @since(2) */\n@defaultValue(new Date(7)) at: Date;\n}`
-    );
-    expect(errors).toEqual([]);
-    expect(schemaIn(code, "ASchema").fields).toEqual([
-      { name: "at", type: "date", since: 2, defaultValue: new Date(7) },
-    ]);
+  it.each([
+    ["with literals", '@since(2) @defaultValue("") a: string;', "/** @since(2) */"],
+    ["with a value to compute", "@defaultValue(new Date(7)) a: Date;", "codecSchema<T>"],
+    ["beside a tag", '/** @since(2) */\n@defaultValue("") a: string;', '/** @defaultValue("") */'],
+  ])("were decorators before, which are an error: %s", (_, field, instead) => {
+    const { errors, warnings } = expand(`${IMPORT}/** @codec(2) */\nclass A {\n${field}\n}`);
+    expect(errors.length).toBeGreaterThan(0);
+    for (const error of errors) expect(error).toMatch(/as a decorator was removed/);
+    expect(errors.join("\n")).toContain(instead);
+    expect(warnings).toEqual([]);
   });
 
   it("are valid TypeScript as written", () => {
@@ -155,25 +164,24 @@ describe("codec's annotations as JSDoc tags", () => {
     expect(broken.at[0]).toMatch(/^@codec\(2\)/);
   });
 
-  it.each([
-    ["tags", "/**\n * @derive(Eq)\n * @codec(2)\n */", '/** @since(2) @defaultValue("") */'],
-    ["decorators", "@derive(Eq)\n@codec({ version: 2 })", '@since(2) @defaultValue("")'],
-  ])("stand on a class with a derive, as %s", (_, onClass, onField) => {
+  it("stand on a class with a derive", () => {
     const { code, errors, warnings } = expand(
       `import { codec, defaultValue, since } from "@typesugar/codec";
 import { derive } from "typesugar";
 import type { Eq } from "typesugar";
-${onClass}
+/**
+ * @derive(Eq)
+ * @codec(2)
+ */
 export class User {
   constructor(public name: string) {}
-  ${onField} email: string = "";
+  /** @since(2) @defaultValue("") */ email: string = "";
 }`,
       {},
       DIR,
       { typesugar: [path.resolve(__dirname, "../../typesugar/src/index.ts")] }
     );
-    const others = warnings.filter((w) => !w.includes("as a decorator is a retired form"));
-    expect([...errors, ...others]).toEqual([]);
+    expect([...errors, ...warnings]).toEqual([]);
     // The derive compares the field, and the schema has what is said about it.
     expect(code).toMatch(/const Eq\b[^;]*\.email === /);
     expect(schemaIn(code, "UserSchema").fields).toEqual([
@@ -185,9 +193,9 @@ export class User {
   it("that another file writes as decorators are that file's to report", () => {
     const base = `import { since } from "@typesugar/codec";\nexport class Base { @since(2) tag?: string; }`;
     const main = `${IMPORT}import { Base } from "./base";\n/** @codec(2) */\nclass User extends Base { name: string }`;
-    const { code, errors, warnings } = expand(main, { "base.ts": base });
+    const { errors, warnings } = expand(main, { "base.ts": base });
     expect([...errors, ...warnings]).toEqual([]);
-    expect(code).toMatch(/name: "tag",[^}]*since: 2/);
+    expect(expand(base).errors).toEqual([expect.stringMatching(/`@since` as a decorator was/)]);
   });
 
   it("leave documentation alone", () => {
@@ -257,23 +265,11 @@ export class User {
 
   it("are an error on a type with a list", () => {
     const { errors } = expand(`${IMPORT}/** @since(2) */\nexport interface A { a: string }`);
-    expect(errors).toEqual([expect.stringMatching(/only be applied to properties/)]);
+    expect(errors).toEqual([expect.stringMatching(/can only be on properties/)]);
   });
 
   it.each([
     ["two tags", "/** @since(2) @since(3) */\na?: string;", /more than one @since/, /^@since\(3\)/],
-    [
-      "a tag and a decorator",
-      "/** @since(2) */\n@since(2) a?: string;",
-      /more than one @since/,
-      /^@since/,
-    ],
-    [
-      "two decorators",
-      "@removed(2) @removed(2) a?: string;",
-      /more than one @removed/,
-      /^@removed/,
-    ],
     [
       "a name",
       "/** @since(V2) */\na?: string;",
@@ -334,12 +330,7 @@ export class User {
   });
 
   it("report more than one @codec", () => {
-    for (const marks of [
-      "/**\n * @codec(1)\n * @codec(2)\n */",
-      "/** @codec(1) */\n@codec(2)",
-      "/** @codec(1) @codec(2) */",
-      "@codec(1) @codec(2)",
-    ]) {
+    for (const marks of ["/**\n * @codec(1)\n * @codec(2)\n */", "/** @codec(1) @codec(2) */"]) {
       const { errors, code } = expand(`${IMPORT}${marks}\nclass A { a: string }`);
       expect(errors.length, marks).toBeGreaterThan(0);
       for (const error of errors) expect(error).toMatch(/'A' has more than one @codec/);
@@ -371,8 +362,9 @@ describe("a decorator with the name of an annotation", () => {
   it("is codec's without a declaration, and with an ambient one", () => {
     for (const declared of ["", "declare function since(n: number): any;\n"]) {
       const { code, errors } = outside(`${IMPORT}${declared}${user("/** @codec(3) */")}`);
-      expect(errors).toEqual([]);
-      expect(schemaIn(code, "ASchema").fields.map((f) => f.since)).toEqual([2, 3]);
+      expect(errors).toHaveLength(2);
+      for (const error of errors) expect(error).toContain("`@since` as a decorator was removed");
+      expect(code).not.toContain("since: ");
     }
   });
 
@@ -381,25 +373,15 @@ describe("a decorator with the name of an annotation", () => {
     const beside = outside(`${IMPORT}${own}/** @codec(3) */\n@codec("mine")\nclass A { a = ""; }`);
     expect(beside.errors).toEqual([]);
     expect(beside.code).toContain("ASchema");
-
-    const twice = outside(
-      `import { codec as c } from "@typesugar/codec";\n@c(1) @c(2)\nclass A { a = ""; }`
-    );
-    expect(twice.errors.length).toBeGreaterThan(0);
-    for (const error of twice.errors) expect(error).toMatch(/'A' has more than one @codec/);
-    expect(twice.code).not.toContain("ASchema");
   });
 });
 
 describe("the version of @codec", () => {
-  it.each([`/** @codec({ "version": 3 }) */`, `@codec({ "version": 3 })`, "/** @codec(3) */"])(
-    "is read from %s",
-    (mark) => {
-      const { code, errors } = expand(`${IMPORT}${mark}\nclass A { a: string }`);
-      expect(errors).toEqual([]);
-      expect(schemaIn(code, "ASchema").version).toBe(3);
-    }
-  );
+  it.each([`/** @codec({ "version": 3 }) */`, "/** @codec(3) */"])("is read from %s", (mark) => {
+    const { code, errors } = expand(`${IMPORT}${mark}\nclass A { a: string }`);
+    expect(errors).toEqual([]);
+    expect(schemaIn(code, "ASchema").version).toBe(3);
+  });
 
   it.each([
     ["/** @codec 2 */", /Write @codec\(2\)/],
@@ -420,11 +402,6 @@ describe("the version of @codec", () => {
     ["/** @codec({ version }) */", /isn't one\. Write the version as a number/],
     ["/** @codec({ version: 2, format: json }) */", /`json` isn't one\. .*"json" or "binary"\.$/],
     ["/** @codec({ version: 2 */", /doesn't end/],
-    ["@codec({ version: 2, format: 'json' as const })", /must be the literal "json" or "binary"/],
-    ["@codec({ version: 2, format: undefined })", /must be the literal "json" or "binary"/],
-    ["@codec({ version: V })", /'version' must be an integer literal/],
-    ["@codec({ version })", /with literal values/],
-    ["@codec({ version: 2, format: F })", /'format' must be/],
     ["/** @codec(V) */", /`V` isn't one\. Write the version as a number, such as @codec\(3\)/],
   ])("is not guessed for %s", (mark, message) => {
     const { code, errors } = expand(`${IMPORT}${mark}\nclass A { a: string }`);

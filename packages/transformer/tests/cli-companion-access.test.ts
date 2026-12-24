@@ -74,7 +74,7 @@ describe.skipIf(!hasBuild)("typesugar check: direct access to a derived companio
       "src/shapes.ts": `import { derive, Eq } from "typesugar";
 import { Debug } from "@typesugar/std";
 
-@derive(Eq)
+/** @derive(Eq) */
 class P {
   constructor(public x: number) {}
 }
@@ -115,7 +115,7 @@ export interface Plain {
 }
 export const b = Plain.Eq.equals({ x: 1 }, { x: 1 });
 
-@derive(Eq)
+/** @derive(Eq) */
 class P {
   constructor(public x: number) {}
 }

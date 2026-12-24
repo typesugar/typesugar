@@ -4,7 +4,7 @@
  * Deep Effect-TS integration with typesugar's typeclass system.
  *
  * This `.` entry is **runtime-only** and does NOT import `typescript`. It exposes:
- * - the runtime placeholders that the `@service`, `@layer`, `layer<S>()`, `resolveLayer<R>()`,
+ * - the runtime placeholders that the `@service`, `layer<S>()`, `resolveLayer<R>()`,
  *   `@compiled`/`compileGen()`, `@fused`/`fusePipeline()` and
  *   `specializeSchema()` macros replace at compile time (they throw / no-op if the
  *   transformer didn't run),
@@ -65,8 +65,7 @@ export type LayerFor<S, R extends readonly unknown[] = [], E = never> = Layer.La
  * Replaced at compile time with `Layer.succeed`, `Layer.effect` or
  * `Layer.scoped`; a `Scope` the Effect needs comes from the layer.
  */
-// First, because TypeScript types a call with a wrong argument by the first
-// overload. `S` is `unknown` when it is left out, which is never this form, and
+// `S` is `unknown` when it is left out, which is never this form, and
 // `any` when its name is misspelt, which has its error already.
 export function layer<S, R extends readonly unknown[] = [], E = never>(
   impl: 0 extends 1 & S
@@ -74,13 +73,8 @@ export function layer<S, R extends readonly unknown[] = [], E = never>(
     : unknown extends S
       ? never
       : ServiceShape<S> | Effect.Effect<ServiceShape<S>, E, ServiceId<R[number]> | Scope.Scope>
-): LayerFor<S, R, E>;
-/**
- * Decorator form, `@layer(Service, { requires: [...] })` on a `const`:
- * transformed away at compile time, and an error at run time if it wasn't.
- */
-export function layer(service: unknown, options?: { requires?: unknown[] }): <T>(target: T) => T;
-export function layer(): never {
+): LayerFor<S, R, E> {
+  void impl;
   throw new Error(
     "layer() was not transformed at compile time. " +
       "Make sure @typesugar/effect is registered with the transformer."

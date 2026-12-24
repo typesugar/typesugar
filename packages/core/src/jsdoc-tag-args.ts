@@ -23,7 +23,7 @@ export interface JSDocTagArguments {
   readonly end?: number;
   /**
    * What a tag can't hold, and a node at its place in the file to report it at.
-   * `reason` is the message without its general advice, for a caller with a better one.
+   * `reason` is the message without the advice to quote a name, for a caller with a better one.
    */
   readonly problem?: { readonly message: string; readonly reason?: string; readonly at: ts.Node };
 }
@@ -283,13 +283,7 @@ class ArgumentReader {
     const reason =
       `A JSDoc tag can pass only string, number and boolean literals, and objects and lists of them, ` +
       `and ${problem}.`;
-    throw new NotLiteral(
-      `${reason}${quote} For any other expression, write @${tagName} as a decorator on a class ` +
-        `or class member, or use a function call.`,
-      start,
-      written ? end : start + 1,
-      reason
-    );
+    throw new NotLiteral(`${reason}${quote}`, start, written ? end : start + 1, reason);
   }
 
   /** From a template's head to its tail, over the expressions in it. */

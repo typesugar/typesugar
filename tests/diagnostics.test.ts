@@ -97,7 +97,7 @@ describe("Derive Diagnostics", () => {
   it("TS9101: cannot derive Eq for type with function field", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       interface HasFunction {
         x: number;
         callback: () => void;
@@ -106,28 +106,28 @@ describe("Derive Diagnostics", () => {
     expectDiag(result, 9101, { messageContains: "Eq" });
   });
 
-  it("TS9103: @deriving on union without discriminant", () => {
+  it("TS9103: @derive on union without discriminant", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type NoDiscriminant = { name: string } | { age: number };
     `);
     expectDiag(result, 9103, { messageContains: "discriminant" });
   });
 
-  it("TS9104: @deriving on empty interface", () => {
+  it("TS9104: @derive on empty interface", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       interface EmptyType {}
     `);
     expectDiag(result, 9104, { messageContains: "no fields" });
   });
 
-  it("TS9104: @deriving on empty class", () => {
+  it("TS9104: @derive on empty class", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       class EmptyClass {}
     `);
     expectDiag(result, 9104, { messageContains: "no fields" });
@@ -251,10 +251,10 @@ describe("Valid code produces no macro errors", () => {
     expect(result.code).toContain("6");
   });
 
-  it("@deriving Eq on interface with primitive fields", () => {
+  it("@derive Eq on interface with primitive fields", () => {
     const result = transform(`
       import type { Eq, Ord } from "@typesugar/std";
-      /** @deriving Eq, Ord */
+      /** @derive Eq, Ord */
       interface Point {
         x: number;
         y: number;
@@ -264,10 +264,10 @@ describe("Valid code produces no macro errors", () => {
     expect(result.changed).toBe(true);
   });
 
-  it("@deriving Eq on discriminated union with inline type literals", () => {
+  it("@derive Eq on discriminated union with inline type literals", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type Shape =
         | { kind: "circle"; radius: number }
         | { kind: "square"; side: number };
@@ -278,22 +278,22 @@ describe("Valid code produces no macro errors", () => {
     expect(result.code).toContain("kind");
   });
 
-  it("@deriving Eq on discriminated union with named type references", () => {
+  it("@derive Eq on discriminated union with named type references", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
       interface Circle { kind: "circle"; radius: number; }
       interface Square { kind: "square"; side: number; }
-      /** @deriving Eq */
+      /** @derive Eq */
       type Shape = Circle | Square;
     `);
     expectNoDiags(result);
     expect(result.changed).toBe(true);
   });
 
-  it("@deriving Eq on type alias with single object type", () => {
+  it("@derive Eq on type alias with single object type", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type Pair = { x: number; y: number };
     `);
     expectNoDiags(result);
@@ -309,7 +309,7 @@ describe("Inline union derivation generates correct code", () => {
   it("generates field-level comparisons per variant", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type Event =
         | { kind: "click"; x: number; y: number }
         | { kind: "key"; code: string };
@@ -334,7 +334,7 @@ describe("Inline union derivation generates correct code", () => {
   it("handles variant with no non-discriminant fields", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type Token =
         | { kind: "eof" }
         | { kind: "number"; value: number };
@@ -350,7 +350,7 @@ describe("Inline union derivation generates correct code", () => {
   it("uses _tag as discriminant", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type Result =
         | { _tag: "ok"; value: number }
         | { _tag: "err"; error: string };
@@ -362,7 +362,7 @@ describe("Inline union derivation generates correct code", () => {
   it("derives the instance code", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type Choice =
         | { kind: "a"; value: number }
         | { kind: "b"; label: string };
@@ -401,7 +401,7 @@ describe("Diagnostic edge cases", () => {
   it("TS9103 does not fire for single-member union", () => {
     const result = transform(`
       import type { Eq } from "@typesugar/std";
-      /** @deriving Eq */
+      /** @derive Eq */
       type Wrapper = { value: number };
     `);
     expectNoDiags(result);
@@ -410,7 +410,7 @@ describe("Diagnostic edge cases", () => {
   it("TS9104 fires for each requested typeclass", () => {
     const result = transform(`
       import type { Eq, Ord } from "@typesugar/std";
-      /** @deriving Eq, Ord */
+      /** @derive Eq, Ord */
       interface Empty {}
     `);
     // Should fire TS9104 once per typeclass
@@ -418,22 +418,22 @@ describe("Diagnostic edge cases", () => {
     expect(ts9104s.length).toBeGreaterThanOrEqual(2);
   });
 
-  it("@deriving with unknown typeclass reports error", () => {
+  it("@derive with unknown typeclass reports error", () => {
     // The file binds Serialize (a JSDoc derive applies only to a name the
     // file imports or declares), but no derivation for it exists.
     const result = transform(`
       interface Serialize<A> { serialize(a: A): string }
-      /** @deriving Serialize */
+      /** @derive Serialize */
       interface Foo { x: number; }
     `);
     const errs = errors(result);
     expect(errs.length).toBeGreaterThan(0);
   });
 
-  it("@deriving a name the file doesn't bind is ignored, with a warning where typesugar is imported (audit F23)", () => {
+  it("@derive a name the file doesn't bind is ignored, with a warning where typesugar is imported (audit F23)", () => {
     const result = transform(`
       import { comptime } from "typesugar";
-      /** @deriving Serialize */
+      /** @derive Serialize */
       interface Foo { x: number; }
       export const n = comptime(1);
     `);

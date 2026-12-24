@@ -187,19 +187,13 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 }
 
 /** The tags whose macro reads the text after them (`@impl Eq<Point>`): there it is no prose. */
-const TAGS_WITH_TEXT: ReadonlySet<string> = new Set([
-  "typeclass",
-  "impl",
-  "instance",
-  "adt",
-  "opaque",
-]);
+const TAGS_WITH_TEXT: ReadonlySet<string> = new Set(["typeclass", "impl", "adt", "opaque"]);
 
 /**
  * The macro tags that run nothing where they are, and why. They are reported,
  * since they may be meant: above the last comment, each that does something in
  * it; later on a line, one with its arguments (`a @pure function` is prose).
- * A built-in tag only in a file that imports a macro package: `@instance` and
+ * A built-in tag only in a file that imports a macro package: `@impl` and
  * `@extension` are words of other tools too.
  */
 function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
@@ -717,10 +711,20 @@ function literalTagArgs(
   if (!macro) return parseJSDocMacroArgs(ctx, tag, macroName);
   const { args, problem } = readJSDocTagArguments(tag);
   if (!problem) return [...args];
+  const { message, reason } = problem;
   const advice = macro.tagArgumentsAdvice;
+  const decorator =
+    `For any other expression, write @${tag.tagName.text} as a decorator on a class or class member, ` +
+    `or use a function call.`;
   ctx.reportError(
     problem.at,
-    advice && problem.reason ? `${problem.reason} ${advice}` : problem.message
+    !reason
+      ? message
+      : advice
+        ? `${reason} ${advice}`
+        : macro.form === "tag"
+          ? message
+          : `${message} ${decorator}`
   );
   return undefined;
 }
@@ -747,13 +751,12 @@ export function parseJSDocMacroArgs(
       }
 
     case "impl":
-    case "instance":
       if (!trimmed) return [];
       return [ctx.factory.createStringLiteral(trimmed)];
 
     case "derive":
     case "deriving":
-      // @derive Eq, Clone or @deriving (Show, Eq, Ord): only the leading list
+      // @derive Eq, Clone or @derive (Show, Eq, Ord): only the leading list
       // is read, never prose after it (the shared parser, deriveTagNames).
       return deriveTagNames(tag).map((name) => ctx.factory.createIdentifier(name));
 

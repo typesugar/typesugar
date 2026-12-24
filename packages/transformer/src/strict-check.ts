@@ -567,11 +567,8 @@ export function blindSpotRegions(
   return regions;
 }
 
-/** The JSDoc tags that make a declaration a typeclass instance (`@impl` and its alias). */
-const INSTANCE_TAGS = new Set(["impl", "instance"]);
-
 /**
- * For each source file of `program`, the spans of its `@impl` (`@instance`)
+ * For each source file of `program`, the spans of its `@impl`
  * instance declarations: an unannotated instance is checked against its
  * typeclass only in the expansion, which `satisfies` the typeclass's expanded
  * type (typeclass.ts `asOpenSatisfiesTarget`), so the source-level check
@@ -593,7 +590,7 @@ export function instanceRegions(program: ts.Program): Map<string, Array<[number,
           continue;
         }
         if (!ts.isVariableStatement(st)) continue;
-        if (ts.getJSDocTags(st).some((t) => INSTANCE_TAGS.has(t.tagName.text))) {
+        if (ts.getJSDocTags(st).some((t) => t.tagName.text === "impl")) {
           spans.push([st.getStart(sf), st.end]);
         }
       }

@@ -130,7 +130,7 @@ export function expandAttributeSources(
         continue;
       }
       if (macroName === "deriving") {
-        reportRenamedMacro(ctx, source.reportAt, "deriving", "derive", true);
+        reportRenamedMacro(ctx, source.reportAt, "deriving", "derive");
       }
       const derives = expandDeriveDecorator(ctx, verbose, source.decorator, declaration, args);
       if (derives) {
@@ -164,8 +164,7 @@ export function expandAttributeSources(
       continue;
     }
 
-    if (macro.renamedTo)
-      reportRenamedMacro(ctx, source.reportAt, macro.name, macro.renamedTo, true);
+    if (macro.renamedTo) reportRenamedMacro(ctx, source.reportAt, macro.name, macro.renamedTo);
     if (verbose) console.log(`[typesugar] Expanding attribute macro: @${macroName}`);
     try {
       const result = ctx.hygiene.withScope(() =>

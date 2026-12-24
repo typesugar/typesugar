@@ -16,12 +16,12 @@ import { transformAll, transformErrors, run } from "./external-types-harness.js"
 const IDS = `import { derive, summon, Eq } from "typesugar";
 import "@typesugar/std/syntax/eq/ops";
 
-@derive(Eq)
+/** @derive(Eq) */
 class UserId {
   constructor(public value: string) {}
 }
 
-@derive(Eq)
+/** @derive(Eq) */
 class Email {
   constructor(public value: string) {}
 }
@@ -49,7 +49,7 @@ describe("instance resolution for structurally identical types", () => {
     const t = transformAll({
       "alias.ts": `import { derive, summon, Eq } from "typesugar";
 
-@derive(Eq)
+/** @derive(Eq) */
 class UserId {
   constructor(public value: string) {}
 }

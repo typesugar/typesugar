@@ -13,13 +13,7 @@
 import { PreconditionError, PostconditionError } from "./errors.js";
 import type { Decidability, ProofStrategy } from "../prover/type-facts.js";
 import { getLawsConfig } from "../laws/verify.js";
-import type {
-  Law,
-  LawSet,
-  LawsCallOptions,
-  LawsDecoratorOptions,
-  LawsOptions,
-} from "../laws/types.js";
+import type { Law, LawSet, LawsCallOptions, LawsOptions } from "../laws/types.js";
 
 /**
  * Runtime requires function — used without the transformer.
@@ -82,14 +76,6 @@ export function decidable(
 }
 
 /**
- * Runtime stub for @laws decorator.
- * At runtime this is a no-op; all verification happens at compile time.
- */
-export function laws<T extends object>(
-  lawGenerator: (instance: T) => LawSet,
-  options?: LawsDecoratorOptions
-): (target: T) => T;
-/**
  * Test that `instance` obeys the laws `lawGenerator` gives for it: a
  * `describe` block with one test per law, so it belongs in a test file.
  *
@@ -111,11 +97,7 @@ export function laws<T, Aux extends unknown[]>(
   options: LawsCallOptions<Aux>,
   context?: LawsContext
 ): void;
-export function laws(...params: unknown[]): unknown {
-  // `laws(lawGenerator, options?)` is the decorator's own call.
-  if (params.length < 3 && typeof params[0] === "function" && typeof params[1] !== "function") {
-    return (target: unknown) => target;
-  }
+export function laws(...params: unknown[]): void {
   const [instance, lawGenerator, options, context = {}] = params as [
     unknown,
     unknown,

@@ -598,7 +598,7 @@ If you're upgrading from an older version of typesugar:
 | `debugPoint(p)` standalone function                       | `Point.Debug.debug(p)`                                                                 |
 | `import { eqPoint } from "./point"`                       | `import { Point } from "./point"` — instances come with the type                       |
 
-`@deriving(...)` still works, with a warning; `typesugar fix --code TS9232` renames it ([TS9232](/errors/TS9232)).
+`@deriving(...)` was removed; `typesugar fix --code TS9232` renames it ([TS9232](/errors/TS9232)).
 
 ## Best Practices
 

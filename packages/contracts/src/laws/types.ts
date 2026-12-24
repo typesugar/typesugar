@@ -329,26 +329,8 @@ export function filterByHint(laws: LawSet, hint: ProofHint): LawSet {
 }
 
 // ============================================================================
-// @laws Decorator Options
+// Options of laws()
 // ============================================================================
-
-/**
- * Options for the `@laws` attribute macro.
- * Defined here (runtime-pure) so both the `.` entry and the `./macros` entry
- * can share it without pulling `typescript` into the runtime entry.
- */
-export interface LawsDecoratorOptions {
-  /** Override verification mode */
-  mode?: VerificationMode;
-  /** Arbitrary instance expression for property tests */
-  arbitrary?: string;
-  /** Additional equality instance if needed */
-  eq?: string;
-  /** What to do when proof is undecidable */
-  onUndecidable?: UndecidableAction;
-  /** Number of property test iterations */
-  iterations?: number;
-}
 
 /**
  * Options for `laws(instance, lawGenerator, options)`. `Aux` is what the law

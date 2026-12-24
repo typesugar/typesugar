@@ -54,10 +54,10 @@
       }
     },
     {
-      "$comment": "Decorator macros (impl is preferred, instance is deprecated alias)"
+      "$comment": "Decorator macros"
     },
     {
-      "match": "(@)(derive|reflect|typeclass|impl|instance)\\b",
+      "match": "(@)(derive|reflect|typeclass|impl)\\b",
       "captures": {
         "1": {
           "name": "punctuation.decorator.typesugar"

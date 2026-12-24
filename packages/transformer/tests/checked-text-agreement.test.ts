@@ -384,7 +384,7 @@ import "@typesugar/std/syntax/do";
 type Item = { kind: "one"; n: number } | { kind: "many"; ns: number[] };
 export const arms = (i: Item): number =>
   match(i).case({ kind: "one", n }).then(total([[TS9230]Cents(n)])).case({ kind: "many", ns }).then(total(ns.map((n) => ({ value: n }))));
-export const steps = () => let: { a << Some(1); b << Some(a + 1); } yield: (total([[TS9230]Cents(b)]));`,
+export const steps = () => seq: { a << Some(1); b << Some(a + 1); } yield: (total([[TS9230]Cents(b)]));`,
   "what an erased value can be used as": `${USES}export function same(c: Cents, s: Slug, p: Point, o: Option<number>, g: Grams) {
   const wide: [{ value?: number }, object, {}, unknown, any, Partial<Cents>, Readonly<Cents>] = [c, c, c, c, c, c, c];
   const alike: [Cents, Grams, Option<number | string>, Cents | string] = [c, c, o, c];

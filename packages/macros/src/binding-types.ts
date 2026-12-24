@@ -1,5 +1,5 @@
 /**
- * The types of expressions that use the bindings of a `let:` block. Nothing
+ * The types of expressions that use the bindings of a `seq:` block. Nothing
  * declares those until the block is expanded, so the checker gives them, and
  * what is read from them, the type `any`.
  */
@@ -172,7 +172,7 @@ function isOwnAlias(alias: ts.Symbol | undefined): boolean {
 }
 
 /**
- * What a `let:` block binds the undeclared `name` with: `name << xs`, or
+ * What a `seq:` block binds the undeclared `name` with: `name << xs`, or
  * `name = x`. By its spelling, as the block's expansion binds it.
  */
 function bindingOf(name: ts.Identifier): ts.BinaryExpression | undefined {

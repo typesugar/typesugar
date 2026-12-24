@@ -145,7 +145,7 @@ describe("do-notation over ConnectionIO", () => {
       const add = (id: number, n: number) =>
         ConnectionIO.execute(sql\`UPDATE accounts SET balance = balance + \${n} WHERE id = \${id}\`.toUpdate());
       export const transfer = (from: number, to: number, amount: number) =>
-        let: {
+        seq: {
           row << balance(from);
           taken << add(from, -Math.min(amount, row!.balance));
           given << add(to, Math.min(amount, row!.balance));

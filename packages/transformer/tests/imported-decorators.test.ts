@@ -346,8 +346,8 @@ describe("the macros of other packages", () => {
 
 describe("@derive under another name", () => {
   it.each([
-    ["derive as d", "`@derive` as a decorator is a retired form"],
-    ["deriving as d", "`@deriving` is a retired form"],
+    ["derive as d", "`@derive` as a decorator was removed"],
+    ["deriving as d", "`@deriving` was removed"],
   ])("import { %s }", (specifier, retired) => {
     const { code, errors } = transform({
       "a.ts": `import { ${specifier}, summon, type Eq } from "typesugar";
@@ -399,7 +399,7 @@ describe("a name in @derive", () => {
         "@acme/kit": ["kit.d.ts"],
       }
     );
-    return { code, errors: errors.filter((e) => !e.includes("as a decorator is a retired form")) };
+    return { code, errors: errors.filter((e) => !e.includes("as a decorator was removed")) };
   };
 
   // As a tag, and as a decorator.
@@ -522,8 +522,8 @@ export const same = new A() === new A();`,
   });
 });
 
-describe("the warning that a decorator has a tag", () => {
-  const FORM = (name: string) => `\`@${name}\` as a decorator is a retired form: `;
+describe("the error that a decorator has a tag", () => {
+  const FORM = (name: string) => `\`@${name}\` as a decorator was removed: `;
 
   it("has no fix in a file where the tag would do nothing", () => {
     const { errors, fixes } = transform({

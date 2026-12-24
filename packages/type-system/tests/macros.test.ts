@@ -126,8 +126,8 @@ export const p = packExists({ v: 1 });
 describe("TSP-5: @pure / @effect checking", () => {
   it("reports a @pure function calling an @effect function", () => {
     const { errors } = expand(`import { pure, effect } from "@typesugar/type-system";
-@effect("io") function log(msg: string) { console.log(msg); }
-@pure function f() { log("x"); return 1; }
+/** @effect("io") */ function log(msg: string) { console.log(msg); }
+/** @pure */ function f() { log("x"); return 1; }
 export { f };
 `);
     expect(errors.join("\n")).toMatch(/@pure function 'f' cannot call .*'log'/);
@@ -135,8 +135,8 @@ export { f };
 
   it("is order-independent (callee declared after the caller)", () => {
     const { errors } = expand(`import { pure, effect } from "@typesugar/type-system";
-@pure function f() { log("x"); return 1; }
-@effect("io") function log(msg: string) { console.log(msg); }
+/** @pure */ function f() { log("x"); return 1; }
+/** @effect("io") */ function log(msg: string) { console.log(msg); }
 export { f };
 `);
     expect(errors.join("\n")).toMatch(/cannot call/);
@@ -144,9 +144,9 @@ export { f };
 
   it("does not match an unrelated method with the same name", () => {
     const { errors } = expand(`import { pure, effect } from "@typesugar/type-system";
-@effect("io") function save() {}
+/** @effect("io") */ function save() {}
 const store = { save: () => 1 };
-@pure function f() { return store.save(); }
+/** @pure */ function f() { return store.save(); }
 export { f };
 `);
     expect(errors).toEqual([]);
@@ -154,8 +154,8 @@ export { f };
 
   it("reports undeclared effects in an @effect caller", () => {
     const { errors } = expand(`import { effect } from "@typesugar/type-system";
-@effect("io") function log(msg: string) { console.log(msg); }
-@effect("async") function g() { log("x"); }
+/** @effect("io") */ function log(msg: string) { console.log(msg); }
+/** @effect("async") */ function g() { log("x"); }
 export { g };
 `);
     expect(errors.join("\n")).toMatch(/not declared in 'g'/);
@@ -174,16 +174,28 @@ export { f };
 `).errors;
 
   it.each([
-    ["an outer variable", "@pure function f() { return ++n; }", /assigns n/],
-    ["through destructuring", "@pure function f() { [n] = [1]; ({ n } = { n: 2 }); }", /assigns n/],
-    ["in a loop header", "@pure function f() { for (n of [1]) {} }", /assigns n/],
-    ["a property", "@pure function f() { state.n = 1; }", /writes to state\.n/],
-    ["an element", "@pure function f() { state.xs[0]++; }", /writes to state\.xs\[0\]/],
-    ["a parameter's property", "@pure function f(o: { a: number }) { o.a = 1; }", /writes to o\.a/],
-    ["delete", "@pure function f(o: { a?: number }) { delete o.a; }", /deletes o\.a/],
-    ["in a nested function", "@pure function f() { return [1].map(() => n++); }", /assigns n/],
-    ["in a parameter default", "@pure function f(a = n++) { return a; }", /assigns n/],
-    ["its own name", "@pure function f() { (f as any) = 1; }", /assigns f/],
+    ["an outer variable", "/** @pure */ function f() { return ++n; }", /assigns n/],
+    [
+      "through destructuring",
+      "/** @pure */ function f() { [n] = [1]; ({ n } = { n: 2 }); }",
+      /assigns n/,
+    ],
+    ["in a loop header", "/** @pure */ function f() { for (n of [1]) {} }", /assigns n/],
+    ["a property", "/** @pure */ function f() { state.n = 1; }", /writes to state\.n/],
+    ["an element", "/** @pure */ function f() { state.xs[0]++; }", /writes to state\.xs\[0\]/],
+    [
+      "a parameter's property",
+      "/** @pure */ function f(o: { a: number }) { o.a = 1; }",
+      /writes to o\.a/,
+    ],
+    ["delete", "/** @pure */ function f(o: { a?: number }) { delete o.a; }", /deletes o\.a/],
+    [
+      "in a nested function",
+      "/** @pure */ function f() { return [1].map(() => n++); }",
+      /assigns n/,
+    ],
+    ["in a parameter default", "/** @pure */ function f(a = n++) { return a; }", /assigns n/],
+    ["its own name", "/** @pure */ function f() { (f as any) = 1; }", /assigns f/],
     ["a const arrow with the tag", "/** @pure */ const f = () => ++n;", /assigns n/],
   ])("reports %s", (_name, source, message) => {
     const errors = errorsOf(source);
@@ -195,7 +207,7 @@ export { f };
 
   it("allows its own variables and parameters", () => {
     expect(
-      errorsOf(`@pure function f(xs: number[], total = 0) {
+      errorsOf(`/** @pure */ function f(xs: number[], total = 0) {
   let n = 0;
   for (const x of xs) { n += x; total++; }
   const bump = () => { n++; };
@@ -208,7 +220,7 @@ export { f };
 
   it("allows writing to the objects it creates and keeps in a const", () => {
     expect(
-      errorsOf(`@pure function f(xs: readonly number[]) {
+      errorsOf(`/** @pure */ function f(xs: readonly number[]) {
   const seen: Record<number, boolean> = {};
   const out: number[] = [];
   const copy = xs.slice().sort();
@@ -264,7 +276,7 @@ export { f };
       "const d = xs.map((x) => [x]); const e = d.concat([xs]).length + d.slice(1).length + d.join().length; const [first] = d.at(0)!; d.pop(); d[0][0] = e + first; return d.includes(xs);",
     ],
   ])("such as %s", (_, body) => {
-    expect(errorsOf(`@pure function f(xs: number[]) { ${body} }`)).toEqual([]);
+    expect(errorsOf(`/** @pure */ function f(xs: number[]) { ${body} }`)).toEqual([]);
   });
 
   it.each([
@@ -356,7 +368,7 @@ export { f };
     ["what a sort returns", "const o = xs.sort(); o[0] = 1;", /writes to o\[0\]/],
     ["a call's result", "const same = (a: number[]) => a; const o = same(xs); o[0] = 1;", /o\[0\]/],
   ])("but not to %s", (_, body, message) => {
-    expect(errorsOf(`@pure function f(xs: number[]) { ${body} }`).join()).toMatch(message);
+    expect(errorsOf(`/** @pure */ function f(xs: number[]) { ${body} }`).join()).toMatch(message);
   });
 
   it("takes the tag on any const as a promise, but not on a let", () => {
@@ -371,8 +383,10 @@ export { f };
     const { code, errors } = expand(`import { pure } from "@typesugar/type-system";
 export class C {
   #n = 1;
-  @pure get n(): number { return this.#n; }
-  @pure get next(): number { return ++this.#n; }
+  /** @pure */
+  get n(): number { return this.#n; }
+  /** @pure */
+  get next(): number { return ++this.#n; }
 }
 `);
     expect(errors).toHaveLength(1);
@@ -390,7 +404,7 @@ export class C {
     ["an object's method", "const o = {\n/** @pure */\nf() { n++; } };"],
     ["an object's getter", "const o = {\n/** @pure */\nget f() { return ++n; } };"],
     ["an object's property", "const o = {\n/** @pure */\nf: (_: number) => ++n };"],
-    ["a method another macro expands", "class C {\n/** @pure */\n@effect() f() { n++; } }"],
+    ["a method another macro expands", "class C {\n/** @pure\n * @effect() */\nf() { n++; } }"],
   ])("is checked as a tag on %s", (_, source) => {
     const errors = errorsOf(source.concat("\nconst f = 0;"));
     expect(errors.filter((e) => /@pure function '#?f' assigns n/.test(e))).toHaveLength(1);
@@ -416,13 +430,13 @@ const f = 0;`)
   });
 
   it("is still an error on anything that is not a function", () => {
-    expect(errorsOf("@pure class f {}").join()).toMatch(/functions, methods, accessors/);
+    expect(errorsOf("/** @pure */ class f {}").join()).toMatch(/functions, methods, accessors/);
   });
 });
 
 describe("TSP-11: @existential codegen", () => {
   const SRC = `import { existential } from "@typesugar/type-system";
-@existential
+/** @existential */
 interface Handler<T> {
   value: T;
   show(v: T): string;

@@ -22,7 +22,7 @@ describe("PEP-052: @derive companion in the same file as its operator use site",
 import "@typesugar/std/syntax/eq/ops";
 import { derive, Eq } from "typesugar";
 
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(public x: number, public y: number) {}
 }
@@ -43,7 +43,7 @@ export const same = p1 === p2;
 import "@typesugar/std/syntax/ord/ops";
 import { derive, Ord } from "typesugar";
 
-@derive(Ord)
+/** @derive(Ord) */
 class Point {
   constructor(public x: number, public y: number) {}
 }
@@ -63,7 +63,7 @@ export const lt = p1 < p2;
     const code = `
 import { derive, Eq } from "typesugar";
 
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(public x: number, public y: number) {}
 }
@@ -83,7 +83,7 @@ export const same = p1 === p2;
 import "@typesugar/std/syntax/eq/ops";
 import { derive, Eq } from "typesugar";
 
-@derive(Eq)
+/** @derive(Eq) */
 class First {
   constructor(public a: number) {}
 }
@@ -92,7 +92,7 @@ declare const f1: First;
 declare const f2: First;
 export const firstSame = f1 === f2;
 
-@derive(Eq)
+/** @derive(Eq) */
 class Second {
   constructor(public b: number) {}
 }

@@ -115,9 +115,9 @@
 // --- Runtime API ---
 export { requires, ensures, old, captureOld, decidable, laws } from "./runtime/api.js";
 export { forall, exists, range, type Range } from "./runtime/quantifiers.js";
-// Runtime stubs for the @invariant / @contract attribute macros (the import
-// survives macro expansion, so the names must exist at runtime).
-export { invariant, contract } from "./runtime/decorators.js";
+// Runtime stub for the @invariant attribute macro (the import survives macro
+// expansion, so the name must exist at runtime).
+export { invariant } from "./runtime/decorators.js";
 
 // --- Configuration ---
 export {
@@ -208,7 +208,6 @@ export {
   type VerifyOptions,
   type LawVerificationResult,
   type VerificationSummary,
-  type LawsDecoratorOptions,
   type LawsOptions,
   type LawsCallOptions,
   // Builder utilities

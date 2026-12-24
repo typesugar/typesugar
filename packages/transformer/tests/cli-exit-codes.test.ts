@@ -281,7 +281,7 @@ describe.skipIf(!hasBuild)("typesugar CLI exit codes", () => {
     const project = makeProject("typesugar-cli-watch-count-", {
       "src/stmt.ts": `import "@typesugar/std/syntax/do";
 export async function go() {
-  let: {
+  seq: {
     a << Promise.resolve(1);
     b << Promise.resolve(2);
   }
@@ -290,7 +290,7 @@ export async function go() {
 `,
       "src/comp.ts": `import "@typesugar/std/syntax/do";
 export const both =
-  let: {
+  seq: {
     a << Promise.resolve(1);
     b << Promise.resolve(nope);
   }
@@ -421,7 +421,7 @@ export function app(x: number): number {
 const fetchUser = (id: number) => Promise.resolve({ id, name: "u" + id });
 const fetchAge = (_n: string) => Promise.resolve(40);
 export const describe = (id: number) =>
-  let: {
+  seq: {
     user << fetchUser(id);
     age << fetchAge(user.${field});
   }

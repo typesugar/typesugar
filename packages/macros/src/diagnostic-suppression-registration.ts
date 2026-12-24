@@ -22,7 +22,6 @@ import {
   createLabelImportRule,
   createExtensionImportRule,
   createMacroCallChainRule,
-  createMacroDecoratorRule,
   createMatchSwitchRule,
   createContractBlockRule,
   createComprehensionBlockRule,
@@ -76,9 +75,6 @@ export function registerAllDiagnosticSuppressionRules(
   if (registerDiagnosticSuppressionRuleOnce(createComprehensionBlockRule())) {
     registered.push("ComprehensionBlock");
   }
-  if (registerDiagnosticSuppressionRuleOnce(createMacroDecoratorRule())) {
-    registered.push("MacroDecorator");
-  }
   if (registerDiagnosticSuppressionRuleOnce(createOperatorOverloadRule())) {
     registered.push("OperatorOverload");
   }
@@ -118,7 +114,6 @@ export const ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES = [
   "MatchSwitch",
   "ContractBlock",
   "ComprehensionBlock",
-  "MacroDecorator",
   "OperatorOverload",
   "RewrittenOperatorResult",
   "TypeRewriteAssignment",

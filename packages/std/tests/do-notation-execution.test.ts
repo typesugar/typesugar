@@ -22,7 +22,7 @@ function run(body: string) {
 
 describe("yield: with an object", () => {
   const block = `export const r =
-let: {
+seq: {
   user << [{ id: 1 }];
   posts << [["a", "b"]];
 }
@@ -51,7 +51,7 @@ let: {
 describe("let: guards (#7)", () => {
   it("filters Array results instead of inserting undefined", () => {
     const r = run(`export const r =
-let: {
+seq: {
   x << [1, 2, 3, 4, 5];
   if (x % 2 === 0) {}
 }
@@ -62,7 +62,7 @@ yield: { x }`);
 
   it("guard before a later bind filters too", () => {
     const r = run(`export const r =
-let: {
+seq: {
   x << [1, 2, 3];
   if (x > 1) {}
   y << [x * 10];
@@ -74,7 +74,7 @@ yield: { y }`);
   it("pythagorean triples (docs example)", () => {
     const r = run(`const n = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 export const r =
-let: {
+seq: {
   a << n;
   b << n;
   c << n;
@@ -91,7 +91,7 @@ yield: { [a, b, c] }`);
     const r = transformAndRun(`import "@typesugar/std/syntax/do";
 declare const p: Promise<number>;
 export const r =
-let: {
+seq: {
   x << p;
   if (x > 1) {}
 }
@@ -103,7 +103,7 @@ yield: { x }`);
 describe("let: without yield: (#8)", () => {
   it("returns the last binding's effect, flattened (Array)", () => {
     const r = run(`export const r =
-let: {
+seq: {
   x << [1, 2];
   y << [x, x * 10];
 }`);
@@ -112,7 +112,7 @@ let: {
 
   it("returns the last binding's effect, flattened (Promise)", async () => {
     const r = run(`export const r =
-let: {
+seq: {
   x << Promise.resolve(10);
   y << Promise.resolve(x * 2);
 }`);
@@ -122,7 +122,7 @@ let: {
   it("steps after the last binding without yield: are an error, not dropped", () => {
     const r = transformAndRun(`import "@typesugar/std/syntax/do";
 export const r =
-let: {
+seq: {
   x << [1, 2];
   if (x > 1) {}
 }`);
@@ -130,16 +130,16 @@ let: {
   });
 });
 
-// Statement position + a sink in yield: the transformer's `const r = let: {...}`
+// Statement position + a sink in yield: the transformer's `const r = seq: {...}`
 // merge path doesn't handle a nested labeled `par:` block (see report).
-describe("nested par: inside let: (#9)", () => {
+describe("nested par: inside seq: (#9)", () => {
   const SINK = `export const out: unknown[] = [];
 const sink = (v: unknown) => { out.push(v); return v; };
 `;
 
   it("Array: cartesian product", () => {
     const r = run(`${SINK}
-let: {
+seq: {
   a << [1, 2];
   par: { b << [10, 20]; c << [100] }
 }
@@ -150,7 +150,7 @@ yield: { sink(a + b + c) }`);
 
   it("Array: par: group followed by another bind", () => {
     const r = run(`${SINK}
-let: {
+seq: {
   z << [0];
   par: { b << [1, 2]; c << [10] }
   d << [z + b + c, -(b + c)]
@@ -162,7 +162,7 @@ yield: { sink(d) }`);
 
   it("Promise: par: group followed by another bind", async () => {
     const r = run(`${SINK}
-let: {
+seq: {
   a << Promise.resolve(1);
   par: { b << Promise.resolve(2); c << Promise.resolve(3) }
   d << Promise.resolve(a + b + c)
@@ -175,7 +175,7 @@ yield: { sink(d * 10) }`);
 
   it("Promise: final par: group with a _ discard", async () => {
     const r = run(`${SINK}
-let: {
+seq: {
   a << Promise.resolve(1);
   par: { _ << Promise.resolve(0); _ << Promise.resolve(0); c << Promise.resolve(3) }
 }
@@ -186,11 +186,11 @@ yield: { sink(a + c) }`);
   });
 });
 
-describe("Iterable / AsyncIterable let: (#10)", () => {
+describe("Iterable / AsyncIterable seq: (#10)", () => {
   it("plain Iterable (Set) works without .flatMap on the receiver", () => {
     const r = run(`const s: Iterable<number> = new Set([1, 2]);
 export const f =
-let: {
+seq: {
   x << s;
   y << s;
 }
@@ -204,7 +204,7 @@ export const r = () => Array.from(f);`);
     const r = run(`async function* gen(): AsyncIterable<number> { yield 1; yield 2; }
 const ai = gen;
 export const r =
-let: {
+seq: {
   x << ai();
 }
 yield: { x + 1 }`);

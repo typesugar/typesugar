@@ -19,7 +19,7 @@ type Newtype<T, Brand extends string> = T & { readonly __brand: Brand };
 type ProductId = Newtype<number, "ProductId">;
 const ProductId = (n: number): ProductId => n as ProductId;
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Money {
   constructor(
     public readonly cents: number,
@@ -27,7 +27,7 @@ class Money {
   ) {}
 }
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Product {
   constructor(
     public readonly id: ProductId,

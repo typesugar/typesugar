@@ -641,11 +641,11 @@ describe("static companion calls on a derived class (docs S#24)", () => {
   });
 });
 
-describe("@deriving is the retired name of @derive", () => {
+describe("@deriving, which was renamed to @derive", () => {
   const deprecation = (r: TransformCodeResult) =>
     r.diagnostics.filter((d) => d.code === 9232).length;
 
-  it("the decorator form derives and warns", () => {
+  it("the decorator is an error, and still derives", () => {
     const r = transformCode(
       [
         `import type { Eq } from "typesugar";`,
@@ -658,7 +658,7 @@ describe("@deriving is the retired name of @derive", () => {
     expect(deprecation(r)).toBe(1);
   });
 
-  it("the JSDoc form derives and warns", () => {
+  it("the tag is an error, and still derives", () => {
     const r = transformCode(
       [
         `import type { Eq } from "typesugar";`,
@@ -671,7 +671,7 @@ describe("@deriving is the retired name of @derive", () => {
     expect(deprecation(r)).toBe(1);
   });
 
-  it("the @derive tag does not warn", () => {
+  it("the @derive tag is no error", () => {
     const r = transformCode(
       [
         `import type { Eq } from "typesugar";`,

@@ -362,7 +362,7 @@ function readContract(program: ts.Program, fn: SummarisedFunction): WrittenContr
   const { body, asteriskToken } = fn;
   // A generator's result is an iterator, and its checks are an error.
   if (!body?.statements.some(ts.isLabeledStatement) || asteriskToken) return undefined;
-  if (!isPlainPlace(fn) || !isOnlyOurs(program, fn)) return undefined;
+  if (!isPlainPlace(fn) || !isOnlyOurs(fn)) return undefined;
   const kindOfLabel = labelKindOf(program, fn);
   if (!kindOfLabel) return undefined;
   const { requires, ensures } = parseContractBlocks(body, undefined, kindOfLabel);
@@ -391,24 +391,9 @@ function labelKindOf(program: ts.Program, fn: SummarisedFunction): ContractLabel
     scope.getDefinedTypeclasses(file.fileName).size > 0;
   // `ts-no-typesugar`, `"use no typesugar"`: something in the file is not expanded.
   if (operatorsMayDispatch || /\bno[- ]typesugar\b/.test(file.text)) return undefined;
-  return blockKindsIn(program.getTypeChecker(), fn, (label) =>
-    scope.getLabelBinding(file.fileName, label)
-  );
-}
-
-/**
- * Which labels in `fn` are contract blocks: those the file imports from
- * contracts, and in a function with `@contract` those of the plain names.
- */
-export function blockKindsIn(
-  checker: ts.TypeChecker,
-  fn: ts.FunctionLikeDeclaration,
-  labelBinding: Parameters<typeof contractLabelKindIn>[0]["labelBinding"]
-): ContractLabelKind {
-  const body = fn.body && ts.isBlock(fn.body) ? fn.body : undefined;
-  const labelKind = contractLabelKindIn({ labelBinding }, body);
-  const isDecorated = decoratorsOf(fn).some((d) => isExport(checker, d, CONTRACT));
-  return (label) => (isDecorated || labelBinding(label) ? labelKind(label) : undefined);
+  return contractLabelKindIn({
+    labelBinding: (label) => scope.getLabelBinding(file.fileName, label),
+  });
 }
 
 /** `written`, a condition of a function with `parameters`, as a caller can read it. */
@@ -593,12 +578,11 @@ function nameOf(fn: SummarisedFunction): string {
 }
 
 // ---------------------------------------------------------------------------
-// Which functions `@contract` expands, and nothing else changes
+// Which functions the contract macro expands, and nothing else changes
 // ---------------------------------------------------------------------------
 
-const CONTRACT = { module: "@typesugar/contracts", name: "contract" };
 const OLD = { module: "@typesugar/contracts", name: "old" };
-const PURE = { module: "@typesugar/type-system", name: "pure" };
+const PURE = "pure";
 
 /**
  * A function of a module, or a static method of a class of one. One declared
@@ -620,19 +604,13 @@ function isPlainPlace(fn: SummarisedFunction): boolean {
   return !of.members.some(mayRedefine);
 }
 
-/** Does no decorator or macro but contracts' own, and `@pure`, get to replace the function? */
-function isOnlyOurs(program: ts.Program, fn: SummarisedFunction): boolean {
-  const checker = program.getTypeChecker();
+/** Does no decorator or macro but `@pure` get to replace the function? */
+function isOnlyOurs(fn: SummarisedFunction): boolean {
   const holders: readonly ts.HasJSDoc[] = ts.isClassDeclaration(fn.parent) ? [fn, fn.parent] : [fn];
-  return holders.every(
-    (node) =>
-      decoratorsOf(node).every(
-        (d) => node === fn && (isExport(checker, d, CONTRACT) || isExport(checker, d, PURE))
-      ) && !hasOtherMacroTag(node)
-  );
+  return holders.every((node) => decoratorsOf(node).length === 0 && !hasOtherMacroTag(node));
 }
 
-/** Does a JSDoc tag on `node` run a macro that is not contracts' own or `@pure`? */
+/** Does a JSDoc tag on `node` run a macro that is not `@pure`? */
 function hasOtherMacroTag(node: ts.Node): boolean {
   // By name, as the transformer finds the macro a tag runs (CLAUDE.md's list).
   return ts
@@ -641,9 +619,7 @@ function hasOtherMacroTag(node: ts.Node): boolean {
       globalRegistry
         .getCandidates(tag.tagName.text, "attribute")
         .some(
-          (m) =>
-            ![CONTRACT, PURE].some((ours) => m.name === ours.name) ||
-            (m.module !== undefined && !m.module.startsWith("@typesugar/"))
+          (m) => m.name !== PURE || (m.module !== undefined && !m.module.startsWith("@typesugar/"))
         )
     );
 }
@@ -656,7 +632,6 @@ export function mayBeRewritten(checker: ts.TypeChecker, node: ts.Node): boolean 
   return (
     hasOtherMacroTag(node) ||
     decoratorsOf(node).some((d) => {
-      if ([CONTRACT, PURE].some((ours) => isExport(checker, d, ours))) return false;
       const callee = ts.isCallExpression(d.expression) ? d.expression.expression : d.expression;
       const name =
         declaredExportOf(checker, callee)?.name ??
@@ -674,11 +649,9 @@ function decoratorsOf(node: ts.Node): readonly ts.Decorator[] {
 
 function isExport(
   checker: ts.TypeChecker,
-  node: ts.Decorator | ts.Expression,
+  expression: ts.Expression,
   { module, name }: { module: string; name: string }
 ): boolean {
-  let expression = ts.isDecorator(node) ? node.expression : node;
-  if (ts.isDecorator(node) && ts.isCallExpression(expression)) expression = expression.expression;
   const target = declaredExportOf(checker, expression);
   return target?.module === module && target.name === name;
 }

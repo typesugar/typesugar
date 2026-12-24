@@ -588,7 +588,7 @@ describe("docs/guides/derive.md examples", () => {
     const t = transformAll({
       "people.ts": `import { derive, summon, Eq, Clone } from "typesugar";
 
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class Address {
   constructor(
     public city: string,
@@ -596,7 +596,7 @@ class Address {
   ) {}
 }
 
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class Person {
   constructor(
     public name: string,
@@ -691,7 +691,7 @@ export const subXsShared = sc.xs === s.xs;
     const t = transformAll({
       "priv.ts": `import { derive, Clone } from "typesugar";
 
-@derive(Clone)
+/** @derive(Clone) */
 export class Counter {
   #n = 0;
   constructor(public label: string) {}
@@ -709,7 +709,7 @@ export class Counter {
     const t = transformAll({
       "builtin.ts": `import { derive, Clone } from "typesugar";
 
-@derive(Clone)
+/** @derive(Clone) */
 export class Registry extends Map<string, number> {
   constructor(public name: string) { super(); }
 }

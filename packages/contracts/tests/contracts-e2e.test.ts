@@ -256,19 +256,17 @@ export class Bad { size = 0; }
     expect(() => new Bad()).toThrow("size must be positive");
   });
 
-  it("a @contract method of an @invariant class keeps its requires:/ensures: and old()", () => {
+  it("a method of an @invariant class keeps its requires:/ensures: and old()", () => {
     // Before: @invariant wrapped each method body in try/finally first, so the
     // method's `ensures:` block was no longer a top-level statement when
-    // @contract expanded it, and old() in it was "old() can only be used
+    // its contract was expanded, and old() in it was "old() can only be used
     // inside an ensures: block" (contracts-example.ts, BankAccount).
-    for (const decorated of ["@contract", ""]) {
-      const r = transform(`
+    const r = transform(`
 import "@typesugar/contracts/syntax";
-import { contract, invariant, old } from "@typesugar/contracts";
+import { invariant, old } from "@typesugar/contracts";
 @invariant((self) => self.balance >= 0, "Balance must be non-negative")
 export class Account {
   balance = 0;
-  ${decorated}
   deposit(amount: number): void {
     requires: {
       (amount > 0, "amount must be positive");
@@ -278,14 +276,12 @@ export class Account {
     }
     this.balance += amount;
   }
-  ${decorated}
   withdraw(amount: number): void {
     ensures: {
       this.balance === old(this.balance) - amount;
     }
     this.balance -= amount;
   }
-  ${decorated}
   buggyDeposit(amount: number): void {
     ensures: {
       this.balance === old(this.balance) + amount;
@@ -294,15 +290,14 @@ export class Account {
   }
 }
 `);
-      expect(errorsOf(r), decorated).toEqual([]);
-      const { Account } = load(r.code);
-      const a = new Account();
-      a.deposit(10);
-      expect(a.balance, decorated).toBe(10);
-      expect(() => a.deposit(-1), decorated).toThrow("amount must be positive");
-      expect(() => a.buggyDeposit(1), decorated).toThrow(contracts.PostconditionError);
-      expect(() => new Account().withdraw(5), decorated).toThrow(contracts.InvariantError);
-    }
+    expect(errorsOf(r)).toEqual([]);
+    const { Account } = load(r.code);
+    const a = new Account();
+    a.deposit(10);
+    expect(a.balance).toBe(10);
+    expect(() => a.deposit(-1)).toThrow("amount must be positive");
+    expect(() => a.buggyDeposit(1)).toThrow(contracts.PostconditionError);
+    expect(() => new Account().withdraw(5)).toThrow(contracts.InvariantError);
   });
 
   it("checks construction of a derived class without its own constructor", () => {
@@ -375,37 +370,6 @@ export function f(x: number): number { requires: { x > 0; } return x; }
 `);
     expect(r.code).not.toContain("PreconditionError");
     expect(load(r.code).f(-1)).toBe(-1);
-  });
-});
-
-describe("#23 @laws property-test codegen (ts.factory)", () => {
-  it("generates runnable describe/it law checks", () => {
-    const r = transform(`
-import { laws } from "@typesugar/contracts";
-const arb = { arbitrary: () => Math.floor(Math.random() * 10) };
-function addLaws(m: { add(a: number, b: number): number }) {
-  return [{ name: "commutative", arity: 2, check: (a: number, b: number) => m.add(a, b) === m.add(b, a) }];
-}
-@laws(addLaws, { mode: "property-test", arbitrary: arb, iterations: 20 })
-export class Adder { static add(a: number, b: number) { return a + b; } }
-`);
-    expect(errorsOf(r)).toEqual([]);
-    // Run the generated describe/it with tiny stand-ins.
-    const ran: string[] = [];
-    const g = globalThis as Record<string, unknown>;
-    const saved = { describe: g.describe, it: g.it };
-    g.describe = (_name: string, fn: () => void) => fn();
-    g.it = (name: string, fn: () => void) => {
-      ran.push(name);
-      fn();
-    };
-    try {
-      load(r.code);
-    } finally {
-      g.describe = saved.describe;
-      g.it = saved.it;
-    }
-    expect(ran).toEqual(["satisfies commutative"]);
   });
 });
 

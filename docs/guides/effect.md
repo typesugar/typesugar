@@ -200,15 +200,7 @@ The layer is built on `HttpClient.Tag`, the tag in the namespace `@service` gene
 
 What a layer provides and requires is read from its type arguments, and services are matched through the type checker, by the declaration each name resolves to. A renamed import names the same service; two unrelated `Database` interfaces in different modules are two services, and each layer provides only its own.
 
-A decorator on the `const` makes the same layer, and the two mix in one graph. TypeScript allows no
-decorator on a `const`, so write the call:
-
-<!-- retired-form: the one place that shows how @layer maps to the call -->
-
-```typescript
-@layer(UserRepo, { requires: [Database] })
-const userRepoLive = impl; // const userRepoLive = layer<UserRepo, [Database]>(impl);
-```
+The decorator `@layer(…)` was removed ([TS9232](/errors/TS9232)): TypeScript allows no decorator on a `const`.
 
 Two tags are two services, even when they share a type: with `GenericTag<Pool>("Primary")` and
 `GenericTag<Pool>("Replica")`, name the tag: `[typeof Primary]`, `resolveLayer<typeof Primary>()`.

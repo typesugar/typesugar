@@ -502,7 +502,7 @@ function generateAccessorNamespace(
  * Transforms an interface into an Effect Context.Tag service with:
  * - A Context.Tag class for dependency injection
  * - A namespace with accessor functions for each method (and `Tag`, which
- *   `@layer(Service)` uses, so a renamed import of the interface still works)
+ *   `layer<Service>(…)` uses, so a renamed import of the interface still works)
  */
 export const serviceAttribute: AttributeMacro = defineAttributeMacro({
   name: "service",
@@ -534,7 +534,7 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
       );
     }
 
-    // Nothing is registered: `@layer` and `resolveLayer` find this service
+    // Nothing is registered: `layer` and `resolveLayer` find this service
     // from the interface declaration itself, through the checker
     // (service-layer-index.ts), whichever file is transformed first.
     //

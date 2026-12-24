@@ -1,7 +1,7 @@
 /**
  * Tests for JSDoc-based macro syntax.
  *
- * Verifies that JSDoc tags (@typeclass, @impl, @deriving, @op) produce
+ * Verifies that JSDoc tags (@typeclass, @impl, @derive, @op) produce
  * equivalent results to the traditional decorator/expression syntax.
  *
  * JSDoc syntax is the preferred, preprocessor-free approach introduced
@@ -286,49 +286,17 @@ const arrayNumEq: MyEq<Array<number>> = {
     expect(result.code).not.toContain("registerInstance");
     expect(result.code).toContain("arrayNumEq");
   });
-
-  it("@impl and @instance alias both produce consistent output", () => {
-    // Test @impl form (exported to ensure registration)
-    const implCode = `
-/** @typeclass */
-export interface ImplTC<A> { method(a: A): A; }
-
-/** @impl ImplTC<string> */
-const implTcString: ImplTC<string> = { method: (a) => a };
-    `.trim();
-
-    // Test @instance form (deprecated alias)
-    const instanceCode = `
-/** @typeclass */
-export interface InstTC<A> { method(a: A): A; }
-
-/** @instance InstTC<string> */
-const instTcString: InstTC<string> = { method: (a) => a };
-    `.trim();
-
-    // Both forms should produce output
-    const implResult = transformCode(implCode, { fileName: "impl-test.ts" });
-    const instanceResult = transformCode(instanceCode, { fileName: "instance-test.ts" });
-
-    // Both should transform successfully
-    expect(implResult.changed).toBe(true);
-    expect(instanceResult.changed).toBe(true);
-
-    // No runtime registration — compile-time only
-    expect(implResult.code).not.toContain("registerInstance");
-    expect(instanceResult.code).not.toContain("registerInstance");
-  });
 });
 
 // ============================================================================
-// @deriving JSDoc tag
+// @derive JSDoc tag
 // ============================================================================
 
-describe("@deriving JSDoc tag", () => {
-  it("generates derived instances from @deriving tag", () => {
+describe("@derive JSDoc tag", () => {
+  it("generates derived instances from @derive tag", () => {
     const code = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 interface SimplePoint { x: number; y: number; }
     `.trim();
 
@@ -338,13 +306,13 @@ interface SimplePoint { x: number; y: number; }
     expect(result.changed).toBe(true);
   });
 
-  it("handles multiple derives in @deriving tag", () => {
+  it("handles multiple derives in @derive tag", () => {
     // Not `Range`: that merges with the DOM's global Range, whose fields
     // have no Eq/Ord, so both derives failed (hidden while every file was
     // reprinted and so counted as changed).
     const code = `
 import type { Eq, Ord } from "typesugar";
-/** @deriving Eq, Ord */
+/** @derive Eq, Ord */
 interface Span { start: number; end: number; }
     `.trim();
 
@@ -356,10 +324,10 @@ interface Span { start: number; end: number; }
     expect(result.code).toContain("Ord");
   });
 
-  it("@deriving on type alias works", () => {
+  it("@derive on type alias works", () => {
     const code = `
 import type { Debug } from "typesugar";
-/** @deriving Debug */
+/** @derive Debug */
 type Color = { r: number; g: number; b: number; };
     `.trim();
 
@@ -396,10 +364,10 @@ export interface JsDocEq<A> {
     expect(jsdocResult.code).not.toContain("registerInstance");
   });
 
-  it("@deriving JSDoc generates derived instances", () => {
+  it("@derive JSDoc generates derived instances", () => {
     const jsdocCode = `
 import type { Eq } from "typesugar";
-/** @deriving Eq */
+/** @derive Eq */
 interface JsDocPoint { x: number; y: number; }
     `.trim();
 
@@ -474,15 +442,15 @@ export interface MyShow<A> {
     expect(result.code).toContain("const MyShow");
   });
 
-  it("handles empty @deriving tag gracefully", () => {
+  it("handles empty @derive tag gracefully", () => {
     const code = `
-/** @deriving */
+/** @derive */
 interface Empty { value: number; }
     `.trim();
 
     const result = transformCode(code, { fileName: "empty-deriving.ts" });
 
-    // Empty @deriving should not generate derived code
+    // Empty @derive should not generate derived code
     // Note: changed may be true due to formatting
     expect(result.code).not.toContain("eqEmpty");
     expect(result.code).not.toContain("ordEmpty");

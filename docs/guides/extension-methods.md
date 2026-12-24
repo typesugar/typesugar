@@ -500,29 +500,11 @@ parameter instead (`S: Show<T> = implicit()`; see [Generic Functions](./typeclas
 Use `extend()` when you want the typeclass dispatch to be explicit at the call site, for example
 in documentation or teaching.
 
-## Older Spellings
+## Removed Spellings
 
-These still work, with a warning. New code uses the import, or `/** @extension */`, and
-`typesugar fix --code TS9232` rewrites what it can ([TS9232](../errors/TS9232.md)).
-
-<!-- retired-form: this section documents the older spellings -->
-
-```typescript
-"use extension"; // the first statement of a file
-
-import { registerExtensions, registerExtension } from "typesugar";
-
-registerExtensions("number", MathExt);
-registerExtension("string", myStringFunction);
-```
-
-- `"use extension"` does nothing: a consumer's import enables the method syntax with or without it.
-- `registerExtensions()` and `registerExtension()` work in the file that calls them only. Put `/** @extension */` on
-  the declaration instead. They are typesugar's macros only when imported from typesugar (a renamed import works);
-  another library's function of the same name is an ordinary call. The object or function must be declared in that
-  file. The type-name string is not used: the first parameter's type decides which receivers each function serves.
-  Another file that wants `MathExt`'s members as methods imports it with `/** @extension */` on the import
-  ([Extension Objects](#extension-objects)).
+`"use extension"`, `registerExtension()` and `registerExtensions()` were removed
+([TS9232](../errors/TS9232.md)). Import the function, or put `/** @extension */` on the declaration or on the import of
+an [extension object](#extension-objects).
 
 ## Best Practices
 

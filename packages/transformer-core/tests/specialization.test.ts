@@ -347,16 +347,7 @@ describe("hasImplAnnotation", () => {
     expect(hasImplAnnotation(decl)).toBe(true);
   });
 
-  it("detects /** @instance */ alias on a variable declaration", () => {
-    const { sourceFile } = createProgramFromSource(
-      `/** @instance Show<number> */ const showN = { show: (n: number) => String(n) };`
-    );
-    const varStmt = sourceFile.statements[0] as ts.VariableStatement;
-    const decl = varStmt.declarationList.declarations[0];
-    expect(hasImplAnnotation(decl)).toBe(true);
-  });
-
-  it("returns false when no @impl/@instance tag is present", () => {
+  it("returns false when no @impl tag is present", () => {
     const { sourceFile } = createProgramFromSource(`const x = { eq: () => true };`);
     const varStmt = sourceFile.statements[0] as ts.VariableStatement;
     const decl = varStmt.declarationList.declarations[0];

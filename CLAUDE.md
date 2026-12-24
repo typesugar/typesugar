@@ -58,7 +58,7 @@ PEP for migration):
   `@contractEnsures` tags (`callee-summary.ts`). The text lives in a comment, so the checker hands it
   over only as text (`ts.getTextOfJSDocComment`); there is no AST to receive
   and keep, and a `.d.ts` has no function body to read a condition from
-  instead. The first is user-written source; the second `@contract` prints
+  instead. The first is user-written source; the second the contract macro prints
   from an AST. They only become facts, or errors about a call that breaks a condition: no code is
   generated from them. The one
   rewrite before parsing, `${N}` → a placeholder identifier for a refinement's
@@ -280,7 +280,7 @@ JSDoc tags matched by bare name, for a stated reason:
   They are read only from the declaration of a type that carries `Refined`'s brand, and
   only at a real tag position (`isJSDocTagAtLineStart`).
 - `@contractRequires`, `@contractEnsures` and `@contractStatus` on a function or static method
-  in a `.d.ts` (`contracts/src/prover/callee-summary.ts`): what `@contract` leaves behind of its
+  in a `.d.ts` (`contracts/src/prover/callee-summary.ts`): what the contract macro leaves behind of its
   `requires:` and `ensures:` blocks, for the reason above. Read only from the declaration a call's callee
   resolves to, and only at a real tag position. The names are ours alone (`@ensures` is not).
 - Any tag that is the name of a registered attribute macro, on a function whose summary is

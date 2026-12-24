@@ -279,7 +279,6 @@ export type {
   EqF,
   Arbitrary,
   LawVerificationResult,
-  VerifyLawsOptions,
 } from "./laws/index.js";
 export {
   eqLaws,

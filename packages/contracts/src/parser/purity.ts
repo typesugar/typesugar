@@ -6,9 +6,7 @@
  * (`next() > 0` says nothing about the next `next()`). So a condition may read
  * and compute, and call only what is known to have no effects:
  *
- * - a function or method declared `@pure`: the decorator from
- *   `@typesugar/type-system`, or the `@pure` JSDoc tag, which is what the
- *   decorator leaves in a published `.d.ts`;
+ * - a function or method declared `@pure`, with the JSDoc tag;
  * - a built-in on the list in `pure-builtins.ts`, resolved to its declaration
  *   in TypeScript's lib files;
  * - `old` and `comptime`, by the package that declares them.
@@ -189,27 +187,14 @@ function inProgram(call: ts.CallExpression): ts.CallExpression | undefined {
     : undefined;
 }
 
-const TYPE_SYSTEM = "@typesugar/type-system";
-
-/** Is `declaration` marked `@pure` (type-system's decorator, or the JSDoc tag)? */
-function isDeclaredPure(checker: ts.TypeChecker, declaration: ts.Declaration): boolean {
-  if (hasJsDocTag(declaration, "pure")) {
-    // On a `let` it says nothing about what the variable holds by now. (The
-    // function it starts with has the variable's tags too.)
-    let holder: ts.Node = declaration;
-    while (ts.isExpression(holder)) holder = holder.parent;
-    return !ts.isVariableDeclaration(holder) || isConstVariable(holder);
-  }
-  const modifiers = (declaration as { modifiers?: ts.NodeArray<ts.ModifierLike> }).modifiers;
-  return (modifiers ?? []).some((m) => {
-    if (!ts.isDecorator(m)) return false;
-    const callee = ts.isCallExpression(m.expression) ? m.expression.expression : m.expression;
-    // The transformer expands a decorator written as a plain name only, so
-    // `@ns.pure` is neither checked nor left in the `.d.ts`: not a mark.
-    if (!ts.isIdentifier(callee)) return false;
-    const target = declaredExportOf(checker, callee);
-    return target?.module === TYPE_SYSTEM && target.name === "pure";
-  });
+/** Is `declaration` marked `@pure`? */
+function isDeclaredPure(declaration: ts.Declaration): boolean {
+  if (!hasJsDocTag(declaration, "pure")) return false;
+  // On a `let` it says nothing about what the variable holds by now. (The
+  // function it starts with has the variable's tags too.)
+  let holder: ts.Node = declaration;
+  while (ts.isExpression(holder)) holder = holder.parent;
+  return !ts.isVariableDeclaration(holder) || isConstVariable(holder);
 }
 
 function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subject): Resolver {
@@ -218,7 +203,7 @@ function checkerResolver(program: ts.Program, condition: ts.Node, subject?: Subj
   const isLib = (d: ts.Declaration) => program.isSourceFileDefaultLibrary(d.getSourceFile());
   /** Not for a lib's own. The mark is no part of the type, so the condition's file has to say it read it. */
   const isMarkedPure = (d: ts.Declaration): boolean => {
-    const isPure = isDeclaredPure(checker, d);
+    const isPure = isDeclaredPure(d);
     recordCrossFileRead(program, d.getSourceFile(), isPure ? "used" : "seen");
     return isPure;
   };

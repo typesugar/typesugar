@@ -1,5 +1,5 @@
 /**
- * TS9232 for a decorator whose macro is written as a JSDoc tag: one warning and
+ * TS9232 for a decorator whose macro is written as a JSDoc tag: one error and
  * one fix for each declaration, and the tag compiles to the same code.
  */
 import { describe, expect, it } from "vitest";
@@ -12,7 +12,7 @@ const check = (code: string, messages: string[], expected: string) =>
 const EQ = `import { derive } from "typesugar";\nimport { Eq, Ord } from "@typesugar/std";\n`;
 const P = "export class P { constructor(public x: number) {} }\n";
 const retired = (name: string, tag: string) =>
-  `\`@${name}\` as a decorator is a retired form: write \`/** ${tag} */\``;
+  `\`@${name}\` as a decorator was removed: write \`/** ${tag} */\``;
 const DERIVE = retired("derive", "@derive(Eq)");
 
 describe("a decorator that has a tag", () => {
@@ -90,7 +90,7 @@ describe("a decorator that has a tag", () => {
   it("is left where its macro has a tag, which is ignored until the decorator goes", () => {
     const at = (tag: string) =>
       `import { reflect } from "typesugar";\n/** ${tag} */\n@reflect\n${P}`;
-    const message = "`@reflect` as a decorator is a retired form: write a JSDoc tag";
+    const message = "`@reflect` as a decorator was removed: write a JSDoc tag";
     for (const tag of ["@reflect so that the form can list its fields", "@reflect"]) {
       expect(unfixed(at(tag), message)).toMatch(/^The comment has a `@reflect` tag, which counts/);
     }
@@ -132,7 +132,7 @@ describe("a decorator that has a tag", () => {
 
 describe("arguments", () => {
   const ONLY_LITERALS = "A tag can hold only names and literals.";
-  const IMPL = "`@impl` as a decorator is a retired form: write a JSDoc tag";
+  const IMPL = "`@impl` as a decorator was removed: write a JSDoc tag";
   const TC = `import { impl, typeclass } from "@typesugar/typeclass";\n/** @typeclass */\nexport interface Show<A> { show(a: A): string }\n`;
   const show = `export const showNumber: Show<number> = { show: String };\n`;
   it.each([`@impl("Show<number>")`, `@impl()`])("of %s", (written) => {
@@ -191,7 +191,7 @@ describe("arguments", () => {
     expect(
       unfixed(
         `import { cfgAttr } from "typesugar";\nconst on = "debug";\n@cfgAttr(on)\nexport function f(): number { return 1; }\n`,
-        "`@cfgAttr` as a decorator is a retired form: write a JSDoc tag"
+        "`@cfgAttr` as a decorator was removed: write a JSDoc tag"
       )
     ).toBe(ONLY_LITERALS);
   });
@@ -206,7 +206,7 @@ describe("arguments", () => {
     expect(
       unfixed(
         `import { derive } from "typesugar";\n@derive(Eq)\n${P}`,
-        "`@derive` as a decorator is a retired form: write a JSDoc tag"
+        "`@derive` as a decorator was removed: write a JSDoc tag"
       )
     ).toBe("Import Eq in this file: a tag derives only what the file imports.");
   });
@@ -217,7 +217,7 @@ describe("the fields of a codec", () => {
   const SINCE = retired("since", "@since(2)");
 
   it("have the tags of their decorators", () => {
-    check(
+    const { messages, text } = fixed(
       `${CODEC}@codec(2)
 export class User {
   /** Mail. */
@@ -225,8 +225,14 @@ export class User {
   @renamed(2, "nick")
   name!: string;
 }
-`,
-      [SINCE, retired("renamed", '@renamed(2, "nick")'), retired("codec", "@codec(2)")],
+`
+    );
+    expect(messages).toEqual([
+      SINCE,
+      retired("renamed", '@renamed(2, "nick")'),
+      retired("codec", "@codec(2)"),
+    ]);
+    expect(text).toBe(
       `${CODEC}/** @codec(2) */
 export class User {
   /**
@@ -240,6 +246,7 @@ export class User {
 }
 `
     );
+    expect(transform(text)).toMatchObject({ retired: [], others: [] });
   });
 
   it("are reported once when two classes have them", () => {
@@ -253,18 +260,10 @@ export class User {
     expect(all.map((d) => d.data!.message)).toEqual([SINCE]);
   });
 
-  it("are left alone while one of them is wrong", () => {
-    const { retired: all, others } = transform(
-      `${CODEC}/** @codec(2) */\nexport class User {\n  @since("2") email!: string;\n}\n`
-    );
-    expect(all).toEqual([]);
-    expect(others).toEqual(["[typesugar] @since(version) requires a numeric literal version"]);
-  });
-
   it("keep a default that isn't a literal, and the fix writes the others", () => {
     const fields = (since: string) =>
       `${CODEC}const NONE = "none";\n/** @codec(2) */\nexport class User {\n  ${since} email!: string;\n}\n`;
-    const DEFAULT = "`@defaultValue` as a decorator is a retired form: write a JSDoc tag";
+    const DEFAULT = "`@defaultValue` as a decorator was removed: write a JSDoc tag";
     const { messages, text } = fixed(fields("@since(2) @defaultValue(NONE)"));
     expect(messages).toEqual([SINCE, DEFAULT]);
     expect(text).toBe(fields("/** @since(2) */\n  @defaultValue(NONE)"));
@@ -301,7 +300,7 @@ it("no fix for a member that a field without a semicolon would go on in", () => 
   expect(fixed(at(";", "[y](): number { return 1; }")).text).toContain('/** @effect("io") */');
 });
 
-describe("no warning", () => {
+describe("no error", () => {
   it.each([
     ["on a class expression, which has no JSDoc", `export const A = @derive(Eq) class { x = 1; };`],
     [

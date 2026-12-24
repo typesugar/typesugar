@@ -258,13 +258,13 @@ export const r2 = (5).show();
   });
 });
 
-describe("audit F19: the documented bare `/** @instance */` form", () => {
+describe("audit F19: the documented bare `/** @impl */` form", () => {
   // Tracked: audit/FABLE-AUDIT-2026-11.md F19 (PEP-052 design example vs @impl macro)
-  it("transforming a file that declares a bare @instance must not error", () => {
+  it("transforming a file that declares a bare @impl must not error", () => {
     const result = transformOne(`
 ${EQ_TYPECLASS}
 export interface Point { x: number; }
-/** @instance */
+/** @impl */
 export const eqPoint: Eq<Point> = { equals: (a, b) => a.x === b.x, notEquals: (a, b) => a.x !== b.x };
 `);
     expect(errors(result)).toEqual([]);

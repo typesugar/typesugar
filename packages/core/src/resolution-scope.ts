@@ -38,7 +38,7 @@ import {
  * - `derive`: `@derive(...)`, as a decorator or a JSDoc tag;
  * - `extensions`: extension methods and typeclass method sugar (`a.equals(b)`);
  * - `typeclasses`: the macros that declare `optOutFeature: "typeclasses"`
- *   (`@typeclass`, `@impl`/`@instance`, `summon`, `summonAll`);
+ *   (`@typeclass`, `@impl`, `summon`, `summonAll`);
  * - `operators`: typeclass operator rewriting (`a === b` → `eq.equals(a, b)`).
  */
 export type OptOutFeature = "macros" | "derive" | "extensions" | "typeclasses" | "operators";
@@ -86,8 +86,6 @@ export interface FileResolutionScope {
   optedOut: boolean;
   /** Specific features opted out of */
   optedOutFeatures: Set<OptOutFeature>;
-  /** Whether this file has a "use extension" directive */
-  hasUseExtension: boolean;
   /**
    * Typeclasses whose OPERATOR syntax (tier 3) is activated in this file, via a
    * side-effect import of a module carrying a `@syntax-operators <TC>` marker
@@ -135,7 +133,6 @@ export class ResolutionScopeTracker {
         definedTypeclasses: new TypeclassRefSet(),
         optedOut: false,
         optedOutFeatures: new Set(),
-        hasUseExtension: false,
         activatedOperatorSyntax: new TypeclassRefSet(),
         activatedMethodSyntax: new TypeclassRefSet(),
         unresolvedSyntaxMarkers: [],
@@ -264,23 +261,6 @@ export class ResolutionScopeTracker {
   isFeatureOptedOut(fileName: string, feature: OptOutFeature): boolean {
     const scope = this.getScope(fileName);
     return scope.optedOut || scope.optedOutFeatures.has(feature);
-  }
-
-  /**
-   * Set whether a file has "use extension" directive.
-   * When set, all exports from this file are treated as extension methods.
-   */
-  setHasUseExtension(fileName: string, hasUseExtension: boolean): void {
-    const scope = this.getScope(fileName);
-    scope.hasUseExtension = hasUseExtension;
-  }
-
-  /**
-   * Check if a file has "use extension" directive.
-   */
-  hasUseExtension(fileName: string): boolean {
-    const scope = this.getScope(fileName);
-    return scope.hasUseExtension;
   }
 
   /**
@@ -520,11 +500,6 @@ export function scanImportsForScope(
           if (isOptOutFeature(feature)) {
             tracker.addOptedOutFeature(fileName, feature);
           }
-        }
-
-        // "use extension" directive - marks all exports as extension methods
-        if (text === "use extension") {
-          tracker.setHasUseExtension(fileName, true);
         }
       }
     }

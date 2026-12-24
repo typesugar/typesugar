@@ -5,7 +5,7 @@
  * definitions and the macro-authoring helpers are in @typesugar/macros itself.
  * It provides:
  * - @typeclass for defining typeclass interfaces
- * - @impl for providing instances (`@instance` is a deprecated alias)
+ * - @impl for providing instances
  * - @derive for derivation
  * - summon<T>() for compile-time instance resolution
  * - derived<T>() to declare a derived instance for a type you don't own

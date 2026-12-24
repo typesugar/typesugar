@@ -1,8 +1,8 @@
 /**
- * `@service` / `@layer` are found by declaration identity, not by name.
+ * `@service` and `layer<…>(…)` are found by declaration identity, not by name.
  *
  * - Two modules that each declare an `@service Database` with its own
- *   `@layer` never collide: `resolveLayer<R>()` and `layerMake<R>()` pick the
+ *   `layer` never collide: `resolveLayer<R>()` and `layerMake<R>()` pick the
  *   layer of the `Database` the consumer actually names.
  * - A renamed import of a service (`Database as Db`), of a layer
  *   (`databaseLive as dbA`) and of the `layer` decorator itself
@@ -35,35 +35,33 @@ function databaseModule(tag: string): string {
   return `import { Effect } from "effect";
 import { service, layer } from "@typesugar/effect";
 
-@service
+/** @service */
 export interface Database {
   query(sql: string): Effect.Effect<string>;
 }
 
-@layer(Database)
-export const databaseLive = {
+export const databaseLive = layer<Database>({
   query: (sql: string) => Effect.succeed("${tag}:" + sql),
-};
+});
 `;
 }
 
 const FILES: Record<string, string> = {
   "src/a/db.ts": databaseModule("a"),
   "src/b/db.ts": databaseModule("b"),
-  // a's Database through a renamed import; the layer decorator renamed too.
+  // a's Database through a renamed import; `layer` renamed too.
   "src/repo.ts": `import { Effect } from "effect";
 import { service, layer as provide } from "@typesugar/effect";
 import { Database as Db } from "./a/db.js";
 
-@service
+/** @service */
 export interface UserRepo {
   find(id: string): Effect.Effect<string>;
 }
 
-@provide(UserRepo, { requires: [Db] })
-export const userRepoLive = Effect.gen(function* () {
+export const userRepoLive = provide<UserRepo, [Db]>(Effect.gen(function* () {
   const db = yield* Db.Tag;
-  return { find: (id: string) => db.query("user " + id) };
+  return { find: (id: string) => db.query("user " + id) });
 });
 `,
   "src/app.ts": `import { Effect } from "effect";
@@ -200,7 +198,7 @@ const ORDERS: Array<[string, string[]]> = [
   ["interleaved", ["src/repo.ts", "src/app.ts", "src/b/db.ts", "src/a/db.ts"]],
 ];
 
-describe("@service / @layer are resolved by declaration identity", () => {
+describe("@service and layer are resolved by declaration identity", () => {
   let inEachOrder: Record<string, Output>[] | undefined;
   const outputsOf = (i: number): Record<string, Output> =>
     (inEachOrder ??= transformInOrders(ORDERS.map(([, order]) => order)))[i];
@@ -374,15 +372,14 @@ function databaseWith(importLine: string, tag = "a"): string {
   return `import { Effect } from "effect";
 ${importLine}
 
-@service
+/** @service */
 export interface Database {
   query(sql: string): Effect.Effect<string>;
 }
 
-@layer(Database)
-export const databaseLive = {
+export const databaseLive = layer<Database>({
   query: (sql: string) => Effect.succeed("${tag}:" + sql),
-};
+});
 `;
 }
 
@@ -403,11 +400,13 @@ function expectRuns(files: Record<string, string>, expected = "a:x"): Record<str
   return outputs;
 }
 
-describe("the @service / @layer decorators are resolved through the checker", () => {
+describe("@service and layer are resolved through the checker", () => {
   it("through the project's own re-export of @typesugar/effect", () => {
     const outputs = expectRuns({
       "src/fx.ts": `export { service, layer } from "@typesugar/effect";\n`,
-      "src/a/db.ts": databaseWith(`import { service, layer } from "../fx.js";`),
+      "src/a/db.ts": databaseWith(
+        `import "@typesugar/effect";\nimport { service, layer } from "../fx.js";`
+      ),
       "src/app.ts": CONSUME_DATABASE,
     });
     expect(outputs["src/app.ts"].code).toMatch(/export const live = databaseLive;/);
@@ -416,23 +415,21 @@ describe("the @service / @layer decorators are resolved through the checker", ()
   it("through an export * barrel, renamed on import", () => {
     expectRuns({
       "src/fx.ts": `export * from "@typesugar/effect";\n`,
-      "src/a/db.ts": databaseWith(`import { service, layer as provide } from "../fx.js";`).replace(
-        "@layer(Database)",
-        "@provide(Database)"
-      ),
+      "src/a/db.ts": databaseWith(
+        `import "@typesugar/effect";\nimport { service, layer as provide } from "../fx.js";`
+      ).replace("= layer<Database>(", "= provide<Database>("),
       "src/app.ts": CONSUME_DATABASE,
     });
   });
 
-  it("a same-named decorator the project declares itself is not @layer", () => {
+  it("a function named layer that the project declares itself makes no layer", () => {
     const files = {
       "src/a/db.ts": `import { Effect } from "effect";
 import { service } from "@typesugar/effect";
-function layer(_s: unknown) { return (t: unknown) => t; }
-@service
+function layer<T>(impl: T): T { return impl; }
+/** @service */
 export interface Database { query(sql: string): Effect.Effect<string>; }
-@layer(Database)
-export const databaseLive = { query: (sql: string) => Effect.succeed("a:" + sql) };
+export const databaseLive = layer<Database>({ query: (sql: string) => Effect.succeed("a:" + sql) });
 `,
       "src/app.ts": CONSUME_DATABASE,
     };
@@ -458,10 +455,10 @@ export const prog = Effect.flatMap(A.Database.Tag, (d) => d.query("x"));
   });
 });
 
-describe("@layer on a service imported with import type", () => {
+describe("a layer of a service imported with import type", () => {
   const SERVICE = `import { Effect } from "effect";
 import { service } from "@typesugar/effect";
-@service
+/** @service */
 export interface Database {
   query(sql: string): Effect.Effect<string>;
 }
@@ -470,8 +467,7 @@ export interface Database {
 import { layer, resolveLayer } from "@typesugar/effect";
 ${imports}
 
-@layer(Database)
-export const databaseLive = { query: (sql: string) => Effect.succeed("a:" + sql) };
+export const databaseLive = layer<Database>({ query: (sql: string) => Effect.succeed("a:" + sql) });
 export const live = resolveLayer<Database>();
 `;
 
@@ -523,7 +519,7 @@ import { DatabaseTag as DbTag } from "./a/svc.js";`) +
     };
     const out = transformInOrder(["src/app.ts"], files)["src/app.ts"];
     expect(out.errors.join("\n")).toMatch(
-      /@layer\(Database\): 'Database' is imported with 'import type'/
+      /layer<Database>\(…\): 'Database' is imported with 'import type'/
     );
     expect(out.code).not.toMatch(/Database\.Tag/);
   });
@@ -532,14 +528,13 @@ import { DatabaseTag as DbTag } from "./a/svc.js";`) +
 describe("EFFECT003: several layers for one service", () => {
   const SERVICE = `import { Effect } from "effect";
 import { service } from "@typesugar/effect";
-@service
+/** @service */
 export interface Database { query(sql: string): Effect.Effect<string>; }
 `;
   const impl = (t: string) => `import { Effect } from "effect";
 import { layer } from "@typesugar/effect";
 import { Database } from "./svc.js";
-@layer(Database)
-export const ${t}Live = { query: (sql: string) => Effect.succeed("${t}:" + sql) };
+export const ${t}Live = layer<Database>({ query: (sql: string) => Effect.succeed("${t}:" + sql) });
 `;
   const APP = `import { Effect } from "effect";
 import { resolveLayer, layerMake } from "@typesugar/effect";
@@ -578,8 +573,7 @@ export const live = resolveLayer<Database>();
 import { layer, resolveLayer } from "@typesugar/effect";
 import { Database } from "./svc.js";
 import { prodLive } from "./prod.js";
-@layer(Database)
-export const localLive = { query: (sql: string) => Effect.succeed("local:" + sql) };
+export const localLive = layer<Database>({ query: (sql: string) => Effect.succeed("local:" + sql) });
 export const live = resolveLayer<Database>();
 void prodLive;
 `,
@@ -597,10 +591,8 @@ void prodLive;
       "src/app.ts": `import { Effect } from "effect";
 import { layer, resolveLayer } from "@typesugar/effect";
 import { Database } from "./svc.js";
-@layer(Database)
-export const oneLive = { query: (sql: string) => Effect.succeed("one:" + sql) };
-@layer(Database)
-export const twoLive = { query: (sql: string) => Effect.succeed("two:" + sql) };
+export const oneLive = layer<Database>({ query: (sql: string) => Effect.succeed("one:" + sql) });
+export const twoLive = layer<Database>({ query: (sql: string) => Effect.succeed("two:" + sql) });
 export const live = resolveLayer<Database>();
 `,
     };

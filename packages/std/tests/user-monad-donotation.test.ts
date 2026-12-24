@@ -1,7 +1,7 @@
 /**
  * Regression test for PEP-052: a user-defined monad declared with an
  * `@impl FlatMap<T>` instance in the same file must be visible to the
- * `let:`/`yield:` and `par:`/`yield:` do-notation macros.
+ * `seq:`/`yield:` and `par:`/`yield:` do-notation macros.
  *
  * Do-notation FlatMap/ParCombine detection is scope-based
  * (`resolveDoNotationInstance` in @typesugar/macros): instances are resolved
@@ -40,7 +40,7 @@ const flatMapBox: FlatMap<Box<unknown>> = {
 };
 
 const result =
-let: {
+seq: {
   x << box(1);
   y << box(2);
 }
@@ -105,7 +105,7 @@ import "@typesugar/std/syntax/do";
 import { Box } from "./box-a";
 import "./box-b";
 const result =
-let: {
+seq: {
   x << new Box(1);
   y << new Box(2);
 }
@@ -153,7 +153,7 @@ import { Box } from "./rx-a";
 import { helper } from "./rx-b";
 export const h = helper;
 const result =
-let: {
+seq: {
   x << new Box(1);
   y << new Box(2);
 }

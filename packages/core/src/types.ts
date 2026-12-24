@@ -308,13 +308,6 @@ export interface MacroDefinitionBase {
   exportName?: string;
 
   /**
-   * This macro is a retired name of another one, which its package exports
-   * under the name given here (`includeText` is `includeStr`). Using it is a
-   * warning (TS9232), and its fix renames it throughout the file.
-   */
-  renamedTo?: string;
-
-  /**
    * The `"use no typesugar <feature>"` opt-out that also turns this macro off,
    * beyond `macros` (which turns off every macro). The `@typeclass`, `@impl`
    * and `summon` family declare `"typeclasses"`. The dispatch checks it once
@@ -483,24 +476,31 @@ export interface AttributeMacro extends MacroDefinitionBase {
 
   /**
    * What to write instead of an argument that a tag can't pass. It ends the
-   * error in place of the general advice (quote it, or use a decorator), for a
-   * macro that takes no other expression in its decorator either.
+   * error in place of the general advice: quote it, or use a decorator where
+   * `form` allows one.
    */
   tagArgumentsAdvice?: string;
 
   /**
    * How the macro is written:
    *
-   * - `"tag"`: as a JSDoc tag. Its decorator still works, with a warning
-   *   (TS9232) whose fix writes the tag.
+   * - `"tag"`: as a JSDoc tag. Its decorator is an error (TS9232) whose fix
+   *   writes the tag.
    * - `"decorator"`: as a decorator only. A tag of its name is documentation,
    *   such as `/** @invariant the balance is never negative *\/`.
    * - `"retired"`: as neither. `expand` says what to write instead.
    *
-   * By default as either. A decorator then gets the warning only where
-   * TypeScript allows none, such as an interface or a function.
+   * By default as either. A decorator is then an error only where TypeScript
+   * allows none, such as an interface or a function.
    */
   form?: "tag" | "decorator" | "retired";
+
+  /**
+   * This macro is the older name of the attribute macro given here, which the
+   * same package exports. Using it is an error (TS9232), and its fix renames it
+   * throughout the file.
+   */
+  renamedTo?: string;
 }
 
 export type AttributeTarget =
@@ -658,7 +658,7 @@ export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
 
   /**
    * Labels of this macro that are retired, each with the one to write in its
-   * place (`{ let: "seq" }`). Using one is a warning (TS9232), and its fix
+   * place (`{ let: "seq" }`). Using one is an error (TS9232), and its fix
    * renames it throughout the file.
    */
   retiredLabels?: Readonly<Record<string, string>>;

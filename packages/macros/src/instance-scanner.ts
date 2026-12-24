@@ -75,7 +75,7 @@ export interface ScannedInstance {
   /** Resolved file path of the source module */
   sourceModule: string;
   /**
-   * How this instance was detected: an `@impl`/`@instance` JSDoc tag
+   * How this instance was detected: an `@impl` JSDoc tag
    * (survives declaration emit), a `derived<TC<T>>()` call (source only: the
    * `.d.ts` shows a `TC<T>` annotation), a `TC<T>` annotation, or a `@derive`
    * companion.
@@ -96,7 +96,7 @@ export interface ScannedInstance {
 
 /**
  * Do-notation emission metadata, declared per instance via a `@do-methods`
- * JSDoc tag next to `@impl`/`@instance` (PEP-052 Wave 3). Replaces the old
+ * JSDoc tag next to `@impl` (PEP-052 Wave 3). Replaces the old
  * hardcoded Promise/Effect special cases in the comprehension macros:
  *
  * ```
@@ -614,7 +614,7 @@ export class InstanceScanner {
       ? this.extractFromTypeAnnotation(typeChecker, varDecl, exportName, resolvedPath)
       : null;
 
-    // Strategy 1: @impl/@instance JSDoc tag (takes precedence for the typeclass
+    // Strategy 1: @impl JSDoc tag (takes precedence for the typeclass
     // name). When the tag's type string is a non-primitive whose forType can't be
     // resolved from the string alone (R2), borrow forType from the value's own
     // type annotation (`: Eq<Point>`), which the checker resolves reliably.
@@ -732,7 +732,7 @@ export class InstanceScanner {
   /**
    * Scan a source file's TOP-LEVEL declarations for typeclass instances,
    * including **non-exported** ones. This is the local-scope path (PEP-052): a
-   * `@impl`/`@instance` const declared in the using file is in scope for that
+   * `@impl` const declared in the using file is in scope for that
    * file whether or not it is exported, and must be discoverable without the
    * global registry. Order-independent (scans the whole file).
    *
@@ -872,7 +872,7 @@ export class InstanceScanner {
   }
 
   /**
-   * Extract instance info from an @impl or @instance JSDoc tag. `"skipped"`
+   * Extract instance info from an @impl JSDoc tag. `"skipped"`
    * when the tag's typeclass is not a type in scope at the declaration (or
    * the checker failed on it): reported, and the declaration is no instance.
    * Nothing is matched by the name the tag spells (PEP-060 item 13).
@@ -886,7 +886,7 @@ export class InstanceScanner {
     const tags = ts.getJSDocTags(node);
     for (const tag of tags) {
       const tagName = tag.tagName.text;
-      if (tagName !== "impl" && tagName !== "instance") continue;
+      if (tagName !== "impl") continue;
       // A tag in prose or a fenced example is not this declaration's tag.
       if (!isJSDocTagAtLineStart(tag)) continue;
 

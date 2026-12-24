@@ -36,7 +36,6 @@ describe("registerAllDiagnosticSuppressionRules", () => {
       "MatchSwitch",
       "ContractBlock",
       "ComprehensionBlock",
-      "MacroDecorator",
       "OperatorOverload",
       "RewrittenOperatorResult",
       "TypeRewriteAssignment",
@@ -57,7 +56,7 @@ describe("registerAllDiagnosticSuppressionRules", () => {
 
     expect(registered).toContain("MacroGenerated");
     expect(ruleNames).toContain("MacroGenerated");
-    expect(rules).toHaveLength(15);
+    expect(rules).toHaveLength(14);
   });
 
   it("returns empty array on duplicate registration", () => {
@@ -65,7 +64,7 @@ describe("registerAllDiagnosticSuppressionRules", () => {
     const second = registerAllDiagnosticSuppressionRules();
     expect(second).toEqual([]);
     // Rules should still be there, just not re-registered
-    expect(getDiagnosticSuppressionRules()).toHaveLength(14);
+    expect(getDiagnosticSuppressionRules()).toHaveLength(13);
   });
 
   it("ALL_DIAGNOSTIC_SUPPRESSION_RULE_NAMES contains every rule", () => {

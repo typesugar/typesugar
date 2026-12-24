@@ -4,7 +4,6 @@
  */
 
 import * as ts from "typescript";
-import { cloneWithoutComments, isSyntheticNode } from "./ast-utils.js";
 import {
   joinTouchingEdits,
   jsDocTagEdit,
@@ -31,7 +30,7 @@ export interface RetiredDecorator {
 const reportedIn = new WeakMap<object, WeakSet<ts.Decorator>>();
 
 /**
- * Report `decorators`, all on `node`. Those with a tag have one warning, at the
+ * Report `decorators`, all on `node`. Those with a tag have one error, at the
  * first, and one fix: a tag that a later fix added below the first comment
  * would be in a second one, and TypeScript reads only the last.
  */
@@ -59,22 +58,6 @@ export function reportRetiredDecorators(
       fix: tag === undefined ? undefined : fix,
     });
   }
-}
-
-/** A copy of what `decorator` calls, or is: `mock` for `@mock` and `@mock("users")`. */
-export function decoratorCallee({ expression }: ts.Decorator): ts.Expression {
-  return cloneWithoutComments(ts.isCallExpression(expression) ? expression.expression : expression);
-}
-
-/** Is what `decorator` calls a value here? Not a name that is imported as a type, or not at all. */
-export function isDecoratorCallable(
-  checker: ts.TypeChecker,
-  { expression }: ts.Decorator
-): boolean {
-  let name: ts.Expression = ts.isCallExpression(expression) ? expression.expression : expression;
-  while (ts.isPropertyAccessExpression(name)) name = name.expression;
-  const symbol = isSyntheticNode(name) ? undefined : checker.getSymbolAtLocation(name);
-  return !!symbol && !symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration);
 }
 
 /** Replaces `decorators` of `node` with their tags; undefined when a comment would be lost or move. */

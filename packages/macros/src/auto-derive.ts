@@ -1692,7 +1692,7 @@ function arrayElementType(ctx: MacroContext, t: ts.Type): ts.Type | undefined {
 }
 
 /**
- * The declaration of `t` that carries a `@derive(...)`/`@deriving(...)` of
+ * The declaration of `t` that carries a `@derive(...)` of
  * the typeclass `tc`, and the name that derive spells it with (its companion
  * is `Type.<that name>`). Each derive's name is resolved at the declaration
  * and compared by identity ({@link sameTypeclassRef}), so `@derive(Equal)`
@@ -1780,7 +1780,7 @@ function valueNameOf(ctx: MacroContext, symbol: ts.Symbol): string | undefined {
 
 /**
  * Code text referencing an instance of `tc` for the (non-nullish) type `t`,
- * as seen from `ctx.sourceFile`: an in-scope `@impl`/`@instance` value
+ * as seen from `ctx.sourceFile`: an in-scope `@impl` value
  * (imported on demand for a module-scan hit), or the `Type.TC` companion of
  * a `@derive(TC)` type that is declared in this file or value-imported into
  * it. Returns undefined when nothing suitable is in scope.

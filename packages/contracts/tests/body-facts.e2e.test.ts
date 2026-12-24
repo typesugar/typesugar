@@ -402,7 +402,7 @@ function bump(): void { shared = -1; }
 function zero(b: Box): number { b.n = 0; return 0; }
 function get(b: Box): number { b.n = 0; return -1; }
 function fail(): void { throw new Error("failed"); }
-@pure function isPositive(b: Box): boolean { return b.n > 0; }
+/** @pure */ function isPositive(b: Box): boolean { return b.n > 0; }
 class Trap {
   box: Box = { n: 1 };
   private calls = 0;

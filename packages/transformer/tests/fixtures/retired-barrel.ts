@@ -1,1 +1,0 @@
-export { includeText } from "typesugar";

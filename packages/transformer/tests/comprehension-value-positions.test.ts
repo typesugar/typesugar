@@ -77,13 +77,13 @@ describe("yield: <expression> (S#2, A#1, W#6)", () => {
   it("statement position, let:", () => {
     const ex = ok(
       run(`export const out: unknown[] = [];
-let: { a << [1]; b << [2]; } yield: (out.push({ a, b }));`)
+seq: { a << [1]; b << [2]; } yield: (out.push({ a, b }));`)
     );
     expect(ex.out).toEqual([{ a: 1, b: 2 }]);
   });
 
   it("statement position, the doc form `yield: ({ a, b })`, compiles cleanly", () => {
-    const r = run(`function f() { let: { a << ${P("1")}; b << ${P("2")}; } yield: ({ a, b }); }
+    const r = run(`function f() { seq: { a << ${P("1")}; b << ${P("2")}; } yield: ({ a, b }); }
 export const g = f;`);
     ok(r);
   });
@@ -98,23 +98,23 @@ par: { a << [1]; b << [2]; } yield: (out.push({ a, b }));`)
 
   it("module-level const, let:", async () => {
     const ex = ok(
-      run(`export const r = let: { a << ${P("1")}; b << ${P("2")}; } yield: ({ a, b });`)
+      run(`export const r = seq: { a << ${P("1")}; b << ${P("2")}; } yield: ({ a, b });`)
     );
     await expect(ex.r).resolves.toEqual({ a: 1, b: 2 });
   });
 
   it("a const / export default comprehension emits `const r = <chain>` (no tag temp)", async () => {
-    const r1 = run(`export const r = let: { a << ${P("1")}; b << ${P("2")}; } yield: ({ a, b });`);
+    const r1 = run(`export const r = seq: { a << ${P("1")}; b << ${P("2")}; } yield: ({ a, b });`);
     const ex = ok(r1);
     await expect(ex.r).resolves.toEqual({ a: 1, b: 2 });
     expect(r1.code).not.toMatch(/__labelvalue_/);
     const r2 = run(`export function f() {
-  const r = let: { a << [1, 2]; } yield: ({ v: a });
+  const r = seq: { a << [1, 2]; } yield: ({ v: a });
   return r;
 }`);
     expect((ok(r2).f as () => unknown)()).toEqual([{ v: 1 }, { v: 2 }]);
     expect(r2.code).not.toMatch(/__labelvalue_/);
-    const r3 = run(`export default let: { a << [3]; } yield: { a };`);
+    const r3 = run(`export default seq: { a << [3]; } yield: { a };`);
     expect(ok(r3).default).toEqual([3]);
     expect(r3.code).not.toMatch(/__labelvalue_/);
   });
@@ -136,7 +136,7 @@ export const after = 3;`)
   it("arrow body", async () => {
     const ex = ok(
       run(`export const f = (x: number) =>
-let: {
+seq: {
   a << ${P("x")};
   b << ${P("a * 2")};
 }
@@ -150,7 +150,7 @@ export const after = 3;`)
   it("after return", () => {
     const ex = ok(
       run(`export function f() {
-  return let: { a << [1, 2]; } yield: ({ v: a });
+  return seq: { a << [1, 2]; } yield: ({ v: a });
 }`)
     );
     expect((ex.f as () => unknown)()).toEqual([{ v: 1 }, { v: 2 }]);
@@ -159,7 +159,7 @@ export const after = 3;`)
   it("const inside a function body", () => {
     const ex = ok(
       run(`export function f() {
-  const r = let: { a << [1, 2]; } yield: ({ v: a });
+  const r = seq: { a << [1, 2]; } yield: ({ v: a });
   return r;
 }`)
     );
@@ -167,13 +167,13 @@ export const after = 3;`)
   });
 
   it("the block form `yield: { ({ a, b }) }` still works", async () => {
-    const ex = ok(run(`export const r = let: { a << ${P("1")}; } yield: { ({ a }) }`));
+    const ex = ok(run(`export const r = seq: { a << ${P("1")}; } yield: { ({ a }) }`));
     await expect(ex.r).resolves.toEqual({ a: 1 });
   });
 
   it("the `yield: { { a, b } }` hint suggests a form that works", () => {
     const r = run(`export const out: unknown[] = [];
-let: { a << [1]; b << [2]; } yield: { { a, b } }`);
+seq: { a << [1]; b << [2]; } yield: { { a, b } }`);
     const hint = r.errors.join("\n");
     expect(hint).toMatch(/nested block/);
     expect(hint).toMatch(/yield: \(\{ user, posts \}\)/);
@@ -229,7 +229,7 @@ yield: ({ a, b })`)
   it("let: with a leading par: group, as a const", async () => {
     const ex = ok(
       run(
-        `export const r = let: { par: { a << ${P("1")}; b << ${P("2")}; } c << ${P("a + b")}; } yield: { c * 10 }`
+        `export const r = seq: { par: { a << ${P("1")}; b << ${P("2")}; } c << ${P("a + b")}; } yield: { c * 10 }`
       )
     );
     await expect(ex.r).resolves.toBe(30);
@@ -238,7 +238,7 @@ yield: ({ a, b })`)
   it("let: with a nested par: group, as an arrow body", async () => {
     const ex = ok(
       run(`export const f = () =>
-let: {
+seq: {
   a << ${P("1")};
   par: { b << ${P("2")}; c << ${P("3")}; }
 }
@@ -264,7 +264,7 @@ const defaultConfig = () => ({ v: 7 });`;
   it("module-level const, || fallback", async () => {
     const ex = ok(
       run(`${decls}
-export const r = let: { config << loadConfig() || defaultConfig(); } yield: { config.v };`)
+export const r = seq: { config << loadConfig() || defaultConfig(); } yield: { config.v };`)
     );
     await expect(ex.r).resolves.toBe(7);
   });
@@ -272,7 +272,7 @@ export const r = let: { config << loadConfig() || defaultConfig(); } yield: { co
   it("module-level const, ?? fallback, more binds", async () => {
     const ex = ok(
       run(`${decls}
-export const r = let: {
+export const r = seq: {
   config << loadConfig() ?? defaultConfig();
   b << ${P("config.v + 1")};
 } yield: ({ v: config.v, b });`)
@@ -284,7 +284,7 @@ export const r = let: {
     const ex = ok(
       run(`${decls}
 export const f = () =>
-let: {
+seq: {
   config << loadConfig() || defaultConfig();
 }
 yield: { config.v }`)
@@ -297,14 +297,14 @@ describe("module-level const: shapes the old error-recovery merge mangled", () =
   it("a generic type argument inside the first bind", async () => {
     const ex = ok(
       run(
-        `export const r = let: { x << (Promise.resolve(2) as Promise<number>); } yield: { x * 2 }`
+        `export const r = seq: { x << (Promise.resolve(2) as Promise<number>); } yield: { x * 2 }`
       )
     );
     await expect(ex.r).resolves.toBe(4);
   });
 
   it("a failed expansion is a clean error and keeps the declaration", () => {
-    const r = run(`export const r = let: { x << 42; } yield: { x }`);
+    const r = run(`export const r = seq: { x << 42; } yield: { x }`);
     expect(r.errors.length).toBeGreaterThan(0);
     expect(r.code).toMatch(/const r = __labelvalue_\d+/);
   });

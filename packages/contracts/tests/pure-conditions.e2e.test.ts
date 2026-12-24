@@ -26,10 +26,8 @@ const PARAMS =
   "d: Date, m: Map<string, number>, set: Set<number>, big: bigint, either: Clean | Dirty, cmp: Clean['ok'] | Dirty['ok']";
 
 const LIB = `import { pure } from "@typesugar/type-system";
-import { pure as clean } from "@typesugar/type-system";
-import * as TS from "@typesugar/type-system";
 export const state = { n: 0 };
-@pure
+/** @pure */
 export function tagged(n: number): boolean { return n > 0; }
 export function untagged(n: number): boolean { state.n++; return n > 0; }
 /** Is n even? @pure */
@@ -43,13 +41,13 @@ export const isEven = (n: number): boolean => n % 2 === 0;
 export function hidden(n: number): boolean { state.n++; return n > 0; }
 export class Box {
   constructor(public n: number) {}
-  @clean isFull(): boolean { return this.n > 0; }
-  @TS.pure() isOpen(): boolean { return this.n > 0; }
+  /** @pure */ isFull(): boolean { return this.n > 0; }
+  /** Was it @pure? */ isOpen(): boolean { return this.n > 0; }
   grow(): boolean { return ++this.n > 0; }
   get size(): number { return this.n; }
   /** @pure */
   get level(): number { return this.n; }
-  @pure get depth(): number { return this.n; }
+  /** @pure */ get depth(): number { return this.n; }
 }
 export const box = new Box(1);
 export class Clean {
@@ -66,7 +64,7 @@ export class Even { static [Symbol.hasInstance](n: unknown): boolean { return ++
 `;
 
 const REJECTED: Record<string, [condition: string, message: RegExp]> = {
-  "a namespace decorator, which does not expand": ["box.isOpen()", /calls box\.isOpen/],
+  "a method that only mentions the tag": ["box.isOpen()", /calls box\.isOpen/],
   assignment: ["(x = 1) > 0", /assigns to x/],
   "compound assignment": ["(o.n += 1) > 0", /assigns to o\.n/],
   increment: ["x++ > 0", /assigns to x/],
@@ -144,7 +142,7 @@ const ACCEPTED: Record<string, string> = {
   "arithmetic and logic": "x > 0 && !(x % 2 === 1 || o.n < -x) && typeof s === 'string'",
   "a @pure function": "tagged(x)",
   "a const arrow documented @pure": "isEven(x)",
-  "a @pure method, by a renamed decorator": "box.isFull()",
+  "a @pure method": "box.isFull()",
   "a @pure getter": "box.level > 0 && box.depth > 0",
   "array readers":
     "xs.includes(x) && xs.every((n) => n > 0) && xs.at(-1) === x && xs.slice(1).length > 0",
@@ -286,7 +284,7 @@ export class Account {
 `,
   "old-fine.ts": `${HEADER}
 type N = { n: number };
-@pure
+/** @pure */
 function positive(n: number): boolean { return n > 0; }
 export function guarded(x: N, done: boolean): void { ensures: { done || x.n === old(x.n) + 1; } if (!done) x.n++; }
 export function moved(x: N | null): void { ensures: { x === null || x.n === old(x === null ? null : x.n); } }
@@ -297,7 +295,8 @@ export function renamedField(xs: { result: number }[]): number { ensures: { old(
 `,
   "invariant-impure-method.ts": `${HEADER}
 @invariant((self) => self.n >= 0)
-export class Counter { n = 0; @pure bump(): number { let m = 1; m += 1; return (this.n = m); } }
+export class Counter { n = 0;
+  /** @pure */ bump(): number { let m = 1; m += 1; return (this.n = m); } }
 `,
   "result-impure.ts": `${HEADER}
 export function popped(xs: number[]): number[] { ensures: (r) => { r.pop() === 1; } return xs; }
@@ -344,7 +343,7 @@ export function f(x: Positive): number { ensures: { x > 0; } eval("x = -5"); ret
   "old.ts": `import "@typesugar/contracts/syntax";
 import { old as prev } from "@typesugar/contracts";
 import { pure } from "@typesugar/type-system";
-@pure
+/** @pure */
 function old(p: { age: number }): boolean { return p.age > 60; }
 export function renamed(c: { n: number }): void { ensures: { c.n === prev(c.n) + 1; } c.n++; }
 export function own(p: { age: number }): void { ensures: { old(p); } p.age = 61; }

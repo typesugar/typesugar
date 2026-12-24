@@ -53,11 +53,11 @@ import { EqOps, type Eq, type Ord, type Functor, type Monad, type Foldable } fro
 const none: Option<number> = None;
 const boom: Either<string, number> = Left("boom");
 
-export const letSome = let: { x << Some(10); y << Some(x * 2); } yield: { x + y }
-export const letNone = let: { x << none; y << Some(x * 2); } yield: { x + y }
-export const letRight = let: { x << Right(10); y << Right(x * 2); } yield: { x + y }
-export const letLeft = let: { x << boom; y << Right(x * 2); } yield: { x + y }
-const io = let: { x << IO.pure(10); y << IO.pure(x * 2); } yield: { x + y }
+export const letSome = seq: { x << Some(10); y << Some(x * 2); } yield: { x + y }
+export const letNone = seq: { x << none; y << Some(x * 2); } yield: { x + y }
+export const letRight = seq: { x << Right(10); y << Right(x * 2); } yield: { x + y }
+export const letLeft = seq: { x << boom; y << Right(x * 2); } yield: { x + y }
+const io = seq: { x << IO.pure(10); y << IO.pure(x * 2); } yield: { x + y }
 export const letIO = runIOSync(io);
 
 export const parRight = par: { a << Right(1); b << Right(2); } yield: a + b
@@ -65,16 +65,16 @@ export const parSome = par: { a << Some(1); b << Some(2); c = 10; } yield: a + b
 export const parNone = par: { a << Some(1); b << none; } yield: a + b
 export const parLeft = par: { a << Right(1); b << boom; } yield: a + b
 export const parSingle = par: { a << Some(5); } yield: a * 2
-export const nested = let: {
+export const nested = seq: {
   x << Some(1);
   par: { a << Some(x + 1); b << Some(x + 2); }
   y << Some(a * b);
 } yield: { x + y }
 
 const parse = (s: string): Option<number> => (isNaN(Number(s)) ? None : Some(Number(s)));
-export const orNone = let: { v << parse("x") ?? Some(0); } yield: { v }
-export const orSome = let: { w << parse("4") ?? Some(0); } yield: { w + 1 }
-export const orLeft = let: { x << boom || Right(9); } yield: { x * 2 }
+export const orNone = seq: { v << parse("x") ?? Some(0); } yield: { v }
+export const orSome = seq: { w << parse("4") ?? Some(0); } yield: { w + 1 }
+export const orLeft = seq: { x << boom || Right(9); } yield: { x * 2 }
 
 interface Money { cents: number; currency: string }
 /** @impl Eq<Money> */
@@ -153,7 +153,7 @@ describe("fp through the real transformer", () => {
     const { code, errors } = expand(`
 import { derive, Show } from "typesugar";
 import "@typesugar/fp/syntax/show";
-@derive(Show)
+/** @derive(Show) */
 interface Point { x: number; y: number }
 const p: Point = { x: 1, y: 2 };
 export const shown = p.show();
@@ -166,7 +166,7 @@ export const shown = p.show();
     const { errors } = expand(`
 import "@typesugar/std/syntax/do";
 import { IO } from "@typesugar/fp";
-export const r = let: { x << IO.pure(1) || IO.pure(2); } yield: { x }
+export const r = seq: { x << IO.pure(1) || IO.pure(2); } yield: { x }
 `);
     expect(errors.join("\n")).toMatch(/declares no orElse=/);
   });

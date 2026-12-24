@@ -242,8 +242,6 @@ const SOURCE_KNOWN_FAILURES: Record<string, string> = {
   "derived-values.ts":
     "a rule hides TS2304 on the derived constructor, so the wrong argument is never checked",
   "derived-values-use.ts": "a call to an imported derived constructor is not a use in A (TS6133)",
-  "macro-decorator.ts":
-    "a macro decorator on an interface is not a use of its import in A (TS6192)",
   "match-switch.ts":
     "known macro bug: `match: switch` output declares pattern bindings its guards don't read (TS6198, TS6133)",
   "opaque-erasures.ts":
@@ -280,7 +278,6 @@ describe.skipIf(!hasBuild)("check corpus: today's check model", () => {
       "JSDocDeriveImport",
       "LabelImport",
       "MacroCallChain",
-      "MacroDecorator",
       "MatchSwitch",
       "OperatorOverload",
       "RewrittenOperatorResult",

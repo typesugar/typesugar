@@ -284,24 +284,21 @@ export const n: number = Effect.runSync(Effect.provide(prog, ${layer}));
 });
 
 describe("resolveLayer<R>() (#10, #28)", () => {
-  // Context.Tag classes as services: @layer(C) wraps with the tag itself.
+  // Context.Tag classes as services: the layer wraps with the tag itself.
   const src = `
 import { Effect, Context } from "effect";
 import { resolveLayer, layer } from "@typesugar/effect";
 export class C extends Context.Tag("C")<C, { readonly n: number }>() {}
 export class B extends Context.Tag("B")<B, { readonly n: number }>() {}
 export class A extends Context.Tag("A")<A, { readonly n: number }>() {}
-@layer(C)
-const cLive = { n: 1 };
-@layer(B, { requires: [C] })
-const bLive = Effect.map(C, (c) => ({ n: c.n + 1 }));
-@layer(A, { requires: [B] })
-const aLive = Effect.map(B, (b) => ({ n: b.n + 10 }));
+const cLive = layer<typeof C>({ n: 1 });
+const bLive = layer<typeof B, [typeof C]>(Effect.map(C, (c) => ({ n: c.n + 1 })));
+const aLive = layer<typeof A, [typeof B]>(Effect.map(B, (b) => ({ n: b.n + 10 })));
 export const app = resolveLayer<A>();
 export const prog = Effect.map(A, (a) => a.n);
 `;
 
-  it("composes the file's @layer consts transitively", () => {
+  it("composes the file's layers transitively", () => {
     const e = expand(src);
     expect(e.errors).toEqual([]);
     expect(e.code).toMatch(/const cLive = Layer\.succeed\(C, /);
@@ -309,8 +306,8 @@ export const prog = Effect.map(A, (a) => a.n);
     expect(Effect.runSync(Effect.provide(m.prog, m.app))).toBe(12);
   });
 
-  it("does not use a plain const that is not an @layer", () => {
-    const e = expand(src.replace("@layer(C)\n", ""));
+  it("does not use a plain const that is no layer", () => {
+    const e = expand(src.replace("layer<typeof C>({ n: 1 })", "{ n: 1 }"));
     expect(e.errors.join("\n")).toMatch(/\[EFFECT001\] No layer provides `C`/);
   });
 });
@@ -411,7 +408,7 @@ import { compiled, fused } from "@typesugar/effect";
 export class Users {
   /** @compiled */
   tagged(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
-  @compiled
+  /** @compiled */
   decorated(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
   /** @fused */
   twice(id: number) { return Effect.map(Effect.map(Effect.succeed(id), (n) => n + 1), (n) => n * 2); }
@@ -549,7 +546,7 @@ describe("@service (#14, #15)", () => {
 import { Effect } from "effect";
 import { service } from "@typesugar/effect";
 
-@service
+/** @service */
 export interface UserRepo {
   find(id?: string, ...rest: number[]): Effect.Effect<string>;
   pick<T>(xs: T[]): Effect.Effect<T>;
@@ -775,40 +772,38 @@ describe("runtime instances (#26, #27)", () => {
 
 // ============================================================================
 // Docs review 2026-10 (guides-a #6, authoring #11): layerMake<R>() over
-// @layer-decorated consts — the guide/README Quick Start shape
+// layer<…>(…) consts — the guide/README Quick Start shape
 // ============================================================================
 
-describe("layerMake<R>() over @layer consts (docs review guides-a #6)", () => {
+describe("layerMake<R>() over layer<…>(…) consts (docs review guides-a #6)", () => {
   const quickStart = (call: string) => `
 import { Effect } from "effect";
 import { service, layer, layerMake, resolveLayer } from "@typesugar/effect";
 
-@service
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<string>;
 }
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<string>;
 }
 
-@layer(Database)
-const databaseLive = {
+const databaseLive = layer<Database>({
   query: (sql: string) => Effect.succeed("rows for " + sql),
-};
+});
 
-@layer(UserRepo, { requires: [Database] })
-const userRepoLive = Effect.gen(function* () {
+const userRepoLive = layer<UserRepo, [Database]>(Effect.gen(function* () {
   const db = yield* DatabaseTag;
-  return { findById: (id: string) => db.query("SELECT " + id) };
+  return { findById: (id: string) => db.query("SELECT " + id) });
 });
 
 export const appLayer = ${call};
 export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
 `;
 
-  it("recognises what each @layer const provides and wires the dependency", () => {
+  it("recognises what each layer provides and wires the dependency", () => {
     const e = expand(quickStart("layerMake<UserRepo | Database>(userRepoLive, databaseLive)"));
     expect(e.errors).toEqual([]);
     expect(e.warnings.join("\n")).not.toMatch(/Could not determine/);
@@ -835,7 +830,7 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
   it("reports EFFECT001 per missing service (resolveLayer)", () => {
     const e = expand(
       quickStart("resolveLayer<UserRepo>()").replace(
-        /@layer\(Database\)\nconst databaseLive = \{\n.*\n\};/,
+        /const databaseLive = layer<Database>\(\{\n.*\n\}\);/,
         ""
       )
     );
@@ -846,8 +841,8 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
 
   it("reports EFFECT020 for a layer cycle", () => {
     const src = quickStart("resolveLayer<UserRepo>()").replace(
-      "@layer(Database)\n",
-      "@layer(Database, { requires: [UserRepo] })\n"
+      "layer<Database>(",
+      "layer<Database, [UserRepo]>("
     );
     const e = expand(src);
     expect(e.errors).toHaveLength(1);
@@ -861,23 +856,22 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
 });
 
 // ============================================================================
-// Pre-merge review: a stale @layer entry must not override the
+// Pre-merge review: a stale layer must not override the
 // current declaration (long-lived hosts re-transform the same file)
 // ============================================================================
 
-describe("layerMake<R>() ignores a stale @layer entry for a re-transformed file", () => {
-  it("a const that lost its @layer is wired by its real Layer type", () => {
+describe("layerMake<R>() ignores a stale layer for a re-transformed file", () => {
+  it("a const that is no longer a layer<…>(…) is wired by its real Layer type", () => {
     const before = expand(`
 import { Effect } from "effect";
 import { service, layer } from "@typesugar/effect";
 
-@service
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<string>;
 }
 
-@layer(Database)
-const live = { query: (sql: string) => Effect.succeed(sql) };
+const live = layer<Database>({ query: (sql: string) => Effect.succeed(sql) });
 `);
     expect(before.errors).toEqual([]);
     // Same file, edited: \`live\` is now a plain Layer of another service.
@@ -919,12 +913,12 @@ import "@typesugar/effect/syntax/do";
 import { service } from "@typesugar/effect";
 import { Effect } from "effect";
 
-@service
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<string[]>;
 }
 
-const prog = let: {
+const prog = seq: {
   db << DatabaseTag;
   rows << db.query("select 1");
 }
@@ -948,13 +942,13 @@ describe("Effect's do-notation instances through the published package", () => {
   it("std's do marker plus an import of @typesugar/effect resolves Effect's FlatMap", () => {
     // `@typesugar/effect` resolves to its built `dist/index.d.ts`, where the
     // bundler puts this package's own HKT `FlatMap` next to the instances: the
-    // `@impl FlatMap<Effect>` tag must still name std's FlatMap.
+    // `/** @impl */ FlatMap<Effect>` tag must still name std's FlatMap.
     const { code, errors } = expand(`
 import "@typesugar/std/syntax/do";
 import { Effect } from "effect";
 import { flatMapEffect, parCombineEffect } from "@typesugar/effect";
 export const used = [flatMapEffect, parCombineEffect];
-export const prog = let: {
+export const prog = seq: {
   x << Effect.succeed(1);
   y << Effect.succeed(2);
 }

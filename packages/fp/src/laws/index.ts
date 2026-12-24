@@ -37,7 +37,6 @@ export type {
   // @typesugar/fp-specific types
   EqF,
   EqFA,
-  VerifyLawsOptions,
   ValueLawGenerator,
   HKTLawGenerator,
 } from "./types.js";

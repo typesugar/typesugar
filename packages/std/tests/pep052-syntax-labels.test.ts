@@ -2,7 +2,7 @@
  * PEP-052 Part 2 (Wave 2): `@syntax-labels` activation gate for labeled-block
  * and trigger-label macros.
  *
- * Labeled-block macros (`let:`/`seq:`/`par:`/`all:` do-notation) and
+ * Labeled-block macros (`seq:`/`par:` do-notation) and
  * attribute trigger labels (`requires:`/`ensures:` contracts) only expand
  * when the file imports them from their syntax module, the file carrying a
  * `@syntax-labels` tag (`@typesugar/std/syntax/do`, `@typesugar/contracts/syntax`).
@@ -23,7 +23,7 @@ import { globalRegistry } from "@typesugar/core";
 
 const DO_BODY = `
 const result =
-let: {
+seq: {
   x << [1, 2, 3];
   y << ["a", "b"];
 }
@@ -34,24 +34,24 @@ yield: { \`\${x}\${y}\` }
 // expression-position form above ASI-splits into the broken-parse shape), so
 // "left untouched" is observable as the label surviving in the output.
 const DO_STATEMENT_BODY = `
-let: {
+seq: {
   x << [1, 2, 3];
 }
 yield: { \`\${x}\` }
 `;
 
 describe("PEP-052 @syntax-labels activation (do-notation)", () => {
-  it("expands let:/yield: when @typesugar/std/syntax/do is imported", () => {
+  it("expands seq:/yield: when @typesugar/std/syntax/do is imported", () => {
     const code = `import "@typesugar/std/syntax/do";\n${DO_BODY}`;
     const result = transformCode(code, { fileName: "labels-on.ts" });
     expect(result.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
     expect(result.code).toContain(".flatMap(");
-    expect(result.code).not.toContain("let: {");
+    expect(result.code).not.toContain("seq: {");
   });
 
-  it("leaves let:/yield: untouched and warns TS9224 without the marker import", () => {
+  it("leaves seq:/yield: untouched and warns TS9224 without the marker import", () => {
     const result = transformCode(DO_STATEMENT_BODY, { fileName: "labels-off.ts" });
-    expect(result.code).toContain("let: {");
+    expect(result.code).toContain("seq: {");
     expect(result.code).not.toContain(".flatMap(");
     const hints = result.diagnostics.filter((d) => d.code === 9224);
     expect(hints.length).toBeGreaterThanOrEqual(1);
@@ -81,7 +81,7 @@ for (const ys of xs) {
     // leaking `__labelvalue_` synthetic fragments into the output.
     const code = `
 const f = (n: number) =>
-let: {
+seq: {
   a << [n, n + 1];
 }
 yield: { a * 2 }
@@ -98,13 +98,13 @@ yield: { a * 2 }
     // transformer-core has no expression-position reconstruction path.)
     const code = `
 import "@typesugar/std/syntax/do";
-let: {
+seq: {
   x << [1, 2, 3];
 }
 yield: { x * 2 }
 `;
     const result = transformCodeInMemory(code, { fileName: "playground-sim.ts" });
-    expect(result.code).not.toContain("let: {");
+    expect(result.code).not.toContain("seq: {");
     expect(result.code).toContain(".map(");
     expect(result.diagnostics.filter((d) => d.code === 9224)).toEqual([]);
   });
@@ -126,7 +126,7 @@ for (const xs of [[1], [2]]) {
     const code = `"use no typesugar macros";\n${DO_STATEMENT_BODY}`;
     const result = transformCode(code, { fileName: "labels-optout.ts" });
     expect(result.diagnostics.filter((d) => d.code === 9224)).toEqual([]);
-    expect(result.code).toContain("let: {");
+    expect(result.code).toContain("seq: {");
   });
 });
 

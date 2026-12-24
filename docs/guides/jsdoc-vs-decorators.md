@@ -51,9 +51,9 @@ for TypeSugar's. An import only a tag uses
 | Target                 | JSDoc `/** @macro */` | Decorator `@macro(expr)`                |
 | ---------------------- | --------------------- | --------------------------------------- |
 | `class` and members    | ✅                    | Only for an argument that isn't literal |
-| `interface`            | ✅                    | ❌ TS1206 under plain `tsc`             |
-| `function` declaration | ✅\*                  | ❌ TS1206 under plain `tsc`             |
-| `type` alias           | ✅                    | ❌ TS1206 under plain `tsc`             |
+| `interface`            | ✅                    | ❌ TS9232, and TS1206 from TypeScript   |
+| `function` declaration | ✅\*                  | ❌ TS9232, and TS1206 from TypeScript   |
+| `type` alias           | ✅                    | ❌ TS9232, and TS1206 from TypeScript   |
 
 \* On a function declaration, JSDoc dispatches only the attribute macros that
 target functions, such as `/** @tailrec */`, `/** @extension */`,
@@ -160,19 +160,8 @@ TypeScript only allows decorators on classes and their members. Anywhere else it
 error TS1206: Decorators are not valid here.
 ```
 
-This is a **semantic** check, not a parse error: the decorator still attaches to
-the declaration, and the transformer reads it, acts on it and strips it from the
-output. TypeSugar suppresses TS1206 for its known macros via a diagnostic
-suppression rule, so `typesugar check` and the editor plugin don't show it.
-
-But any consumer of your code that runs **plain `tsc`** — a CI step without the
-plugin, a teammate's editor that hasn't installed it, or a downstream library
-build — will still surface TS1206, because they don't run TypeSugar's filter.
-(Note that `typesugar build` does not gate on TS1206 either; see
-[Type Safety](./type-safety.md) and the `check`/`build` split in the
-[CLI reference](../reference/cli.md#check).)
-
-Write the macro as a tag instead. [`typesugar fix --code TS1206`](../reference/cli.md#fix) does it for you.
+typesugar reports a macro's decorator there as [TS9232](/errors/TS9232), beside TypeScript's error. Write the macro as a
+tag instead: `typesugar fix --code TS9232` does it for you.
 
 ## See also
 

@@ -62,7 +62,7 @@ function transformAndRun(code: string): {
 }
 
 describe("#1 @impl companion type-checks", () => {
-  it("custom-Box let: example from the std README: no strictOutput errors, runs", () => {
+  it("custom-Box seq: example from the std README: no strictOutput errors, runs", () => {
     const r = transformAndRun(`import type { FlatMap } from "@typesugar/std";
 interface Box<A> {
   value: A;
@@ -110,7 +110,7 @@ import "@typesugar/std/syntax/ord/ops"; // a < b, ...
 import "@typesugar/std/syntax/clone"; // a.clone()
 import "@typesugar/std/syntax/debug"; // a.debug()
 
-@derive(Eq, Ord, Clone, Debug)
+/** @derive(Eq, Ord, Clone, Debug) */
 interface User {
   id: number;
   name: string;

@@ -54,7 +54,7 @@
 
 // Note: specialize integration (registerInstanceMethods) is handled by the
 // derive macros at compile time. The primitive instances are registered
-// via the @instance decorator pattern in the macro system.
+// by their `@impl` tags.
 
 // ============================================================================
 // SQL Types

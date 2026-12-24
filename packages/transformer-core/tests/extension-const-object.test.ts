@@ -7,7 +7,7 @@
  * that isn't rewritten has its TS2339.
  */
 
-import { afterAll, describe, it, expect } from "vitest";
+import { describe, it, expect } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -475,46 +475,6 @@ const A = { tag: (c: C) => c }, B = { tag: (c: { v: number }) => c };
 export class C { v = 1; m() { return this.tag(); } }`,
       });
       expect(errors).toEqual([ambiguous("C", "A.tag", "B.tag")]);
-    });
-
-    // On disk: which package a name comes from is read from its package.json.
-    describe("registered objects", () => {
-      const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "registered-"));
-      const pkg = path.join(dir, "node_modules/typesugar");
-      fs.mkdirSync(pkg, { recursive: true });
-      fs.writeFileSync(
-        path.join(pkg, "package.json"),
-        `{ "name": "typesugar", "types": "index.d.ts" }`
-      );
-      fs.writeFileSync(
-        path.join(pkg, "index.d.ts"),
-        `export declare function registerExtensions(type: string, object: object): void;`
-      );
-      afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
-      const main = path.join(dir, "main.ts");
-      const registered = (source: string) =>
-        transform(
-          {
-            [main]: `import { registerExtensions } from "typesugar";\n${source}\nexport const out = (1).tag();`,
-          },
-          main
-        );
-
-      it("one that is tagged too is one extension", () => {
-        const { code, errors } = registered(
-          `/** @extension */\n${first}\nregisterExtensions("number", First);`
-        );
-        expect(errors).toEqual([]);
-        expect(code).toContain("out = First.tag((1))");
-      });
-
-      it("two that fit the call: an error", () => {
-        const { errors } = registered(
-          `${first}\nconst Second = { tag: (n: number) => n };\n` +
-            `registerExtensions("number", First);\nregisterExtensions("number", Second);`
-        );
-        expect(errors).toEqual([ambiguous("number", "First.tag", "Second.tag")]);
-      });
     });
   });
 

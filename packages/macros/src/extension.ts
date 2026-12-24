@@ -19,13 +19,12 @@
  */
 
 import ts from "typescript";
-import type { MacroContext, ExpressionMacro, AttributeMacro } from "@typesugar/core";
-import { defineExpressionMacro, defineAttributeMacro } from "@typesugar/core";
+import type { MacroContext, AttributeMacro } from "@typesugar/core";
+import { defineAttributeMacro } from "@typesugar/core";
 import { globalRegistry } from "@typesugar/core";
-import { TS9206, TS9402, TS9403 } from "@typesugar/core";
+import { TS9206 } from "@typesugar/core";
 import { buildStandaloneExtensionCall } from "@typesugar/core";
 import { extensionObjectProblem } from "./extension-imports.js";
-import { reportRetiredRegistration } from "./registration-fix.js";
 
 export type { StandaloneExtensionInfo } from "@typesugar/core";
 export { buildStandaloneExtensionCall };
@@ -139,96 +138,7 @@ export const extensionAttribute: AttributeMacro = defineAttributeMacro({
 });
 
 // ============================================================================
-// registerExtensions / registerExtension (deprecated) — same-file providers
-// ============================================================================
-//
-// `registerExtensions("number", NumberOps)` makes `NumberOps`'s functions
-// extension methods in this file; `registerExtension("string", capitalize)`
-// does the same for one function. The rewrite reads the call from the file
-// (localExtensionDeclarations), so these macros only validate their arguments
-// and compile away. The type-name string is not used: the first parameter's
-// type decides which receivers a function accepts. Prefer `@extension` on the
-// declaration; another file uses the provider by importing it (an object with
-// the `@extension` import tag, PEP-064).
-
-export const registerExtensionsMacro: ExpressionMacro = defineExpressionMacro({
-  name: "registerExtensions",
-  // typesugar's export only (renaming allowed): another library's
-  // `registerExtensions` is an ordinary call (PR #119 review).
-  module: "typesugar",
-  cacheable: false, // reports its validation diagnostics on expand; a cache hit would skip them
-  description:
-    "Make every function of a namespace object an extension method in this file (deprecated: use @extension)",
-
-  expand(
-    ctx: MacroContext,
-    callExpr: ts.CallExpression,
-    args: readonly ts.Expression[]
-  ): ts.Expression {
-    const usage = 'Usage: registerExtensions("number", NumberOps)';
-    reportRetiredRegistration(ctx, callExpr, "registerExtensions");
-    if (args.length < 2) {
-      ctx.diagnostic(TS9402).at(callExpr).help(usage).emit();
-    } else if (!ts.isStringLiteralLike(args[0])) {
-      ctx
-        .diagnostic(TS9402)
-        .at(args[0])
-        .note("First argument must be a string literal type name")
-        .help(usage)
-        .emit();
-    } else if (!ts.isIdentifier(args[1])) {
-      ctx
-        .diagnostic(TS9402)
-        .at(args[1])
-        .note("Second argument must be the namespace or object's name")
-        .help(usage)
-        .emit();
-    }
-    return ctx.factory.createVoidZero();
-  },
-});
-
-export const registerExtensionMacro: ExpressionMacro = defineExpressionMacro({
-  name: "registerExtension",
-  // typesugar's export only (renaming allowed): another library's
-  // `registerExtension` is an ordinary call (PR #119 review).
-  module: "typesugar",
-  cacheable: false, // reports its validation diagnostics on expand; a cache hit would skip them
-  description:
-    "Make a single function an extension method in this file (deprecated: use @extension)",
-
-  expand(
-    ctx: MacroContext,
-    callExpr: ts.CallExpression,
-    args: readonly ts.Expression[]
-  ): ts.Expression {
-    const usage = 'Usage: registerExtension("string", capitalize)';
-    reportRetiredRegistration(ctx, callExpr, "registerExtension");
-    if (args.length < 2) {
-      ctx.diagnostic(TS9403).at(callExpr).help(usage).emit();
-    } else if (!ts.isStringLiteralLike(args[0])) {
-      ctx
-        .diagnostic(TS9403)
-        .at(args[0])
-        .note("First argument must be a string literal type name")
-        .help(usage)
-        .emit();
-    } else if (!ts.isIdentifier(args[1])) {
-      ctx
-        .diagnostic(TS9403)
-        .at(args[1])
-        .note("Second argument must be a named function identifier")
-        .help(usage)
-        .emit();
-    }
-    return ctx.factory.createVoidZero();
-  },
-});
-
-// ============================================================================
 // Registration
 // ============================================================================
 
 globalRegistry.register(extensionAttribute);
-globalRegistry.register(registerExtensionsMacro);
-globalRegistry.register(registerExtensionMacro);

@@ -944,7 +944,7 @@ function placementOf(
     return { kind: "block-return", start: parent.getStart(sf) };
   }
   // A directive before the block stays there, for the line below it. Another
-  // comment goes with the text before it (`= /* #__PURE__ */ let: …`).
+  // comment goes with the text before it (`= /* #__PURE__ */ seq: …`).
   const hasDirective =
     node && /@ts-(expect-error|ignore)/.test(sf.text.slice(node.pos, block.start));
   const valueStart = hasDirective ? node.pos : block.start;

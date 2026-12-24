@@ -91,10 +91,10 @@ describe("README hero example", () => {
 import { derive, Ord } from "typesugar";
 import "@typesugar/std/syntax/ord/ops";
 
-@derive(Ord)
+/** @derive(Ord) */
 interface P { x: number; y: string; }
 
-@derive(Ord)
+/** @derive(Ord) */
 type Shape = { kind: "circle"; r: number } | { kind: "square"; s: number };
 
 const a: P = { x: 1, y: "b" };

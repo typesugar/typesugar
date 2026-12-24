@@ -8,7 +8,7 @@ import { Box } from "./boxes";
 
 type Job = { kind: "run"; seconds: number } | { kind: "skip" };
 
-export const later = let: {
+export const later = seq: {
   n << Promise.resolve(3);
 } yield: Box(n);
 export const laterBox: Promise<Box<number>> = later;

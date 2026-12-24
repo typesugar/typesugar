@@ -83,7 +83,7 @@ export enum Shape { // not erasable
 `,
   "label.ts": `import "typesugar/required";
 import "@typesugar/std/syntax/do";
-export const sums = let: {
+export const sums = seq: {
   a << [1, 2];
 }
 yield: <number>a + 1; // not erasable
@@ -96,7 +96,7 @@ import "@typesugar/std/syntax/do";
 export interface Functor<F> {
   map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
 }
-export const sums = let: { a << [1, 2] } yield: { a + 1 };
+export const sums = seq: { a << [1, 2] } yield: { a + 1 };
 export class Box {
   constructor(private readonly value: number) {} // not erasable
 }
@@ -104,7 +104,7 @@ export class Box {
   // As written, TypeScript reads the rest of this file as a part of the template.
   "template.ts": `import "typesugar/required";
 import "@typesugar/std/syntax/do";
-export const label = \`total \${let: { a << [1, 2] } yield: { a + 1 }} items\`;
+export const label = \`total \${seq: { a << [1, 2] } yield: { a + 1 }} items\`;
 export enum Last { // not erasable
   One,
 }

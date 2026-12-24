@@ -74,7 +74,7 @@ import {
   reportUnfilledLabelValues,
   valueSlotAt,
 } from "./label-value.js";
-import { reportRenamedMacro, reportRetiredDirective } from "./retired-names.js";
+import { reportRetiredDirective, reportRetiredImports } from "./retired-names.js";
 
 import {
   recordMacroImport,
@@ -237,7 +237,7 @@ class MacroTransformer {
   /**
    * What the macro of a contract block made of a function or method, so a
    * result that still has the label isn't expanded forever. Not the function
-   * it was made from (unless that is the result): the tests of `@testCases`
+   * it was made from (unless that is the result): the copies a macro makes
    * share the functions in their body, and each needs its own expansion.
    */
   private implicitLabelApplied = new WeakSet<ts.Node>();
@@ -906,10 +906,10 @@ class MacroTransformer {
     const prevSpecCache = this.specCache;
     this.specCache = new SpecializationCache();
 
-    // Track a pending `const x = let` declaration that should be merged
+    // Track a pending `const x = seq` declaration that should be merged
     // with the following `seq: { ... } yield: { ... }` labeled block macro.
-    // When TS parses `const x =\nlet: { ... }`, ASI splits it into two statements:
-    //   1. `const x = let;`  (variable declaration with `let` identifier as initializer)
+    // When TS parses `const x =\nseq: { ... }`, ASI splits it into two statements:
+    //   1. `const x = seq;`  (variable declaration with `seq` identifier as initializer)
     //   2. `seq: { ... }`    (labeled statement)
     // We detect this pattern and merge them: `const x = <expanded chain expression>;`
     let pendingVarDecl:
@@ -922,9 +922,9 @@ class MacroTransformer {
       // ---------------------------------------------------------------
       // Expression-level do-notation: const x = seq: { ... } yield: { ... }
       //
-      // When TS parses `const x =\nlet: { a << e1; b << e2; }\nyield: { a + b }`,
-      // it produces these fragments (because `let` is consumed as identifier initializer):
-      //   [i]   VariableStatement: decls=[x=let, {a}]  (destructuring captures 1st bind name)
+      // When TS parses `const x =\nseq: { a << e1; b << e2; }\nyield: { a + b }`,
+      // it produces these fragments (because `seq` is consumed as identifier initializer):
+      //   [i]   VariableStatement: decls=[x=seq, {a}]  (destructuring captures 1st bind name)
       //   [i+1] ExpressionStatement: << e1              (1st bind effect)
       //   [i+2] ExpressionStatement: b << e2            (subsequent binds/maps)
       //   ...
@@ -941,7 +941,7 @@ class MacroTransformer {
           if (
             firstDecl.initializer &&
             ts.isIdentifier(firstDecl.initializer) &&
-            (firstDecl.initializer.text === "let" || firstDecl.initializer.text === "seq") &&
+            firstDecl.initializer.text === "seq" &&
             ts.isObjectBindingPattern(secondDecl.name) &&
             secondDecl.name.elements.length >= 1
           ) {
@@ -1084,8 +1084,8 @@ class MacroTransformer {
         }
       }
 
-      // Check for `const x = let;` pattern: a variable declaration whose
-      // initializer is the identifier `let` or `seq` (the labeled block labels).
+      // Check for `const x = seq;` pattern: a variable declaration whose
+      // initializer is the identifier `seq` (the block's label).
       // If found, hold it and check if the next statement is a labeled block macro.
       if (ts.isVariableStatement(stmt) && !pendingVarDecl) {
         const decls = stmt.declarationList.declarations;
@@ -1094,7 +1094,7 @@ class MacroTransformer {
           if (
             decl.initializer &&
             ts.isIdentifier(decl.initializer) &&
-            (decl.initializer.text === "let" || decl.initializer.text === "seq")
+            decl.initializer.text === "seq"
           ) {
             // Peek ahead: is the next statement a labeled block macro with matching label?
             const nextStmt = i + 1 < statements.length ? statements[i + 1] : undefined;
@@ -1104,7 +1104,7 @@ class MacroTransformer {
               nextStmt.label.text === decl.initializer.text &&
               ts.isBlock(nextStmt.statement) &&
               // PEP-052 gate: an unactivated label must not trigger the merge,
-              // or the `const x = let;` statement would be silently dropped
+              // or the `const x = seq;` statement would be silently dropped
               // while the labeled block is left unexpanded.
               getActivatedLabeledBlock(this.ctx, nextStmt.label.text, nextStmt.statement, undefined)
             ) {
@@ -1465,6 +1465,7 @@ class MacroTransformer {
       // PEP-066 §6: a label this file's imports give two meanings (TS9227).
       reportLabelImportProblems(this.ctx);
       reportRetiredDirective(this.ctx);
+      reportRetiredImports(this.ctx);
       reportUnfilledLabelValues(this.ctx, cleanedStatements, this.failedLabelValues);
       this.reportUnresolvedSyntaxMarkers();
     }
@@ -1950,7 +1951,7 @@ class MacroTransformer {
       ts.isInterfaceDeclaration(node) ||
       ts.isTypeAliasDeclaration(node) ||
       ts.isFunctionDeclaration(node) ||
-      // `@layer(Svc) const x = ...`: TS parses the decorator into the
+      // `@name const x = ...`: TS parses the decorator into the
       // VariableStatement's modifiers (with a grammar error typesugar owns).
       ts.isVariableStatement(node)
     ) {
@@ -2039,9 +2040,6 @@ class MacroTransformer {
       | undefined;
     if (!macro) return undefined;
     if (isMacroOptedOut(this.ctx.sourceFile, node, macro)) return undefined;
-    if (macro.renamedTo) {
-      reportRenamedMacro(this.ctx, node.expression, macro.name, macro.renamedTo, false);
-    }
 
     if (this.verbose) {
       console.log(`[typesugar] Expanding expression macro: ${macroName}`);

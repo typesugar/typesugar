@@ -1,6 +1,6 @@
 /**
  * Each macro that PEP-070 keeps as a JSDoc tag, on each kind of declaration it
- * works on: the tag gives the output and the errors that the decorator gives.
+ * works on: after the error of a decorator (TS9232), its output and other errors are the tag's.
  */
 import { describe, it, expect, afterAll } from "vitest";
 import * as ts from "typescript";
@@ -50,7 +50,10 @@ afterAll(() => setCfgConfig({}));
 
 function expand(source: string) {
   const { code, diagnostics } = transformCode(source, { fileName: "/virtual/jsdoc-tag-forms.ts" });
-  const errors = diagnostics.filter((d) => d.severity === "error").map((d) => d.message);
+  // TS9232: only a decorator gives it, and `fixed` reads it.
+  const errors = diagnostics
+    .filter((d) => d.severity === "error" && d.code !== 9232)
+    .map((d) => d.message);
   // Without comments: a tag stays in the output, a decorator goes.
   const js = ts.transpileModule(code, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, removeComments: true },
@@ -60,7 +63,7 @@ function expand(source: string) {
   return { js, types: types.replace(/\s+/g, " "), errors };
 }
 
-/** What `typesugar fix` makes of `source`, which has one retired form (TS9232). */
+/** What `typesugar fix` makes of `source`, which has one removed form (TS9232). */
 function fixed(source: string) {
   const { diagnostics } = transformCode(source, { fileName: "/virtual/jsdoc-tag-forms.ts" });
   const fixes = diagnostics.filter((d) => d.code === 9232).flatMap((d) => d.data!.fixes);
@@ -215,7 +218,7 @@ describe("a tag's argument that is not a literal", () => {
   ])("is an error of @%s, and nothing expands", (macro, declaration, imports) => {
     const plain = expand(`${imports}${declaration}\n`);
     const tag = expand(`${imports}/** @${macro}(CONST) */\n${declaration}\n`);
-    expect(tag.errors).toEqual([expect.stringMatching(/`CONST` isn't one.*decorator/)]);
+    expect(tag.errors).toEqual([expect.stringMatching(/`CONST` isn't one/)]);
     expect(tag.types).toBe(plain.types);
   });
 
@@ -224,12 +227,6 @@ describe("a tag's argument that is not a literal", () => {
     ["hkt", "F", "export interface Box<A> { value: A }", SUGAR],
     ["tailrec", "yes", "function f(n: number): number { return n ? f(n - 1) : 0; }", SUGAR],
     ["extension", "Point", "export function twice(n: number) { return n * 2; }", SUGAR],
-    [
-      "contract",
-      "see spec",
-      "export function f(n: number) { requires: { n > 0; } return n; }",
-      `import "@typesugar/contracts";\n`,
-    ],
     ["pure", "no io", "export function f(n: number) { return n; }", TYPES],
   ])("is documentation for @%s, which takes none: (%s)", (macro, text, declaration, imports) => {
     const tag = expand(`${imports}/** @${macro}(${text}) */\n${declaration}\n`);
@@ -248,7 +245,7 @@ describe("a tag's argument that is not a literal", () => {
   });
 
   it("is documentation where nothing is imported", () => {
-    const source = `/** @schema(x) */\nexport interface User { id: number }\n/** @contract(y) */\nexport function f() {}\n`;
+    const source = `/** @schema(x) */\nexport interface User { id: number }\n/** @pure(y) */\nexport function f() {}\n`;
     expect(expand(source).errors).toEqual([]);
   });
 
@@ -383,7 +380,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
     const LAST = "/** About it. */\n";
 
     it.each([
-      ["@instance of another tool", `/** @instance */\n${LAST}export class C {}\n`],
+      ["@impl of another tool", `/** @impl */\n${LAST}export class C {}\n`],
       ["@extension of another tool", `/** @extension */\n${LAST}${F}`],
       ["a derive of a local type", `interface Debug {}\n/** @derive(Debug) */\n${LAST}${P}`],
       ["a derive in a sentence", `interface Debug {}\n/** Has @derive(Debug) */\n${P}`],

@@ -27,10 +27,10 @@ describe("jsDocTagSpelledNames", () => {
     expect(spelled("@derive(Eq, Clone) and Show")).toEqual(["derive", "Eq", "Clone"]);
   });
 
-  it("reads every type in an @impl or @instance tag, whatever its shape", () => {
+  it("reads every type in an @impl tag, whatever its shape", () => {
     expect(spelled("@impl Show<Point>")).toEqual(["impl", "Show", "Point"]);
     expect(spelled("@impl Show<Option<Point>[]>")).toEqual(["impl", "Show", "Option", "Point"]);
-    expect(spelled("@instance Eq<[A, B | C]>")).toEqual(["instance", "Eq", "A", "B", "C"]);
+    expect(spelled("@impl Eq<[A, B | C]>")).toEqual(["impl", "Eq", "A", "B", "C"]);
     expect(spelled("@impl Show<(a: A) => B>")).toEqual(["impl", "Show", "A", "B"]);
     expect(spelled("@impl std.Show<typeof origin>")).toEqual(["impl", "std", "origin"]);
   });

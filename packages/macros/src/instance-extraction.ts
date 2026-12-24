@@ -121,13 +121,13 @@ export function getInstanceName(expr: ts.Expression): string | undefined {
 // ---------------------------------------------------------------------------
 
 /**
- * Check if a declaration has @impl or @instance in its JSDoc.
+ * Check if a declaration has @impl in its JSDoc.
  * Handles JSDoc on both the declaration and its parent statement.
  */
 export function hasImplAnnotation(decl: ts.Declaration): boolean {
   const jsDocs = ts.getJSDocTags(decl);
   for (const tag of jsDocs) {
-    if (tag.tagName.text === "impl" || tag.tagName.text === "instance") {
+    if (tag.tagName.text === "impl") {
       return true;
     }
   }
@@ -138,7 +138,7 @@ export function hasImplAnnotation(decl: ts.Declaration): boolean {
     if (parent && ts.isVariableStatement(parent)) {
       const parentTags = ts.getJSDocTags(parent);
       for (const tag of parentTags) {
-        if (tag.tagName.text === "impl" || tag.tagName.text === "instance") {
+        if (tag.tagName.text === "impl") {
           return true;
         }
       }
@@ -173,7 +173,7 @@ export function hasTypeclassTypeAnnotation(varDecl: ts.VariableDeclaration | und
 export function extractBrandFromImpl(decl: ts.Declaration): string | undefined {
   const extractFromTags = (tags: readonly ts.JSDocTag[]): string | undefined => {
     for (const tag of tags) {
-      if (tag.tagName.text === "impl" || tag.tagName.text === "instance") {
+      if (tag.tagName.text === "impl") {
         const comment =
           typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
         if (comment) {
@@ -275,7 +275,7 @@ function objectLiteralFromFunctionBody(
  * - zero-arg factory calls (gap 2)
  * - identifier-alias consts, `const stdFlatMapArray = flatMapArray` (gap 3)
  *
- * Acceptance (`@impl`/`@instance` tag OR typeclass-shaped type annotation —
+ * Acceptance (`@impl` tag OR typeclass-shaped type annotation —
  * gap 5's unified rule) may be satisfied anywhere along the alias chain.
  */
 /** Is this variable declared `const` (so the binding itself can't be reassigned)? */
@@ -873,7 +873,7 @@ function propertyIsValueOf(
 /**
  * Try to extract instance methods from source for auto-specialization.
  *
- * Accepts instances that are `@impl`/`@instance`-annotated OR carry a
+ * Accepts instances that are `@impl`-annotated OR carry a
  * typeclass-shaped type annotation (`const x: Functor<F> = {...}`); resolves
  * across import aliases, identifier-alias consts, zero-arg factories, and
  * companion paths. Successful extractions are registered in the

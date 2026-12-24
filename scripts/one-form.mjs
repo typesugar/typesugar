@@ -120,9 +120,7 @@ export function retiredForms(code, tsx = false) {
     else if (TAGS.has(name)) add(d, `@${name} as a decorator`, `/** @${name} */`);
     else if (!onClass)
       add(d, `@${name} on ${kindOf(target)}`, CALLS.get(name) ?? "a JSDoc tag or a call");
-    else if (name === "defaultValue" && isLiteral(d.expression.arguments?.[0])) {
-      add(d, "@defaultValue with a literal as a decorator", "/** @defaultValue(…) */");
-    }
+    else if (name === "defaultValue") add(d, "@defaultValue as a decorator", CALLS.get(name));
   };
   /** `match` of another package, such as a router's. */
   const isOtherMatch = file.statements.some((s) => {
@@ -251,17 +249,6 @@ const kindOf = (node) =>
 
 const isWrapper = (e) =>
   ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e);
-
-const isLiteral = (e) =>
-  !!e &&
-  (ts.isStringLiteralLike(e) ||
-    ts.isNumericLiteral(e) ||
-    (ts.isPrefixUnaryExpression(e) && isLiteral(e.operand)) ||
-    (ts.isArrayLiteralExpression(e) && e.elements.every(isLiteral)) ||
-    (ts.isObjectLiteralExpression(e) && e.properties.every((p) => isLiteral(p.initializer))) ||
-    [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(
-      e.kind
-    ));
 
 /** Files whose code is history, a plan, or a test's input. */
 const SKIPPED =

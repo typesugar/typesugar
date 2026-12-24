@@ -21,7 +21,7 @@ describe("the syntax/do activation import is erased after expansion", () => {
   it("method-style (Array): no import of @typesugar/std remains", () => {
     const r = transformShared(
       `import "@typesugar/std/syntax/do";
-export const xs = let: { x << [1, 2]; y << [x * 10]; } yield: x + y;
+export const xs = seq: { x << [1, 2]; y << [x * 10]; } yield: x + y;
 `
     );
     expect(errors(r)).toEqual([]);
@@ -46,7 +46,7 @@ export const p = par: { x << a(); y << b(); } yield: x + y;
     const r = transformShared(
       `import "@typesugar/std/syntax/do";
 declare const it: Iterable<number>;
-export const ys = let: { x << it; } yield: x + 1;
+export const ys = seq: { x << it; } yield: x + 1;
 `
     );
     expect(errors(r)).toEqual([]);

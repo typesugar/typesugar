@@ -5,7 +5,7 @@
   "patterns": [
     {
       "$comment": "JSDoc tags that run a macro, at the start of a comment line, plus @op, which the @typeclass macro reads",
-      "match": "(?:(?<=/\\*\\*)|^)\\s*\\*?\\s*(@)(typeclass|impl|instance|derive|deriving|extension|reflect|hkt|adt|tailrec|op)\\b",
+      "match": "(?:(?<=/\\*\\*)|^)\\s*\\*?\\s*(@)(typeclass|impl|derive|extension|reflect|hkt|adt|tailrec|op)\\b",
       "captures": {
         "1": { "name": "punctuation.definition.block.tag.jsdoc.typesugar" },
         "2": { "name": "entity.name.function.decorator.macro.jsdoc.typesugar" }

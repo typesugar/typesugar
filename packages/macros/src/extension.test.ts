@@ -2,9 +2,6 @@
  * Tests for extension.ts — Standalone extension methods for concrete types.
  *
  * Covers:
- * - registerExtensionsMacro / registerExtensionMacro: metadata, error paths
- *   (wrong arity, non-string-literal type, non-identifier fn); they compile
- *   away and register nothing.
  * - extensionAttribute: validation only; the target is returned unchanged and
  *   nothing is emitted or registered (PEP-060 D2).
  * - localExtensionDeclarations / findLocalExtensionMatches: what a file's own
@@ -17,11 +14,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
-import {
-  extensionAttribute,
-  registerExtensionsMacro,
-  registerExtensionMacro,
-} from "./extension.js";
+import { extensionAttribute } from "./extension.js";
 import {
   findLocalExtensionMatches,
   localExtensionDeclarations,
@@ -105,42 +98,6 @@ function runExtensionAttribute(
   }
 }
 
-/**
- * Run an expression macro (registerExtensions / registerExtension) by building
- * a call expression from the supplied argument factories and invoking expand.
- *
- * Use a real ts.Program so the type checker is available (registerExtensions
- * relies on getTypeAtLocation for the namespace object). The call expression
- * must come from the parsed source so symbols resolve.
- */
-function runExpressionMacro(
-  macro: typeof registerExtensionsMacro | typeof registerExtensionMacro,
-  source: string,
-  findCall: (sf: ts.SourceFile) => ts.CallExpression
-): {
-  expanded: ts.Expression;
-  diagnostics: ReturnType<ReturnType<typeof createMacroContext>["getDiagnostics"]>;
-} {
-  const { program, sourceFile, cleanup } = createProgramFromSource(source);
-  try {
-    const callExpr = findCall(sourceFile);
-    let expanded: ts.Expression = ts.factory.createVoidZero();
-    let diagnostics: ReturnType<ReturnType<typeof createMacroContext>["getDiagnostics"]> = [];
-
-    const transformerFactory: ts.TransformerFactory<ts.SourceFile> = (transformContext) => {
-      const ctx = createMacroContext(program, sourceFile, transformContext);
-      expanded = macro.expand(ctx, callExpr, callExpr.arguments);
-      diagnostics = ctx.getDiagnostics();
-      return (sf) => sf;
-    };
-
-    ts.transform(sourceFile, [transformerFactory]);
-    return { expanded, diagnostics };
-  } finally {
-    cleanup();
-  }
-}
-
 /** Walk the file finding the first matching descendant. */
 function findFirst<T extends ts.Node>(root: ts.Node, pred: (n: ts.Node) => n is T): T | undefined {
   let found: T | undefined;
@@ -167,137 +124,6 @@ describe("macro metadata", () => {
     expect(extensionAttribute.module).toBe("typesugar");
     expect(extensionAttribute.cacheable).toBe(false);
     expect(extensionAttribute.validTargets).toEqual(["function", "property"]);
-  });
-
-  it("registerExtensionsMacro is an expression macro with description", () => {
-    expect(registerExtensionsMacro.kind).toBe("expression");
-    expect(registerExtensionsMacro.name).toBe("registerExtensions");
-    expect(registerExtensionsMacro.description).toContain("namespace");
-  });
-
-  it("registerExtensionMacro is an expression macro with description", () => {
-    expect(registerExtensionMacro.kind).toBe("expression");
-    expect(registerExtensionMacro.name).toBe("registerExtension");
-    expect(registerExtensionMacro.description).toContain("single function");
-  });
-});
-
-// ===========================================================================
-// registerExtensionsMacro
-// ===========================================================================
-
-/** Without the warning that the call is a retired form (TS9232). */
-const errorsIn = (diagnostics: ReturnType<typeof runExpressionMacro>["diagnostics"]) =>
-  diagnostics.filter((d) => d.severity === "error");
-
-describe("registerExtensionsMacro", () => {
-  it("emits a diagnostic and returns void 0 when arity is below 2", () => {
-    const source = `
-      const NumberOps = { foo(n: number) { return n; } };
-      registerExtensions("number");
-    `;
-    const { expanded, diagnostics } = runExpressionMacro(
-      registerExtensionsMacro,
-      source,
-      (sf) =>
-        findFirst(
-          sf,
-          (n): n is ts.CallExpression =>
-            ts.isCallExpression(n) &&
-            ts.isIdentifier(n.expression) &&
-            n.expression.text === "registerExtensions"
-        )!
-    );
-
-    expect(errorsIn(diagnostics)).toHaveLength(1);
-    expect(expanded.kind).toBe(ts.SyntaxKind.VoidExpression);
-  });
-
-  it("emits a diagnostic when the type name is not a string literal", () => {
-    const source = `
-      const NumberOps = { foo(n: number) { return n; } };
-      const t = "number";
-      registerExtensions(t, NumberOps);
-    `;
-    const { diagnostics } = runExpressionMacro(
-      registerExtensionsMacro,
-      source,
-      (sf) =>
-        findFirst(
-          sf,
-          (n): n is ts.CallExpression =>
-            ts.isCallExpression(n) &&
-            ts.isIdentifier(n.expression) &&
-            n.expression.text === "registerExtensions"
-        )!
-    );
-    expect(errorsIn(diagnostics)).toHaveLength(1);
-  });
-});
-
-// ===========================================================================
-// registerExtensionMacro
-// ===========================================================================
-
-describe("registerExtensionMacro", () => {
-  it("diagnoses arity below 2", () => {
-    const source = `
-      function capitalize(s: string) { return s; }
-      registerExtension("string");
-    `;
-    const { diagnostics } = runExpressionMacro(
-      registerExtensionMacro,
-      source,
-      (sf) =>
-        findFirst(
-          sf,
-          (n): n is ts.CallExpression =>
-            ts.isCallExpression(n) &&
-            ts.isIdentifier(n.expression) &&
-            n.expression.text === "registerExtension"
-        )!
-    );
-    expect(errorsIn(diagnostics)).toHaveLength(1);
-  });
-
-  it("diagnoses non-string-literal type argument", () => {
-    const source = `
-      function capitalize(s: string) { return s; }
-      const t = "string";
-      registerExtension(t, capitalize);
-    `;
-    const { diagnostics } = runExpressionMacro(
-      registerExtensionMacro,
-      source,
-      (sf) =>
-        findFirst(
-          sf,
-          (n): n is ts.CallExpression =>
-            ts.isCallExpression(n) &&
-            ts.isIdentifier(n.expression) &&
-            n.expression.text === "registerExtension"
-        )!
-    );
-    expect(errorsIn(diagnostics)).toHaveLength(1);
-  });
-
-  it("diagnoses when the second argument is not an identifier", () => {
-    const source = `
-      registerExtension("string", function inline(s: string) { return s; });
-    `;
-    const { diagnostics } = runExpressionMacro(
-      registerExtensionMacro,
-      source,
-      (sf) =>
-        findFirst(
-          sf,
-          (n): n is ts.CallExpression =>
-            ts.isCallExpression(n) &&
-            ts.isIdentifier(n.expression) &&
-            n.expression.text === "registerExtension"
-        )!
-    );
-    expect(errorsIn(diagnostics)).toHaveLength(1);
   });
 });
 
@@ -454,27 +280,17 @@ function localMatches(source: string, method: string) {
 }
 
 describe("localExtensionDeclarations", () => {
-  it("finds marked functions, consts and namespaces, and registerExtension(s) arguments", () => {
+  it("finds marked functions, consts and namespaces", () => {
     const src = [
       `/** @extension */ export function a(n: number) { return n; }`,
-      `function plain(n: number) { return n; }`,
       `/** @extension */ const b = (n: number) => n;`,
       `/** @extension */ export namespace NS { export function c(n: number) { return n; } function hidden(n: number) { return n; } }`,
       `/** not a tag: @extension */ function d(n: number) { return n; }`,
-      `declare function registerExtension(t: string, f: unknown): void;`,
-      `registerExtension("number", plain);`,
-      `import { registerExtension as reg } from "typesugar";`,
-      `reg("number", plain);`,
     ].join("\n");
     withChecker(src, (_env, sf) => {
       const decls = localExtensionDeclarations(sf);
-      // Only an IMPORTED registerExtension (renaming allowed) names a
-      // candidate; whether the import is typesugar's is checked when a call
-      // is matched. A local function of that name is just a call.
-      expect(decls.map((d) => d.name.text)).toEqual(["a", "b", "NS", "plain"]);
+      expect(decls.map((d) => d.name.text)).toEqual(["a", "b", "NS"]);
       expect([...decls[2].members!]).toEqual(["c"]);
-      expect(decls[3].registeredBy?.text).toBe("reg");
-      expect(decls[3].registeredAs).toBe("registerExtension");
     });
   });
 });
@@ -549,18 +365,6 @@ describe("findLocalExtensionMatches", () => {
         `declare const x: number; x.toFixed();`,
       "toFixed"
     );
-    expect(matches).toEqual([]);
-  });
-
-  it("registerExtension counts only through an imported registerExtension", () => {
-    const { matches } = localMatches(
-      `declare function registerExtension(t: string, f: unknown): void;\n` +
-        `function shout(s: string) { return s + "!"; }\n` +
-        `registerExtension("string", shout);\n` +
-        `declare const s: string; s.shout();`,
-      "shout"
-    );
-    // The callee here is a local declaration, not the macro's import.
     expect(matches).toEqual([]);
   });
 });
