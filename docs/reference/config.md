@@ -118,7 +118,7 @@ export default defineConfig({ checker: "project" });
   fails. The known case is a `@contract` condition that spreads a `Set`, a `Map` or another iterable
   that isn't an array or a string, as in `[...seen].every(…)`.
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
-  the project is on 6 or 7.0, for example.
+  the project is on 6 or 7.0, for example, or sets `moduleResolution: "node10"`, which 7.1 has removed.
 
 The process gets `GOGC=200`, which saves CPU for up to 50 MB more memory, unless you set `GOGC` yourself.
 
