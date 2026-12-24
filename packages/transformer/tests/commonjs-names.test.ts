@@ -156,6 +156,15 @@ export const result = [Only(3).n, new Response("x").status, typed.body, summon<E
       [3, 200, "b", true],
     ],
     [
+      "an extension with the name of an imported type",
+      `import { Only } from "./lib.js";
+/** @extension */
+function Only(n: number): number { const m = n * 2; return m; }
+const typed: Only = { n: 1 };
+export const result = [(3).Only(), typed.n];`,
+      [6, 1],
+    ],
+    [
       "an instance with the name of an imported type",
       `${EQ}import { Only } from "./lib.js";
 interface T { a: Only }

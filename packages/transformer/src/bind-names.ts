@@ -15,18 +15,12 @@
  * declares there (`price` in `match(u).case({ price }).then(price.value)`),
  * where the source has an import `price`.
  *
- * So this looks each name up in the expanded file, by the scopes it has there,
- * and tells TypeScript where its own answer is another one.
+ * So this looks each name up in the expanded file, by the scopes it has there.
+ * What the user wrote and declared stays as TypeScript has it.
  */
 
 import * as ts from "typescript";
-import { emitResolverOf, isNameNotReference, isTypePosition } from "./keep-imports.js";
-
-/** What TypeScript's emit resolver says a name in the source is. */
-interface NameResolver {
-  getReferencedImportDeclaration(node: ts.Identifier): ts.Declaration | undefined;
-  getReferencedExportContainer(node: ts.Identifier, prefixLocals?: boolean): ts.Node | undefined;
-}
+import { isNameNotReference, isTypePosition } from "./keep-imports.js";
 
 /** What a scope says a name is: a variable of the output, or one of the names that have none. */
 type Binding = { readonly name: ts.Identifier } & (
@@ -52,9 +46,7 @@ export function bindGeneratedNames(program: ts.Program): ts.TransformerFactory<t
     if (!written || written === sourceFile) return sourceFile;
     const hasExportsObject = emitsExportsObject(program, written);
     if (!hasExportsObject && !sourceFile.statements.some(ts.isModuleDeclaration)) return sourceFile;
-    const resolver = emitResolverOf(context) as unknown as NameResolver | undefined;
-    if (!resolver) return sourceFile;
-    return bindNames(sourceFile, written, resolver, context, hasExportsObject);
+    return bindNames(sourceFile, written, context, hasExportsObject);
   };
 }
 
@@ -69,7 +61,6 @@ function emitsExportsObject(program: ts.Program, file: ts.SourceFile): boolean {
 function bindNames(
   sourceFile: ts.SourceFile,
   written: ts.SourceFile,
-  resolver: NameResolver,
   context: ts.TransformationContext,
   hasExportsObject: boolean
 ): ts.SourceFile {
@@ -91,19 +82,14 @@ function bindNames(
     const own = inSource(id);
     const binding = lookUp(id.text);
     if (!binding) return id;
-    const imported = own ? resolver.getReferencedImportDeclaration(id) : undefined;
-    const exporter =
-      own && !imported ? resolver.getReferencedExportContainer(id, false) : undefined;
-    // Of the source's declarations TypeScript knows more, such as those of a
-    // namespace's other blocks. What it can't know is what a macro declares.
-    if ((imported || exporter) && isDeclaredInSource(binding.name)) return id;
+    // TypeScript knows all of the source: a namespace's other blocks, an import
+    // that is only a type. What it can't know is what a macro declares.
+    if (own && isDeclaredInSource(binding.name)) return id;
     if (binding.kind === "variable") {
-      if (!imported && !exporter) return id;
+      if (!own) return id;
       return ts.setEmitFlags(copyOf(id), internal.getEmitFlags(id) | ts.EmitFlags.LocalName);
     }
     if (binding.kind === "import") {
-      // The user's name is a global then: the import of that name is a type.
-      if (own && !imported) return id;
       return internal.setIdentifierGeneratedImportReference(copyOf(id), binding.declaration);
     }
     const declared = inSource(binding.name);
@@ -309,12 +295,8 @@ function scopeOf(node: ts.Node, parent: ts.Node): Scope {
   } else if (ts.isClassExpression(node) && node.name) {
     addName(node.name);
   } else if (ts.isBlock(node)) {
-    if (ts.isFunctionLike(parent) || ts.isClassStaticBlockDeclaration(parent)) {
-      addHoisted(node, add);
-    }
     addStatements(node.statements);
   } else if (ts.isModuleBlock(node)) {
-    addHoisted(node, add);
     addStatements(node.statements);
     for (const s of node.statements) {
       if (ts.isVariableStatement(s) && isExported(s) && ts.isModuleDeclaration(parent)) {
@@ -367,17 +349,4 @@ function isNamedDeclaration(
     ts.isEnumDeclaration(s) ||
     ts.isModuleDeclaration(s)
   );
-}
-
-/** Every `var` in `node` that belongs to the function or namespace around it. */
-function addHoisted(
-  node: ts.Node,
-  add: (declarations: readonly ts.VariableDeclaration[]) => void
-): void {
-  if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isModuleDeclaration(node)) return;
-  if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
-    add(node.declarations);
-  }
-  if (ts.isExpression(node)) return;
-  ts.forEachChild(node, (child) => addHoisted(child, add));
 }

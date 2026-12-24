@@ -42,7 +42,7 @@ interface EmitResolverLike {
 }
 
 /** The emit resolver of a `program.emit()` transformation context, if this is one. */
-export function emitResolverOf(context: ts.TransformationContext): EmitResolverLike | undefined {
+function emitResolverOf(context: ts.TransformationContext): EmitResolverLike | undefined {
   const get = (context as unknown as { getEmitResolver?: () => EmitResolverLike }).getEmitResolver;
   if (typeof get !== "function") return undefined;
   try {
