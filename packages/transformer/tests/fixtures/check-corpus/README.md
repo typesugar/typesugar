@@ -31,7 +31,7 @@ outside the CLI.
 ## What the corpus is for
 
 - **Today's check** (A checked and filtered by the suppression rules, B checked in the blind-spot
-  regions) passes every case but its known failures: the HKT case, the derived-value, macro-decorator,
+  regions) passes every case but its known failures: the derived-value, macro-decorator,
   `@opaque` operator and `@opaque` literal cases (false or missed errors), and `match-switch.ts` (a macro bug).
 - **The expanded check** (`--check=expanded`, W1) passes every case but `match-switch.ts` (a macro
   bug). It registers no suppression rule on the corpus, and `build --check=expanded` reports the

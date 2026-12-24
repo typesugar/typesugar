@@ -16,7 +16,7 @@ import * as ts from "typescript";
 import * as path from "path";
 import type { RawSourceMap } from "@typesugar/core";
 import { copyCompilerOptions } from "@typesugar/transformer-core";
-import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
+import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { createProjectHost } from "./project-typescript.js";
 
 /**
@@ -279,8 +279,9 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     const content = this.customReadFile(fileName);
     if (!content) return undefined;
 
-    // .ts/.tsx → HKT rewrite only (F<A> → Kind<F, A>)
-    if (this.shouldRewriteHKT(fileName) && hasHKTPatterns(content)) {
+    // HKT rewrite only (F<A> → Kind<F, A>)
+    const isSource = isHKTSource(fileName) && !/\.d\.[cm]?ts$/.test(fileName);
+    if (isSource && hasHKTPatterns(content)) {
       const result = rewriteHKTTypeReferences(content, fileName);
 
       if (result.changed) {
@@ -296,17 +297,6 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     }
 
     return undefined;
-  }
-
-  /**
-   * Check if a file should be checked for HKT type reference rewriting.
-   *
-   * Only .ts/.tsx files are candidates.
-   */
-  private shouldRewriteHKT(fileName: string): boolean {
-    if (fileName.includes("node_modules")) return false;
-    if (fileName.endsWith(".d.ts")) return false;
-    return /\.tsx?$/.test(fileName);
   }
 
   // ---------------------------------------------------------------------------

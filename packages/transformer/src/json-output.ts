@@ -20,10 +20,9 @@ import {
   type DiagnosticData,
   type DiagnosticFix,
 } from "@typesugar/core";
-import { createPositionMapper, filesToGuard } from "@typesugar/transformer-core";
-import type { ProgramLabelRewrite } from "./label-expression-gate.js";
-import { rewriteHKTTypeReferences } from "./hkt-rewriter.js";
+import { filesToGuard } from "@typesugar/transformer-core";
 import { FIXABLE_TS_CODES, parseWritten, tsErrorFixes, tsErrorHelp } from "./ts-error-fixes.js";
+import type { TextLayer, WrittenTexts } from "./written-texts.js";
 
 /** Raised only for a change that can break a reader of the document. */
 export const JSON_SCHEMA_VERSION = 1;
@@ -88,9 +87,7 @@ export interface JsonDocument {
 /** What a run knows about its files, to read positions back to them. */
 export interface JsonSources {
   program: ts.Program;
-  comprehensions: ReadonlyMap<string, ProgramLabelRewrite>;
-  /** Text as written of the files the HKT rewrite changed. */
-  hktSources: ReadonlyMap<string, string>;
+  texts: WrittenTexts;
 }
 
 /** Is `fix` one that `typesugar fix` applies? */
@@ -214,7 +211,7 @@ export class DiagnosticSerializer {
   private written(fileName: string): ts.SourceFile | undefined {
     const key = path.resolve(fileName);
     if (!this.files.has(key)) {
-      const text = this.sources?.hktSources.get(key) ?? ts.sys.readFile(fileName);
+      const text = this.sources?.texts.of(fileName)?.text ?? ts.sys.readFile(fileName);
       this.files.set(key, text === undefined ? undefined : parseWritten(fileName, text));
     }
     return this.files.get(key);
@@ -249,31 +246,15 @@ export class DiagnosticSerializer {
     };
   }
 
-  /** The rewrites from `text`, some stage of the file, back to the file as written. */
-  private stepsFrom(fileName: string, text: string) {
-    const written = this.written(fileName)?.text;
-    if (written === undefined) return undefined;
-    if (text === written) return [];
-    const key = path.resolve(fileName);
-    const steps: Array<{ from: string; to: string; toOriginal(pos: number): number | null }> = [];
-    let current = text;
-    const comprehension = this.sources?.comprehensions.get(key);
-    if (comprehension && comprehension.source === current) {
-      steps.push({
-        from: current,
-        to: comprehension.original,
-        toOriginal: (pos) => comprehension.mapper.toOriginal(pos),
-      });
-      current = comprehension.original;
-    }
-    if (current !== written) {
-      const hkt = rewriteHKTTypeReferences(written, key);
-      // The text of something generated: a declaration file, or the expansion.
-      if (!hkt.changed || !hkt.map || hkt.code !== current) return undefined;
-      const mapper = createPositionMapper(hkt.map, written, hkt.code);
-      steps.push({ from: current, to: written, toOriginal: (pos) => mapper.toOriginal(pos) });
-    }
-    return steps;
+  /**
+   * The rewrites from `text`, some stage of the file, back to the file as written. Undefined
+   * for the text of something generated: a declaration file, or the expansion.
+   */
+  private stepsFrom(fileName: string, text: string): readonly TextLayer[] | undefined {
+    if (text === this.written(fileName)?.text) return [];
+    const layers = this.sources?.texts.of(fileName)?.layers ?? [];
+    const first = layers.findIndex((layer) => layer.from === text);
+    return first < 0 ? undefined : layers.slice(first);
   }
 
   /** Data is positioned in the program's text, whatever its diagnostic was mapped to. */

@@ -69,6 +69,7 @@ import {
 import {
   labelExpressionSyntaxOf,
   mayContainLabelExpression,
+  rewriteLabeledText,
   unimportedLabelExpressionHints,
   type LabelExpressionSyntax,
 } from "./label-expression-gate.js";
@@ -98,11 +99,7 @@ import {
   type ResolvedImport,
 } from "./cache.js";
 import { declaresForOthers, filesForAll, moduleSpecifiersIn } from "./module-graph.js";
-import {
-  preprocessLabelExpressions,
-  type PreprocessResult,
-  type PreprocessDiagnostic,
-} from "./arrow-comprehension-preprocess.js";
+import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
   attachDiagnosticData,
   diagnosticDataFromDescriptor,
@@ -1605,7 +1602,7 @@ export class TransformationPipeline {
     // first (the scan re-runs later in the transformer; it is idempotent).
     const codeBeforeLabels = codeForTransform;
     const labelSyntax = this.labelExpressionSyntax(normalizedFileName, codeForTransform);
-    const rewritten = preprocessLabelExpressions(codeForTransform, normalizedFileName, labelSyntax);
+    const rewritten = rewriteLabeledText(codeForTransform, normalizedFileName, labelSyntax);
     const compResult: PreprocessResult = {
       ...rewritten,
       diagnostics: [
@@ -2395,7 +2392,7 @@ export class TransformationPipeline {
         if (error instanceof UnapprovedMacroPackagesError) return false;
         throw error;
       }
-      const { changed, source } = preprocessLabelExpressions(text, fileName, syntax);
+      const { changed, source } = rewriteLabeledText(text, fileName, syntax);
       if (!changed) continue;
       this.host.setContentOverride(fileName, source, text);
       isServed ||= this.host.getContentOverride(fileName) !== undefined;
