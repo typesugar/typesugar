@@ -1,6 +1,6 @@
 # Library Manifest
 
-> **Planned — not available yet.** Nothing on this page works yet. The transformer does not read
+> **Planned.** Nothing on this page works yet. The transformer does not read
 > `typesugar.manifest.json` or a `typesugar` instances/extensions block in `package.json`, there
 > is no `manifest` plugin option, and there is no `typesugar manifest` CLI command.
 
