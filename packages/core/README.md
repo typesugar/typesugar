@@ -44,14 +44,14 @@ function area(shape: Shape): number {
   }
 }
 
-// Debug-only code. NOTE: not stripped yet, so it runs in every build (1.0)
+// Debug-only code. NOTE: not stripped yet, so it runs in every build
 debugOnly(() => {
   console.log("Internal state:", state);
   validateDeepInvariants(state);
 });
 ```
 
-> `invariant` and `debugOnly` are not removed from production builds in 1.0:
+> `invariant` and `debugOnly` are not removed from production builds yet:
 > there is no production flag yet. Keep expensive work out of them until it lands.
 
 ## Macro Types

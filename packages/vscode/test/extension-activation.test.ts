@@ -1,6 +1,6 @@
 /**
  * activate() of the VS Code extension: UI on top of the tsserver plugin, the
- * single editor engine for 1.0 (PEP-060 D5). No language server is started;
+ * single editor engine (PEP-060 D5). No language server is started;
  * the expansion views ask the plugin through `typescript.tsserverRequest`.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";

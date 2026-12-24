@@ -42,6 +42,15 @@ describe("rewriteHKTTypeReferences (.ts)", () => {
     expect(result.code).toContain("Kind");
   });
 
+  it.each(["#!/usr/bin/env node", "// @ts-nocheck", "#!/usr/bin/env node\n// @ts-nocheck"])(
+    "keeps what counts only above the code there: %j",
+    (top) => {
+      const { code } = rewriteHKTTypeReferences(`${top}\ntype Apply<F, A> = F<A>;\n`, "a.ts");
+      const kind = `import type { Kind } from "@typesugar/type-system";`;
+      expect(code).toBe(`${top}\n${kind}\ntype Apply<F, A> = Kind<F, A>;\n`);
+    }
+  );
+
   it("rewrites HKT in a type alias", () => {
     const source = "type Apply<F, A> = F<A>;";
 

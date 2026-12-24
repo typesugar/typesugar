@@ -237,13 +237,8 @@ const caseFiles = fs.existsSync(casesDir)
 
 /**
  * The cases today's check model fails, each with why; they run as `it.fails`.
- * - The HKT rewrite: today's check reports A's diagnostics without mapping
- *   them back through the rewrite, so an error in a rewritten file lands at
- *   A's line and column (one line low, past the added `Kind` import). The
- *   expanded check maps through every preprocessing layer (policy 1).
  */
 const SOURCE_KNOWN_FAILURES: Record<string, string> = {
-  "hkt.ts": "today's check does not map A's diagnostics back through the HKT rewrite",
   "derived-values.ts":
     "a rule hides TS2304 on the derived constructor, so the wrong argument is never checked",
   "derived-values-use.ts": "a call to an imported derived constructor is not a use in A (TS6133)",
