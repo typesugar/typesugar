@@ -82,7 +82,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
      (codec, collections, contracts, erased, fp, fusion, mapper, parser, strings,
      testing, units, validate, typesugar); `check:runtime-purity` enforces it. effect
      was on the review's list but its root loads `@typesugar/core`, so it stays
-     required (item 10).
+     required (item 10). (Not since 2026-12-24: its diagnostics moved to `./macros`.)
    - Guard: `assertSupportedTypeScript` in `@typesugar/core`, run first at
      `@typesugar/macros` load and by every host before its first compiler-API access;
      TS 7 (and < 5.9, or a module without `ts.factory`/`ts.createProgram`) gets one
@@ -1156,7 +1156,7 @@ Tags: **BLOCKS 1.0** (shape users or macro authors would depend on) or **POST-1.
         name-keyed tables beside them are strategy fields: the derive order
         (`BUILTIN_DERIVE_DEPS` → `dependsOn`), the TS9101 function-field check
         (`rejectsFunctionFields`) and the field probes (`probeField`, `probesSumFields`).
-        The cross-build store key is `derivations@2`.
+        The cross-build store key is `derivations@3`.
       - `@derive(X)` resolves `X` at the annotated declaration (`derivedTypeclassesOf`);
         the companion member is the name as written, so a renamed import gives
         `Point.Equal`. A decorator derive whose name means nothing in scope is an error
