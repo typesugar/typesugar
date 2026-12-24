@@ -4,7 +4,7 @@
  */
 
 import * as ts from "typescript";
-import { isInstantiable } from "@typesugar/core";
+import { isInstantiable, usesParameter } from "@typesugar/core";
 
 export interface MappedType extends ts.ObjectType {
   readonly typeParameter?: ts.Type;
@@ -110,9 +110,23 @@ function keyofOperand(
 function mentionsParameter(node: ts.TypeNode, checker: ts.TypeChecker): boolean {
   const visit = (n: ts.Node): boolean => {
     if (n.kind === ts.SyntaxKind.ThisType) return true;
-    const isNamed = ts.isTypeReferenceNode(n) || ts.isTypeQueryNode(n);
-    if (isNamed && isInstantiable(checker.getTypeFromTypeNode(n))) return true;
+    if (ts.isTypeReferenceNode(n) || ts.isTypeQueryNode(n)) {
+      const type = checker.getTypeFromTypeNode(n);
+      if (isInstantiable(type)) return true;
+      // `type Row = Partial<T> & Person`, inside a function with a `T`.
+      const name = ts.isTypeQueryNode(n) ? n.exprName : n.typeName;
+      if (isLocal(name, checker) && usesParameter(checker, type)) return true;
+    }
     return ts.forEachChild(n, visit) ?? false;
   };
   return visit(node);
+}
+
+/** Is `name` declared inside a function or a class, whose type parameters it can use? */
+function isLocal(name: ts.EntityName, checker: ts.TypeChecker): boolean {
+  while (ts.isQualifiedName(name)) name = name.left;
+  if (name.text === "this") return true;
+  const hasOwn = (n: ts.Node) => ts.isFunctionLike(n) || ts.isClassLike(n);
+  const declarations = checker.getSymbolAtLocation(name)?.declarations ?? [];
+  return declarations.some((d) => ts.findAncestor(d.parent, hasOwn) !== undefined);
 }

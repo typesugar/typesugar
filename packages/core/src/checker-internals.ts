@@ -82,8 +82,11 @@ export function mappedTypeConstraint(type: ts.Type): ts.Type | undefined {
 export function mappedTypeSource(type: ts.Type): ts.Type | null | undefined {
   if (!isMappedType(type)) return undefined;
   type.getProperties(); // As above.
-  const { modifiersType } = type as { modifiersType?: ts.Type | null };
-  return modifiersType && modifiersType.flags & ts.TypeFlags.Unknown ? undefined : modifiersType;
+  const { modifiersType: source } = type as { modifiersType?: ts.Type | null };
+  if (source && source.flags & ts.TypeFlags.Unknown) return undefined;
+  // TypeScript 6 leaves the parameter in it for `{ [P in K]: … } & {}`, with `K extends keyof T`.
+  const keys = mappedTypeConstraint(type);
+  return source && isInstantiable(source) && keys && !isInstantiable(keys) ? null : source;
 }
 
 /**
@@ -113,14 +116,10 @@ export function isInstantiable(type: ts.Type): boolean {
 }
 
 /**
- * Does `type` use a type parameter other than `except` and those it declares or infers
+ * Does `type` use a type parameter, other than `except` and those it declares or infers
  * itself? True also when that can't be told.
  */
-function usesParameter(
-  checker: ts.TypeChecker,
-  type: ts.Type,
-  except: ts.Type | undefined
-): boolean {
+export function usesParameter(checker: ts.TypeChecker, type: ts.Type, except?: ts.Type): boolean {
   // By symbol: a type parameter's own constraint can have another type for the same one.
   const own = new Set<ts.Symbol | undefined>([except?.symbol]);
   const seen = new Set<ts.Type>();

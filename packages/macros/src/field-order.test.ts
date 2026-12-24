@@ -42,6 +42,8 @@ type Both<A, B> = { [K in keyof (A & B)]: number };
 type Keys<T> = keyof T;
 type Via<T> = { [K in Keys<T>]: number };
 type ByAge = Pick<Person, "age"> & Person;
+type And<T, K extends keyof T> = { [P in K]: number } & {};
+type AndOf<T extends Person, K extends keyof T> = { [P in K]: number } & {};
 export interface Types {
   [\`retries label priority late last\`]: [typeof config, Readonly<typeof config>];
   [\`retries label late last\`]: [typeof others];
@@ -83,6 +85,8 @@ export type Unwritten = [
   Record<Px, 1>,
   Record<Level, 1>,
   Omit<{ kind: 1; p: 1; q: 1 } | { kind: 2; q: 2; p: 2 }, "kind">,
+  And<Person, "id" | "age">,
+  AndOf<ByAge, "id" | "age">,
   { [K in keyof HasName as \`get_\${K}\` | \`set_\${K}\`]: 1 },
 ];
 export type OneLeft = Omit<Record<"y" | "x", 1>, "y">;

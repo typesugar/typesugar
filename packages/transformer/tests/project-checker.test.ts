@@ -242,10 +242,15 @@ const config = { ...defaults, priority: 1, ...{ late: 1, label: "b" }, last: 1 }
 const { priority, ...others } = config;
 const made = (c: boolean) => ({ id: 1, ...(c ? { score: 1 } : {}), rank: 1 });
 type Made = Required<ReturnType<typeof made>>;
+function near<T>(value: T) {
+  type Row = Pick<Person, "months"> & HasName;
+  return { value, row: null! as { [K in keyof Row]: number } };
+}
+type Near = ReturnType<typeof near<string>>["row"];
 export const madeOrder = derived<Ord<Made>>();
 export const sources = [
   fieldNames<Hidden>(), fieldNames<Deep>(), fieldNames<Via<ByMonths>>(), fieldNames<Concrete>(),
-  fieldNames<Zeroed<ByMonths, "id" | "months">>(), fieldNames<typeof config>(), fieldNames<typeof others>(), fieldNames<Made>(),
+  fieldNames<Zeroed<ByMonths, "id" | "months">>(), fieldNames<typeof config>(), fieldNames<typeof others>(), fieldNames<Made>(), fieldNames<Near>(),
 ];
 export const configured = derived<Ord<typeof config>>();
 export const names = [
@@ -450,6 +455,35 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     const project = path.join(dir, "tsconfig.json");
     expect(code).toBe(createPipeline(project, { cacheDir: false }).transform(main).code);
     expect(code).toContain("a.id === b.id");
+  });
+
+  it("has `Ord` refuse a mapped type where it can't tell whose fields it has", () => {
+    const dir = makeProject({
+      "main.ts": `import "typesugar/required";
+import { derived, type Ord } from "typesugar";
+interface Person { id: number; name: string }
+type Both<A, B> = { [K in keyof (A & B)]: number };
+function counter<T extends object>(extra: T) {
+  type Row = Partial<T> & Person;
+  return (): { [K in keyof Row]: number } => ({ ...extra }) as never;
+}
+const count = counter({ score: 1 });
+class Table<T extends object> {
+  rows() { type Own = Readonly<T>; type Row = Own & Person; return null! as { [K in keyof Row]: number }; }
+}
+function some<K extends keyof Person>(key: K) {
+  type Row = Pick<Person, K> & { z: 1; y: 1 };
+  return { key, row: null! as { [P in keyof Row]: number } };
+}
+export const both = derived<Ord<Both<{ score: 1 }, Person>>>();
+export const inFunction = derived<Ord<ReturnType<typeof count>>>();
+export const inMethod = derived<Ord<ReturnType<Table<{ score: 1 }>["rows"]>>>();
+export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
+`,
+    });
+    const { diagnostics } = pipelineOf(dir).transform(path.join(dir, "src/main.ts"));
+    const refused = diagnostics.filter((d) => d.message.includes("no declaration writes one"));
+    expect(refused).toHaveLength(4);
   });
 
   it("reports TS9706, and caches nothing, when tsc has ended", () => {
