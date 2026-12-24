@@ -119,6 +119,18 @@ describe("a label's older spelling", () => {
     );
   });
 
+  it("an import from a file of the project changes where that file has the new one", () => {
+    const block = (label: string) => `export const a = ${label}: { x << [1]; } yield: { x }\n`;
+    const from = (names: string, file: string) =>
+      `import { ${names} } from "./fixtures/retired-${file}.js";\n`;
+    check(from("all", "labels") + block("all"), [ALL], from("par", "labels") + block("par"));
+    unfixed(from("all", "label") + block("all"), ALL);
+    unfixed(
+      from("all as every", "label") + block("every"),
+      "`all`, imported as `every` is a retired form: import `par`"
+    );
+  });
+
   it("isn't what an error suggests", () => {
     const { others } = transform(
       `${DO}export const a = all: { x << [1]; y << [x]; } yield: { y }\n`

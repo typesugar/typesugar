@@ -25,6 +25,7 @@ import {
   replaceNodeEdit,
   reportRetiredName,
   resolveModuleFileName,
+  resolveModuleInProgram,
   TS9224,
   TS9227,
   type AttributeMacro,
@@ -340,7 +341,7 @@ function reportRetiredLabel(
   if (!to || isInOptedOutScope(ctx.sourceFile, use, globalResolutionScope, "macros")) return;
   const statement = ts.isLabeledStatement(use) ? use : undefined;
   reportRetiredName(ctx, statement?.label ?? use, `${label}:`, () => {
-    const edits = statement ? renameLabelEdits(ctx.sourceFile, macro, binding, to) : [];
+    const edits = statement ? renameLabelEdits(ctx, macro, binding, to) : [];
     return {
       form: label === exportName ? `\`${label}:\`` : `\`${exportName}\`, imported as \`${label}\``,
       instead: label === exportName ? `write \`${to}:\`` : `import \`${to}\``,
@@ -351,7 +352,7 @@ function reportRetiredLabel(
 }
 
 function renameLabelEdits(
-  sourceFile: ts.SourceFile,
+  { program, sourceFile }: Pick<MacroContext, "sourceFile" | "program">,
   macro: LabeledBlockMacro,
   { label, exportName, via, specifierSpan }: LabelBinding,
   to: string
@@ -376,12 +377,41 @@ function renameLabelEdits(
   if (labels.some((l) => ts.findAncestor(l, isLoopCalledTo))) return [];
   if (via === "named") {
     const specifier = importSpecifierAt(sourceFile, specifierSpan?.start);
-    if (!specifier) return [];
+    if (!specifier || !exportsBeside(program, sourceFile, specifier, to)) return [];
     return renameImportEdits(sourceFile, specifier, to, [...labels, ...exported]);
   }
   const target = globalResolutionScope.getLabelBinding(sourceFile.fileName, to);
   if (target?.macro !== macro || label !== exportName) return [];
   return labels.flatMap((l) => replaceNodeEdit(l, to, sourceFile) ?? []);
+}
+
+/**
+ * Does the module that `specifier` imports from export `to` too, from the file
+ * that declares the label it has now? A file that passes one label on may not.
+ */
+function exportsBeside(
+  program: ts.Program,
+  sourceFile: ts.SourceFile,
+  specifier: ts.ImportSpecifier,
+  to: string
+): boolean {
+  const from = specifier.parent.parent.parent.moduleSpecifier;
+  const moduleFile =
+    ts.isStringLiteral(from) && resolveModuleInProgram(program, from.text, sourceFile);
+  const checker = program.getTypeChecker();
+  const module = moduleFile ? checker.getSymbolAtLocation(moduleFile) : undefined;
+  // The label was read by the name of its own module, which has every label.
+  if (!module) return true;
+  const declared = (name: string): ts.Symbol | undefined => {
+    const symbol = checker.tryGetMemberInModuleExports(name, module);
+    return symbol && symbol.flags & ts.SymbolFlags.Alias
+      ? checker.getAliasedSymbol(symbol)
+      : symbol;
+  };
+  const fileOf = (symbol: ts.Symbol | undefined) => symbol?.declarations?.[0]?.getSourceFile();
+  const old = fileOf(declared((specifier.propertyName ?? specifier.name).text));
+  const next = declared(to);
+  return next !== undefined && next.name === to && fileOf(next) === old;
 }
 
 function importSpecifierAt(
