@@ -160,7 +160,7 @@ const COMPUTED = 5050;
 `@derive()` auto-generates common implementations:
 
 ```typescript
-import { derive, Eq, Clone, Debug, Json } from "typesugar";
+import { Eq, Clone, Debug, Json } from "typesugar";
 // Method syntax is opt-in per file (PEP-052) — without these imports the
 // calls below are left alone and fail at runtime ("user.clone is not a function")
 import "@typesugar/std/syntax/eq"; // .equals()
@@ -168,7 +168,7 @@ import "@typesugar/std/syntax/clone"; // .clone()
 import "@typesugar/std/syntax/debug"; // .debug()
 import "@typesugar/std/syntax/json"; // .toJson() / User.fromJson()
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   constructor(
     public id: number,

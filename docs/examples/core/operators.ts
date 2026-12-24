@@ -2,7 +2,7 @@
 //! a + b compiles to Vec2.Addable.add(a, b)
 
 import "typesugar/required";
-import { derive, Eq } from "typesugar";
+import { Eq } from "typesugar";
 // Operator syntax is opt-in per file. Addable is declared below, so its `+` is
 // already active here; Eq's `===` needs its marker import (else TS9804 warns).
 import "@typesugar/std/syntax/eq/ops";
@@ -27,7 +27,7 @@ const addableVec2: Addable<Vec2> = {
 };
 
 // @derive(Eq) gives us === for free (structural equality via companion)
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(public x: number, public y: number) {}
 }

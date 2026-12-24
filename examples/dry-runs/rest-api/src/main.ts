@@ -4,7 +4,7 @@
  * A realistic REST API for a "Task Management" service demonstrating:
  * - @derive for model classes (Eq, Clone, Debug, Json)
  * - Option/Either for error handling
- * - match() for pattern matching on request types
+ * - match: switch for pattern matching on request types
  * - sql tagged templates for database queries
  * - typeInfo/fieldNames for reflection
  * - requires/ensures for contracts
@@ -16,11 +16,11 @@
 // === Core imports ===
 import "typesugar/required";
 import { comptime, staticAssert, pipe } from "typesugar";
-import { derive, Eq, Clone, Debug, Json } from "@typesugar/derive";
+import { Eq, Clone, Debug, Json } from "@typesugar/derive";
 import "@typesugar/std/syntax/eq/ops";
 import { Some, None, Right, Left, isLeft, isRight } from "@typesugar/fp";
 import type { Option, Either } from "@typesugar/fp";
-import { match } from "@typesugar/std";
+import "@typesugar/std/syntax/match";
 import { sql, Fragment } from "@typesugar/sql";
 import { typeInfo, fieldNames } from "@typesugar/reflect";
 // import { requires } from "@typesugar/contracts";  // BUG: contracts package imports 'typescript' at runtime, breaks CLI run
@@ -42,12 +42,12 @@ const DEFAULT_PAGE_SIZE = comptime(20);
 // Domain Models with @derive
 // ============================================================================
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class TaskId {
   constructor(public value: number) {}
 }
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class UserId {
   constructor(public value: number) {}
 }
@@ -55,7 +55,7 @@ class UserId {
 type Priority = "low" | "medium" | "high" | "critical";
 type TaskStatus = "todo" | "in_progress" | "done" | "cancelled";
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class Task {
   constructor(
     public id: TaskId,
@@ -69,7 +69,7 @@ class Task {
   ) {}
 }
 
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   constructor(
     public id: UserId,
@@ -189,40 +189,36 @@ function validatePriority(p: string): Option<Priority> {
 // ============================================================================
 
 function handleRequest(req: ApiRequest): ApiResponse<string> {
-  // Use the runtime handler form of match() for discriminated unions
-  const result: string = match(req, {
-    list: (r) => {
-      validatePagination(r.page, r.pageSize);
-      const offset = (r.page - 1) * r.pageSize;
-      const query = searchTasks("", r.pageSize, offset);
-      return `Listed tasks: ${query.text} with params [${query.params.join(", ")}]`;
-    },
-    get: (r) => {
-      const query = findTaskById(r.id);
-      return `Get task: ${query.text} with params [${query.params.join(", ")}]`;
-    },
-    create: (r) => {
-      const titleResult = validateTaskTitle(r.title);
+  // Each arm runs statements, so this is the statement form of match
+  match: switch (req) {
+    case { kind: "list", page, pageSize }: {
+      validatePagination(page, pageSize);
+      const query = searchTasks("", pageSize, (page - 1) * pageSize);
+      return Right(`Listed tasks: ${query.text} with params [${query.params.join(", ")}]`);
+    }
+    case { kind: "get", id }: {
+      const query = findTaskById(id);
+      return Right(`Get task: ${query.text} with params [${query.params.join(", ")}]`);
+    }
+    case { kind: "create", title, description, priority, assigneeId }: {
+      const titleResult = validateTaskTitle(title);
       if (isLeft(titleResult)) {
-        return `Validation error: ${titleResult.left}`;
+        return Right(`Validation error: ${titleResult.left}`);
       }
-      const query = insertTask(r.title, r.description, r.priority, r.assigneeId ?? null);
-      return `Create task: ${query.text}`;
-    },
-    update_status: (r) => {
-      const query = updateTaskStatus(r.id, r.status);
-      return `Update status: ${query.text}`;
-    },
-    search: (r) => {
-      const query = searchTasks(r.query, DEFAULT_PAGE_SIZE, (r.page - 1) * DEFAULT_PAGE_SIZE);
-      return `Search: ${query.text}`;
-    },
-    delete: (r) => {
-      return `Delete task ${r.id}`;
-    },
-  });
-
-  return Right(result);
+      const query = insertTask(title, description, priority, assigneeId ?? null);
+      return Right(`Create task: ${query.text}`);
+    }
+    case { kind: "update_status", id, status }: {
+      const query = updateTaskStatus(id, status);
+      return Right(`Update status: ${query.text}`);
+    }
+    case { kind: "search", query: text, page }: {
+      const query = searchTasks(text, DEFAULT_PAGE_SIZE, (page - 1) * DEFAULT_PAGE_SIZE);
+      return Right(`Search: ${query.text}`);
+    }
+    case { kind: "delete", id }:
+      return Right(`Delete task ${id}`);
+  }
 }
 
 // ============================================================================

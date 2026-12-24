@@ -670,10 +670,14 @@ export function layerDecoratorOf(
   return decoratorsOf(statement).find((d) => isEffectAttribute(d, "layer", checker));
 }
 
-/** `@layer(Service, { requires: [A, B] })` → its argument expressions. */
+/**
+ * `@layer(Service, { requires: [A, B] })` → its argument expressions. `unreadable`
+ * are the parts of the options that may name a service but not by a name or a dotted
+ * name in the list, so they are left out.
+ */
 export function parseLayerDecoratorArgs(
   args: readonly ts.Expression[]
-): { service: ts.Expression; requires: ts.Expression[] } | undefined {
+): { service: ts.Expression; requires: ts.Expression[]; unreadable: ts.Node[] } | undefined {
   const service = args[0];
   if (
     !service ||
@@ -686,24 +690,30 @@ export function parseLayerDecoratorArgs(
     return undefined;
   }
   const requires: ts.Expression[] = [];
-  const options = args[1];
-  if (options && ts.isObjectLiteralExpression(options)) {
-    for (const prop of options.properties) {
-      if (
-        ts.isPropertyAssignment(prop) &&
-        ts.isIdentifier(prop.name) &&
-        prop.name.text === "requires" &&
-        ts.isArrayLiteralExpression(prop.initializer)
-      ) {
-        for (const el of prop.initializer.elements) {
-          if (ts.isIdentifier(el) || ts.isStringLiteral(el) || ts.isPropertyAccessExpression(el)) {
-            requires.push(el);
-          }
-        }
-      }
+  const unreadable: ts.Node[] = [];
+  const isNothing = (e: ts.Expression) =>
+    e.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(e) && e.text === "undefined");
+  const options = args[1] && unwrapExpression(args[1]);
+  if (!options || isNothing(options)) return { service, requires, unreadable };
+  if (!ts.isObjectLiteralExpression(options)) return { service, requires, unreadable: [options] };
+  for (const prop of options.properties) {
+    const isUnnamed = !prop.name || ts.isComputedPropertyName(prop.name);
+    if (isUnnamed) unreadable.push(prop);
+    if (!prop.name || !(ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name))) continue;
+    if (prop.name.text !== "requires") continue;
+    const list = ts.isPropertyAssignment(prop) ? unwrapExpression(prop.initializer) : undefined;
+    if (!list || !ts.isArrayLiteralExpression(list)) {
+      if (!list || !isNothing(list)) unreadable.push(prop);
+      continue;
+    }
+    for (const el of list.elements.map(unwrapExpression)) {
+      if (ts.isOmittedExpression(el)) continue;
+      const isName =
+        ts.isIdentifier(el) || ts.isStringLiteral(el) || ts.isPropertyAccessExpression(el);
+      (isName ? requires : unreadable).push(el);
     }
   }
-  return { service, requires };
+  return { service, requires, unreadable };
 }
 
 /** The `layer<…>(…)` call that `initializer` is, under any cast; undefined for anything else. */

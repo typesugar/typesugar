@@ -286,7 +286,7 @@ site (see [Which instances are recognized](#which-instances-are-recognized)).
 A call with a spread before the instance (`f(...args, showNumber)`, or `f(...args)`
 when `= implicit()` fills it in) falls back too, without a warning.
 
-Under a label (`let: { … }`, and also an ordinary one such as `outer:` on a loop), a call falls back,
+Under a label (`seq: { … }`, and also an ordinary one such as `outer:` on a loop), a call falls back,
 with the warning, when the function has a parameter whose type the copy can't be given, such as
 `o: { v: A }`. `a: A` and `xs: A[]` are fine.
 

@@ -7,7 +7,7 @@
  */
 
 import "typesugar/required";
-import { comptime, derive } from "typesugar";
+import { comptime } from "typesugar";
 import { Eq, Debug, match } from "@typesugar/std";
 
 // Operator sugar is IMPORT-SCOPED: `===` only rewrites to the derived Eq
@@ -30,7 +30,7 @@ const SUM_1_TO_100 = comptime(() => {
 
 // ---------------------------------------------------------------------------
 // 2. @derive — generates typeclass instances for a type.
-//    JSDoc form is portable: a plain `tsc` never complains about it.
+//    The tag is a comment, so a plain `tsc` never complains about it.
 // ---------------------------------------------------------------------------
 
 /** @derive(Eq, Debug) */
@@ -55,10 +55,11 @@ type Shape =
   | { kind: "square"; side: number };
 
 function area(shape: Shape): number {
-  return match(shape, {
-    circle: (s) => Math.PI * s.radius ** 2,
-    square: (s) => s.side ** 2,
-  });
+  return match(shape)
+    .case({ kind: "circle", radius })
+    .then(Math.PI * radius ** 2)
+    .case({ kind: "square", side })
+    .then(side ** 2);
 }
 
 // ---------------------------------------------------------------------------

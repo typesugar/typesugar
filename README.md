@@ -72,9 +72,9 @@ evaluates ~6M simple expressions/sec. See [docs/PERFORMANCE.md](docs/PERFORMANCE
 
 ### Standard Library
 
-| Package                        | Description                                                                                              |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| [@typesugar/std](packages/std) | Extension methods, exhaustive pattern matching, do-notation (let:/seq:, par:/all:), standard typeclasses |
+| Package                        | Description                                                                                    |
+| ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| [@typesugar/std](packages/std) | Extension methods, exhaustive pattern matching, do-notation (seq:, par:), standard typeclasses |
 
 ### Typeclasses & Derivation
 
@@ -227,16 +227,14 @@ arr.tail(); // → [2, 3, 4, 5]
 arr.chunk(2); // → chunk(arr, 2) → [[1, 2], [3, 4], [5]]
 ```
 
-For library authors — mark your functions as extensions explicitly:
+For library authors — export plain functions; importing one makes it a method:
 
 ```typescript
-"use extension"; // All exports in this file become extension methods
-
 export function distance(p: Point, other: Point): number {
   return Math.sqrt((p.x - other.x) ** 2 + (p.y - other.y) ** 2);
 }
 
-// Users can now write: p1.distance(p2)
+// Users who import distance can write: p1.distance(p2)
 ```
 
 ### Tagged Templates
@@ -325,16 +323,16 @@ interface UserRepo {
 }
 
 // Layers with dependency tracking
-@layer(Database)
-const databaseLive = {
-  query: (sql: string) => Effect.succeed("rows for " + sql),
-};
-
-@layer(UserRepo, { requires: [Database] })
-const userRepoLive = Effect.gen(function* () {
-  const db = yield* DatabaseTag;
-  return { findById: (id: string) => db.query("SELECT " + id) };
+const databaseLive = layer<Database>({
+  query: (sql) => Effect.succeed("rows for " + sql),
 });
+
+const userRepoLive = layer<UserRepo, [Database]>(
+  Effect.gen(function* () {
+    const db = yield* DatabaseTag;
+    return { findById: (id: string) => db.query("SELECT " + id) };
+  })
+);
 
 // Automatic layer composition
 const program = Effect.flatMap(UserRepoTag, (repo) => repo.findById("42"));
@@ -343,9 +341,14 @@ Effect.runSync(runnable); // "rows for SELECT 42"
 
 // Auto-derive Effect Schema
 /** @derive(EffectSchema) */
-interface User { id: string; name: string; }
+interface User {
+  id: string;
+  name: string;
+}
 // Generates: export const UserSchema = Schema.Struct({ ... })
 ```
+
+Check and build this with `--strict` (`typesugar check --strict`): `DatabaseTag` exists only once `@service` has generated it, so plain `tsc` and the default check report it as missing. See [Tags that `@service` generates](docs/guides/effect.md).
 
 ## Documentation
 

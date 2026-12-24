@@ -7,7 +7,7 @@
 // Can't be resolved, on purpose: the typesugar transformer removes this import, so a
 // file built without the transformer fails to bundle or load.
 import "typesugar/required";
-import { derive, Eq, Clone, Debug, summon, implicit } from "typesugar";
+import { Eq, Clone, Debug, summon, implicit } from "typesugar";
 
 // Define a typeclass
 /** @typeclass */
@@ -28,7 +28,7 @@ export const PrintableString: Printable<string> = {
 
 // Define domain types with derived implementations: Point.Eq, Point.Clone and
 // Point.Debug are generated next to the class.
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 export class Point {
   constructor(
     public x: number,

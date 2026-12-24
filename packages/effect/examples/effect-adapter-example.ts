@@ -10,7 +10,7 @@ import { Effect, pipe } from "effect";
 // The @extension tag is what lets an imported object supply them (PEP-064).
 /** @extension */
 import { EffectExt } from "@typesugar/effect";
-// do-notation (let:/yield:, par:) over Effect, with its FlatMap/ParCombine
+// do-notation (seq:/yield:, par:) over Effect, with its FlatMap/ParCombine
 // instances in scope.
 import "@typesugar/effect/syntax/do";
 
@@ -68,9 +68,9 @@ const getPostsForUser = (userId: number) =>
   Effect.succeed([`Post1 by ${userId}`, `Post2 by ${userId}`]);
 
 // A comprehension is an expression: return it from an arrow function, with
-// let: on the line after the `=>`.
+// seq: on the line after the `=>`.
 const userWithPosts = (id: number) =>
-  let: {
+  seq: {
     user << getUserById(id);
     posts << getPostsForUser(user.id);
   }

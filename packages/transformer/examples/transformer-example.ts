@@ -124,7 +124,7 @@ const macroTypes = [
   },
   {
     type: "Labeled Block",
-    example: "let: { } yield: { }",
+    example: "seq: { } yield: { }",
     description: "Transform labeled statements",
   },
   {
