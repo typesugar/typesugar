@@ -678,6 +678,14 @@ const TimeTag = Context.GenericTag<Time>("Time");
 export const app = resolveLayer<typeof Out>();`,
     ],
     [
+      "for an interface named like a global",
+      `interface Cache { now(): number }
+const CacheTag = Context.GenericTag<Cache>("Cache");
+@layer(CacheTag) const cacheLive = { now: () => 5 };
+@layer(Out, { requires: [Cache] }) const outLive = Effect.map(CacheTag, (c) => c.now());
+export const app = resolveLayer<typeof Out>();`,
+    ],
+    [
       "for an alias of the interface",
       `type Watch = Clock;
 @layer(ClockTag) const clockLive = { now: () => 5 };
