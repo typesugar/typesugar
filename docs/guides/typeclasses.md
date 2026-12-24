@@ -860,22 +860,48 @@ If no instance is found, you get a compile error (TS9001). For now `summon`
 and `= implicit()` first try to derive one in place, with a TS9009 warning;
 that fallback is deprecated.
 
-TypeScript's types are structural, so an instance for one type can also match a
-different type of the same shape (two classes with the same fields, `UserId` and
-`Email`, both with `@derive(Eq)`). That is not ambiguous: the instance declared for
-the value's own type wins, wherever it is declared: for a `Point` value, an imported
-`Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same shape. A same-shape
-instance is used only for a type with no instance of its own. A derive, except `Clone`'s, is
-stricter about the fields it reads: see [Which instance a field uses](./derive.md#which-instance-a-field-uses).
+### Which Types an Instance Serves
 
-Two shapes match when each can be assigned to the other, so an `Eq<{ n: number }>` also
-serves a `Memo` declared as `{ n: number; by?: string }`, and ignores `by`. `= implicit()`
-does that only where the call passes a value for a parameter `a: A` (`f<A>(a: A, E: Eq<A> = implicit())`)
-or names the type (`f<Memo>(…)`). Anywhere else, such as `Eq<A[]>`, `xs: A[]` or `a?: A`, the instance must be for the same type
-or one with exactly the same fields: otherwise it is TS9001, and a note names the instance.
+The instance declared for the value's own type wins, wherever it is declared: for a `Point` value, an imported
+`Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same fields. A type with no instance of its own is served by one
+for a type with exactly the same fields, as [a field of a derive](./derive.md#which-instance-a-field-uses) is.
 
-An enum is assignable to and from `number` (or `string`), so a `Show<number>`
-instance matches an enum value too. A value of an enum type, or one of its
+Any other instance could leave part of the value out, so using it is [TS9001](../errors/TS9001.md), and a note names it:
+
+```typescript
+import type { Eq } from "typesugar";
+import "@typesugar/std/syntax/eq/ops";
+
+interface Note {
+  text: string;
+}
+interface Memo {
+  text: string;
+  by?: string;
+}
+/** @impl Eq<Note> */
+const eqNote: Eq<Note> = {
+  equals: (a, b) => a.text === b.text,
+  notEquals: (a, b) => a.text !== b.text,
+};
+
+const same = (a: Memo, b: Memo) => a === b;
+// error: TS9001 — `eqNote` is for Note, which has no `by`
+```
+
+The same goes for `memo1.equals(memo2)` and `extend(memo1).equals(memo2)`. `summon` and `= implicit()` first try to derive the instance in place,
+as they do with none in scope. Derive `Eq` for `Memo`, write an instance for it,
+or call `eqNote.equals(a, b)` yourself.
+
+Three kinds of value are served although their type has no instance of its own or of the same fields, because the instance reads all of them:
+
+| Value                                          | Served by                                                                         |
+| ---------------------------------------------- | --------------------------------------------------------------------------------- |
+| An object literal, `{ text: "a" }`             | An instance for a type whose other fields are all optional, such as an `Eq<Memo>` |
+| An operand narrowed to a member of a union     | The instance for the union                                                        |
+| An enum, or a primitive with an optional brand | The primitive's instance                                                          |
+
+A `Show<number>` serves a numeric enum. But a value of an enum type, or one of its
 members (`Color.Green.show()`), uses the enum's own instance (`@impl
 Show<Color>`) when one is in scope, wherever it is declared, and the
 primitive's only when the enum has none. `@impl` on an enum generates no
