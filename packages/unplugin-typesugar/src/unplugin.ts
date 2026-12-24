@@ -483,6 +483,17 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     }
   }
 
+  /** Does the plugin transform this module? */
+  function includes(id: string): boolean {
+    if (transformFilter?.root !== root) {
+      transformFilter = {
+        root,
+        test: createTransformFilter(options?.include, options?.exclude, root),
+      };
+    }
+    return !ASSET_QUERY.test(id) && transformFilter.test(fileOf(id));
+  }
+
   return {
     name: "typesugar",
     enforce: "pre",
@@ -552,6 +563,18 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       configResolved(config) {
         if (config.root) root = config.root;
       },
+      // Vitest 5 keeps transformed modules on disk, keyed by the module's own
+      // text. The output also depends on the types of other files and on
+      // typesugar's config, so a kept module goes stale: a derived `Eq` would
+      // miss a field added in the file that declares the type. `false` keeps a
+      // module out of that cache. Vitest 4 has the hook under its older name.
+      ...({
+        configureVitest(vitest: VitestPluginContext) {
+          const define =
+            vitest.defineCacheKeyGenerator ?? vitest.experimental_defineCacheKeyGenerator;
+          define?.(({ id }) => (includes(id) ? false : undefined));
+        },
+      } as object),
       // Vite's dependency pre-scan reads each file as written, before any
       // transform, so it meets `import "typesugar/required"` in files that
       // will be transformed. Skip it there, and only there: in the build
@@ -601,15 +624,7 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
       }
     },
 
-    transformInclude(id) {
-      if (transformFilter?.root !== root) {
-        transformFilter = {
-          root,
-          test: createTransformFilter(options?.include, options?.exclude, root),
-        };
-      }
-      return !ASSET_QUERY.test(id) && transformFilter.test(fileOf(id));
-    },
+    transformInclude: includes,
 
     transform(code, id) {
       if (typeof code !== "string") return null;
@@ -753,5 +768,12 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
     },
   };
 };
+
+/** The part of Vitest's `configureVitest` context used here; the plugin doesn't depend on Vitest. */
+interface VitestPluginContext {
+  defineCacheKeyGenerator?: DefineCacheKey;
+  experimental_defineCacheKeyGenerator?: DefineCacheKey;
+}
+type DefineCacheKey = (key: (module: { id: string }) => string | false | undefined) => void;
 
 export const unplugin = /*#__PURE__*/ createUnplugin(unpluginFactory);

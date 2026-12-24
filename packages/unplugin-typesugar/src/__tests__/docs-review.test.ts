@@ -110,6 +110,29 @@ describe("S#6: include/exclude take globs", () => {
     expect(includes({ include: ["src/**/*.ts"] }, path.join(dir, "other/c.ts"))).toBe(false);
   });
 
+  // Vitest's key for a kept module is the module's own text, but its expansion
+  // also depends on the types of other files (Actual Budget trial, 2026-12).
+  it.each(["defineCacheKeyGenerator", "experimental_defineCacheKeyGenerator"])(
+    "keeps the files it transforms out of Vitest's module cache (%s)",
+    (hook) => {
+      const key = (id: string) => {
+        let generator: ((module: { id: string }) => unknown) | undefined;
+        const { plugin } = makePlugin();
+        plugin.vite.configResolved({ root: dir });
+        plugin.vite.configureVitest({ [hook]: (g: typeof generator) => (generator = g) });
+        return generator!({ id });
+      };
+      project({ "src/a.ts": `export const x = 1;\n` });
+      expect(key(src())).toBe(false);
+      expect(key(nm())).toBeUndefined();
+      expect(key(path.join(dir, "src/style.css"))).toBeUndefined();
+    }
+  );
+
+  it("does nothing under a Vitest without a module cache", () => {
+    expect(() => makePlugin().plugin.vite.configureVitest({})).not.toThrow();
+  });
+
   it("an exclude array keeps node_modules excluded", () => {
     expect(includes({ exclude: ["**/generated/**"] }, gen())).toBe(false);
     expect(includes({ exclude: ["**/generated/**"] }, src())).toBe(true);
