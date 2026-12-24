@@ -570,23 +570,21 @@ export interface MacroPackageWarning {
   descriptor: DiagnosticDescriptor;
 }
 
-/** TS9707 for `pkg`, if `failure` is that: a warning in the build of the package itself. */
+/** TS9707 for `pkg`, if `failure` is that. `built`: the file that the package's own build writes. */
 function refusal(
   pkg: string,
   failure: LoadFailure,
-  isOwnBuild = false
+  built?: string
 ): MacroPackageWarning | undefined {
   if (!failure.withoutModule) return undefined;
   const macros = failure.withoutModule.map((name) => `'${name}'`).join(", ");
   const message = TS9707.messageTemplate
     .replace("{package}", () => pkg)
     .replace("{macros}", () => macros);
-  if (!isOwnBuild) return { pkg, message, descriptor: TS9707 };
-  return {
-    pkg,
-    message: `${message}. If the source says it, its last build is older: build it again`,
-    descriptor: { ...TS9707, severity: "warning" },
-  };
+  const older = built
+    ? `. If the source says it, ${built} is from an older build: delete it and build again`
+    : "";
+  return { pkg, message: message + older, descriptor: TS9707 };
 }
 
 /**
@@ -1178,8 +1176,9 @@ function addProjectImport(
  * failure is a warning, except when every importing file is inside the
  * package itself: that is the package's own build (its macros entry may not
  * be built yet), where its bare-name load is silent too. A macro without a
- * `module` is a warning there: the entry may be an older build of a source that
- * says it, which an error would keep from being built again (`noEmitOnError`).
+ * `module` is an error there as well. The entry may be an older build of a
+ * source that says it, which the error keeps from being built again
+ * (`noEmitOnError`), so it says to delete that file.
  */
 function loadProjectMacroPackages(
   found: Map<string, ProjectImport>,
@@ -1201,7 +1200,8 @@ function loadProjectMacroPackages(
     }
     const failure = tryLoadModule(rel.pkg, resolved.entry, verbose, rel.info.req, false);
     if (failure === undefined) continue;
-    const refused = refusal(rel.pkg, failure, insideOnly);
+    const built = insideOnly ? path.relative(rel.dir, realPath(resolved.entry)) : undefined;
+    const refused = refusal(rel.pkg, failure, built);
     if (refused) warnings.push({ ...refused, dir: rel.dir });
     if (refused || insideOnly) continue;
     warnings.push({

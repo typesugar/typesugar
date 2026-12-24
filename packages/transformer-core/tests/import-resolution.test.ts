@@ -743,8 +743,14 @@ describe("resolveSymbolToMacro", () => {
     });
     globalRegistry.register(macro);
 
+    // The file imports the macro too, so only the declaration that the call names tells them apart.
     const { typeChecker, files } = buildProgram({
-      "/main.ts": `function ir_local_shadow() {}\nir_local_shadow();\n`,
+      "/main.ts": `import { ir_local_shadow } from "@typesugar/test";
+export function outer() {
+  function ir_local_shadow() {}
+  ir_local_shadow();
+}
+`,
     });
     const main = files.get("/main.ts")!;
     const ident = getIdentifier(main, "ir_local_shadow");

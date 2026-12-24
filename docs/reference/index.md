@@ -60,7 +60,7 @@ defineTaggedTemplateMacro({ name, module, expand(ctx, node) {} });
 defineTypeMacro({ name, module, expand(ctx, typeRef, args) {} });
 
 // Labeled block: label: { }
-defineLabeledBlockMacro({ name, label, expand(ctx, mainBlock, continuation) {} });
+defineLabeledBlockMacro({ name, label, syntaxModule, expand(ctx, mainBlock, continuation) {} });
 
 globalRegistry.register(myMacro);
 ```
