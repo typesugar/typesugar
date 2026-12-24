@@ -1386,7 +1386,7 @@ a later release removes it.
 \`typesugar fix\` rewrites the retired forms of a project where the result is
 certain to do the same. For the rest, the help line of the warning says what to
 write. The name of a macro or a label is reported once per file, and its fix
-renames it throughout the file.
+renames it throughout the file. Any other form is reported at each use.
 
 Names:
 - let: and all: blocks       -> seq: and par:
@@ -1402,7 +1402,10 @@ Decorators:
 - @mock                      -> mock<T>()
 - @testCases(...)            -> testCases(test, [[...], [...]])
 - @layer(Service, ...)       -> layer<Service, [Requires]>(...)
-- @laws(...), @verifyLaws    -> laws(instance, myLaws, ...) in a test file`,
+- @laws(...), @verifyLaws    -> laws(instance, myLaws, ...) in a test file
+
+Forms:
+- match(value, { a: f })     -> match(value).case("a").then(...)`,
   seeAlso: "https://typesugar.org/errors/TS9232",
 };
 

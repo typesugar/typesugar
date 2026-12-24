@@ -1002,8 +1002,9 @@ warning: Unreachable pattern — value "ok" is already matched by an earlier arm
 
 ## Moving from the handler form
 
-`match(value, { variant: handler })` is an earlier spelling of the same match, and it still works.
-Write the chain instead: it also has guards, nested patterns and arrays.
+`match(value, { variant: handler })` is an earlier spelling of the same match. It still works, with a warning, and
+`typesugar fix --code TS9232` rewrites the calls it can ([TS9232](../errors/TS9232.md)). The chain also has guards, nested
+patterns and arrays.
 
 <!-- retired-form: the one place that shows how the handler form maps to the chain -->
 

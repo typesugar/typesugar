@@ -255,9 +255,18 @@ function constantNamed(
 ): { symbol: ts.Symbol; type: ts.Type } | undefined {
   if (isSyntheticNode(id)) return undefined;
   const symbol = resolved(checker, id);
-  const declaration = symbol?.valueDeclaration;
+  return symbol && constantOf(checker, symbol, id);
+}
+
+/** {@link constantNamed}, for the variable `symbol` as `at` sees it. */
+export function constantOf(
+  checker: ts.TypeChecker,
+  symbol: ts.Symbol,
+  at: ts.Node
+): { symbol: ts.Symbol; type: ts.Type } | undefined {
+  if (symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  const declaration = symbol.valueDeclaration;
   if (
-    !symbol ||
     !declaration ||
     !(ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) ||
     (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const
@@ -267,7 +276,7 @@ function constantNamed(
   const variable = ts.isBindingElement(declaration)
     ? ts.walkUpBindingElementsAndPatterns(declaration)
     : declaration;
-  if (!hasValueAt(variable, id)) return undefined;
+  if (!hasValueAt(variable, at)) return undefined;
   const type = checker.getTypeOfSymbol(symbol);
   if (type.flags & ONE_VALUE) return { symbol, type };
   if (declaration !== variable || !variable.initializer) return undefined;
@@ -276,21 +285,21 @@ function constantNamed(
 }
 
 /**
- * Does `variable` have its value where `id` is written? Not in its own initializer,
- * and not above it, unless `id` is in a function, which is called later. The cases
- * of a switch are one scope, but a case doesn't run another case's declarations.
+ * Does `variable` have its value at `at`? Not in its own initializer, and not
+ * above it, unless `at` is in a function, which is called later. The cases of a
+ * switch are one scope, but a case doesn't run another case's declarations.
  */
 function hasValueAt(
   variable: ts.VariableDeclaration | ts.ParameterDeclaration,
-  id: ts.Identifier
+  at: ts.Node
 ): boolean {
-  const isInside = (node: ts.Node): boolean => !!ts.findAncestor(id, (n) => n === node);
+  const isInside = (node: ts.Node): boolean => !!ts.findAncestor(at, (n) => n === node);
   if (isInside(variable)) return false;
   const scope = variable.parent.parent.parent;
   if (ts.isCaseOrDefaultClause(scope) && !isInside(scope)) return false;
   const functionOf = (node: ts.Node) =>
     ts.findAncestor(node, (n) => ts.isFunctionLike(n) || ts.isSourceFile(n));
-  return variable.end <= id.pos || functionOf(variable) !== functionOf(id);
+  return variable.end <= at.pos || functionOf(variable) !== functionOf(at);
 }
 
 /** The expression inside parentheses and casts, which can say less of its value. */
