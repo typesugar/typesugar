@@ -222,7 +222,9 @@ function resolveNameInScope(
   const symbol = checker
     .getSymbolsInScope(location, ts.SymbolFlags.Type | ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
     .find((s) => s.name === name);
-  return symbol ? aliasTarget(checker, symbol) : undefined;
+  // For an exported declaration of this file, the scope has a stand-in without
+  // the type: `getExportSymbolOfSymbol` gives the declaration's own symbol.
+  return symbol && aliasTarget(checker, checker.getExportSymbolOfSymbol(symbol));
 }
 
 /**

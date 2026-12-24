@@ -187,6 +187,17 @@ class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
     );
   });
 
+  it("of an exported service is a call too", () => {
+    const at = (before: string, live: string) =>
+      `import { layer, service } from "@typesugar/effect";
+/** @service */
+export interface Mail { send(to: string): void }
+${before}export const live = ${live};
+`;
+    const impl = "{ send: (to: string) => void to }";
+    check(at("@layer(Mail)\n", impl), [report("layer<Mail>")], at("", `layer<Mail>(${impl})`));
+  });
+
   it("around an Effect is one to look at: its errors and what it requires are in the type", () => {
     const effect = `Effect.gen(function* () { return { url: "x" }; })`;
     const { help, text } = offered(`${LAYER}@layer(Database)\nexport const live = ${effect};\n`);
