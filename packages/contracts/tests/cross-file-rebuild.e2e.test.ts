@@ -471,7 +471,7 @@ export function app(x: number): number {
     write({
       "src/app.ts": `import { pure } from "@typesugar/type-system";
 import { first } from "./first";
-@pure
+/** @pure */
 export function app(xs: number[]): number[] {
   const d = xs.map((x) => [x]);
   const s = d.map(first);
@@ -951,6 +951,7 @@ describe("typesugar watch keeps what it reported until that is fixed", () => {
   // error. It rests on the type alone, and records nothing of what it read.
   const fieldsOf = defineExpressionMacro({
     name: "fieldsOf",
+    module: "rebuild",
     description: "The names of a type's fields",
     expand(ctx, call) {
       const type = ctx.typeChecker.getTypeFromTypeNode(call.typeArguments![0]);
@@ -966,6 +967,7 @@ describe("typesugar watch keeps what it reported until that is fixed", () => {
   /** The same check, but it leaves the call as it is. */
   const named = defineExpressionMacro({
     name: "named",
+    module: "rebuild",
     description: "Checks that a type has a name",
     expand(ctx, call) {
       const type = ctx.typeChecker.getTypeFromTypeNode(call.typeArguments![0]);
@@ -976,6 +978,7 @@ describe("typesugar watch keeps what it reported until that is fixed", () => {
   /** Reads the body of a function, and doesn't record it. */
   const isZero = defineExpressionMacro({
     name: "isZero",
+    module: "rebuild",
     description: "Checks that a function returns 0",
     expand(ctx, call, [fn]) {
       const { typeChecker: checker } = ctx;
@@ -1254,6 +1257,7 @@ export const used = ${use};
     globalRegistry.register(
       defineExpressionMacro({
         name: "unguarded",
+        module: "rebuild",
         description: "Reports TS9705 and changes nothing",
         expand(ctx, call) {
           ctx.diagnostic(TS9705).at(call).emit();

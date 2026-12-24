@@ -12,7 +12,7 @@
  * ```typescript
  * import { derive, Eq, Debug, Clone } from "@typesugar/derive";
  *
- * @derive(Eq, Debug, Clone)
+ * /** @derive(Eq, Debug, Clone) *\/
  * class User {
  *   constructor(public id: number, public name: string) {}
  * }

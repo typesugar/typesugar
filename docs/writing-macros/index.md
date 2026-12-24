@@ -171,35 +171,38 @@ import {
 } from "@typesugar/core";
 
 // Expression macro: myMacro(...)
-globalRegistry.register(defineExpressionMacro({ name: "myMacro", expand(ctx, callExpr, args) { ... } }));
+globalRegistry.register(defineExpressionMacro({ name: "myMacro", module: "my-macros", expand(ctx, callExpr, args) { ... } }));
 
 // Attribute macro: @myMacro (validTargets is required)
-globalRegistry.register(defineAttributeMacro({ name: "myMacro", validTargets: ["class"], expand(ctx, decorator, target, args) { ... } }));
+globalRegistry.register(defineAttributeMacro({ name: "myMacro", module: "my-macros", validTargets: ["class"], expand(ctx, decorator, target, args) { ... } }));
 
 // Derive macro: @derive(MyDerive)
-globalRegistry.register(defineDeriveMacro({ name: "MyDerive", expand(ctx, target, typeInfo) { ... } }));
+globalRegistry.register(defineDeriveMacro({ name: "MyDerive", module: "my-macros", expand(ctx, target, typeInfo) { ... } }));
 
 // Tagged template: tag`...`
-globalRegistry.register(defineTaggedTemplateMacro({ name: "tag", expand(ctx, node) { ... } }));
+globalRegistry.register(defineTaggedTemplateMacro({ name: "tag", module: "my-macros", expand(ctx, node) { ... } }));
 
 // Type macro: MyType<T>
-globalRegistry.register(defineTypeMacro({ name: "MyType", expand(ctx, typeRef, args) { ... } }));
+globalRegistry.register(defineTypeMacro({ name: "MyType", module: "my-macros", expand(ctx, typeRef, args) { ... } }));
 
 // Labeled block: label: { ... }
-globalRegistry.register(defineLabeledBlockMacro({ name: "myBlock", label: "label", expand(ctx, mainBlock, continuation) { ... } }));
+globalRegistry.register(defineLabeledBlockMacro({ name: "myBlock", label: "label", syntaxModule: "my-macros/syntax", expand(ctx, mainBlock, continuation) { ... } }));
 ```
 
-Common optional fields on every definition:
+Common fields on every definition:
 
-- `module` / `exportName`: import scoping. With `module` set, the macro only expands when
-  the user imports its placeholder from that module (or from a barrel that re-exports it).
-  Without it, any call with a matching name expands. Set it for anything you publish.
+- `module` / `exportName`: the package that exports the macro's placeholder, and the name it
+  exports it by when that isn't `name`. The macro expands only where the user imports the
+  placeholder from that package (or from a barrel that re-exports it). For a project's own
+  macros it is the `name` in the project's `package.json`. A macro without a `module` can't be
+  registered ([TS9707](../errors/TS9707.md)). A labeled-block macro has a `syntaxModule`
+  instead, which exports its labels.
 - `expandAfter`: names of macros that must expand first on the same declaration.
 - `description`: shown in tooling.
 
 ### Macro identity: module and export name
 
-A macro with a `module` is identified by its kind, its `module` and its export name
+A macro is identified by its kind, its `module` and its export name
 (`exportName ?? name`), not by its name alone. Two packages can register macros with the
 same name, and both stay loaded: `@typesugar/validate`'s `assert<T>()` and
 `@typesugar/testing`'s `assert(cond)` are different macros. The transformer follows the
@@ -211,9 +214,7 @@ The rules for registering:
 
 - Registering the same definition again (an ESM and a CJS copy of one package) does nothing.
 - A different definition with the same kind, `module` and export name throws, naming both.
-- A macro without a `module` is identified by its kind and name. It expands wherever the
-  name appears, so only one module-less macro can have a given name. It can share the name
-  with macros that do have a `module`; those still win when their own module is imported.
+- A macro without a `module` throws.
 - A labeled-block label (`seq:`) belongs to one macro. A label is syntax with no import to
   tell two macros apart, so a second macro claiming a taken label throws.
 

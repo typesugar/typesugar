@@ -1,4 +1,3 @@
-"use extension";
 /**
  * Promise & Async Extension Methods
  *

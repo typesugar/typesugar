@@ -40,6 +40,7 @@
 // compilation, so what is exported here can end up in an application's bundle.
 export {
   typeclass,
+  impl,
   instance,
   derive,
   deriving,

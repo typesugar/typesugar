@@ -16,7 +16,8 @@
  * 5. Recursive calls inside try/catch/finally or nested functions are NOT in
  *    tail position.
  * 6. Recursive calls wrapped in operations (e.g., `1 + f(n-1)`, `await f(n-1)`)
- *    are rejected.
+ *    are rejected. So are those of a function with an `ensures:` block, which is
+ *    checked after the call returns. `requires:` is checked in each step.
  *
  * ## Supported tail-position patterns
  *
@@ -36,7 +37,7 @@
  * ## Transformation
  *
  * ```typescript
- * @tailrec
+ * /** @tailrec *\/
  * function factorial(n: number, acc: number = 1): number {
  *   if (n <= 1) return acc;
  *   return factorial(n - 1, n * acc);
@@ -68,7 +69,7 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry, TS9220 } from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry, isSyntheticNode, TS9220 } from "@typesugar/core";
 import { MacroContext, AttributeTarget } from "@typesugar/core";
 
 /** Report a user-facing `@tailrec` failure as TS9220 ("@tailrec: {reason}"). */
@@ -126,20 +127,24 @@ function isFunctionBoundary(node: ts.Node): boolean {
 }
 
 /**
- * Why a self-call that survived the rewrite is not a tail call. Uses the
- * ORIGINAL node's parent chain (surviving calls are original nodes — the
- * rewriter reuses untouched subtrees).
+ * Why `call`, which survived the rewrite, is not a tail call. Goes down from
+ * the body: the parents of `call` are those of the function as written, which
+ * another macro can have rebuilt before this one.
  */
-function nonTailReason(call: ts.CallExpression, fnBody: ts.Block): string {
-  for (let p: ts.Node | undefined = call.parent; p && p !== fnBody; p = p.parent) {
-    if (ts.isTryStatement(p) || ts.isCatchClause(p)) {
-      return "recursive call inside try/catch/finally is not in tail position";
+function nonTailReason(call: ts.CallExpression, body: ts.Block): string {
+  const reasonIn = (node: ts.Node, reason: string): string | undefined => {
+    if (node === call) return reason;
+    let inside = reason;
+    if (ts.isTryStatement(node) || ts.isCatchClause(node)) {
+      inside = "recursive call inside try/catch/finally is not in tail position";
+    } else if (isFunctionBoundary(node)) {
+      inside = isSyntheticNode(node)
+        ? "recursive call is not in tail position: an `ensures:` block is checked after it returns"
+        : "recursive call inside a nested function is not in tail position";
     }
-    if (isFunctionBoundary(p)) {
-      return "recursive call inside a nested function is not in tail position";
-    }
-  }
-  return "recursive call is not in tail position";
+    return ts.forEachChild(node, (child) => reasonIn(child, inside));
+  };
+  return reasonIn(body, "recursive call is not in tail position")!;
 }
 
 // ============================================================================
@@ -694,7 +699,7 @@ function transformTailRecursion(
       tailrecError(
         ctx,
         call,
-        `could not optimize '${fnName}' — ${nonTailReason(call, body)}${where}`
+        `could not optimize '${fnName}' — ${nonTailReason(call, rewrittenBody)}${where}`
       );
     }
     return undefined;
@@ -798,6 +803,9 @@ export const tailrecAttribute = defineAttributeMacro({
   description:
     "Verify and optimize tail-recursive functions into stack-safe while loops (following Scala's @tailrec rules)",
   validTargets: ["function"] as AttributeTarget[],
+  form: "tag",
+  // So that `requires:` is checked in each step, as in each recursive call.
+  expandAfter: ["contract"],
 
   expand(
     ctx: MacroContext,

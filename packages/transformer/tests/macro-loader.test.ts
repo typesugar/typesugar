@@ -271,16 +271,21 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
         }
       );
     }
-    // A package whose first macro genuinely conflicts (a different legacy,
-    // module-less definition of a name already taken) — its later macro must
-    // still register, and the conflict must be reported.
+    // A package whose first macro genuinely conflicts (a different definition
+    // of a macro that its module already has) — its later macro must still
+    // register, and the conflict must be reported.
     writeFixturePackage(
       nodeModules,
       "@typesugar/fixture-idc",
       { typesugar: { macros: "./macros" } },
       {
         "macros.js": macrosJs([
-          { kind: "expression", name: "pep060Legacy", description: "second definition" },
+          {
+            kind: "expression",
+            name: "pep060Taken",
+            module: "@typesugar/fixture-idc",
+            description: "second definition",
+          },
           {
             kind: "expression",
             name: "pep060After",
@@ -320,15 +325,94 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
     }
   });
 
+  describe("a macro that doesn't say its module", () => {
+    const nameless = (name: string, kind = "expression") => ({ kind, name, description: name });
+    /** What is reported in each of two files that import the package with these files. */
+    function reported(imported: string, dir: string, pkg: string, files: Record<string, string>) {
+      const manifest = { typesugar: { macros: "./macros" } };
+      writeFixturePackage(dir, pkg, manifest, { "index.js": "", ...files });
+      return ["a.ts", "b.ts"].map((name) =>
+        loadMacroPackagesFromFile(
+          ts.createSourceFile(
+            path.join(tmpDir, name),
+            `import "${imported}";`,
+            ts.ScriptTarget.Latest,
+            true
+          )
+        ).map(
+          ({ message, descriptor }) => `${descriptor.severity} TS${descriptor.code}: ${message}`
+        )
+      );
+    }
+
+    it("is an error where the package is imported, and its other macros load", () => {
+      const pkg = "@typesugar/fixture-idd";
+      const macros = [
+        nameless("noModuleA"),
+        { ...nameless("hasModule"), module: pkg },
+        nameless("$'"),
+        { ...nameless("onlyLabels", "labeled-block"), label: "idd", syntaxModule: `${pkg}/syntax` },
+      ];
+      const said =
+        `error TS9707: macro package '${pkg}' can't be used: the definition of 'noModuleA', '$'', ` +
+        `there or in a package that it loads, has no \`module\`. Add the package that exports it, as in \`module: "my-macros"\``;
+      const files = { "macros.js": macrosJs(macros) };
+      expect(reported(pkg, path.join(tmpDir, "node_modules"), pkg, files)).toEqual([
+        [said],
+        [said],
+      ]);
+      expect(globalRegistry.getExpression("noModuleA")).toBeUndefined();
+      expect(globalRegistry.getByModuleExport(pkg, "hasModule", "expression")).toBeDefined();
+      expect(globalRegistry.getLabelMacro(pkg, "idd")).toBeDefined();
+    });
+
+    it("is an error where the package registers its macros itself", () => {
+      const pkg = "@typesugar/fixture-idf";
+      // As `globalRegistry.register` throws, from whichever copy of @typesugar/core it has.
+      const files = {
+        "macros.js":
+          `throw Object.assign(new Error("no module"), ` +
+          `{ name: "MissingMacroModuleError", macro: "noModuleRegistered" });`,
+      };
+      const said = [expect.stringMatching(/^error TS9707: .*'noModuleRegistered'/)];
+      expect(reported(pkg, path.join(tmpDir, "node_modules"), pkg, files)).toEqual([said, said]);
+    });
+
+    it("is an error where the package is the project's own, and in its own files", () => {
+      const pkg = "@typesugar/fixture-ide";
+      const files = { "macros.js": macrosJs([nameless("noModuleOwn")]) };
+      const said = [expect.stringMatching(/^error TS9707: .*'noModuleOwn'/)];
+      expect(reported(`./${pkg}/index.js`, tmpDir, pkg, files)).toEqual([said, said]);
+      // There, the file may be from before the source said it.
+      const inside = path.join(tmpDir, pkg, "example.ts");
+      const file = ts.createSourceFile(
+        inside,
+        `import "./index.js";`,
+        ts.ScriptTarget.Latest,
+        true
+      );
+      expect(
+        loadMacroPackagesFromFile(file).map(
+          ({ message, descriptor }) => `${descriptor.severity} TS${descriptor.code}: ${message}`
+        )
+      ).toEqual([
+        expect.stringMatching(
+          /^error TS9707: .*'noModuleOwn'.*says it, macros\.js is from an older build: delete it/
+        ),
+      ]);
+    });
+  });
+
   it("a genuine conflict is reported, and the package's later macros still register", () => {
     globalRegistry.register({
       kind: "expression",
-      name: "pep060Legacy",
+      name: "pep060Taken",
+      module: "@typesugar/fixture-idc",
       description: "first definition",
       expand: (_ctx, call) => call,
     });
     const warnings = load(["@typesugar/fixture-idc"]);
-    expect(warnings.join("\n")).toMatch(/fixture-idc.*'pep060Legacy'.*already registered/s);
+    expect(warnings.join("\n")).toMatch(/fixture-idc.*'pep060Taken'.*already registered/s);
     expect(
       globalRegistry.getByModuleExport("@typesugar/fixture-idc", "pep060After", "expression")
     ).toBeDefined();
