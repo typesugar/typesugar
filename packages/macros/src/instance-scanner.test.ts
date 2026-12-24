@@ -536,6 +536,34 @@ export declare namespace Money {
     expect(results[0].forType).toBeDefined();
   });
 
+  it("the type of a tag beside it in the namespace, exported or not", () => {
+    const mod = createTestModule(
+      `export interface Eq<A> { equals(a: A, b: A): boolean }
+export namespace geo {
+  export interface Pt { x: number }
+  interface Own { y: number }
+  /** @impl Eq<Pt> */
+  export const eqPt = { equals: (a: Pt, b: Pt) => a.x === b.x };
+  /** @impl Eq<Own> */
+  export const eqOwn = { equals: (a: Own, b: Own) => a.y === b.y };
+}
+`
+    );
+    const results = new InstanceScanner().scanModule(
+      mod.typeChecker,
+      mod.moduleSymbol,
+      mod.resolvedPath
+    );
+    const members = results.map((r) => [
+      r.exportName,
+      r.forType?.getProperties().map((p) => p.name),
+    ]);
+    expect(members).toEqual([
+      ["geo.eqPt", ["x"]],
+      ["geo.eqOwn", ["y"]],
+    ]);
+  });
+
   it("a .d.ts with both the @derive tag and the member's @impl tag: one instance", () => {
     const mod = createTestModule(
       `/** @derive(Eq) */

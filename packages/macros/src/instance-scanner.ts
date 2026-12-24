@@ -1340,9 +1340,7 @@ function resolveTypeNameInScope(
     }
   }
   try {
-    const sym = typeChecker
-      .getSymbolsInScope(location, ts.SymbolFlags.Type)
-      .find((s) => s.name === name);
+    const sym = typeChecker.resolveName(name, location, ts.SymbolFlags.Type, false);
     return sym ? typeChecker.getDeclaredTypeOfSymbol(sym) : undefined;
   } catch (error) {
     onFailure?.(location, error, `the type '${name}' an @impl tag names (matched by name only)`);
