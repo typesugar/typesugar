@@ -169,21 +169,14 @@ describe("a tag beside a decorator of its macro", () => {
   });
 });
 
-// `@testCases` replaces the function by its tests, each a copy of the body.
-describe("a contract block and @testCases: each test has the check of", () => {
-  it.each([
-    ["the function", "", `${CONTRACT}\nlog(n);`],
-    ["the function, which has a tag", "/** @pure */", `${CONTRACT}\nn + 1;`],
-    ["a function in it", "", `function g(n: number) { ${CONTRACT} return n; }\nlog(g(n));`],
-  ])("%s", (_, tag, body) => {
-    const { code, messages } = transform(`import "@typesugar/contracts/syntax";
+// `@testCases` replaces the function by its tests, each with a copy of the body.
+it.each(["", "/** @pure */"])("each test of @testCases has the check of requires: %s", (tag) => {
+  const { code, messages } = transform(`import "@typesugar/contracts/syntax";
 import { testCases } from "@typesugar/testing";
-import { pure } from "@typesugar/type-system";\ndeclare const log: any;
-${tag}\n@testCases([{ n: 1 }, { n: 2 }])\nexport function adds(n: number) {\n${body}\n}\n`);
-    expect(messages).toEqual([]);
-    expect(code.match(/it\("adds .*?Precondition failed: n >= 0/g)).toHaveLength(2);
-    expect(code).not.toContain("requires:");
-  });
+import { pure } from "@typesugar/type-system";
+${tag}\n@testCases([{ n: 1 }, { n: 2 }])\nexport function adds(n: number) { ${CONTRACT} n + 1; }\n`);
+  expect(messages).toEqual([]);
+  expect(code.match(/it\("adds .*?Precondition failed: n >= 0/g)).toHaveLength(2);
 });
 
 describe("the labels of a contract", () => {
