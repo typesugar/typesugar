@@ -259,7 +259,7 @@ If you add a new `@typesugar/*` package with runtime exports:
 | Detect discriminated unions    | `tryExtractSumType(ctx, target)`                                         | `packages/macros/src/typeclass.ts`                        |
 | Define pattern-based macro     | `defineSyntaxMacro(name, options, module)`                               | `packages/macros/src/syntax-macro.ts`                     |
 | Define custom derive (simple)  | `defineCustomDerive(name, callback, { module })`                         | `packages/macros/src/custom-derive.ts`                    |
-| Chain macro transformations    | `pipeline(name).pipe(...).build()`                                       | `packages/core/src/pipeline.ts`                           |
+| Chain macro transformations    | `pipeline(name, module).pipe(...).build()`                               | `packages/core/src/pipeline.ts`                           |
 | Read config values             | `config.get(path)`, `config.evaluate(condition)`                         | `packages/core/src/config.ts`                             |
 | Include file at compile time   | `includeStr()`, `includeJson()`                                          | `packages/macros/src/include.ts`                          |
 | Assert at compile time         | `staticAssert(cond, msg)`                                                | `packages/macros/src/static-assert.ts`                    |

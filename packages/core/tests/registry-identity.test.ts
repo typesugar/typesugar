@@ -1,8 +1,8 @@
 /**
  * Macro identity in the registry (PEP-060 item 8; arch-engine R5).
  *
- * A macro that declares a `module` is identified by (kind, module,
- * exportName ?? name), not by its bare name: two packages may register the
+ * A macro is identified by (kind, module, exportName ?? name), not by its
+ * bare name: two packages may register the
  * same name and both stay loaded, and the import the user wrote decides which
  * one expands. Concrete case: @typesugar/validate's `assert<T>()` and
  * @typesugar/testing's `assert(cond)` — loading the second used to throw
@@ -15,7 +15,11 @@ import {
   createRegistry,
   defineExpressionMacro,
   defineAttributeMacro,
+  defineDeriveMacro,
   defineLabeledBlockMacro,
+  defineTaggedTemplateMacro,
+  defineTypeMacro,
+  MissingMacroModuleError,
 } from "@typesugar/core";
 import type { MacroDefinition, MacroRegistry } from "@typesugar/core";
 
@@ -59,7 +63,6 @@ describe("module-qualified macro identity", () => {
       // A bare-name lookup cannot choose between two modules: it never
       // silently returns whichever loaded first.
       expect(registry.getExpression("assert")).toBeUndefined();
-      expect(registry.isImportScoped("assert", "expression")).toBe(true);
       expect(registry.getAll().filter((m) => m.name === "assert")).toHaveLength(2);
     });
   }
@@ -111,26 +114,26 @@ describe("module-qualified macro identity", () => {
     expect(registry.getByModuleExport("@typesugar/testing", "mock", "expression")).toBe(expr);
   });
 
-  it("a legacy (module-less) macro and a module-qualified one coexist", () => {
-    const registry = createRegistry();
-    const legacy = defineExpressionMacro({ name: "assert", description: "legacy", expand: id });
-    registry.register(testingAssert);
-    registry.register(legacy);
-    // Name-based lookup is the legacy macro's only way to be found...
-    expect(registry.getExpression("assert")).toBe(legacy);
-    expect(registry.isImportScoped("assert", "expression")).toBe(false);
-    // ...and it never shadows the module-qualified one.
-    expect(registry.getByModuleExport("@typesugar/testing", "assert", "expression")).toBe(
-      testingAssert
-    );
-  });
-
-  it("two different legacy (module-less) macros with one name still error", () => {
-    const registry = createRegistry();
-    registry.register(defineExpressionMacro({ name: "lg", description: "one", expand: id }));
-    expect(() =>
-      registry.register(defineExpressionMacro({ name: "lg", description: "two", expand: id }))
-    ).toThrow(/'lg'.*already registered/s);
+  it("refuses a macro that doesn't say its module, whatever its kind, and says what to add", () => {
+    // As JavaScript, or a cast, may write it: the type asks for the module.
+    const said = (name: string) => ({ name, module: "", expand: id }) as never;
+    for (const macro of [
+      defineExpressionMacro(said("nowhere")),
+      defineAttributeMacro(said("nowhere")),
+      defineDeriveMacro(said("nowhere")),
+      defineTaggedTemplateMacro(said("nowhere")),
+      defineTypeMacro(said("nowhere")),
+      { ...testingAssert, name: "nowhere", module: undefined } as never,
+    ]) {
+      const registry = createRegistry();
+      const register = () => registry.register(macro);
+      expect(register).toThrow(MissingMacroModuleError);
+      expect(register).toThrow(
+        "The definition of 'nowhere' has no `module`. " +
+          'Add the package that exports it, as in `module: "my-macros"`'
+      );
+      expect(registry.getAll()).toEqual([]);
+    }
   });
 
   it("labels are identified per package: two packages may offer the same label (PEP-066 §6)", () => {
@@ -159,6 +162,13 @@ describe("module-qualified macro identity", () => {
         defineLabeledBlockMacro({ name: "c", label: "go", syntaxModule: "pkg-a/other", expand })
       )
     ).toThrow(/Label 'go' of package 'pkg-a'/);
+  });
+
+  it("a label macro needs no module: its syntax module exports its labels", () => {
+    const registry = createRegistry();
+    const macro = { name: "x", label: "x", syntaxModule: "pkg-x/syntax", expand: () => [] };
+    registry.register(defineLabeledBlockMacro(macro));
+    expect(registry.getLabelMacro("pkg-x", "x")?.name).toBe("x");
   });
 
   it("a label macro must declare the syntax module that exports its labels", () => {

@@ -200,7 +200,7 @@ export class A { constructor(public x: number) {} }`,
 
 describe("the macros of other packages", () => {
   let expanded: string[] = [];
-  const define = (name: string, module?: string, more?: Partial<AttributeMacro>) =>
+  const define = (name: string, module: string, more?: Partial<AttributeMacro>) =>
     globalRegistry.register(
       defineAttributeMacro({
         ...more,
@@ -214,14 +214,18 @@ describe("the macros of other packages", () => {
         },
       })
     );
-  for (const name of ["logged", "first", "thrown"]) define(name);
-  define("second", undefined, { expandAfter: ["first"] });
+  for (const name of ["logged", "first", "thrown"]) define(name, "logging");
+  define("second", "logging", { expandAfter: ["first"] });
   for (const name of ["deco", "derive"]) define(name, "@acme/macros");
   define("sub", "@acme/macros/sub");
   define("opaque", "@acme/macros", { expandAfter: ["sub"] });
   define("inner", "@acme/macros", { exportName: "outer" });
 
-  const acme = { "@acme/macros": ["acme.d.ts"], "@acme/macros/deco": ["acme.d.ts"] };
+  const acme = {
+    "@acme/macros": ["acme.d.ts"],
+    "@acme/macros/deco": ["acme.d.ts"],
+    logging: ["logging.ts"],
+  };
   const expansionsOf = (
     files: Record<string, string>,
     use: string,
@@ -234,30 +238,30 @@ describe("the macros of other packages", () => {
   };
 
   it.each([
-    [`export default function logged(..._: unknown[]): any {}`, `import logged from "./m.js";`],
+    [`export default function logged(..._: unknown[]): any {}`, `import logged from "logging";`],
     [
       `const impl = (..._: unknown[]): any => {};\nexport { impl as logged };`,
-      `import { logged } from "./m.js";`,
+      `import { logged } from "logging";`,
     ],
-  ])("expand when they are registered without a module: %s", (module, imports) => {
-    const { code, expanded } = expansionsOf({ "m.ts": module }, `${imports}\n@logged`);
+  ])("expand when the package exports them by a default or a list: %s", (module, imports) => {
+    const { code, expanded } = expansionsOf({ "logging.ts": module }, `${imports}\n@logged`);
     expect(expanded).toEqual(["logged"]);
     expect(code).not.toContain("@logged");
   });
 
   it("not when another function is imported under the macro's name", () => {
     const { code, expanded } = expansionsOf(
-      { "m.ts": `export const mine = (..._: unknown[]): any => {};` },
-      `import { mine as logged } from "./m.js";\n@logged`
+      { "logging.ts": `export const mine = (..._: unknown[]): any => {};` },
+      `import { mine as logged } from "logging";\n@logged`
     );
     expect(expanded).toEqual([]);
     expect(code).toContain("@logged");
   });
 
-  it("expand beside a decorator of the project's own, which stays", () => {
+  it("expand beside a decorator that is no macro of their package, which stays", () => {
     const { code, expanded } = expansionsOf(
-      { "m.ts": `export const logged: any = 0;\nexport const opaque: any = 0;` },
-      `import { logged, opaque } from "./m.js";\n@logged\n@opaque`
+      { "logging.ts": `export const logged: any = 0;\nexport const opaque: any = 0;` },
+      `import { logged, opaque } from "logging";\n@logged\n@opaque`
     );
     expect(expanded).toEqual(["logged"]);
     expect(code).toContain("\n@opaque\nexport class A");
@@ -266,8 +270,8 @@ describe("the macros of other packages", () => {
   it("expand in the order of `expandAfter`, and an error names the macro", () => {
     const m = ["first", "second", "thrown"].map((n) => `export const ${n}: any = 0;`).join("\n");
     const { errors, expanded } = expansionsOf(
-      { "m.ts": m },
-      `import { first, second, thrown } from "./m.js";\n@second\n@first\n@thrown`
+      { "logging.ts": m },
+      `import { first, second, thrown } from "logging";\n@second\n@first\n@thrown`
     );
     expect(expanded).toEqual(["first", "second", "thrown"]);
     expect(errors).toEqual([expect.stringContaining("@thrown macro expansion failed: no")]);

@@ -27,7 +27,7 @@ export interface DecoratorMacro {
  * By the name itself where the checker can't tell: a node that a macro
  * generated, a name without a declaration, and an ambient one (`declare
  * function derive(…)`), which is how a file types a macro that it doesn't
- * import. An imported name can mean a macro registered without a module, too.
+ * import.
  *
  * `id` is a node of the checker's own program, or a synthetic one.
  */
@@ -69,9 +69,7 @@ function importedMacro(
   id: ts.Identifier,
   binding: ts.Symbol
 ): DecoratorMacro | undefined {
-  const names = new Set<string>();
   for (const { name, modules } of importSteps(checker, id.getSourceFile(), id.text, binding)) {
-    names.add(name);
     for (const module of modules) {
       const isTypesugars = isTypesugarModule(module);
       if (isTypesugars || macroOf(module, name, "attribute")) {
@@ -79,10 +77,7 @@ function importedMacro(
       }
     }
   }
-  const moduleless = [...names].find((n) => modulelessMacro(n, "attribute"));
-  return moduleless === undefined
-    ? undefined
-    : { name: moduleless, isDerive: false, isTypesugars: false };
+  return undefined;
 }
 
 /**
@@ -115,12 +110,9 @@ export function deriveMacroAt(
   const file = declaration.getSourceFile();
   let macro: MacroDefinition | undefined;
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
-    const names = new Set<string>();
     for (const step of importSteps(checker, file, name, symbol)) {
-      names.add(step.name);
       for (const module of step.modules) macro ??= find(module, step.name);
     }
-    for (const n of names) macro ??= modulelessMacro(n + suffix, "derive");
   } else if (symbol?.getDeclarations()?.some((d) => !isAmbient(d))) {
     // A file of the macro's own package may declare what the macro is named for.
     const packageName = packageNameOfFile(file.fileName);
@@ -209,11 +201,6 @@ function macroOf(module: string, name: string, kind: MacroKind): MacroDefinition
     // `ShapeDerive`.
     (kind === "derive" ? macros.find((m) => m.name === name) : undefined)
   );
-}
-
-/** The macro known only by `name`: it doesn't say its module. */
-function modulelessMacro(name: string, kind: MacroKind): MacroDefinition | undefined {
-  return globalRegistry.getCandidates(name, kind).find((m) => m.module === undefined);
 }
 
 /** Is `decl` in a declaration file, or in or itself a `declare …`? */

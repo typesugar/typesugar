@@ -1686,16 +1686,16 @@ To turn the warning off for a project, set \`requiredGuard: "off"\` in typesugar
 
 export const TS9707: DiagnosticDescriptor = {
   code: 9707,
-  severity: "warning",
+  severity: "error",
   category: DiagnosticCategory.ImportResolution,
   messageTemplate:
-    "macro package '{package}' registers {macros} without a `module`, so an import of that name from any package is taken for the macro. The definition should name the package that exports it",
+    "macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: \"my-macros\"`",
   explanation: `A file's imports decide what its names mean. A macro definition without a \`module\`
-doesn't say which import it belongs to, so typesugar can match it only by its name: in a
-file that imports another package's function of that name, the macro runs instead.
+doesn't say which import it belongs to: matched by its name alone, it would also run for
+another package's function of that name. So typesugar refuses it.
 
-The definition is in the macro package or in one that it loads, so its author fixes it,
-with the package that exports the macro's name:
+The author of the definition adds the package that exports the macro's name. For a
+project's own macros, that is the \`name\` in its package.json:
 
   export const myMacro = defineExpressionMacro({
     name: "myMacro",
@@ -1708,8 +1708,9 @@ arguments of their own take the module last: \`defineSyntaxMacro(name, options, 
 \`defineRewrite(name, pattern, expand, "my-macros")\` and
 \`defineCustomDerive(name, callback, { module: "my-macros" })\`.
 
-The warning is printed once, when the package loads. It belongs to no file, and doesn't
-fail a build.`,
+A labeled-block macro has a \`syntaxModule\` instead, which exports its labels.
+
+\`globalRegistry.register\` throws the same error, so a test of the macro shows it too.`,
   seeAlso: "https://typesugar.org/errors/TS9707",
 };
 

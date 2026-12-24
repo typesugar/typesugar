@@ -29,7 +29,6 @@ import {
   assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
   forEachDescendant,
-  TS9704,
   TS9705,
   TS9224,
   isInOptedOutScope,
@@ -545,23 +544,27 @@ export function macroTransformerFactory(
       // A macro package the file imports but whose macros could not be
       // loaded (unresolvable from the project, or its macro entry threw)
       // would otherwise leave its calls unexpanded with no trace, so each
-      // one becomes a warning on the import (docs review 2026-10).
-      for (const w of loadMacroPackagesFromFile(sourceFile, verbose)) {
-        const start = w.node.getStart(sourceFile);
-        const warning: ts.Diagnostic = {
+      // one becomes a warning on the import (docs review 2026-10), or an error
+      // where a macro doesn't say its `module` (TS9707).
+      for (const { node, message, descriptor } of loadMacroPackagesFromFile(sourceFile, verbose)) {
+        const start = node.getStart(sourceFile);
+        const diagnostic: ts.Diagnostic = {
           file: sourceFile,
           start,
-          length: w.node.end - start,
-          messageText: `[typesugar] ${w.message}`,
-          category: ts.DiagnosticCategory.Warning,
-          code: TS9704.code,
+          length: node.end - start,
+          messageText: `[typesugar] ${message}`,
+          category:
+            descriptor.severity === "error"
+              ? ts.DiagnosticCategory.Error
+              : ts.DiagnosticCategory.Warning,
+          code: descriptor.code,
           source: "typesugar",
         };
-        attachDiagnosticData(warning, diagnosticDataFromDescriptor(TS9704, { message: w.message }));
+        attachDiagnosticData(diagnostic, diagnosticDataFromDescriptor(descriptor, { message }));
         (
           context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
-        ).addDiagnostic?.(warning);
-        reportDiagnostic(warning);
+        ).addDiagnostic?.(diagnostic);
+        reportDiagnostic(diagnostic);
       }
 
       // Scan for imports and opt-out directives

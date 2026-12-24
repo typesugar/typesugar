@@ -490,13 +490,13 @@ export function expandTemplateToExpression(
  *
  * @param name - The macro name (used as the function call identifier)
  * @param options - Pattern and expansion configuration
- * @param macroModule - Optional module specifier for import-scoped activation
+ * @param macroModule - The package that exports the macro: it runs for an import of `name` from there
  * @returns The registered ExpressionMacro
  */
 export function defineSyntaxMacro(
   name: string,
   options: SyntaxMacroOptions,
-  macroModule?: string
+  macroModule: string
 ): ExpressionMacro {
   // Normalize to multi-arm format
   const arms: PatternArm[] = [];
@@ -589,7 +589,7 @@ export function defineRewrite(
   name: string,
   pattern: string,
   expand: string,
-  macroModule?: string
+  macroModule: string
 ): ExpressionMacro {
   return defineSyntaxMacro(name, { pattern, expand }, macroModule);
 }
