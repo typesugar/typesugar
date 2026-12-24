@@ -594,13 +594,13 @@ const result = [
   });
 
   it("a hand-written instance for one form of a generic type wins over the type's derive below it", () => {
-    // TypeScript makes a type for each `{ a: number }` that is written.
+    // TypeScript makes a type for each `{ a: number }` and `(n: number) => void` that is written.
     const boxes = ["interface Box<T> {", "type Pair<T> = {"].map(
       (declaration) => `/** @derive(Eq) */ ${declaration} t: string; n?: number }`
     );
     const uses = `${eq("Box<{ a: number }>", "true")}
-${eq("Pair<{ a: number }>", "true", "eqPair")}
-/** @derive(Eq) */ interface Same { box: Box<{ a: number }>; pair: Pair<{ a: number }> }
+${eq("Pair<(n: number) => void>", "true", "eqPair")}
+/** @derive(Eq) */ interface Same { box: Box<{ a: number }>; pair: Pair<(n: number) => void> }
 /** @derive(Eq) */ interface Other { box: Box<{ a: bigint }> }`;
     const result = `
 const [a, b] = [{ t: "a" }, { t: "b" }];

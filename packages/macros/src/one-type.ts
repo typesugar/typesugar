@@ -144,8 +144,8 @@ interface TypeComparison {
   readonly same: TypePair[];
   /** Each is served ({@link whyNotServed}), if those still being compared are. */
   readonly served: TypePair[];
-  /** Each is two types, whatever comes of the others. */
-  readonly different: TypePair[];
+  /** Each type with those that it isn't, whatever comes of the others. */
+  readonly different: Map<ts.Type, Set<ts.Type>>;
   /** How many pairs are being compared, each inside the one before. */
   depth: number;
   /** How many more comparisons may start. */
@@ -155,7 +155,7 @@ interface TypeComparison {
 const newComparison = (): TypeComparison => ({
   same: [],
   served: [],
-  different: [],
+  different: new Map(),
   depth: 0,
   left: 10_000,
 });
@@ -180,7 +180,7 @@ export function isOneType(
   if (a === b || (a.flags & b.flags & ts.TypeFlags.Any) !== 0) return true;
   // Met again inside itself, a pair is one type if everything else in it is.
   if (includesPair(state.same, a, b)) return true;
-  if (includesPair(state.different, a, b)) return false;
+  if (state.different.get(a)?.has(b)) return false;
   if (state.depth >= 200 || state.left <= 0) {
     state.left = 0;
     return false;
@@ -201,7 +201,7 @@ export function isOneType(
   // takes back each yes from inside, which can rest on this pair.
   if (!isOne) {
     state.same.length = before;
-    state.different.push([a, b]);
+    state.different.set(a, (state.different.get(a) ?? new Set()).add(b));
   }
   return isOne;
 }
