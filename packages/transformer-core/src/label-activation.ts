@@ -16,10 +16,14 @@
 import * as ts from "typescript";
 import {
   computeFileLabelScope,
+  forEachDescendant,
   globalRegistry,
   globalResolutionScope,
   importEdit,
   isInOptedOutScope,
+  renameImportEdits,
+  replaceNodeEdit,
+  reportRetiredName,
   resolveModuleFileName,
   TS9224,
   TS9227,
@@ -27,9 +31,11 @@ import {
   type LabelBinding,
   type LabeledBlockMacro,
   type DiagnosticFix,
+  type FixEdit,
   type LabelMacro,
   type MacroContext,
 } from "@typesugar/core";
+import { renameFix } from "./retired-names.js";
 
 /** The slice of MacroContext the gate needs — both transformers' contexts satisfy it. */
 type GateContext = Pick<MacroContext, "sourceFile" | "diagnostic" | "program">;
@@ -208,9 +214,9 @@ export function detachedContinuation(
  * block (the `const x = let` repair).
  *
  * When the file does not import the label but a registered macro offers it
- * for this shape, emits the TS9224 hint at `hintNode`. Callers pass
- * `undefined` at peek sites, so the hint fires once, at the labeled
- * statement's own dispatch.
+ * for this shape, emits the TS9224 hint at `hintNode`. A retired spelling of
+ * an imported label is reported there too. Callers pass `undefined` at peek
+ * sites, so either fires once, at the labeled statement's own dispatch.
  */
 export function getActivatedLabeledBlock(
   ctx: GateContext,
@@ -225,9 +231,10 @@ export function getActivatedLabeledBlock(
       : (macro.statement ?? "block") === "block");
   const binding = getLabelBinding(ctx, label);
   if (binding) {
-    return binding.macro.kind === "labeled-block" && fits(binding.macro)
-      ? { macro: binding.macro, binding }
-      : undefined;
+    const { macro } = binding;
+    if (macro.kind !== "labeled-block" || !fits(macro)) return undefined;
+    if (hintNode) reportRetiredLabel(ctx, hintNode, macro, binding);
+    return { macro, binding };
   }
   if (hintNode) {
     emitLabelSyntaxNotActivatedHint(
@@ -319,4 +326,74 @@ export function reportLabelImportProblems(ctx: GateContext): void {
     if (!node) continue;
     ctx.diagnostic(TS9227).at(node).withArgs({ message: problem.message }).emit();
   }
+}
+
+/** Warn when the label at `use`, which `binding` gives its meaning, is an older spelling. */
+function reportRetiredLabel(
+  ctx: Pick<MacroContext, "sourceFile" | "diagnostic" | "program">,
+  use: ts.Node,
+  macro: LabeledBlockMacro,
+  binding: LabelBinding
+): void {
+  const { label, exportName } = binding;
+  const to = macro.retiredLabels?.[exportName];
+  if (!to || isInOptedOutScope(ctx.sourceFile, use, globalResolutionScope, "macros")) return;
+  const statement = ts.isLabeledStatement(use) ? use : undefined;
+  reportRetiredName(ctx, statement?.label ?? use, `${label}:`, () => {
+    const edits = statement ? renameLabelEdits(ctx.sourceFile, macro, binding, to) : [];
+    return {
+      form: label === exportName ? `\`${label}:\`` : `\`${exportName}\`, imported as \`${label}\``,
+      instead: label === exportName ? `write \`${to}:\`` : `import \`${to}\``,
+      help: `\`${to}:\` does the same, from the same import.`,
+      fix: renameFix(`${exportName}:`, `${to}:`, edits),
+    };
+  });
+}
+
+function renameLabelEdits(
+  sourceFile: ts.SourceFile,
+  macro: LabeledBlockMacro,
+  { label, exportName, via, specifierSpan }: LabelBinding,
+  to: string
+): FixEdit[] {
+  const isOff = (node: ts.Node) =>
+    isInOptedOutScope(sourceFile, node, globalResolutionScope, "macros");
+  const labels: ts.Identifier[] = [];
+  const exported: ts.Identifier[] = [];
+  const fits = (node: ts.LabeledStatement) => statementFitsLabelMacro(node.statement, macro);
+  const isLoopCalledTo = (node: ts.Node) =>
+    ts.isLabeledStatement(node) && node.label.text === to && !fits(node);
+  forEachDescendant(sourceFile, (node) => {
+    if (ts.isLabeledStatement(node)) {
+      if (node.label.text !== label || !fits(node) || isOff(node)) return;
+      labels.push(node.label);
+    } else if (ts.isExportSpecifier(node)) {
+      const local = node.propertyName ?? node.name;
+      if (ts.isIdentifier(local) && local.text === label) exported.push(local);
+    }
+  });
+  // A block inside a loop can't have the loop's name.
+  if (labels.some((l) => ts.findAncestor(l, isLoopCalledTo))) return [];
+  if (via === "named") {
+    const specifier = importSpecifierAt(sourceFile, specifierSpan?.start);
+    if (!specifier) return [];
+    return renameImportEdits(sourceFile, specifier, to, [...labels, ...exported]);
+  }
+  const target = globalResolutionScope.getLabelBinding(sourceFile.fileName, to);
+  if (target?.macro !== macro || label !== exportName) return [];
+  return labels.flatMap((l) => replaceNodeEdit(l, to, sourceFile) ?? []);
+}
+
+function importSpecifierAt(
+  sourceFile: ts.SourceFile,
+  start: number | undefined
+): ts.ImportSpecifier | undefined {
+  for (const statement of sourceFile.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    const named = statement.importClause?.namedBindings;
+    if (!named || !ts.isNamedImports(named)) continue;
+    const found = named.elements.find((e) => e.getStart(sourceFile) === start);
+    if (found) return found;
+  }
+  return undefined;
 }

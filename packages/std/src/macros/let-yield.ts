@@ -148,6 +148,7 @@ interface MethodNames {
 export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
   name: "letYield",
   label: ["let", "seq"],
+  retiredLabels: { let: "seq" },
   continuationLabels: ["yield", "pure", "return"],
   syntaxModule: "@typesugar/std/syntax/do",
   // Std's do instances are plain values; the expansion imports by name any it

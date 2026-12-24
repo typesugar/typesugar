@@ -272,7 +272,7 @@ describe.skipIf(!hasBuild)("check: messages", { timeout: TIMEOUT }, () => {
 
   it("lists inactive label syntax before the errors it causes (TS9224)", async () => {
     const dir = makeProject({
-      "src/a.ts": `${GUARD}export const n: string = 1;\nexport const p =\nlet: {\n  x << [1];\n}\nyield: { x }\n`,
+      "src/a.ts": `${GUARD}export const n: string = 1;\nexport const p =\nseq: {\n  x << [1];\n}\nyield: { x }\n`,
     });
     const [{ document }, text] = await Promise.all([cliJson(dir, "check"), cli(dir, "check")]);
     expect(document.diagnostics[0].code).toBe("TS9224");
@@ -404,7 +404,7 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
           `const sum = complex(3, 4) + complex(1, -2);\nconsole.log(complexToString(sum));\n` +
           `console.log(pairs.join());\n`,
         // On its own: until the block expands, its names have no type to add by.
-        "src/pairs.ts": `${GUARD}export const pairs =\nlet: {\n  x << [1, 2];\n  y << [10];\n}\nyield: { x + y }\n`,
+        "src/pairs.ts": `${GUARD}export const pairs =\nseq: {\n  x << [1, 2];\n  y << [10];\n}\nyield: { x + y }\n`,
       });
       const { document, output } = await fixAndRun(dir, "src/main.ts");
       expect(new Set(document.applied.map((a) => a.id))).toEqual(
@@ -652,6 +652,27 @@ describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT 
     expect(document.rolledBack).toHaveLength(1);
     expect(document.rolledBack[0].reason).toContain("TS2345");
     expect(document.remaining.map((d) => d.code)).toEqual(["TS2304"]);
+  });
+
+  it("rewrites the retired forms (TS9232), and check counts them", async () => {
+    const main = (label: string, include: string) =>
+      `${GUARD}import "@typesugar/std/syntax/do";\nimport { ${include} } from "typesugar";\n\n` +
+      `const sums = ${label}: {\n  x << [1, 2];\n  y << [x * 10];\n}\nyield: { x + y }\n` +
+      `const twice = (xs: number[]) => ${label}: { x << xs; } yield: { x * 2 }\n` +
+      `console.log(sums, twice([4]), ${include}("./note.txt"));\n`;
+    const dir = makeProject({ "src/main.ts": main("let", "includeText"), "src/note.txt": "hi" });
+    const before = await cli(dir, "check");
+    expect(before.status).toBe(0);
+    expect(before.stderr.match(/warning TS9232/g)).toHaveLength(2);
+    expect(before.stderr).toContain(
+      "🧊 2 retired forms: `typesugar fix --code TS9232` rewrites them where it can."
+    );
+    const old = await cli(dir, "run", "src/main.ts");
+    const { document, output } = await fixAndRun(dir, "src/main.ts", "--code", "TS9232");
+    expect(read(dir, "src/main.ts")).toBe(main("seq", "includeStr"));
+    expect(document.applied).toHaveLength(2);
+    expect(output).toBe(old.stdout);
+    expect(output).toBe("[ 11, 22 ] [ 8 ] hi\n");
   });
 
   const usesOfEq =

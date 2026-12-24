@@ -337,7 +337,7 @@ describe("the macros of other packages", () => {
 describe("@derive under another name", () => {
   it.each([
     ["derive as d", []],
-    ["deriving as d", [expect.stringContaining("@deriving is deprecated")]],
+    ["deriving as d", [expect.stringContaining("`@deriving` is a retired form")]],
   ])("import { %s }", (specifier, reported) => {
     const { code, errors } = transform({
       "a.ts": `import { ${specifier}, summon, type Eq } from "typesugar";
