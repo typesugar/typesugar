@@ -50,7 +50,7 @@ export function reportRenamedMacro(
   }));
 }
 
-/** Undefined when a module this file has `from` from doesn't export `to`. */
+/** Undefined when a module this file has `from` from doesn't export `to`, or isn't found. */
 function renameMacroEdits(
   ctx: Pick<MacroContext, "sourceFile" | "program" | "typeChecker">,
   from: string,
@@ -70,10 +70,15 @@ function renameMacroEdits(
     const bindings = statement.importClause?.namedBindings;
     const module = typeChecker.getSymbolAtLocation(statement.moduleSpecifier);
     const old = module && macroPackageOf(typeChecker, module, from);
+    const specifier =
+      bindings &&
+      ts.isNamedImports(bindings) &&
+      bindings.elements.find((e) => (e.propertyName ?? e.name).text === from);
+    // Not installed, so nothing says what it exports.
+    if (specifier && !module) return undefined;
     if (!bindings || !old) continue;
     const isRenamable = macroPackageOf(typeChecker, module, to) === old;
     if (ts.isNamedImports(bindings)) {
-      const specifier = bindings.elements.find((e) => (e.propertyName ?? e.name).text === from);
       if (!specifier) continue;
       if (!isRenamable) return undefined;
       edits.push(...renameImportEdits(sourceFile, specifier, to, usesOfImport(ctx, specifier)));

@@ -219,10 +219,17 @@ describe("a tag's older name", () => {
     const instances = (tag: string) =>
       `/** @typeclass */\n${SHOW}/** ${tag} Show<number> */\nexport const showNumber: Show<number> = { show: String };\n/**\n * For text.\n * ${tag} Show<string>\n */\nexport const showString: Show<string> = { show: (s) => s };\n`;
     check(
-      `import { instance, typeclass } from "@typesugar/typeclass";\n${instances("@instance")}`,
+      `import { instance, typeclass } from "typesugar";\n${instances("@instance")}`,
       ["`@instance` is a retired form: write `@impl`"],
-      `import { impl, typeclass } from "@typesugar/typeclass";\n${instances("@impl")}`
+      `import { impl, typeclass } from "typesugar";\n${instances("@impl")}`
     );
+  });
+
+  it("has no fix where the package of its import isn't found", () => {
+    const code = `import { instance } from "@typesugar/typeclass";\n${SHOW}/** @instance Show<number> */\nexport const showNumber: Show<number> = { show: String };\n`;
+    const { diagnostics } = transformCode(code, { fileName: "/nowhere/a.ts" });
+    const retired = diagnostics.filter((d) => d.code === 9232);
+    expect(retired.map((d) => d.data!.fixes)).toEqual([[]]);
   });
 
   it("@deriving is @derive, as a tag and as a decorator", () => {
