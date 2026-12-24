@@ -11,8 +11,11 @@
  * 1. **map∘map fusion**: `Effect.map(Effect.map(x, f), g)` → `Effect.map(x, compose(f, g))`
  * 2. **map-flatMap fusion**: `Effect.flatMap(Effect.map(x, f), g)` → `Effect.flatMap(x, compose(f, g))`
  *
- * `compose(f, g)` is `((f, g) => (x) => g(f(x)))(f, g)`: `f` and `g` are
- * evaluated once, in source order, and nothing is inlined by name.
+ * `compose(f, g)` is `((f, g) => (x) => g(f(x)))(f, g)`, with its types in a
+ * TypeScript file: `f` and `g` are evaluated once, in source order, and nothing
+ * is inlined by name.
+ * A call with type arguments (`Effect.map<A, E, R, B>(x, f)`) is not fused:
+ * they are the types of that one step.
  * `pipe(x, Effect.map(f), Effect.map(g))` (data-last) is NOT fused.
  *
  * ## Usage
@@ -31,36 +34,17 @@
 
 import * as ts from "typescript";
 import { type MacroContext, defineAttributeMacro, defineExpressionMacro } from "@typesugar/core";
+import { effectMember } from "./effect-module.js";
 
-/**
- * Check if a call is Effect.method(...)
- */
-function isEffectCall(node: ts.Node, methodName: string): node is ts.CallExpression {
+/** Is `node` a call of effect's `Effect.<method>`? */
+function isEffectCall(
+  ctx: MacroContext,
+  node: ts.Node,
+  ...methods: readonly string[]
+): node is ts.CallExpression {
   if (!ts.isCallExpression(node)) return false;
-  const callee = node.expression;
-  if (!ts.isPropertyAccessExpression(callee)) return false;
-  const obj = callee.expression;
-  const prop = callee.name;
-  return (
-    ts.isIdentifier(obj) &&
-    obj.text === "Effect" &&
-    ts.isIdentifier(prop) &&
-    prop.text === methodName
-  );
-}
-
-/**
- * Check if expression is Effect.map(effect, fn)
- */
-function isEffectMap(node: ts.Node): node is ts.CallExpression {
-  return isEffectCall(node, "map");
-}
-
-/**
- * Check if expression is Effect.flatMap(effect, fn)
- */
-function isEffectFlatMap(node: ts.Node): node is ts.CallExpression {
-  return isEffectCall(node, "flatMap");
+  const method = effectMember(ctx.typeChecker, "Effect", node.expression);
+  return method !== undefined && methods.includes(method);
 }
 
 /**
@@ -71,6 +55,8 @@ function extractEffectCallArgs(
 ): { effect: ts.Expression; fn: ts.Expression } | null {
   // Only the data-first `Effect.map(self, f)` form.
   if (call.arguments.length !== 2) return null;
+  // They say what this step gives (`"a" | "b"`, not `string`), and a fused call has no such step.
+  if (call.typeArguments) return null;
   if (call.arguments.some((a) => ts.isSpreadElement(a))) return null;
   return {
     effect: call.arguments[0],
@@ -82,8 +68,11 @@ function extractEffectCallArgs(
  * Compose two functions without changing evaluation semantics:
  *
  * ```typescript
- * ((f, g) => (x) => g(f(x)))(F, G)
+ * (<A, B, C>(f: (x: A) => B, g: (x: B) => C) => (x: A): C => g(f(x)))(F, G)
  * ```
+ *
+ * The types give the parameters of `F` and `G` the types they had: `(n) => n + 1`
+ * writes none. `A` comes from the `Effect.map` or `Effect.flatMap` around it.
  *
  * `F` and `G` are evaluated exactly once, in their original order (as the
  * nested `Effect.map(Effect.map(e, F), G)` would), and each element runs `F`
@@ -96,29 +85,48 @@ function composeFunctions(ctx: MacroContext, f: ts.Expression, g: ts.Expression)
   const fName = ctx.generateUniqueName("f");
   const gName = ctx.generateUniqueName("g");
   const xName = ctx.generateUniqueName("x");
-  const param = (n: ts.Identifier) => factory.createParameterDeclaration(undefined, undefined, n);
+  const isTyped = !isJavaScript(ctx.sourceFile);
+  const type = (name: string) => factory.createTypeReferenceNode(name);
+  const param = (n: ts.Identifier | string, of: ts.TypeNode) =>
+    factory.createParameterDeclaration(
+      undefined,
+      undefined,
+      n,
+      undefined,
+      isTyped ? of : undefined
+    );
+  const fn = (from: string, to: string) =>
+    factory.createFunctionTypeNode(undefined, [param("x", type(from))], type(to));
+  const typeParameters = ["A", "B", "C"].map((name) =>
+    factory.createTypeParameterDeclaration(undefined, name)
+  );
+  const arrow = factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken);
   const composed = factory.createArrowFunction(
     undefined,
     undefined,
-    [param(xName)],
-    undefined,
-    factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+    [param(xName, type("A"))],
+    isTyped ? type("C") : undefined,
+    arrow,
     factory.createCallExpression(gName, undefined, [
       factory.createCallExpression(fName, undefined, [xName]),
     ])
   );
   const composer = factory.createArrowFunction(
     undefined,
+    isTyped ? typeParameters : undefined,
+    [param(fName, fn("A", "B")), param(gName, fn("B", "C"))],
     undefined,
-    [param(fName), param(gName)],
-    undefined,
-    factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+    arrow,
     composed
   );
   return factory.createCallExpression(factory.createParenthesizedExpression(composer), undefined, [
     f,
     g,
   ]);
+}
+
+function isJavaScript(file: ts.SourceFile): boolean {
+  return /\.[cm]?jsx?$/.test(file.fileName);
 }
 
 /**
@@ -139,9 +147,13 @@ function fuseEffectOps(
   // (There is intentionally no `Effect.flatMap(Effect.succeed(x), f) → f(x)`
   // rule: it ran `f` when the Effect was CONSTRUCTED instead of when it is run,
   // and every time it is run — an observable change for any effectful `f`.)
-  if (isEffectMap(node) || isEffectFlatMap(node)) {
+  //
+  // A JavaScript file can't have the types that keep the callbacks' own, so
+  // one that is type-checked is left as written.
+  const isUntyped = isJavaScript(ctx.sourceFile) && ctx.program.getCompilerOptions().checkJs;
+  if (!isUntyped && isEffectCall(ctx, node, "map", "flatMap")) {
     const outerArgs = extractEffectCallArgs(node);
-    if (outerArgs && isEffectMap(outerArgs.effect)) {
+    if (outerArgs && isEffectCall(ctx, outerArgs.effect, "map")) {
       const innerArgs = extractEffectCallArgs(outerArgs.effect);
       if (innerArgs) {
         const composedFn = composeFunctions(ctx, innerArgs.fn, outerArgs.fn);
@@ -212,6 +224,7 @@ export const fusedAttribute = defineAttributeMacro({
   module: "@typesugar/effect",
   description: "Fuse Effect pipelines to eliminate intermediate allocations",
   validTargets: ["property", "function"],
+  form: "tag",
   expandsTaggedMembers: true,
 
   expand(ctx, decorator, target) {

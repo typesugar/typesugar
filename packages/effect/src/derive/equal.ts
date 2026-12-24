@@ -13,7 +13,7 @@
  *
  * @example
  * ```typescript
- * @derive(EffectEqual)
+ * /** @derive(EffectEqual) *\/
  * interface User {
  *   id: string;
  *   name: string;

@@ -1,4 +1,3 @@
-"use extension";
 /**
  * Boolean Extension Methods
  *

@@ -21,14 +21,14 @@ import { globalRegistry, defineExpressionMacro } from "@typesugar/core";
 import type { ExpressionMacro } from "@typesugar/core";
 import macroTransformerFactory from "../src/index.js";
 
-// Register a test macro that expands `testMacro(...)` → the first argument.
-// This macro is NOT module-scoped, so it will be found by name-based lookup
-// regardless of where the import comes from.
+// Register a test macro that expands `testMacro(...)` → the first argument. It
+// is the test project's own, so its module is that project's package.
 let testMacro: ExpressionMacro;
 
 beforeAll(() => {
   testMacro = defineExpressionMacro({
     name: "testMacro",
+    module: "test-project",
     expand: (ctx, _callExpr, args) => {
       // Just return the first argument, or a numeric literal 0
       if (args.length > 0) {
@@ -55,6 +55,7 @@ function transformSource(source: string, extraFiles: Record<string, string> = {}
 
   try {
     fs.writeFileSync(mainFile, source);
+    fs.writeFileSync(path.join(tmpDir, "package.json"), `{ "name": "test-project" }`);
 
     const filePaths = [mainFile];
     for (const [name, content] of Object.entries(extraFiles)) {

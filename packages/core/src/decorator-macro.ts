@@ -1,12 +1,13 @@
 /**
- * What a decorator's name means in its file: decided by the file's imports,
- * resolved through the checker, never by the name alone.
+ * What a decorator's name means in its file, and a name in a `@derive`: decided
+ * by the file's imports, resolved through the checker, never by the name alone.
  */
 
 import * as ts from "typescript";
 import { isSyntheticNode } from "./ast-utils.js";
 import { packageNameOfFile, packageOfSpecifier } from "./package-identity.js";
 import { globalRegistry } from "./registry.js";
+import type { DeriveMacro, MacroDefinition, MacroKind } from "./types.js";
 
 /** The macro that a decorator names. */
 export interface DecoratorMacro {
@@ -14,6 +15,8 @@ export interface DecoratorMacro {
   name: string;
   /** Is it typesugar's `@derive` (or `@deriving`), which is no registered macro? */
   isDerive: boolean;
+  /** Does a typesugar package export it? Also where the checker can't tell. */
+  isTypesugars: boolean;
 }
 
 /**
@@ -24,7 +27,7 @@ export interface DecoratorMacro {
  * By the name itself where the checker can't tell: a node that a macro
  * generated, a name without a declaration, and an ambient one (`declare
  * function derive(…)`), which is how a file types a macro that it doesn't
- * import. An imported name can mean a macro registered without a module, too.
+ * import.
  *
  * `id` is a node of the checker's own program, or a synthetic one.
  */
@@ -35,7 +38,24 @@ export function decoratorMacro(
   const symbol = isSyntheticNode(id) ? undefined : checker.getSymbolAtLocation(id);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) return importedMacro(checker, id, symbol);
   const isOwn = symbol?.getDeclarations()?.some((d) => !isAmbient(d));
-  return isOwn ? undefined : { name: id.text, isDerive: isDeriveName(id.text) };
+  if (isOwn) return undefined;
+  return { name: id.text, isDerive: isDeriveName(id.text), isTypesugars: true };
+}
+
+/**
+ * The name that typesugar exports `decorator` by, for a macro that reads the
+ * decorators of a declaration itself, such as `@since(2)` on a field. As
+ * {@link decoratorMacro} decides it; undefined for any other decorator, and
+ * for `@ns.name`, which no macro expands.
+ */
+export function typesugarDecoratorName(
+  checker: ts.TypeChecker,
+  decorator: ts.Decorator
+): string | undefined {
+  const { expression } = decorator;
+  const callee = ts.isCallExpression(expression) ? expression.expression : expression;
+  const macro = ts.isIdentifier(callee) ? decoratorMacro(checker, callee) : undefined;
+  return macro?.isTypesugars ? macro.name : undefined;
 }
 
 /** Is `name` that of the derive macro, or its older one? */
@@ -49,40 +69,126 @@ function importedMacro(
   id: ts.Identifier,
   binding: ts.Symbol
 ): DecoratorMacro | undefined {
-  let name = id.text;
-  const names = new Set<string>();
+  for (const { name, modules } of importSteps(checker, id.getSourceFile(), id.text, binding)) {
+    for (const module of modules) {
+      const isTypesugars = isTypesugarModule(module);
+      if (isTypesugars || macroOf(module, name, "attribute")) {
+        return { name, isDerive: isTypesugars && isDeriveName(name), isTypesugars };
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The derive macro that `name` means in a `@derive(name)` on `declaration`, as
+ * a decorator or a tag: the one that the file's import of `name` leads to.
+ * Undefined when `name` is known to mean something else, such as a typeclass
+ * of another package with the name of a derive macro.
+ *
+ * `byName` decides where the checker can't tell: for a name that the file
+ * doesn't bind, as in a declaration file, whose emit drops an import that only
+ * a tag uses, or that it binds to an ambient declaration.
+ *
+ * With `suffix`, the macro is registered as the name with that added.
+ *
+ * `declaration` is a node of the checker's own program, or a synthetic one.
+ */
+export function deriveMacroAt(
+  checker: ts.TypeChecker,
+  name: string,
+  declaration: ts.Node,
+  options: { suffix?: string; byName?: (name: string) => MacroDefinition | undefined } = {}
+): DeriveMacro | undefined {
+  const { suffix = "", byName = (n: string) => globalRegistry.getDerive(n) } = options;
+  const find = (module: string, exported: string): MacroDefinition | undefined =>
+    macroOf(module, exported + suffix, "derive");
+  const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  const symbol = isSyntheticNode(declaration)
+    ? undefined
+    : // From outside the declaration: its type parameters aren't in scope at its tags.
+      checker.resolveName(name, declaration.parent, meaning, /* excludeGlobals */ true);
+  const file = declaration.getSourceFile();
+  let macro: MacroDefinition | undefined;
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) {
+    for (const step of importSteps(checker, file, name, symbol)) {
+      for (const module of step.modules) macro ??= find(module, step.name);
+    }
+  } else if (symbol?.getDeclarations()?.some((d) => !isAmbient(d))) {
+    // A file of the macro's own package may declare what the macro is named for.
+    const packageName = packageNameOfFile(file.fileName);
+    macro = packageName === undefined ? undefined : find(packageName, name);
+  } else {
+    macro = byName(name + suffix);
+  }
+  return macro as DeriveMacro | undefined;
+}
+
+/**
+ * What an import binds, followed to its declaration: at each step the name that
+ * it is exported by there, and the modules it is known to come from. Those that
+ * pass it on with `export *` count too.
+ */
+function* importSteps(
+  checker: ts.TypeChecker,
+  from: ts.SourceFile,
+  local: string,
+  binding: ts.Symbol
+): Generator<{ name: string; modules: string[] }> {
+  let name = local;
   const seen = new Set<ts.Symbol>();
   for (let symbol: ts.Symbol | undefined = binding; symbol && !seen.has(symbol); ) {
     seen.add(symbol);
     for (const decl of symbol.getDeclarations() ?? []) {
       const written = writtenImport(decl);
       const file = decl.getSourceFile();
-      const isHere = file === id.getSourceFile();
+      const isHere = file === from;
       if (isHere && !written) continue;
       const exported = written?.name ?? symbol.name;
       // A default export has no name but the one it is imported by.
       if (exported !== "default") name = exported;
-      names.add(name);
       const declaredIn = isHere ? undefined : packageNameOfFile(file.fileName);
-      for (const module of [written?.module, declaredIn]) {
-        if (module === undefined) continue;
-        const isTypesugars = isTypesugarModule(module);
-        if (isTypesugars || hasMacro(module, name)) {
-          return { name, isDerive: isTypesugars && isDeriveName(name) };
-        }
-      }
+      const passedOn = written ? starExporters(checker, written.specifier, exported) : [];
+      const modules = [written?.specifier.text, ...passedOn, declaredIn];
+      yield { name, modules: modules.filter((m) => m !== undefined) };
     }
     const isAlias: boolean = (symbol.flags & ts.SymbolFlags.Alias) !== 0;
     symbol = isAlias ? checker.getImmediateAliasedSymbol(symbol) : undefined;
   }
-  const moduleless = [...names].find((n) =>
-    globalRegistry.getCandidates(n, "attribute").some((m) => m.module === undefined)
-  );
-  return moduleless === undefined ? undefined : { name: moduleless, isDerive: false };
+}
+
+/**
+ * The modules that the one `specifier` names gets its export `name` from by
+ * `export * from "…"`, for which TypeScript has no alias to follow. Any of
+ * them may have a name that nothing declares: one may not resolve.
+ */
+function starExporters(
+  checker: ts.TypeChecker,
+  specifier: ts.StringLiteral,
+  name: string,
+  seen = new Set<ts.Symbol>()
+): string[] {
+  const module = checker.getSymbolAtLocation(specifier);
+  if (!module || seen.has(module)) return [];
+  seen.add(module);
+  if (module.exports?.has(ts.escapeLeadingUnderscores(name))) return [];
+  const exported = checker.tryGetMemberInModuleExports(name, module);
+  const stars = module.exports?.get(ts.InternalSymbolName.ExportStar)?.getDeclarations() ?? [];
+  return stars.flatMap((star) => {
+    const from = ts.isExportDeclaration(star) ? star.moduleSpecifier : undefined;
+    if (!from || !ts.isStringLiteral(from)) return [];
+    const next = checker.getSymbolAtLocation(from);
+    if ((next && checker.tryGetMemberInModuleExports(name, next)) !== exported) return [];
+    const files = (next?.getDeclarations() ?? []).filter(ts.isSourceFile);
+    const packages = files.map((f) => packageNameOfFile(f.fileName)).filter((p) => p !== undefined);
+    return [from.text, ...packages, ...starExporters(checker, from, name, seen)];
+  });
 }
 
 /** The module and name of `import { name as x } from "module"`, and of an `export` like it. */
-function writtenImport(decl: ts.Declaration): { module: string; name: string } | undefined {
+function writtenImport(
+  decl: ts.Declaration
+): { specifier: ts.StringLiteral; name: string } | undefined {
   let statement: ts.ImportDeclaration | ts.ExportDeclaration;
   let name = "default";
   if (ts.isImportClause(decl)) {
@@ -97,7 +203,7 @@ function writtenImport(decl: ts.Declaration): { module: string; name: string } |
   }
   const { moduleSpecifier } = statement;
   if (!moduleSpecifier || !ts.isStringLiteral(moduleSpecifier)) return undefined;
-  return { module: moduleSpecifier.text, name };
+  return { specifier: moduleSpecifier, name };
 }
 
 /** Any export of typesugar's packages may be a macro, registered or not. */
@@ -107,19 +213,28 @@ function isTypesugarModule(module: string): boolean {
 }
 
 /**
- * Does the package of `module` have a macro that it exports as `name`? Any
- * entry point counts: the package's root may pass on what a subpath declares.
+ * The macro that the package of `module` exports as `name`. Any entry point
+ * counts: the package's root may pass on what a subpath declares. `typesugar`
+ * passes on what `@typesugar/*` packages declare, and they register some of
+ * their macros as its.
  */
-function hasMacro(module: string, name: string): boolean {
+function macroOf(module: string, name: string, kind: MacroKind): MacroDefinition | undefined {
   const packageName = packageOfSpecifier(module);
-  return globalRegistry
-    .getCandidates(name, "attribute")
-    .some(
-      (m) =>
-        (m.exportName ?? m.name) === name &&
-        m.module !== undefined &&
-        packageOfSpecifier(m.module) === packageName
-    );
+  const isPassedOn = (own: string) =>
+    (own === "typesugar" || packageName === "typesugar") &&
+    isTypesugarModule(own) &&
+    isTypesugarModule(packageName);
+  const macros = globalRegistry.getCandidates(name, kind).filter((m) => {
+    if (m.module === undefined) return false;
+    const own = packageOfSpecifier(m.module);
+    return own === packageName || isPassedOn(own);
+  });
+  return (
+    macros.find((m) => (m.exportName ?? m.name) === name) ??
+    // `Shape` in `@derive(Shape)` may be the package's typeclass, whose macro is exported as
+    // `ShapeDerive`.
+    (kind === "derive" ? macros.find((m) => m.name === name) : undefined)
+  );
 }
 
 /** Is `decl` in a declaration file, or in or itself a `declare …`? */

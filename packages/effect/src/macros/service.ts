@@ -5,7 +5,7 @@
  *
  * Input:
  * ```typescript
- * @service
+ * /** @service *\/
  * interface HttpClient {
  *   get(url: string): Effect.Effect<Response, HttpError>
  *   post(url: string, body: unknown): Effect.Effect<Response, HttpError>
@@ -509,6 +509,7 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
   module: "@typesugar/effect",
   description: "Define an Effect service from an interface with Context.Tag",
   validTargets: ["interface"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -539,7 +540,7 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
     //
     // The generated `${serviceName}Tag` class is a Context.Tag — an Effect —
     // but the checker cannot see it this pass. Record it in std's live
-    // same-pass registry so `db << DatabaseTag` in a let:/par: block in this
+    // same-pass registry so `db << DatabaseTag` in a seq:/par: block in this
     // file infers "Effect" (docs review r3 guides-a #6).
     registerSynthesizedTypeConstructor(ctx.sourceFile.fileName, `${serviceName}Tag`, "Effect");
 

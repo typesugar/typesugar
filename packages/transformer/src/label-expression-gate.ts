@@ -1,5 +1,5 @@
 /**
- * Expression-position labeled blocks (`const f = (id) => let: {...} yield:
+ * Expression-position labeled blocks (`const f = (id) => seq: {...} yield:
  * ...`, `const r = sum: {...}`; PEP-066): which labels the text rewrite
  * applies to, and the rewrite itself, shared by every way typesugar builds a
  * program: the pipeline (unplugin, `transformCode`), and the CLI's `build`,

@@ -13,7 +13,7 @@
  * ```typescript
  * import { reflect, typeInfo, fieldNames, validator } from "@typesugar/reflect";
  *
- * @reflect
+ * /** @reflect *\/
  * interface User {
  *   name: string;
  *   age: number;

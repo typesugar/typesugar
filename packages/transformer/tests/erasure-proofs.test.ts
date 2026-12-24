@@ -234,8 +234,7 @@ function buildFiles(names: string[], options: ts.CompilerOptions = {}): Built {
     skipLibCheck: true,
     target: ts.ScriptTarget.ES2022,
     lib: ["lib.es2022.d.ts"],
-    // TypeScript's CommonJS emit doesn't bind an import a macro adds.
-    module: ts.ModuleKind.ESNext,
+    module: ts.ModuleKind.CommonJS,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
     types: [],
     ...options,
@@ -250,8 +249,7 @@ function buildFiles(names: string[], options: ts.CompilerOptions = {}): Built {
       reportDiagnostics: true,
       compilerOptions: { target, module: ts.ModuleKind.CommonJS },
     });
-  const write = (f: string, text: string) =>
-    (emitted[path.basename(f)] = toCommonJs(text).outputText);
+  const write = (f: string, text: string) => (emitted[path.basename(f)] = text);
   program.emit(undefined, write, undefined, false, { before: [typesugar(program)] });
   const pipeline = new TransformationPipeline(compilerOptions, files, {});
   const printed: Record<string, string> = {};

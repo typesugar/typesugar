@@ -212,24 +212,9 @@ type HandlersWithResults<T, D, Results> = {
         : never;
 };
 
-/**
- * Pattern matching.
- *
- * Two expression forms:
- * 1. `match(value, handlers)` — discriminated union or literal dispatch (runtime)
- * 2. `match(value).case(...).then(...).else(...)` — fluent chain (macro-only,
- *    requires transformer), exhaustiveness-checked. Extractor patterns
- *    (`.case(Some(v))`) resolve a `Destructure` instance by the constructor's
- *    symbol.
- *
- * For arms that need statements (`return`, `break`, loops), the statement form
- * is a `match:` label on a `switch`, activated by
- * `import "@typesugar/std/syntax/match"`.
- *
- * @see https://typesugar.org/guides/pattern-matching
- */
 // Overload: handlers by variant or literal. `K` is there to infer `R` from every handler.
 // `string &` is what lets TypeScript type the handlers' parameters while `D` is still open.
+/** @deprecated Write the chain, `match(value).case(pattern).then(result)`: `typesugar fix` rewrites it (TS9232). */
 export function match<
   T,
   R,
@@ -237,18 +222,35 @@ export function match<
   K extends string & HandlerKey<T, D> = string & HandlerKey<T, D>,
 >(value: T, handlers: Handlers<T, D, K, R>, discriminant?: D & KeyOfUnion<T>): R;
 // Overload: the same, with handlers that return different types: the result is their union
+/** @deprecated Write the chain, `match(value).case(pattern).then(result)`: `typesugar fix` rewrites it (TS9232). */
 export function match<T, Results, D extends PropertyKey = DiscriminantName>(
   value: T,
   handlers: HandlersWithResults<T, D, Results>,
   discriminant?: D & KeyOfUnion<T>
 ): Results[keyof Results];
 // Overload: explicit discriminant, handlers of the whole union (any keys)
+/** @deprecated Write the chain, `match(value).case(pattern).then(result)`: `typesugar fix` rewrites it (TS9232). */
 export function match<T extends object, K extends keyof T & string, R>(
   value: T,
   handlers: Record<string, (value: T) => R>,
   discriminant: K
 ): R;
 // Overload: fluent chain (macro-only; typed for tools that read unexpanded source)
+/**
+ * Pattern matching.
+ *
+ * `match(value).case(...).then(...).else(...)` is a chain of arms, checked for
+ * exhaustiveness. It needs the transformer. Extractor patterns
+ * (`.case(Some(v))`) resolve a `Destructure` instance by the constructor's symbol.
+ *
+ * `match(value, handlers)` is its retired form (TS9232).
+ *
+ * For arms that need statements (`return`, `break`, loops), the statement form
+ * is a `match:` label on a `switch`, activated by
+ * `import "@typesugar/std/syntax/match"`.
+ *
+ * @see https://typesugar.org/guides/pattern-matching
+ */
 export function match<T>(value: T): FluentMatch<T>;
 // Implementation
 export function match(value: any, handlers?: Record<string, any>, discriminant?: string): any {
@@ -256,8 +258,7 @@ export function match(value: any, handlers?: Record<string, any>, discriminant?:
     throw new Error(
       "match() fluent API requires the typesugar transformer. " +
         "The .case().then().else() chain is expanded at compile time. " +
-        "Ensure your build pipeline includes @typesugar/transformer, " +
-        "or use the runtime form: match(value, { variant: handler })."
+        "Ensure your build pipeline includes @typesugar/transformer."
     );
   }
 

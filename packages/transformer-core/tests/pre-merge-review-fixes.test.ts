@@ -222,6 +222,7 @@ describe("removing a macro-only import prints the file header once", () => {
       globalRegistry.register(
         defineExpressionMacro({
           name: NAME,
+          module: "test-macros-header",
           description: "expands to its argument",
           expand: (_ctx, _call, args) => args[0],
         })

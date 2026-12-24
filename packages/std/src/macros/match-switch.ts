@@ -78,11 +78,13 @@ import {
   analyzePattern,
   buildCondition,
   calleeKind,
+  extractorFor,
   findMissingCases,
   getLiteralValueFromType,
   getPatternLiteralKey,
   getScrutineeAnalysis,
   getScrutineeType,
+  identifiersIn,
   isGuaranteedObject,
   isGuaranteedObjectType,
   fieldMayBeMissing,
@@ -95,6 +97,7 @@ import {
   type MatchCoverage,
   type PatternInfo,
 } from "./match.js";
+import { warnConstantNames } from "./match-constant-names.js";
 import { missingSwitchCasesFix } from "./match-missing-fix.js";
 
 const DEFAULT_FALLBACK = "a default: clause";
@@ -1647,6 +1650,7 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
   const scrutineeType = getScrutineeType(ctx, scrutinee);
   const cases = new Map<ts.CaseClause, PatternCase>();
   const casePreludes: ts.Statement[] = [];
+  const names = identifiersIn(labeled);
   let failed = false;
   for (const c of clauses) {
     if (c.kind !== "pattern") continue;
@@ -1656,6 +1660,18 @@ function expandMatchSwitch(ctx: MacroContext, labeled: ts.LabeledStatement): ts.
       failed = true;
       continue;
     }
+    // `case FOO:` compares with the constant, and `case { kind: FOO }:` binds.
+    warnConstantNames(
+      ctx,
+      { pattern: c.label, guard: c.guard, clause: c.clause },
+      {
+        scrutineeType,
+        hasElse: defaultClause !== undefined && !onlyThrows(defaultClause),
+        binds: (id) => analyzePattern(id).kind === "variable",
+        extractorFor,
+        taken: names,
+      }
+    );
     if (pc.bindsNames && c.clause.statements.length === 0 && !c.guard) {
       ctx.reportError(
         c.clause.expression,

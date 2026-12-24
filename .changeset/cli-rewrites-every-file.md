@@ -7,7 +7,7 @@
 `typesugar build` and `check` now handle these files as `watch` and the bundler plugins do, instead of reporting errors in correct code:
 
 - A file with `F<A>` on a type parameter that only an import reaches (`tsconfig.json` often lists the entry alone).
-- A file with an import below a labeled block in a template (`${let: { … } yield: { … }}`). The import of the label itself still has to come first.
+- A file with an import below a labeled block in a template (`${seq: { … } yield: { … }}`). The import of the label itself still has to come first.
 
 `F<A>` below such a block is now rewritten too, also by `watch` and the bundler plugins, and so is `F<A>` in `.mts` and `.cts` files, by `typesugar preprocess` too. In a file without imports, `#!` and `// @ts-nocheck` stay above the import of `Kind` that typesugar adds.
 

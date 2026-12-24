@@ -63,7 +63,7 @@ describe("macro composition pipeline", () => {
 
   describe("pipeline builder", () => {
     it("should create a pipeline with steps", () => {
-      const p = pipeline("test").pipe(parenthesize).pipe(voidify);
+      const p = pipeline("test", "test-macros").pipe(parenthesize).pipe(voidify);
 
       const input = ts.factory.createNumericLiteral(42);
       const result = p.execute(ctx, input);
@@ -73,7 +73,7 @@ describe("macro composition pipeline", () => {
     });
 
     it("should chain multiple transformations", () => {
-      const p = pipeline("test")
+      const p = pipeline("test", "test-macros")
         .pipe((_ctx, expr) => {
           // Wrap in array
           return ts.factory.createArrayLiteralExpression([expr]);
@@ -91,7 +91,7 @@ describe("macro composition pipeline", () => {
     });
 
     it("should support conditional steps", () => {
-      const p = pipeline("test").pipeIf(
+      const p = pipeline("test", "test-macros").pipeIf(
         (_ctx, expr) => ts.isNumericLiteral(expr),
         (_ctx, expr) => {
           // Double the number
@@ -113,7 +113,7 @@ describe("macro composition pipeline", () => {
     });
 
     it("should support mapElements for arrays", () => {
-      const p = pipeline("test").mapElements((_ctx, expr) => {
+      const p = pipeline("test", "test-macros").mapElements((_ctx, expr) => {
         return ts.factory.createBinaryExpression(
           expr,
           ts.SyntaxKind.PlusToken,

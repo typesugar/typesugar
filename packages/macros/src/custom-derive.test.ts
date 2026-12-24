@@ -191,29 +191,36 @@ function runDerive(
 describe("defineCustomDerive — registration", () => {
   it("registers the macro in the global registry under its name", () => {
     const name = uniqueName("RegisteredDerive");
-    const macro = defineCustomDerive(name, (ctx) => {
-      void ctx;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (ctx) => {
+        void ctx;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     expect(globalRegistry.getDerive(name)).toBe(macro);
   });
 
   it("returns a DeriveMacro of kind 'derive'", () => {
     const name = uniqueName("DeriveKindCheck");
-    const macro = defineCustomDerive(name, () => []);
+    const macro = defineCustomDerive(name, () => [], { module: "test-macros" });
     expect(macro.kind).toBe("derive");
     expect(macro.name).toBe(name);
   });
 
   it("uses a default description containing the derive name", () => {
     const name = uniqueName("DefaultDesc");
-    const macro = defineCustomDerive(name, () => []);
+    const macro = defineCustomDerive(name, () => [], { module: "test-macros" });
     expect(macro.description).toBe(`Custom derive macro: ${name}`);
   });
 
   it("honors a user-supplied description", () => {
     const name = uniqueName("CustomDesc");
-    const macro = defineCustomDerive(name, () => [], { description: "MyDescription" });
+    const macro = defineCustomDerive(name, () => [], {
+      module: "test-macros",
+      description: "MyDescription",
+    });
     expect(macro.description).toBe("MyDescription");
   });
 
@@ -228,10 +235,14 @@ describe("defineCustomDerive — callback invocation", () => {
   it("passes a populated MacroContext (with factory + reportError)", () => {
     const name = uniqueName("CtxShape");
     let captured: MacroContext | undefined;
-    const macro = defineCustomDerive(name, (ctx) => {
-      captured = ctx;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (ctx) => {
+        captured = ctx;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, "interface Point { x: number; }", "Point");
     expect(captured).toBeDefined();
     expect(captured!.factory).toBe(ts.factory);
@@ -241,10 +252,14 @@ describe("defineCustomDerive — callback invocation", () => {
   it("converts DeriveTypeInfo to SimpleTypeInfo: name + fieldCount + fieldNames", () => {
     const name = uniqueName("SimpleShape");
     let info: SimpleTypeInfo | undefined;
-    const macro = defineCustomDerive(name, (_ctx, i) => {
-      info = i;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (_ctx, i) => {
+        info = i;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, "interface Point { x: number; y: number; }", "Point");
     expect(info).toBeDefined();
     expect(info!.name).toBe("Point");
@@ -255,10 +270,14 @@ describe("defineCustomDerive — callback invocation", () => {
   it("SimpleTypeInfo.fields carries name/type/optional/readonly flags", () => {
     const name = uniqueName("FieldFlags");
     let info: SimpleTypeInfo | undefined;
-    const macro = defineCustomDerive(name, (_ctx, i) => {
-      info = i;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (_ctx, i) => {
+        info = i;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, `interface Mixed { readonly id: number; label?: string; }`, "Mixed");
     expect(info).toBeDefined();
     const id = info!.getField("id")!;
@@ -275,10 +294,14 @@ describe("defineCustomDerive — callback invocation", () => {
   it("hasField returns true for present fields and false for missing", () => {
     const name = uniqueName("HasField");
     let info: SimpleTypeInfo | undefined;
-    const macro = defineCustomDerive(name, (_ctx, i) => {
-      info = i;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (_ctx, i) => {
+        info = i;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, `interface P { a: number; }`, "P");
     expect(info!.hasField("a")).toBe(true);
     expect(info!.hasField("missing")).toBe(false);
@@ -287,10 +310,14 @@ describe("defineCustomDerive — callback invocation", () => {
   it("getField returns the matching SimpleFieldInfo or undefined", () => {
     const name = uniqueName("GetField");
     let info: SimpleTypeInfo | undefined;
-    const macro = defineCustomDerive(name, (_ctx, i) => {
-      info = i;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (_ctx, i) => {
+        info = i;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, `interface P { a: number; }`, "P");
     const a = info!.getField("a");
     expect(a).toBeDefined();
@@ -301,10 +328,14 @@ describe("defineCustomDerive — callback invocation", () => {
   it("SimpleTypeInfo.typeParams reflects declared type parameter names", () => {
     const name = uniqueName("TypeParams");
     let info: SimpleTypeInfo | undefined;
-    const macro = defineCustomDerive(name, (_ctx, i) => {
-      info = i;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (_ctx, i) => {
+        info = i;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, `interface Box<T, U> { value: T; tag: U; }`, "Box");
     expect(info!.typeParams).toEqual(["T", "U"]);
   });
@@ -312,10 +343,14 @@ describe("defineCustomDerive — callback invocation", () => {
   it("handles a type with zero fields (empty fieldCount + arrays)", () => {
     const name = uniqueName("EmptyFields");
     let info: SimpleTypeInfo | undefined;
-    const macro = defineCustomDerive(name, (_ctx, i) => {
-      info = i;
-      return [];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (_ctx, i) => {
+        info = i;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, `interface Empty {}`, "Empty");
     expect(info!.fieldCount).toBe(0);
     expect(info!.fieldNames).toEqual([]);
@@ -324,24 +359,28 @@ describe("defineCustomDerive — callback invocation", () => {
 
   it("returned ts.Statement[] is the expansion result verbatim", () => {
     const name = uniqueName("VerbatimReturn");
-    const macro = defineCustomDerive(name, (ctx, i) => {
-      const f = ctx.factory;
-      const decl = f.createVariableStatement(
-        undefined,
-        f.createVariableDeclarationList(
-          [
-            f.createVariableDeclaration(
-              `marker_${i.name}`,
-              undefined,
-              undefined,
-              f.createStringLiteral(i.name)
-            ),
-          ],
-          ts.NodeFlags.Const
-        )
-      );
-      return [decl];
-    });
+    const macro = defineCustomDerive(
+      name,
+      (ctx, i) => {
+        const f = ctx.factory;
+        const decl = f.createVariableStatement(
+          undefined,
+          f.createVariableDeclarationList(
+            [
+              f.createVariableDeclaration(
+                `marker_${i.name}`,
+                undefined,
+                undefined,
+                f.createStringLiteral(i.name)
+              ),
+            ],
+            ts.NodeFlags.Const
+          )
+        );
+        return [decl];
+      },
+      { module: "test-macros" }
+    );
     const { statements, printed, diagnostics } = runDerive(
       macro,
       `interface Thing { v: number; }`,
@@ -356,9 +395,13 @@ describe("defineCustomDerive — callback invocation", () => {
 
   it("reports a diagnostic and returns [] when the callback throws", () => {
     const name = uniqueName("ThrowingCallback");
-    const macro = defineCustomDerive(name, () => {
-      throw new Error("boom in callback");
-    });
+    const macro = defineCustomDerive(
+      name,
+      () => {
+        throw new Error("boom in callback");
+      },
+      { module: "test-macros" }
+    );
     const { statements, diagnostics } = runDerive(macro, `interface Bad { x: number; }`, "Bad");
     expect(statements).toEqual([]);
     expect(diagnostics.length).toBe(1);
@@ -369,10 +412,14 @@ describe("defineCustomDerive — callback invocation", () => {
 
   it("wraps non-Error throws into the diagnostic message", () => {
     const name = uniqueName("ThrowString");
-    const macro = defineCustomDerive(name, () => {
-      // eslint-disable-next-line @typescript-eslint/only-throw-error
-      throw "literal string";
-    });
+    const macro = defineCustomDerive(
+      name,
+      () => {
+        // eslint-disable-next-line @typescript-eslint/only-throw-error
+        throw "literal string";
+      },
+      { module: "test-macros" }
+    );
     const { diagnostics } = runDerive(macro, `interface S { x: number; }`, "S");
     expect(diagnostics.length).toBe(1);
     expect(diagnostics[0].message).toContain("literal string");
@@ -386,14 +433,14 @@ describe("defineCustomDerive — callback invocation", () => {
 describe("defineCustomDeriveAst", () => {
   it("registers the macro in the global registry", () => {
     const name = uniqueName("AstRegistered");
-    const macro = defineCustomDeriveAst(name, () => []);
+    const macro = defineCustomDeriveAst(name, () => [], { module: "test-macros" });
     expect(globalRegistry.getDerive(name)).toBe(macro);
     expect(macro.kind).toBe("derive");
   });
 
   it("uses the AST-flavored default description", () => {
     const name = uniqueName("AstDesc");
-    const macro = defineCustomDeriveAst(name, () => []);
+    const macro = defineCustomDeriveAst(name, () => [], { module: "test-macros" });
     expect(macro.description).toBe(`Custom derive macro (AST): ${name}`);
   });
 
@@ -401,11 +448,15 @@ describe("defineCustomDeriveAst", () => {
     const name = uniqueName("AstRawInfo");
     let simple: SimpleTypeInfo | undefined;
     let raw: DeriveTypeInfo | undefined;
-    const macro = defineCustomDeriveAst(name, (_ctx, s, r) => {
-      simple = s;
-      raw = r;
-      return [];
-    });
+    const macro = defineCustomDeriveAst(
+      name,
+      (_ctx, s, r) => {
+        simple = s;
+        raw = r;
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, `interface AstThing { a: number; b: string; }`, "AstThing");
 
     // SimpleTypeInfo derived shape
@@ -422,9 +473,13 @@ describe("defineCustomDeriveAst", () => {
 
   it("reports a diagnostic tagged '(AST)' when the callback throws", () => {
     const name = uniqueName("AstThrow");
-    const macro = defineCustomDeriveAst(name, () => {
-      throw new Error("ast boom");
-    });
+    const macro = defineCustomDeriveAst(
+      name,
+      () => {
+        throw new Error("ast boom");
+      },
+      { module: "test-macros" }
+    );
     const { statements, diagnostics } = runDerive(
       macro,
       `interface AstBad { x: number; }`,
@@ -439,10 +494,14 @@ describe("defineCustomDeriveAst", () => {
   it("passes sum-type DeriveTypeInfo through to the callback unchanged", () => {
     const name = uniqueName("AstSum");
     let raw: DeriveTypeInfo | undefined;
-    const macro = defineCustomDeriveAst(name, (_ctx, _s, r) => {
-      raw = r;
-      return [];
-    });
+    const macro = defineCustomDeriveAst(
+      name,
+      (_ctx, _s, r) => {
+        raw = r;
+        return [];
+      },
+      { module: "test-macros" }
+    );
 
     // Override into sum: SimpleTypeInfo only reads `fields` + `typeParameters`,
     // so the raw forwarding path is what we're checking here.
@@ -468,10 +527,14 @@ describe("defineFieldDerive", () => {
   it("invokes the per-field callback once per field, with the type name", () => {
     const name = uniqueName("PerField");
     const seen: Array<{ typeName: string; field: SimpleFieldInfo }> = [];
-    const macro = defineFieldDerive(name, (_ctx, typeName, field) => {
-      seen.push({ typeName, field });
-      return [];
-    });
+    const macro = defineFieldDerive(
+      name,
+      (_ctx, typeName, field) => {
+        seen.push({ typeName, field });
+        return [];
+      },
+      { module: "test-macros" }
+    );
     runDerive(macro, `interface P { x: number; y: string; z: boolean; }`, "P");
     expect(seen.length).toBe(3);
     expect(seen.map((s) => s.field.name)).toEqual(["x", "y", "z"]);
@@ -481,10 +544,14 @@ describe("defineFieldDerive", () => {
   it("emits no statements (and skips field callback) for a zero-field type", () => {
     const name = uniqueName("ZeroField");
     let calls = 0;
-    const macro = defineFieldDerive(name, () => {
-      calls++;
-      return [ts.factory.createEmptyStatement()];
-    });
+    const macro = defineFieldDerive(
+      name,
+      () => {
+        calls++;
+        return [ts.factory.createEmptyStatement()];
+      },
+      { module: "test-macros" }
+    );
     const { statements } = runDerive(macro, `interface Empty {}`, "Empty");
     expect(calls).toBe(0);
     expect(statements).toEqual([]);
@@ -502,6 +569,7 @@ describe("defineFieldDerive", () => {
         ];
       },
       {
+        module: "test-macros",
         preamble: (ctx, info) => {
           order.push(`pre:${info.name}`);
           return [ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral("PRE"))];
@@ -538,6 +606,7 @@ describe("defineFieldDerive", () => {
         return [];
       },
       {
+        module: "test-macros",
         preamble: (ctx) => {
           preCalls++;
           return [ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral("P"))];
@@ -557,10 +626,14 @@ describe("defineFieldDerive", () => {
 
   it("returns multiple statements per field correctly (flattening)", () => {
     const name = uniqueName("FlatMulti");
-    const macro = defineFieldDerive(name, (ctx, _typeName, field) => [
-      ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral(`A:${field.name}`)),
-      ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral(`B:${field.name}`)),
-    ]);
+    const macro = defineFieldDerive(
+      name,
+      (ctx, _typeName, field) => [
+        ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral(`A:${field.name}`)),
+        ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral(`B:${field.name}`)),
+      ],
+      { module: "test-macros" }
+    );
     const { statements, printed } = runDerive(macro, `interface R { p: number; q: number; }`, "R");
     expect(statements.length).toBe(4); // 2 fields * 2 stmts each
     expect(printed[0]).toContain(`"A:p"`);
@@ -588,18 +661,22 @@ describe("defineFieldDerive", () => {
 describe("defineTypeFunctionDerive", () => {
   it("wraps the callback shape into a ts.FunctionDeclaration", () => {
     const name = uniqueName("FnShape");
-    const macro = defineTypeFunctionDerive(name, (_ctx, info) => ({
-      functionName: `check${info.name}`,
-      params: [
-        { name: "value", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword) },
-      ],
-      returnType: ts.factory.createTypePredicateNode(
-        undefined,
-        ts.factory.createIdentifier("value"),
-        ts.factory.createTypeReferenceNode(info.name, undefined)
-      ),
-      body: [ts.factory.createReturnStatement(ts.factory.createTrue())],
-    }));
+    const macro = defineTypeFunctionDerive(
+      name,
+      (_ctx, info) => ({
+        functionName: `check${info.name}`,
+        params: [
+          { name: "value", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword) },
+        ],
+        returnType: ts.factory.createTypePredicateNode(
+          undefined,
+          ts.factory.createIdentifier("value"),
+          ts.factory.createTypeReferenceNode(info.name, undefined)
+        ),
+        body: [ts.factory.createReturnStatement(ts.factory.createTrue())],
+      }),
+      { module: "test-macros" }
+    );
 
     const { statements, printed, diagnostics } = runDerive(
       macro,
@@ -632,13 +709,17 @@ describe("defineTypeFunctionDerive", () => {
 
   it("adds an `export` modifier when `exported: true`", () => {
     const name = uniqueName("FnExported");
-    const macro = defineTypeFunctionDerive(name, (_ctx, info) => ({
-      functionName: `e${info.name}`,
-      params: [],
-      returnType: ts.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-      body: [],
-      exported: true,
-    }));
+    const macro = defineTypeFunctionDerive(
+      name,
+      (_ctx, info) => ({
+        functionName: `e${info.name}`,
+        params: [],
+        returnType: ts.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
+        body: [],
+        exported: true,
+      }),
+      { module: "test-macros" }
+    );
     const { statements, printed } = runDerive(macro, `interface T { v: number; }`, "T");
     const fn = statements[0] as ts.FunctionDeclaration;
     const mods = fn.modifiers ?? [];
@@ -648,12 +729,16 @@ describe("defineTypeFunctionDerive", () => {
 
   it("omits the `export` modifier by default", () => {
     const name = uniqueName("FnNotExported");
-    const macro = defineTypeFunctionDerive(name, (_ctx, info) => ({
-      functionName: `i${info.name}`,
-      params: [],
-      returnType: ts.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-      body: [],
-    }));
+    const macro = defineTypeFunctionDerive(
+      name,
+      (_ctx, info) => ({
+        functionName: `i${info.name}`,
+        params: [],
+        returnType: ts.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
+        body: [],
+      }),
+      { module: "test-macros" }
+    );
     const { statements, printed } = runDerive(macro, `interface T2 { v: number; }`, "T2");
     const fn = statements[0] as ts.FunctionDeclaration;
     const mods = fn.modifiers ?? [];
@@ -663,16 +748,20 @@ describe("defineTypeFunctionDerive", () => {
 
   it("emits multiple parameters in declared order with their type nodes", () => {
     const name = uniqueName("FnMultiParams");
-    const macro = defineTypeFunctionDerive(name, () => ({
-      functionName: "manyArgs",
-      params: [
-        { name: "a", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword) },
-        { name: "b", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword) },
-        { name: "c", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.BooleanKeyword) },
-      ],
-      returnType: ts.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-      body: [],
-    }));
+    const macro = defineTypeFunctionDerive(
+      name,
+      () => ({
+        functionName: "manyArgs",
+        params: [
+          { name: "a", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.NumberKeyword) },
+          { name: "b", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.StringKeyword) },
+          { name: "c", type: ts.factory.createKeywordTypeNode(ts.SyntaxKind.BooleanKeyword) },
+        ],
+        returnType: ts.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
+        body: [],
+      }),
+      { module: "test-macros" }
+    );
     const { statements } = runDerive(macro, `interface U { v: number; }`, "U");
     const fn = statements[0] as ts.FunctionDeclaration;
     expect(fn.parameters.map((p) => (p.name as ts.Identifier).text)).toEqual(["a", "b", "c"]);
@@ -683,16 +772,20 @@ describe("defineTypeFunctionDerive", () => {
 
   it("creates a multi-line block body containing all supplied statements", () => {
     const name = uniqueName("FnBody");
-    const macro = defineTypeFunctionDerive(name, (ctx) => ({
-      functionName: "doStuff",
-      params: [],
-      returnType: ctx.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
-      body: [
-        ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral("one")),
-        ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral("two")),
-        ctx.factory.createReturnStatement(undefined),
-      ],
-    }));
+    const macro = defineTypeFunctionDerive(
+      name,
+      (ctx) => ({
+        functionName: "doStuff",
+        params: [],
+        returnType: ctx.factory.createKeywordTypeNode(ts.SyntaxKind.VoidKeyword),
+        body: [
+          ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral("one")),
+          ctx.factory.createExpressionStatement(ctx.factory.createStringLiteral("two")),
+          ctx.factory.createReturnStatement(undefined),
+        ],
+      }),
+      { module: "test-macros" }
+    );
     const { statements } = runDerive(macro, `interface V { v: number; }`, "V");
     const fn = statements[0] as ts.FunctionDeclaration;
     expect(fn.body).toBeDefined();

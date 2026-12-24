@@ -17,6 +17,7 @@ import {
   type MacroTransformerConfig,
   type TsPatchTransformerExtras,
 } from "./pipeline.js";
+import { bindGeneratedNames } from "./bind-names.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
 import { bareWriteTargets } from "./write-targets.js";
 
@@ -66,15 +67,18 @@ export default function typesugarTsPatchTransformer(
     macroTransformerFactory(program, { warnMissingGuard: true, ...pluginConfig }, extras)
   );
   // ts-patch runs this inside tsc's JavaScript emit: keep the imports the
-  // expanded code references (keep-imports.ts).
+  // expanded code references (keep-imports.ts), and say what each name in it
+  // is (bind-names.ts).
   const keep = keepMacroReferencedImports(program);
+  const bindNames = bindGeneratedNames(program);
   const bareTargets = bareWriteTargets();
   return (context) => {
     const expand = typesugarConfig.runWith(projectConfig, () => macros(context));
     const bare = bareTargets(context);
     const keepImports = keep(context);
+    const bind = bindNames(context);
     return (sourceFile) =>
-      typesugarConfig.runWith(projectConfig, () => keepImports(bare(expand(sourceFile))));
+      typesugarConfig.runWith(projectConfig, () => bind(keepImports(bare(expand(sourceFile)))));
   };
 }
 

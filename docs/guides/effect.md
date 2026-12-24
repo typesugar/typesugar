@@ -375,13 +375,16 @@ class DataPipeline {
 
 // Compiles to (map∘map fusion; parse/validate/transform are each evaluated once):
 // Effect.map(getData(data), compose(parse, compose(validate, transform)))
-// where compose(f, g) = ((f, g) => (x) => g(f(x)))(f, g)
+// where compose(f, g) = ((f, g) => (x) => g(f(x)))(f, g), with its types in a TypeScript file
 ```
 
 Fusion rules applied:
 
 - `map(map(fa, f), g)` → `map(fa, compose(f, g))`
 - `flatMap(map(fa, f), g)` → `flatMap(fa, compose(f, g))`
+
+A call with type arguments, such as `Effect.map<A, E, R, B>(fa, f)`, is left as written. So is a
+JavaScript file that is checked with `checkJs`.
 
 (`flatMap(succeed(a), f)` is deliberately NOT rewritten to `f(a)`: that would run `f` when the
 Effect is built instead of when it runs.)

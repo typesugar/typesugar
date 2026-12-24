@@ -28,6 +28,7 @@ beforeAll(() => {
   globalRegistry.register(
     defineAttributeMacro({
       name: "__testTriggerLabelMacro",
+      module: "test-macros",
       description: "test-only macro for implicit trigger-label dispatch",
       validTargets: ["function", "method"],
       triggerLabels: ["ensures"],
@@ -125,6 +126,34 @@ describe("implicit trigger-label attribute macro dispatch", () => {
       { fileName: "implicit-label-inner.ts" }
     );
     expect(result.code).toContain("outer stays");
+  });
+
+  it("runs a macro that changes nothing once, beside a tag, a decorator, or neither", () => {
+    const ran: string[] = [];
+    const MODULE = "__test-implicit-label-once";
+    for (const [name, triggerLabels] of [["onceTag"], ["onceBlock", ["once"]]] as const) {
+      const macro = defineAttributeMacro({
+        name,
+        module: MODULE,
+        validTargets: ["function"],
+        ...(triggerLabels && { triggerLabels: [...triggerLabels], syntaxModule: MODULE }),
+        expand(_ctx, _decorator, target) {
+          ran.push(name);
+          return target;
+        },
+      });
+      globalRegistry.register(macro);
+    }
+    for (const [i, head] of ["", "/** @onceTag */\n", "@onceTag\n"].entries()) {
+      const result = transformCode(
+        `import "${MODULE}";\nimport { onceTag } from "${MODULE}";\n${head}function f(n: number) { once: { n > 0; } }`,
+        { fileName: `implicit-label-once-${i}.ts` }
+      );
+      // The decorator is a retired form (TS9232).
+      const messages = result.diagnostics.filter((d) => d.code !== 9232).map((d) => d.message);
+      expect(messages).toEqual([]);
+      expect(ran.splice(0), head).toEqual(head ? ["onceTag", "onceBlock"] : ["onceBlock"]);
+    }
   });
 
   it("does not hijack an ordinary (non-block-shaped) label with the same name", () => {

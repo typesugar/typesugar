@@ -16,21 +16,17 @@
  * ```
  *
  * HKT is NOT a standalone feature - it's infrastructure for the typeclass
- * system. Use `@instance` from the typeclass module to define HKT instances:
+ * system. Use `@impl` from the typeclass module to define HKT instances:
  *
  * ```typescript
  * // Scala-like syntax for HKT typeclass instances
- * @instance("Monad<Option>")
+ * /** @impl Monad<Option> *\/
  * const optionMonad = {
  *   pure: (a) => a,
  *   flatMap: (fa, f) => fa !== null ? f(fa) : null,
  *   map: (fa, f) => fa !== null ? f(fa) : null,
  *   ap: (fab, fa) => fab !== null && fa !== null ? fab(fa) : null,
  * };
- *
- * // Or with two identifiers:
- * @instance(Monad, Option)
- * const optionMonad = { ... };
  * ```
  *
  * ## The TypeScript Challenge
@@ -39,7 +35,7 @@
  * - `Kind<F, A>` is a phantom kind marker, left uncomputed (`Apply<F, A>` computes it)
  * - This encoding triggers "Type instantiation is excessively deep" errors
  *
- * The `@instance` macro handles this by auto-generating concrete expanded
+ * The `@impl` macro handles this by auto-generating concrete expanded
  * types at compile time, avoiding the recursion limit.
  *
  * ## Type-Level Utilities
@@ -896,6 +892,7 @@ export const hktAttribute = defineAttributeMacro({
   description:
     "Generate a TypeFunction interface from a type alias with _ placeholder, or enable F<_> syntax",
   validTargets: ["interface", "type"],
+  form: "tag",
   expand(ctx, decorator, node) {
     if (ts.isTypeAliasDeclaration(node)) {
       const checker = ctx.typeChecker;

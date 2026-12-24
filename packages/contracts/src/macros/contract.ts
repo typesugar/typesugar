@@ -1,5 +1,6 @@
 /**
- * @contract — Attribute Macro for Function Contracts
+ * @contract — Attribute Macro for Function Contracts, a retired form (TS9232):
+ * the blocks are enough, with `import "@typesugar/contracts/syntax"`.
  *
  * Activates `requires:`, `ensures:` and `assert:` labeled block parsing
  * inside the decorated function. Generates runtime checks (strippable) and
@@ -37,6 +38,7 @@ import { extractOldCaptures, generateOldCaptureStatements } from "./old.js";
 import { BodyFacts, type BodyProof, type HeldCondition } from "../prover/body-facts.js";
 import { countCallsOf } from "./call-check.js";
 import { summaryTags } from "./summary-tags.js";
+import { reportRetiredContractMarker } from "./contract-marker.js";
 import { constantCondition } from "../prover/constant.js";
 import { tryProve, type ProofResult } from "../prover/index.js";
 import { assertBlocksIn, replaceAssertBlocks } from "./assert.js";
@@ -53,6 +55,7 @@ export const contractAttribute = defineAttributeMacro({
     "Enable requires:/ensures:/assert: contract blocks on a function. " +
     "Generates runtime checks (strippable) and attempts compile-time proofs.",
   validTargets: ["function", "method"] as AttributeTarget[],
+  form: "retired",
   // Functions/methods containing `requires:`/`ensures:`/`assert:` labeled blocks
   // are treated as if decorated with @contract, so the documented block form works
   // without an explicit decorator. Only active when @typesugar/contracts is
@@ -64,10 +67,11 @@ export const contractAttribute = defineAttributeMacro({
 
   expand(
     ctx: MacroContext,
-    _decorator: ts.Decorator,
+    decorator: ts.Decorator,
     target: ts.Declaration,
     _args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
+    reportRetiredContractMarker(ctx, decorator, target);
     if (!ts.isFunctionDeclaration(target) && !ts.isMethodDeclaration(target)) {
       ctx.reportError(target, "@contract can only be applied to functions and methods");
       return target;
@@ -281,7 +285,7 @@ export const contractAttribute = defineAttributeMacro({
     // Reconstruct the function without the @contract decorator
     // Use `target` for decorator access since it satisfies HasDecorators
     const decorators = ts.canHaveDecorators(target)
-      ? (ts.getDecorators(target) ?? []).filter((d) => d !== _decorator)
+      ? (ts.getDecorators(target) ?? []).filter((d) => d !== decorator)
       : [];
     const modifiers = ts.canHaveModifiers(target) ? (ts.getModifiers(target) ?? []) : [];
     const allModifiers = [...decorators, ...modifiers];
