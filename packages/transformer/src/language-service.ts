@@ -49,6 +49,8 @@ import {
 } from "@typesugar/macros";
 import {
   ensureTypeRewriteProviders,
+  NOT_ERASABLE,
+  notErasable,
   placementInSource,
   survivingMemberDiagnostics,
 } from "@typesugar/transformer-core";
@@ -90,6 +92,10 @@ function editorView(result: TransformResult): EditorResult {
  */
 interface TransformCacheEntry {
   result: EditorResult;
+  /** The pipeline's result it was made from. */
+  from: TransformResult;
+  /** For a failed result: `endedOtherwise` when it was last tried. */
+  otherEnds: number;
   version: string;
   /**
    * Versions of the file's dependencies when it was transformed (see
@@ -376,7 +382,8 @@ function init(modules: { typescript: typeof ts }) {
      * version's `file:` prefix says which kind it was when checking it.
      */
     function dependencyVersion(dep: string, readByMacro: boolean): string {
-      if (!readByMacro) return boundGetScriptVersion(dep);
+      // The host has no version for a file that doesn't exist (`undefined`).
+      if (!readByMacro) return boundGetScriptVersion(dep) ?? "";
       const inEditor = isScriptFile(dep) ? `:${editorVersion(dep)}` : "";
       try {
         const st = fs.statSync(dep);
@@ -501,6 +508,15 @@ function init(modules: { typescript: typeof ts }) {
     /** Counts transforms, and the count when the project was last updated. */
     let transforms = 0;
     let syncedTransforms = 0;
+    /** Of these, how many failed, by the error. */
+    const failures = new Map<string, number>();
+    /**
+     * Counts transforms that didn't fail with this error. When there is a new one, the cause may be gone
+     * for all the files it stopped. Trying each of them after every change instead takes seconds in a
+     * large project: the file that changed is transformed anyway, and shows it.
+     */
+    const endedOtherwise = (failure: string | undefined): number =>
+      failure === undefined ? 0 : transforms - (failures.get(failure) ?? 0);
     function closeReadFileWatchers(): void {
       for (const watcher of readFileWatchers.values()) watcher?.close();
       readFileWatchers.clear();
@@ -685,31 +701,40 @@ function init(modules: { typescript: typeof ts }) {
       // Check cache validity using original version
       const currentVersion = boundGetScriptVersion(normalizedFileName);
       const cached = transformCache.get(normalizedFileName);
+      let isCurrent = cached?.version === currentVersion;
 
-      if (cached && cached.version === currentVersion) {
-        let depsUnchanged = true;
+      if (cached && isCurrent) {
         for (const [dep, version] of cached.depVersions) {
           if (dependencyVersion(dep, version.startsWith("file:")) !== version) {
             p.invalidate(dep);
-            depsUnchanged = false;
+            isCurrent = false;
           }
         }
-        if (depsUnchanged) return cached.result;
+        if (isCurrent && cached.otherEnds === endedOtherwise(cached.result.failed)) {
+          return cached.result;
+        }
       }
 
       // Invalidate stale cache entry and clear associated diagnostic caches
-      if (cached) {
-        p.invalidate(normalizedFileName);
+      if (!isCurrent) {
+        if (cached) p.invalidate(normalizedFileName);
+        rawMacroDiagnosticCache.delete(normalizedFileName);
+        suggestionCache.delete(normalizedFileName);
       }
-      rawMacroDiagnosticCache.delete(normalizedFileName);
-      suggestionCache.delete(normalizedFileName);
 
       try {
         // The comptime switch is process-global; set it from THIS project's
         // opt-in each time, since another project's plugin may have set it.
         setComptimeEvaluationEnabled(comptimeEnabled());
         const started = Date.now();
-        const result = editorView(p.transform(normalizedFileName));
+        const from = p.transform(normalizedFileName);
+        // Tried again already, in this state of the project.
+        if (cached && isCurrent && cached.from === from) {
+          cached.otherEnds = endedOtherwise(from.failed);
+          return cached.result;
+        }
+        const result = editorView(from);
+        suggestionCache.delete(normalizedFileName);
 
         if (result.diagnostics.length > 0) {
           log(`Pipeline diagnostics for ${normalizedFileName}: ${result.diagnostics.length}`);
@@ -739,12 +764,17 @@ function init(modules: { typescript: typeof ts }) {
         }
         // Cache unchanged results too, so we don't re-transform on every
         // getSemanticDiagnostics call.
+        transforms++;
+        if (from.failed !== undefined) {
+          failures.set(from.failed, (failures.get(from.failed) ?? 0) + 1);
+        }
         transformCache.set(normalizedFileName, {
           result,
+          from,
+          otherEnds: endedOtherwise(from.failed),
           version: currentVersion,
           depVersions,
         });
-        transforms++;
         syncReadFileWatchers();
         if (result.changed) {
           log(`Transformed ${normalizedFileName} (changed, ${result.code.length} chars)`);
@@ -1174,6 +1204,19 @@ function init(modules: { typescript: typeof ts }) {
     }
 
     /**
+     * What `erasableSyntaxOnly` rejects in an expanded file as written (TS1294). TypeScript's own
+     * answer is about the expansion, which has the namespaces of generated companions too.
+     */
+    function unerasableAsWritten(
+      program: ts.Program | undefined,
+      fileName: string
+    ): ts.Diagnostic[] | undefined {
+      const result = programTransform(fileName);
+      if (!result?.changed) return undefined;
+      return result.unerasable?.map((span) => notErasable(program?.getSourceFile(fileName), span));
+    }
+
+    /**
      * TS9228, the reads of an erased type that are still in the JavaScript, and
      * TS9230, its values used as a structural type. In a file with nothing
      * expanded as well: what its imports declare can be erased elsewhere.
@@ -1230,10 +1273,11 @@ function init(modules: { typescript: typeof ts }) {
       // Map remaining diagnostics back to original positions
       const answered = new Set<ts.Diagnostic>();
       const missed = missedErasures(program, normalizedFileName, diagnostics, answered);
-      const mapped = mapDiagnostics(
-        [...suppressionFiltered.filter((d) => !answered.has(d)), ...missed],
-        fileName
+      const unerasable = unerasableAsWritten(program, normalizedFileName);
+      const kept = suppressionFiltered.filter(
+        (d) => !answered.has(d) && !(unerasable && d.code === NOT_ERASABLE)
       );
+      const mapped = [...mapDiagnostics([...kept, ...missed], fileName), ...(unerasable ?? [])];
 
       // Convert raw macro diagnostics to ts.Diagnostic[] now that the program is available
       const rawDiags = rawMacroDiagnosticCache.get(normalizedFileName) ?? [];

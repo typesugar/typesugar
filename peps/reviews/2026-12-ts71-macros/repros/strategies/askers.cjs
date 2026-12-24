@@ -1,0 +1,3 @@
+// `prefetch`, counting the requests by which package's code asked.
+const prefetch = require("./prefetch.cjs"); module.exports = (b) => { const inner = prefetch(b); const by = (inner.stats ?? {}).askers = {}; Error.stackTraceLimit = 60;
+  return { stats: inner.stats, ask: (x, k, g, sync) => { const st = new Error().stack.split("\n").slice(3); const l = st.filter((s) => !/bridge\.cjs|typescript\.js/.test(s)); const check = l.find((s) => /\bflows\b|filesReachingBrand|canHoldRefined/.test(s)); const f = l[0] ?? ""; const pkg = /packages\/([\w-]+)\/dist/.exec(f)?.[1] ?? "?"; const fn = /at (?:new )?([\w.<>]+)/.exec(f)?.[1]; const key = check ? "REFINED-ROUTES CHECK" : `${pkg} ${fn}`; by[key] = (by[key] ?? 0) + 1; return sync(); } }; };

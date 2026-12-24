@@ -35,6 +35,7 @@ import {
   getTypeRewriteDeclarations,
   hasMember,
   valueAccessorOf,
+  isProjectSource,
 } from "@typesugar/core";
 import { structuralUses } from "./structural-uses.js";
 import { ensureTypeRewriteProviders } from "./type-rewrite-providers.js";
@@ -192,9 +193,7 @@ export function survivingMemberDiagnostics(
 
   const checked: ts.SourceFile[] = [];
   for (const sf of B.getSourceFiles()) {
-    if (sf.isDeclarationFile || B.isSourceFileFromExternalLibrary(sf) || !inScope(sf.fileName)) {
-      continue;
-    }
+    if (!isProjectSource(B, sf) || !inScope(sf.fileName)) continue;
     if (isUnchecked(A.getSourceFile(sf.fileName) ?? sf)) continue;
     checked.push(sf);
     const errors = reported.filter(

@@ -48,7 +48,7 @@ interface DeriveTypeInfo {
   type: ts.Type;
   kind: "product" | "sum" | "primitive";
   variants?: DeriveVariantInfo[]; // for sum types (discriminated unions)
-  discriminant?: string; // for sum types: "kind", "_tag", "type", ...
+  discriminant?: string; // for sum types: the field that tells the variants apart
   isRecursive?: boolean;
 }
 
@@ -201,8 +201,10 @@ globalRegistry.register(
 
 ## Sum Types (Discriminated Unions)
 
-For a union of interfaces sharing a discriminant field, `typeInfo.kind` is `"sum"`, and
-`variants` and `discriminant` are filled in. This derive generates one type guard per
+For a union, `typeInfo.kind` is `"sum"`, and `variants` and `discriminant` are filled in when a field tells
+the members apart: a required string literal with a different value in each, whatever its name. When none does,
+`variants` is empty and `discriminant` is unset, so check for that before generating code. The variants are in the
+order the union is written. This derive generates one type guard per
 variant:
 
 ```typescript

@@ -1,6 +1,6 @@
 # Security & Trust Model
 
-**Last updated:** 2026-10-22
+**Last updated:** 2026-12-24
 
 This document states typesugar's trust model in plain terms. It is the
 authoritative statement of what typesugar does and does **not** protect against.
@@ -37,7 +37,9 @@ helper" still means "it runs code during your build."
   `typesugar.macros` in its own `package.json` — for anything outside the
   `@typesugar/` npm scope, that now requires one-time, explicit,
   committed-to-your-repo approval. This narrows, but does not close, the
-  gap: it gates the compiler's own discovery path, not the
+  gap: it goes by the package's name, which a malicious dependency can take
+  (see [below](#a-malicious-npm-dependency-including-a-transitive-one)), and it
+  gates the compiler's own discovery path, not the
   `globalRegistry.register()` API itself — a package your build already
   imports for an unrelated reason can still call it directly as a side
   effect of being loaded, same as always. See "Known limitations" (F1)
@@ -68,8 +70,8 @@ These are real, tested boundaries — not advisory guidance:
 - **Non-first-party macro packages require explicit, committed consent
   (PEP-055).** A package declares where its macro-time code lives via a
   `typesugar.macros` field in its own `package.json` — the compiler will not
-  `require()` that code otherwise. Packages published under the `@typesugar/`
-  scope are auto-trusted (this repo's own publishing org, already
+  `require()` that code otherwise. Packages named `@typesugar/*`
+  are auto-trusted (this repo's own publishing org, already
   unconditionally trusted the moment you depend on `@typesugar/transformer`
   at all). Any other package whose macros your code imports fails the build the
   first time it's encountered, with a diagnostic pointing at `typesugar approve-macros` — that command
@@ -81,24 +83,38 @@ These are real, tested boundaries — not advisory guidance:
   ["Getting discovered"](./guides/authoring-libraries.md#getting-discovered)
   section of the library-authoring guide for the package-author side of this.
   The gate applies to dependencies (packages inside `node_modules`); code in
-  your own repository is not gated. See
+  your own repository is not gated. It goes by a package's name, so it is not a
+  defence against a malicious dependency. See
   [What typesugar trusts](#what-typesugar-trusts).
 
 ## What typesugar trusts
 
 Macros run code when you build and while you edit. That code can come from
-someone you didn't mean to trust in three ways. Each one is covered by the
-layer that can actually stop it.
+someone you didn't mean to trust in three ways. typesugar itself stops none of
+them. What protects you is your review of what you install and what you commit,
+and your editor's trust prompt.
 
 ### A malicious npm dependency, including a transitive one
 
-This is what the PEP-055 gate above is for. A macro package inside a
-`node_modules` directory is a dependency, and its macros load only if it is
-`@typesugar/*` (or `typesugar`), is listed in `security.allowedMacroPackages`, or
-has its macros named by a package that is.
-The gate matters even where install scripts are blocked (pnpm 10's default,
-`npm install --ignore-scripts`): a dependency whose install script never ran
-would otherwise still get to run code on every build.
+**typesugar doesn't stop one.** The approval gate decides by name which macro
+packages run, and it doesn't check who published the code under that name. A
+malicious dependency, however deep in the tree, can take the name of a package
+that is trusted, `@typesugar/*` included. Its code can then run when you build
+and in your editor, and nothing is reported. The same goes for the other tools
+that your build loads from `node_modules`. Blocking install scripts (pnpm 10's
+default, `npm install --ignore-scripts`) doesn't prevent it.
+
+So the protection is in what you install:
+
+- Review new dependencies, and changes to your lock file, before you install
+  them. That includes packages that have nothing to do with macros.
+- Build code that you don't trust in a container or VM that you can throw away.
+
+**What the gate does:** a macro package with a name of its own doesn't start to
+run in your build until someone approves it, and your repository records that. A
+macro package inside a `node_modules` directory is a dependency, and its macros
+load only if it is `@typesugar/*` (or `typesugar`), is listed in
+`security.allowedMacroPackages`, or has its macros named by a package that is.
 
 - **Which package an import names** is decided the way Node decides it, from
   the importing file's location. pnpm's per-package `node_modules`, nested
@@ -221,7 +237,9 @@ imply a guarantee typesugar cannot currently keep:
   `my-org-macros` once does not re-verify that every future install of that
   exact name is the same publisher; a supply-chain compromise or a
   typosquatted package that gets approved by mistake is not caught by this
-  mechanism. It also does not constrain `globalRegistry.register()` itself —
+  mechanism. Nor is a package that takes the name of a trusted one (see
+  [above](#a-malicious-npm-dependency-including-a-transitive-one)).
+  The gate also does not constrain `globalRegistry.register()` itself —
   a package your build already imports for an unrelated (non-macro) reason
   can still call it directly at module scope; the registry keys on a macro's
   self-declared `module` field for its own internal bookkeeping, which a
@@ -243,7 +261,8 @@ imply a guarantee typesugar cannot currently keep:
 
 ## If you only do three things
 
-1. Pin and review your dependencies — especially anything that ships macros.
+1. Pin and review your dependencies, and changes to your lock file — above all
+   anything that ships macros, but any dependency can take a trusted name.
    Review a `typesugar approve-macros` prompt with the same scrutiny you'd
    give a new production dependency before approving it — it's the exact
    same grant.
