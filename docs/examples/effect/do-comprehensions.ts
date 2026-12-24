@@ -1,17 +1,17 @@
 //! Do-Comprehensions (Effect)
-//! let:/yield: desugars to Effect.flatMap/map chains — zero generator overhead
+//! seq:/yield: desugars to Effect.flatMap/map chains — zero generator overhead
 
 import "typesugar/required";
 import { Effect } from "effect";
 import "@typesugar/effect/syntax/do";
 
 // ============================================================================
-// Sequential: let:/yield: — desugars to Effect.flatMap chains
+// Sequential: seq:/yield: — desugars to Effect.flatMap chains
 // ============================================================================
 
 // Fetch user profile and their posts sequentially
 const userWithPosts =
-let: {
+seq: {
   user << Effect.succeed({ id: "u1", name: "Alice" });
   _    << Effect.log(`Found user: ${user.name}`);
   posts << Effect.succeed([
@@ -29,7 +29,7 @@ yield: { ({ user, posts }) }
 
 // Pure map steps — intermediate computation without a bind
 const doubledPlusY =
-let: {
+seq: {
   x << Effect.succeed(10);
   doubled = x * 2;
   y << Effect.succeed(5);
@@ -38,12 +38,12 @@ yield: { doubled + y }
 // 👀 doubled is inlined as an IIFE — no extra flatMap
 
 // ============================================================================
-// Expression-level: const x = let: { ... } yield: { ... }
+// Expression-level: const x = seq: { ... } yield: { ... }
 // ============================================================================
 
 // Do-comprehensions work as expressions too!
 const config =
-let: {
+seq: {
   host << Effect.succeed("localhost");
   port << Effect.succeed(3000);
 }
@@ -64,7 +64,7 @@ const r3 = await Effect.runPromise(config);
 console.log("Config:", r3);
 
 // 👀 Check JS Output:
-//   - let:/yield: → Effect.flatMap/map chains (sequential)
+//   - seq:/yield: → Effect.flatMap/map chains (sequential)
 //   - Pure = steps inline without extra binds
-//   - Works as expressions with const x = let: { ... }
+//   - Works as expressions with const x = seq: { ... }
 //   - Also works with Array, Promise, Option, or any registered FlatMap type

@@ -66,7 +66,7 @@ a + b; // rewrites to → instance.add(a, b) via transformer (zero-cost)
 
 ```typescript
 // WRONG — unnecessary annotation
-@derive(Eq, Show)
+/** @derive(Eq, Show) */
 interface Point { x: number; y: number; }
 
 // CORRECT — summon auto-derives when all fields have instances
@@ -79,10 +79,9 @@ If a type's fields all have the required typeclass instances, `summon` should sy
 
 The derivation hierarchy:
 
-1. **Explicit `@instance`** — manual implementation, highest priority
-2. **`@deriving(TC)`** — explicit derivation request, integrates with typeclass system
+1. **Explicit `/** @impl TC<T> */`** — manual implementation, highest priority
+2. **`/** @derive(TC) */`** — explicit derivation request, integrates with typeclass system
 3. **Auto-derivation via `summon`** — automatic synthesis for product/sum types (preferred when possible)
-4. **`@derive(TC)`** — generates standalone functions (use sparingly, doesn't integrate with `summon`)
 
 ## When in Doubt
 

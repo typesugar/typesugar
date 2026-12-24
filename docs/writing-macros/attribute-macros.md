@@ -1,11 +1,13 @@
 # Attribute Macros
 
-Attribute macros transform decorated declarations (classes, functions, methods).
+Attribute macros transform the declaration they are written on (classes, functions, methods). Users write yours as
+a JSDoc tag ([what it needs](#arguments-in-a-jsdoc-tag)), or as a decorator on a class or a class member.
 
 ## When to Use
 
 - Transform classes: `@myMacro class Foo {}`
-- Transform methods and functions: `@myMacro greet() {}`
+- Transform methods: `@myMacro greet() {}`
+- Transform functions, interfaces and type aliases: `/** @myMacro */ function greet() {}`
 - Add methods or properties
 - Generate companion code
 

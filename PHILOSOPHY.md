@@ -191,10 +191,11 @@ With reflection, the macro can:
 The programmer writes:
 
 ```typescript
-match(shape, {
-  Circle: s => ...,
-  Rect: s => ...,
-});
+match(shape)
+  .case({ kind: "circle", r })
+  .then(Math.PI * r ** 2)
+  .case({ kind: "rect", w, h })
+  .then(w * h);
 ```
 
 The macro figures out how to discriminate.
@@ -364,13 +365,11 @@ n.clamp(0, 100); // → clamp(n, 0, 100)
 
 The transformer rewrites `n.clamp(0, 100)` to `clamp(n, 0, 100)` -- a direct function call. No method lookup, no prototype pollution, no monkey patching.
 
-### "use extension" for library authors
+### Extensions from your own library
 
-Mark a file so all its exports become extension methods:
+Export a function. A file that imports it can call it as a method:
 
 ```typescript
-"use extension";
-
 export function distance(p: Point, other: Point): number {
   return Math.sqrt((p.x - other.x) ** 2 + (p.y - other.y) ** 2);
 }
@@ -494,14 +493,16 @@ that should have been errors (`user.info()`), silently. The opt-in is at the imp
 providing module, because the import is in the file that reads the call, and because a
 directive in the module's source is not in its published `.d.ts`.
 
-**2. Registry-based extensions** — For `@extension`-decorated functions and `@typesugar/std` built-ins.
+**2. Registry-based extensions** — For functions tagged `/** @extension */` and `@typesugar/std` built-ins.
 
-The `@extension` decorator registers a function in a global compile-time registry, keyed by method name and receiver type. The rewrite injects no import, so a registered extension is used only where its callee is in scope: the function itself (imported, or declared in the file), or the namespace that holds it. A namespace or object reached through an import supplies members only under the import rule above (tagged, or `import * as X`):
+The `@extension` tag registers a function in a global compile-time registry, keyed by method name and receiver type. The rewrite injects no import, so a registered extension is used only where its callee is in scope: the function itself (imported, or declared in the file), or the namespace that holds it. A namespace or object reached through an import supplies members only under the import rule above (tagged, or `import * as X`):
 
 ```typescript
 // extensions.ts
-@extension
-export function head<A>(arr: readonly A[]): A | undefined { return arr[0]; }
+/** @extension */
+export function head<A>(arr: readonly A[]): A | undefined {
+  return arr[0];
+}
 
 // any-file.ts
 import { head } from "./extensions";
@@ -509,23 +510,6 @@ import { head } from "./extensions";
 ```
 
 The registry is what lets a same-file `@extension` function serve calls below it, and it records the receiver type for the editor. For user extensions, the import-resolved path is preferred.
-
-**3. `"use extension"` directive** — Marks all exports of a file as extension-eligible for consumers who import from it. This is a library authoring pattern:
-
-```typescript
-// string-utils.ts
-"use extension";
-
-export function capitalize(s: string): string {
-  return s[0].toUpperCase() + s.slice(1);
-}
-
-// consumer.ts
-import { capitalize } from "./string-utils";
-"hello".capitalize(); // Works — capitalize is extension-enabled via its source file's directive
-```
-
-Within the defining file, you call the function directly. The extension syntax is for consumers.
 
 ### Type rewrites: found from the value's type
 
@@ -560,7 +544,7 @@ No typeclass's syntax is on by default, not even `Eq`'s. `p1 === p2` with a deri
 | `<`, `>`, `<=`, `>=` (Ord) | `import "@typesugar/std/syntax/ord/ops";`       |
 | `a + b` (Semigroup)        | `import "@typesugar/std/syntax/semigroup/ops";` |
 | `p.clone()`                | `import "@typesugar/std/syntax/clone";`         |
-| `let:` / `par:` blocks     | `import "@typesugar/std/syntax/do";`            |
+| `seq:` / `par:` blocks     | `import "@typesugar/std/syntax/do";`            |
 
 ### Resolution order
 
@@ -584,16 +568,15 @@ Scoping makes the system predictable: you opt in to features by importing them, 
 
 ### Summary: scoping cheat sheet
 
-| Feature                         | Scope model                          | Same-file?                  | Cross-file?                 |
-| ------------------------------- | ------------------------------------ | --------------------------- | --------------------------- |
-| Operators (`@op`), method sugar | Activation import                    | ✅ Typeclass defined here   | Import its `syntax` module  |
-| `@impl` / `@derive` / `derived` | In scope where declared              | ✅ Always                   | Import the declaring module |
-| `let:` / `par:` (do-notation)   | Activation import + FlatMap in scope | ✅ With the import          | FlatMap instance in scope   |
-| `@extension` functions          | Registration-gated                   | ✅ Always                   | Global after registration   |
-| Import-resolved extensions      | Import-gated                         | N/A (import-only)           | Must import the function    |
-| `"use extension"` exports       | Import-gated                         | Defining file uses directly | Consumers import            |
-| `@opaque` type rewrites         | Registration-gated                   | ✅ (transparent scope)      | Global after registration   |
-| Expression macros               | Name-based                           | ✅                          | Must import the function    |
+| Feature                         | Scope model                          | Same-file?                | Cross-file?                 |
+| ------------------------------- | ------------------------------------ | ------------------------- | --------------------------- |
+| Operators (`@op`), method sugar | Activation import                    | ✅ Typeclass defined here | Import its `syntax` module  |
+| `@impl` / `@derive` / `derived` | In scope where declared              | ✅ Always                 | Import the declaring module |
+| `seq:` / `par:` (do-notation)   | Activation import + FlatMap in scope | ✅ With the import        | FlatMap instance in scope   |
+| `@extension` functions          | Registration-gated                   | ✅ Always                 | Global after registration   |
+| Import-resolved extensions      | Import-gated                         | N/A (import-only)         | Must import the function    |
+| `@opaque` type rewrites         | Registration-gated                   | ✅ (transparent scope)    | Global after registration   |
+| Expression macros               | Name-based                           | ✅                        | Must import the function    |
 
 ---
 
@@ -619,7 +602,7 @@ This isn't blanket diagnostic suppression. Each suppression is justified by a sp
 
 1. **Extension methods** -- A function with matching first parameter is in scope → TS2339 suppressed
 2. **Opaque type boundaries** -- Source matches the opaque type's underlying representation → TS2322/TS2345 suppressed
-3. **Labeled-block syntax** -- A comprehension (`let:`/`par:`), a `match: switch` or a contract's `ensures:` declares names and removes labels when it expands → the reserved-word, unused-label and "Cannot find name" errors on exactly those labels and names suppressed
+3. **Labeled-block syntax** -- A comprehension (`seq:`/`par:`), a `match: switch` or a contract's `ensures:` declares names and removes labels when it expands → the reserved-word, unused-label and "Cannot find name" errors on exactly those labels and names suppressed
 4. **Fluent `match()` chains** -- The chain's methods and the names its patterns bind exist only after the macro consumes the chain → suppressed for that chain
 5. **Operator overloading** -- An `@op` instance for the left operand is in scope → TS2365 suppressed, and the rewritten result type-checked as the instance type
 6. **Derived declarations** -- A `@derive` companion (`Point.Eq`) or a derived value (`@derive(Destructure)`'s constructor) used before expansion creates it → suppressed for exactly what that derive declares
@@ -904,5 +887,5 @@ const reflect = defineAttributeMacro({
 
 1. No runtime side effects in comptime (sandboxed — no fs, net, process)
 2. Compile-time evaluation has a 5-second timeout
-3. Decorators only work on classes (not interfaces or type aliases) — use expression macros for those
+3. TypeScript allows decorators only on classes and their members — attribute macros are written as JSDoc tags, which work on interfaces, functions and type aliases too
 4. Needs a typesugar-aware build (a bundler plugin, `typesugar build`, or the `typesugar/register` Node loader); a plain `tsc` doesn't expand macros

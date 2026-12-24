@@ -77,25 +77,15 @@ Most "typesugar is broken" reports are one of:
 
 ## Syntax you will encounter
 
-Attribute macros have two spellings; **JSDoc is the portable one** (a plain
-`tsc` never complains about it), the decorator form is class-only and relies on
-typesugar's diagnostic filtering:
+Write an attribute macro as a **JSDoc tag**, on classes too:
 
 ```ts
-import type { Eq, Clone, Debug } from "typesugar"; // a JSDoc @derive needs these imported
+import type { Eq, Clone, Debug } from "typesugar"; // @derive needs these imported
 
 /** @derive(Eq, Clone, Debug) */
 interface Point {
   x: number;
   y: number;
-}
-
-@derive(Eq, Clone) // equivalent, classes only
-class Point {
-  constructor(
-    public x: number,
-    public y: number
-  ) {}
 }
 ```
 

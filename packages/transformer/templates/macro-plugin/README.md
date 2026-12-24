@@ -4,7 +4,7 @@ Custom macros for typesugar.
 
 - `logged(fn)` logs each call's arguments and result
 - `memo(fn)` remembers a pure function's results
-- `@derive(Validation)` on `User` generates `validateUser(value)`
+- `/** @derive(Validation) */` on `User` generates `validateUser(value)`
 
 ## Installation
 
@@ -19,7 +19,6 @@ Your project needs the typesugar transformer, for example `unplugin-typesugar`.
 
 ```typescript
 import { logged, memo, Validation } from "my-typesugar-macros";
-import { derive } from "@typesugar/derive";
 
 const add = logged((a: number, b: number) => a + b);
 add(1, 2); // logs "Call: 1 2", then "Result: 3"
@@ -27,7 +26,7 @@ add(1, 2); // logs "Call: 1 2", then "Result: 3"
 const fib = memo((n: number): number => (n <= 1 ? n : fib(n - 1) + fib(n - 2)));
 fib(50); // each value is computed once
 
-@derive(Validation)
+/** @derive(Validation) */
 interface User {
   name: string;
   age: number;
