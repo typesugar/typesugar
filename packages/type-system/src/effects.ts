@@ -88,18 +88,7 @@ export type EffectKind = (typeof BUILT_IN_EFFECTS)[number] | string; // Custom e
 /**
  * Effect annotation for a function.
  *
- * This is a plain data interface. Consumers who want Show/Eq instances
- * can use `@derive(Show, Eq)` from `@typesugar/typeclass` on their own types.
- *
- * @example
- * ```typescript
- * import { Eq, Show } from "typesugar";
- * import type { EffectAnnotation } from "@typesugar/type-system";
- *
- * // Create a type alias and derive instances
- * /** @derive(Show, Eq) *\/
- * interface MyEffectAnnotation extends EffectAnnotation {}
- * ```
+ * A plain data interface, without typeclass instances.
  */
 export interface EffectAnnotation {
   /** The function name */

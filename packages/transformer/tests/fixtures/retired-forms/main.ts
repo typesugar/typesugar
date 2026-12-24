@@ -1,9 +1,9 @@
 import { tests } from "./runner.js";
 import { Account, root } from "./account.js";
-import { names, sum } from "./checks.js";
+import { names, product, sum } from "./checks.js";
 import { both, sums } from "./comprehensions.js";
 import { halved, shouted } from "./extensions.js";
-import { greeting } from "./greeting.js";
+import { build, greeting } from "./greeting.js";
 import { people } from "./people.js";
 import { load } from "./saved.js";
 import { logged } from "./services.js";
@@ -24,6 +24,7 @@ console.log(
       sums: sums([1, 2]),
       both: await both(),
       greeting,
+      build: build(),
       halved,
       shouted,
       areas: shapes.map(area),
@@ -36,6 +37,7 @@ console.log(
       logged: logged(),
       names,
       sum: sum.combine(1, 2),
+      product: product.combine(2, 3),
       tests: tests.map(({ name, run }) => [name, broken(run)]),
     },
     null,

@@ -560,7 +560,7 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
     if (!parsedArgs) {
       ctx.reportError(
         target,
-        "@layer requires a service identifier: @layer(ServiceName) or @layer(ServiceName, { requires: [...] })"
+        "@layer needs the name of its service. Write layer<Service, [Requires]>(…) around the implementation"
       );
       return target;
     }

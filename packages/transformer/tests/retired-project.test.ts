@@ -46,11 +46,25 @@ const fix = async () => JSON.parse((await cli("fix", "--code", "TS9232", "--json
 /** What the program prints. */
 const run = async () => JSON.parse((await cli("run", "src/main.ts")).stdout);
 
+/** What the scanner that keeps retired forms out of the docs, which has lists of its own, finds. */
+const scanned = () =>
+  scan(
+    dir,
+    fs.readdirSync(path.join(dir, "src")).map((f) => path.join("src", f))
+  );
+
+/** Each file with the retired names in it: a warning for a name comes once per file. */
+const names = (found: Array<{ file: string; form: string }>) => {
+  const name = (form: string) => /use extension|@?[\w.]+/.exec(form)![0];
+  return [...new Set(found.map((f) => `${path.basename(f.file)}: ${name(f.form)}`))].sort();
+};
+
 const lines = (diagnostics: JsonDiagnostic[]) =>
   diagnostics.map((d) => `${path.basename(d.file!, ".ts")}: ${d.message}`).sort();
 
 describe.skipIf(!fs.existsSync(cliPath))("a project that uses every retired form", () => {
   let before: { diagnostics: JsonDiagnostic[]; result: Record<string, unknown> };
+  let foundBefore: ReturnType<typeof scanned>;
   let fixed: { changedFiles: string[]; rolledBack: unknown[] };
 
   beforeAll(async () => {
@@ -75,6 +89,7 @@ describe.skipIf(!fs.existsSync(cliPath))("a project that uses every retired form
       fs.writeFileSync(path.join(dir, name), JSON.stringify(content));
     }
     before = { diagnostics: await check(), result: await run() };
+    foundBefore = scanned();
     fixed = await fix();
   }, TIMEOUT);
 
@@ -86,11 +101,13 @@ describe.skipIf(!fs.existsSync(cliPath))("a project that uses every retired form
       "checks: `@laws` is a retired form: write `laws(sum, () => [], { arbitrary })` in a test file",
       "checks: `@mock` is a retired form: write `const mockUsers = mock<Users>();`",
       "checks: `@testCases` is a retired form: write `testCases(areDifferent, [[…], […]])` after the function",
+      "checks: `@verifyLaws` is a retired form: write `laws(product, monoidLaws, { arbitrary })` in a test file",
       "comprehensions: `all:` is a retired form: write `par:`",
       "comprehensions: `let:` is a retired form: write `seq:`",
       'extensions: `"use extension"` is a retired form: delete it, it has no effect',
       "extensions: `registerExtension` is a retired form: write `/** @extension */` on the declaration",
       "extensions: `registerExtensions` is a retired form: write `/** @extension */` on the declaration",
+      'greeting: `@cfgAttr` as a decorator is a retired form: write `/** @cfgAttr("!tracing") */`',
       "greeting: `includeText` is a retired form: write `includeStr`",
       "people: `@derive` as a decorator is a retired form: write `/** @derive(Eq, Clone) */`",
       "people: `@deriving` is a retired form: write `@derive`",
@@ -98,6 +115,7 @@ describe.skipIf(!fs.existsSync(cliPath))("a project that uses every retired form
       "people: `@instance` is a retired form: write `@impl`",
       "people: `@typeclass` as a decorator is a retired form: write `/** @typeclass */`",
       "saved: `@codec` as a decorator is a retired form: write `/** @codec(2) */`",
+      'saved: `@defaultValue` as a decorator is a retired form: write `/** @defaultValue("light") */`',
       'saved: `@renamed` as a decorator is a retired form: write `/** @renamed(2, "caption") */`',
       "saved: `@since` as a decorator is a retired form: write `/** @since(2) */`",
       "services: `@layer` is a retired form: write `layer<Clock>(…)`",
@@ -111,6 +129,11 @@ describe.skipIf(!fs.existsSync(cliPath))("a project that uses every retired form
     expect(before.diagnostics.filter((d) => d.code !== "TS9232")).toEqual([]);
   });
 
+  it("the docs' scanner finds the same forms", () => {
+    const warned = before.diagnostics.map((d) => ({ file: d.file!, form: d.message }));
+    expect(names(foundBefore)).toEqual(names(warned));
+  });
+
   it(
     "fix leaves what a person has to decide, with the form to write",
     async () => {
@@ -118,13 +141,12 @@ describe.skipIf(!fs.existsSync(cliPath))("a project that uses every retired form
       const left = await check();
       expect(lines(left)).toEqual([
         "checks: `@laws` is a retired form: write `laws(sum, () => [], { arbitrary })` in a test file",
+        "checks: `@verifyLaws` is a retired form: write `laws(product, monoidLaws, { arbitrary })` in a test file",
         "services: `@layer` is a retired form: write `layer<Log, [Clock]>(…)`",
         "shapes: `match(value, { … })` is a retired form: write `match(value).case(…).then(…)`",
       ]);
       for (const d of left) expect(d.help).toBeTruthy();
-      // The scanner that keeps retired forms out of the docs has a list of its own.
-      const sources = fs.readdirSync(path.join(dir, "src")).map((f) => path.join("src", f));
-      expect(scan(dir, sources).map((f) => `${path.basename(f.file)}:${f.line}`)).toEqual(
+      expect(scanned().map((f) => `${path.basename(f.file)}:${f.line}`)).toEqual(
         left.map((d) => `${path.basename(d.file!)}:${d.start!.line}`).sort()
       );
     },

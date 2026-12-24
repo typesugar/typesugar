@@ -70,10 +70,6 @@ export function typeclass(target: any, _context?: ClassDecoratorContext): any {
  * /** @impl Numeric<Complex> *\/
  * export const numericComplex: Numeric<Complex> = { ... };
  *
- * // On a class:
- * /** @impl Show<MyClass> *\/
- * class MyClassShow implements Show<MyClass> { ... }
- *
  * // For HKT typeclasses:
  * /** @impl FlatMap<Array> *\/
  * const flatMapArray: FlatMap<ArrayTag> = { ... };

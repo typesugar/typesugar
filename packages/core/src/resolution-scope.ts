@@ -112,7 +112,7 @@ export interface FileResolutionScope {
   /**
    * The labels in scope in this file and the macro each means, built from the
    * file's imports (PEP-066 §6, `label-scope.ts`). A `seq: { ... }` block only
-   * expands when `let` is bound here.
+   * expands when `seq` is bound here.
    */
   labels: FileLabelScope;
 }

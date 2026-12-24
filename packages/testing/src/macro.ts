@@ -1026,7 +1026,8 @@ function createMockObjectCall(
 
 /**
  * `@mock` decorator that generates a mock implementation from an interface
- * or class declaration. The mock tracks all method calls and allows stubbing
+ * or class declaration: a retired form (TS9232), for which `mock<T>()` is
+ * written. The mock tracks all method calls and allows stubbing
  * return values.
  *
  * @example

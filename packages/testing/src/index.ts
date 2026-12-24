@@ -228,7 +228,8 @@ export function staticAssert(_condition: boolean, _message?: string): void {
 // ============================================================================
 
 /**
- * Expand a single test function into multiple parameterized test cases.
+ * Expand a single test function into multiple parameterized test cases, as a
+ * decorator: a retired form (TS9232). Write `testCases(test, [[…], […]])`.
  *
  * Each element in the array becomes a separate `it()` test case with a
  * descriptive name showing the parameter values.

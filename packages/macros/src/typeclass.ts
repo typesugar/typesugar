@@ -1431,13 +1431,10 @@ function implArgsFromAnnotation(
 /**
  * Attribute macro to register a typeclass instance.
  *
- * On a const or a class:
+ * On a const:
  * ```typescript
  * /** @impl Eq<Point> *\/
  * export const pointEq: Eq<Point> = { ... };
- *
- * /** @impl Show<MyClass> *\/
- * class MyClassShow implements Show<MyClass> { ... }
  * ```
  */
 export const implAttribute = defineAttributeMacro({
@@ -1446,7 +1443,7 @@ export const implAttribute = defineAttributeMacro({
   optOutFeature: "typeclasses",
   cacheable: false,
   description: "Register a typeclass instance for a specific type",
-  validTargets: ["property", "class"],
+  validTargets: ["property"],
   form: "tag",
 
   expand(
@@ -1456,6 +1453,15 @@ export const implAttribute = defineAttributeMacro({
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
     const factory = ctx.factory;
+
+    if (ts.isClassDeclaration(target)) {
+      ctx.reportError(
+        target,
+        "@impl goes on a const that holds the instance, not on a class. Write " +
+          `/** @impl Typeclass<Type> */ on a const whose value is \`new ${target.name?.text ?? "Instance"}()\``
+      );
+      return target;
+    }
 
     // Parse the arguments to extract typeclass name and type name
     let tcName: string | undefined;
@@ -1497,7 +1503,7 @@ export const implAttribute = defineAttributeMacro({
       if (args.length < 2) {
         ctx.reportError(
           firstArg,
-          "@impl with a name requires two arguments: @impl(Typeclass, Type)"
+          "@impl needs the typeclass and the type: write /** @impl Typeclass<Type> */"
         );
         return target;
       }

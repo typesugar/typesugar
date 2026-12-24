@@ -10,7 +10,7 @@
  *   const fn = (x) =>
  *   seq: { ... } yield: { ... }
  *
- * The arrow's body is parsed as the bare identifier `let`, the `yield:` block's
+ * The arrow's body is parsed as the bare identifier `seq`, the `yield:` block's
  * `{ user }` becomes an ObjectBindingPattern on a sibling `VariableDeclaration`,
  * and subsequent `name << expr` statements are error-recovered BinaryExpressions.
  * The recovered AST is too fragile to stitch with `ts.factory.update*`.

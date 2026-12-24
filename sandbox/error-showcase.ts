@@ -26,7 +26,7 @@
 // IMPORTS
 // ============================================================================
 
-import { comptime, summon, staticAssert, includeStr } from "typesugar";
+import { comptime, derive, summon, staticAssert, includeStr } from "typesugar";
 import { match } from "@typesugar/std";
 import type { Eq, Ord } from "@typesugar/std";
 
@@ -51,7 +51,7 @@ const opaqueEq = summon<Eq<OpaqueType>>();
 // Error: "Cannot auto-derive Eq<HasFunction>: field `callback` has type `() => void` which lacks Eq"
 
 // Functions cannot be compared for equality, so types containing functions can't derive Eq
-/** @deriving Eq */
+/** @derive Eq */
 interface HasFunction {
   x: number;
   y: number;
@@ -59,16 +59,16 @@ interface HasFunction {
 }
 
 // ============================================================================
-// TS9103: @deriving on union requires discriminant
+// TS9103: @derive on union requires discriminant
 // ============================================================================
-// Error: "@deriving on union types requires a discriminant field"
+// Error: "@derive on union types requires a discriminant field"
 
 // This union has no common field to discriminate on
-/** @deriving Eq */
+/** @derive Eq */
 type NoDiscriminant = { name: string } | { age: number };
 
 // Compare to valid union (has 'kind' discriminant) — should NOT error
-/** @deriving Eq */
+/** @derive Eq */
 type WithDiscriminant = { kind: "a"; name: string } | { kind: "b"; age: number };
 
 // ============================================================================
@@ -77,7 +77,7 @@ type WithDiscriminant = { kind: "a"; name: string } | { kind: "b"; age: number }
 // Error: "Cannot derive Eq: type EmptyType has no fields"
 
 // MACRO ERROR: TS9104 - empty interface has nothing to derive from
-/** @deriving Eq */
+/** @derive Eq */
 interface EmptyType {}
 
 // ============================================================================
@@ -166,7 +166,7 @@ const missingFile = includeStr("./this-file-does-not-exist.txt");
 // These demonstrate correct usage for comparison.
 
 // Valid derivation with primitive fields only
-/** @deriving Eq, Ord */
+/** @derive Eq, Ord */
 interface ValidPoint {
   x: number;
   y: number;
@@ -289,7 +289,7 @@ Expected macro errors (TS9xxx):
 12. TS9402 - Pattern "pending" can never match type "ok" | "fail"
 
 Valid examples (no errors expected):
-- ValidPoint with @deriving Eq, Ord
+- ValidPoint with @derive Eq, Ord
 - Option<A> with @hkt (Tier 2 companion generation)
 - Either<E, A> with @hkt (Tier 2 multi-arity)
 - ValidArrayF with @hkt + _ marker (Tier 3)

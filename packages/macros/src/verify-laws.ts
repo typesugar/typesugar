@@ -1,5 +1,6 @@
 /**
- * @verifyLaws Macro — Typeclass Law Verification
+ * @verifyLaws Macro — Typeclass Law Verification, a retired form (TS9232): it
+ * has never verified anything. Write `laws(instance, …, { arbitrary })` in a test.
  *
  * An attribute macro that verifies typeclass law compliance at compile time
  * or generates property-based tests for runtime verification.
