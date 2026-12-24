@@ -1,7 +1,7 @@
 /**
  * Comprehension Utilities
  *
- * Shared types and helper functions for the `let:/yield:` and `par:/yield:`
+ * Shared types and helper functions for the `seq:/yield:` and `par:/yield:`
  * labeled block macros.
  */
 
@@ -59,7 +59,7 @@ export interface MapStep {
  * Short-circuits the comprehension if the condition is false.
  * Generated as a ternary: `cond ? continuation : undefined`
  *
- * Note: Guards are only supported in monadic `let:` blocks, not applicative `par:` blocks.
+ * Note: Guards are only supported in monadic `seq:` blocks, not applicative `par:` blocks.
  */
 export interface GuardStep {
   kind: "guard";
@@ -72,7 +72,7 @@ export interface GuardStep {
 /**
  * A group of parallel bindings nested inside a sequential comprehension.
  *
- * When `par: { ... }` or `all: { ... }` appears inside a `seq:` / `let:` block,
+ * When `par: { ... }` appears inside a `seq:` block,
  * the steps are grouped together and executed in parallel (Promise.all or map/ap).
  */
 export interface ParallelGroupStep {
@@ -86,7 +86,7 @@ export interface ParallelGroupStep {
 }
 
 /**
- * A step in a comprehension (let: or par: block).
+ * A step in a comprehension (seq: or par: block).
  */
 export type ComprehensionStep = BindStep | MapStep | GuardStep | ParallelGroupStep;
 
@@ -819,7 +819,7 @@ export function createStyleAwareCall(
  *   `Effect.map(Effect.all([a, b]), ([a, b]) => body)`
  *
  * Shared by top-level `par:` emission and nested parallel groups inside
- * `let:`/`seq:` chains. Callers must ensure `doMeta.all` and
+ * `seq:` chains. Callers must ensure `doMeta.all` and
  * `doMeta.receiver` are set.
  */
 export function createMetadataJoin(
@@ -829,7 +829,7 @@ export function createMetadataJoin(
   body: ts.Expression,
   /**
    * How to continue from the joined effect. Defaults to the ParCombine
-   * instance's own `map`. A nested `par:` inside `let:` whose body is itself
+   * instance's own `map`. A nested `par:` inside `seq:` whose body is itself
    * an effect passes the FlatMap instance's bind method/style instead, so the
    * result is flattened rather than nested (deep review #9).
    */
@@ -876,7 +876,7 @@ export function createMetadataJoin(
  * monadic chain computes the same result as the applicative one for these
  * brands (none of them accumulates errors); the independence check has
  * already run. `bodyIsEffect` says whether `body` is already an `F<_>` (a
- * nested `par:` group continuing a `let:` chain), so the innermost call uses
+ * nested `par:` group continuing a `seq:` chain), so the innermost call uses
  * the bind method instead of `map`.
  */
 export function createSequentialBinds(

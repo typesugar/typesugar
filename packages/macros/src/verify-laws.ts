@@ -1,5 +1,6 @@
 /**
- * @verifyLaws Macro — Typeclass Law Verification
+ * @verifyLaws Macro — Typeclass Law Verification, a retired form (TS9232): it
+ * has never verified anything. Write `laws(instance, …, { arbitrary })` in a test.
  *
  * An attribute macro that verifies typeclass law compliance at compile time
  * or generates property-based tests for runtime verification.
@@ -14,8 +15,9 @@
  * @verifyLaws(semigroupLaws, { eq: eqNumber, arbitrary: arbNumber })
  * const semigroupSum: Semigroup<number> = { combine: (x, y) => x + y };
  *
- * // On @instance declarations (auto-detects typeclass)
- * @instance @verifyLaws
+ * // On an instance (auto-detects typeclass)
+ * /** @impl Monad<OptionF> *\/
+ * @verifyLaws
  * const optionMonad: Monad<OptionF> = { ... };
  * ```
  *
@@ -53,7 +55,7 @@
  */
 
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
+import { defineAttributeMacro, globalRegistry, reportRetiredForm } from "@typesugar/core";
 import type { MacroContext } from "@typesugar/core";
 import { config } from "@typesugar/core";
 import { stripDecorator, isSyntheticNode, type TypeclassRef } from "@typesugar/core";
@@ -96,6 +98,7 @@ export const verifyLawsAttribute = defineAttributeMacro({
   module: "typesugar",
   description: "Verify typeclass law compliance at compile time or via property tests",
   validTargets: ["property", "class"],
+  form: "retired",
 
   expand(
     ctx: MacroContext,
@@ -107,6 +110,17 @@ export const verifyLawsAttribute = defineAttributeMacro({
 
     // Parse macro arguments for law generator and options
     const macroArgs = parseVerifyLawsArgs(ctx, args);
+    const instanceInfo = extractInstanceInfo(ctx, target);
+    const lawGenName =
+      macroArgs.lawGenerator ?? (instanceInfo && inferLawGenerator(instanceInfo.typeclass));
+    const instanceName = instanceInfo?.instanceName ?? "instance";
+    reportRetiredForm(ctx, decorator, {
+      form: "`@verifyLaws`",
+      instead: `write \`laws(${instanceName}, ${lawGenName ?? "myLaws"}, { arbitrary })\` in a test file`,
+      help:
+        "`@verifyLaws` has never verified anything, in any mode. `laws`, from " +
+        '"@typesugar/contracts", is one test per law.',
+    });
     // A per-decorator `{ mode }` overrides the project-wide config.
     const mode = macroArgs.mode !== undefined ? macroArgs.mode : cfg.mode;
 
@@ -116,8 +130,6 @@ export const verifyLawsAttribute = defineAttributeMacro({
       return stripDecorator(ctx, target, decorator);
     }
 
-    // Get the instance name and type information
-    const instanceInfo = extractInstanceInfo(ctx, target);
     if (!instanceInfo) {
       ctx.reportError(
         decorator,
@@ -130,8 +142,6 @@ export const verifyLawsAttribute = defineAttributeMacro({
     const { typeclass, forType } = instanceInfo;
     const typeclassName = typeclass.name;
 
-    // Determine which law generator to use
-    const lawGenName = macroArgs.lawGenerator ?? inferLawGenerator(typeclass);
     if (!lawGenName) {
       ctx.reportError(
         decorator,

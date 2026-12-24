@@ -6,7 +6,7 @@
  * ## Available Macros
  *
  * - `registerStdInstances()` - Deprecated no-op stub (instances are scope-resolved, PEP-052)
- * - `let:/yield:` - Monadic do-notation for Promise, Array, Option, etc.
+ * - `seq:/yield:` - Monadic do-notation for Promise, Array, Option, etc.
  * - `par:/yield:` - Applicative (parallel) comprehensions with Promise.all / .map().ap()
  */
 

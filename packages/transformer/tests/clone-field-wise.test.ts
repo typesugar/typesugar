@@ -639,9 +639,9 @@ export interface Shape {
 describe("derived Clone on classes, and generated code free of user comments (review round 2)", () => {
   it("a class's clone keeps its prototype: methods work and instanceof holds", () => {
     const t = transformAll({
-      "money.ts": `import { derive, Clone } from "typesugar";
+      "money.ts": `import { Clone } from "typesugar";
 
-@derive(Clone)
+/** @derive Clone */
 export class Money {
   constructor(
     public amount: number,
@@ -654,7 +654,7 @@ export class Money {
 }
 
 class Base { constructor(public id: number) {} kind() { return "base"; } }
-@derive(Clone)
+/** @derive Clone */
 export class Sub extends Base {
   constructor(id: number, public xs: number[]) { super(id); }
   override kind() { return "sub"; }

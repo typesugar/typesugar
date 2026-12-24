@@ -50,7 +50,6 @@ function importedMacro(
   binding: ts.Symbol
 ): DecoratorMacro | undefined {
   let name = id.text;
-  const names = new Set<string>();
   const seen = new Set<ts.Symbol>();
   for (let symbol: ts.Symbol | undefined = binding; symbol && !seen.has(symbol); ) {
     seen.add(symbol);
@@ -62,7 +61,6 @@ function importedMacro(
       const exported = written?.name ?? symbol.name;
       // A default export has no name but the one it is imported by.
       if (exported !== "default") name = exported;
-      names.add(name);
       const declaredIn = isHere ? undefined : packageNameOfFile(file.fileName);
       for (const module of [written?.module, declaredIn]) {
         if (module === undefined) continue;
@@ -75,10 +73,7 @@ function importedMacro(
     const isAlias: boolean = (symbol.flags & ts.SymbolFlags.Alias) !== 0;
     symbol = isAlias ? checker.getImmediateAliasedSymbol(symbol) : undefined;
   }
-  const moduleless = [...names].find((n) =>
-    globalRegistry.getCandidates(n, "attribute").some((m) => m.module === undefined)
-  );
-  return moduleless === undefined ? undefined : { name: moduleless, isDerive: false };
+  return undefined;
 }
 
 /** The module and name of `import { name as x } from "module"`, and of an `export` like it. */

@@ -4,7 +4,7 @@
  * Provides a complete typeclass system inspired by Scala 3:
  *
  * 1. @typeclass - Defines a typeclass from an interface
- * 2. @instance - Registers a typeclass instance for a type
+ * 2. @impl - Registers a typeclass instance for a type
  * 3. @derive - Auto-derives typeclass instances for product/sum types
  * 4. summon<TC<A>>() - Compile-time implicit resolution
  * 5. Extension methods - Typeclass methods available directly on types
@@ -23,19 +23,19 @@
  *
  * ```typescript
  * // Define a typeclass
- * @typeclass
+ * /** @typeclass *\/
  * interface Show<A> {
  *   show(a: A): string;
  * }
  *
  * // Provide an instance
- * @instance
+ * /** @impl Show<number> *\/
  * const showNumber: Show<number> = {
  *   show: (a) => String(a),
  * };
  *
  * // Auto-derive for product types
- * @derive(Show, Eq)
+ * /** @derive(Show, Eq) *\/
  * interface Point {
  *   x: number;
  *   y: number;
@@ -999,6 +999,7 @@ export const typeclassAttribute = defineAttributeMacro({
   cacheable: false,
   description: "Define a typeclass from an interface, enabling derivation and extension methods",
   validTargets: ["interface"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1430,16 +1431,10 @@ function implArgsFromAnnotation(
 /**
  * Attribute macro to register a typeclass instance.
  *
- * JSDoc syntax (on a const or class):
+ * On a const:
  * ```typescript
  * /** @impl Eq<Point> *\/
  * export const pointEq: Eq<Point> = { ... };
- * ```
- *
- * Decorator syntax (on a class):
- * ```typescript
- * @impl("Show<MyClass>")
- * class MyClassShow implements Show<MyClass> { ... }
  * ```
  */
 export const implAttribute = defineAttributeMacro({
@@ -1448,7 +1443,8 @@ export const implAttribute = defineAttributeMacro({
   optOutFeature: "typeclasses",
   cacheable: false,
   description: "Register a typeclass instance for a specific type",
-  validTargets: ["property", "class"],
+  validTargets: ["property"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
@@ -1457,6 +1453,15 @@ export const implAttribute = defineAttributeMacro({
     args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
     const factory = ctx.factory;
+
+    if (ts.isClassDeclaration(target)) {
+      ctx.reportError(
+        target,
+        "@impl goes on a const that holds the instance, not on a class. Write " +
+          `/** @impl Typeclass<Type> */ on a const whose value is \`new ${target.name?.text ?? "Instance"}()\``
+      );
+      return target;
+    }
 
     // Parse the arguments to extract typeclass name and type name
     let tcName: string | undefined;
@@ -1494,11 +1499,11 @@ export const implAttribute = defineAttributeMacro({
         typeName = text;
       }
     } else if (ts.isIdentifier(firstArg)) {
-      // @instance(Typeclass, Type) format
+      // @impl(Typeclass, Type) format
       if (args.length < 2) {
         ctx.reportError(
           firstArg,
-          "@instance with identifier requires two arguments: @instance(Typeclass, Type)"
+          "@impl needs the typeclass and the type: write /** @impl Typeclass<Type> */"
         );
         return target;
       }
@@ -1517,7 +1522,7 @@ export const implAttribute = defineAttributeMacro({
 
       isHKTInstance = isHktImpl(ctx, tcName, target);
     } else {
-      ctx.reportError(firstArg, "@instance argument must be a string or identifier");
+      ctx.reportError(firstArg, "@impl argument must be a string or identifier");
       return target;
     }
 
@@ -1545,7 +1550,7 @@ export const implAttribute = defineAttributeMacro({
     if (!tcName || !typeName || !varName) {
       ctx.reportError(
         target,
-        '@instance: could not determine typeclass and type. Use @instance("Typeclass<Type>") or @instance(Typeclass, Type)'
+        "@impl: could not determine typeclass and type. Write /** @impl Typeclass<Type> */"
       );
       return target;
     }
@@ -2515,7 +2520,7 @@ export function summonInstanceExpression(
     step: "explicit-instance",
     target: `${tcName}<${typeName}>`,
     result: "not-found",
-    reason: "no @impl/@instance value for this type in scope",
+    reason: "no @impl value for this type in scope",
   });
 
   // 2. Try Scala 3-style derivation via Generic (GenericMeta)
@@ -3476,6 +3481,7 @@ export function registerTypeclassMacros(): void {
   globalRegistry.register(
     defineAttributeMacro({
       name: "instance",
+      renamedTo: "impl",
       module: "@typesugar/typeclass",
       optOutFeature: "typeclasses",
       cacheable: implAttribute.cacheable,

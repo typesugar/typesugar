@@ -385,7 +385,7 @@ That field can have any name. It must be required in every member, with a string
 
 Two members with the same value are an error too, even if another field tells them apart. `Json`, `TypeGuard` and `Show` read only the tag, so they accept such members. `Clone` checks the union it is derived for, but not one inside a field.
 
-The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. Not all typeclasses support sum types — Default cannot derive for sum types because there's no single obvious default variant.
+The generated Eq checks the tag first, then compares variant-specific fields. Ord puts the members in the order they are written: `Low | High` makes every `Low` less than every `High`. A union that TypeScript computes, such as `Exclude<Level, High>`, has no written order, so `Ord` refuses it: write the union out. Debug formats each variant. `Default`, `Semigroup` and `Monoid` can't be derived for a sum type: there is no obvious default variant, and no obvious way to combine two different ones.
 
 ### Which Instance a Field Uses
 
@@ -598,7 +598,7 @@ If you're upgrading from an older version of typesugar:
 | `debugPoint(p)` standalone function                       | `Point.Debug.debug(p)`                                                                 |
 | `import { eqPoint } from "./point"`                       | `import { Point } from "./point"` — instances come with the type                       |
 
-`@deriving(...)` still works but emits a deprecation warning (`@deriving is deprecated: use @derive(...) (identical behaviour)`).
+`@deriving(...)` still works, with a warning; `typesugar fix --code TS9232` renames it ([TS9232](/errors/TS9232)).
 
 ## Best Practices
 

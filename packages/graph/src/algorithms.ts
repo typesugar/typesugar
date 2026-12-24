@@ -1,4 +1,3 @@
-"use extension";
 /**
  * Graph Algorithms
  *

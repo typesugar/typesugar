@@ -77,6 +77,8 @@ export {
 // Diagnostics System
 export * from "./diagnostics.js";
 export * from "./diagnostic-data.js";
+export * from "./retired-form.js";
+export * from "./retired-decorator.js";
 export * from "./import-fixes.js";
 export * from "./project-source.js";
 
@@ -284,7 +286,7 @@ export {
 } from "./jsdoc-tag-args.js";
 
 // JSDoc tags left behind by an attribute macro
-export { hasJsDocTag, withJsDocTag, withJsDocTags } from "./jsdoc-tags.js";
+export { hasJsDocTag, tagsNamed, withJsDocTag, withJsDocTags } from "./jsdoc-tags.js";
 
 // What an assignment, `++` or loop header writes to
 export {

@@ -7,12 +7,11 @@
  *
  * Input:
  * ```typescript
- * // Given these layer consts (in this file or imported into it; the call and
- * // the decorator are the same here):
+ * // Given these layer consts (in this file or imported into it):
  * const databaseLive = layer<Database>({ ... })
  * const userRepoLive = layer<UserRepo, [Database]>(...)
- * @layer(HttpClient) const httpClientLive = { ... }
- * @layer(EmailService, { requires: [HttpClient] }) const emailServiceLive = ...
+ * const httpClientLive = layer<HttpClient>({ ... })
+ * const emailServiceLive = layer<EmailService, [HttpClient]>(...)
  *
  * // Resolve all layers for an Effect with requirements:
  * const program: Effect<void, Error, UserRepo | EmailService> = ...
@@ -240,7 +239,7 @@ export const resolveLayerMacro: ExpressionMacro = defineExpressionMacro({
               )
               .help("Import that layer or pass it to layerMake<R>().");
           } else {
-            diag.help(`Add a layer: const live = layer<${m}>(…), or @layer(${m}) on a const.`);
+            diag.help(`Add a layer: const live = layer<${m}>(…).`);
           }
           diag.emit();
         }

@@ -15,9 +15,9 @@ compiler.
 | Code | Severity | Message |
 | --- | --- | --- |
 | [TS9001](./TS9001.md) | Error | `` No instance found for `{typeclass}<{type}>` `` |
-| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl/@instance must annotate a const declaration` |
-| [TS9003](./TS9003.md) *(reserved)* | Error | `@impl/@instance requires explicit type annotation (e.g., Typeclass<Type>)` |
-| [TS9004](./TS9004.md) *(reserved)* | Error | `@impl/@instance type must be a generic type reference (e.g., Show<Point>)` |
+| [TS9002](./TS9002.md) *(reserved)* | Error | `@impl must annotate a const declaration` |
+| [TS9003](./TS9003.md) *(reserved)* | Error | `@impl requires explicit type annotation (e.g., Typeclass<Type>)` |
+| [TS9004](./TS9004.md) *(reserved)* | Error | `@impl type must be a generic type reference (e.g., Show<Point>)` |
 | [TS9005](./TS9005.md) | Error | `summon requires a type argument: summon<Typeclass<Type>>()` |
 | [TS9006](./TS9006.md) *(reserved)* | Warning | `Duplicate instance {typeclass}<{type}> registered` |
 | [TS9007](./TS9007.md) *(reserved)* | Error | `summon type argument '{typeArg}' is not a registered typeclass` |
@@ -67,6 +67,7 @@ compiler.
 | [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
 | [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
+| [TS9232](./TS9232.md) | Warning | `{form} is a retired form: {instead}` |
 
 ## Derive
 
@@ -74,7 +75,7 @@ compiler.
 | --- | --- | --- |
 | [TS9101](./TS9101.md) | Error | ``Cannot auto-derive {typeclass}<{type}>: field `{field}` has type `{fieldType}` which lacks {typeclass}`` |
 | [TS9102](./TS9102.md) | Error | `@derive({typeclass}) requires an interface, class, or type alias` |
-| [TS9103](./TS9103.md) | Error | `@deriving on union types requires a discriminant field` |
+| [TS9103](./TS9103.md) | Error | `@derive on union types requires a discriminant field` |
 | [TS9104](./TS9104.md) | Error | `Cannot derive {typeclass}: type {type} has no fields` |
 | [TS9105](./TS9105.md) *(reserved)* | Warning | `@derive(Builder) is not applicable to sum types` |
 | [TS9106](./TS9106.md) | Error | `Cannot derive {typeclass} for '{type}'` |
@@ -120,6 +121,7 @@ compiler.
 | [TS9703](./TS9703.md) *(reserved)* | Error | `Ambiguous resolution: both '{source1}' and '{source2}' provide '{symbol}'` |
 | [TS9704](./TS9704.md) | Warning | `macro package '{package}' could not be resolved or loaded; its macros will not be expanded` |
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
+| [TS9707](./TS9707.md) | Error | `` macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: "my-macros"` `` |
 
 ## Operators
 

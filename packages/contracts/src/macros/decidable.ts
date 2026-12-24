@@ -17,7 +17,7 @@
  * @example
  * ```typescript
  * // Annotate a custom refinement type
- * @decidable("compile-time", "constant")
+ * /** @decidable("compile-time", "constant") *\/
  * type PositiveEven = Refined<number, "PositiveEven">;
  *
  * // The prover now knows:
@@ -25,11 +25,8 @@
  * // - Prefer constant evaluation strategy
  * // - Warn if falling back to runtime
  *
- * // The same as a JSDoc tag, which is valid TypeScript:
- * // /** @decidable("compile-time", "constant") *\/
- *
  * // Mark as runtime-only (no warnings on fallback)
- * @decidable("runtime", "algebra")
+ * /** @decidable("runtime", "algebra") *\/
  * type DynamicCheck = Refined<string, "DynamicCheck">;
  * ```
  */
@@ -65,6 +62,7 @@ export const decidableAttribute = defineAttributeMacro({
   description:
     "Annotates a refinement type with its decidability level and preferred proof strategy.",
   validTargets: ["type"],
+  form: "tag",
   takesTagArguments: true,
 
   expand(

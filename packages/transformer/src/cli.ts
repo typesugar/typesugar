@@ -102,6 +102,7 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
+  TS9232,
   isLinkedSource,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
@@ -854,7 +855,7 @@ function build(options: CliOptions): void {
   let program = ts.createProgram(config.fileNames, compilerOptions, host);
   profiler.end("cli.build.createProgram");
 
-  // Stage 2b: expression-position labeled blocks (`(id) => let: {...} yield:
+  // Stage 2b: expression-position labeled blocks (`(id) => seq: {...} yield:
   // ...`), the pipeline's text rewrite (label-expression-gate.ts): it needs the
   // file's activation scan, so it runs on the parsed program, and the
   // rewritten text is served through the host to a rebuilt program, whose
@@ -1298,6 +1299,14 @@ function build(options: CliOptions): void {
     } else {
       console.log(`✨ Successfully compiled ${fileCount} files.`);
     }
+  }
+
+  const retired = allDiagnostics.filter((d) => d.code === TS9232.code && isTypesugar(d)).length;
+  if (retired > 0) {
+    const [forms, them] = retired === 1 ? ["form", "it"] : ["forms", "them"];
+    console.error(
+      `🧊 ${retired} retired ${forms}: \`typesugar fix --code TS9232\` rewrites ${them} where it can.`
+    );
   }
 
   // Print cache stats if verbose

@@ -6,7 +6,7 @@
  * ## Usage
  *
  * ```typescript
- * @derive(Meta)
+ * /** @derive(Meta) *\/
  * interface User {
  *   id: number;
  *   name: string;
@@ -56,6 +56,8 @@ import {
 
 export const deriveMetaMacro = defineDeriveMacro({
   name: "Meta",
+  module: "@typesugar/sql",
+  exportName: "Meta",
   description: "Derive a row-level Read + Write (Codec) instance named <Type>Meta",
   expand(
     ctx: MacroContext,

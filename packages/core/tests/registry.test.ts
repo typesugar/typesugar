@@ -24,6 +24,7 @@ describe("MacroRegistry", () => {
     it("should register expression macros", () => {
       const macro = defineExpressionMacro({
         name: "testMacro",
+        module: "test-macros",
         description: "A test macro",
         expand: (_ctx, callExpr) => callExpr,
       });
@@ -44,6 +45,7 @@ describe("MacroRegistry", () => {
     it("should allow idempotent registration of same macro", () => {
       const macro = defineExpressionMacro({
         name: "duplicate",
+        module: "test-macros",
         expand: (_ctx, callExpr) => callExpr,
       });
 
@@ -121,6 +123,7 @@ describe("MacroRegistry", () => {
     it("should register attribute macros", () => {
       const macro = defineAttributeMacro({
         name: "testAttr",
+        module: "test-macros",
         description: "A test attribute macro",
         validTargets: ["class", "method"],
         expand: (_ctx, _decorator, target) => target,
@@ -140,6 +143,7 @@ describe("MacroRegistry", () => {
     it("should register derive macros", () => {
       const macro = defineDeriveMacro({
         name: "TestDerive",
+        module: "test-macros",
         description: "A test derive macro",
         expand: () => [],
       });
@@ -157,17 +161,20 @@ describe("MacroRegistry", () => {
     it("should return all registered macros", () => {
       const expr = defineExpressionMacro({
         name: "expr1",
+        module: "test-macros",
         expand: (_ctx, callExpr) => callExpr,
       });
 
       const attr = defineAttributeMacro({
         name: "attr1",
+        module: "test-macros",
         validTargets: ["class"],
         expand: (_ctx, _decorator, target) => target,
       });
 
       const derive = defineDeriveMacro({
         name: "Derive1",
+        module: "test-macros",
         expand: () => [],
       });
 
@@ -191,11 +198,13 @@ describe("MacroRegistry", () => {
     it("should register multiple macros at once", () => {
       const macro1 = defineExpressionMacro({
         name: "multi1",
+        module: "test-macros",
         expand: (_ctx, callExpr) => callExpr,
       });
 
       const macro2 = defineExpressionMacro({
         name: "multi2",
+        module: "test-macros",
         expand: (_ctx, callExpr) => callExpr,
       });
 
@@ -211,6 +220,7 @@ describe("defineExpressionMacro", () => {
   it("should create a properly typed expression macro", () => {
     const macro = defineExpressionMacro({
       name: "myMacro",
+      module: "test-macros",
       description: "My macro",
       expand(ctx: MacroContext, _callExpr: ts.CallExpression, args: readonly ts.Expression[]) {
         if (args.length > 0) {
@@ -231,6 +241,7 @@ describe("defineAttributeMacro", () => {
   it("should create a properly typed attribute macro", () => {
     const macro = defineAttributeMacro({
       name: "myAttr",
+      module: "test-macros",
       validTargets: ["class", "function"],
       expand(_ctx, _decorator, target) {
         return target;
@@ -247,6 +258,7 @@ describe("defineDeriveMacro", () => {
   it("should create a properly typed derive macro", () => {
     const macro = defineDeriveMacro({
       name: "MyDerive",
+      module: "test-macros",
       expand(ctx) {
         return [...ctx.parseStatements(`export function derived() { return 42; }`)];
       },
