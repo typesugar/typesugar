@@ -15,7 +15,7 @@
 
 import "typesugar/required";
 import { comptime, staticAssert, pipe, summon, implicit } from "typesugar";
-import { derive, Eq, Clone, Debug } from "typesugar";
+import { Eq, Clone, Debug } from "typesugar";
 import { typeInfo, fieldNames } from "typesugar";
 // Import-scoped activation (PEP-052): @derive(Eq)'s structural equality only
 // rewrites `.equals()`/`.notEquals()` method calls in files that explicitly
@@ -66,7 +66,7 @@ const CustomerId = (n: number): CustomerId => wrap<CustomerId>(n);
 // 4. Money — @typeclass with @impl
 // ============================================================================
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Money {
   constructor(
     public readonly cents: number,
@@ -105,7 +105,7 @@ const orderableMoney: Orderable<Money> = {
 // 5. Product — @derive + reflection
 // ============================================================================
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class Product {
   constructor(
     public readonly id: ProductId,
@@ -161,7 +161,7 @@ function paymentLabel(method: PaymentMethod): string {
 // 8. Order Line Item
 // ============================================================================
 
-@derive(Eq, Clone, Debug)
+/** @derive(Eq, Clone, Debug) */
 class LineItem {
   constructor(
     public readonly product: Product,

@@ -38,7 +38,7 @@ testCases(testIsBlank, [
   resolvable at test runtime — install it where your tests run, not only where they compile.
 - Macros inside `assert(...)` (`summon<…>()`, `extend(x).m()`, extension methods, operators)
   expand before the assertion is instrumented, so they work as they do anywhere else.
-- `mock<T>(defaults?)` / `@mock` expand to `createMockObject<T>([...method names], defaults?)`; you
+- `mock<T>(defaults?)` expands to `createMockObject<T>([...method names], defaults?)`; you
   can call `createMockObject` directly when the transformer is not configured. Function members of
   `defaults` become each method's persistent implementation (like `mockImplementation`, so
   `mockReset()` clears them); other members are copied onto the mock as plain properties.
@@ -60,10 +60,9 @@ testCases(testIsBlank, [
   resolves to `false`. Await it when the property is async.
 
   ```typescript
-  import { derive } from "typesugar";
   import { Arbitrary, forAll } from "@typesugar/testing";
 
-  @derive(Arbitrary)
+  /** @derive(Arbitrary) */
   interface Order {
     status: "open" | "paid";
     items: { sku: string; quantity: number }[];

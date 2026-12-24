@@ -317,13 +317,10 @@ const FORGOTTEN_VERSION = /^(v?\d|[:([]|\{(?!@)|version\W*\d)/i;
 
 /** The error for a tag without a list, when the rest of its line reads as one. */
 function forgottenList({ tag, list }: CodecTag, forgotten: RegExp): string | undefined {
-  const [line] = tag
-    .getSourceFile()
-    .text.slice(tag.tagName.end, tag.end)
-    .split(/\r?\n|\*\//);
-  const text = line.trim();
+  const [line] = tag.getSourceFile().text.slice(tag.tagName.end, tag.end).split(/\r?\n/);
+  const text = line.replace(/\*+\/?$/, "").trim(); // `**/` closes a comment too
   if (list.written || !forgotten.test(text)) return undefined;
-  const version = Number(/[\d.]+/.exec(text)?.[0]);
+  const version = Number(/(?:version\W*|^\W*v?)([\d.]+)/i.exec(text)?.[1]);
   const how = Number.isInteger(version)
     ? `Write @${tag.tagName.text}(${version}).`
     : `Write the version in parentheses, with no space before them, such as @${tag.tagName.text}(1).`;

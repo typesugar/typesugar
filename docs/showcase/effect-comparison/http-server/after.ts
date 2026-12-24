@@ -5,7 +5,7 @@
  *
  * Notice the improvements:
  * - @service generates Context.Tag and accessors from a clean interface
- * - @layer declaratively specifies dependencies, auto-wraps in Layer.effect
+ * - layer<Service, [Requires]>() declares dependencies, wraps in Layer.succeed/effect/scoped
  * - resolveLayer<R>() automatically composes all required layers
  * - @compiled eliminates generator overhead in hot paths
  * - Rich diagnostics if you forget a layer
@@ -116,20 +116,18 @@ interface HttpClient {
 // Layers — Declarative Dependencies
 // ============================================================================
 
-// @layer(Service) wraps in Layer.succeed automatically
-@layer(Logger)
-const loggerLive = {
+// layer<Service>(object) wraps in Layer.succeed automatically
+const loggerLive = layer<Logger>({
   info: (message: string) =>
     Effect.sync(() => console.log(`[INFO] ${new Date().toISOString()} ${message}`)),
   error: (message: string, error?: unknown) =>
     Effect.sync(() => console.error(`[ERROR] ${new Date().toISOString()} ${message}`, error)),
   debug: (message: string, data?: unknown) =>
     Effect.sync(() => console.debug(`[DEBUG] ${new Date().toISOString()} ${message}`, data)),
-};
+});
 // Compiles to: const loggerLive = Layer.succeed(Logger.Tag, { ... })
 
-@layer(Database)
-const databaseLive = {
+const databaseLive = layer<Database>({
   query: <T>(sql: string, params?: unknown[]) =>
     Effect.tryPromise({
       try: async () => {
@@ -150,15 +148,14 @@ const databaseLive = {
         )
       )
     ) as Effect.Effect<T, E | DbError, R>,
-};
+});
 
-// @layer with requires: declares dependencies
-// Uses do-notation (let:/yield:) for clean service access
-@layer(UserRepo, { requires: [Database, Logger] })
-const userRepoLive =
-let: {
-  db << Database;
-  logger << Logger;
+// The second type argument declares dependencies
+// Uses do-notation (seq:/yield:) for clean service access
+const userRepoLive = layer<UserRepo, [Database, Logger]>(
+seq: {
+  db << DatabaseTag;
+  logger << LoggerTag;
 }
 yield: ({
   findById: (id) =>
@@ -200,21 +197,21 @@ yield: ({
           : Effect.fail(new NotFoundError("User", id))
       )
     ),
-});
+})
+);
 // Compiles to:
 //   const userRepoLive = Layer.scoped(
 //     UserRepo.Tag,
-//     Effect.flatMap(Database, (db) =>
-//       Effect.map(Logger, (logger) => ({ ... }))
+//     Effect.flatMap(DatabaseTag, (db) =>
+//       Effect.map(LoggerTag, (logger) => ({ ... }))
 //     )
 //   )
-// resolveLayer<R>() reads provides/requires from this decorator; nothing is registered.
+// resolveLayer<R>() reads provides/requires from the type arguments; nothing is registered.
 
-@layer(PostRepo, { requires: [Database, Logger] })
-const postRepoLive =
-let: {
-  db << Database;
-  logger << Logger;
+const postRepoLive = layer<PostRepo, [Database, Logger]>(
+seq: {
+  db << DatabaseTag;
+  logger << LoggerTag;
 }
 yield: ({
   findById: (id) =>
@@ -259,10 +256,10 @@ yield: ({
           : Effect.fail(new NotFoundError("Post", id))
       )
     ),
-});
+})
+);
 
-@layer(HttpClient)
-const httpClientLive = {
+const httpClientLive = layer<HttpClient>({
   get: <T>(url: string) =>
     Effect.tryPromise({
       try: async () => {
@@ -292,7 +289,7 @@ const httpClientLive = {
       catch: (e) =>
         e instanceof HttpError ? e : new HttpError(500, String(e)),
     }),
-};
+});
 
 // ============================================================================
 // Business Logic — With @compiled Optimization
@@ -300,8 +297,9 @@ const httpClientLive = {
 
 // @compiled transforms Effect.gen into direct flatMap chains
 // This eliminates generator protocol overhead — important for hot paths
+// Each yield* is a statement of the generator itself: @compiled takes none inside an `if`
 class UserService {
-  @compiled
+  /** @compiled */
   static createUserWithPost(
     name: string,
     email: string,
@@ -309,17 +307,20 @@ class UserService {
     postContent: string
   ) {
     return Effect.gen(function* () {
-      const userRepo = yield* UserRepo;
-      const postRepo = yield* PostRepo;
-      const logger = yield* Logger;
+      const userRepo = yield* UserRepoTag;
+      const postRepo = yield* PostRepoTag;
+      const logger = yield* LoggerTag;
 
       yield* logger.info(`Creating user ${email} with initial post`);
 
       const existing = yield* userRepo.findByEmail(email);
-      if (existing) {
-        yield* logger.error(`User ${email} already exists`);
-        return yield* Effect.fail(new DbError(`User ${email} already exists`));
-      }
+      yield* Effect.when(
+        Effect.zipRight(
+          logger.error(`User ${email} already exists`),
+          Effect.fail(new DbError(`User ${email} already exists`))
+        ),
+        () => existing !== null
+      );
 
       const user = yield* userRepo.save({ name, email });
       yield* logger.info(`Created user ${user.id}`);
@@ -337,18 +338,22 @@ class UserService {
   }
   // Compiles to:
   //   static createUserWithPost(name, email, postTitle, postContent) {
-  //     return Effect.flatMap(UserRepo, (userRepo) =>
-  //       Effect.flatMap(PostRepo, (postRepo) =>
-  //         Effect.flatMap(Logger, (logger) =>
-  //           Effect.flatMap(logger.info(...), () =>
-  //             Effect.flatMap(userRepo.findByEmail(email), (existing) =>
-  //               existing
-  //                 ? Effect.flatMap(logger.error(...), () => Effect.fail(...))
-  //                 : Effect.flatMap(userRepo.save(...), (user) =>
+  //     return Effect.suspend(() =>
+  //       Effect.flatMap(UserRepoTag, (userRepo) =>
+  //         Effect.flatMap(PostRepoTag, (postRepo) =>
+  //           Effect.flatMap(LoggerTag, (logger) =>
+  //             Effect.flatMap(logger.info(...), () =>
+  //               Effect.flatMap(userRepo.findByEmail(email), (existing) =>
+  //                 Effect.flatMap(Effect.when(...), () =>
+  //                   Effect.flatMap(userRepo.save(...), (user) =>
   //                     Effect.flatMap(logger.info(...), () =>
-  //                       Effect.map(postRepo.create(...), (post) => ({ user, post }))
+  //                       Effect.flatMap(postRepo.create(...), (post) =>
+  //                         Effect.map(logger.info(...), () => ({ user, post }))
+  //                       )
   //                     )
   //                   )
+  //                 )
+  //               )
   //             )
   //           )
   //         )
@@ -356,16 +361,17 @@ class UserService {
   //     )
   //   }
 
-  @compiled
+  /** @compiled */
   static getUserProfile(userId: string) {
     return Effect.gen(function* () {
-      const userRepo = yield* UserRepo;
-      const postRepo = yield* PostRepo;
+      const userRepo = yield* UserRepoTag;
+      const postRepo = yield* PostRepoTag;
 
-      const user = yield* userRepo.findById(userId);
-      if (!user) {
-        return yield* Effect.fail(new NotFoundError("User", userId));
-      }
+      const user = yield* Effect.filterOrFail(
+        userRepo.findById(userId),
+        (found) => found !== null,
+        () => new NotFoundError("User", userId)
+      );
 
       const posts = yield* postRepo.findByAuthor(userId);
 
@@ -407,8 +413,7 @@ const appLayer = resolveLayer<AppRequirements>();
 //            - HttpClient (provided by httpClientLive at line 220)
 //            - Logger (provided by loggerLive at line 100)
 //    = help: Add a layer:
-//            @layer(UserRepo, { requires: [...] })
-//            const userRepoLive = ...
+//            const userRepoLive = layer<UserRepo, [...]>(...)
 
 // ============================================================================
 // Running the Program
@@ -464,7 +469,7 @@ export {
 //
 // 2. Layers:
 //    Before: Manual Layer.succeed/effect wrapping, manual Effect.gen
-//    After:  @layer decorators with declarative dependencies, do-notation
+//    After:  layer<Service, [Requires]>() with declarative dependencies, do-notation
 //
 // 3. Composition:
 //    Before: Manual Layer.mergeAll + Layer.provide chain

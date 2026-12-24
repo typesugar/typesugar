@@ -16,7 +16,7 @@ This section covers creating custom macros for typesugar.
 ## Tutorials
 
 1. [Expression Macros](./expression-macros.md) — Your first macro
-2. [Attribute Macros](./attribute-macros.md) — Decorators that transform
+2. [Attribute Macros](./attribute-macros.md) — Tags and decorators that transform declarations
 3. [Derive Macros](./derive-macros.md) — Code generation from types
 4. [Tagged Template Macros](./tagged-template-macros.md) — DSLs in templates
 5. [Type Macros](./type-macros.md) — Type-level transformations
@@ -214,7 +214,7 @@ The rules for registering:
 - A macro without a `module` is identified by its kind and name. It expands wherever the
   name appears, so only one module-less macro can have a given name. It can share the name
   with macros that do have a `module`; those still win when their own module is imported.
-- A labeled-block label (`let:`) belongs to one macro. A label is syntax with no import to
+- A labeled-block label (`seq:`) belongs to one macro. A label is syntax with no import to
   tell two macros apart, so a second macro claiming a taken label throws.
 
 Lookups that only have a name, such as `@derive(Name)` arguments and JSDoc tags, use the one

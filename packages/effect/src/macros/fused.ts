@@ -231,6 +231,7 @@ export const fusedAttribute = defineAttributeMacro({
   module: "@typesugar/effect",
   description: "Fuse Effect pipelines to eliminate intermediate allocations",
   validTargets: ["property", "function"],
+  expandsTaggedMembers: true,
 
   expand(ctx, decorator, target) {
     const transformed = transformWithFusion(ctx, target);

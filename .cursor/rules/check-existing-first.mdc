@@ -31,8 +31,8 @@ These exist but agents keep trying to rebuild them:
 | `match`                           | `packages/fp/src/zero-cost/match.ts` | Exhaustive pattern matching     |
 | `@op` JSDoc on typeclass methods  | `packages/macros/src/typeclass.ts`   | Operator overloading via typeclass |
 | `specialize()` / `inlineMethod()` | `src/macros/specialize.ts`           | Zero-cost inlining              |
-| `registerExtensions()`            | `src/macros/extension.ts`            | Standalone extension methods    |
-| Auto-derivation                   | `@deriving` + `summon()`             | Automatic instance synthesis    |
+| `/** @extension */`               | `packages/macros/src/extension.ts`   | Standalone extension methods    |
+| Derivation                        | `/** @derive(TC) */` + `summon()`    | Instance synthesis              |
 
 ## Critical Signals You Missed Step 1
 
