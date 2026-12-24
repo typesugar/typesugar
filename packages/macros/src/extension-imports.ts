@@ -236,18 +236,18 @@ function receiverOwnMember(
 }
 
 /**
- * The match the rewrite uses among `matches` (all the providers of one call,
- * in import order): the only one; the first when they share a qualifier; the
- * bare function when every match is the same export reached two ways
+ * The match the rewrite uses among `matches` (all the imports that provide one
+ * call, or all the file's own `@extension` declarations that do, in source
+ * order): the only one; the first when they share a qualifier; the
+ * bare function when every match is the same function reached two ways
  * (`import { head }` and `import * as std`). Otherwise the call is ambiguous:
  * the rewrite reports an error and uses the first. The one rule for this,
- * shared by the rewrite (`scanImportsForExtension`) and
- * {@link extensionImportUses}.
+ * shared by the rewrite (`scanImportsForExtension`, `resolveLocalExtension`)
+ * and {@link extensionImportUses}.
  */
-export function chooseExtensionMatch(matches: readonly ImportedExtensionMatch[]): {
-  match: ImportedExtensionMatch | undefined;
-  ambiguous: boolean;
-} {
+export function chooseExtensionMatch<M extends Pick<ImportedExtensionMatch, "ext" | "target">>(
+  matches: readonly M[]
+): { match: M | undefined; ambiguous: boolean } {
   if (matches.length <= 1) return { match: matches[0], ambiguous: false };
   if (new Set(matches.map((m) => m.ext.qualifier ?? "")).size === 1) {
     return { match: matches[0], ambiguous: false };
@@ -286,8 +286,8 @@ export interface ExtensionImportUses {
  * provider's return type, as the rewrite recovers it; a receiver still
  * `any` or `never` is skipped, as the rewrite skips it. Calls in a scope opted
  * out of extensions (`isOptedOut`) are skipped: the rewrite leaves them.
- * For an own declaration the decision is {@link findLocalExtensionMatches}'s
- * first match, as in the rewrite.
+ * An own declaration is decided by {@link findLocalExtensionMatches} and the
+ * same {@link chooseExtensionMatch}.
  * Not modelled: a same-file `@extension` function the rewrite prefers over
  * an import (the live registry is the transformer's), so an import that
  * loses to one still counts as used.
@@ -468,7 +468,10 @@ export function extensionImportUses(
     if (!known && !unrecoveredCall) return;
     const name = callee.name.text;
     const matches = findLocalExtensionMatches(env, call, name, type, rewrittenArgumentCount(call));
-    for (const { declaration } of known ? matches.slice(0, 1) : matches) {
+    // As for the imports: every candidate counts when the call is ambiguous,
+    // which is an error of its own, or when its receiver isn't known.
+    const { match, ambiguous } = chooseExtensionMatch(matches);
+    for (const { declaration } of match && known && !ambiguous ? [match] : matches) {
       const symbol = checker.getSymbolAtLocation(declaration.name);
       // A call inside the declaration doesn't keep it alive. TypeScript says
       // the same of `f()` in `f`, but counts `Ops.f()` in a `const Ops`.
@@ -983,6 +986,8 @@ export interface LocalExtensionMatch {
   ext: StandaloneExtensionInfo;
   /** The `@extension` declaration supplying it. */
   declaration: LocalExtensionDeclaration;
+  /** The function called, for de-duplication ({@link chooseExtensionMatch}). */
+  target: ts.Symbol | undefined;
 }
 
 /**
@@ -1054,7 +1059,7 @@ export function findLocalExtensionMatches(
       inScope ??= checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
       const bound = inScope.find((s) => s.getName() === d.name.text);
       if (!bound?.declarations?.includes(declaration)) continue;
-      matches.push({ ext, declaration: d });
+      matches.push({ ext, declaration: d, target: extensionTarget(checker, d.name, ext) });
     } catch (error) {
       env.warn(
         d.name,
@@ -1204,14 +1209,23 @@ export function isGlobalAugmentationStub(prop: ts.Symbol): boolean {
   });
 }
 
-/** The declaration symbol an extension match calls (aliases resolved), for de-duplication. */
+/**
+ * The declaration symbol an extension match calls, for de-duplication: aliases
+ * are resolved, and a shorthand member (`{ double }`) is the value it names.
+ */
 function extensionTarget(
   checker: ts.TypeChecker,
   ident: ts.Identifier,
   ext: StandaloneExtensionInfo
 ): ts.Symbol | undefined {
-  const resolve = (s: ts.Symbol | undefined) =>
-    s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
+  const resolve = (s: ts.Symbol | undefined): ts.Symbol | undefined => {
+    const written = s?.valueDeclaration;
+    const named =
+      written && ts.isShorthandPropertyAssignment(written)
+        ? checker.getShorthandAssignmentValueSymbol(written)
+        : s;
+    return named && named.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(named) : named;
+  };
   const sym = checker.getSymbolAtLocation(ident);
   if (!sym) return undefined;
   if (ext.qualifier === undefined) return resolve(sym);

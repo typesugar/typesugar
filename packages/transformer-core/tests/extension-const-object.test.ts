@@ -105,16 +105,82 @@ export const out = (1).inc();`)
     ).toBe(2);
   });
 
-  it("the first object in the file wins, and only for a receiver it accepts", () => {
+  it("objects that share a method name serve the receivers each accepts", () => {
     expect(
       run(`/** @extension */
 const Strings = { tag: (s: string) => "s" + s };
 /** @extension */
-const First = { tag: (n: number) => "first" + n };
+const Numbers = { tag: (n: number) => "n" + n, pad: (n: number, by: number) => n + by };
 /** @extension */
-export const Second = { tag: (n: number) => "second" + n };
-export const out = ["a".tag(), (1).tag()];`)
-    ).toEqual(["sa", "first1"]);
+const Pads = { pad: (n: number) => -n };
+export const out = ["a".tag(), (1).tag(), (1).pad(2), (1).pad()];`)
+    ).toEqual(["sa", "n1", 3, -1]);
+  });
+
+  describe("two declarations that both serve a call", () => {
+    const ambiguous = (type: string, ...names: string[]) =>
+      `Ambiguous extension method 'tag' for type '${type}'. Several @extension declarations in ` +
+      `this file match:\n${names.map((n) => `  - ${n}`).join("\n")}\nCall the one you mean by ` +
+      `name (${names[0]}(...)), or take @extension off the others.`;
+    const first = `const First = { tag: (n: number) => "first" + n };`;
+
+    // Both count as used: no TS6133 on either, only the error.
+    it.each([
+      ["objects", `const Second = { tag: (n: number) => "second" + n };`, "Second.tag"],
+      ["one of them generic", `const Any = { tag: <T,>(x: T) => x };`, "Any.tag"],
+      ["a namespace", `namespace NS { export function tag(n: number) { return n; } }`, "NS.tag"],
+      ["a function", `function tag(n: number) { return n; }`, "tag"],
+    ])("%s: an error that names both", (_name, second, name) => {
+      const source = `/** @extension */\n${first}\n/** @extension */\n${second}`;
+      expect(transform({ "/main.ts": `${source}\nexport const out = (1).tag();` })).toMatchObject({
+        errors: [ambiguous("number", "First.tag", name)],
+        errorsLeft: [],
+      });
+    });
+
+    it("once per call, naming each of three, and the first is used", () => {
+      const { code, errors } = transform({
+        "/main.ts": `/** @extension */
+const A = { tag: (n: number) => n }, B = { tag: (n: number) => n };
+/** @extension */
+const C = { tag: (n: number) => n };
+export const out = [1, 2].map((n) => n.tag());
+export const again = (3).tag();`,
+      });
+      const each = ambiguous("number", "A.tag", "B.tag", "C.tag");
+      expect(errors).toEqual([each, each]);
+      expect(code).toContain("again = A.tag((3))");
+    });
+
+    it("not where a local hides one, nor for a call by name", () => {
+      expect(
+        run(`/** @extension */
+${first}
+/** @extension */
+const Second = { tag: (n: number) => "second" + n };
+const f = (First: string, n: number) => First + n.tag();
+export const out = [f("x", 1), First.tag(2), Second.tag(3)];`)
+      ).toEqual(["xsecond1", "first2", "second3"]);
+    });
+
+    it.each([
+      ["a member that is the tagged function", `const Ops = { tag };`],
+      ["registered too", `const Ops = { tag };\nregisterExtensions("number", Ops);`],
+    ])("not for one function reached two ways: %s", (_name, ops) => {
+      const { code, errors } = transform({
+        "/node_modules/typesugar/package.json": `{ "name": "typesugar", "types": "index.d.ts" }`,
+        "/node_modules/typesugar/index.d.ts": `export declare function registerExtensions(t: string, o: object): void;`,
+        "/main.ts": `import { registerExtensions } from "typesugar";
+/** @extension */
+function tag(n: number) { return "f" + n; }
+/** @extension */
+export ${ops}
+export const out = (1).tag();
+export { registerExtensions };`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain("out = tag((1))");
+    });
   });
 
   it("a member the receiver has already is left alone", () => {
@@ -323,15 +389,15 @@ export const out = ${use};`,
     expect(left(`(1).aa()`)).toEqual(["TS6199"]);
   });
 
-  it("of two objects with the same member, only the first is used", () => {
-    const { errorsLeft } = transform({
+  it("an object whose member serves no call is unused beside one that does", () => {
+    const { errors, errorsLeft } = transform({
       "/main.ts": `/** @extension */
 const A = { go: (n: number) => n };
 /** @extension */
-const B = { go: (n: number) => n };
+const B = { go: (s: string) => s };
 export const out = (1).go();`,
     });
-    expect(errorsLeft).toEqual(["TS6133 B"]);
+    expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: ["TS6133 B"] });
   });
 
   it("no signature of an overloaded function is unused when a call uses it", () => {
