@@ -202,11 +202,12 @@ const other = sum;`);
     ["await", `await laws(oneLaw);`],
     ["an arrow's result", `[1].forEach(() => laws(oneLaw));`],
     ["a constant", `export const decorate = laws(oneLaw);`],
-  ])("the instance left out is an error: %s", (_name, source) => {
+    ["the options left out", `laws({ size: 1 }, oneLaw);`],
+  ])("a call with too few arguments is an error: %s", (_name, source) => {
     const { messages } = expand(`const oneLaw = (s: Semigroup<number>): LawSet => [];\n${source}`);
     expect(messages).toEqual([
       expect.stringMatching(
-        /^error \[typesugar\] laws needs the instance to test: laws\(instance, oneLaw, …\)/
+        /^error \[typesugar\] laws takes the instance to test, its laws and the options: laws\(instance, /
       ),
     ]);
   });
@@ -215,7 +216,7 @@ const other = sum;`);
     const { messages } = expand(
       `class C {\n  @laws(() => []) a = 1;\n  @(laws(() => [], {})) b = 1;\n}`
     );
-    expect(messages.filter((m) => m.includes("needs the instance"))).toEqual([]);
+    expect(messages.filter((m) => m.includes("takes the instance"))).toEqual([]);
     expect(runtime.laws(() => [], {})).toBeTypeOf("function");
   });
 });
