@@ -245,7 +245,7 @@ summon<Eq<Point>>().equals(new Point(1, 2), new Point(1, 2)); // true
 
 ### For Generics
 
-Not yet supported in 1.0: an instance that is itself generic (a
+Not supported yet: an instance that is itself generic (a
 `Show<A[]>` built from a `Show<A>`) cannot be declared. `@impl` on a function
 declaration is ignored with a warning, and `summon<Show<number[]>>()` then fails
 with TS9001. Write a concrete instance per element type (`Show<number[]>`) or
@@ -883,7 +883,7 @@ enum values stay the native ones (`c === Color.Green`).
 
 Keep to one instance per type per typeclass.
 
-> **Declarations are not checked in 1.0; call sites are.** Two instance
+> **Declarations are not checked yet; call sites are.** Two instance
 > declarations for the same (typeclass, type) pair both compile with no
 > diagnostic: the declaration-side diagnostics reserved for this (TS9050,
 > TS9051, TS9006) are defined but not emitted, and `CoherenceChecker` in

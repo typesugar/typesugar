@@ -1,7 +1,6 @@
 # Jest Setup
 
-**There is no working Jest integration in typesugar 1.0. Use [Vitest](./vitest.md)
-instead.**
+**typesugar has no working Jest integration yet. Use [Vitest](./vitest.md) instead.**
 
 Earlier versions of this page showed a ts-jest `astTransformers` config pointing at
 `@typesugar/transformer`. That config does not work: ts-jest requires an AST

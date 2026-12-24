@@ -161,7 +161,7 @@ The package ships one instance, for native validators:
 
 - `Kind<ValidatorF, User>` = `(x: unknown) => x is User` (`nativeSchema`)
 
-No Zod or Valibot instance ships with 1.0. To use one of those libraries, write
+typesugar has no Zod or Valibot instance yet. To use one of those libraries, write
 the instance yourself with `makeSchema` (see
 [Creating Custom Schema Instances](#creating-custom-schema-instances)) over your
 own type-level function, for example a `ZodF` where `Kind<ZodF, User>` =

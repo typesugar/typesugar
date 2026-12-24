@@ -445,7 +445,7 @@ error: [EFFECT020] Circular layer dependency detected
 
 ### Planned
 
-Error-handler completeness (EFFECT010, warning when `catchTag` handlers don't cover every error type), schema drift (EFFECT030, a schema out of sync with its type) and the other codes in the [table below](#diagnostics) are planned — not in 1.0. Their codes are reserved but the compiler does not report them.
+Error-handler completeness (EFFECT010, warning when `catchTag` handlers don't cover every error type), schema drift (EFFECT030, a schema out of sync with its type) and the other codes in the [table below](#diagnostics) are planned — not available yet. Their codes are reserved but the compiler does not report them.
 
 ---
 

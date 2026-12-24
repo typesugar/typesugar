@@ -328,14 +328,14 @@ const sum = chunkFoldable.foldLeft(Chunk.make(1, 2, 3), 0, (acc, x) => acc + x);
 | Option (Effect's) | Functor, Monad, MonadError              |
 | Either (Effect's) | Functor, Monad, MonadError              |
 
-## Planned: Track 2 — Fx Compile-Away (not in 1.0)
+## Planned: Track 2 — Fx Compile-Away (not available yet)
 
 The current implementation (Track 1) enhances Effect-TS ergonomics while keeping the Effect runtime.
 
 Track 2 (future) introduces `Fx<Value, Error, Requirements>` — a typed effect that compiles away entirely:
 
 ```typescript
-// Planned — not in 1.0
+// Planned — not available yet
 const program = fx<User, NotFound, UserRepo>(() => {
   const repo = summon<UserRepo>();
   return repo.findById(id);

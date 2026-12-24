@@ -489,7 +489,7 @@ export const TS9011: DiagnosticDescriptor = {
   messageTemplate:
     "derived<{typeclass}<{type}>>(): instances for generic types are not supported yet",
   explanation: `The type argument names a type parameter, so there is no concrete type to
-derive the instance for. typesugar 1.0 has no generic instances (one
+derive the instance for. typesugar has no generic instances yet (one
 \`Clone<Feature<G>>\` for every \`G\`), so \`derived<...>()\` takes a concrete type:
 
   \`export const cloneFeature = derived<Clone<Feature>>();\`               // Feature's defaults
@@ -1616,7 +1616,7 @@ export const TS9702: DiagnosticDescriptor = {
   category: DiagnosticCategory.ImportResolution,
   messageTemplate: "Operator `{operator}` on {type} is not rewritten in explicit mode",
   explanation: `Reserved: not emitted. It belonged to the "explicit" resolution mode,
-which 1.0 doesn't have (the config's resolution.mode is not read; see PEP-052).
+which typesugar doesn't have (the config's resolution.mode is not read; see PEP-052).
 
 An operator on a type with an instance is rewritten only in a file that
 activates the typeclass's operator syntax, e.g.
