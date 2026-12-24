@@ -3,7 +3,9 @@
  * contract block: both rebuild the declaration, and a rebuilt one has no JSDoc.
  * Each case compiles to what it does with the tag written as a decorator too.
  */
+import * as ts from "typescript";
 import { afterEach, describe, expect, it } from "vitest";
+import { defineAttributeMacro, globalRegistry } from "@typesugar/core";
 import { setCfgConfig } from "@typesugar/macros";
 import { transformCode } from "../src/pipeline.js";
 
@@ -177,6 +179,17 @@ import { pure } from "@typesugar/type-system";
 ${tag}\n@testCases([{ n: 1 }, { n: 2 }])\nexport function adds(n: number) { ${CONTRACT} n + 1; }\n`);
   expect(messages).toEqual([]);
   expect(code.match(/it\("adds .*?Precondition failed: n >= 0/g)).toHaveLength(2);
+});
+
+it("a macro that leaves no function has no contract to check", () => {
+  const name = "asNumber";
+  const expand = () => ts.factory.createExpressionStatement(ts.factory.createNumericLiteral(1));
+  globalRegistry.register(defineAttributeMacro({ name, validTargets: ["function"], expand }));
+  const { code, messages } = transform(
+    `${IMPORTS}declare const asNumber: any;\n@asNumber\nexport function f(n: number) { ${CONTRACT} return n; }\n`
+  );
+  expect(messages).toEqual([]);
+  expect(code.trim()).toMatch(/ 1;$/);
 });
 
 describe("the labels of a contract", () => {
