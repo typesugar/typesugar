@@ -219,7 +219,7 @@ export {
   booleanLiteralValue,
   hasUnknownKeys,
   isComputedReadonly,
-  isMappedProperty,
+  mappedTypeSource,
   isErrorType,
   isInstantiable,
   isMissingMarker,

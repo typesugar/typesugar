@@ -161,7 +161,7 @@ export function impure(x: Odd[]): Odd[] { ensures: { [...result].every((s) => s.
 
   /** Mapped types whose keys are known, and not. */
   const KEYS = `import { is } from "@typesugar/validate";
-type Named<T> = { [K in "a" | "b" as \`x\${K}\`]: T };
+type Named<T> = { [K in "a" as \`x\${K}\`]: T };
 type Getters<T> = { [K in keyof T as K extends \`_\${infer R}\` ? R : Exclude<K, "gone">]: T[K] };
 export const named = is<Named<string>>();
 export const getters = is<Getters<{ _a: string; b: number; gone: 1 }>>();
@@ -175,6 +175,12 @@ type Nest<S extends string> = { [K in "a" | "b" as keyof { [P in K as \`\${P}_\$
 type Fn<S> = { [K in "a" | "b" as (() => S) extends () => string ? K : never]: string };
 type Shape<S> = { [P in "a"]: S };
 type ByShape<S> = { [K in "a" | "b" as Shape<S> extends { a: string } ? K : never]: string };
+type Bound<S extends string> = { [K in "a" | "b" as (<T extends S>(x: T) => void) extends (x: "q") => void ? K : never]: string };
+type Inferred<S> = { [K in "a" | "b" as [K] extends [infer X extends S] ? X & string : never]: string };
+type This<S> = { [K in "a" | "b" as ((this: S) => void) extends (this: string) => void ? K : never]: string };
+export const bound = <S extends string>(x: unknown) => is<Bound<S>>()(x);
+export const inferred = <S extends string>(x: unknown) => is<Inferred<S>>()(x);
+export const thisOf = <S extends string>(x: unknown) => is<This<S>>()(x);
 export const nested = <S extends string>(x: unknown) => is<Nest<S>>()(x);
 export const returned = <S,>(x: unknown) => is<Fn<S>>()(x);
 export const shaped = <S,>(x: unknown) => is<ByShape<S>>()(x);
@@ -206,6 +212,36 @@ export const x = (4).doubled();
 export interface Leaf { v: number; kids: Leaf[]; at?: Date }
 export interface Tree { l: Leaf; m: Map<string, Leaf>; r?: Tree }
 export const cloneTree = derived<Clone<Tree>>();
+`;
+
+  /** Fields that TypeScript 7 has in another order. */
+  const FIELDS = `import "typesugar/required";
+import { derived, type Hash, type Ord } from "typesugar";
+import { fieldNames } from "@typesugar/macros";
+interface HasName { surname: string; given: string }
+interface HasAge { years: number; id: number; months: number }
+interface Person extends HasName, HasAge { own: number }
+interface Flagged<T extends string> extends Record<T, boolean> { kind: number }
+interface Generic<T> { v: T; id: number; b: T; a: T }
+interface Sub<T> extends Omit<Generic<T>, "id"> { own: T }
+class Point { z = 1; hidden = 2; constructor(public y: number, public x: number) {} w = 3 }
+type Prettify<T> = { [K in keyof T]: T[K] } & {};
+type Lists<T> = { [K in keyof T]: Array<T[K]> };
+type Axis = "y" | "x";
+enum Color { Red = "r", Green = "g", Blue = "b" }
+export const names = [
+  fieldNames<Partial<HasName & HasAge>>(), fieldNames<Prettify<HasAge & HasName>>(),
+  fieldNames<Readonly<Person>>(), fieldNames<Omit<Person, "id">>(), fieldNames<Lists<Person>>(),
+  fieldNames<Omit<Person, "id"> & Pick<Person, "months" | "given">>(),
+  fieldNames<{ [K in keyof Person]: boolean }>(), fieldNames<{ [K in keyof HasAge as \`get_\${K}\`]: 1 }>(),
+  fieldNames<Omit<Sub<string>, "own">>(), fieldNames<Omit<Point, "hidden">>(),
+  fieldNames<Record<Axis, 1>>(), fieldNames<Partial<Record<Axis, 1>>>(),
+  fieldNames<Record<Color, 1>>(), fieldNames<Flagged<Axis>>(),
+  fieldNames<Omit<{ kind: 1; q: 1; p: 1 } | { kind: 2; q: 2; p: 2 }, "kind">>(),
+];
+export const hash = derived<Hash<{ [K in keyof HasAge as K extends "id" ? "key" : K]: HasAge[K] }>>();
+export const ord = derived<Ord<Record<Color, number>>>();
+export const order = derived<Ord<Prettify<Omit<Person, "id"> & { top: string }>>>();
 `;
 
   /** Unions whose members TypeScript 7 has in another order, and types without end. */
@@ -254,6 +290,7 @@ interface B { t: U }
         "printed.ts": PRINTED,
         "printed-lib.ts": PRINTED_LIB,
         "default.ts": DEFAULT,
+        "fields.ts": FIELDS,
       }),
       8,
     ],
@@ -468,8 +505,12 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
   it("knows what the names in a printed type stand for", () => {
     const shadowed = "class L { inner = 1 }";
     const { program, checker, failures, file } = open({
-      "x.ts": "export interface Foo { foreign: 1 }",
-      "main.ts": `import type { Foo as FF } from "./x";
+      "x.ts": `export interface Foo { foreign: 1 }
+type Maybe<T> = T | null;
+export function far(): Maybe<Foo> | "gone" { return null; }`,
+      "main.ts": `import { far, type Foo as FF } from "./x";
+type Maybe<T> = T | 0;
+function find(): Maybe<L> | "gone" { return 0; }
 export class L { outer = 1 }
 export interface Foo { local: 1 }
 export function index() { ${shadowed} return {} as { [k: string]: L }; }
@@ -479,17 +520,21 @@ export function mapped<T>() { ${shadowed} return {} as { [K in keyof T]: L }; }
 export function plain() { ${shadowed} return { a: new L() }; }
 export function outer() { return { a: new L() }; }
 export function both(): { a: Foo; b: FF } { return null!; }
+export function called() { return { near: () => find(), far: () => far(), same: far }; }
 `,
     });
     const nameable = (c: ts.TypeChecker) =>
-      file.statements.filter(ts.isFunctionDeclaration).map((declaration) => {
-        const type = c.getReturnTypeOfSignature(c.getSignatureFromDeclaration(declaration)!);
-        const node = c.typeToTypeNode(type, file, ts.NodeBuilderFlags.NoTruncation)!;
-        return [declaration.name!.text, isTypeNodeNameableAt(c, node, file)];
-      });
+      file.statements
+        .filter(ts.isFunctionDeclaration)
+        .slice(1)
+        .map((declaration) => {
+          const type = c.getReturnTypeOfSignature(c.getSignatureFromDeclaration(declaration)!);
+          const node = c.typeToTypeNode(type, file, ts.NodeBuilderFlags.NoTruncation)!;
+          return [declaration.name!.text, isTypeNodeNameableAt(c, node, file)];
+        });
     expect(Object.fromEntries(nameable(checker))).toEqual({
       ...{ index: false, guard: false, own: false, mapped: false, plain: false },
-      ...{ outer: true, both: true },
+      ...{ outer: true, both: true, called: true },
     });
     expect(nameable(checker)).toEqual(nameable(program.getTypeChecker()));
     expect(failures.first).toBeUndefined();

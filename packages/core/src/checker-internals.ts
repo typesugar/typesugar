@@ -61,12 +61,6 @@ export function isComputedReadonly(property: ts.Symbol): boolean {
   return (checkFlagsOf(property) & CHECK_FLAGS_READONLY) !== 0;
 }
 
-/** Was `property` made by a mapped type (`Omit`, `Record`)? The checker then has them in the order of its keys. */
-export function isMappedProperty(property: ts.Symbol): boolean {
-  const CHECK_FLAGS_MAPPED = 1 << 18;
-  return (checkFlagsOf(property) & CHECK_FLAGS_MAPPED) !== 0;
-}
-
 function checkFlagsOf(symbol: ts.Symbol): number {
   if (!(symbol.flags & ts.SymbolFlags.Transient)) return 0;
   return (symbol as { links?: { checkFlags?: number } }).links?.checkFlags ?? 0;
@@ -78,6 +72,17 @@ export function mappedTypeConstraint(type: ts.Type): ts.Type | undefined {
   // The checker stores it when it resolves the members.
   type.getProperties();
   return (type as { constraintType?: ts.Type }).constraintType;
+}
+
+/**
+ * The type whose fields a mapped type goes over: `T` in `{ [K in keyof T]: … }` and in
+ * `Pick<T, K>`, which `Omit` is made with. Undefined for one over other keys, like `Record`.
+ */
+export function mappedTypeSource(type: ts.Type): ts.Type | undefined {
+  if (!isMappedType(type)) return undefined;
+  type.getProperties(); // As above.
+  const { modifiersType } = type as { modifiersType?: ts.Type };
+  return modifiersType && !(modifiersType.flags & ts.TypeFlags.Unknown) ? modifiersType : undefined;
 }
 
 /**
@@ -115,23 +120,37 @@ function usesParameter(
   type: ts.Type,
   except: ts.Type | undefined
 ): boolean {
-  const own = new Set<ts.Type | undefined>([except]);
+  // By symbol: a type parameter's own constraint can have another type for the same one.
+  const own = new Set<ts.Symbol | undefined>([except?.symbol]);
   const seen = new Set<ts.Type>();
+  /** What `parameter` extends and its default, as declared. */
+  const usesInDeclaration = (parameter: ts.Type): boolean =>
+    (parameter.symbol?.declarations ?? []).some(
+      (d) =>
+        ts.isTypeParameterDeclaration(d) &&
+        [d.constraint, d.default].some((node) => node && uses(checker.getTypeFromTypeNode(node)))
+    );
   const usesIn = (signature: ts.Signature): boolean => {
-    signature.typeParameters?.forEach((p) => own.add(p));
+    signature.typeParameters?.forEach((p) => own.add(p.symbol));
+    const { thisParameter } = signature as { thisParameter?: ts.Symbol };
     return (
-      signature.parameters.some((p) => uses(checker.getTypeOfSymbol(p))) ||
+      (signature.typeParameters ?? []).some(usesInDeclaration) ||
+      [...(thisParameter ? [thisParameter] : []), ...signature.parameters].some((p) =>
+        uses(checker.getTypeOfSymbol(p))
+      ) ||
       uses(checker.getTypePredicateOfSignature(signature)?.type) ||
       uses(signature.getReturnType())
     );
   };
   const uses = (type: ts.Type | undefined): boolean => {
-    if (!type || own.has(type) || seen.has(type)) return false;
+    if (!type || seen.has(type)) return false;
     if (seen.size > 1000) return true; // It may have no end.
     seen.add(type);
     const { flags } = type;
     if (flags & ts.TypeFlags.TypeParameter) {
-      return !type.symbol?.declarations?.some((d) => ts.isInferTypeNode(d.parent));
+      if (type.symbol && own.has(type.symbol)) return false;
+      const isInferred = type.symbol?.declarations?.some((d) => ts.isInferTypeNode(d.parent));
+      return !isInferred || usesInDeclaration(type);
     }
     if (type.isUnionOrIntersection()) return type.types.some(uses);
     if (flags & ts.TypeFlags.TemplateLiteral)
@@ -162,7 +181,7 @@ function usesParameter(
         nameType?: ts.Type;
         templateType?: ts.Type;
       };
-      own.add(mapped.typeParameter);
+      own.add(mapped.typeParameter?.symbol);
       return [mapped.constraintType, mapped.nameType, mapped.templateType].some(uses);
     }
     return (

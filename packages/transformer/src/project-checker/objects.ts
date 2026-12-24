@@ -11,6 +11,7 @@
 import * as ts from "typescript";
 import type { Api, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import type { Failures } from "./failure.js";
+import { sourceOfMapped, type MappedType } from "./mapped-source.js";
 import type { Nodes } from "./nodes.js";
 import type { Questions } from "./questions.js";
 
@@ -225,6 +226,14 @@ class ProjectType {
   }
   get templateType(): ts.Type | undefined {
     return this.isMapped ? this.fetchType("getTemplateType") : undefined;
+  }
+
+  /** What a mapped type goes over the fields of. */
+  get modifiersType(): ts.Type | undefined {
+    const source = this.isMapped
+      ? sourceOfMapped(this as unknown as MappedType, this.checker)
+      : undefined;
+    return keep(this, "modifiersType", source);
   }
 
   getApparentProperties(): ts.Symbol[] {

@@ -113,9 +113,9 @@ export default defineConfig({ checker: "project" });
   because each question goes to another process: about 10–60% more CPU for a whole check of a project
   with many macros, and up to twice the time.
 - **TypeScript 7 lists the members of some unions in another order,** in its own errors too. So can
-  text that a macro makes of a type: a validation message, the `type` in `typeInfo<T>()`, the missing
-  cases of a `match`. A derived `Hash` can differ for a `Record` whose keys are written in place, as in
-  `Record<"y" | "x", number>`.
+  an inferred type in a declaration, and text that a macro makes of a type: a validation message,
+  the `type` in `typeInfo<T>()`, the missing cases of a `match`. A derived `Hash` can differ for a type whose fields no declaration puts in an
+  order, such as `Record<"y" | "x", number>`.
 - **A declaration can keep a type as you wrote it** where TypeScript 6 works it out: `(...a: Parameters<typeof load>)`
   stays, instead of `(id: number)`. It means the same.
 - **It applies to `typesugar build`, `check` and `expand`.** `watch`, bundler plugins, the Node

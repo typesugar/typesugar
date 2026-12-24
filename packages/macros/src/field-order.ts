@@ -1,11 +1,14 @@
 /**
  * The order a type's fields are written in. The checker has the fields of a mapped type
- * (`Omit<User, "id">`, `Record<Key, number>`) in the order it first met their names, anywhere
- * in the program, which a derived `Ord` must not depend on.
+ * (`Omit<User, "id">`, `Record<Key, number>`) in an order that depends on where in the
+ * program it first met their names, which a derived `Ord` must not.
+ *
+ * Read from the types and their declarations, never from where a declaration is: that
+ * changes with an import somewhere else.
  */
 
 import * as ts from "typescript";
-import { isMappedProperty, mappedTypeConstraint } from "@typesugar/core";
+import { mappedTypeConstraint, mappedTypeSource } from "@typesugar/core";
 import { unionMembers, unwrittenMembers } from "./union-members.js";
 
 export interface FieldOrder {
@@ -15,84 +18,107 @@ export interface FieldOrder {
   readonly unwritten: readonly ts.Symbol[];
 }
 
-export function fieldsAsWritten(program: ts.Program, type: ts.Type): FieldOrder {
-  const fields = type.getProperties();
-  const made = fields.filter(isMappedProperty);
-  if (made.length < 2) return { fields, unwritten: [] };
-  const checker = program.getTypeChecker();
+export function fieldsAsWritten(checker: ts.TypeChecker, type: ts.Type): FieldOrder {
+  const groups = groupsOf(checker, type);
+  return { fields: groups.flat(), unwritten: groups.filter((g) => g.length > 1).flat() };
+}
 
-  const place = new Map<ts.Symbol, number>();
-  const put = (symbol: ts.Symbol | undefined) => {
-    if (symbol && !place.has(symbol)) place.set(symbol, place.size);
+/** Fields in order. Those of one group have no order among themselves. */
+type Groups = readonly (readonly ts.Symbol[])[];
+
+/** By type, which belongs to one checker. */
+const known = new WeakMap<ts.Type, Groups>();
+
+function groupsOf(checker: ts.TypeChecker, type: ts.Type): Groups {
+  let groups = known.get(type);
+  if (!groups) {
+    const fields = type.getProperties();
+    const asGiven = fields.map((f) => [f]);
+    known.set(type, asGiven); // For a type that is made of itself.
+    groups = fields.length < 2 ? asGiven : (placeFields(checker, type, fields) ?? asGiven);
+    known.set(type, groups);
+  }
+  return groups;
+}
+
+/** Undefined where the checker has them as they are written. */
+function placeFields(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  fields: readonly ts.Symbol[]
+): Groups | undefined {
+  const byName = new Map(fields.map((f) => [f.escapedName, f]));
+  const named = (field: ts.Symbol): readonly ts.Symbol[] => {
+    const own = byName.get(field.escapedName);
+    return own ? [own] : [];
   };
-  // An intersection has the fields of each part in turn, an interface those of each base.
-  const parts = type.isIntersection() ? type.types : basesOf(checker, type);
-  let unwritten: readonly ts.Symbol[] = [];
-  if (parts.length > 0) {
-    const orders = parts.map((part) => fieldsAsWritten(program, part));
-    const own = (field: ts.Symbol) => type.getProperty(field.name);
-    for (const field of orders.flatMap((o) => o.fields)) put(own(field));
-    unwritten = orders
-      .flatMap((o) => o.unwritten.flatMap((field) => own(field) ?? []))
-      .filter(isMappedProperty); // The type may declare one of them itself.
-  } else {
-    inDeclaredOrder(
-      program,
-      made.filter((f) => f.declarations?.length)
-    ).forEach(put);
-    const undeclared = made.filter((f) => !f.declarations?.length);
-    const keys = undeclared.length > 0 ? mappedTypeConstraint(type) : undefined;
-    if (keys?.isUnion() && unwrittenMembers(checker, keys).length === 0) {
+  const placed = new Set<ts.Symbol>();
+  const groups: ts.Symbol[][] = [];
+  const put = (group: readonly ts.Symbol[]) => {
+    const next = [...new Set(group)].filter((f) => !placed.has(f));
+    next.forEach((f) => placed.add(f));
+    if (next.length > 0) groups.push(next);
+  };
+  const rest = () => fields.filter((f) => !placed.has(f));
+
+  if (type.isUnion()) {
+    // The fields that all members have: in an order if the members agree on it.
+    const orders = type.types.map((t) => groupsOf(checker, t).map((g) => g.flatMap(named)));
+    const [first, ...others] = orders.map((o) => o.filter((g) => g.length > 0));
+    const text = (order: Groups) => JSON.stringify(order.map((g) => g.map((f) => f.escapedName)));
+    if (others.every((o) => text(o) === text(first))) first.forEach(put);
+    put(rest());
+    return groups;
+  }
+  if (type.isIntersection()) {
+    for (const part of type.types) groupsOf(checker, part).forEach((g) => put(g.flatMap(named)));
+    rest().forEach((f) => put([f]));
+    return groups;
+  }
+
+  const keys = mappedTypeConstraint(type);
+  if (keys) {
+    const source = mappedTypeSource(type);
+    if (source) {
+      const renames = type.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && d.nameType);
+      const made = renames ? madeFrom(checker, fields) : named;
+      for (const group of groupsOf(checker, source)) put(group.flatMap(made));
+    } else if (keys.isUnion()) {
+      const unwritten = new Set(unwrittenMembers(checker, keys));
       for (const key of unionMembers(checker, keys)) {
-        if (key.isStringLiteral() || key.isNumberLiteral()) {
-          put(undeclared.find((f) => f.name === String(key.value)));
-        }
+        if (unwritten.has(key) || !(key.isStringLiteral() || key.isNumberLiteral())) continue;
+        put(fields.filter((f) => f.name === String(key.value)));
       }
     }
-    unwritten = undeclared.filter((f) => !place.has(f));
-    if (unwritten.length < 2) unwritten = [];
-    undeclared.forEach(put);
+    put(rest());
+    return groups;
   }
 
-  const inOrder = [...made].sort(
-    (a, b) => (place.get(a) ?? place.size) - (place.get(b) ?? place.size)
+  // An interface or class has its own fields, then those of each base.
+  const declared = (type as ts.TypeReference).target ?? type;
+  const bases = declared.isClassOrInterface() ? checker.getBaseTypes(declared) : [];
+  if (bases.length === 0) return undefined;
+  const inherited = bases.map((base) =>
+    groupsOf(checker, base).map((group) =>
+      group.flatMap((f) => named(f).filter((own) => own.declarations?.[0] === f.declarations?.[0]))
+    )
   );
-  let next = 0;
-  return { fields: fields.map((f) => (isMappedProperty(f) ? inOrder[next++] : f)), unwritten };
+  const all = new Set(inherited.flat(2));
+  for (const field of fields) if (!all.has(field)) put([field]);
+  inherited.flat().forEach(put);
+  return groups;
 }
 
-function basesOf(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
-  const { target } = type as ts.TypeReference;
-  const declared = target ?? type;
-  return declared.isClassOrInterface() ? checker.getBaseTypes(declared) : [];
-}
-
-/** `fields` as the type that declares them all has them, else by where they are declared. */
-function inDeclaredOrder(program: ts.Program, fields: readonly ts.Symbol[]): readonly ts.Symbol[] {
-  const checker = program.getTypeChecker();
-  const owners = new Set(fields.flatMap((f) => f.declarations!.map((d) => d.parent)));
-  for (const owner of owners) {
-    if (!ts.isInterfaceDeclaration(owner) && !ts.isClassLike(owner) && !ts.isTypeLiteralNode(owner))
-      continue;
-    const declared = fieldsAsWritten(program, checker.getTypeAtLocation(owner)).fields;
-    const at = new Map(
-      fields.map((f) => [
-        f,
-        declared.findIndex((p) => p.declarations?.some((d) => f.declarations!.includes(d))),
-      ])
-    );
-    if (![...at.values()].includes(-1)) {
-      return [...fields].sort((a, b) => at.get(a)! - at.get(b)!);
+/** For a mapped type with an `as` clause: the fields that a field of its source became. */
+function madeFrom(
+  checker: ts.TypeChecker,
+  fields: readonly ts.Symbol[]
+): (source: ts.Symbol) => readonly ts.Symbol[] {
+  const byRoot = new Map<ts.Symbol, ts.Symbol[]>();
+  for (const field of fields) {
+    for (const root of checker.getRootSymbols(field)) {
+      byRoot.set(root, [...(byRoot.get(root) ?? []), field]);
     }
   }
-  const files = new Map(program.getSourceFiles().map((file, i) => [file, i]));
-  const placeOf = (field: ts.Symbol): [number, number] => {
-    const [declaration] = field.declarations!;
-    return [files.get(declaration.getSourceFile()) ?? files.size, declaration.pos];
-  };
-  return [...fields].sort((a, b) => {
-    const [fileA, posA] = placeOf(a);
-    const [fileB, posB] = placeOf(b);
-    return fileA - fileB || posA - posB;
-  });
+  return (source) => checker.getRootSymbols(source).flatMap((root) => byRoot.get(root) ?? []);
 }

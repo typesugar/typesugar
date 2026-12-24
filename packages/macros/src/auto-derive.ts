@@ -1188,7 +1188,7 @@ function dataProperties(
 ): DataProperty[] {
   const checker = ctx.typeChecker;
   const out: DataProperty[] = [];
-  for (const prop of fieldsAsWritten(ctx.program, type).fields) {
+  for (const prop of fieldsAsWritten(ctx.typeChecker, type).fields) {
     if (!unnamed && unnamedProperty(prop)) continue;
     const propType = checker.getTypeOfSymbolAtLocation(
       prop,
@@ -2154,13 +2154,13 @@ function variantFields(ctx: MacroContext, vt: ts.Type, discriminant: string): Da
 
 /** Ord compares field by field, so it refuses a type whose fields no declaration puts in an order. */
 function refuseUnwrittenOrder(ctx: MacroContext, type: ts.Type): void {
-  const { unwritten } = fieldsAsWritten(ctx.program, type);
+  const { unwritten } = fieldsAsWritten(ctx.typeChecker, type);
   if (unwritten.length === 0) return;
   throw new DerivationRefused(
     `Ord compares fields in the order they are written, and no declaration writes one for ` +
       `${unwritten.map((f) => f.name).join(", ")} of ${ctx.typeChecker.typeToString(type)}. ` +
-      `Declare the fields in an interface, or give the union of their names a name of its own ` +
-      `(\`type Key = "a" | "b"\`).`
+      `Declare the fields in an interface, or list their names in a type of its own ` +
+      `(\`type Key = "a" | "b"\`) and use that.`
   );
 }
 
