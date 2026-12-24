@@ -114,8 +114,11 @@ export default defineConfig({ checker: "project" });
   with many macros, and up to twice the time.
 - **TypeScript 7 lists the members of some unions in another order,** in its own errors too. So can
   an inferred type in a declaration, and text that a macro makes of a type: a validation message,
-  the `type` in `typeInfo<T>()`, the missing cases of a `match`. A derived `Hash` can differ for a type whose fields no declaration puts in an
-  order, such as `Record<"y" | "x", number>`.
+  the `type` in `typeInfo<T>()`, the missing cases of a `match`. A derived `Hash` can
+  differ for a type whose fields no declaration puts in an order, such as `Record<"y" | "x", number>`,
+  or whose order TypeScript 7 doesn't show, such as a generic `{ [K in keyof (A & B)]: … }`. A derived
+  `Ord` refuses both. `fieldNames<typeof ns>()` of an imported module has its functions where they are
+  written, where TypeScript 6 has them first.
 - **A declaration can keep a type as you wrote it** where TypeScript 6 works it out: `(...a: Parameters<typeof load>)`
   stays, instead of `(id: number)`. It means the same.
 - **It applies to `typesugar build`, `check` and `expand`.** `watch`, bundler plugins, the Node

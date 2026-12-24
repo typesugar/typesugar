@@ -32,7 +32,24 @@ const LEVELS = ["low", "mid", "high"] as const;
 type Level = (typeof LEVELS)[number];
 interface Totals extends Record<Color, number> { label: string }
 interface Tree { value: number; kids: Partial<Tree>; name: string }
+const defaults = { retries: 1, label: "a" };
+const config = { ...defaults, priority: 1, ...{ late: 1, label: "b" }, last: 1 };
+const { priority, ...others } = config;
+const optional = (c: boolean) => ({ id: 1, ...(c ? { score: 1, extra: 1 } : {}), rank: 1 });
+const nullable = (c: boolean) => ({ id: 1, ...(c && { score: 1, extra: 1 }), rank: 1 });
+type Zeroed<T, K extends keyof T> = { [P in K]: number };
+type Both<A, B> = { [K in keyof (A & B)]: number };
+type Keys<T> = keyof T;
+type Via<T> = { [K in Keys<T>]: number };
+type ByAge = Pick<Person, "age"> & Person;
 export interface Types {
+  [\`retries label priority late last\`]: [typeof config, Readonly<typeof config>];
+  [\`retries label late last\`]: [typeof others];
+  [\`id score extra rank\`]: [
+    Required<ReturnType<typeof optional>>, Required<ReturnType<typeof nullable>>,
+  ];
+  [\`age id surname given\`]: [ByAge, Zeroed<ByAge, keyof Person>, Via<ByAge>];
+  [\`more id surname given age\`]: [Both<{ more: 1 }, Person>];
   [\`surname given years id months\`]: [
     NameAge, Partial<HasName & HasAge>, Readonly<NameAge>, Prettify<HasName & HasAge>, Flags<NameAge>,
   ];

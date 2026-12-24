@@ -131,7 +131,7 @@ summon<Ord<Version>>().compare(v1, v2); // -1 (less than)
 v1 < v2; // true (operator overloading)
 ```
 
-`Ord` compares fields in the order they are written. `Omit`, `Pick` and `{ [K in keyof User]: … }` have those of `User`, and `Record` that of its keys, if they are an enum or a union with a name (`type Axis = "y" | "x"`). `Record<"y" | "x", number>` and `Record<keyof User, number>` have no order, because TypeScript doesn't keep that of a union without a name, so `Ord` refuses them: name the keys, or declare the fields in an interface.
+`Ord` compares fields in the order they are written. `Omit`, `Pick` and `{ [K in keyof User]: … }` have those of `User`, and `Record` that of its keys, if they are an enum or a union with a name (`type Axis = "y" | "x"`). `Record<"y" | "x", number>` and `Record<keyof User, number>` have no order, because TypeScript doesn't keep that of a union without a name, so `Ord` refuses them: name the keys, or declare the fields in an interface. The type of `{ ...defaults, priority: 1 }` starts with the fields of `defaults`.
 
 `undefined` (or an absent field) comes first, then `null`, then the values. An array field is compared element by element, and then by length: `[9]` is less than `[10]`, and `[1]` less than `[1, 2]`.
 

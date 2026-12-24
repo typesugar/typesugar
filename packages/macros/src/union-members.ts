@@ -108,7 +108,7 @@ function writtenOf(
 /** What the declaration of the alias that `type` was made by says. */
 function writtenAs(checker: ts.TypeChecker, type: ts.Type, scope: Scope): readonly Written[] {
   if (!type.isUnion()) return [{ type, tags: stringLiterals(checker, type, scope) }];
-  const { symbol } = type as { symbol?: ts.Symbol };
+  const symbol: ts.Symbol | undefined = type.symbol; // An enum's union has one.
   if (symbol && symbol.flags & ts.SymbolFlags.Enum) {
     const declared: readonly ts.Declaration[] = (symbol.declarations ?? [])
       .filter(ts.isEnumDeclaration)

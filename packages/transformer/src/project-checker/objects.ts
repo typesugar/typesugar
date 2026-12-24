@@ -228,8 +228,8 @@ class ProjectType {
     return this.isMapped ? this.fetchType("getTemplateType") : undefined;
   }
 
-  /** What a mapped type goes over the fields of. */
-  get modifiersType(): ts.Type | undefined {
+  /** What a mapped type goes over the fields of; null where that can't be told. */
+  get modifiersType(): ts.Type | null | undefined {
     const source = this.isMapped
       ? sourceOfMapped(this as unknown as MappedType, this.checker)
       : undefined;

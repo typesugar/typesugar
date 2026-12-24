@@ -76,13 +76,14 @@ export function mappedTypeConstraint(type: ts.Type): ts.Type | undefined {
 
 /**
  * The type whose fields a mapped type goes over: `T` in `{ [K in keyof T]: … }` and in
- * `Pick<T, K>`, which `Omit` is made with. Undefined for one over other keys, like `Record`.
+ * `Pick<T, K>`, which `Omit` is made with. Undefined for one over other keys, like `Record`,
+ * and null where the checker can't say which type it is.
  */
-export function mappedTypeSource(type: ts.Type): ts.Type | undefined {
+export function mappedTypeSource(type: ts.Type): ts.Type | null | undefined {
   if (!isMappedType(type)) return undefined;
   type.getProperties(); // As above.
-  const { modifiersType } = type as { modifiersType?: ts.Type };
-  return modifiersType && !(modifiersType.flags & ts.TypeFlags.Unknown) ? modifiersType : undefined;
+  const { modifiersType } = type as { modifiersType?: ts.Type | null };
+  return modifiersType && modifiersType.flags & ts.TypeFlags.Unknown ? undefined : modifiersType;
 }
 
 /**

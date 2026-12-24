@@ -229,6 +229,25 @@ type Prettify<T> = { [K in keyof T]: T[K] } & {};
 type Lists<T> = { [K in keyof T]: Array<T[K]> };
 type Axis = "y" | "x";
 enum Color { Red = "r", Green = "g", Blue = "b" }
+type ByMonths = Pick<HasAge, "months"> & HasAge;
+type Zeroed<T, K extends keyof T> = { [P in K]: number };
+type Through<T, U> = (Zeroed<T, keyof T>);
+type Keys<T> = keyof T;
+type Via<T> = { [K in Keys<T>]: number };
+type Hidden = Zeroed<ByMonths, "id" | "months" | "years">;
+type Deep = Through<ByMonths, 1>;
+type Concrete = { [K in keyof (HasName & ByMonths)]: number };
+const defaults = { retries: 1, label: "a" };
+const config = { ...defaults, priority: 1, ...{ late: 1, label: "b" }, last: 1 };
+const { priority, ...others } = config;
+const made = (c: boolean) => ({ id: 1, ...(c ? { score: 1 } : {}), rank: 1 });
+type Made = Required<ReturnType<typeof made>>;
+export const madeOrder = derived<Ord<Made>>();
+export const sources = [
+  fieldNames<Hidden>(), fieldNames<Deep>(), fieldNames<Via<ByMonths>>(), fieldNames<Concrete>(),
+  fieldNames<Zeroed<ByMonths, "id" | "months">>(), fieldNames<typeof config>(), fieldNames<typeof others>(), fieldNames<Made>(),
+];
+export const configured = derived<Ord<typeof config>>();
 export const names = [
   fieldNames<Partial<HasName & HasAge>>(), fieldNames<Prettify<HasAge & HasName>>(),
   fieldNames<Readonly<Person>>(), fieldNames<Omit<Person, "id">>(), fieldNames<Lists<Person>>(),

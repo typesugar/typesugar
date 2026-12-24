@@ -4,6 +4,7 @@
  */
 
 import * as ts from "typescript";
+import { isInstantiable } from "@typesugar/core";
 
 export interface MappedType extends ts.ObjectType {
   readonly typeParameter?: ts.Type;
@@ -11,22 +12,30 @@ export interface MappedType extends ts.ObjectType {
   readonly templateType?: ts.Type;
 }
 
-/** Undefined for a mapped type over other keys, and where nothing says what `T` stands for. */
-export function sourceOfMapped(type: MappedType, checker: ts.TypeChecker): ts.Type | undefined {
+/**
+ * Undefined for a mapped type over other keys, like `Record`, and null for one that goes over
+ * a type's fields where nothing says for certain which type that is.
+ */
+export function sourceOfMapped(
+  type: MappedType,
+  checker: ts.TypeChecker
+): ts.Type | null | undefined {
   const declaration = type.symbol?.declarations?.find(ts.isMappedTypeNode);
-  const written = declaration && keyofOperand(declaration.typeParameter.constraint, checker);
-  if (!written) return undefined;
+  if (!declaration) return undefined;
+  const written = keyofOperand(declaration.typeParameter.constraint, checker);
+  if (!written) return written;
   const { constraintType, templateType, typeParameter } = type;
   if (constraintType && constraintType.flags & ts.TypeFlags.Index) {
     return (constraintType as ts.IndexType).type;
   }
+  if (!written.usesParameter) return written.type;
 
   // `T[K]`, with what `T` stands for in it.
   const field = declaration.type;
   if (
     field &&
     ts.isIndexedAccessTypeNode(field) &&
-    checker.getTypeFromTypeNode(field.objectType) === written
+    checker.getTypeFromTypeNode(field.objectType) === written.type
   ) {
     const parts = templateType?.isUnion() ? templateType.types : [templateType];
     for (const part of parts) {
@@ -35,35 +44,75 @@ export function sourceOfMapped(type: MappedType, checker: ts.TypeChecker): ts.Ty
       if (indexType.symbol === typeParameter?.symbol) return objectType;
     }
   }
-  if (!(written.flags & ts.TypeFlags.TypeParameter)) return written;
-
-  // An argument of the alias the type was made by.
-  const alias = type.aliasSymbol?.declarations?.find(ts.isTypeAliasDeclaration);
-  const at = alias?.typeParameters?.findIndex((p) => checker.getTypeAtLocation(p) === written);
-  const argument = at === undefined ? undefined : type.aliasTypeArguments?.[at];
-  if (argument) return argument;
-
-  // The one interface or object type that declares every field.
-  const fields = type.getProperties();
-  const owner = fields[0]?.declarations?.[0].parent;
-  const isWhole = fields.every((f) => f.declarations?.some((d) => d.parent === owner));
-  const hasFields =
-    owner &&
-    (ts.isInterfaceDeclaration(owner) || ts.isClassLike(owner) || ts.isTypeLiteralNode(owner));
-  return hasFields && isWhole ? checker.getTypeAtLocation(owner) : undefined;
+  return argumentFor(written.type, type, declaration, checker) ?? null;
 }
 
-/** `T` in `keyof T`, or in `K` where it is declared as `K extends keyof T`. */
-function keyofOperand(keys: ts.TypeNode | undefined, checker: ts.TypeChecker): ts.Type | undefined {
+/** What the alias that `type` was made by, or one that this alias stands for, was given for `parameter`. */
+function argumentFor(
+  parameter: ts.Type,
+  type: ts.Type,
+  declaration: ts.MappedTypeNode,
+  checker: ts.TypeChecker
+): ts.Type | undefined {
+  let alias = type.aliasSymbol?.declarations?.find(ts.isTypeAliasDeclaration);
+  let given: readonly (ts.Type | undefined)[] = type.aliasTypeArguments ?? [];
+  const seen = new Set<ts.Node>();
+  while (alias && !seen.has(alias)) {
+    seen.add(alias);
+    const parameters = alias.typeParameters?.map((p) => checker.getTypeAtLocation(p)) ?? [];
+    let body = alias.type;
+    while (ts.isParenthesizedTypeNode(body)) body = body.type;
+    if (body === declaration) return given[parameters.indexOf(parameter)];
+    if (!ts.isTypeReferenceNode(body)) return undefined;
+    const before = given;
+    given = (body.typeArguments ?? []).map((node) => {
+      const at = parameters.indexOf(checker.getTypeFromTypeNode(node));
+      if (at >= 0) return before[at];
+      return mentionsParameter(node, checker) ? undefined : checker.getTypeFromTypeNode(node);
+    });
+    let named = checker.getSymbolAtLocation(body.typeName);
+    if (named && named.flags & ts.SymbolFlags.Alias) named = checker.getAliasedSymbol(named);
+    alias = named?.declarations?.find(ts.isTypeAliasDeclaration);
+  }
+  return undefined;
+}
+
+/**
+ * `T` in `keyof T`, or in `K` where it is declared as `K extends keyof T`; undefined for
+ * other keys, and null where they are `keyof` something that isn't written there.
+ */
+function keyofOperand(
+  keys: ts.TypeNode | undefined,
+  checker: ts.TypeChecker
+): { type: ts.Type; usesParameter: boolean } | null | undefined {
   while (keys && ts.isParenthesizedTypeNode(keys)) keys = keys.type;
   if (keys && ts.isTypeReferenceNode(keys)) {
     const { flags, symbol } = checker.getTypeFromTypeNode(keys);
-    if (!(flags & ts.TypeFlags.TypeParameter)) return undefined;
-    keys = symbol?.declarations?.find(ts.isTypeParameterDeclaration)?.constraint;
+    if (flags & ts.TypeFlags.TypeParameter) {
+      keys = symbol?.declarations?.find(ts.isTypeParameterDeclaration)?.constraint;
+      while (keys && ts.isParenthesizedTypeNode(keys)) keys = keys.type;
+    }
   }
-  if (!keys || !ts.isTypeOperatorNode(keys) || keys.operator !== ts.SyntaxKind.KeyOfKeyword) {
-    return undefined;
+  if (!keys) return undefined;
+  if (ts.isTypeOperatorNode(keys) && keys.operator === ts.SyntaxKind.KeyOfKeyword) {
+    const type = checker.getTypeFromTypeNode(keys.type);
+    if (type.flags & ts.TypeFlags.Any) return undefined;
+    return { type, usesParameter: mentionsParameter(keys.type, checker) };
   }
-  const type = checker.getTypeFromTypeNode(keys.type);
-  return type.flags & ts.TypeFlags.Any ? undefined : type;
+  // By another name: `type Keys<T> = keyof T`.
+  const over = checker.getTypeFromTypeNode(keys);
+  if (!(over.flags & ts.TypeFlags.Index)) return undefined;
+  const { type } = over as ts.IndexType;
+  return type.flags & ts.TypeFlags.TypeParameter ? { type, usesParameter: true } : null;
+}
+
+/** Does `node` name a type parameter, or something whose type is made with one? */
+function mentionsParameter(node: ts.TypeNode, checker: ts.TypeChecker): boolean {
+  const visit = (n: ts.Node): boolean => {
+    if (n.kind === ts.SyntaxKind.ThisType) return true;
+    const isNamed = ts.isTypeReferenceNode(n) || ts.isTypeQueryNode(n);
+    if (isNamed && isInstantiable(checker.getTypeFromTypeNode(n))) return true;
+    return ts.forEachChild(n, visit) ?? false;
+  };
+  return visit(node);
 }

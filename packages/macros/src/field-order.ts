@@ -8,7 +8,7 @@
  */
 
 import * as ts from "typescript";
-import { mappedTypeConstraint, mappedTypeSource } from "@typesugar/core";
+import { isSyntheticNode, mappedTypeConstraint, mappedTypeSource } from "@typesugar/core";
 import { unionMembers, unwrittenMembers } from "./union-members.js";
 
 export interface FieldOrder {
@@ -61,13 +61,23 @@ function placeFields(
   };
   const rest = () => fields.filter((f) => !placed.has(f));
 
-  if (type.isUnion()) {
-    // The fields that all members have: in an order if the members agree on it.
-    const orders = type.types.map((t) => groupsOf(checker, t).map((g) => g.flatMap(named)));
-    const [first, ...others] = orders.map((o) => o.filter((g) => g.length > 0));
+  /** The fields of `of` as `type` has them. For a union, in an order if the members agree on it. */
+  const putAll = (of: ts.Type) => {
+    const members = (of.isUnion() ? of.types : [of]).map((t) =>
+      groupsOf(checker, t)
+        .map((g) => g.flatMap(named))
+        .filter((g) => g.length > 0)
+    );
+    const all = new Set(members.flat(2));
+    // Some may have more fields than others: `...(isNew ? { created: 1 } : {})`.
+    const [first, ...others] = members.filter((m) => m.flat().length === all.size);
     const text = (order: Groups) => JSON.stringify(order.map((g) => g.map((f) => f.escapedName)));
-    if (others.every((o) => text(o) === text(first))) first.forEach(put);
-    put(rest());
+    if (first && others.every((o) => text(o) === text(first))) first.forEach(put);
+    else put([...all]);
+  };
+
+  if (type.isUnion()) {
+    putAll(type);
     return groups;
   }
   if (type.isIntersection()) {
@@ -83,7 +93,7 @@ function placeFields(
       const renames = type.symbol?.declarations?.some((d) => ts.isMappedTypeNode(d) && d.nameType);
       const made = renames ? madeFrom(checker, fields) : named;
       for (const group of groupsOf(checker, source)) put(group.flatMap(made));
-    } else if (keys.isUnion()) {
+    } else if (source !== null && keys.isUnion()) {
       const unwritten = new Set(unwrittenMembers(checker, keys));
       for (const key of unionMembers(checker, keys)) {
         if (unwritten.has(key) || !(key.isStringLiteral() || key.isNumberLiteral())) continue;
@@ -91,6 +101,33 @@ function placeFields(
       }
     }
     put(rest());
+    return groups;
+  }
+
+  // TypeScript 6 has what is spread last first, and 7 has it where it is written. Both can
+  // add an optional field that another member of a union has.
+  const literal = type.symbol?.declarations?.find(ts.isObjectLiteralExpression);
+  if (literal && !isSyntheticNode(literal)) {
+    const { properties } = literal;
+    if (properties.length === fields.length && !properties.some(ts.isSpreadAssignment)) {
+      return undefined;
+    }
+    for (const property of properties) {
+      if (ts.isSpreadAssignment(property)) {
+        putAll(checker.getTypeAtLocation(property.expression));
+      } else {
+        const field = checker.getSymbolAtLocation(property.name);
+        if (field) put(named(field));
+      }
+    }
+    rest().forEach((f) => put([f]));
+    return groups;
+  }
+  // The rest of an object, `{ id, ...rest }`.
+  const binding = type.symbol?.declarations?.find(ts.isBindingElement);
+  if (binding?.dotDotDotToken && !isSyntheticNode(binding)) {
+    putAll(checker.getTypeAtLocation(binding.parent));
+    rest().forEach((f) => put([f]));
     return groups;
   }
 
