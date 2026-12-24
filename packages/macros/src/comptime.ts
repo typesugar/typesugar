@@ -41,7 +41,7 @@ import { MacroContext, ComptimeValue } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
 import { jsValueToExpression } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
-import { recordFileDependency } from "@typesugar/core";
+import { isSyntheticNode, recordFileDependency } from "@typesugar/core";
 
 /**
  * Permissions that can be granted to comptime blocks.
@@ -743,6 +743,7 @@ function expandComptime(
 
   let permissions: ComptimePermissions = {};
   let fnArg: ts.Expression;
+  let reason: string | undefined;
 
   if (args.length === 2) {
     // comptime({ fs: 'read' }, () => { ... })
@@ -764,10 +765,87 @@ function expandComptime(
     if (result.kind !== "error") {
       return (ctx as MacroContextImpl).comptimeValueToExpression(result);
     }
+    reason = result.message;
+  }
+
+  // The sandbox can't see the file's names, and a global of that name would answer instead.
+  const name = nameFromFile(ctx, fnArg);
+  if (name) {
+    const why = `'${name}' is declared in this file, so the expression can't run apart from it`;
+    const failure = ctx.diagnostic(TS9209).at(callExpr);
+    if (reason) failure.note(reason);
+    failure.note(why).emit();
+    return throwingCall(ctx, reason ?? why);
   }
 
   // Fall back to vm-based evaluation for complex expressions
   return evaluateViaVm(ctx as MacroContextImpl, fnArg, callExpr, permissions);
+}
+
+/** Modules the sandbox has its own version of, under the names people import them by. */
+const BRIDGED_MODULES = new Set(["fs", "path", "process"]);
+
+/**
+ * A name in `expression` that the file declares outside it, or imports. Compared
+ * by declaration. A `declare` says that the name exists elsewhere, so it isn't one.
+ */
+function nameFromFile(ctx: MacroContext, expression: ts.Expression): string | undefined {
+  const isOutside = (d: ts.Declaration): boolean => {
+    if (d.getSourceFile() !== ctx.sourceFile) return false;
+    if (d.pos >= expression.pos && d.end <= expression.end) return false;
+    if (ts.isInterfaceDeclaration(d)) return false;
+    if (ts.getCombinedModifierFlags(d) & ts.ModifierFlags.Ambient) return false;
+    const declaration = ts.findAncestor(d, ts.isImportDeclaration);
+    const from = declaration && (declaration.moduleSpecifier as ts.StringLiteral).text;
+    return !from || !BRIDGED_MODULES.has(from.replace(/^node:/, ""));
+  };
+  const visit = (node: ts.Node): string | undefined => {
+    if (ts.isTypeNode(node)) return undefined;
+    if (ts.isIdentifier(node)) {
+      if (isSyntheticNode(node) || isMemberName(node)) return undefined;
+      const symbol = ts.isShorthandPropertyAssignment(node.parent)
+        ? ctx.typeChecker.getShorthandAssignmentValueSymbol(node.parent)
+        : ctx.typeChecker.getSymbolAtLocation(node);
+      return symbol?.declarations?.some(isOutside) ? node.text : undefined;
+    }
+    return ts.forEachChild(node, visit);
+  };
+  return visit(expression);
+}
+
+/** Whether `name` names a member (`x.name`, `{ name: 1 }`, `{ name: x } = o`), not a variable. */
+function isMemberName(name: ts.Identifier): boolean {
+  const { parent } = name;
+  if (ts.isBindingElement(parent)) return parent.propertyName === name;
+  return (
+    (ts.isPropertyAccessExpression(parent) || ts.isObjectLiteralElement(parent)) &&
+    !ts.isShorthandPropertyAssignment(parent) &&
+    parent.name === name
+  );
+}
+
+/** A call that throws at run time, so that the failed `comptime` isn't expanded again. */
+function throwingCall({ factory }: MacroContext, message: string): ts.Expression {
+  return factory.createCallExpression(
+    factory.createParenthesizedExpression(
+      factory.createArrowFunction(
+        undefined,
+        undefined,
+        [],
+        undefined,
+        factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+        factory.createBlock([
+          factory.createThrowStatement(
+            factory.createNewExpression(factory.createIdentifier("Error"), undefined, [
+              factory.createStringLiteral(`comptime evaluation failed: ${message}`),
+            ])
+          ),
+        ])
+      )
+    ),
+    undefined,
+    []
+  );
 }
 
 /**
@@ -846,35 +924,12 @@ function evaluateViaVm(
     return jsValueToExpression(ctx, result, callExpr);
   } catch (error: unknown) {
     const thrown = describeThrown(error);
-    const errMsg = thrown.message;
     ctx
       .diagnostic(TS9209)
       .at(callExpr)
       .note(formatComptimeError(thrown, sourceText, ctx, callExpr))
       .emit();
-    // Return an IIFE that throws the error at runtime
-    // This prevents the transformer from trying to re-expand the call
-    const factory = ctx.factory;
-    return factory.createCallExpression(
-      factory.createParenthesizedExpression(
-        factory.createArrowFunction(
-          undefined,
-          undefined,
-          [],
-          undefined,
-          factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-          factory.createBlock([
-            factory.createThrowStatement(
-              factory.createNewExpression(factory.createIdentifier("Error"), undefined, [
-                factory.createStringLiteral(`comptime evaluation failed: ${errMsg}`),
-              ])
-            ),
-          ])
-        )
-      ),
-      undefined,
-      []
-    );
+    return throwingCall(ctx, thrown.message);
   }
 }
 

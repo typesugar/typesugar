@@ -337,6 +337,18 @@ describe("staticAssertMacro — non-comptime conditions emit TS9219", () => {
     });
   });
 
+  it.each([
+    ["false, unknownMessage", "'unknownMessage'"],
+    ["someUnknownVar, unknownMessage", "'unknownMessage'"],
+    ["false, 1 + 1", "it is a number"],
+  ])("staticAssert(%s) says that the message isn't known", (args, why) => {
+    withStaticAssert(args, ({ ctx, callExpr, diagnostics }) => {
+      staticAssertMacro.expand(ctx, callExpr, callExpr.arguments);
+      expect(diagnostics()[0].message).toContain("The message isn't known: ");
+      expect(diagnostics()[0].message).toContain(why);
+    });
+  });
+
   it("an unresolved identifier (no value binding) emits TS9219", () => {
     withStaticAssert(`someUnknownVar, "x"`, ({ ctx, callExpr, diagnostics }) => {
       staticAssertMacro.expand(ctx, callExpr, callExpr.arguments);

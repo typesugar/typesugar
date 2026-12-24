@@ -131,6 +131,7 @@ function extractPathArg(
   ctx
     .diagnostic(TS9205)
     .at(callExpr)
+    .note(result.kind === "error" ? result.message : `The path is of kind ${result.kind}`)
     .help(`Pass a string literal: ${macroName}("./path/to/file")`)
     .emit();
   return undefined;

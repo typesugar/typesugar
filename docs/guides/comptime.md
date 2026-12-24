@@ -219,6 +219,46 @@ comptime(() => {
 });
 ```
 
+### Constants of the file
+
+An expression can use the file's own constants and its simple arrow functions. An arrow function
+given to `comptime` can't: it runs apart from the file.
+
+```typescript
+const defaults = { host: "localhost", port: 80 };
+const config = comptime({ ...defaults, port: 8080 }); // { host: "localhost", port: 8080 }
+```
+
+A `const` object or array is known when every use of its name in the file reads a primitive from it
+(`c.port`, `rows[0].n`, `rows.length`), asks it a question (`includes`, `indexOf`, `lastIndexOf`,
+`key in c`), prints it with `console`, or is a type, an export or an argument of `comptime` or
+`staticAssert`.
+If it holds only primitives, the file may also loop over it, spread it, destructure it, and call
+`Object.keys`, `new Set` or array methods such as `map`. For any other use, such as passing it to a
+function, declare the constant `as const`. A write through its name (`c.port = 9`, `rows.push(row)`,
+`Object.assign(c, …)`) makes it unknown even then.
+
+| In the file, besides `const c = { port: 80, tags: ["a"] }` | `comptime(c.port)` | With `as const` |
+| ---------------------------------------------------------- | ------------------ | --------------- |
+| `listen(c.port)`                                           | 80                 | 80              |
+| `c.tags.map((tag) => tag.length)`                          | 80                 | 80              |
+| `start(c)`, `const d = c`, `return c`                      | TS9209             | 80              |
+| `c.port = 9`                                               | TS9209             | TS9209          |
+
+A callback that takes the array itself, as in `map((x, i, all) => …)`, counts as "any other use".
+`this` in a method or getter of the object counts as the constant's name.
+
+`as const` is your word that the value stays the same, and typesugar doesn't check it further. The
+result is wrong if the value changes in one of these ways:
+
+- a function you pass the constant to changes it, or one that it holds does;
+- it is changed through another name: `const d: { port: number } = c; d.port = 9`, a loop variable or
+  a callback's parameter;
+- it is changed by a method whose name is worked out at run time, or by one borrowed from
+  elsewhere, such as `Array.prototype.push.call(c.tags, "b")`.
+
+Another file that changes an exported constant isn't noticed either, with or without `as const`.
+
 ### Type Inference
 
 The result type is inferred from the computed value:

@@ -88,9 +88,10 @@ The condition must be something typesugar can evaluate at compile time: literals
 file. Anything else is TS9219 ("staticAssert condition must be a compile-time constant"),
 and the error's note says which part isn't known.
 
-A `const` object or array counts only while the file does nothing but read it. After
-`CONFIG.TIMEOUT = 9`, or after passing `CONFIG` to a function that might change it, its
-value isn't known. Declare it `as const` to say that nothing changes it:
+The same goes for `comptime(expression)`. A `const` object or array has a rule of its own,
+because `const` doesn't stop the file from changing what is in it: see
+[Constants of the file](./comptime.md#constants-of-the-file). In short, passing the constant
+to a function makes its value unknown, and `as const` is the way out:
 
 ```typescript
 const CONFIG = { TIMEOUT: 5 } as const;

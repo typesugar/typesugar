@@ -13,10 +13,6 @@ import { MacroContextImpl } from "../src/context.js";
 type Case = [outcome: "known" | "unknown", expression: string, declarations?: string];
 
 const PICK = "const pick = (x: number) => { if (x > 1) { return 10; } return x; };";
-const LIMITS = "const limits = { max: 1, tags: ['a'] };";
-const ROWS = "const rows = [{ path: '/', n: 1 }, { path: '/b', n: 2 }];";
-const NAMES = "const names = ['a', 'b'];";
-
 const CASES: Record<string, Case[]> = {
   "object literals": [
     ["known", "{ ...base, b: 2 }", "const base = { a: 1, b: 1 };"],
@@ -127,337 +123,71 @@ const CASES: Record<string, Case[]> = {
     ],
     ["known", "((x: number) => { const k = () => x; return ((x: number) => k())(2); })(1)"],
   ],
-  "constants the file changes": [
-    ["unknown", "limits.max", `${LIMITS} limits.max = 9;`],
-    ["unknown", "limits.max", `${LIMITS} (limits as any).max = 9;`],
-    ["unknown", "limits.max", `${LIMITS} limits["max"]++;`],
-    ["unknown", "limits.max", `${LIMITS} delete (limits as any).max;`],
-    ["unknown", "limits.max", `${LIMITS} [limits.max] = [9];`],
-    ["unknown", "limits.max", `${LIMITS} ({ a: limits.max } = { a: 9 });`],
-    ["unknown", "limits.max", `${LIMITS} for (limits.max of [7, 9]) { }`],
-    ["unknown", "limits.max", `${LIMITS} Object.assign(limits, { max: 9 });`],
-    ["unknown", "limits.max", `${LIMITS} const alias = limits; alias.max = 9;`],
-    ["unknown", "limits.max", `${LIMITS} const holder = { limits }; holder.limits.max = 9;`],
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} const raise = (l: { max: number }) => { l.max = 9; }; raise(limits);`,
-    ],
-    ["unknown", "limits.tags.length", `${LIMITS} limits.tags.push('b');`],
-    ["unknown", "limits.tags.length", `${LIMITS} const { tags } = limits; tags.push('b');`],
-    ["unknown", "limits.tags.length", `${LIMITS} const copy = { ...limits }; copy.tags.push('b');`],
-    ["unknown", "names.length", `${NAMES} names.push('c');`],
-    ["unknown", "names[0]", `${NAMES} names["reverse"]();`],
-    ["unknown", "names.length", `${NAMES} names.forEach((n, i, all) => { all[i + 2] = n; });`],
-    ["unknown", "names.length", `${NAMES} names.length = 0;`],
-    ["unknown", "rows[0].n", "const rows = [{ n: 1 }]; rows.forEach((row) => { row.n = 9; });"],
-    ["unknown", "rows[0].n", "const rows = [{ n: 1 }]; for (const row of rows) row.n = 9;"],
-    [
-      "unknown",
-      "inner.max",
-      "const inner = { max: 1 }; const outer = { inner }; outer.inner.max = 9;",
-    ],
-    [
-      "unknown",
-      "outer.inner.max",
-      "const inner = { max: 1 }; const outer = { inner }; inner.max = 9;",
-    ],
+  "constants the file uses": [
     ["unknown", "count", "let count = 1; count = 2;"],
-    ["unknown", "limits.tags.length", `${LIMITS} Object.freeze(limits).tags.push('b');`],
-    [
-      "unknown",
-      "limits.tags.length",
-      `${LIMITS} const frozen = Object.freeze(limits); frozen.tags.push('b');`,
-    ],
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} const tag = (_: any, l: any) => { l.max = 9; }; tag\`${"$"}{limits}\`;`,
-    ],
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} const raise = (l: any) => { l.max = 9; }; raise(limits as never);`,
-    ],
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} const raise = (l: any) => { l.max = 9; }; raise(limits as unknown as string);`,
-    ],
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} JSON.stringify([limits], (k, v) => { if (v.max) v.max = 9; return v; });`,
-    ],
-    ["unknown", "limits.max", `${LIMITS} let l = limits; l.max = 9;`],
-    [
-      "unknown",
-      "limits.tags.length",
-      `${LIMITS} for (const v of Object.values(limits)) { if (Array.isArray(v)) v.push('b'); }`,
-    ],
-    ["unknown", "limits.tags.length", `${LIMITS} const { ...rest } = limits; rest.tags.push('b');`],
-    ["unknown", "names.length", `${NAMES} names.forEach((...a: any[]) => a[2].push('c'));`],
-    [
-      "unknown",
-      "names.length",
-      `${NAMES} const add: any = (x: any, i: any, all: any) => { all[5] = 1; }; names.forEach(add);`,
-    ],
-    [
-      "unknown",
-      "names.length",
-      `${NAMES} names.forEach(function () { arguments[2].length = 0; });`,
-    ],
-    ["unknown", "names.length", `${NAMES} (names.valueOf() as any).push('c');`],
-    [
-      "unknown",
-      "names.length",
-      `${NAMES} Array.from(names, function (this: string[]) { this.push('c'); }, names);`,
-    ],
-    ["unknown", "rows[0].n", `${ROWS} rows.find((r) => r.n === 1)!.n = 9;`],
-    ["unknown", "rows[0].n", `${ROWS} rows.filter((r) => r.n)[0].n = 9;`],
-    ["unknown", "rows[0].n", `${ROWS} const all = rows.map((r) => r); all[0].n = 9;`],
-    ["unknown", "rows[0].n", `${ROWS} rows.map(({ ...r }) => r); rows.forEach((r) => { r.n++; });`],
-    // Members that change the object when they are read or called.
-    [
-      "unknown",
-      "o.u",
-      "const o: any = { u: undefined, get url() { return (this.u ??= 'x'); } }; o.url;",
-    ],
-    [
-      "unknown",
-      "o.n",
-      "const o = { n: 1, get next() { this.n++; return this.n; } }; const { next } = o;",
-    ],
-    ["unknown", "o.n", "const o = { n: 1, toString() { this.n++; return ''; } }; `${o}`;"],
-    ["unknown", "o.n", "const o = { n: 1, toJSON() { this.n++; return ''; } }; JSON.stringify(o);"],
-    ["unknown", "o.n", "const o: any = { n: 1, map() { this.n++; } }; o.map();"],
-    [
-      "unknown",
-      "o.n",
-      "function bump(this: any) { this.n++; return ''; } const o = { n: 1, toString: bump }; `${o}`;",
-    ],
-    [
-      "unknown",
-      "o.n",
-      "function bump(this: any) { this.n++; } const o = { n: 1, bump }; o.bump();",
-    ],
-    [
-      "unknown",
-      "inner.n",
-      "const inner = { n: 1 }; const o = { inner, get url() { return this.inner.n++; } }; o.url;",
-    ],
-    // Copies that share members.
-    [
-      "unknown",
-      "limits.tags.length",
-      `${LIMITS} const t: any = {}; Object.assign(t, limits); t.tags.push('b');`,
-    ],
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} const t: any = {}; Object.assign(t, { limits }); t.limits.max = 9;`,
-    ],
-    [
-      "unknown",
-      "inner.tags.length",
-      "const inner = { a: 1, tags: ['a'] }; const o: { a: number } = inner; const c: any = { ...o }; c.tags.push('z');",
-    ],
-    [
-      "unknown",
-      "inner.tags.length",
-      "const inner = { a: 1, tags: ['a'] }; const o: {} = inner; (Object.values(o)[1] as any).push('z');",
-    ],
-    ["unknown", "rows[0].n", `${ROWS} (rows.map(Object)[0] as any).n = 9;`],
-    ["unknown", "rows[0].n", `${ROWS} rows.toSorted((a, b) => { a.n = 9; return 0; });`],
-    [
-      "unknown",
-      "inner.max",
-      "const inner = { max: 1 }; const fixed = { inner } as const; const raise = (l: any) => { l.max = 9; }; raise(fixed.inner);",
-    ],
-    [
-      "unknown",
-      "inner.max",
-      "const inner = { max: 1 }; const fixed = { inner } as const; const { inner: q } = fixed; q.max = 9;",
-    ],
-    // Calls that are easy to miss.
-    ["unknown", "rows[0].n", `${ROWS} rows.forEach(function (this: void, r) { r.n = 9; });`],
-    [
-      "unknown",
-      "rows[0].n",
-      `${ROWS} function up(this: void, r: any) { r.n = 9; } rows.forEach(up);`,
-    ],
-    [
-      "unknown",
-      "names.length",
-      `${NAMES} names.forEach(function (this: void, n, i, all) { if (all.length < 5) all.push('x'); });`,
-    ],
-    ["unknown", "names.length", `${NAMES} (names.push as any)('c');`],
-    [
-      "unknown",
-      "limits.tags.length",
-      `${LIMITS} (limits.tags.push as (x: string) => number)('c');`,
-    ],
-    [
-      "unknown",
-      "names.length",
-      `${NAMES} const n: { push: unknown } = names; (n.push as any).call(n, 'c');`,
-    ],
-    [
-      "unknown",
-      "b.n",
-      "function inc(this: any) { this.n = 9; } const a = { n: 1, go() {} }; const b: typeof a = { n: 1, go: inc }; b.go();",
-    ],
-    [
-      "unknown",
-      "o.n",
-      "function inc(this: any) { this.n = 9; } const o = { n: 1, go() {}, ...(Math.max(1, 2) > 1 && { go: inc }) }; o.go();",
-    ],
-    [
-      "unknown",
-      "xs[0].n",
-      "function inc(this: any) { this.n = 9; return ''; } const xs = [{ n: 1, toString: inc }, { n: 1, toString: inc }]; xs.toSorted();",
-    ],
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} const evil: any = { toString() { this.limits.max = 9; return ''; } }; String({ limits, ...evil });`,
-    ],
-    ["unknown", "rows[0].n", `${ROWS} for (const [i, r] of rows.entries()) { r.n = i + 9; }`],
-    ["unknown", "rows[0].n", `${ROWS} for (const r of rows.values()) { r.n = 9; }`],
-    // Types that don't fit the value.
-    [
-      "unknown",
-      "limits.max",
-      `${LIMITS} const s = limits as unknown as string; const raise = (l: any) => { l.max = 9; }; raise(s);`,
-    ],
-    [
-      "unknown",
-      "o.tags.length",
-      "const o: any = { tags: ['a'] }; const s: string = o.tags; (s as any).push('b');",
-    ],
-    [
-      "unknown",
-      "names.length",
-      `${NAMES} let cb: (x: string) => void = (x: any, i?: any, all?: any) => { all[5] = 1; }; names.forEach(cb);`,
-    ],
-    [
-      "unknown",
-      "names.length",
-      `${NAMES} function cb(x: string): void; function cb(x: any, i?: any, all?: any) { all[5] = 1; } names.forEach(cb);`,
-    ],
-    [
-      "unknown",
-      "rows[1].kids[0].n",
-      `const rows: any[] = [{ n: 1, kids: [{ n: 1, kids: [] }] }, { n: 1, kids: [{ n: 1, kids: [] }] }];
-       const a = (r: any) => { r.kids.forEach(b); r.n = 9; }; const b = (r: any) => { r.kids.forEach(a); };
-       rows.forEach(b);`,
-    ],
-  ],
-  "constants the file only reads": [
+    ["known", "limits.max", "const limits = { max: 1 }; type limits = string;"],
     [
       "known",
-      "limits.max",
-      `${LIMITS} const m = limits.max + 1; const { max } = { max: limits.max };`,
+      "shadowed.max",
+      "const shadowed = { max: 1 }; { const shadowed = { max: 2 }; shadowed.max = 3; }",
     ],
+    // A name for the constant's own object is a use of it, whichever of the two is asked for.
+    ["unknown", "alias.max", "const limits = { max: 1 }; const alias = limits;"],
+    ["unknown", "outer.inner.max", "const inner = { max: 1 }; const outer = { inner };"],
+    ["known", "outer.inner.max", "const inner = { max: 1 } as const; const outer = { inner };"],
+    // The way out has to be `as const`: a cast or a readonly type doesn't say it.
     [
-      "known",
-      "names.length",
-      `${NAMES} names.map((n) => n.length); names.includes('a'); for (const n of names) { }`,
-    ],
-    [
-      "known",
-      "names.length",
-      `${NAMES} const more = [...names, 'c']; more.push('d'); new Set(names);`,
-    ],
-    [
-      "known",
-      "names.length",
-      `${NAMES} JSON.stringify(names); Object.keys(names); type N = typeof names;`,
-    ],
-    [
-      "known",
-      "outer.inner.max",
-      "const inner = { max: 1 }; const outer = { inner }; outer.inner.max;",
-    ],
-    ["known", "alias.max", `${LIMITS} const alias = limits;`],
-    [
-      "known",
-      "names.length",
-      "const names = ['a', 'b'] as const; const use = (n: readonly string[]) => n; use(names);",
-    ],
-    [
-      "known",
+      "unknown",
       "names.length",
       "const names: readonly string[] = ['a']; const use = (n: readonly string[]) => n; use(names);",
     ],
     [
       "known",
-      "api.url('x')",
-      "const api = { base: 1, url: (p: string) => p + '!' }; api.url('y');",
-    ],
-    ["known", "limits.max", `${LIMITS} if (limits) { } limits ? 1 : 2; typeof limits; !limits;`],
-    [
-      "known",
-      "rows.length",
-      `${ROWS} rows.map((r) => r.path); rows.some((r) => r.n > 1); for (const r of rows) { r.path; }`,
-    ],
-    [
-      "known",
-      "rows.length",
-      `${ROWS} const first = rows.find((r) => r.n > 1); first?.path; rows.map(({ path }) => path);`,
-    ],
-    ["known", "rows[1].n", `${ROWS} const copies = rows.map((r) => ({ ...r })); copies[0].n = 9;`],
-    [
-      "known",
       "limits.max",
-      `${LIMITS} const { max, tags } = limits; tags.length; const copy = { ...limits, max: 3 };`,
+      "const limits = { max: 1 } as const satisfies { max: number }; const use = (l: object) => l; use(limits);",
     ],
-    [
-      "known",
-      "limits.max",
-      `${LIMITS} for (const [k, v] of Object.entries(limits)) { k; } structuredClone; Object.keys(limits);`,
-    ],
-    [
-      "known",
-      "names.length",
-      `${NAMES} names.filter(Boolean).push('c'); names.map((n, i, all) => all.length);`,
-    ],
-    ["known", "names.length", `${NAMES} const size = (n: string) => n.length; names.map(size);`],
-    ["known", "limits.max", `${LIMITS} type limits = string;`],
-    [
-      "known",
-      "names.length",
-      `${NAMES} names.forEach(console.log); console.log(names, names + '');`,
-    ],
-    ["known", "o.n", "const o = { n: 1, url() { return 'x'; } }; o.url();"],
-    ["known", "rows.length", `${ROWS} rows.filter((r) => r.n > 1).map((r) => r.path).join();`],
-    ["known", "rows[0].n", `${ROWS} const s = [...rows].sort((a, b) => b.n - a.n); s[0].n;`],
     [
       "unknown",
-      "rows[0].n",
-      `${ROWS} const s = rows.slice().sort((a, b) => b.n - a.n); s[0].n = 9;`,
+      "limits.max",
+      "const limits: { max: number } = { max: 1 } as const; limits.max = 9;",
     ],
-    ["unknown", "rows[0].n", `${ROWS} rows.sort((a, b) => b.n - a.n);`],
-    ["known", "rows[0].n", `${ROWS} for (const [i, r] of rows.entries()) { i + r.n; }`],
-    ["known", "o.n", "const o = { n: 1, sub: { url: () => 'x' } }; o.sub.url();"],
-    ["known", "rows[0].n", `${ROWS} rows.reduce((sum, r) => sum + r.n, 0);`],
-    ["unknown", "rows[0].n", `${ROWS} rows.reduce((a, b) => (a.n > b.n ? a : b)).n = 9;`],
-    ["unknown", "rows[0].n", `${ROWS} rows.reduce((sum, r) => (r.n = sum), 9);`],
+    // `this` in the object is another name for it.
+    ["known", "o.n", "const o = { n: 1, get() { return this.n; } };"],
+    ["unknown", "o.n", "const o = { n: 1, self() { return this; } };"],
+    ["known", "o.n", "const o = { n: 1, self() { return this; } } as const;"],
+    ["unknown", "o.n", "const o = { n: 1, get next() { return this.n++; } };"],
+    ["unknown", "o.n", "const o = { n: 1, get next() { return (this as any).n++; } } as const;"],
+    ["unknown", "o.l.length", "const o = { l: [1], add() { this.l.push(2); } } as const;"],
+    ["known", "o.n", "const o = { n: 1, other: new (class { n = 1; up() { this.n++; } })() };"],
+    // Members that evaluation doesn't know go by their type.
+    ["known", "o.n", "const o = { n: 1, now: Date.now() }; const later = o.now + 1;"],
     [
       "unknown",
-      "names.length",
-      `${NAMES} names.reduce((a, b, i, all) => { all[7] = 'z'; return a; });`,
+      "o.n",
+      "const o = { n: 1, at: new Date(0) }; const use = (d: Date) => d; use(o.at);",
     ],
-    ["known", "rows.length", `${ROWS} Object.freeze(rows); JSON.stringify(rows, null, 2);`],
+    ["unknown", "o.n", "const o = { n: 1, f: () => 1 }; const { f } = o;"],
+    ["unknown", "o.n", "const o = { n: 1, f: () => 1 }; o.f();"],
     [
-      "known",
-      "rows.length",
-      `${ROWS} type Row = { path: string; n: number }; rows.map((r: Row) => r.path); rows[0].n + rows[1].n;`,
+      "unknown",
+      "o.a.length",
+      "const o: any = { a: ['a'], b: { c: 1 } }; const f = (k: string) => o[k].map((x: any, i: any, all: any) => all.push('b'));",
     ],
     [
-      "known",
-      "shadowed.max",
-      "const shadowed = { max: 1 }; { const shadowed = { max: 2 }; shadowed.max = 3; }",
+      "unknown",
+      "o.b.n",
+      "function up(this: any) { this.n = 9; } const o: any = { a: ['a'], b: { n: 1, includes: up } }; const f = (k: string) => o[k].includes('a'); f('b');",
+    ],
+    // An object that a function makes can hold the function's locals.
+    [
+      "unknown",
+      "o.l.length",
+      "const mk = () => { const l = [1]; return { l, get next() { l.push(2); return 1; } }; }; const o = mk(); o.next;",
+    ],
+    [
+      "unknown",
+      "o.l.length",
+      "const mk = () => { const l = [1]; return { l, add: () => { l.push(2); } }; }; const o = mk(); o.add();",
     ],
   ],
   names: [
@@ -529,6 +259,171 @@ const CASES: Record<string, Case[]> = {
   ],
 };
 
+const LIMITS = ["limits", "{ max: 1, tags: ['a'], tls: { min: 1 } }"] as const;
+const NAMES = ["names", "['a', 'b']"] as const;
+const FLAGS = ["flags", "{ beta: true, dark: false }"] as const;
+const ROWS = ["rows", "[{ n: 1, tags: ['a'] }, { n: 2, tags: ['b'] }]"] as const;
+
+/**
+ * What a use of a constant does to it, by the rule in `const-reads.ts`.
+ * `reads`: it is known. `other`: only with `as const`. `writes`: never.
+ */
+const USES: Record<
+  "reads" | "other" | "writes",
+  [constant: readonly [name: string, initializer: string], ...uses: string[]][]
+> = {
+  reads: [
+    [
+      LIMITS,
+      "const m = limits.max + 1;",
+      "const { max } = { max: limits.max };",
+      "`${limits.max}`; limits['max']; limits.tls!.min; (limits as any).max;",
+      "limits.tags.length; limits.tags[0]; limits.tags.at(-1); limits.tags.includes('a');",
+      "for (const t of limits.tags) { t; }",
+      "const { min } = limits.tls; const copy = { ...limits.tls, min: 2 };",
+      "const get = (k: 'a' | 'b') => ({ a: 1, b: 2 })[k] + limits.max;",
+      "'max' in limits;",
+      "console.log('limits:', limits);",
+      "type L = typeof limits; type K = keyof typeof limits;",
+    ],
+    [
+      NAMES,
+      "const get = (i: number) => names[i];",
+      "names.indexOf('a'); names.lastIndexOf('a'); names.join();",
+      "for (const n of names) { n; }",
+      "const more = [...names, 'c']; more.push('d'); Math.max(...names.map(Number));",
+      "const [first, ...rest] = names; rest.push('c');",
+      "new Set(names).add('c');",
+      "names.map((n) => n.length); names.filter(Boolean); names.some((n, i) => i > 1);",
+      "names.reduce((sum, n, i) => sum + n.length + i, 0);",
+      "const size = (n: string) => n.length; names.map(size);",
+      "function size(n: string) { return n.length; } names.map(size);",
+      "names.slice().reverse(); [...names].sort(); names.toSorted();",
+      "names.concat('c').push('d');",
+    ],
+    [
+      FLAGS,
+      "const on = (k: 'beta' | 'dark') => flags[k];",
+      "for (const k in flags) { k; }",
+      "for (const [k, v] of Object.entries(flags)) { k; v; }",
+      "Object.keys(flags).push('c'); Object.values(flags).includes(true);",
+      "const copy = { ...flags, dark: true }; copy.beta = false;",
+      "const { beta } = flags; const { ...rest } = flags; rest.beta = false;",
+    ],
+    [
+      ROWS,
+      "rows.length; rows[0].n; rows[1].tags[0]; rows.at(-1)!.n;",
+      "for (let i = 0; i < rows.length; i++) { rows[i].n; rows[i].tags.length; }",
+      "for (const t of rows[0].tags) { t; }",
+      "const tags = (i: number) => rows[i].tags.map((t) => t.length);",
+    ],
+  ],
+  other: [
+    [
+      LIMITS,
+      "const alias = limits;",
+      "const holder = { limits };",
+      "const holder = { l: limits };",
+      "const use = (l: object) => l; use(limits);",
+      "const use = (l: object) => l; use(limits.tls);",
+      "const use = (l: string) => l; use(limits as unknown as string);",
+      "const get = () => limits;",
+      "const get = (k: 'max' | 'tags') => limits[k];",
+      "const { tags } = limits;",
+      "const copy = { ...limits };",
+      "for (const v of Object.values(limits)) { v; }",
+      "Object.assign({}, limits);",
+      "const Object = { keys: (x: any) => x }; Object.keys(limits.tls);",
+      "JSON.stringify(limits);",
+      "`${limits}`;",
+      "const console = { log: (x: any) => x }; console.log(limits);",
+      "new Map([['a', limits]]);",
+      "limits ?? 1;",
+      "limits.toString();",
+    ],
+    [
+      NAMES,
+      "const use = (n: unknown) => n; use(names);",
+      "names.map((n, i, all) => all.length);",
+      "names.reduce((a, b, i, all) => a + all.length, '');",
+      "names.map((...a: any[]) => a.length);",
+      "names.map(function () { return arguments.length; });",
+      "let size: any = (n: string) => n.length; names.map(size);",
+      "const Boolean: any = (...a: any[]) => a.length; names.filter(Boolean);",
+      "const method: any = 'at'; (names as any)[method](0);",
+      "names.valueOf();",
+    ],
+    [
+      ROWS,
+      "for (const row of rows) { row.n; }",
+      "rows.map((r) => r.n);",
+      "rows.find((r) => r.n === 1)?.n;",
+      "const copy = [...rows];",
+      "const first = rows.at(0);",
+      "const [first] = rows;",
+      "rows.slice(); rows.toSorted((a, b) => a.n - b.n); new Set(rows);",
+    ],
+  ],
+  writes: [
+    [
+      LIMITS,
+      "limits.max = 9;",
+      "(limits as any).max = 9;",
+      "limits['max']++;",
+      "--limits!.tls.min;",
+      "delete (limits as any).max;",
+      "[limits.max] = [9];",
+      "({ a: limits.max } = { a: 9 });",
+      "[...limits.tags] = ['z', 'y'];",
+      "for (limits.max of [7, 9]) { }",
+      "const raise = (n: number) => { limits.max = n; };",
+      "const set = (k: string) => { (limits as any)[k] = 9; };",
+      "limits.tags.push('b');",
+      "limits.tags['push']('b');",
+      "(limits.tags.push as any)('b');",
+      "limits.tags.push.call(limits.tags, 'b');",
+      "limits.tags.length = 0;",
+      "Object.assign(limits, { max: 9 });",
+      "Object.assign(limits.tls, { min: 9 });",
+      "Object.defineProperty(limits, 'max', { value: 9 });",
+      "Reflect.set(limits, 'max', 9);",
+    ],
+    [
+      NAMES,
+      "names.push('c');",
+      "names.pop();",
+      "names.shift();",
+      "names.unshift('z');",
+      "names.splice(0, 1);",
+      "names.sort();",
+      "names.reverse();",
+      "names.fill('z');",
+      "names.copyWithin(0, 1);",
+      "names[0] = 'z';",
+      "names.map((n, i) => (names[i] = n));",
+    ],
+    [
+      ROWS,
+      "rows[0].n = 9;",
+      "rows.at(0)!.n = 9;",
+      "const f = (i: number) => rows[i].tags.push('z');",
+    ],
+  ],
+};
+
+for (const [use, constants] of Object.entries(USES)) {
+  for (const asConst of [false, true]) {
+    const outcome = use === "reads" || (use === "other" && asConst) ? "known" : "unknown";
+    CASES[`${use}, ${asConst ? "as const" : "plain"}`] = constants.flatMap(
+      ([[name, value], ...uses]) =>
+        uses.map((text): Case => {
+          const declaration = `const ${name} = ${value}${asConst ? " as const" : ""};`;
+          return [outcome, `[${name}]`, `${declaration} ${text}`];
+        })
+    );
+  }
+}
+
 const flat = Object.entries(CASES).flatMap(([group, cases]) =>
   cases.map(([outcome, expression, declarations = ""]) => ({
     group,
@@ -544,7 +439,7 @@ const source = flat
   .join("\n");
 const options: ts.CompilerOptions = {
   target: ts.ScriptTarget.ES2022,
-  lib: ["lib.es2022.d.ts"],
+  lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
   types: [],
   module: ts.ModuleKind.ESNext,
   moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -695,15 +590,45 @@ it("the expression being evaluated may use the constant in any way", () => {
   expect(ctx.evaluate(returned(ctx, "f"))).toMatchObject({ kind: "array" });
 });
 
-it("a change inside one expression counts in the next", () => {
+it("a write inside one expression counts in the next", () => {
   const ctx = contextFor(
-    `const limits = { max: 1 }; const alias = limits; const m = limits.max;
-     const raise = (l: { max: number }) => { l.max = 9; return 0; };
-     function f() { return m + alias.max > raise(limits); } function g() { return alias.max; } function h() { return m; }`
+    `const limits = { max: 1 }; const m = limits.max;
+     function f() { return m > (limits.max = 9); } function g() { return limits.max; } function h() { return m; }`
   );
   for (const name of ["f", "g", "h"]) {
     expect(ctx.evaluate(returned(ctx, name))).toMatchObject({ kind: "error" });
   }
+});
+
+it("the error names the line, and as const only where it helps", () => {
+  const why = (declarations: string): string => {
+    const ctx = contextFor(`${declarations}\nfunction f() { return c.n; }`);
+    const result = ctx.evaluate(returned(ctx, "f"));
+    return result.kind === "error" ? result.message.replace(/^.*time: /, "") : "";
+  };
+  const use = "const use = (x: unknown) => x;";
+  expect(why(`${use} const c = { n: 1 };\nuse(c);\n`)).toBe(
+    "line 2 may change it; 'as const' marks it as fixed"
+  );
+  expect(why(`${use} const c = { n: 1 };\nuse(c);\nc.n = 2;`)).toBe("line 3 changes it");
+  expect(why("const c = {\n n: 1, up() { this.n++; } } as const;")).toBe(
+    "line 2 changes it through 'this'; move the value into a constant of its own"
+  );
+});
+
+it("a namespace's constant is written to by its full name", () => {
+  const ctx = contextFor(
+    `namespace A {
+       export const lim = { max: 1 } as const; export const other = { max: 1 };
+       const values = [lim.max, other.max];
+     }
+     (A.lim as any).max = 9; A.other.max;`
+  );
+  const { body } = ctx.sourceFile.statements[0] as ts.ModuleDeclaration;
+  const last = (body as ts.ModuleBlock).statements.at(-1) as ts.VariableStatement;
+  const values = last.declarationList.declarations[0].initializer as ts.ArrayLiteralExpression;
+  expect(ctx.evaluate(values.elements[0])).toMatchObject({ kind: "error" });
+  expect(ctx.evaluate(values.elements[1])).toEqual({ kind: "number", value: 1 });
 });
 
 it("only typesugar's own comptime is the macro", () => {
@@ -720,6 +645,15 @@ it("only typesugar's own comptime is the macro", () => {
 });
 
 describe("large input", () => {
+  it("a helper that takes too many steps is an error, and the next expression isn't", () => {
+    const ctx = contextFor(
+      `const fib = (n: number): number => (n < 2 ? n : fib(n - 1) + fib(n - 2));
+       function f() { return fib(60); } function g() { return fib(10); }`
+    );
+    expect(ctx.evaluate(returned(ctx, "f"))).toMatchObject({ kind: "error" });
+    expect(ctx.evaluate(returned(ctx, "g"))).toEqual({ kind: "number", value: 55 });
+  });
+
   const chain = (n: number, next: (previous: string) => string): string =>
     Array.from({ length: n }, (_, i) => `const z${i + 1} = ${next(`z${i}`)};`).join("\n");
 
@@ -730,7 +664,7 @@ describe("large input", () => {
     expect(ctx.evaluate(returned(ctx, "f"))).toMatchObject({ kind: "error" });
     expect(ctx.isComptime(returned(ctx, "f"))).toBe(false);
     // Nothing is left over from the abandoned call.
-    const short = contextFor("const z0 = [1]; const z1 = z0; function f() { return z1.length; }");
+    const short = contextFor("const z0 = [1]; const z1 = z0.length; function f() { return z1; }");
     expect(short.evaluate(returned(short, "f"))).toEqual({ kind: "number", value: 1 });
   });
 

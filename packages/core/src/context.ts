@@ -3,7 +3,8 @@
  */
 
 import * as ts from "typescript";
-import { COMPTIME, ConstReads, isConst, isTypeOnlyWrapper } from "./const-reads.js";
+import { isConstVariable, skipWrappers } from "./assignment-targets.js";
+import { COMPTIME, ConstReads } from "./const-reads.js";
 import { MacroContext, ComptimeValue, MacroDiagnostic } from "./types.js";
 import { HygieneContext, globalHygiene, FileBindingCache } from "./hygiene.js";
 import { recordFileDependency } from "./file-dependencies.js";
@@ -14,6 +15,7 @@ import {
   hasSourceText,
   numberToExpression,
   bigintToExpression,
+  propertyNameFor,
 } from "./ast-utils.js";
 import {
   DiagnosticBuilder,
@@ -23,19 +25,11 @@ import {
 import { globalResolutionScope } from "./resolution-scope.js";
 import type { LabelBinding } from "./label-scope.js";
 
-/**
- * Unwrap expressions that do not change a value at runtime -- parentheses,
- * `as T` / `as const`, `satisfies T`, `<T>x` and `x!` -- so compile-time
- * evaluation sees the value they wrap (`const C = { T: 5 } as const` is as
- * constant as the same literal without `as const`).
- */
-function skipTypeOnlyWrappers(node: ts.Node): ts.Node {
-  while (isTypeOnlyWrapper(node)) node = node.expression;
-  return node;
-}
-
 /** Deep enough for a helper function, and well inside the JavaScript stack. */
 const MAX_CALL_DEPTH = 200;
+
+/** Expressions worked out for one `evaluate`: a second or two, for a helper that calls itself twice. */
+const MAX_STEPS = 1_000_000;
 
 function cannotEvaluate(what: string): ComptimeValue {
   return { kind: "error", message: `Cannot evaluate ${what} at compile time` };
@@ -199,7 +193,7 @@ export class MacroContextImpl implements MacroContext {
     properties: Array<{ name: string; value: ts.Expression }>
   ): ts.ObjectLiteralExpression {
     const propAssignments = properties.map(({ name, value }) =>
-      this.factory.createPropertyAssignment(this.factory.createIdentifier(name), value)
+      this.factory.createPropertyAssignment(propertyNameFor(this.factory, name), value)
     );
     return this.factory.createObjectLiteralExpression(propAssignments, true);
   }
@@ -386,7 +380,10 @@ export class MacroContextImpl implements MacroContext {
     } finally {
       this.evaluatedRoot = outer;
       // They may count only for this expression, whose own uses of a constant are exempt.
-      if (!outer) this.constValues.clear();
+      if (!outer) {
+        this.constValues.clear();
+        this.steps = 0;
+      }
     }
   }
 
@@ -401,7 +398,7 @@ export class MacroContextImpl implements MacroContext {
 
   /** `constants` holds the answer for each constant met; false while it is being worked out. */
   private isComptimeNode(node: ts.Node, constants: Map<ts.Node, boolean>): boolean {
-    node = skipTypeOnlyWrappers(node);
+    node = skipWrappers(node as ts.Expression);
     const all = (...nodes: ts.Node[]): boolean =>
       nodes.every((n) => this.isComptimeNode(n, constants));
 
@@ -437,7 +434,7 @@ export class MacroContextImpl implements MacroContext {
     if (ts.isIdentifier(node)) {
       const declaration = this.symbolOf(node)?.valueDeclaration;
       if (!declaration || !ts.isVariableDeclaration(declaration)) return false;
-      if (!isConst(declaration) || !declaration.initializer) return false;
+      if (!isConstVariable(declaration) || !declaration.initializer) return false;
       let known = constants.get(declaration);
       if (known === undefined) {
         constants.set(declaration, false);
@@ -452,7 +449,7 @@ export class MacroContextImpl implements MacroContext {
 
   private _constReads: ConstReads | undefined;
   private get constReads(): ConstReads {
-    return (this._constReads ??= new ConstReads(this.typeChecker));
+    return (this._constReads ??= new ConstReads(this.program));
   }
 
   /** The expression `evaluate` was asked for, in the source. */
@@ -464,6 +461,9 @@ export class MacroContextImpl implements MacroContext {
   /** The constants this evaluation has worked out. Errors aren't kept: they can depend on where they were met. */
   private readonly constValues = new Map<ts.Symbol, ComptimeValue>();
 
+  /** How many expressions this evaluation has worked out. */
+  private steps = 0;
+
   /** How many compile-time function calls are in progress. */
   private callDepth = 0;
 
@@ -472,7 +472,8 @@ export class MacroContextImpl implements MacroContext {
    * trusts a value, so skipping a part of the expression would give a wrong one.
    */
   private evaluateNode(node: ts.Node): ComptimeValue {
-    node = skipTypeOnlyWrappers(node);
+    if (++this.steps > MAX_STEPS) return cannotEvaluate("an expression that takes this many steps");
+    node = skipWrappers(node as ts.Expression);
     // Numeric literals
     if (ts.isNumericLiteral(node)) {
       return { kind: "number", value: parseFloat(node.text) };
@@ -784,6 +785,9 @@ export class MacroContextImpl implements MacroContext {
           prop.name,
           real && this.typeChecker.getShorthandAssignmentValueSymbol(real)
         );
+      } else if (ts.isAccessor(prop) && this.scope.size > 0) {
+        // Reading it may change the function's locals, which the other members can hold.
+        return cannotEvaluate("an accessor of an object made in a function");
       } else {
         value = cannotEvaluate("a method or accessor");
       }
@@ -822,7 +826,7 @@ export class MacroContextImpl implements MacroContext {
     const isConstant =
       declaration &&
       (ts.isEnumMember(declaration) ||
-        (ts.isVariableDeclaration(declaration) && isConst(declaration)));
+        (ts.isVariableDeclaration(declaration) && isConstVariable(declaration)));
     if (!isConstant || !declaration.initializer) {
       return cannotResolve(name.text, "it isn't a constant with a value in this file");
     }
