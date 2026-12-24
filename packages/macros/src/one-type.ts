@@ -13,8 +13,8 @@ import * as ts from "typescript";
  *
  * An instance serves every value of its own type, which is any type with the
  * same fields, all the way down ({@link isOneType}); a class is itself only.
- * A value can also have a type that nobody declared, and is served by an
- * instance that reads all of it:
+ * It also serves three more kinds of value, which it reads all of, and a type
+ * with the same fields where a field holds one of them:
  * - a primitive has no parts (an enum or a branded string for `number`, `string`);
  * - a union's instance reads each of its members;
  * - what a literal holds is known: nobody wrote `{ text: string }` for
@@ -42,26 +42,48 @@ export function whyNotServed(
   }
   if (isPrimitive(type)) return undefined;
   // Met again inside itself, the pair is served if everything else in it is.
-  state.pairs.push([type, own]);
-  try {
-    const inside = (t: ts.Type, u: ts.Type) => whyNotServed(checker, t, u, undefined, state);
-    const pairs = argumentPairs(checker, type, own);
-    for (const [mine, theirs] of pairs ?? []) {
-      const why = inside(mine, theirs);
-      if (why) return () => `holds ${checker.typeToString(theirs)}, which ${why()}`;
-    }
-    if (pairs) return undefined;
-    if (own.isUnion()) {
-      const members = type.isUnion() ? type.types : [type];
-      if (members.every((t) => own.types.some((u) => !inside(t, u)))) return undefined;
-    }
-    const isRead = (t: ts.Type, u: ts.Type) => isAny(t) || isAny(u) || !inside(t, u);
-    const why = difference(checker, type, own, state, isFromLiteral(type) ? isRead : undefined);
-    if (state.left <= 0) return () => "is too big to compare";
-    return why && isBuiltin(type) ? isAnother : why;
-  } finally {
-    state.pairs.pop();
+  if (includesPair(state.served, type, own)) return undefined;
+  const before = state.served.length;
+  state.served.push([type, own]);
+  state.depth++;
+  const why = whyNotRead(checker, type, own, state, isBuiltin);
+  state.depth--;
+  if (state.left <= 0) return () => "is too big to compare";
+  if (why) state.served.length = before;
+  return why;
+}
+
+/** {@link whyNotServed} for two types that have parts, by those. */
+function whyNotRead(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  own: ts.Type,
+  state: TypeComparison,
+  isBuiltin: (type: ts.Type) => boolean
+): (() => string) | undefined {
+  const inside = (t: ts.Type, u: ts.Type) => whyNotServed(checker, t, u, undefined, state);
+  const pairs = argumentPairs(checker, type, own);
+  for (const [mine, theirs] of pairs ?? []) {
+    const why = inside(mine, theirs);
+    if (why) return () => `holds ${checker.typeToString(theirs)}, which ${why()}`;
   }
+  // The arguments say what a generic's functions take and give. Its fields
+  // can ask more of them (`keyof T`), so those are compared as well.
+  const isFunction = (t: ts.Type) =>
+    pairs !== undefined && isPlainFunction(checker, checker.getNonNullableType(t));
+  if (isFunction(type) || isSameFunction(checker, type, own, (t, u) => !inside(t, u))) {
+    return undefined;
+  }
+  const isLiteral = isFromLiteral(type);
+  const isAny = (t: ts.Type) => isLiteral && (t.flags & ts.TypeFlags.Any) !== 0;
+  const isRead = (t: ts.Type, u: ts.Type) =>
+    isAny(t) || isAny(u) || (isFunction(t) && isFunction(u)) || !inside(t, u);
+  if (own.isUnion()) {
+    const members = type.isUnion() ? type.types : [type];
+    if (members.every((t) => own.types.some((u) => isRead(t, u)))) return undefined;
+  }
+  const why = difference(checker, type, own, state, isRead, isLiteral);
+  return why && isBuiltin(type) ? () => "is another type" : why;
 }
 
 /** Is `t` the type of an object literal, or made from one (`Object.freeze({ … })`)? */
@@ -114,19 +136,38 @@ function isPrimitive(t: ts.Type): boolean {
   return isTemplate || !(t.flags & (object | NonPrimitive | Any | Unknown | Instantiable));
 }
 
-/** What {@link isOneType} is in the middle of comparing, and how many more comparisons it may start. */
+type TypePair = readonly [ts.Type, ts.Type];
+
+/** One comparison, with all that it compares inside the two types. */
 interface TypeComparison {
-  readonly pairs: Array<readonly [ts.Type, ts.Type]>;
+  /** Each pair is one type, if those still being compared are. */
+  readonly same: TypePair[];
+  /** Each is served ({@link whyNotServed}), if those still being compared are. */
+  readonly served: TypePair[];
+  /** Each is two types, whatever comes of the others. */
+  readonly different: TypePair[];
+  /** How many pairs are being compared, each inside the one before. */
+  depth: number;
+  /** How many more comparisons may start. */
   left: number;
 }
 
-const newComparison = (): TypeComparison => ({ pairs: [], left: 10_000 });
+const newComparison = (): TypeComparison => ({
+  same: [],
+  served: [],
+  different: [],
+  depth: 0,
+  left: 10_000,
+});
+
+const includesPair = (pairs: readonly TypePair[], a: ts.Type, b: ts.Type) =>
+  pairs.some(([x, y]) => x === a && y === b);
 
 /**
  * Are `a` and `b` one type? They are when they have the same fields (or
  * members, or elements), and those are one type each: it doesn't matter how a
  * type is written, or what it is called. A class is itself only: see
- * {@link difference}. No after 10,000 comparisons, or 50 inside one another,
+ * {@link difference}. No after 10,000 comparisons, or 200 inside one another,
  * and `state.left` is 0 then: such a type can go on for ever.
  */
 export function isOneType(
@@ -138,27 +179,42 @@ export function isOneType(
   // The checker has several `any`s: one for a name that it can't find, for example.
   if (a === b || (a.flags & b.flags & ts.TypeFlags.Any) !== 0) return true;
   // Met again inside itself, a pair is one type if everything else in it is.
-  if (state.pairs.some(([x, y]) => x === a && y === b)) return true;
-  if (state.pairs.length >= 50 || state.left <= 0) {
+  if (includesPair(state.same, a, b)) return true;
+  if (includesPair(state.different, a, b)) return false;
+  if (state.depth >= 200 || state.left <= 0) {
     state.left = 0;
     return false;
   }
   state.left--;
-  state.pairs.push([a, b]);
-  try {
-    const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
+  state.depth++;
+  const before = state.same.length;
+  state.same.push([a, b]);
+  const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
+  const isOne =
     // Enough for one generic, whose methods can be generic too (`Array.map`).
-    if (argumentPairs(checker, a, b)?.every(([x, y]) => isSame(x, y))) return true;
-    if (isFunctionType(a) && isFunctionType(b)) return isSameFunction(checker, a, b, isSame);
-    return !difference(checker, a, b, state);
-  } finally {
-    state.pairs.pop();
+    argumentPairs(checker, a, b)?.every(([x, y]) => isSame(x, y)) ||
+    (isFunctionType(a) && isFunctionType(b)
+      ? isSameFunction(checker, a, b, isSame)
+      : !difference(checker, a, b, state));
+  state.depth--;
+  // The answer is kept, or each way to a type compares it again. A no also
+  // takes back each yes from inside, which can rest on this pair.
+  if (!isOne) {
+    state.same.length = before;
+    state.different.push([a, b]);
   }
+  return isOne;
+}
+
+/** A function without anything else that can be read: no properties, no `new`. */
+function isPlainFunction(checker: ts.TypeChecker, t: ts.Type): boolean {
+  const others = [t.getConstructSignatures(), t.getProperties(), checker.getIndexInfosOfType(t)];
+  return t.getCallSignatures().length > 0 && others.every((found) => found.length === 0);
 }
 
 /**
- * Two functions with no properties of their own, and one signature each that
- * isn't generic, whose parameters and results are one type each.
+ * Two plain functions with one signature each that isn't generic, whose
+ * parameters and results are one type each.
  */
 function isSameFunction(
   checker: ts.TypeChecker,
@@ -166,8 +222,7 @@ function isSameFunction(
   b: ts.Type,
   isSame: (x: ts.Type, y: ts.Type) => boolean
 ): boolean {
-  if ([a, b].some((t) => t.getProperties().length + t.getConstructSignatures().length > 0))
-    return false;
+  if (![a, b].every((t) => isPlainFunction(checker, t))) return false;
   const [[s, ...more], [t, ...others]] = [a.getCallSignatures(), b.getCallSignatures()];
   if (more.length + others.length > 0 || s.typeParameters || t.typeParameters) return false;
   const kindOf = ({ valueDeclaration: d }: ts.Symbol) =>
@@ -219,18 +274,18 @@ function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
  * shows, so a class, or a field that one declares (`Readonly<Point>`), is
  * only read by an instance for that class.
  *
- * With `isRead`, `a` is the type of a literal: `b` may have more fields, which
- * the value lacks, and `isRead` compares the parts.
+ * `isSame` compares the parts. With `isLiteral`, `a` is the type of a literal:
+ * `b` may have more fields, which the value lacks.
  */
 export function difference(
   checker: ts.TypeChecker,
   a: ts.Type,
   b: ts.Type,
   state?: TypeComparison,
-  isRead?: (x: ts.Type, y: ts.Type) => boolean
+  isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state),
+  isLiteral = false
 ): (() => string) | undefined {
   const text = (t: ts.Type) => checker.typeToString(t);
-  const isSame = isRead ?? ((x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state));
   const declares = (what: string, theirs: ts.Type, mine: ts.Type) => () =>
     `declares ${what} as ` +
     (text(theirs) === text(mine) ? "another type" : `${text(theirs)}, not ${text(mine)}`);
@@ -256,22 +311,26 @@ export function difference(
   const [mine, theirs] = [fieldsOf(a), fieldsOf(b)];
   if (!mine || !theirs) return () => "is another type";
   const [indexes, others] = [a, b].map((t) => checker.getIndexInfosOfType(t));
-  if (!isRead && mine.size + indexes.length === 0) return () => "is another type";
+  if (!isLiteral && mine.size + indexes.length === 0) return () => "is another type";
   const nameOf = (field: ts.Symbol) => `\`${checker.symbolToString(field)}\``;
   // First of all, what the instance wouldn't read.
   for (const [key, p] of mine) if (!theirs.has(key)) return () => `has no ${nameOf(p)}`;
   for (const [key, q] of theirs) {
-    if (!isRead && !mine.has(key)) return () => `also has ${nameOf(q)}`;
+    if (!isLiteral && !mine.has(key)) return () => `also has ${nameOf(q)}`;
   }
   if (((a.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0 && a.symbol !== b.symbol) {
     return () => "is another type, and a class needs an instance of its own";
   }
   for (const [key, p] of mine) {
     const q = theirs.get(key)!;
-    if (!isRead && isOptional(p) !== isOptional(q)) {
+    if (!isLiteral && isOptional(p) !== isOptional(q)) {
       return () => `declares ${nameOf(q)} as ${isOptional(q) ? "optional" : "required"}`;
     }
-    if (!isRead && isClassMember(p) && !p.declarations!.some((d) => q.declarations?.includes(d))) {
+    if (
+      !isLiteral &&
+      isClassMember(p) &&
+      !p.declarations!.some((d) => q.declarations?.includes(d))
+    ) {
       return () => `doesn't take ${nameOf(q)} from the class that ${text(a)} is made from`;
     }
     const [has, wants] = [q, p].map((field) => checker.getTypeOfSymbol(field));
@@ -284,7 +343,7 @@ export function difference(
       return declares(`[key: ${text(i.keyType)}]`, other.type, i.type);
     }
   }
-  return !isRead && others.length > indexes.length
+  return !isLiteral && others.length > indexes.length
     ? () => "also has an index signature"
     : undefined;
 }

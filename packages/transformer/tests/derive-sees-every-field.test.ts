@@ -354,9 +354,9 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
       ["Map<string, Note>", "Map<string, Memo>", "which holds Note, which has no `by`"],
       ["Set<Note>", "Set<Memo>", "which holds Note, which has no `by`"],
       [
-        "{ u: 1 | Note | Memo }",
         "{ u: 1 | Note }",
-        "which declares `u` as Note | Memo | 1, not Note | 1",
+        "{ u: 1 | Note | Memo }",
+        "which declares `u` as Note | 1, not Note | Memo | 1",
       ],
       ["{ a: 1; by?: string }", "{ a: 1 }", "which also has `by`"],
       [

@@ -863,7 +863,8 @@ that fallback is deprecated.
 ### Which Types an Instance Serves
 
 The instance declared for the value's own type wins, wherever it is declared: for a `Point` value, an imported
-`Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same fields. A type with no instance of its own is served by one
+`Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same fields. The type arguments of a generic don't count here: for a
+`Box<Point>`, a local `Eq<Box<Vec>>` beats an imported `Eq<Box<Point>>`. A type with no instance of its own is served by one
 for a type with exactly the same fields, all the way down, whatever the types are called. A class is served only by its own.
 [Which instance a field uses](./derive.md#which-instance-a-field-uses) has the details, which are the same here.
 
@@ -894,7 +895,8 @@ The same goes for `memo1.equals(memo2)` and `extend(memo1).equals(memo2)`. `summ
 as they do with none in scope. Derive `Eq` for `Memo`, write an instance for it,
 or call `eqNote.equals(a, b)` yourself.
 
-Three kinds of value are served although their type has no instance of its own or of the same fields, because the instance reads all of them:
+Three kinds of value are served although their type has no instance of its own or of the same fields, because the instance reads all of them.
+They can also be inside another type: an `Eq<{ size: number }>` serves `{ size: Size }` when `Size` is an enum.
 
 | Value                                          | Served by                                                                         |
 | ---------------------------------------------- | --------------------------------------------------------------------------------- |
