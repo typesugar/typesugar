@@ -112,6 +112,7 @@ import {
   type JSDocExpansionOut,
 } from "./macro-helpers.js";
 import { expandAttributeSources, type AttributeSource } from "./attribute-dispatch.js";
+import { reportDecoratorForms } from "./retired-decorators.js";
 
 import {
   tryExpandTaggedTemplate as tryExpandTaggedTemplateFn,
@@ -2554,6 +2555,7 @@ class MacroTransformer {
     for (const name of tags?.appliedTagNames(expansion) ?? []) this.appliedTagNames.add(name);
 
     if (!wasTransformed) return undefined;
+    reportDecoratorForms(this.ctx, node, expansion.expanded);
 
     if (varStmt) {
       const f = this.ctx.factory;

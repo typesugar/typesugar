@@ -54,6 +54,7 @@ export const contractAttribute = defineAttributeMacro({
     "Enable requires:/ensures:/assert: contract blocks on a function. " +
     "Generates runtime checks (strippable) and attempts compile-time proofs.",
   validTargets: ["function", "method"] as AttributeTarget[],
+  form: "retired",
   // Functions/methods containing `requires:`/`ensures:`/`assert:` labeled blocks
   // are treated as if decorated with @contract, so the documented block form works
   // without an explicit decorator. Only active when @typesugar/contracts is

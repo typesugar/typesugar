@@ -653,14 +653,14 @@ describe("@deriving is the retired name of @derive", () => {
     expect(deprecation(r)).toBe(1);
   });
 
-  it("@derive itself does not warn", () => {
+  it("the @derive tag does not warn", () => {
     const r = transformCode(
       [
         `import type { Eq } from "typesugar";`,
-        `@derive(Eq)`,
+        `/** @derive Eq */`,
         `class P { constructor(public x: number) {} }`,
       ].join("\n"),
-      { fileName: "/virtual/derive-decorator.ts" }
+      { fileName: "/virtual/derive-tag.ts" }
     );
     expect(r.code).toMatch(/export const Eq/);
     expect(deprecation(r)).toBe(0);

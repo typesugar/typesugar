@@ -803,6 +803,7 @@ export const tailrecAttribute = defineAttributeMacro({
   description:
     "Verify and optimize tail-recursive functions into stack-safe while loops (following Scala's @tailrec rules)",
   validTargets: ["function"] as AttributeTarget[],
+  form: "tag",
   // So that `requires:` is checked in each step, as in each recursive call.
   expandAfter: ["contract"],
 

@@ -137,13 +137,17 @@ function sourceFileOf(node: ts.Node): ts.SourceFile | undefined {
  */
 export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | undefined {
   const name = tag.tagName.text;
-  if (JSDOC_MACRO_TAGS.has(name)) return name;
-  const sf = sourceFileOf(node);
+  return isMacroTagName(sourceFileOf(node), name) ? name : undefined;
+}
+
+/** Does a tag called `name` run a macro in the file `sf`? See {@link jsDocTagMacroName}. */
+export function isMacroTagName(sf: ts.SourceFile | undefined, name: string): boolean {
+  if (JSDOC_MACRO_TAGS.has(name)) return true;
   // Several modules may register an attribute macro of this name (PEP-060
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
-  if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return undefined;
-  return sf && fileImportsModule(sf, macro.module) ? name : undefined;
+  if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return false;
+  return sf !== undefined && fileImportsModule(sf, macro.module);
 }
 
 export function isJSDocMacroTargetNode(
@@ -346,7 +350,7 @@ export function jsDocSources(
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
   // A derive that did not apply used no import.
   const inactiveDerives = new Set<string>();
-  const derivedByDecorator = new Set(
+  const derived = new Set(
     decorators.flatMap((d) => (d.isDerive ? d.args.filter(ts.isIdentifier) : [])).map((a) => a.text)
   );
   for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
@@ -382,8 +386,9 @@ export function jsDocSources(
         // Documentation of a derive (prose after the list, on a const) too.
         reportInactiveJSDocDerive(ctx, tag, inactive);
       }
-      args = args.filter((a) => !ts.isIdentifier(a) || !derivedByDecorator.has(a.text));
+      args = args.filter((a) => !ts.isIdentifier(a) || !derived.has(a.text));
       if (args.length === 0) continue;
+      for (const a of args) if (ts.isIdentifier(a)) derived.add(a.text);
     } else {
       // An enum carries no other macro tag.
       if (ts.isEnumDeclaration(targetDecl)) {

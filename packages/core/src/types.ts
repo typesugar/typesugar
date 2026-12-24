@@ -468,12 +468,6 @@ export interface AttributeMacro extends MacroDefinitionBase {
   checkMember?(ctx: MacroContext, member: ts.Node): void;
 
   /**
-   * `"decorator"`: the macro has no JSDoc tag. A tag of its name is then
-   * documentation, such as `/** @invariant the balance is never negative *\/`.
-   */
-  form?: "decorator";
-
-  /**
    * Run `expand` for a JSDoc tag on a class member, a constructor too. Off by
    * default: a macro that takes a `const` or a function may not know what to
    * do with a member.
@@ -494,6 +488,20 @@ export interface AttributeMacro extends MacroDefinitionBase {
    * macro that takes no other expression in its decorator either.
    */
   tagArgumentsAdvice?: string;
+
+  /**
+   * How the macro is written:
+   *
+   * - `"tag"`: as a JSDoc tag. Its decorator still works, with a warning
+   *   (TS9232) whose fix writes the tag.
+   * - `"decorator"`: as a decorator only. A tag of its name is documentation,
+   *   such as `/** @invariant the balance is never negative *\/`.
+   * - `"retired"`: as neither. `expand` says what to write instead.
+   *
+   * By default as either. A decorator then gets the warning only where
+   * TypeScript allows none, such as an interface or a function.
+   */
+  form?: "tag" | "decorator" | "retired";
 }
 
 export type AttributeTarget =

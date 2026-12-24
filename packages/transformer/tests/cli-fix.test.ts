@@ -416,7 +416,7 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
   );
 
   it(
-    "turns a decorator on an interface into a JSDoc tag (TS1206)",
+    "turns a decorator into a JSDoc tag (TS9232)",
     async () => {
       const dir = makeProject({
         "src/main.ts":
@@ -424,11 +424,11 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
           `/** A point. */\n@derive(Eq)\nexport interface P { x: number }\n` +
           `console.log(summon<Eq<P>>().equals({ x: 1 }, { x: 2 }));\n`,
       });
-      const { document, output } = await fixAndRun(dir, "src/main.ts", "--code", "TS1206");
-      expect(document.applied).toMatchObject([{ code: "TS1206", id: "decorator-to-jsdoc" }]);
+      const { document, output } = await fixAndRun(dir, "src/main.ts", "--code", "TS9232");
+      expect(document.applied).toMatchObject([{ code: "TS9232", id: "decorator-to-jsdoc" }]);
       expect(output).toBe("false\n");
       expect(read(dir, "src/main.ts")).toContain(
-        `/** A point.\n * @derive(Eq)\n */\nexport interface P`
+        `/**\n * A point.\n * @derive(Eq)\n */\nexport interface P`
       );
     },
     TIMEOUT

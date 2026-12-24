@@ -355,13 +355,10 @@ a higher `--max-rounds` to finish the search.
 | [TS9001](/errors/TS9001), [TS9106](/errors/TS9106), [TS9107](/errors/TS9107): a field's type has no instance | Import the instance a package ships, or add `@derive` to your own type | Unless [another type would use it](#when-a-fix-is-only-offered)                                                    |
 | [TS9224](/errors/TS9224): a macro's label syntax is not activated                                            | Import its syntax module                                               | Unless the label could be a plain one                                                                              |
 | [TS9804](/errors/TS9804): operator syntax is not activated                                                   | Import the operator's syntax module                                    | Arithmetic only, and not if the file also [uses the operator natively](#when-a-fix-is-only-offered) on such values |
-| TS1206: a macro decorator on an interface or function                                                        | Write it as a JSDoc tag                                                | With `--code TS1206`                                                                                               |
 | [TS9232](/errors/TS9232): a retired form of a feature                                                        | Write the one that stays                                               | Unless [it could change what the file does](/errors/TS9232#what-fix-leaves-to-you)                                 |
 | [TS9226](/errors/TS9226): a `match` misses cases                                                             | Add arms that throw                                                    | No, review them                                                                                                    |
 
-TS1206 needs `--code` because typesugar accepts the decorator and hides the error; the JSDoc
-form is for plain `tsc` and other tools. The editor offers the same fixes, including the ones
-`fix` leaves to you, as quick fixes.
+The editor offers the same fixes, including the ones `fix` leaves to you, as quick fixes.
 
 **Examples:**
 

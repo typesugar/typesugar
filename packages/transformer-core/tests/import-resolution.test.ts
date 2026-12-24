@@ -31,7 +31,6 @@ import {
   fallbackNameLookupWithImports,
   resolveSymbolToMacro,
   resolveMacroFromSymbol,
-  hasExtensionDecorator,
   scanImportsForExtension,
 } from "../src/import-resolution.js";
 
@@ -1003,39 +1002,6 @@ describe("resolveMacroFromSymbol", () => {
       "expression"
     );
     expect(r).toBe(macro);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// hasExtensionDecorator
-// ---------------------------------------------------------------------------
-
-describe("hasExtensionDecorator", () => {
-  it("detects a bare @extension decorator", () => {
-    const { files } = buildProgram({
-      "/main.ts": `@extension class C {}\n`,
-    });
-    const sf = files.get("/main.ts")!;
-    const cls = sf.statements.find(ts.isClassDeclaration)!;
-    expect(hasExtensionDecorator(cls)).toBe(true);
-  });
-
-  it("detects a call-form @extension() decorator", () => {
-    const { files } = buildProgram({
-      "/main.ts": `@extension() class C {}\n`,
-    });
-    const sf = files.get("/main.ts")!;
-    const cls = sf.statements.find(ts.isClassDeclaration)!;
-    expect(hasExtensionDecorator(cls)).toBe(true);
-  });
-
-  it("returns false when no @extension decorator is present", () => {
-    const { files } = buildProgram({
-      "/main.ts": `@other class C {}\n`,
-    });
-    const sf = files.get("/main.ts")!;
-    const cls = sf.statements.find(ts.isClassDeclaration)!;
-    expect(hasExtensionDecorator(cls)).toBe(false);
   });
 });
 
