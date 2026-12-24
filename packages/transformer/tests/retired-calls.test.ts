@@ -78,7 +78,9 @@ describe("a form that was removed", () => {
     const { retired } = transform(
       `import { requires } from "@typesugar/contracts/syntax";\nexport class K {\n/** @contract */\n${member}\n}\n`
     );
-    expect(retired).toEqual([expect.stringContaining("`@contract` was removed")]);
+    expect(retired.map((d) => d.data?.message)).toEqual([
+      expect.stringContaining("`@contract` was removed"),
+    ]);
   });
 
   it("a tag of the name with prose after it is documentation", () => {

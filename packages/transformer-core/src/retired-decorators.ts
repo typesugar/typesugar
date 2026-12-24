@@ -101,9 +101,10 @@ function tagOf(
         : undefined;
   if (tag !== undefined) return { tag };
   return {
-    help: macro.takesTagArguments
-      ? "A tag can hold only names and literals."
-      : `A \`@${macroName}\` tag passes no arguments to its macro. The macro's author can allow them.`,
+    help:
+      macro.takesTagArguments || macro.form === "tag"
+        ? "A tag can hold only names and literals."
+        : `A \`@${macroName}\` tag passes no arguments to its macro. The macro's author can allow them.`,
   };
 }
 

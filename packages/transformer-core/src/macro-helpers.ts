@@ -142,22 +142,35 @@ export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | und
   if (!isMacroTagName(file, name)) return undefined;
   const macro = lookupMacroByName(file, name, "attribute");
   const isRemoved = macro?.kind === "attribute" && macro.form === "retired";
-  return isRemoved && !isRemovedFormTag(file, tag, macro) ? undefined : name;
+  return isRemoved && !isRemovedFormTag(file, tag, macro, node) ? undefined : name;
 }
 
 /**
  * Is `tag` a use of the removed macro of its name, and not documentation?
  * `@instance` is a tag of JSDoc itself, and `@contract callers hold the lock`
- * or `@layer infrastructure` is prose.
+ * or `@layer infrastructure` is prose. A file that imports no macro package
+ * uses none, unless the function has a labeled block: `/** @contract *\/` ran
+ * one without an import, which must not stop without a word.
  */
 function isRemovedFormTag(
   file: ts.SourceFile | undefined,
   tag: ts.JSDocTag,
-  macro: AttributeMacro
+  macro: AttributeMacro,
+  node: ts.Node
 ): boolean {
-  if (!file || !importsMacroModule(file)) return false;
+  if (!file) return false;
+  if (!importsMacroModule(file)) return !tag.comment && hasLabeledBlock(node);
   // `@instance Show<P>` had its instance as text.
   return !!macro.renamedTo || file.text[tag.tagName.end] === "(" || !tag.comment;
+}
+
+function hasLabeledBlock(node: ts.Node): boolean {
+  const body = ts.isFunctionLike(node) ? (node as ts.FunctionLikeDeclaration).body : undefined;
+  return (
+    !!body &&
+    ts.isBlock(body) &&
+    body.statements.some((s) => ts.isLabeledStatement(s) && ts.isBlock(s.statement))
+  );
 }
 
 /** Does a tag called `name` run a macro in the file `sf`? See {@link jsDocTagMacroName}. */
