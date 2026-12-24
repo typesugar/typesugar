@@ -103,6 +103,7 @@ export {
   type LabelScopeProblem,
   type ImportSpan,
   importSpanOf,
+  moduleExportsLabel,
   type FileLabelScope,
 } from "./label-scope.js";
 export { labelsOfMacro } from "./types.js";

@@ -124,10 +124,24 @@ describe("a label's older spelling", () => {
     const from = (names: string, file: string) =>
       `import { ${names} } from "./fixtures/retired-${file}.js";\n`;
     check(from("all", "labels") + block("all"), [ALL], from("par", "labels") + block("par"));
-    unfixed(from("all", "label") + block("all"), ALL);
-    unfixed(
-      from("all as every", "label") + block("every"),
-      "`all`, imported as `every` is a retired form: import `par`"
+    check(from("all", "renamed") + block("all"), [ALL], from("par", "renamed") + block("par"));
+  });
+
+  it("an import from a file without the new one is left", () => {
+    const block = (label: string) => `export const a = ${label}: { x << [1]; } yield: { x }\n`;
+    const help = (file: string) =>
+      `\`par:\` does the same. "./fixtures/${file}.js" doesn't export \`par\`: ` +
+      "export it there, or import it from where `all` comes from.";
+    const from = (names: string, file: string) =>
+      `import { ${names} } from "./fixtures/${file}.js";\n`;
+    const every = "`all`, imported as `every` is a retired form: import `par`";
+    expect(unfixed(from("all", "retired-label") + block("all"), ALL)).toBe(help("retired-label"));
+    expect(unfixed(from("all as every", "retired-label") + block("every"), every)).toBe(
+      help("retired-label")
+    );
+    // Its `par` is another export.
+    expect(unfixed(from("all", "retired-label-beside") + block("all"), ALL)).toBe(
+      help("retired-label-beside")
     );
   });
 

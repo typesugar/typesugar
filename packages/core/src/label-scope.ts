@@ -191,6 +191,22 @@ function syntaxModuleLabels(
   return labels;
 }
 
+/** Does the module at `moduleSpecifier` export `macro`'s label `label` under that name? */
+export function moduleExportsLabel(
+  checker: ts.TypeChecker,
+  moduleSpecifier: ts.Expression,
+  macro: LabelMacro,
+  label: string,
+  registry: MacroRegistry = globalRegistry
+): boolean {
+  const module = checker.getSymbolAtLocation(moduleSpecifier);
+  // Unresolved: its labels were read by the exact specifier, which has all of the macro's.
+  if (!module) return true;
+  const exported = checker.tryGetMemberInModuleExports(label, module);
+  const found = exported && labelAlongAliasChain(checker, exported, registry);
+  return found?.macro === macro && found.exportName === label;
+}
+
 /** The labels whose syntax module is exactly `specifier` (the resolution-free path). */
 function labelsBySpecifier(specifier: string, registry: MacroRegistry): FoundLabel[] {
   const out: FoundLabel[] = [];

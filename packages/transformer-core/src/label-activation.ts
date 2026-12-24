@@ -22,10 +22,10 @@ import {
   importEdit,
   isInOptedOutScope,
   renameImportEdits,
+  moduleExportsLabel,
   replaceNodeEdit,
   reportRetiredName,
   resolveModuleFileName,
-  resolveModuleInProgram,
   TS9224,
   TS9227,
   type AttributeMacro,
@@ -341,22 +341,29 @@ function reportRetiredLabel(
   if (!to || isInOptedOutScope(ctx.sourceFile, use, globalResolutionScope, "macros")) return;
   const statement = ts.isLabeledStatement(use) ? use : undefined;
   reportRetiredName(ctx, statement?.label ?? use, `${label}:`, () => {
-    const edits = statement ? renameLabelEdits(ctx, macro, binding, to) : [];
+    // A file that passes one label on may not have the other.
+    const from = importSpecifierAt(ctx.sourceFile, binding)?.parent.parent.parent.moduleSpecifier;
+    const isOffered = !from || moduleExportsLabel(ctx.program.getTypeChecker(), from, macro, to);
+    const edits =
+      statement && isOffered ? renameLabelEdits(ctx.sourceFile, macro, binding, to) : [];
     return {
       form: label === exportName ? `\`${label}:\`` : `\`${exportName}\`, imported as \`${label}\``,
       instead: label === exportName ? `write \`${to}:\`` : `import \`${to}\``,
-      help: `\`${to}:\` does the same, from the same import.`,
+      help: isOffered
+        ? `\`${to}:\` does the same, from the same import.`
+        : `\`${to}:\` does the same. ${from.getText(ctx.sourceFile)} doesn't export \`${to}\`: export it there, or import it from where \`${exportName}\` comes from.`,
       fix: renameFix(`${exportName}:`, `${to}:`, edits),
     };
   });
 }
 
 function renameLabelEdits(
-  { program, sourceFile }: Pick<MacroContext, "sourceFile" | "program">,
+  sourceFile: ts.SourceFile,
   macro: LabeledBlockMacro,
-  { label, exportName, via, specifierSpan }: LabelBinding,
+  binding: LabelBinding,
   to: string
 ): FixEdit[] {
+  const { label, exportName, via } = binding;
   const isOff = (node: ts.Node) =>
     isInOptedOutScope(sourceFile, node, globalResolutionScope, "macros");
   const labels: ts.Identifier[] = [];
@@ -376,8 +383,8 @@ function renameLabelEdits(
   // A block inside a loop can't have the loop's name.
   if (labels.some((l) => ts.findAncestor(l, isLoopCalledTo))) return [];
   if (via === "named") {
-    const specifier = importSpecifierAt(sourceFile, specifierSpan?.start);
-    if (!specifier || !exportsBeside(program, sourceFile, specifier, to)) return [];
+    const specifier = importSpecifierAt(sourceFile, binding);
+    if (!specifier) return [];
     return renameImportEdits(sourceFile, specifier, to, [...labels, ...exported]);
   }
   const target = globalResolutionScope.getLabelBinding(sourceFile.fileName, to);
@@ -385,44 +392,16 @@ function renameLabelEdits(
   return labels.flatMap((l) => replaceNodeEdit(l, to, sourceFile) ?? []);
 }
 
-/**
- * Does the module that `specifier` imports from export `to` too, from the file
- * that declares the label it has now? A file that passes one label on may not.
- */
-function exportsBeside(
-  program: ts.Program,
-  sourceFile: ts.SourceFile,
-  specifier: ts.ImportSpecifier,
-  to: string
-): boolean {
-  const from = specifier.parent.parent.parent.moduleSpecifier;
-  const moduleFile =
-    ts.isStringLiteral(from) && resolveModuleInProgram(program, from.text, sourceFile);
-  const checker = program.getTypeChecker();
-  const module = moduleFile ? checker.getSymbolAtLocation(moduleFile) : undefined;
-  // The label was read by the name of its own module, which has every label.
-  if (!module) return true;
-  const declared = (name: string): ts.Symbol | undefined => {
-    const symbol = checker.tryGetMemberInModuleExports(name, module);
-    return symbol && symbol.flags & ts.SymbolFlags.Alias
-      ? checker.getAliasedSymbol(symbol)
-      : symbol;
-  };
-  const fileOf = (symbol: ts.Symbol | undefined) => symbol?.declarations?.[0]?.getSourceFile();
-  const old = fileOf(declared((specifier.propertyName ?? specifier.name).text));
-  const next = declared(to);
-  return next !== undefined && next.name === to && fileOf(next) === old;
-}
-
 function importSpecifierAt(
   sourceFile: ts.SourceFile,
-  start: number | undefined
+  { specifierSpan }: LabelBinding
 ): ts.ImportSpecifier | undefined {
+  if (!specifierSpan) return undefined;
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
     const named = statement.importClause?.namedBindings;
     if (!named || !ts.isNamedImports(named)) continue;
-    const found = named.elements.find((e) => e.getStart(sourceFile) === start);
+    const found = named.elements.find((e) => e.getStart(sourceFile) === specifierSpan.start);
     if (found) return found;
   }
   return undefined;
