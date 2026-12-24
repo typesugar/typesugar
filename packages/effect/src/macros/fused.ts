@@ -82,8 +82,11 @@ function extractEffectCallArgs(
  * Compose two functions without changing evaluation semantics:
  *
  * ```typescript
- * ((f, g) => (x) => g(f(x)))(F, G)
+ * (<A, B, C>(f: (x: A) => B, g: (x: B) => C) => (x: A): C => g(f(x)))(F, G)
  * ```
+ *
+ * The types give the parameters of `F` and `G` the types they had: `(n) => n + 1`
+ * writes none. `A` comes from the `Effect.map` or `Effect.flatMap` around it.
  *
  * `F` and `G` are evaluated exactly once, in their original order (as the
  * nested `Effect.map(Effect.map(e, F), G)` would), and each element runs `F`
@@ -96,23 +99,39 @@ function composeFunctions(ctx: MacroContext, f: ts.Expression, g: ts.Expression)
   const fName = ctx.generateUniqueName("f");
   const gName = ctx.generateUniqueName("g");
   const xName = ctx.generateUniqueName("x");
-  const param = (n: ts.Identifier) => factory.createParameterDeclaration(undefined, undefined, n);
+  // A JavaScript file (`allowJs`) can't have types, and needs none.
+  const isTyped = !/\.[cm]?jsx?$/.test(ctx.sourceFile.fileName);
+  const type = (name: string) => factory.createTypeReferenceNode(name);
+  const param = (n: ts.Identifier | string, of: ts.TypeNode) =>
+    factory.createParameterDeclaration(
+      undefined,
+      undefined,
+      n,
+      undefined,
+      isTyped ? of : undefined
+    );
+  const fn = (from: string, to: string) =>
+    factory.createFunctionTypeNode(undefined, [param("x", type(from))], type(to));
+  const typeParameters = ["A", "B", "C"].map((name) =>
+    factory.createTypeParameterDeclaration(undefined, name)
+  );
+  const arrow = factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken);
   const composed = factory.createArrowFunction(
     undefined,
     undefined,
-    [param(xName)],
-    undefined,
-    factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+    [param(xName, type("A"))],
+    isTyped ? type("C") : undefined,
+    arrow,
     factory.createCallExpression(gName, undefined, [
       factory.createCallExpression(fName, undefined, [xName]),
     ])
   );
   const composer = factory.createArrowFunction(
     undefined,
+    isTyped ? typeParameters : undefined,
+    [param(fName, fn("A", "B")), param(gName, fn("B", "C"))],
     undefined,
-    [param(fName), param(gName)],
-    undefined,
-    factory.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+    arrow,
     composed
   );
   return factory.createCallExpression(factory.createParenthesizedExpression(composer), undefined, [
