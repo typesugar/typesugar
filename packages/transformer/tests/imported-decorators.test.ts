@@ -391,7 +391,11 @@ describe("a name in @derive", () => {
   const expand = (files: Record<string, string>) =>
     transform(
       { ...stamps, "kit.d.ts": `export * from "@acme/stamps";`, ...files },
-      { "@acme/stamps": ["stamps.d.ts"], "@acme/kit": ["kit.d.ts"] }
+      {
+        "@acme/stamps": ["stamps.d.ts"],
+        "@acme/stamps/ink": ["ink.d.ts"],
+        "@acme/kit": ["kit.d.ts"],
+      }
     );
 
   // As a tag, and as a decorator.
@@ -443,10 +447,13 @@ describe("a name in @derive", () => {
   it.each([
     ["imports from the project", `import type { Stamp } from "./own.js";`],
     ["declares", `export interface Stamp<A> { mine: A }`],
+    ["finds beside others of the package", `import type { Stamp } from "./beside.js";`],
   ])("is not a macro of a package where the file %s it", (_, bound) => {
     for (const form of forms) {
       const { code, errors } = expand({
         "own.ts": `export interface Stamp<A> { mine: A }`,
+        "ink.d.ts": `export declare const ink: string;`,
+        "beside.ts": `export * from "./own.js";\nexport * from "@acme/stamps/ink";`,
         "a.ts": `${bound}\n${form("Stamp")}`,
       });
       expect(errors).toEqual([
