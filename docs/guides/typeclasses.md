@@ -25,11 +25,6 @@ interface Show<A> {
 }
 ```
 
-> On an `interface`, prefer the JSDoc form `/** @typeclass */` shown here: it is
-> portable and type-checks cleanly under plain `tsc`. The decorator form
-> `@typeclass interface Show<A> {}` also works under TypeSugar, but plain `tsc`
-> flags it with TS1206. See [JSDoc vs Decorator Syntax](./jsdoc-vs-decorators.md).
-
 <details>
 <summary><strong>Try it</strong></summary>
 
@@ -78,8 +73,7 @@ const ShowBoolean: Show<boolean> = {
 };
 ```
 
-Decorators are not valid on a `const` in TypeScript, so an instance is always
-the JSDoc tag. A bare `/** @impl */` (or `/** @instance */`) reads the
+A bare `/** @impl */` reads the
 typeclass and type from the `const`'s annotation (`const ShowBoolean:
 Show<boolean>`); with neither a tag argument nor such an annotation it is an
 error. A `const` whose type annotation is `Show<number>` also counts as a
@@ -154,7 +148,7 @@ the parameter is not passed: the instance is resolved from scope instead, with a
 
 A value of type `A` that you narrowed or awaited still gets the parameter for `A`:
 `value ? print(value) : …`. So does a value that has no `A` in it (`[]`, `null`), and a name
-that a `let:` block binds to an `A` (`b << xs` for a list, a promise or another type with one type argument).
+that a `seq:` block binds to an `A` (`b << xs` for a list, a promise or another type with one type argument).
 
 A value of type `any` passed by itself (`print(JSON.parse(text))`) needs an instance for `any`.
 Inside another value (`printItem({ v: x })`) it gets the enclosing parameter, with a warning, because
@@ -235,10 +229,10 @@ avoid.
 `@derive` generates an instance for every typeclass you list:
 
 ```typescript
-import { derive, Eq, Ord } from "@typesugar/derive";
+import { Eq, Ord } from "@typesugar/derive";
 import { summon } from "typesugar";
 
-@derive(Eq, Ord)
+/** @derive(Eq, Ord) */
 class Point {
   constructor(
     public x: number,
@@ -377,10 +371,10 @@ Typeclass methods are available as extension methods (`a.equals(b)` instead of
 these markers for every typeclass it defines:
 
 ```typescript
-import { derive, Eq } from "typesugar";
+import { Eq } from "typesugar";
 import "@typesugar/std/syntax/eq"; // activates .equals() / .notEquals()
 
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(
     public x: number,
@@ -865,7 +859,8 @@ different type of the same shape (two classes with the same fields, `UserId` and
 `Email`, both with `@derive(Eq)`). That is not ambiguous: the instance declared for
 the value's own type wins, wherever it is declared: for a `Point` value, an imported
 `Eq<Point>` beats a local `Eq<Vec>` whose `Vec` has the same shape. A same-shape
-instance is used only for a type with no instance of its own.
+instance is used only for a type with no instance of its own. A derive, except `Clone`'s, is
+stricter about the fields it reads: see [Which instance a field uses](./derive.md#which-instance-a-field-uses).
 
 Two shapes match when each can be assigned to the other, so an `Eq<{ n: number }>` also
 serves a `Memo` declared as `{ n: number; by?: string }`, and ignores `by`. `= implicit()`
@@ -894,7 +889,7 @@ Keep to one instance per type per typeclass.
 > TS9051, TS9006) are defined but not emitted, and `CoherenceChecker` in
 > `@typesugar/core` is an experimental API that nothing calls. But a call site
 > that needs the instance (`summon`, `= implicit()`, operator and method sugar,
-> a `let:`/`par:` comprehension) reports an error when more than one is in scope:
+> a `seq:`/`par:` comprehension) reports an error when more than one is in scope:
 >
 > "Ambiguous Show instance for 'number': ShowNumber, ShowNumber2 are all in
 > scope. Keep exactly one in scope, or pass the instance explicitly."

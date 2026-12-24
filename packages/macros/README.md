@@ -30,17 +30,17 @@ This package provides implementations for:
 - **Static assertions**: `staticAssert()`, `compileError()`, `compileWarning()`
 - **File inclusion**: `includeStr()`, `includeJson()`, `includeBytes()`
 - **Tail recursion**: `@tailrec`
-- **Extensions**: `@extension` (same-file extension functions, `const` objects and namespaces; other files import them), `registerExtensions()` / `registerExtension()` (deprecated, same file only)
+- **Extensions**: `@extension` (same-file extension functions, `const` objects and namespaces; other files import them)
 
 ## Usage
 
 Most of these macros are automatically available when using `typesugar` with the transformer enabled:
 
 ```typescript
-import { derive, Eq, Clone, comptime, pipe } from "typesugar";
+import { Eq, Clone, comptime, pipe } from "typesugar";
 import * as fs from "node:fs";
 
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class Point {
   constructor(
     public x: number,

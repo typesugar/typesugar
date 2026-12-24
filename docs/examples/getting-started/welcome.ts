@@ -2,7 +2,7 @@
 //! See how macros transform your code — check JS Output!
 
 import "typesugar/required";
-import { comptime, staticAssert, derive, Eq, pipe } from "typesugar";
+import { comptime, staticAssert, Eq, pipe } from "typesugar";
 import { match } from "@typesugar/std";
 // Opt this file into Eq's operator syntax (PEP-052) — without this import,
 // === stays the native, unrewritten operator.
@@ -16,7 +16,7 @@ staticAssert(1 + 1 === 2, "math works");
 staticAssert("typesugar".length === 9);
 
 // 3. @derive generates Eq — the === operator becomes Point.Eq.equals()
-@derive(Eq)
+/** @derive(Eq) */
 class Point {
   constructor(public x: number, public y: number) {}
 }

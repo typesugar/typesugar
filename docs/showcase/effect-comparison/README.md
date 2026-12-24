@@ -55,15 +55,15 @@ interface UserRepo {
 }
 
 // Declarative dependencies — macro wraps in Layer.effect
-@layer(UserRepo, { requires: [Database] })
-const userRepoLive =
-let: {
-  db << Database;
-}
-yield: ({
-  findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id]),
-  save: (user) => db.query(`INSERT INTO users ...`, [user]),
-});
+const userRepoLive = layer<UserRepo, [Database]>(
+  seq: {
+    db << DatabaseTag;
+  }
+  yield: ({
+    findById: (id: string) => db.query(`SELECT * FROM users WHERE id = $1`, [id]),
+    save: (user: User) => db.query(`INSERT INTO users ...`, [user]),
+  })
+);
 
 // Automatic resolution — analyzes dependency graph
 const AppLayer = resolveLayer<UserRepo | Logger>()
@@ -81,7 +81,7 @@ Every optimization compiles away completely:
 | `@fused`             | Intermediate Effect allocations     | Single fused operation |
 | `specializeSchema()` | Combinator tree walk                | Direct type checks     |
 | `@service`           | Same as plain Effect                | Same as plain Effect   |
-| `@layer`             | Same as plain Effect                | Same as plain Effect   |
+| `layer<…>(…)`        | Same as plain Effect                | Same as plain Effect   |
 
 The macros transform your code at compile time. **At runtime, there's no typesugar — just optimized Effect code.**
 
@@ -112,8 +112,8 @@ error[EFFECT020]: Circular layer dependency detected
            AuthService → UserRepo → Database → AuthService
                                                ^^^^^^^^^^^ cycle
    |
- 5 | @layer(AuthService, { requires: [UserRepo] })
-   |        ^^^^^^^^^^^ depends on UserRepo
+ 5 | const authLive = layer<AuthService, [UserRepo]>(…)
+   |                        ^^^^^^^^^^^ depends on UserRepo
 ```
 
 ---
@@ -128,7 +128,7 @@ error[EFFECT020]: Circular layer dependency detected
 Shows:
 
 - `@service` eliminates Context.Tag boilerplate
-- `@layer` with declarative dependencies
+- `layer<Service, [Requires]>(…)` with declarative dependencies
 - `resolveLayer<R>()` for automatic composition
 - Rich error messages when layers are missing
 

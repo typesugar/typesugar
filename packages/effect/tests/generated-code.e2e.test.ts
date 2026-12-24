@@ -404,6 +404,29 @@ export const prog = (id: string) => compileGen(Effect.gen(function* () {
     expect(m.log).toEqual(["get 7", "loaded ann", "after"]);
   });
 
+  it("compiles a method that carries the macro as a tag or as a decorator", () => {
+    const e = expand(`
+import { Effect } from "effect";
+import { compiled, fused } from "@typesugar/effect";
+export class Users {
+  /** @compiled */
+  tagged(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
+  @compiled
+  decorated(id: number) { return Effect.gen(function* () { const n = yield* Effect.succeed(id); return n + 1; }); }
+  /** @fused */
+  twice(id: number) { return Effect.map(Effect.map(Effect.succeed(id), (n) => n + 1), (n) => n * 2); }
+}
+`);
+    expect(e.errors).toEqual([]);
+    expect(e.code).not.toMatch(/Effect\.gen/);
+    // One for each method: `twice` had two.
+    expect(e.code.match(/Effect\.map\(/g)).toHaveLength(3);
+    const users = new (run(e.code).Users)();
+    expect([users.tagged(1), users.decorated(1), users.twice(1)].map(Effect.runSync)).toEqual([
+      2, 2, 4,
+    ]);
+  });
+
   it("reports an error (and leaves Effect.gen) for unsupported control flow", () => {
     const e = expand(`
 import { Effect } from "effect";
@@ -634,6 +657,39 @@ export type Shape = { kind: "circle"; r: number } | { kind: "rect"; w: number };
       w: 1,
     });
     expect(() => Schema.decodeUnknownSync(m.ShapeSchema)({ kind: "rect", r: 1 })).toThrow();
+  });
+
+  it("sees a field that no declaration writes, as Record<'n', number> has", () => {
+    const e = expand(`
+import { EffectEqual, EffectHash } from "@typesugar/effect";
+/** @derive(EffectEqual, EffectHash) */
+export type U = (Record<"n", number> & { kind: "a" }) | { kind: "b" };
+/** @derive(EffectEqual) */
+export type P = Record<"n" | "m", number>;
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    const a = (n: number) => ({ kind: "a", n });
+    expect([m.UEqual(a(1), a(1)), m.UEqual(a(1), a(2))]).toEqual([true, false]);
+    expect(m.UHash(a(1))).not.toBe(m.UHash(a(2)));
+    expect(m.PEqual({ n: 1, m: 1 }, { n: 1, m: 2 })).toBe(false);
+  });
+
+  it("sees a field that an interface declares with `get`, and no getter of a class", () => {
+    const e = expand(`
+import { EffectEqual } from "@typesugar/effect";
+/** @derive(EffectEqual) */
+export interface P { id: number; get x(): number }
+/** @derive(EffectEqual) */
+export class C { id = 1; get x(): number { return Math.random(); } }
+/** @derive(EffectEqual) */
+export type Picked = Pick<C, "x">;
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(m.PEqual({ id: 1, x: 1 }, { id: 1, x: 2 })).toBe(false);
+    expect(m.CEqual(new m.C(), new m.C())).toBe(true);
+    expect(m.PickedEqual({ x: 1 }, { x: 2 })).toBe(false);
   });
 
   it("schema, hash and equality all discriminate on the tag", () => {

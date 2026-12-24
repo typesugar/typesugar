@@ -100,8 +100,8 @@ export interface ResolvedInstance {
    * a tie between structurally identical types (see {@link pickResult}).
    */
   sameTypeIdentity?: boolean;
-  /** The type the instance is declared for ({@link ScannedInstance.forType}). */
-  instanceType?: ts.Type;
+  /** The type the instance is declared for, which `forType` only has to match. */
+  declaredFor?: ts.Type;
   /** The declaration the instance comes from ({@link ScannedInstance.origin}). */
   origin?: ts.Node;
   /**
@@ -296,13 +296,14 @@ function typeSymbol(checker: ts.TypeChecker, t: ts.Type): ts.Symbol | undefined 
  * FlatMap<Box>` rely on), while a value typed `Feature` has
  * `Feature<Geometry, Props>`: TypeScript reads the bare name as its
  * defaults. Only for a generic whose type parameters ALL have defaults, and
- * only when every argument of `inst` is its parameter's default.
+ * only when every argument of `inst` is its parameter's default, by `isSame`.
  */
 export function isDefaultInstantiation(
   checker: ts.TypeChecker,
   inst: ts.Type,
   declared: ts.Type,
-  onFailure: ScannerCheckerFailure
+  onFailure: ScannerCheckerFailure,
+  isSame = (a: ts.Type, b: ts.Type) => sameType(checker, a, b)
 ): boolean {
   const sym = declared.aliasSymbol ?? declared.symbol;
   if (!sym || inst === declared) return false;
@@ -323,9 +324,7 @@ export function isDefaultInstantiation(
           : undefined;
     // A class/interface reference may carry its `this` type as a last argument.
     if (!args || args.length < params.length) return false;
-    return params.every((tp, i) =>
-      sameType(checker, args[i], checker.getTypeFromTypeNode(tp.default!))
-    );
+    return params.every((tp, i) => isSame(args[i], checker.getTypeFromTypeNode(tp.default!)));
   } catch (error) {
     // A declaration the checker can't resolve: no match, so an instance
     // declared for `Box` may not be found for `Box<string>`. Said, not
@@ -1467,7 +1466,7 @@ function filterMatches(
       source,
       importSpecifier,
       sameTypeIdentity,
-      instanceType: inst.forType,
+      declaredFor: inst.forType,
       origin: inst.origin,
     });
   }
@@ -1572,7 +1571,7 @@ export function onlyForSameType(
   found: ResolvedInstance | AmbiguousInstances
 ): { readonly result: ResolutionResult; readonly near: readonly ResolvedInstance[] } {
   const checker = ctx.typeChecker;
-  const isSame = ({ instanceType: own }: ResolvedInstance): boolean =>
+  const isSame = ({ declaredFor: own }: ResolvedInstance): boolean =>
     own !== undefined &&
     (sameTypeArgument(checker, own, type, { byFields: true }) ||
       isDefaultInstantiation(checker, type, own, scanWarnings(ctx)) ||
