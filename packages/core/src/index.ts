@@ -276,6 +276,7 @@ export {
   decoratorMacro,
   isDeriveName,
   typesugarDecoratorName,
+  deriveMacroAt,
   type DecoratorMacro,
 } from "./decorator-macro.js";
 export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";

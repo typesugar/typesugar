@@ -32,7 +32,6 @@ import {
   MacroContextImpl,
   type MacroDefinition,
   type AttributeMacro,
-  type DeriveMacro,
   DeriveTypeInfo,
   DeriveFieldInfo,
   DeriveVariantInfo,
@@ -55,6 +54,7 @@ import {
   jsDocTagSpelledNames,
   readJSDocTagArguments,
   isDeriveName,
+  deriveMacroAt,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -697,25 +697,32 @@ export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]):
  * `dependsOn` typeclasses (std's `Ord` after `Eq`), matched against the
  * other arguments by identity through `typeclassOf` (the typeclass each
  * argument's name resolves to at the annotated declaration). Without
- * `typeclassOf` only derive macros' dependencies apply.
+ * `typeclassOf` only derive macros' dependencies apply. `macrosOf` gives the
+ * derive macros that an argument may mean.
  */
 export function sortDeriveArgsByDependency(
   args: ts.Expression[],
-  typeclassOf?: (arg: ts.Identifier) => TypeclassRef | undefined
+  typeclassOf?: (arg: ts.Identifier) => TypeclassRef | undefined,
+  macrosOf: (arg: ts.Identifier) => readonly (MacroDefinition | undefined)[] = (arg) =>
+    ["", "TC"].map((suffix) => lookupMacroByName(sourceFileOf(arg), arg.text + suffix, "derive"))
 ): ts.Expression[] {
   const identArgs = args.filter(ts.isIdentifier);
   if (identArgs.length < 2) return [...args];
 
   const nameToIndex = new Map<string, number>();
   const keys: Array<TypeclassKey | undefined> = [];
+  const macros = args.map((a) =>
+    ts.isIdentifier(a) ? macrosOf(a).filter((m) => m !== undefined) : []
+  );
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (ts.isIdentifier(a)) nameToIndex.set(a.text, i);
+    // `expandAfter` has the macro's own name, which the file may import under another.
+    for (const macro of macros[i]) nameToIndex.set(macro.name, i);
     const ref = ts.isIdentifier(a) ? typeclassOf?.(a) : undefined;
     keys.push(ref ? typeclassKeyOf(ref) : undefined);
   }
 
-  const sf = sourceFileOf(identArgs[0]);
   let hasDeps = false;
   const n = args.length;
   const inDegree = new Array<number>(n).fill(0);
@@ -725,19 +732,7 @@ export function sortDeriveArgsByDependency(
   for (let i = 0; i < n; i++) {
     const a = args[i];
     if (!ts.isIdentifier(a)) continue;
-    const name = a.text;
-
-    const deps: string[] = [];
-
-    const deriveMacro = lookupMacroByName(sf, name, "derive");
-    if (deriveMacro?.expandAfter) {
-      deps.push(...deriveMacro.expandAfter);
-    }
-
-    const tcMacro = lookupMacroByName(sf, `${name}TC`, "derive");
-    if (tcMacro?.expandAfter) {
-      deps.push(...tcMacro.expandAfter);
-    }
+    const deps = macros[i].flatMap((macro) => macro.expandAfter ?? []);
 
     const depIdxs = new Set<number>();
     for (const dep of deps) {
@@ -839,7 +834,17 @@ export function expandDeriveDecorator(
     return tc;
   };
 
-  const sortedArgs = sortDeriveArgsByDependency(args, typeclassOf);
+  // The derive macro that an argument means, by the file's import of its name.
+  const macroOf = (arg: ts.Identifier, suffix = "") =>
+    deriveMacroAt(ctx.typeChecker, arg.text, node, {
+      suffix,
+      byName: (name) => lookupMacroByName(ctx.sourceFile, name, "derive"),
+    });
+
+  const sortedArgs = sortDeriveArgsByDependency(args, typeclassOf, (arg) => [
+    macroOf(arg),
+    macroOf(arg, "TC"),
+  ]);
   const statements: ts.Statement[] = [];
   const typeInfo = extractTypeInfo(ctx, node);
   const typeName = node.name?.text ?? "Anonymous";
@@ -856,11 +861,7 @@ export function expandDeriveDecorator(
     const at = isSyntheticNode(arg) ? (node.name ?? node) : arg;
 
     // 1. Check for a registered derive macro (code-gen derives)
-    // `@derive(X)` names X without an import binding we resolve: the file's
-    // imports pick among several modules' derive macros named X.
-    const deriveMacro = lookupMacroByName(ctx.sourceFile, deriveName, "derive") as
-      | DeriveMacro
-      | undefined;
+    const deriveMacro = macroOf(arg);
     if (deriveMacro) {
       if (verbose) {
         console.log(`[typesugar] Expanding derive macro: ${deriveName}`);
@@ -961,9 +962,7 @@ export function expandDeriveDecorator(
     }
 
     // 3. Check for a "{Name}TC" derive macro (typeclass derive convention)
-    const tcDeriveMacro = lookupMacroByName(ctx.sourceFile, `${deriveName}TC`, "derive") as
-      | DeriveMacro
-      | undefined;
+    const tcDeriveMacro = macroOf(arg, "TC");
     if (tcDeriveMacro) {
       if (verbose) {
         console.log(`[typesugar] Expanding typeclass derive macro: ${deriveName}TC`);
