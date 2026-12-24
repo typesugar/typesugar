@@ -6,8 +6,9 @@
  * form is a comment; it applies to a derivable `X` only when the file binds
  * `X` itself — an import of it (named, default or `import X = require(...)`,
  * type-only included) or a top-level declaration of it — or imports the derive
- * macro of that name from its `module`: by its `exportName`, or in any form
- * where the macro says none, as it may have no export to import. So another
+ * macro of that name from its `module`: by its `exportName`, if that is another
+ * name, or in any form where the macro says none, as it may have no export to
+ * import. So another
  * tool's `@derive` tag, or one in a file that asked typesugar for nothing, is
  * left alone (PEP-052: "derivables are imported too").
  *
@@ -85,17 +86,20 @@ export function fileImportsModule(
 export function isJSDocDeriveActive(sourceFile: ts.SourceFile, name: string): boolean {
   if (sourceFile.isDeclarationFile) return true;
   if (boundNames(sourceFile).has(name)) return true;
-  // By the macro's export, if that has another name (`HShape`, exported as
-  // `HShapeDerive`); a macro that doesn't say it has an export, by any import
-  // of its package. A side-effect-free registry read (no ambiguity warning).
-  for (const macroName of [name, `${name}TC`]) {
-    for (const macro of globalRegistry.getCandidates(macroName, "derive")) {
-      if (macro.module && fileImportsModule(sourceFile, macro.module, macro.exportName)) {
-        return true;
-      }
-    }
-  }
-  return false;
+  // By the macro's export, if that has another name (`Shape`, exported as
+  // `ShapeDerive`): `Read as SqlRead` leaves `Read` to others. A macro that
+  // doesn't say it has an export, by any import of its package. A
+  // side-effect-free registry read (no ambiguity warning).
+  return [name, `${name}TC`].some((macroName) =>
+    globalRegistry
+      .getCandidates(macroName, "derive")
+      .some(
+        ({ module, exportName }) =>
+          module !== undefined &&
+          exportName !== name &&
+          fileImportsModule(sourceFile, module, exportName)
+      )
+  );
 }
 
 /**

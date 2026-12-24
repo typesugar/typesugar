@@ -39,15 +39,13 @@ export function myMacro(): number {
 the transformer use it. The call is only expanded where the user imports the placeholder;
 a call to a function declared in the same file is left alone.
 
-The examples below leave out `module` to stay short, and import their placeholders from a
-local `./macros` file.
+`module` is the package that exports the placeholder. For a project's own macros, that is the `name`
+in its `package.json`, also where a file imports them by a relative path.
 
 ## Tutorial: Creating `check()`
 
 Let's create an assertion macro that puts the source text of the condition into its error
-message. (It's called `check` because these examples leave out `module`, and a macro without a
-`module` is matched by its name alone, so it can't share the name `assert` with
-`@typesugar/testing`'s. With a `module` it could: see
+message. (It could share the name `assert` with `@typesugar/testing`'s: see
 [Macro identity](./index.md#macro-identity-module-and-export-name).)
 
 ### Step 1: Define the Macro
@@ -113,7 +111,7 @@ export function check(condition: boolean, message?: string): void {
 ### Step 2: Use It
 
 ```typescript
-import { check } from "./macros";
+import { check } from "my-macros";
 
 const x = 5;
 check(x > 0);

@@ -144,12 +144,9 @@ For `CallExpression` nodes, the order of checks matters: expression macros are c
 
 ### Macro Resolution
 
-The transformer supports two resolution modes:
-
-1. **Name-based** (legacy) — Macros matched by function/decorator name alone
-2. **Import-scoped** — Macros only activate when imported from a specific module
-
-Import-scoped resolution tracks the `module` and `exportName` fields on `MacroDefinition`.
+A macro activates only where its placeholder is imported from the module it belongs to: the `module`
+and `exportName` fields on `MacroDefinition`. `globalRegistry.register()` refuses a macro without a
+`module` ([TS9707](./errors/TS9707.md)).
 
 ### Labeled-Block Macro Dispatch
 
@@ -552,7 +549,7 @@ defineCustomDerive(
 );
 
 // The same with the whole DeriveTypeInfo, such as a union's variants
-defineCustomDeriveAst("MyDerive", (ctx, target, typeInfo) => [], { module: "my-macros" });
+defineCustomDeriveAst("MyDerive", (ctx, info, rawInfo) => [], { module: "my-macros" });
 
 // Once per field
 defineFieldDerive("Validate", (ctx, typeName, field) => [], { module: "my-macros" });

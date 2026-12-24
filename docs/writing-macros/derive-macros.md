@@ -37,9 +37,9 @@ Users write `/** @derive(MyDerive) */`. It applies only
 when the file imports `MyDerive`, or the package your macro names as its
 `module`. Export a `MyDerive` token from your package so users can import it,
 as `@typesugar/effect` does for `EffectSchema` (`export const EffectSchema =
-"EffectSchema"`); it also lets the decorator form's argument resolve. Then say
-so with `exportName: "MyDerive"`: the tag needs that import from then on, and an
-import of something else from your package, or `import * as`, no longer turns it on.
+"EffectSchema"`). Then say so with `exportName: "MyDerive"`: the tag needs that
+import from then on, and an import of something else from your package, or
+`import * as`, no longer turns it on.
 If the export has another name, such as `MyDeriveMacro`, importing that turns the
 tag on too.
 

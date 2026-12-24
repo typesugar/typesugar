@@ -48,6 +48,7 @@ for (const def of [
   }),
   defineAttributeMacro({
     name: "contract",
+    module: "@typesugar/contracts",
     validTargets: ["function", "method"],
     triggerLabels: ["requires", "ensures", "assert"],
     syntaxModule: "@typesugar/contracts/syntax",

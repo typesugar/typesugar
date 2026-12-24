@@ -331,7 +331,7 @@ describe("query tag", () => {
   it("extracts parameters", () => {
     const result = transformCode(
       `
-      import { query } from "./macros";
+      import { query } from "my-macros";
       const id = 42;
       const q = query\`SELECT * FROM users WHERE id = \${id}\`;
       `,

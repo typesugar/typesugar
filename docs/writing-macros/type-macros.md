@@ -67,7 +67,7 @@ globalRegistry.register(
 Usage:
 
 ```typescript
-import type { Nullable } from "./macros"; // export type Nullable<T> = T | null | undefined;
+import type { Nullable } from "my-macros"; // export type Nullable<T> = T | null | undefined;
 
 type MaybeString = Nullable<string>;
 // Expands to: type MaybeString = string | null | undefined;

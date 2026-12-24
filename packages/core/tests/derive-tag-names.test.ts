@@ -64,6 +64,10 @@ describe("appliedDeriveTagNames: a derive that a package registers", () => {
     expect(applied(`import { Token } from "./barrel.js";`)).toEqual(["Token"]);
   });
 
+  it("doesn't apply where the file imports it by another name: the tag's is somebody else's", () => {
+    expect(applied(`import { Token as Mine } from "tag-names-pkg";`)).toEqual(["Plain"]);
+  });
+
   it("applies where the file imports it by the name it is exported under", () => {
     expect(applied(`import { ShapeDerive } from "tag-names-pkg";`)).toEqual(["Plain", "Shape"]);
     expect(applied(`import { ShapeDerive as S } from "tag-names-pkg/sub";`)).toEqual([

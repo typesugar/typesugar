@@ -445,15 +445,15 @@ describe("type macros dispatch by their own name (docs W#23)", () => {
 });
 
 describe("unresolved type-macro names do not share a cache slot (docs W#23 repro)", () => {
-  // Registered with no module, as the type-macros guide does; none of these
-  // names resolves to a declaration in a no-lib virtual program, so each one is
-  // the checker's shared `unknownSymbol`.
+  // None of these names resolves to a declaration in a no-lib virtual program,
+  // so each one is the checker's shared `unknownSymbol`.
   const calls: string[] = [];
   for (const name of ["DocNullable", "DocReadonly", "DocWrap"]) {
     try {
       globalRegistry.register(
         defineTypeMacro({
           name,
+          module: "doc-types",
           expand(ctx, node) {
             calls.push(`${name} on ${ts.isIdentifier(node.typeName) ? node.typeName.text : "?"}`);
             return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.NeverKeyword);
@@ -469,6 +469,7 @@ describe("unresolved type-macro names do not share a cache slot (docs W#23 repro
     calls.length = 0;
     transformCode(
       [
+        `import type { DocNullable, DocReadonly, DocWrap } from "doc-types";`,
         "type W = DocNullable<string>;",
         "type C = DocReadonly<{ a: 1 }>;",
         "type V = DocWrap<number>;",

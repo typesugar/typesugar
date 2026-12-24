@@ -136,7 +136,7 @@ export type AstDeriveCallback = (
  *
  * @param name - The derive name (used in `@derive(Name)`)
  * @param callback - Function that generates AST statements from type info
- * @param options - Optional configuration
+ * @param options - `module`, the package that exports the derive, and a description
  * @returns The registered DeriveMacro
  *
  * @example
@@ -155,13 +155,14 @@ export type AstDeriveCallback = (
 export function defineCustomDerive(
   name: string,
   callback: CustomDeriveCallback,
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
   }
 ): DeriveMacro {
   const macro = defineDeriveMacro({
     name,
+    // The registry says what is missing if JavaScript leaves `options` out.
     module: options?.module,
     description: options?.description ?? `Custom derive macro: ${name}`,
 
@@ -202,19 +203,20 @@ export function defineCustomDerive(
  *
  * @param name - The derive name
  * @param callback - Function that generates AST statements
- * @param options - Optional configuration
+ * @param options - `module`, the package that exports the derive, and a description
  * @returns The registered DeriveMacro
  */
 export function defineCustomDeriveAst(
   name: string,
   callback: AstDeriveCallback,
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
   }
 ): DeriveMacro {
   const macro = defineDeriveMacro({
     name,
+    // The registry says what is missing if JavaScript leaves `options` out.
     module: options?.module,
     description: options?.description ?? `Custom derive macro (AST): ${name}`,
 
@@ -266,8 +268,8 @@ export function defineCustomDeriveAst(
 export function defineFieldDerive(
   name: string,
   fieldCallback: (ctx: MacroContext, typeName: string, field: SimpleFieldInfo) => ts.Statement[],
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
     /** Optional preamble statements generated once before field statements */
     preamble?: (ctx: MacroContext, info: SimpleTypeInfo) => ts.Statement[];
@@ -330,8 +332,8 @@ export function defineTypeFunctionDerive(
     body: ts.Statement[];
     exported?: boolean;
   },
-  options?: {
-    module?: string;
+  options: {
+    module: string;
     description?: string;
   }
 ): DeriveMacro {

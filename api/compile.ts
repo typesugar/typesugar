@@ -93,14 +93,11 @@ const EXPECTED_MACROS: ReadonlyArray<{ name: string; from: string }> = [
 
 {
   // Macros are identified by (module, name): `assert` from @typesugar/testing
-  // and from @typesugar/validate are two different macros. A module-less
-  // (legacy) macro counts for any `from`, and `from: "typesugar"` (the
-  // umbrella) accepts any @typesugar/* module, as imports from it do.
+  // and from @typesugar/validate are two different macros. `from: "typesugar"`
+  // (the umbrella) accepts any @typesugar/* module, as imports from it do.
   const all = globalRegistry.getAll();
   const provides = (module: string | undefined, from: string) =>
-    module === undefined ||
-    module === from ||
-    (from === "typesugar" && module.startsWith("@typesugar/"));
+    module === from || (from === "typesugar" && !!module?.startsWith("@typesugar/"));
   const missing = EXPECTED_MACROS.filter(
     (e) => !all.some((m) => m.name === e.name && provides(m.module, e.from))
   );
