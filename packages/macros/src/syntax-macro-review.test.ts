@@ -93,7 +93,7 @@ function evaluate(exprText: string, scope: Record<string, unknown> = {}): unknow
 describe("syntax macros #12(a): captures keep their precedence", () => {
   it("sq(1 + 2) evaluates to 9, not 1 + 2 * 1 + 2", () => {
     const name = uniq("sq");
-    defineSyntaxMacro(name, { pattern: `${name}($x:expr)`, expand: "$x * $x" });
+    defineSyntaxMacro(name, { pattern: `${name}($x:expr)`, expand: "$x * $x" }, "test-macros");
     const { printed, errors } = expandCall(
       `declare function ${name}(x: number): number; ${name}(1 + 2);`,
       name
@@ -104,7 +104,7 @@ describe("syntax macros #12(a): captures keep their precedence", () => {
 
   it("a conditional capture under a binary operator", () => {
     const name = uniq("plus1");
-    defineSyntaxMacro(name, { pattern: "$x", expand: "$x + 1" });
+    defineSyntaxMacro(name, { pattern: "$x", expand: "$x + 1" }, "test-macros");
     const { printed } = expandCall(
       `declare function ${name}(x: number): number; declare const c: boolean; ${name}(c ? 10 : 20);`,
       name
@@ -114,7 +114,7 @@ describe("syntax macros #12(a): captures keep their precedence", () => {
 
   it("a capture used inside a string/template literal is stringified", () => {
     const name = uniq("show");
-    defineSyntaxMacro(name, { pattern: "$e", expand: "`[$e] = ` + String($e)" });
+    defineSyntaxMacro(name, { pattern: "$e", expand: "`[$e] = ` + String($e)" }, "test-macros");
     const { printed, errors } = expandCall(
       `declare function ${name}(x: number): string; ${name}(1 + 2);`,
       name
@@ -127,12 +127,16 @@ describe("syntax macros #12(a): captures keep their precedence", () => {
 describe("syntax macros #12(b): exact argument count", () => {
   it("a one-capture arm does not match a two-argument call (no dropped argument)", () => {
     const name = uniq("one");
-    defineSyntaxMacro(name, {
-      arms: [
-        { pattern: "$a", expand: `"one:" + $a` },
-        { pattern: "$a, $b", expand: `"two:" + $a + $b` },
-      ],
-    });
+    defineSyntaxMacro(
+      name,
+      {
+        arms: [
+          { pattern: "$a", expand: `"one:" + $a` },
+          { pattern: "$a, $b", expand: `"two:" + $a + $b` },
+        ],
+      },
+      "test-macros"
+    );
     const { printed, errors } = expandCall(
       `declare function ${name}(...a: any[]): string; ${name}("x", "y");`,
       name
@@ -143,7 +147,7 @@ describe("syntax macros #12(b): exact argument count", () => {
 
   it("reports no-match instead of silently dropping an argument", () => {
     const name = uniq("only1");
-    defineSyntaxMacro(name, { pattern: "$a", expand: "$a" });
+    defineSyntaxMacro(name, { pattern: "$a", expand: "$a" }, "test-macros");
     const { errors } = expandCall(
       `declare function ${name}(...a: any[]): any; ${name}(1, sideEffect());`,
       name
@@ -155,34 +159,38 @@ describe("syntax macros #12(b): exact argument count", () => {
 describe("syntax macros #12(d): pattern text is validated", () => {
   it("rejects a pattern with literal syntax it cannot match (the old docs `unless` example)", () => {
     expect(() =>
-      defineSyntaxMacro(uniq("unless"), {
-        pattern: "unless($cond:expr) { $body }",
-        expand: "if (!($cond)) { $body }",
-      })
+      defineSyntaxMacro(
+        uniq("unless"),
+        {
+          pattern: "unless($cond:expr) { $body }",
+          expand: "if (!($cond)) { $body }",
+        },
+        "test-macros"
+      )
     ).toThrow(/pattern/i);
   });
 
   it("rejects a call-shaped pattern whose name differs from the macro", () => {
-    expect(() => defineSyntaxMacro(uniq("m"), { pattern: "other($x)", expand: "$x" })).toThrow(
-      /pattern/i
-    );
+    expect(() =>
+      defineSyntaxMacro(uniq("m"), { pattern: "other($x)", expand: "$x" }, "test-macros")
+    ).toThrow(/pattern/i);
   });
 
   it("rejects an unknown capture kind", () => {
-    expect(() => defineSyntaxMacro(uniq("k"), { pattern: "$x:exprr", expand: "$x" })).toThrow(
-      /kind/i
-    );
+    expect(() =>
+      defineSyntaxMacro(uniq("k"), { pattern: "$x:exprr", expand: "$x" }, "test-macros")
+    ).toThrow(/kind/i);
   });
 
   it("rejects stmts captures at definition time", () => {
-    expect(() => defineSyntaxMacro(uniq("s"), { pattern: "$s:stmts", expand: "$s" })).toThrow(
-      /stmts/
-    );
+    expect(() =>
+      defineSyntaxMacro(uniq("s"), { pattern: "$s:stmts", expand: "$s" }, "test-macros")
+    ).toThrow(/stmts/);
   });
 
   it("accepts `name($a, $b)` and bare `$a, $b` forms", () => {
     const n1 = uniq("add");
-    defineSyntaxMacro(n1, { pattern: `${n1}($a:expr, $b:expr)`, expand: "$a + $b" });
+    defineSyntaxMacro(n1, { pattern: `${n1}($a:expr, $b:expr)`, expand: "$a + $b" }, "test-macros");
     expect(
       evaluate(
         expandCall(`declare function ${n1}(a: number, b: number): number; ${n1}(2, 3);`, n1).printed
@@ -192,10 +200,14 @@ describe("syntax macros #12(d): pattern text is validated", () => {
 
   it("the corrected docs examples work", () => {
     const unless = uniq("unless");
-    defineSyntaxMacro(unless, {
-      pattern: `${unless}($cond:expr, $then:expr, $else:expr)`,
-      expand: "!($cond) ? $then : $else",
-    });
+    defineSyntaxMacro(
+      unless,
+      {
+        pattern: `${unless}($cond:expr, $then:expr, $else:expr)`,
+        expand: "!($cond) ? $then : $else",
+      },
+      "test-macros"
+    );
     expect(
       evaluate(
         expandCall(
@@ -206,14 +218,18 @@ describe("syntax macros #12(d): pattern text is validated", () => {
     ).toBe("a");
 
     const dbg = uniq("dbg");
-    defineSyntaxMacro(dbg, {
-      arms: [
-        {
-          pattern: `${dbg}($e:expr)`,
-          expand: "((__dbg_value) => (console.log(`[$e] =`, __dbg_value), __dbg_value))($e)",
-        },
-      ],
-    });
+    defineSyntaxMacro(
+      dbg,
+      {
+        arms: [
+          {
+            pattern: `${dbg}($e:expr)`,
+            expand: "((__dbg_value) => (console.log(`[$e] =`, __dbg_value), __dbg_value))($e)",
+          },
+        ],
+      },
+      "test-macros"
+    );
     const logs: unknown[][] = [];
     const dbgOut = expandCall(`declare function ${dbg}(x: number): number; ${dbg}(2 * 3);`, dbg);
     expect(dbgOut.errors).toEqual([]);

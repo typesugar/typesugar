@@ -304,7 +304,7 @@ function formatSource(source: ResolutionRecord["source"]): string {
     case "auto-derive":
       return "Auto-derived from type structure";
     case "explicit-instance":
-      return "Explicit @instance declaration";
+      return "Explicit @impl declaration";
     case "import":
       return "Imported module";
     case "prelude":

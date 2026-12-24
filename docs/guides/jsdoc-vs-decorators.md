@@ -31,6 +31,13 @@ class Account {
 The transformer reads both through the same dispatcher, with the same
 `expandAfter` order, opt-outs, error reporting and expansion view.
 
+A declaration can have both, `/** @derive(Eq) */` above `@invariant(...)`. Its
+macros run once each, the tags' first unless `expandAfter` says otherwise. A tag
+of a macro that the declaration also has as a decorator is documentation:
+`/** @reflect so that the form can list its fields */` above `@reflect`. The
+exception is `@codec`: a type has one, as a tag or as a decorator, and a second
+is an error.
+
 A `@derive` tag needs what it derives imported. The import is what
 marks the tag as TypeSugar's: a `/** @derive(Eq) */` in a file that neither
 imports nor declares `Eq` is ignored (with a warning, if the file imports
@@ -68,18 +75,27 @@ imported objects supply extension methods
 
 A tag triggers a macro only when it begins a line of the comment directly above the declaration:
 `/** @derive(Eq) */` or ` * @derive(Eq)` on its own line. Anywhere else it does nothing, so
-documentation can mention macros. A tag that has its arguments in parentheses, for a macro that takes
-them ([below](#arguments-in-a-tag)), may have been meant, so in these positions it gives a warning:
+documentation can mention macros. In a file that imports typesugar or a macro package, a tag that may
+have been meant gives a warning there:
 
-- after text on the same line: `/** Dev only. @cfgAttr("debug") */`;
-- after another tag on the same line: `/** @pure @effect("io") */`;
-- in a comment above the last one: TypeScript reads only the last comment before a declaration.
+- in a comment above the last one, a macro's tag that starts a line: TypeScript reads only the last
+  comment before a declaration. `/** @derive(Eq) */` followed by `/** @codec(2) */` derives nothing, so
+  put both tags in one comment;
+- later on a line, a tag that has its arguments in parentheses, for a macro that takes them
+  ([below](#arguments-in-a-tag)): after text, `/** Dev only. @cfgAttr("debug") */`, or after another
+  tag, `/** @pure @effect("io") */`;
+- later on a line above an interface, a class or a type alias, a `@derive(Eq)` whose `Eq` the file
+  imports or declares.
 
 These never give a warning:
 
 - a tag in backticks, in a fenced code example, or later on a line of an `@example` or `@see`;
+- a tag without parentheses that has other text after it on its line, for a macro that doesn't read that text:
+  `/** @pure helpers only below this line */`;
+- a tag that repeats what runs anyway, from the last comment or from a decorator;
 - a tag in a comment that TypeScript doesn't attach to the declaration, such as one on the line of the
-  `{` before it: `class A { /** @cfgAttr("debug") */ f() {} }`. Start a new line after the `{`.
+  `{` before it: `class A { /** @cfgAttr("debug") */ f() {} }`. Start a new line after the `{`;
+- a tag above a `namespace` or an `import`.
 
 An `@example` without a fence ends at the next line-start tag, as in any JSDoc: a ` * @derive(Eq)` line
 after an example's code is a real tag, so fence example code that shows one. On a declaration `@derive`

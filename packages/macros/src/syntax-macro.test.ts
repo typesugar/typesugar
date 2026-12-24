@@ -454,10 +454,14 @@ describe("expandTemplate", () => {
 describe("defineSyntaxMacro single-arm", () => {
   it("registers an expression macro with the given name", () => {
     const name = uniqueName("unless");
-    const macro = defineSyntaxMacro(name, {
-      pattern: "$cond:expr",
-      expand: "!$cond",
-    });
+    const macro = defineSyntaxMacro(
+      name,
+      {
+        pattern: "$cond:expr",
+        expand: "!$cond",
+      },
+      "test-macros"
+    );
     expect(macro.kind).toBe("expression");
     expect(macro.name).toBe(name);
     expect(globalRegistry.getExpression(name)).toBe(macro);
@@ -465,10 +469,14 @@ describe("defineSyntaxMacro single-arm", () => {
 
   it("expands a matching call by substituting the capture into the template", () => {
     const name = uniqueName("neg");
-    defineSyntaxMacro(name, {
-      pattern: "$x:expr",
-      expand: "(-($x))",
-    });
+    defineSyntaxMacro(
+      name,
+      {
+        pattern: "$x:expr",
+        expand: "(-($x))",
+      },
+      "test-macros"
+    );
 
     const source = `declare function ${name}(x: any): any; ${name}(7);`;
     const { expanded, diagnostics, printed } = expandMacroIn(source, name);
@@ -479,10 +487,14 @@ describe("defineSyntaxMacro single-arm", () => {
 
   it("returns the captured node directly when the template is exactly $name", () => {
     const name = uniqueName("identity");
-    defineSyntaxMacro(name, {
-      pattern: "$x:expr",
-      expand: "$x",
-    });
+    defineSyntaxMacro(
+      name,
+      {
+        pattern: "$x:expr",
+        expand: "$x",
+      },
+      "test-macros"
+    );
 
     const source = `declare function ${name}(x: any): any; ${name}(42);`;
     const { expanded, diagnostics } = expandMacroIn(source, name);
@@ -494,10 +506,14 @@ describe("defineSyntaxMacro single-arm", () => {
 
   it("reports an error when the expansion fails to parse", () => {
     const name = uniqueName("bad");
-    defineSyntaxMacro(name, {
-      pattern: "$x:expr",
-      expand: "const = $x", // syntactically invalid as an expression
-    });
+    defineSyntaxMacro(
+      name,
+      {
+        pattern: "$x:expr",
+        expand: "const = $x", // syntactically invalid as an expression
+      },
+      "test-macros"
+    );
 
     const source = `declare function ${name}(x: any): any; ${name}(1);`;
     const { diagnostics } = expandMacroIn(source, name);
@@ -516,12 +532,16 @@ describe("defineSyntaxMacro multi-arm", () => {
     const name = uniqueName("multi1");
     // Use distinct call wrappers to identify which arm fired (comments get
     // stripped by parseExpression so cannot be used as markers).
-    defineSyntaxMacro(name, {
-      arms: [
-        { pattern: "$x:ident", expand: "armIdent($x)" },
-        { pattern: "$x:expr", expand: "armExpr($x)" },
-      ],
-    });
+    defineSyntaxMacro(
+      name,
+      {
+        arms: [
+          { pattern: "$x:ident", expand: "armIdent($x)" },
+          { pattern: "$x:expr", expand: "armExpr($x)" },
+        ],
+      },
+      "test-macros"
+    );
     const source = `declare function ${name}(x: any): any; const foo = 1; ${name}(foo);`;
     const { diagnostics, printed } = expandMacroIn(source, name);
     expect(diagnostics).toEqual([]);
@@ -531,12 +551,16 @@ describe("defineSyntaxMacro multi-arm", () => {
 
   it("falls through to the second arm when the first arm's kind doesn't match", () => {
     const name = uniqueName("multi2");
-    defineSyntaxMacro(name, {
-      arms: [
-        { pattern: "$x:ident", expand: "armIdent($x)" },
-        { pattern: "$x:expr", expand: "armExpr($x)" },
-      ],
-    });
+    defineSyntaxMacro(
+      name,
+      {
+        arms: [
+          { pattern: "$x:ident", expand: "armIdent($x)" },
+          { pattern: "$x:expr", expand: "armExpr($x)" },
+        ],
+      },
+      "test-macros"
+    );
     // 1 + 2 is an expression but not an identifier — first arm rejects, second wins.
     const source = `declare function ${name}(x: any): any; ${name}(1 + 2);`;
     const { diagnostics, printed } = expandMacroIn(source, name);
@@ -547,12 +571,16 @@ describe("defineSyntaxMacro multi-arm", () => {
 
   it("reports an error when no arm matches the call arguments", () => {
     const name = uniqueName("multi3");
-    defineSyntaxMacro(name, {
-      arms: [
-        { pattern: "$x:ident", expand: "$x" },
-        { pattern: "$x:literal", expand: "$x" },
-      ],
-    });
+    defineSyntaxMacro(
+      name,
+      {
+        arms: [
+          { pattern: "$x:ident", expand: "$x" },
+          { pattern: "$x:literal", expand: "$x" },
+        ],
+      },
+      "test-macros"
+    );
     // `a + b` is neither an Identifier nor a literal.
     const source = `declare function ${name}(x: any): any; const a = 0; const b = 0; ${name}(a + b);`;
     const { expanded, diagnostics } = expandMacroIn(source, name);
@@ -567,26 +595,30 @@ describe("defineSyntaxMacro multi-arm", () => {
     const name = uniqueName("multi4");
     let firstCalled = 0;
     let secondCalled = 0;
-    defineSyntaxMacro(name, {
-      arms: [
-        {
-          pattern: "$x:expr",
-          expand: "arm1($x)",
-          validate: () => {
-            firstCalled += 1;
-            return false;
+    defineSyntaxMacro(
+      name,
+      {
+        arms: [
+          {
+            pattern: "$x:expr",
+            expand: "arm1($x)",
+            validate: () => {
+              firstCalled += 1;
+              return false;
+            },
           },
-        },
-        {
-          pattern: "$x:expr",
-          expand: "arm2($x)",
-          validate: () => {
-            secondCalled += 1;
-            return true;
+          {
+            pattern: "$x:expr",
+            expand: "arm2($x)",
+            validate: () => {
+              secondCalled += 1;
+              return true;
+            },
           },
-        },
-      ],
-    });
+        ],
+      },
+      "test-macros"
+    );
     const source = `declare function ${name}(x: any): any; ${name}(1);`;
     const { diagnostics, printed } = expandMacroIn(source, name);
     expect(diagnostics).toEqual([]);
@@ -604,7 +636,12 @@ describe("defineSyntaxMacro multi-arm", () => {
 describe("defineRewrite", () => {
   it("registers an expression macro with the supplied pattern + expansion", () => {
     const name = uniqueName("todo");
-    const macro = defineRewrite(name, "$msg:expr", "(() => { throw new Error($msg) })()");
+    const macro = defineRewrite(
+      name,
+      "$msg:expr",
+      "(() => { throw new Error($msg) })()",
+      "test-macros"
+    );
     expect(macro.kind).toBe("expression");
     expect(macro.name).toBe(name);
     expect(globalRegistry.getExpression(name)).toBe(macro);
@@ -613,7 +650,7 @@ describe("defineRewrite", () => {
 
   it("expands a registered rewrite by substituting the capture", () => {
     const name = uniqueName("dbl");
-    defineRewrite(name, "$x:expr", "($x) * 2");
+    defineRewrite(name, "$x:expr", "($x) * 2", "test-macros");
     const source = `declare function ${name}(x: any): any; ${name}(5);`;
     const { diagnostics, printed } = expandMacroIn(source, name);
     expect(diagnostics).toEqual([]);

@@ -419,6 +419,7 @@ describe("CLI Pipeline Diagnostic Suppression Integration (PEP-011 Wave 6)", () 
       globalRegistry.register(
         defineAttributeMacro({
           name: "__reflectLike1206",
+          module: "test-macros",
           validTargets: ["interface"],
           expand: (_ctx, _dec, target) => target,
         })

@@ -14,13 +14,13 @@ import * as fs from "fs";
 import * as os from "os";
 import * as vm from "vm";
 import macroTransformerFactory from "@typesugar/transformer";
-import { defineSyntaxMacro } from "@typesugar/macros";
+import { defineRewrite } from "@typesugar/macros";
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "syntax-nested-"));
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
-defineSyntaxMacro("tsNestSq", { pattern: "tsNestSq($x:expr)", expand: "$x * $x" });
-defineSyntaxMacro("tsNestDbl", { pattern: "tsNestDbl($x:expr)", expand: "$x + $x" });
+defineRewrite("tsNestSq", "tsNestSq($x:expr)", "$x * $x", "ts-nest");
+defineRewrite("tsNestDbl", "tsNestDbl($x:expr)", "$x + $x", "ts-nest");
 
 function transform(source: string): string {
   const file = path.join(tmpDir, `t${Math.random().toString(36).slice(2)}.ts`);
@@ -52,8 +52,8 @@ function run(tsText: string): Record<string, unknown> {
 
 describe("syntax macros: nested macro calls inside captures", () => {
   it("expands the inner macro and computes the right value", () => {
-    // No local declarations: a locally declared name shadows the macro.
     const out = transform(`
+import { tsNestDbl, tsNestSq } from "ts-nest";
 export const v = tsNestSq(tsNestDbl(3));
 export const w = tsNestSq(1 + 2);
 `);

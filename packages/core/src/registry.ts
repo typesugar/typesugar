@@ -254,11 +254,6 @@ function moduleKey(kind: MacroKind, mod: string, exportName: string): string {
   return `${kind}\u0000${mod}::${exportName}`;
 }
 
-/** Identity key of a legacy (module-less) macro: kind + bare name. */
-function legacyKey(kind: MacroKind, name: string): string {
-  return `${kind}\u0000${name}`;
-}
-
 /** The names a non-labeled-block macro is found under: `name`, plus `exportName` if different. */
 function namesOf(macro: MacroDefinition): string[] {
   return macro.exportName && macro.exportName !== macro.name
@@ -294,7 +289,22 @@ function labelKey(pkg: string, label: string): string {
 }
 
 function describeMacro(macro: MacroDefinition): string {
-  return macro.module ? `module '${macro.module}'` : "no module (legacy, matched by name)";
+  return `module '${macro.module ?? asLabelMacro(macro)?.syntaxModule}'`;
+}
+
+/** Thrown by {@link MacroRegistry.register} for a macro whose definition has no `module` (TS9707). */
+export class MissingMacroModuleError extends Error {
+  override readonly name = "MissingMacroModuleError";
+
+  constructor(
+    /** The macro's name. */
+    readonly macro: string
+  ) {
+    super(
+      `The definition of '${macro}' has no \`module\`. Add the package that exports it, ` +
+        `as in \`module: "my-macros"\``
+    );
+  }
 }
 
 /**
@@ -302,18 +312,14 @@ function describeMacro(macro: MacroDefinition): string {
  *
  * ## Identity (PEP-060 item 8)
  *
- * A macro that declares a `module` is identified by
- * **(kind, module, exportName ?? name)**. Two packages may register the same
+ * A macro is identified by **(kind, module, exportName ?? name)**. Two packages may register the same
  * name (@typesugar/validate's `assert<T>()` and @typesugar/testing's
  * `assert(cond)`): both stay registered, and the import the user wrote decides
  * which one expands — transformer-core resolves a call through the import's
  * declaring module ({@link getByModuleExport}), never by load order.
  *
- * A macro WITHOUT a `module` (legacy) is identified by (kind, name): it is
- * matched by name in any file, so a second, different module-less macro of
- * that name is a conflict. A legacy macro and module-qualified ones may share
- * a name; the bare-name getters return the legacy one, and module-qualified
- * resolution never sees it shadow theirs.
+ * A macro without a `module` is refused ({@link MissingMacroModuleError}): only its
+ * name could say which import it belongs to.
  *
  * A label (a labeled-block macro's label, or an attribute macro's trigger
  * label) is identified by **(package of the macro's `syntaxModule`, label)**:
@@ -335,9 +341,8 @@ function describeMacro(macro: MacroDefinition): string {
  *
  * `getExpression(name)` and friends serve call sites that have only a name
  * (JSDoc tags, `@derive` arguments, decorator fallbacks). They return the
- * legacy macro of that name if there is one, else the single module-qualified
- * macro of that name, else `undefined` when two or more modules provide it —
- * never whichever loaded first. {@link getCandidates} lists them all, for
+ * single macro of that name, or `undefined` when two or more modules provide
+ * it, never whichever loaded first. {@link getCandidates} lists them all, for
  * callers that disambiguate by the file's imports.
  */
 class MacroRegistryImpl implements MacroRegistry {
@@ -347,11 +352,8 @@ class MacroRegistryImpl implements MacroRegistry {
   /** Per kind: name (and exportName alias) → every macro registered under it, in order. */
   private byName = new Map<MacroKind, Map<string, MacroDefinition[]>>();
 
-  /** Module-qualified identities: {@link moduleKey} → macro. */
+  /** Identities: {@link moduleKey} → macro. */
   private byModule = new Map<string, MacroDefinition>();
-
-  /** Legacy (module-less) identities: {@link legacyKey} → macro. */
-  private legacy = new Map<string, MacroDefinition>();
 
   /** Label identities: {@link labelKey} (package, label) → macro. */
   private labelIdentities = new Map<string, LabelMacro>();
@@ -391,8 +393,8 @@ class MacroRegistryImpl implements MacroRegistry {
     return new Error(
       `${what} is already registered by a different definition ` +
         `(existing: ${describeMacro(existing)}, incoming: ${describeMacro(incoming)}). ` +
-        `Two definitions cannot share one identity; give each macro its own \`module\` ` +
-        `(macros from different modules coexist), or rename one. If both are copies of the ` +
+        `Two definitions cannot share one identity: macros from different modules coexist, ` +
+        `so give each its own \`module\`, or rename one. If both are copies of the ` +
         `same package (two installed versions, or a stale dist), deduplicate or rebuild it.`
     );
   }
@@ -408,6 +410,10 @@ class MacroRegistryImpl implements MacroRegistry {
   register(macro: MacroDefinition): void {
     if (!MACRO_KINDS.has(macro.kind)) {
       throw new Error(`Unknown macro kind: ${(macro as MacroDefinition).kind}`);
+    }
+    // The type asks for one, but a definition may come from JavaScript.
+    if (macro.kind !== "labeled-block" && !macro.module) {
+      throw new MissingMacroModuleError(macro.name);
     }
 
     if (macro.kind === "labeled-block") {
@@ -464,28 +470,17 @@ class MacroRegistryImpl implements MacroRegistry {
       if (fresh.length < labelKeys.length) return;
     } else {
       const kindLabel = `${macro.kind[0].toUpperCase()}${macro.kind.slice(1)} macro`;
-      if (macro.module !== undefined) {
-        const key = moduleKey(macro.kind, macro.module, macro.exportName ?? macro.name);
-        const existing = this.byModule.get(key);
-        if (existing) {
-          if (this.isSameMacro(existing, macro)) return;
-          throw this.conflict(
-            `${kindLabel} '${macro.exportName ?? macro.name}' of module '${macro.module}'`,
-            existing,
-            macro
-          );
-        }
-        this.byModule.set(key, macro);
-      } else {
-        const names = namesOf(macro);
-        for (const name of names) {
-          const existing = this.legacy.get(legacyKey(macro.kind, name));
-          if (!existing) continue;
-          if (this.isSameMacro(existing, macro)) return;
-          throw this.conflict(`${kindLabel} '${name}'`, existing, macro);
-        }
-        for (const name of names) this.legacy.set(legacyKey(macro.kind, name), macro);
+      const key = moduleKey(macro.kind, macro.module, macro.exportName ?? macro.name);
+      const existing = this.byModule.get(key);
+      if (existing) {
+        if (this.isSameMacro(existing, macro)) return;
+        throw this.conflict(
+          `${kindLabel} '${macro.exportName ?? macro.name}' of module '${macro.module}'`,
+          existing,
+          macro
+        );
       }
+      this.byModule.set(key, macro);
       for (const name of namesOf(macro)) this.index(macro.kind, name, macro);
       if (labelMacro) for (const key of labelKeys) this.labelIdentities.set(key, labelMacro);
     }
@@ -506,13 +501,10 @@ class MacroRegistryImpl implements MacroRegistry {
     return [...(this.byName.get(kind)?.get(name) ?? [])];
   }
 
-  /** The bare-name rule: the legacy macro, else the sole provider, else none (ambiguous). */
+  /** The bare-name rule: the sole provider, or none (ambiguous). */
   private byBareName(name: string, kind: MacroKind): MacroDefinition | undefined {
     const candidates = this.byName.get(kind)?.get(name);
-    if (!candidates || candidates.length === 0) return undefined;
-    const legacy = candidates.find((m) => m.module === undefined);
-    if (legacy) return legacy;
-    return candidates.length === 1 ? candidates[0] : undefined;
+    return candidates?.length === 1 ? candidates[0] : undefined;
   }
 
   getExpression(name: string): ExpressionMacro | undefined {
@@ -570,16 +562,6 @@ class MacroRegistryImpl implements MacroRegistry {
     return undefined;
   }
 
-  /**
-   * Whether the macro(s) of this name and kind require import-scoping: true
-   * when every macro registered under the name declares a `module` (a legacy
-   * module-less one of that name is matched by name alone).
-   */
-  isImportScoped(name: string, kind: MacroKind): boolean {
-    const candidates = this.byName.get(kind)?.get(name);
-    return !!candidates && candidates.length > 0 && candidates.every((m) => m.module !== undefined);
-  }
-
   getAll(): MacroDefinition[] {
     return [...this.macros];
   }
@@ -589,7 +571,6 @@ class MacroRegistryImpl implements MacroRegistry {
     this.macros = [];
     this.byName.clear();
     this.byModule.clear();
-    this.legacy.clear();
     this.labelIdentities.clear();
     this.bySyntaxModule.clear();
     this.version++;

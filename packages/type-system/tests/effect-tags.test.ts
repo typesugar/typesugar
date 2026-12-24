@@ -25,6 +25,10 @@ describe("@effect as a JSDoc tag", () => {
     ],
     ["a callee below", `/** @pure */\nfunction f() { log("x"); }\n${log}`],
     [
+      "a callee decorated under another name",
+      `import { effect as doing } from "@typesugar/type-system";\n@doing("io") function log() {}\n/** @pure */\nfunction f() { log(); }`,
+    ],
+    [
       "a method",
       `class L {\n/** @effect("io") */\nlog() {}\n}\n/** @pure */\nfunction f(l: L) { l.log(); }`,
     ],
@@ -32,6 +36,18 @@ describe("@effect as a JSDoc tag", () => {
     expect(errorsOf(source)).toEqual([
       expect.stringMatching(/@pure function 'f' cannot call @effect\("io"\) function 'log'/),
     ]);
+  });
+
+  it("isn't another decorator called `effect`", () => {
+    const { diagnostics } = transformCode(
+      `import { pure } from "@typesugar/type-system";
+const effect = (..._: string[]): any => {};
+class L { @effect("io") log() {} }
+/** @pure */
+function f(l: L) { l.log(); }\n`,
+      { fileName: `/virtual/effect-tags-${counter++}.ts` }
+    );
+    expect(diagnostics.map((d) => d.message)).toEqual([]);
   });
 
   it.each([
@@ -156,5 +172,43 @@ describe("@effect as a JSDoc tag", () => {
     expect(errorsOf(`/** @effect(IO) */\nfunction f() {}`)).toEqual([
       expect.stringMatching(/`IO` isn't one/),
     ]);
+  });
+});
+
+describe("a decorator that a macro reads", () => {
+  const OWN = `function mine(...names: string[]): any { return () => names; }\n`;
+  const transform = (source: string) =>
+    transformCode(source, { fileName: `/virtual/effect-tags-${counter++}.ts` });
+
+  it("is @effect or @pure under the name that the file imports it by", () => {
+    const callers = (effect: string, pure: string) =>
+      `@${effect}("io") function log() {}\n@${pure} function f() { log(); }\n`;
+    const { diagnostics } = transform(
+      `import { pure as p, effect as fx } from "@typesugar/type-system";\n${callers("fx", "p")}`
+    );
+    const messages = diagnostics.map((d) => d.message);
+    expect(messages.filter((m) => !m.includes("as a decorator is a retired form"))).toEqual([
+      expect.stringMatching(/@pure function 'f' cannot call @effect\("io"\) function 'log'/),
+    ]);
+  });
+
+  it("is not another function of the same name", () => {
+    const { diagnostics } = transform(
+      `import { pure } from "@typesugar/type-system";\n${OWN.replace("mine", "effect")}` +
+        `class L { @effect("io") log() {} }\n/** @pure */\nfunction f(l: L) { l.log(); }\n`
+    );
+    expect(diagnostics.filter((d) => /cannot call/.test(d.message))).toEqual([]);
+  });
+
+  it("is @transition only where the file has no other one", () => {
+    const door = (name: string) =>
+      `/** @phantom */\nexport class Door { @${name}("shut", "open") open() {} }\n`;
+    const IMPORT = `import { phantom, transition as moves } from "@typesugar/type-system";\n`;
+    expect(transform(IMPORT + door("moves")).code).toContain("shut:");
+    expect(transform(`import "@typesugar/type-system";\n${door("transition")}`).code).toContain(
+      "shut:"
+    );
+    const own = `import "@typesugar/type-system";\n${OWN.replace("mine", "transition")}`;
+    expect(transform(own + door("transition")).code).not.toContain("shut:");
   });
 });

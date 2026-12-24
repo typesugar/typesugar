@@ -26,20 +26,28 @@
  * ```typescript
  * import { defineSyntaxMacro } from "typesugar";
  *
- * defineSyntaxMacro("unless", {
- *   pattern: "unless($cond:expr, $then:expr, $else:expr)",
- *   expand: "!($cond) ? $then : $else",
- * });
+ * defineSyntaxMacro(
+ *   "unless",
+ *   {
+ *     pattern: "unless($cond:expr, $then:expr, $else:expr)",
+ *     expand: "!($cond) ? $then : $else",
+ *   },
+ *   "my-macros" // the package that exports it
+ * );
  *
  * // Multiple arms, tried in order
- * defineSyntaxMacro("dbg", {
- *   arms: [
- *     {
- *       pattern: "dbg($e:expr)",
- *       expand: "((__dbg_value) => (console.log(`[$e] =`, __dbg_value), __dbg_value))($e)",
- *     },
- *   ],
- * });
+ * defineSyntaxMacro(
+ *   "dbg",
+ *   {
+ *     arms: [
+ *       {
+ *         pattern: "dbg($e:expr)",
+ *         expand: "((__dbg_value) => (console.log(`[$e] =`, __dbg_value), __dbg_value))($e)",
+ *       },
+ *     ],
+ *   },
+ *   "my-macros"
+ * );
  * ```
  */
 
@@ -482,13 +490,13 @@ export function expandTemplateToExpression(
  *
  * @param name - The macro name (used as the function call identifier)
  * @param options - Pattern and expansion configuration
- * @param macroModule - Optional module specifier for import-scoped activation
+ * @param macroModule - The package that exports the macro: it runs for an import of `name` from there
  * @returns The registered ExpressionMacro
  */
 export function defineSyntaxMacro(
   name: string,
   options: SyntaxMacroOptions,
-  macroModule?: string
+  macroModule: string
 ): ExpressionMacro {
   // Normalize to multi-arm format
   const arms: PatternArm[] = [];
@@ -573,7 +581,7 @@ export function defineSyntaxMacro(
  *
  * @example
  * ```typescript
- * defineRewrite("todo", "$msg:expr", "(() => { throw new Error($msg) })()");
+ * defineRewrite("todo", "$msg:expr", "(() => { throw new Error($msg) })()", "my-macros");
  * // Usage: todo("implement this") → (() => { throw new Error("implement this") })()
  * ```
  */
@@ -581,7 +589,7 @@ export function defineRewrite(
   name: string,
   pattern: string,
   expand: string,
-  macroModule?: string
+  macroModule: string
 ): ExpressionMacro {
   return defineSyntaxMacro(name, { pattern, expand }, macroModule);
 }

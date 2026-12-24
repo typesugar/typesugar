@@ -28,6 +28,7 @@ import {
   admitsNullish,
   isNullOrUndefinedExpr,
   type OperatorChainHooks,
+  chooseExtensionMatch,
   findLocalExtensionMatches,
   mayHaveLocalExtension,
   extensionCallReturnType,
@@ -647,7 +648,8 @@ function inferExtensionCallType(
 /**
  * The same-file `@extension` declaration (`findLocalExtensionMatches`, shared
  * with the ExtensionMethodCall suppression rule) that provides
- * `.methodName()` for `receiverType` at `node`: the first in declaration order.
+ * `.methodName()` for `receiverType` at `node`. When several do, the call is an
+ * error that names them, as it is for imports (`chooseExtensionMatch`).
  */
 function resolveLocalExtension(
   ctx: MacroContextImpl,
@@ -686,7 +688,25 @@ function resolveLocalExtension(
     receiverType,
     rewrittenArgumentCount(node)
   );
-  const match = matches[0];
+  const { match, ambiguous } = chooseExtensionMatch(matches);
+  if (ambiguous) {
+    const names = matches.map(({ ext }) =>
+      ext.qualifier ? `${ext.qualifier}.${methodName}` : methodName
+    );
+    // `this` in a class prints as "this", which names no type.
+    const type =
+      receiverType.isTypeParameter() && receiverType.symbol.flags & ts.SymbolFlags.Class
+        ? ctx.typeChecker.getDeclaredTypeOfSymbol(receiverType.symbol)
+        : ctx.typeChecker.getBaseTypeOfLiteralType(receiverType);
+    ctx.reportError(
+      node,
+      `Ambiguous extension method '${methodName}' for type ` +
+        `'${ctx.typeChecker.typeToString(type)}'. Several extensions declared in this file ` +
+        `match:\n${names.map((name) => `  - ${name}`).join("\n")}\n` +
+        `Call the one you mean by name (${names[0]}(...)), or make only one of them an extension.`
+    );
+    return match?.ext;
+  }
   const declaration = match?.declaration.declaration;
   if (
     match?.ext.qualifier !== undefined &&

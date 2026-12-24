@@ -9,7 +9,7 @@
  * ```typescript
  * import "typesugar/primitives";  // Or import specific instances
  *
- * @derive(Show, Eq, Ord, Hash)
+ * /** @derive(Show, Eq, Ord, Hash) *\/
  * interface Point {
  *   x: number;
  *   y: number;

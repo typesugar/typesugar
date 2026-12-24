@@ -223,7 +223,11 @@ export function nested(x: Named): Named {
 export function pairs(x: Map<string, number>): Map<string, number> { ensures: { [...result].every(([k, v]) => k.trim() === k && v.toFixed(0) !== ""); } return x; }
 export function dated(x: Date): Date { ensures: { result.getTime() > 0; } return x; }
 @invariant((self) => self.items.includes(1) && self.ok() && self.items.every((n) => n.toFixed(0) !== ""))
-export class Holds { items = [1]; @pure ok(): boolean { return true; } }
+export class Holds {
+  items = [1];
+  /** @pure */
+  ok(): boolean { return true; }
+}
 `,
   // \`result\` is what the function returns, whatever else has the name.
   "result-shadows.ts": `${HEADER}

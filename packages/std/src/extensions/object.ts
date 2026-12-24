@@ -1,4 +1,3 @@
-"use extension";
 /**
  * Object/Record Extension Methods
  *

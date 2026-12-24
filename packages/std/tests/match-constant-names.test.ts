@@ -1,6 +1,6 @@
 /**
- * A constant's name in a `match()` chain (PEP-070 D8): it binds, as every name
- * in a pattern does, and TS9231 says so. A template literal with nothing to
+ * A constant's name in a pattern (PEP-070 D8): it binds, as every name in a
+ * pattern does, and TS9231 says so, in a `match()` chain and a `match: switch`. A template literal with nothing to
  * substitute is a literal in both forms. What the arms do is checked by running
  * them, and the offered fix by applying it.
  */
@@ -232,6 +232,21 @@ export const f = (x: number, o: { n: number }) => match(x).case(n).if(${guard}).
     ).toEqual([]);
   });
 
+  it("is not about a constant that has no value yet", () => {
+    const MATCH = `match(x).case({ n: LIMIT }).then(1).else(0)`;
+    const LIMIT = "const LIMIT = 3;";
+    const inF = (body: string) => `export function f(x: { n: number }) { ${body} }`;
+    expect(warned(inF(`${LIMIT} return ${MATCH};`))).toEqual(["LIMIT"]);
+    expect(warned(inF(`const r = ${MATCH}; ${LIMIT} return r + LIMIT;`))).toEqual([]);
+    // A function is called later, when it has one.
+    expect(warned(`${inF(`return ${MATCH};`)}\n${LIMIT}`)).toEqual(["LIMIT"]);
+    // The cases of a switch are one scope.
+    const inSwitch = (first: string, second: string) =>
+      inF(`switch (x.n) { case 1: ${first} default: ${second} }`);
+    expect(warned(inSwitch(`${LIMIT} return LIMIT;`, `return ${MATCH};`))).toEqual([]);
+    expect(warned(inSwitch(`${LIMIT} return ${MATCH};`, `return 0;`))).toEqual(["LIMIT"]);
+  });
+
   it("leaves what is compared alone: an enum member, a field of an object, _", () => {
     expect(
       warned(arm("Role.Admin", `import { Role } from "./__match_constants.js";\nconst _ = 1;`))
@@ -242,22 +257,143 @@ export const f = (x: number, o: { n: number }) => match(x).case(n).if(${guard}).
   });
 });
 
-describe("the comparison that TS9231 offers", () => {
-  /** The source with the fix, which has no diagnostics. */
-  function fixed(code: string): string {
-    const text = HEADER + code;
-    const found = diagnose(text).filter((d) => d.code === 9231);
-    const fixes = found.flatMap((d) => d.data?.fixes ?? []);
-    expect(fixes).toHaveLength(1);
-    expect(fixes[0]).toMatchObject({ id: "compare-with-constant", preferred: true, safe: false });
-    let out = text;
-    for (const e of [...fixes[0].edits].sort((a, b) => b.start - a.start || b.end - a.end)) {
-      out = out.slice(0, e.start) + e.newText + out.slice(e.end);
-    }
-    expect(diagnose(out).map((d) => d.message)).toEqual([]);
-    return out;
+/** The source with the fix, which has no diagnostics. */
+function fixed(code: string): string {
+  const text = HEADER + code;
+  const found = diagnose(text).filter((d) => d.code === 9231);
+  const fixes = found.flatMap((d) => d.data?.fixes ?? []);
+  expect(fixes).toHaveLength(1);
+  expect(fixes[0]).toMatchObject({ id: "compare-with-constant", preferred: true, safe: false });
+  let out = text;
+  for (const e of [...fixes[0].edits].sort((a, b) => b.start - a.start || b.end - a.end)) {
+    out = out.slice(0, e.start) + e.newText + out.slice(e.end);
   }
+  expect(diagnose(out).map((d) => d.message)).toEqual([]);
+  return out;
+}
 
+describe("TS9231 in a match: switch", () => {
+  const CONSTS = `const ADMIN = "admin";\nconst ONE = 1;\n`;
+  /** A switch whose first case is `label`. */
+  const inSwitch = (label: string, type = "any", rest = "default: return 0;") =>
+    `${CONSTS}export function f(x: ${type}) {
+  match: switch (x) {
+    case ${label}: return 1;
+    ${rest}
+  }
+}`;
+
+  it("is reported for a name inside a pattern, which still binds", () => {
+    const r = transformAndRun(HEADER + inSwitch("{ role: ADMIN }", "{ role: string }"));
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([
+      expect.stringMatching(
+        /'ADMIN' in this pattern is a new name.*: case \{ role: v \} && v === ADMIN:$/s
+      ),
+    ]);
+    expect((r.exports.f as (x: unknown) => number)({ role: "guest" })).toBe(1);
+  });
+
+  it("says nothing about a name that is compared, or is meant to bind", () => {
+    for (const label of [
+      "ADMIN",
+      "(ADMIN)",
+      "{ ADMIN }",
+      "{ tags: [_, ...ONE] }",
+      "{ role: ADMIN } && ADMIN.length > 5",
+      "{ role: ADMIN } && x.ok && ADMIN.length > 5",
+    ]) {
+      expect(warned(inSwitch(label)), label).toEqual([]);
+    }
+    expect(warned(inSwitch("{ role: ADMIN }", "{ role: number }"))).toEqual([]);
+  });
+
+  it("says nothing about a constant that another case declares", () => {
+    const label = "{ kind: 1, n: total }";
+    for (const rest of [
+      "default: const total = 0; return total;",
+      "case { kind: 2 }: const total = 0; return total;\n    default: return 0;",
+    ]) {
+      expect(warned(inSwitch(label, "{ kind: number; n: number }", rest)), rest).toEqual([]);
+    }
+    expect(warned(`const total = 0;\n${inSwitch(label)}`)).toEqual(["total"]);
+  });
+
+  it("knows what an extractor takes out", () => {
+    const IMPORT = `import { Some, None, type Option } from "@typesugar/fp";\n`;
+    const of = (label: string, type: string) => warned(IMPORT + inSwitch(label, type));
+    expect(of("Some(ADMIN)", "Option<string>")).toEqual(["ADMIN"]);
+    expect(of("Some(ADMIN)", "Option<number>")).toEqual([]);
+    expect(of("{ o: None }", "{ o: Option<string> }")).toEqual([]);
+  });
+
+  it.each([
+    ["{ role: ADMIN }", "case { role: v } && v === ADMIN:"],
+    ["{ role: ADMIN, n: ONE }", "case { role: v, n: v2 } && v === ADMIN && v2 === ONE:"],
+    ["{ role: ADMIN } && x.ok", "case { role: v } && v === ADMIN && x.ok:"],
+    ["{ role: ADMIN } && (x.a || x.b)", "case { role: v } && v === ADMIN && (x.a || x.b):"],
+    ["({ role: ADMIN }) && x.ok", "case ({ role: v } && v === ADMIN) && x.ok:"],
+    ["{ tags: [ADMIN, v] }", "case { tags: [v2, v] } && v2 === ADMIN:"],
+  ])("compares: case %s", (label, expected) => {
+    expect(diagnose(HEADER + inSwitch(label))[0].message).toContain(expected);
+    const out = fixed(inSwitch(label));
+    expect(out).toContain(expected);
+    const f = transformAndRun(out).exports.f as (x: unknown) => number;
+    const user = (role: string) => ({ role, n: 1, tags: [role, 2], ok: true, a: false, b: true });
+    expect([f(user("admin")), f(user("guest"))]).toEqual([1, 0]);
+  });
+
+  it("writes the literal where the type lists it", () => {
+    const out = fixed(
+      inSwitch(
+        "{ role: ADMIN }",
+        `{ role: "admin" } | { role: "user" }`,
+        `case { role: "user" }: return 2;`
+      )
+    );
+    expect(out).toContain('case { role: "admin" }: return 1;');
+    const f = transformAndRun(out).exports.f as (x: unknown) => number;
+    expect([f({ role: "admin" }), f({ role: "user" })]).toEqual([1, 2]);
+  });
+
+  it("asks for a fallback when the switch has none, or one that only throws", () => {
+    const help = (rest: string) =>
+      diagnose(HEADER + inSwitch("{ role: ADMIN }", "{ role: string }", rest)).find(
+        (d) => d.code === 9231
+      )!.message;
+    const NEEDED =
+      "An arm with a guard covers no value, so this match may need a default: that doesn't throw";
+    expect(help("")).toContain(NEEDED);
+    expect(help(`default: throw new Error("no");`)).toContain(NEEDED);
+    expect(help("default: return 0;")).not.toContain("may need");
+  });
+
+  it("says why a case without statements can't bind", () => {
+    const found = diagnose(
+      HEADER + inSwitch("{ role: ADMIN }:\n    case { role: _ }", "{ role: string }")
+    );
+    expect(found.map((d) => d.code)).toContain(9231);
+  });
+
+  it("shows the form alone for a case of several lines", () => {
+    const [{ message }] = diagnose(
+      HEADER + inSwitch("{\n  // the role\n  role: ADMIN,\n  n: _ }", "any")
+    );
+    expect(message).toContain("case { field: v } && v === ADMIN:");
+    expect(message).not.toContain("the role");
+    const [literal] = diagnose(
+      HEADER +
+        inSwitch(
+          "{\n  role: ADMIN }",
+          `{ role: "admin" | "user" }`,
+          `case { role: "user" }: return 2;`
+        )
+    );
+    expect(literal.message).toContain('write its value: case { field: "admin" }:');
+  });
+});
+
+describe("the comparison that TS9231 offers", () => {
   it.each([
     ["ADMIN", "", ".case(v).if(v === ADMIN)"],
     ["{ role: ADMIN, id }", "", ".case({ role: v, id }).if(v === ADMIN)"],

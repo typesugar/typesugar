@@ -59,7 +59,7 @@ const FULL_FILES = ["**/*.ts", "**/*.tsx"];
 const LIGHTWEIGHT_FILES = [...FULL_FILES, "**/*.mts", "**/*.cts"];
 
 /**
- * A macro label (`requires:`, `let:`, `match:`) is unused to ESLint, and
+ * A macro label (`requires:`, `seq:`, `match:`) is unused to ESLint, and
  * `no-unused-labels --fix` deletes it, which deletes the macro. The full
  * processor needs this too: a file it can't expand keeps its labels.
  */
