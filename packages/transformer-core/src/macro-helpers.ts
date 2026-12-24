@@ -35,6 +35,7 @@ import {
   DeriveTypeInfo,
   DeriveFieldInfo,
   DeriveVariantInfo,
+  globalRegistry,
   globalResolutionScope,
   isInOptedOutScope,
   isMacroOptedOut,
