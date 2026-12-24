@@ -31,36 +31,17 @@
 
 import * as ts from "typescript";
 import { type MacroContext, defineAttributeMacro, defineExpressionMacro } from "@typesugar/core";
+import { effectMember } from "./effect-module.js";
 
-/**
- * Check if a call is Effect.method(...)
- */
-function isEffectCall(node: ts.Node, methodName: string): node is ts.CallExpression {
+/** Is `node` a call of effect's `Effect.<method>`? */
+function isEffectCall(
+  ctx: MacroContext,
+  node: ts.Node,
+  ...methods: readonly string[]
+): node is ts.CallExpression {
   if (!ts.isCallExpression(node)) return false;
-  const callee = node.expression;
-  if (!ts.isPropertyAccessExpression(callee)) return false;
-  const obj = callee.expression;
-  const prop = callee.name;
-  return (
-    ts.isIdentifier(obj) &&
-    obj.text === "Effect" &&
-    ts.isIdentifier(prop) &&
-    prop.text === methodName
-  );
-}
-
-/**
- * Check if expression is Effect.map(effect, fn)
- */
-function isEffectMap(node: ts.Node): node is ts.CallExpression {
-  return isEffectCall(node, "map");
-}
-
-/**
- * Check if expression is Effect.flatMap(effect, fn)
- */
-function isEffectFlatMap(node: ts.Node): node is ts.CallExpression {
-  return isEffectCall(node, "flatMap");
+  const method = effectMember(ctx.typeChecker, "Effect", node.expression);
+  return method !== undefined && methods.includes(method);
 }
 
 /**
@@ -139,9 +120,9 @@ function fuseEffectOps(
   // (There is intentionally no `Effect.flatMap(Effect.succeed(x), f) → f(x)`
   // rule: it ran `f` when the Effect was CONSTRUCTED instead of when it is run,
   // and every time it is run — an observable change for any effectful `f`.)
-  if (isEffectMap(node) || isEffectFlatMap(node)) {
+  if (isEffectCall(ctx, node, "map", "flatMap")) {
     const outerArgs = extractEffectCallArgs(node);
-    if (outerArgs && isEffectMap(outerArgs.effect)) {
+    if (outerArgs && isEffectCall(ctx, outerArgs.effect, "map")) {
       const innerArgs = extractEffectCallArgs(outerArgs.effect);
       if (innerArgs) {
         const composedFn = composeFunctions(ctx, innerArgs.fn, outerArgs.fn);

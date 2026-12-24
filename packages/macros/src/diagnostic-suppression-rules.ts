@@ -35,6 +35,7 @@ import {
   globalResolutionScope,
   ResolutionScopeTracker,
   scanImportsForScope,
+  deriveMacroAt,
   globalRegistry,
   isInOptedOutScope,
   decoratorMacro,
@@ -666,7 +667,7 @@ function isDerivableDeclaration(node: ts.Node): node is DerivableDeclaration {
 function namesGeneratedBy(checker: ts.TypeChecker, decl: DerivableDeclaration): string[] {
   const names: string[] = [];
   for (const derive of deriveNamesOf(checker, decl)) {
-    const macro = globalRegistry.getDerive(derive);
+    const macro = deriveMacroAt(checker, derive, decl);
     if (macro?.generatedNames) names.push(...macro.generatedNames(checker, decl));
   }
   return names;
@@ -686,7 +687,7 @@ function ownNameIsDerivedValue(checker: ts.TypeChecker, decl: DerivableDeclarati
   if (!name) return false;
   if (
     derivedTypeclassesAt(checker, decl, undefined).some(
-      (d) => hasGenericDerivation(d.typeclass) && !globalRegistry.getDerive(d.name)
+      (d) => hasGenericDerivation(d.typeclass) && !deriveMacroAt(checker, d.name, decl)
     )
   ) {
     return true;

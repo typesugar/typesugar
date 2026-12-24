@@ -57,6 +57,7 @@
 
 import * as ts from "typescript";
 import { type MacroContext, defineExpressionMacro } from "@typesugar/core";
+import { effectMember } from "./effect-module.js";
 
 /**
  * Parsed schema structure for code generation. Every node keeps the source
@@ -85,17 +86,6 @@ const TYPEOF_PRIMITIVES: Record<string, string> = {
   BigIntFromSelf: "bigint",
   SymbolFromSelf: "symbol",
 };
-
-function schemaMember(expr: ts.Expression): string | undefined {
-  if (
-    ts.isPropertyAccessExpression(expr) &&
-    ts.isIdentifier(expr.expression) &&
-    expr.expression.text === "Schema"
-  ) {
-    return expr.name.text;
-  }
-  return undefined;
-}
 
 function isLiteralValueExpr(e: ts.Expression): boolean {
   return (
@@ -134,7 +124,8 @@ function propertyKeyText(name: ts.PropertyName): string | undefined {
  * Analyse a schema expression. Returns `fallback` for anything not
  * specializable (or containing a part that isn't).
  */
-function parseSchema(expr: ts.Expression): ParsedSchema {
+function parseSchema(checker: ts.TypeChecker, expr: ts.Expression): ParsedSchema {
+  const schemaMember = (e: ts.Expression) => effectMember(checker, "Schema", e);
   const fallback: ParsedSchema = { kind: "fallback", expr };
   const member = schemaMember(expr);
   if (member !== undefined) {
@@ -172,7 +163,7 @@ function parseSchema(expr: ts.Expression): ParsedSchema {
           optional = true;
           fieldExpr = fieldExpr.arguments[0];
         }
-        const schema = parseSchema(fieldExpr);
+        const schema = parseSchema(checker, fieldExpr);
         // A struct with an unspecializable field is decoded as a whole: the
         // field expression may not be a standalone schema (optionalWith,
         // propertySignature, fromKey, ...).
@@ -184,17 +175,17 @@ function parseSchema(expr: ts.Expression): ParsedSchema {
     }
     case "Array": {
       if (args.length !== 1) return fallback;
-      return { kind: "array", expr, element: parseSchema(args[0]) };
+      return { kind: "array", expr, element: parseSchema(checker, args[0]) };
     }
     case "Tuple": {
       if (args.length === 0) return fallback;
-      const elements = args.map(parseSchema);
+      const elements = args.map((a) => parseSchema(checker, a));
       if (elements.some((e) => e.kind === "fallback")) return fallback;
       return { kind: "tuple", expr, elements };
     }
     case "NullOr": {
       if (args.length !== 1) return fallback;
-      return { kind: "nullable", expr, element: parseSchema(args[0]) };
+      return { kind: "nullable", expr, element: parseSchema(checker, args[0]) };
     }
     case "Literal": {
       if (args.length === 0 || !args.every(isLiteralValueExpr)) return fallback;
@@ -537,7 +528,7 @@ export const specializeSchemaExpression = defineExpressionMacro({
 
     const schemaArg = args[0];
     const factory = ctx.factory;
-    const parsed = parseSchema(schemaArg);
+    const parsed = parseSchema(ctx.typeChecker, schemaArg);
 
     if (parsed.kind === "fallback") {
       ctx.reportWarning(
@@ -605,7 +596,7 @@ export const specializeSchemaUnsafeExpression = defineExpressionMacro({
 
     const [schemaArg, inputArg] = args;
     const factory = ctx.factory;
-    const parsed = parseSchema(schemaArg);
+    const parsed = parseSchema(ctx.typeChecker, schemaArg);
 
     if (parsed.kind === "fallback") {
       ctx.reportWarning(

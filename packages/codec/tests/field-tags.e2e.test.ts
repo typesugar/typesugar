@@ -25,14 +25,21 @@ const OPTIONS: ts.CompilerOptions = {
 
 const IMPORT = `import "@typesugar/codec";\n`;
 
-function expand(main: string, others: Record<string, string> = {}) {
-  const files = new Map([[MAIN, main]]);
-  for (const [name, text] of Object.entries(others)) files.set(path.join(DIR, name), text);
-  const pipeline = new TransformationPipeline(OPTIONS, [...files.keys()], {
+function expand(
+  main: string,
+  others: Record<string, string> = {},
+  dir = DIR,
+  paths: Record<string, string[]> = {}
+) {
+  const mainFile = path.join(dir, "main.ts");
+  const files = new Map([[mainFile, main]]);
+  for (const [name, text] of Object.entries(others)) files.set(path.join(dir, name), text);
+  const options = { ...OPTIONS, paths: { ...OPTIONS.paths, ...paths } };
+  const pipeline = new TransformationPipeline(options, [...files.keys()], {
     readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
     fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
   });
-  const { code, diagnostics } = pipeline.transform(MAIN);
+  const { code, diagnostics } = pipeline.transform(mainFile);
   const errors = diagnostics.filter((d) => d.severity === "error");
   return {
     code,
@@ -146,6 +153,33 @@ describe("codec's annotations as JSDoc tags", () => {
     const broken = expand(main, { "base.ts": base.replace("@since(2)", "@since(V)") });
     expect(broken.errors).toEqual([expect.stringMatching(/`V` isn't one/)]);
     expect(broken.at[0]).toMatch(/^@codec\(2\)/);
+  });
+
+  it.each([
+    ["tags", "/**\n * @derive(Eq)\n * @codec(2)\n */", '/** @since(2) @defaultValue("") */'],
+    ["decorators", "@derive(Eq)\n@codec({ version: 2 })", '@since(2) @defaultValue("")'],
+  ])("stand on a class with a derive, as %s", (_, onClass, onField) => {
+    const { code, errors, warnings } = expand(
+      `import { codec, defaultValue, since } from "@typesugar/codec";
+import { derive } from "typesugar";
+import type { Eq } from "typesugar";
+${onClass}
+export class User {
+  constructor(public name: string) {}
+  ${onField} email: string = "";
+}`,
+      {},
+      DIR,
+      { typesugar: [path.resolve(__dirname, "../../typesugar/src/index.ts")] }
+    );
+    const others = warnings.filter((w) => !w.includes("as a decorator is a retired form"));
+    expect([...errors, ...others]).toEqual([]);
+    // The derive compares the field, and the schema has what is said about it.
+    expect(code).toMatch(/const Eq\b[^;]*\.email === /);
+    expect(schemaIn(code, "UserSchema").fields).toEqual([
+      { name: "name", type: "string" },
+      { name: "email", type: "string", since: 2, defaultValue: "" },
+    ]);
   });
 
   it("that another file writes as decorators are that file's to report", () => {
@@ -311,6 +345,49 @@ describe("codec's annotations as JSDoc tags", () => {
       for (const error of errors) expect(error).toMatch(/'A' has more than one @codec/);
       expect(code).not.toContain("ASchema");
     }
+  });
+});
+
+describe("a decorator with the name of an annotation", () => {
+  // Not in a package of this repository: its files would count as typesugar's.
+  const outside = (source: string) =>
+    expand(source, { "own.ts": "export declare const own: any;" }, "/codec-own-decorators");
+  const fields = "@since(2) a?: string;\n@since(3) b?: string;";
+  const user = (codec: string) => `${codec}\nclass A {\n${fields}\n}`;
+
+  it.each([
+    ["declares", "function since(n: number): any { return () => n; }"],
+    ["imports", `import { own as since } from "./own.js";`],
+  ])("is the project's own where the file %s it", (_, own) => {
+    const { code, errors } = outside(`${IMPORT}${own}\n${user("/** @codec(3) */")}`);
+    expect(errors).toEqual([]);
+    expect(code).toContain("@since(2)");
+    // The decorators stay in the output, and would run here.
+    const schema = schemaIn(code.replace(/@since\(\d\)/g, ""), "ASchema");
+    const versions = schema.fields.map((f) => f.since);
+    expect(versions).toEqual([undefined, undefined]);
+  });
+
+  it("is codec's without a declaration, and with an ambient one", () => {
+    for (const declared of ["", "declare function since(n: number): any;\n"]) {
+      const { code, errors } = outside(`${IMPORT}${declared}${user("/** @codec(3) */")}`);
+      expect(errors).toEqual([]);
+      expect(schemaIn(code, "ASchema").fields.map((f) => f.since)).toEqual([2, 3]);
+    }
+  });
+
+  it("is @codec under the name that the file imports it by", () => {
+    const own = `import { own as codec } from "./own.js";\n`;
+    const beside = outside(`${IMPORT}${own}/** @codec(3) */\n@codec("mine")\nclass A { a = ""; }`);
+    expect(beside.errors).toEqual([]);
+    expect(beside.code).toContain("ASchema");
+
+    const twice = outside(
+      `import { codec as c } from "@typesugar/codec";\n@c(1) @c(2)\nclass A { a = ""; }`
+    );
+    expect(twice.errors.length).toBeGreaterThan(0);
+    for (const error of twice.errors) expect(error).toMatch(/'A' has more than one @codec/);
+    expect(twice.code).not.toContain("ASchema");
   });
 });
 

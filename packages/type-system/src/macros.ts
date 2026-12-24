@@ -26,7 +26,6 @@ import {
   MacroContext,
   AttributeTarget,
   assignmentTargets,
-  decoratorMacro,
   isConstVariable,
   fileImportsModule,
   isJSDocTagAtLineStart,
@@ -36,6 +35,7 @@ import {
   isSyntheticNode,
   readJSDocTagArguments,
   registerFileCheck,
+  typesugarDecoratorName,
   withJsDocTag,
 } from "@typesugar/core";
 import { checkRefinedRoutes } from "./refined-routes.js";
@@ -1296,9 +1296,7 @@ export const phantomAttribute = defineAttributeMacro({
 
       for (const dec of decorators) {
         if (!ts.isCallExpression(dec.expression)) continue;
-        if (!ts.isIdentifier(dec.expression.expression)) continue;
-        const named = decoratorMacro(ctx.typeChecker, dec.expression.expression);
-        if (named?.name !== "transition") continue;
+        if (typesugarDecoratorName(ctx.typeChecker, dec) !== "transition") continue;
 
         const args = dec.expression.arguments;
         if (args.length >= 2) {
@@ -1664,14 +1662,10 @@ function readEffectAnnotation(
   if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return undefined;
   for (const mod of decl.modifiers ?? []) {
     if (!ts.isDecorator(mod)) continue;
-    const { expression } = mod;
-    const [callee, args] = ts.isCallExpression(expression)
-      ? [expression.expression, expression.arguments]
-      : [expression, []];
-    // By the imports of its file, not by the name it is written with.
-    const macro = ts.isIdentifier(callee) ? decoratorMacro(checker, callee)?.name : undefined;
-    if (macro === "pure") return { name: declName(decl), pure: true, effects: new Set() };
-    if (macro === "effect") {
+    const name = typesugarDecoratorName(checker, mod);
+    if (name === "pure") return { name: declName(decl), pure: true, effects: new Set() };
+    if (name === "effect") {
+      const args = ts.isCallExpression(mod.expression) ? mod.expression.arguments : [];
       return { name: declName(decl), pure: false, effects: new Set(effectKindsFromArgs(args)) };
     }
   }

@@ -1,13 +1,18 @@
 /**
  * A decorator is typesugar's when the file's imports say so. One that the file
  * declares, or imports from a module without macros, is left as written,
- * whatever its name.
+ * whatever its name. So is a name in a `@derive`.
  */
 import { describe, expect, it } from "vitest";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
-import { defineAttributeMacro, globalRegistry, type AttributeMacro } from "@typesugar/core";
+import {
+  defineAttributeMacro,
+  defineDeriveMacro,
+  globalRegistry,
+  type AttributeMacro,
+} from "@typesugar/core";
 import { TransformationPipeline } from "../src/pipeline.js";
 
 // Not in a package of this repository: its files would count as typesugar's.
@@ -354,6 +359,166 @@ export const same = summon<Eq<P>>().equals(new P(1), new P(1));`,
     expect(code).toContain("const Eq");
     expect(code).not.toMatch(/@d\b/);
     expect(code).toContain("P.Eq");
+  });
+});
+
+describe("a name in @derive", () => {
+  // `stamp` is a derive macro of @acme/stamps, which declares its name for the import.
+  const derive = (name: string, expandAfter?: string[], exportName = name) =>
+    defineDeriveMacro({
+      name,
+      module: "@acme/stamps",
+      exportName,
+      expandAfter,
+      expand: (ctx, target) => {
+        const { factory } = ctx;
+        const variable = factory.createVariableDeclaration(
+          `${target.name!.text}${name}`,
+          undefined,
+          undefined,
+          factory.createStringLiteral("@acme/stamps")
+        );
+        return [factory.createVariableStatement(undefined, [variable])];
+      },
+    });
+  for (const name of ["Stamp", "Eq"]) globalRegistry.register(derive(name));
+  globalRegistry.register(derive("After", ["Stamp"]));
+  globalRegistry.register(derive("Seal", undefined, "SealDerive"));
+  globalRegistry.register(derive("WaxTC"));
+  const stamps = {
+    "stamps.d.ts": ["Stamp", "Eq", "After", "Seal", "SealDerive", "Wax"]
+      .map((n) => `export interface ${n}<A> { a: A }`)
+      .join("\n"),
+  };
+  const expand = (files: Record<string, string>) => {
+    const { code, errors } = transform(
+      { ...stamps, "kit.d.ts": `export * from "@acme/stamps";`, ...files },
+      {
+        "@acme/stamps": ["stamps.d.ts"],
+        "@acme/stamps/ink": ["ink.d.ts"],
+        "@acme/kit": ["kit.d.ts"],
+      }
+    );
+    return { code, errors: errors.filter((e) => !e.includes("as a decorator is a retired form")) };
+  };
+
+  // As a tag, and as a decorator.
+  const forms = [
+    (name: string) => `/** @derive(${name}) */\nexport class A { x = 1; }`,
+    (name: string) =>
+      `import { derive } from "typesugar";\n@derive(${name})\nexport class A { x = 1; }`,
+  ];
+
+  it.each([
+    ["by its name", `import type { Stamp } from "@acme/stamps";`, "Stamp"],
+    ["by another name", `import type { Stamp as S } from "@acme/stamps";`, "S"],
+    ["through a file of the project", `import type { S } from "./own.js";`, "S"],
+    ["through one that passes everything on", `import type { Stamp } from "./all.js";`, "Stamp"],
+    ["through another package", `import type { Stamp } from "@acme/kit";`, "Stamp"],
+    ["through both", `import type { Stamp as S } from "./kit.js";`, "S"],
+    ["through a package that isn't there", `import type { Stamp } from "./gone.js";`, "Stamp"],
+  ])("is the macro that the file imports %s", (_, imported, name) => {
+    const project = {
+      "own.ts": `export type { Stamp as S } from "@acme/stamps";`,
+      "all.ts": `export const other = 1;\nexport * from "@acme/stamps";`,
+      "kit.ts": `export * from "@acme/kit";`,
+      "gone.ts": `export * from "@acme/stamps/gone";`,
+    };
+    for (const form of forms) {
+      const { code, errors } = expand({
+        ...project,
+        "a.ts": `${imported}\n${form(name)}`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain(`AStamp = "@acme/stamps"`);
+    }
+  });
+
+  it.each([
+    ["Seal", "Seal"],
+    ["SealDerive", "Seal"],
+    ["SealDerive", "SealDerive"],
+    ["Seal as S", "S"],
+    ["SealDerive as S", "S"],
+  ])("exported by another name: { %s }, @derive(%s)", (imported, name) => {
+    const { code, errors } = expand({
+      "a.ts": `import type { ${imported} } from "@acme/stamps";\n${forms[0](name)}`,
+    });
+    expect(errors).toEqual([]);
+    expect(code).toContain(`ASeal = "@acme/stamps"`);
+  });
+
+  it.each([
+    ["imports from the project", `import type { Stamp } from "./own.js";`],
+    ["declares", `export interface Stamp<A> { mine: A }`],
+    ["finds beside others of the package", `import type { Stamp } from "./beside.js";`],
+  ])("is not a macro of a package where the file %s it", (_, bound) => {
+    for (const form of forms) {
+      const { code, errors } = expand({
+        "own.ts": `export interface Stamp<A> { mine: A }`,
+        "ink.d.ts": `export declare const ink: string;`,
+        "beside.ts": `export * from "./own.js";\nexport * from "@acme/stamps/ink";`,
+        "a.ts": `${bound}\n${form("Stamp")}`,
+      });
+      expect(errors).toEqual([
+        expect.stringMatching(
+          /^\[typesugar\] Unknown derive: 'Stamp'\. .* There is a derive macro 'Stamp' in @acme\/stamps, .* write `import type \{ Stamp as StampDerive \} from "@acme\/stamps"` and `@derive\(StampDerive\)`\.$/
+        ),
+      ]);
+      expect(code).not.toContain("AStamp");
+    }
+  });
+
+  it.each([
+    ["Stamp", "interface Stamp<A> { mine: A }", "Stamp as StampDerive", "AStamp"],
+    ["Seal", "interface Seal<A> { mine: A }", "SealDerive", "ASeal"],
+    ["Wax", "interface Wax<A> { mine: A }", "Wax as WaxDerive", "AWaxTC"],
+  ])("is the macro after what the error says is written: %s, %s", (name, own, imported, made) => {
+    for (const form of forms) {
+      const { errors } = expand({ "a.ts": `${own}\n${form(name)}` });
+      expect(errors).toHaveLength(1);
+      const [, line, use] = /write `([^`]*)` and `@derive\((\w+)\)`\.$/.exec(errors[0]!)!;
+      expect(line).toBe(`import type { ${imported} } from "@acme/stamps"`);
+      const fixed = expand({ "a.ts": `${line};\n${own}\n${form(use!)}` });
+      expect(fixed.errors).toEqual([]);
+      expect(fixed.code).toContain(`${made} = "@acme/stamps"`);
+    }
+  });
+
+  it("is not a type parameter of the declaration", () => {
+    const { code, errors } = expand({
+      "a.ts": `import type { Stamp } from "@acme/stamps";
+/** @derive(Stamp) */
+export class A<Stamp> { x?: Stamp }`,
+    });
+    expect(errors).toEqual([]);
+    expect(code).toContain(`AStamp = "@acme/stamps"`);
+  });
+
+  it("is std's Eq where the file imports that, and another file finds the instance", () => {
+    for (const form of forms) {
+      const a = `import type { Eq } from "@typesugar/std";\n${form("Eq")}`;
+      const defined = expand({ "a.ts": a });
+      expect(defined.errors).toEqual([]);
+      expect(defined.code).toMatch(/namespace A \{[^}]*export const Eq = /);
+      const used = expand({
+        "a.ts": a,
+        "b.ts": `import { A } from "./a.js";
+import "@typesugar/std/syntax/eq/ops";
+export const same = new A() === new A();`,
+      });
+      expect(used.errors).toEqual([]);
+      expect(used.code).toContain("A.Eq.equals(");
+    }
+  });
+
+  it("expands after the macro that it depends on, whatever the file calls that", () => {
+    const { code, errors } = expand({
+      "a.ts": `import type { After, Stamp as S } from "@acme/stamps";\n${forms[0]("After, S")}`,
+    });
+    expect(errors).toEqual([]);
+    expect(code.indexOf("AAfter")).toBeGreaterThan(code.indexOf("AStamp"));
+    expect(code).toContain("AStamp");
   });
 });
 

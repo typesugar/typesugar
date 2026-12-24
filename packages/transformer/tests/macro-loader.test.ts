@@ -328,10 +328,16 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
   describe("a macro that doesn't say its module", () => {
     const nameless = (name: string, kind = "expression") => ({ kind, name, description: name });
     /** What is reported in each of two files that import the package with these files. */
-    function reported(imported: string, dir: string, pkg: string, files: Record<string, string>) {
+    function reported(
+      imported: string,
+      dir: string,
+      pkg: string,
+      files: Record<string, string>,
+      importers = ["a.ts", "b.ts"]
+    ) {
       const manifest = { typesugar: { macros: "./macros" } };
       writeFixturePackage(dir, pkg, manifest, { "index.js": "", ...files });
-      return ["a.ts", "b.ts"].map((name) =>
+      return importers.map((name) =>
         loadMacroPackagesFromFile(
           ts.createSourceFile(
             path.join(tmpDir, name),
@@ -357,7 +363,9 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
         `error TS9707: macro package '${pkg}' can't be used: the definition of 'noModuleA', '$'', ` +
         `there or in a package that it loads, has no \`module\`. Add the package that exports it, as in \`module: "my-macros"\``;
       const files = { "macros.js": macrosJs(macros) };
-      expect(reported(pkg, path.join(tmpDir, "node_modules"), pkg, files)).toEqual([
+      const importers = ["a.ts", "b.ts", "other/c.ts"];
+      expect(reported(pkg, path.join(tmpDir, "node_modules"), pkg, files, importers)).toEqual([
+        [said],
         [said],
         [said],
       ]);
