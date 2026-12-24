@@ -27,7 +27,7 @@ interface User {
   name: string;
 }
 
-// Row decoder (or generate it: `/** @derive(Read) */` on `User` → ReadUser)
+// Row decoder (or generate it: import `Read` and put `/** @derive(Read) */` on `User` → ReadUser)
 const ReadUser = deriveRead<User>({ id: { meta: Meta.int }, name: { meta: Meta.string } });
 
 // A pure description of a database program — nothing runs yet
