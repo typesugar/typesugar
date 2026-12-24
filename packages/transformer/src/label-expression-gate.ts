@@ -13,6 +13,7 @@
 
 import * as ts from "typescript";
 import {
+  attachDiagnosticData,
   globalRegistry,
   globalResolutionScope,
   isInOptedOutScope,
@@ -33,11 +34,7 @@ import {
   type PreprocessResult,
 } from "./arrow-comprehension-preprocess.js";
 import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
-import {
-  createPositionMapper,
-  IdentityPositionMapper,
-  type PositionMapper,
-} from "./position-mapper.js";
+import { createPositionMapper, type PositionMapper } from "./position-mapper.js";
 import { composeSourceMapChain } from "./source-map-utils.js";
 
 export type { LabelExpressionSyntax } from "./arrow-comprehension-preprocess.js";
@@ -121,11 +118,11 @@ export function rewriteLabeledText(
 /**
  * TS9224 at each expression-position block (`(x) => par: {…} yield: {…}`)
  * whose label a loaded macro offers but the file does not import (it is not in
- * `imported`), and which is therefore not rewritten. The statement form gets
- * the same hint from the transformer's dispatch (label-activation.ts); this
- * form never reaches it, because unrewritten it does not parse as a labeled
- * statement. Not in a file that opted out of macros. The rewrite is a dry run
- * here: its text is discarded.
+ * `imported`), and which is therefore not rewritten. What parses as a labeled
+ * statement (on the line after a `return`, too) gets the same hint from the
+ * transformer's dispatch (label-activation.ts), which this form never reaches.
+ * Not in a file that opted out of macros. The rewrite is a dry run here: its
+ * text is discarded.
  */
 export function unimportedLabelExpressionHints(
   code: string,
@@ -149,28 +146,43 @@ export function unimportedLabelExpressionHints(
   if (sites.length === 0) return [];
   const scanFile = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false);
   if (isInOptedOutScope(scanFile, scanFile, globalResolutionScope, "macros")) return [];
-  return sites.map((site) => {
-    const offers = globalRegistry.findLabelMacros(site.label).filter((m) => valueMacro(m));
-    const modules = [...new Set(offers.flatMap((m) => (m.syntaxModule ? [m.syntaxModule] : [])))];
-    const help =
-      modules.length > 0
-        ? `Add \`import "${modules[0]}";\` to bring ${site.label}: into this file.`
-        : `Import ${site.label} from the syntax module of the ${offers[0].name} macro.`;
-    const macroNames = [...new Set(offers.map((m) => m.name))].join(" / ");
-    const message = `'${site.label}:' matches the ${macroNames} macro, but this file does not import it`;
-    return {
-      code: TS9224.code,
-      start: site.start,
-      length: site.length,
-      message: `[typesugar] [TS9224] ${message}\n  = help: ${help}`,
-      severity: "warning",
-      data: diagnosticDataFromDescriptor(TS9224, {
-        message,
-        help,
-        fixes: labelImportFixes(scanFile, offers, true),
-      }),
-    };
-  });
+  const statements = labeledStatementStarts(scanFile);
+  return sites
+    .filter((site) => !statements.has(site.start))
+    .map((site) => {
+      const offers = globalRegistry.findLabelMacros(site.label).filter((m) => valueMacro(m));
+      const modules = [...new Set(offers.flatMap((m) => (m.syntaxModule ? [m.syntaxModule] : [])))];
+      const help =
+        modules.length > 0
+          ? `Add \`import "${modules[0]}";\` to bring ${site.label}: into this file.`
+          : `Import ${site.label} from the syntax module of the ${offers[0].name} macro.`;
+      const macroNames = [...new Set(offers.map((m) => m.name))].join(" / ");
+      const message = `'${site.label}:' matches the ${macroNames} macro, but this file does not import it`;
+      return {
+        code: TS9224.code,
+        start: site.start,
+        length: site.length,
+        message: `[typesugar] [TS9224] ${message}\n  = help: ${help}`,
+        severity: "warning",
+        data: diagnosticDataFromDescriptor(TS9224, {
+          message,
+          help,
+          fixes: labelImportFixes(scanFile, offers, true),
+        }),
+      };
+    });
+}
+
+function labeledStatementStarts(sf: ts.SourceFile): ReadonlySet<number> {
+  const starts = new Set<number>();
+  // Explicit stack, not recursion: a long `1 + 1 + ...` nests as deep as it is long.
+  const stack: ts.Node[] = [sf];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (ts.isLabeledStatement(node)) starts.add(node.getStart(sf));
+    ts.forEachChild(node, (child) => void stack.push(child));
+  }
+  return starts;
 }
 
 /** One file's label-expression rewrite, for a CLI program. */
@@ -181,7 +193,7 @@ export interface ProgramLabelRewrite {
   source: string;
   /** Rewritten → original positions, for the diagnostics of the next program. */
   mapper: PositionMapper;
-  /** The rewrite's own diagnostics (TS9223, TS9224), in `original`'s positions. */
+  /** The rewrite's own diagnostics (TS9223), in `original`'s positions. */
   diagnostics: PreprocessDiagnostic[];
 }
 
@@ -236,31 +248,28 @@ export function rewriteLabelExpressions(
 }
 
 /**
- * `rewrites`, with the TS9224 hints of the project's files (unimportedLabelExpressionHints).
- * To be called once the program's macro packages are loaded: before, nothing offers a label
- * to a file that imports no typesugar package.
+ * The TS9224 hints of `program`'s files (unimportedLabelExpressionHints), positioned in its
+ * text: of those that don't parse, as a block in an expression doesn't when nothing rewrites
+ * it. To be called once the program's macro packages are loaded: before, nothing offers a
+ * label to a file that imports no typesugar package.
  */
-export function withLabelHints(
-  program: ts.Program,
-  rewrites: ReadonlyMap<string, ProgramLabelRewrite>,
-  resolve: (fileName: string) => string,
-  verbose?: boolean
-): Map<string, ProgramLabelRewrite> {
-  const hinted = new Map(rewrites);
-  for (const sf of program.getSourceFiles()) {
-    if (!isProjectSource(program, sf)) continue;
-    const resolved = resolve(sf.fileName);
-    const rw = rewrites.get(resolved);
-    const text = rw?.original ?? sf.text;
-    const syntax = labelExpressionSyntaxOf(sf, program, verbose, text);
-    const hints = unimportedLabelExpressionHints(text, sf.fileName, syntax);
-    if (hints.length === 0) continue;
-    hinted.set(resolved, {
-      original: text,
-      source: rw?.source ?? text,
-      mapper: rw?.mapper ?? new IdentityPositionMapper(),
-      diagnostics: [...(rw?.diagnostics ?? []), ...hints],
-    });
-  }
-  return hinted;
+export function labelExpressionHints(program: ts.Program, verbose?: boolean): ts.Diagnostic[] {
+  return program.getSourceFiles().flatMap((file) => {
+    if (!isProjectSource(program, file)) return [];
+    if (program.getSyntacticDiagnostics(file).length === 0) return [];
+    const syntax = labelExpressionSyntaxOf(file, program, verbose);
+    const hints = unimportedLabelExpressionHints(file.text, file.fileName, syntax);
+    return hints.map((hint) => preprocessDiagnosticIn(file, hint));
+  });
+}
+
+/** `d`, positioned in the text of `file`. */
+export function preprocessDiagnosticIn(
+  file: ts.SourceFile,
+  d: PreprocessDiagnostic
+): ts.Diagnostic {
+  const { code, start, length, message, severity, data } = d;
+  const { Error, Warning } = ts.DiagnosticCategory;
+  const category = severity === "error" ? Error : Warning;
+  return attachDiagnosticData({ file, start, length, messageText: message, category, code }, data);
 }

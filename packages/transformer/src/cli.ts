@@ -52,7 +52,7 @@ import {
   mayContainLabelExpression,
   rewriteLabelExpressions,
   rewriteProgramLabelExpressions,
-  withLabelHints,
+  labelExpressionHints,
   type ProgramLabelRewrite,
 } from "./label-expression-gate.js";
 import {
@@ -824,13 +824,6 @@ function build(options: CliOptions): void {
     warnMissingGuard: true,
   });
   profiler.end("cli.build.createTransformerFactory");
-  // Now that the program's macro packages are loaded.
-  const hintedRewrites = withLabelHints(
-    program,
-    comprehensionRewrites,
-    (f) => path.resolve(f),
-    options.verbose
-  );
 
   // Custom write file that caches transformed output
   const customWriteFile = diskCache
@@ -1003,7 +996,10 @@ function build(options: CliOptions): void {
     );
   }
 
-  const preprocessorErrors = texts.labelDiagnostics(hintedRewrites, program);
+  const preprocessorErrors = [
+    ...texts.labelDiagnostics(program),
+    ...texts.diagnostics(labelExpressionHints(program, options.verbose)),
+  ];
 
   let allDiagnostics: ts.Diagnostic[];
   let expandedResult: CheckExpandedProgramResult | undefined;
@@ -1022,7 +1018,11 @@ function build(options: CliOptions): void {
       host,
       expanded: expandedSources,
     });
-    declarationDiagnostics.push(...result.diagnostics);
+    for (const d of result.diagnostics) {
+      // In a file that the macros changed, it is in the text of the expansion.
+      const isExpanded = d.file && expandedSources.has(path.resolve(d.file.fileName));
+      declarationDiagnostics.push(...(isExpanded ? [d] : texts.diagnostics([d])));
+    }
     profiler.end("cli.build.declarations");
   };
 
@@ -1649,19 +1649,16 @@ function watch(options: CliOptions): void {
       // `before` transformer adds), so report them from the state's side
       // channel, with the comprehension preprocessor's own (TS9223) for the
       // program's rewritten files; the summary counts both.
-      const rewritten = new Map(
-        [...comprehensionRewrites].filter(([resolved]) => program.getSourceFile(resolved))
-      );
       // --check=expanded: the expanded check expands the program again and
       // reports the macro errors from that, mapped as B's are.
       const macroErrors = crossFileEmitter.diagnostics();
       report(
         dedupeDiagnostics([
-          ...texts.labelDiagnostics(
-            withLabelHints(program, rewritten, canonical, options.verbose),
-            program
-          ),
-          ...(expandedMode ? [] : macroErrors.flatMap((d) => texts.diagnostic(d) ?? [])),
+          ...texts.labelDiagnostics(program),
+          ...texts.diagnostics([
+            ...labelExpressionHints(program, options.verbose),
+            ...(expandedMode ? [] : macroErrors),
+          ]),
         ])
       );
       return result;
@@ -2048,8 +2045,7 @@ function collectTypeScriptFiles(sources: string[]): string[] {
     const stat = fs.statSync(resolved);
 
     if (stat.isFile()) {
-      // Include .ts, .tsx, .js, .jsx files
-      if (/\.[jt]sx?$/.test(resolved)) {
+      if (/\.[cm]?[jt]sx?$/.test(resolved)) {
         files.push(resolved);
       }
     } else if (stat.isDirectory()) {
@@ -2058,7 +2054,7 @@ function collectTypeScriptFiles(sources: string[]): string[] {
         const entryPath = path.join(resolved, entry.name);
         if (entry.isDirectory() && entry.name !== "node_modules" && !entry.name.startsWith(".")) {
           files.push(...collectTypeScriptFiles([entryPath]));
-        } else if (entry.isFile() && /\.[jt]sx?$/.test(entry.name)) {
+        } else if (entry.isFile() && /\.[cm]?[jt]sx?$/.test(entry.name)) {
           files.push(entryPath);
         }
       }

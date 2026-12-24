@@ -4,9 +4,9 @@
  */
 
 import * as ts from "typescript";
-import { attachDiagnosticData, startsWithLabelValueTag } from "@typesugar/core";
+import { startsWithLabelValueTag } from "@typesugar/core";
 import { diagnosticAsWritten, type WrittenText } from "@typesugar/transformer-core";
-import type { ProgramLabelRewrite } from "./label-expression-gate.js";
+import { preprocessDiagnosticIn, type ProgramLabelRewrite } from "./label-expression-gate.js";
 import { rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { createPositionMapper } from "./position-mapper.js";
 
@@ -72,25 +72,18 @@ export class WrittenTexts {
   readonly diagnostics = (ds: readonly ts.Diagnostic[]): ts.Diagnostic[] =>
     ds.flatMap((d) => this.diagnostic(d) ?? []);
 
-  /** The label rewrite's own diagnostics (TS9223, TS9224) of `rewrites`. */
-  labelDiagnostics(
-    rewrites: ReadonlyMap<string, ProgramLabelRewrite>,
-    program: ts.Program
-  ): ts.Diagnostic[] {
+  /** The label rewrite's own diagnostics (TS9223), of `program`'s files. */
+  labelDiagnostics(program: ts.Program): ts.Diagnostic[] {
     const out: ts.Diagnostic[] = [];
     for (const { fileName } of program.getSourceFiles()) {
       const key = this.key(fileName);
-      const rw = rewrites.get(key);
+      const rw = this.labels.get(key);
       if (!rw || rw.diagnostics.length === 0) continue;
       const layers = kindLayer(fileName, this.kinds.get(key));
       const written = { text: layers[0]?.to ?? rw.original, layers };
       const file = this.file(fileName, written.text);
-      for (const { code, message, severity, start, length, data } of rw.diagnostics) {
-        const { Error, Warning } = ts.DiagnosticCategory;
-        const category = severity === "error" ? Error : Warning;
-        const d = { file, start, length, messageText: message, category, code };
-        out.push(diagnosticAsWritten(d, written, file));
-        if (data) attachDiagnosticData(out[out.length - 1], data);
+      for (const d of rw.diagnostics) {
+        out.push(diagnosticAsWritten(preprocessDiagnosticIn(file, d), written, file));
       }
     }
     return out;

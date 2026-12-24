@@ -2,53 +2,14 @@
  * The CLI builds its program from text it rewrites first: `F<A>` on a type parameter, and
  * labeled blocks in expression position. Every file of the program gets both, however it is
  * reached, and errors are reported where the user wrote them.
- *
- * Build first: `pnpm --filter @typesugar/transformer build`.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFile, spawn } from "node:child_process";
+import { beforeAll, describe, expect, it } from "vitest";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { CLI_TIMEOUT, cliProjects, found, hasBuild, type CliProject } from "./cli-project.js";
 
-const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const cliPath = path.join(pkgRoot, "dist", "cli.js");
-const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-rewritten-")));
-fs.symlinkSync(path.resolve(pkgRoot, "../../node_modules"), path.join(root, "node_modules"));
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
-
-function project(name: string, files: Record<string, string>, listed: string[]) {
-  const dir = path.join(root, name);
-  fs.mkdirSync(dir);
-  const write = (file: string, text: string) => fs.writeFileSync(path.join(dir, file), text);
-  const compilerOptions = {
-    target: "ES2022",
-    module: "NodeNext",
-    strict: true,
-    skipLibCheck: true,
-    types: ["node"],
-    outDir: "out",
-    rootDir: ".",
-  };
-  write("package.json", `{ "type": "module", "private": true }`);
-  write("tsconfig.json", JSON.stringify({ compilerOptions, files: listed }));
-  for (const [file, text] of Object.entries(files)) write(file, text);
-  const cli = (...args: string[]): Promise<{ stdout: string; output: string }> =>
-    new Promise((resolve) =>
-      execFile(process.execPath, [cliPath, ...args], { cwd: dir }, (_, stdout, stderr) =>
-        resolve({ stdout, output: stdout + stderr })
-      )
-    );
-  return { dir, write, cli };
-}
-
-/** `file(line,column) TScode` of each error and warning in `output`. */
-const found = (output: string): string[] =>
-  [...output.matchAll(/^(.+?)(\(\d+,\d+\)): (?:error|warning) (TS\d+)/gm)]
-    .map(([, file, at, code]) => `${path.basename(file)}${at} ${code}`)
-    .sort();
+const project = cliProjects();
 
 const COMMANDS = ["check", "check --strict", "build"];
 
@@ -82,11 +43,11 @@ const ERRORS = [
 ];
 
 describe
-  .runIf(fs.existsSync(cliPath))
-  .concurrent("files of which `tsconfig.json` lists one", () => {
-    let p: ReturnType<typeof project>;
+  .runIf(hasBuild)
+  .concurrent("files of which `tsconfig.json` lists one", { timeout: CLI_TIMEOUT }, () => {
+    let p: CliProject;
     beforeAll(() => {
-      p = project("listed", FILES, ["entry.ts"]);
+      p = project("listed", FILES, { files: ["entry.ts"] });
     });
 
     it.each([["check"], ["check", "--strict"], ["build"]])("%s %s", async (...args) => {
@@ -114,36 +75,20 @@ describe
     });
 
     it("watch, across an edit", async () => {
-      const w = project("watched", FILES, ["entry.ts"]);
-      const child = spawn(process.execPath, [cliPath, "watch"], { cwd: w.dir });
+      const w = project("watched", FILES, { files: ["entry.ts"] });
+      const { cycle, stop } = w.watch();
       try {
-        let output = "";
-        const cycle = () =>
-          new Promise<string>((resolve, reject) => {
-            const read = () => {
-              if (!/Found \d+ errors?\. Watching/.test(output)) return;
-              const seen = output;
-              output = "";
-              child.stdout.off("data", read).off("close", closed);
-              resolve(seen);
-            };
-            const closed = () => reject(new Error(`watch ended:\n${output}`));
-            child.stdout.on("data", read).on("close", closed);
-          });
-        for (const stream of [child.stdout, child.stderr]) {
-          stream.on("data", (chunk) => (output += chunk));
-        }
         expect(found(await cycle())).toEqual(ERRORS);
         const next = cycle();
         w.write("kinds.mts", `// One more line.\n${FILES["kinds.mts"]}`);
         expect(found(await next)).toContain("kinds.mts(3,14) TS2322");
       } finally {
-        child.kill();
+        stop();
       }
     });
   });
 
-describe.runIf(fs.existsSync(cliPath)).concurrent("the CLI", () => {
+describe.runIf(hasBuild).concurrent("the CLI", { timeout: CLI_TIMEOUT }, () => {
   it.each(COMMANDS)("names the label that a file doesn't import (TS9224): %s", async (command) => {
     const block = "(xs: number[]) => let: { x << xs } yield: { x }";
     const files = {
@@ -154,12 +99,60 @@ export interface Shelf<F> { add<A>(fa: F<A>, eq: Eq<A>): F<A> }
 export const f = ${block};
 `,
       "b.ts": `export const g = ${block};\n`,
+      // One stands below a block that the file does import the label of.
+      "c.ts": `import "typesugar/required";
+import { let as doLet } from "@typesugar/std/syntax/do";
+export const list = \`\${doLet: { a << [1] } yield: { a }}\`;
+export const h = ${block};
+`,
+      // After a line with only `return`, it is a statement.
+      "d.ts": `import "typesugar/required";
+export function nothing(xs: number[]) {
+  return
+  par: { x << xs } yield: { x }
+}
+`,
     };
-    const { cli } = project(`hints ${command}`, files, Object.keys(files));
+    const { cli } = project(`hints ${command}`, files);
     const hints = found((await cli(...command.split(" "))).output).filter((d) =>
       d.endsWith("TS9224")
     );
-    expect(hints).toEqual(["a.ts(4,36) TS9224", "b.ts(1,36) TS9224"]);
+    expect(hints).toEqual([
+      "a.ts(4,36) TS9224",
+      "b.ts(1,36) TS9224",
+      "c.ts(4,36) TS9224",
+      "d.ts(4,3) TS9224",
+    ]);
+  });
+
+  it("offers the import of a label after the file's last import", async () => {
+    const text = `import "typesugar/required";
+import { let as doLet } from "@typesugar/std/syntax/do";
+export const f = (xs: number[]) => doLet: { x << xs } yield: { x };
+import { n } from "./b.js";
+export const g = (xs: number[]) => let: { x << xs } yield: { x + n };
+`;
+    const { cli } = project("offers", { "a.ts": text, "b.ts": "export const n = 1;\n" });
+    const { diagnostics } = JSON.parse((await cli("check", "--json")).stdout);
+    const hint = diagnostics.find((d: { code: string }) => d.code === "TS9224");
+    expect(hint.fixes[0].edits[0].start).toMatchObject({ line: 4, column: 28 });
+  });
+
+  it("reports the errors of declaration files where they are", async () => {
+    const text = `export interface Shelf<F> { add<A>(fa: F<A>): F<A> }
+export const f = () => class { private x = 1 };
+`;
+    const { cli } = project("declarations", { "a.ts": text }, { options: { declaration: true } });
+    expect(found((await cli("build")).output)).toEqual(["a.ts(2,14) TS4094"]);
+  });
+
+  it("preprocess: `.mts` and `.cts` files too", async () => {
+    const text = "export interface Shelf<F> { add<A>(fa: F<A>): F<A> }\n";
+    const { cli, dir } = project("preprocess", { "a.mts": text, "b.cts": text });
+    await cli("preprocess", ".", "--outDir", "out");
+    for (const file of ["a.mts", "b.cts"]) {
+      expect(fs.readFileSync(path.join(dir, "out", file), "utf-8")).toContain("fa: Kind<F, A>");
+    }
   });
 
   it("runs a file that imports `.mts` and `.cts` ones with macros", async () => {
@@ -172,7 +165,7 @@ export const ${name} = comptime(() => ${value});
       "b.mts": macro("n", "1 + 1"),
       "c.cts": macro("m", "1 + 2"),
     };
-    const { cli } = project("run", files, ["a.ts"]);
+    const { cli } = project("run", files, { files: ["a.ts"] });
     expect((await cli("run", "a.ts")).stdout).toContain("got 2 3");
   });
 });

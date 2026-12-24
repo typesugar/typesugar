@@ -212,7 +212,14 @@ function injectKindImport(s: MagicString, sourceFile: ts.SourceFile): void {
 
   if (lastImportEnd >= 0) {
     s.appendLeft(lastImportEnd, "\n" + importLine);
-  } else {
-    s.prepend(importLine + "\n");
+    return;
   }
+  // `#!` and `// @ts-nocheck` count only above the code.
+  const { text } = sourceFile;
+  const shebang = ts.getShebang(text)?.length ?? 0;
+  const comments = ts.getLeadingCommentRanges(text, shebang) ?? [];
+  const noCheck = comments.filter(({ pos, end }) => /@ts-nocheck/.test(text.slice(pos, end)));
+  const at = noCheck.at(-1)?.end ?? shebang;
+  if (at > 0) s.appendLeft(at, "\n" + importLine);
+  else s.prepend(importLine + "\n");
 }
