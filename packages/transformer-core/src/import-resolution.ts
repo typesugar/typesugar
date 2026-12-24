@@ -16,7 +16,9 @@ import {
   isSyntheticNode,
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
+  labelsOfMacro,
   packageNameOfFile,
+  packageOfSpecifier,
   cloneNodeDeep,
   isProjectSource,
 } from "@typesugar/core";
@@ -368,7 +370,11 @@ export function runsReexportingFile(
   }
   const ownMacros = new Set<string>();
   for (const m of globalRegistry.getAll()) {
-    if (!m.module || m.module === own) ownMacros.add(m.exportName ?? m.name);
+    if (m.module === own) ownMacros.add(m.exportName ?? m.name);
+    if (m.kind !== "labeled-block" && m.kind !== "attribute") continue;
+    // Its labels are exported from its syntax module.
+    if (!m.syntaxModule || packageOfSpecifier(m.syntaxModule) !== own) continue;
+    for (const label of labelsOfMacro(m)) ownMacros.add(label);
   }
   return !typeChecker
     .getExportsOfModule(module)
@@ -677,9 +683,8 @@ export function moduleMatchesMacro(importedModule: string, macroModule: string):
 // Name-based macro lookup
 // ---------------------------------------------------------------------------
 //
-// Macro identity is (kind, module, exportName ?? name) for macros that declare
-// a `module`, and (kind, name) for legacy module-less ones (PEP-060 item 8;
-// see MacroRegistryImpl in @typesugar/core). Several modules may register the
+// Macro identity is (kind, module, exportName ?? name) (PEP-060 item 8; see
+// MacroRegistryImpl in @typesugar/core). Several modules may register the
 // same name, so a name alone can map to several macros: every lookup below
 // that starts from a name picks among `candidatesFor(name, kind)` using the
 // file's imports, never registration order.
@@ -703,7 +708,7 @@ function candidatesFor(name: string, kind: MacroDefinition["kind"]): readonly Ma
   return one ? [one] : [];
 }
 
-/** Is any macro of `kind` registered under `name` (by any module, or none)? */
+/** Is any macro of `kind` registered under `name`, by any module? */
 export function isMacroNameRegistered(name: string, kind: MacroDefinition["kind"]): boolean {
   return candidatesFor(name, kind).length > 0;
 }
@@ -754,7 +759,7 @@ function warnAmbiguous(
  * copy), and the fallback when the checker's declaration does not name a
  * registered macro.
  *
- * For the named import that binds `name` locally, in order:
+ * For the import that binds `name` locally (undefined without one), in order:
  *   1. the macro whose identity is exactly (import module, imported name);
  *   2. a module-qualified macro of that name whose `module` IS the import's
  *      module;
@@ -762,8 +767,7 @@ function warnAmbiguous(
  *      ({@link moduleMatchesMacro}) — if several match (validate's and
  *      testing's `assert` both match an import from `typesugar`), the one
  *      whose module is among `declaringModules` (where the checker says the
- *      import is declared) wins, else none (with a warning);
- * and otherwise, imported or not, a legacy module-less macro of that name.
+ *      import is declared) wins, else none (with a warning).
  */
 export function fallbackNameLookupWithImports(
   sourceFile: ts.SourceFile,
@@ -772,25 +776,24 @@ export function fallbackNameLookupWithImports(
   declaringModules: readonly string[] = []
 ): MacroDefinition | undefined {
   const imp = findImportForName(sourceFile, name);
-  const importedName = imp?.importedName ?? name;
+  if (!imp) return undefined;
+  const { importedName } = imp;
   // Only the name it is imported by: `import { flow as pipe }` is `flow`. A
   // default export has no name but the one the file gives it.
   const candidates = [
     ...candidatesFor(importedName, kind),
     ...(importedName === "default" ? candidatesFor(name, kind) : []),
   ];
-  if (imp) {
-    const found = macroImportedFrom(
+  return (
+    macroImportedFrom(
       sourceFile,
       name,
       kind,
       { module: imp.module, name: importedName },
       candidates,
       declaringModules
-    );
-    if (found !== undefined) return found ?? undefined;
-  }
-  return candidates.find((m) => m.module === undefined);
+    ) ?? undefined
+  );
 }
 
 /**
@@ -897,8 +900,8 @@ function fileImports(sourceFile: ts.SourceFile, mod: string, wildcard: boolean):
  *
  * One macro of that name: it (exactly the pre-PEP-060 behaviour). Several
  * (different modules): the one whose module `sourceFile` imports — exactly,
- * then through the `typesugar` family wildcard — then a legacy module-less
- * one; if that still leaves a tie, none, with a warning.
+ * then through the `typesugar` family wildcard; if that leaves a tie, none,
+ * with a warning.
  */
 export function lookupMacroByName(
   sourceFile: ts.SourceFile | undefined,
@@ -918,8 +921,6 @@ export function lookupMacroByName(
       }
     }
   }
-  const legacy = candidates.find((m) => m.module === undefined);
-  if (legacy) return legacy;
   warnAmbiguous(sourceFile, name, kind, scoped, "this file imports none of them");
   return undefined;
 }
@@ -1268,11 +1269,7 @@ function recordNamespaceQualifier(
 // shared with the ExtensionMethodCall diagnostic suppression rule so the
 // rule hides TS2339 exactly when this rewrite happens.
 
-export {
-  hasExtensionDecorator,
-  checkImportedSymbolForExtension,
-  isGlobalAugmentationStub,
-} from "@typesugar/macros";
+export { checkImportedSymbolForExtension, isGlobalAugmentationStub } from "@typesugar/macros";
 
 /** The shared decision's environment for this transform: its checker, program and warnings. */
 function extensionImportEnv(ctx: MacroContextImpl): ExtensionImportEnv {

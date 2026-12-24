@@ -445,15 +445,15 @@ describe("type macros dispatch by their own name (docs W#23)", () => {
 });
 
 describe("unresolved type-macro names do not share a cache slot (docs W#23 repro)", () => {
-  // Registered with no module, as the type-macros guide does; none of these
-  // names resolves to a declaration in a no-lib virtual program, so each one is
-  // the checker's shared `unknownSymbol`.
+  // None of these names resolves to a declaration in a no-lib virtual program,
+  // so each one is the checker's shared `unknownSymbol`.
   const calls: string[] = [];
   for (const name of ["DocNullable", "DocReadonly", "DocWrap"]) {
     try {
       globalRegistry.register(
         defineTypeMacro({
           name,
+          module: "doc-types",
           expand(ctx, node) {
             calls.push(`${name} on ${ts.isIdentifier(node.typeName) ? node.typeName.text : "?"}`);
             return ctx.factory.createKeywordTypeNode(ts.SyntaxKind.NeverKeyword);
@@ -469,6 +469,7 @@ describe("unresolved type-macro names do not share a cache slot (docs W#23 repro
     calls.length = 0;
     transformCode(
       [
+        `import type { DocNullable, DocReadonly, DocWrap } from "doc-types";`,
         "type W = DocNullable<string>;",
         "type C = DocReadonly<{ a: 1 }>;",
         "type V = DocWrap<number>;",
@@ -623,9 +624,9 @@ describe("static companion calls on a derived class (docs S#24)", () => {
   });
 });
 
-describe("@deriving is a deprecated alias of @derive", () => {
+describe("@deriving is the retired name of @derive", () => {
   const deprecation = (r: TransformCodeResult) =>
-    r.diagnostics.filter((d) => /@deriving is deprecated/.test(d.message)).length;
+    r.diagnostics.filter((d) => d.code === 9232).length;
 
   it("the decorator form derives and warns", () => {
     const r = transformCode(
@@ -653,14 +654,14 @@ describe("@deriving is a deprecated alias of @derive", () => {
     expect(deprecation(r)).toBe(1);
   });
 
-  it("@derive itself does not warn", () => {
+  it("the @derive tag does not warn", () => {
     const r = transformCode(
       [
         `import type { Eq } from "typesugar";`,
-        `@derive(Eq)`,
+        `/** @derive Eq */`,
         `class P { constructor(public x: number) {} }`,
       ].join("\n"),
-      { fileName: "/virtual/derive-decorator.ts" }
+      { fileName: "/virtual/derive-tag.ts" }
     );
     expect(r.code).toMatch(/export const Eq/);
     expect(deprecation(r)).toBe(0);

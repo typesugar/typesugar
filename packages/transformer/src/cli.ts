@@ -102,6 +102,7 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
+  TS9232,
   isLinkedSource,
 } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
@@ -1298,6 +1299,14 @@ function build(options: CliOptions): void {
     } else {
       console.log(`✨ Successfully compiled ${fileCount} files.`);
     }
+  }
+
+  const retired = allDiagnostics.filter((d) => d.code === TS9232.code && isTypesugar(d)).length;
+  if (retired > 0) {
+    const [forms, them] = retired === 1 ? ["form", "it"] : ["forms", "them"];
+    console.error(
+      `🧊 ${retired} retired ${forms}: \`typesugar fix --code TS9232\` rewrites ${them} where it can.`
+    );
   }
 
   // Print cache stats if verbose

@@ -11,7 +11,7 @@
  * import { pipeline, defineExpressionMacro } from "typesugar";
  *
  * // Compose macros: first validate, then transform, then optimize
- * const myMacro = pipeline("myMacro")
+ * const myMacro = pipeline("myMacro", "my-macros")
  *   .pipe(validateInputMacro)
  *   .pipe(transformMacro)
  *   .pipe(optimizeMacro)
@@ -47,9 +47,9 @@ export type PipelineStep = (ctx: MacroContext, expr: ts.Expression) => ts.Expres
 export class MacroPipeline {
   private steps: PipelineStep[] = [];
   private macroName: string;
-  private macroModule?: string;
+  private macroModule: string;
 
-  constructor(name: string, module?: string) {
+  constructor(name: string, module: string) {
     this.macroName = name;
     this.macroModule = module;
   }
@@ -190,10 +190,10 @@ export class MacroPipeline {
  * Create a new macro pipeline.
  *
  * @param name - The name for the composed macro
- * @param module - Optional module specifier for import-scoped activation
+ * @param module - The package that exports the macro: it runs for an import of `name` from there
  * @returns A pipeline builder
  */
-export function pipeline(name: string, module?: string): MacroPipeline {
+export function pipeline(name: string, module: string): MacroPipeline {
   return new MacroPipeline(name, module);
 }
 

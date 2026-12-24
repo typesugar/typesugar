@@ -896,6 +896,7 @@ export const hktAttribute = defineAttributeMacro({
   description:
     "Generate a TypeFunction interface from a type alias with _ placeholder, or enable F<_> syntax",
   validTargets: ["interface", "type"],
+  form: "tag",
   expand(ctx, decorator, node) {
     if (ts.isTypeAliasDeclaration(node)) {
       const checker = ctx.typeChecker;

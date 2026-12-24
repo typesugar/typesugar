@@ -509,6 +509,7 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
   module: "@typesugar/effect",
   description: "Define an Effect service from an interface with Context.Tag",
   validTargets: ["interface"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,

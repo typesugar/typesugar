@@ -67,6 +67,7 @@ compiler.
 | [TS9229](./TS9229.md) | Error | `'{label}:' cannot be used as a value here: {why}` |
 | [TS9230](./TS9230.md) | Error | `A value of {kind} type '{type}' has no '{member}' at run time, {consequence}` |
 | [TS9231](./TS9231.md) | Warning | `'{name}' in this pattern is a new name that matches any value, not the constant '{name}'` |
+| [TS9232](./TS9232.md) | Warning | `{form} is a retired form: {instead}` |
 
 ## Derive
 
@@ -120,6 +121,7 @@ compiler.
 | [TS9703](./TS9703.md) *(reserved)* | Error | `Ambiguous resolution: both '{source1}' and '{source2}' provide '{symbol}'` |
 | [TS9704](./TS9704.md) | Warning | `macro package '{package}' could not be resolved or loaded; its macros will not be expanded` |
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
+| [TS9707](./TS9707.md) | Error | `` macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: "my-macros"` `` |
 
 ## Operators
 

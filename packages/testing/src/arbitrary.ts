@@ -577,6 +577,8 @@ class Emitter {
 
 export const ArbitraryDerive = defineDeriveMacro({
   name: "Arbitrary",
+  module: "@typesugar/testing",
+  exportName: "Arbitrary",
   description: "Generate a random value generator (Arbitrary instance) for property-based testing",
 
   expand(
