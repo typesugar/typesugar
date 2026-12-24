@@ -46,7 +46,7 @@ import {
   serializeDiagnostic,
   writeDiagnosticSets,
 } from "./diagnostic-sets.js";
-import { initHasher, DiskTransformCache, hashContent } from "./cache.js";
+import { initHasher } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
@@ -130,7 +130,7 @@ interface CliOptions {
   preprocessSources?: string[];
   outDir?: string;
   inPlace?: boolean;
-  /** Enable disk-backed transform cache for faster incremental builds */
+  /** `run`: keep the transformed files on disk for the next run */
   cache?: boolean | string;
   /**
    * `"expanded"`: check the expanded program, through the shared policy
@@ -344,6 +344,12 @@ function parseArgs(args: string[]): CliOptions {
     }
   }
 
+  if (cache && command !== "run") {
+    console.error(
+      `🧊 --cache has no effect on \`typesugar ${command}\`. It is for \`typesugar run\`.`
+    );
+  }
+
   return {
     command,
     project,
@@ -396,8 +402,9 @@ COMMANDS:
 OPTIONS:
   -p, --project <path>   Path to tsconfig.json (default: tsconfig.json)
   -v, --verbose          Enable verbose logging
-  --cache [dir]          Enable disk cache for build/run (default: .typesugar-cache/transforms)
-  --no-cache             Disable disk cache
+  --cache [dir]          Keep transformed files on disk for the next run
+                         (default: .typesugar-cache/transforms) [run]
+  --no-cache             The default: overrides an earlier --cache [run]
   --check=expanded       Type-check the expanded program, every file, and report its
                          errors where they were written; an error only in generated
                          code is reported at the macro call [build/check/watch].
@@ -443,7 +450,6 @@ CREATE TEMPLATES:
 
 EXAMPLES:
   typesugar build
-  typesugar build --cache                      # Enable disk cache
   typesugar build --project tsconfig.build.json
   typesugar build --check=expanded             # Check the expanded program
   typesugar build --emit-expanded .expanded    # Write the expansion for a project
@@ -672,11 +678,6 @@ function registerCliDiagnosticSuppressionRules(): void {
 }
 
 function build(options: CliOptions): void {
-  // Fire-and-forget hasher init (fallback works if not ready)
-  initHasher().catch(() => {
-    /* ignore - fallback available */
-  });
-
   // Enable diagnostic suppression audit mode if requested via --show-suppressed-diagnostics flag or env var
   if (options.showSuppressedDiagnostics) {
     setDiagnosticSuppressionAuditMode(true);
@@ -751,18 +752,6 @@ function build(options: CliOptions): void {
     ...(holdEmit ? { noEmitOnError: false } : {}),
   };
 
-  // Initialize disk cache if enabled
-  const diskCache = options.cache
-    ? new DiskTransformCache(
-        typeof options.cache === "string" ? options.cache : ".typesugar-cache/transforms"
-      )
-    : null;
-  const contentHashes = new Map<string, string>();
-
-  if (diskCache && options.verbose) {
-    console.log(`🧊 Disk cache enabled`);
-  }
-
   // Stage 1: a compiler host that serves each file with its `F<A>` rewritten, those
   // that only an import reaches too.
   const preprocessedFiles = new Map<string, string>();
@@ -777,7 +766,6 @@ function build(options: CliOptions): void {
     if (preprocessed !== undefined) return preprocessed;
     const source = originalReadFile(fileName);
     if (source === undefined || /node_modules/.test(fileName)) return source;
-    if (diskCache) contentHashes.set(resolved, hashContent(source));
     const rewritten = preprocessForProgram(fileName, source);
     if (rewritten === undefined) return source;
     preprocessedFiles.set(resolved, rewritten);
@@ -827,47 +815,6 @@ function build(options: CliOptions): void {
   });
   profiler.end("cli.build.createTransformerFactory");
 
-  // Custom write file that caches transformed output
-  const customWriteFile = diskCache
-    ? (
-        filePath: string,
-        content: string,
-        writeByteOrderMark: boolean,
-        onError?: (message: string) => void,
-        sourceFiles?: readonly ts.SourceFile[],
-        data?: ts.WriteFileCallbackData
-      ) => {
-        // Cache .js/.ts output files (not .d.ts)
-        if (sourceFiles?.length === 1 && /\.(js|jsx|mjs|cjs)$/.test(filePath)) {
-          const sourceFile = sourceFiles[0];
-          const sourcePath = path.resolve(sourceFile.fileName);
-          const contentHash = contentHashes.get(sourcePath);
-          if (contentHash) {
-            // Get dependencies from imports
-            const deps: string[] = [];
-            const depHashes: Record<string, string> = {};
-            sourceFile.forEachChild((node) => {
-              if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-                const specifier = node.moduleSpecifier.text;
-                if (!specifier.startsWith(".")) return;
-                const resolved = path.resolve(path.dirname(sourcePath), specifier);
-                for (const ext of [".ts", ".tsx", ".js", ".jsx", ""]) {
-                  const depPath = resolved + ext;
-                  const depHash = contentHashes.get(depPath);
-                  if (depHash) {
-                    deps.push(depPath);
-                    depHashes[depPath] = depHash;
-                    break;
-                  }
-                }
-              }
-            });
-            diskCache.set(sourcePath, contentHash, deps, depHashes, content, null);
-          }
-        }
-        ts.sys.writeFile(filePath, content, writeByteOrderMark);
-      }
-    : undefined;
   // noEmitOnError (holdEmit): A's output, written once the reported set is known.
   const heldWrites: Array<Parameters<ts.WriteFileCallback>> = [];
   const holdWrite: ts.WriteFileCallback = (...args) => {
@@ -954,22 +901,16 @@ function build(options: CliOptions): void {
     );
   } else {
     profiler.start("cli.build.emit");
-    const emitResult = program.emit(
-      undefined,
-      holdEmit ? holdWrite : customWriteFile,
-      undefined,
-      false,
-      {
-        before: [
-          transformerFactory,
-          captureExpandedSource(program, expandedSources),
-          captureMacroReferencedImports(program, macroReferenced),
-          bareWriteTargets(),
-          keepMacroReferencedImports(program),
-          bindGeneratedNames(program),
-        ],
-      }
-    );
+    const emitResult = program.emit(undefined, holdEmit ? holdWrite : undefined, undefined, false, {
+      before: [
+        transformerFactory,
+        captureExpandedSource(program, expandedSources),
+        captureMacroReferencedImports(program, macroReferenced),
+        bareWriteTargets(),
+        keepMacroReferencedImports(program),
+        bindGeneratedNames(program),
+      ],
+    });
     expandLinkedSources(program, transformerFactory, expandedSources, macroReferenced);
     profiler.end("cli.build.emit");
     emitDiagnostics = emitResult.diagnostics;
@@ -1138,8 +1079,7 @@ function build(options: CliOptions): void {
     for (const [file, text, bom, , ...rest] of heldWrites) {
       const onError = (reason: string) => void unwritten.push(couldNotWrite(file, reason));
       try {
-        const write = customWriteFile ?? host.writeFile.bind(host);
-        write(file, text, bom, onError, ...rest);
+        host.writeFile(file, text, bom, onError, ...rest);
       } catch (error) {
         onError(error instanceof Error ? error.message : String(error));
       }
@@ -1202,14 +1142,7 @@ function build(options: CliOptions): void {
 
   profiler.end("cli.build.total");
 
-  // Save caches to disk
   saveExpansionCache();
-  if (diskCache) {
-    diskCache.save();
-    if (options.verbose) {
-      console.log(`🧊 ${diskCache.getStatsString()}`);
-    }
-  }
 
   if (options.verbose || errorCount > 0) {
     const fileCount = config.fileNames.length;

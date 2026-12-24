@@ -1335,7 +1335,18 @@ interface StrictTypecheckCache {
   expandedProgram: ts.Program | null;
   /** The files of the program at the last run */
   programFiles: ReadonlySet<string>;
+  /** The {@link TransformationPipeline.installedTexts} at the last run */
+  installed: ReadonlyMap<string, string | undefined>;
 }
+
+const emptyStrictCache = (): StrictTypecheckCache => ({
+  effectiveHashes: new Map(),
+  written: new Map(),
+  fileDiagnostics: new Map(),
+  expandedProgram: null,
+  programFiles: new Set(),
+  installed: new Map(),
+});
 
 export class TransformationPipeline {
   private host: VirtualCompilerHost;
@@ -1363,13 +1374,7 @@ export class TransformationPipeline {
     | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
     | undefined;
   /** Cache for incremental strict typechecking */
-  private strictCache: StrictTypecheckCache = {
-    effectiveHashes: new Map(),
-    written: new Map(),
-    fileDiagnostics: new Map(),
-    expandedProgram: null,
-    programFiles: new Set(),
-  };
+  private strictCache = emptyStrictCache();
 
   constructor(
     private compilerOptions: ts.CompilerOptions,
@@ -2143,10 +2148,20 @@ export class TransformationPipeline {
    * Incremental strict typecheck — only re-checks files whose effective
    * content (expanded or original) changed since the last run, plus their
    * transitive dependents. Checks every file on the first run, and when a file
-   * came into the program or left it.
+   * came into the program or left it, or an installed package has changed.
    */
   private incrementalStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
+
+    // Its files can be behind the types of any other, and nobody reports a change in
+    // them. A Program would take over from an older one where its imports lead.
+    const installed = this.installedTexts();
+    const { installed: last } = this.strictCache;
+    if ([...last].some(([f, text]) => installed.has(f) && installed.get(f) !== text)) {
+      this.resetProgram();
+      this.oldProgram = null;
+      this.strictCache = emptyStrictCache();
+    }
 
     // 1. Transform all files, collect expanded code + effective hashes
     const input = this.expandedCheckInput();
@@ -2230,6 +2245,7 @@ export class TransformationPipeline {
     this.strictCache.fileDiagnostics = newFileDiagnostics;
     this.strictCache.expandedProgram = expandedProgram;
     this.strictCache.programFiles = programFiles;
+    this.strictCache.installed = this.installedTexts(installed);
 
     const fileCount = currentEffectiveHashes.size;
     const checkedCount = isFirstRun
@@ -2244,6 +2260,32 @@ export class TransformationPipeline {
     }
 
     return allDiagnostics;
+  }
+
+  /**
+   * What the Program rests on that no `invalidate` tells of, as it is now: the text of
+   * each file of an installed package, and each `package.json` above a file, or that
+   * there is none. It decides where imports lead and what module format a file has.
+   * Those in `known` aren't read again.
+   */
+  private installedTexts(
+    known: ReadonlyMap<string, string | undefined> = new Map()
+  ): Map<string, string | undefined> {
+    const texts = new Map(known);
+    for (const { fileName, text } of this.getProgram().getSourceFiles()) {
+      if (isInstalled(fileName) && !texts.has(fileName)) {
+        const now = this.customReadFile(fileName);
+        // Mostly the string that the Program holds: no second copy of it then.
+        texts.set(fileName, now === text ? text : now);
+      }
+      for (let folder = path.dirname(fileName); ; folder = path.dirname(folder)) {
+        const manifest = path.join(folder, "package.json");
+        if (texts.has(manifest)) break;
+        texts.set(manifest, this.customReadFile(manifest));
+        if (folder === path.dirname(folder)) break;
+      }
+    }
+    return texts;
   }
 
   /**

@@ -30,8 +30,6 @@ typesugar build [options]
 
 - `-p, --project <path>` — Path to tsconfig.json (default: tsconfig.json)
 - `-v, --verbose` — Enable verbose logging
-- `--cache [dir]` — Enable disk cache for faster rebuilds (default: `.typesugar-cache/transforms`)
-- `--no-cache` — Disable disk cache
 - `--check=expanded` — Type-check the expanded program (the code the build emits) instead
   of the source as written, and report each error where you wrote it. An error in code a
   macro generated is reported at the macro call, with the expanded code it is in; an error
@@ -74,9 +72,6 @@ typesugar build --project tsconfig.build.json
 
 # Build with verbose output
 typesugar build --verbose
-
-# Build with disk cache (faster incremental builds)
-typesugar build --cache
 
 # Type-check the expanded program, and keep the expansion for review
 typesugar build --check=expanded --emit-expanded expanded
@@ -452,7 +447,7 @@ typesugar run <file> [options]
 
 - `-p, --project <path>` — Path to tsconfig.json
 - `-v, --verbose` — Enable verbose logging
-- `--cache [dir]` — Enable disk cache (useful when iterating on a script)
+- `--cache [dir]` — Keep the transformed files on disk, so that the next run is faster (default: `.typesugar-cache/transforms`)
 
 If any macro fails to expand, `run` prints the errors and exits 1 without
 executing the file. Otherwise its exit code is the script's own exit code
@@ -754,7 +749,7 @@ typesugar schema pull graphql --url https://api.example.com/graphql --out schema
 ```json
 {
   "scripts": {
-    "build": "typesugar build --cache",
+    "build": "typesugar build",
     "build:prod": "typesugar build -p tsconfig.prod.json",
     "watch": "typesugar watch",
     "check": "typesugar check",
@@ -773,7 +768,6 @@ typesugar schema pull graphql --url https://api.example.com/graphql --out schema
 | Incremental (`.tsbuildinfo`) | No               | Yes                 |
 | Expand preview               | Yes (`expand`)   | No                  |
 | Diagnostics                  | Yes (`doctor`)   | No                  |
-| Disk caching                 | Yes (`--cache`)  | No                  |
 | Strict mode (expanded code)  | Yes (`--strict`) | No                  |
 | Run scripts directly         | Yes (`run`)      | No                  |
 
@@ -788,19 +782,14 @@ typesugar doctor
 
 ### Slow builds
 
-1. Enable disk cache:
-
-```bash
-typesugar build --cache
-```
-
 The CLI builds the whole program each time (no project references, `--build` mode
-or `.tsbuildinfo`), so tsconfig's `incremental` setting has no effect on it.
+or `.tsbuildinfo`), so tsconfig's `incremental` setting has no effect on it. While you
+work, `typesugar watch` checks only what a change affects.
 
-2. For detailed profiling:
+To see where the time goes:
 
 ```bash
-TYPESUGAR_PROFILE=1 typesugar build --cache
+TYPESUGAR_PROFILE=1 typesugar build
 ```
 
 See [Performance Architecture](../PERFORMANCE.md) for more optimization tips.
