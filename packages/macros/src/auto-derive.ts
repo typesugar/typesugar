@@ -2905,7 +2905,10 @@ function cloneTypeText(g: CloneGen, t: ts.Type, path: string): string {
         g.ctx.sourceFile,
         ts.SymbolFlags.Type | ts.SymbolFlags.Alias
       )) {
-        if (!g.scopeTypes.has(s.name)) g.scopeTypes.set(s.name, s);
+        // An exported declaration of the file is listed by a stand-in for its symbol.
+        if (!g.scopeTypes.has(s.name)) {
+          g.scopeTypes.set(s.name, checker.getExportSymbolOfSymbol(s));
+        }
       }
     } catch {
       /* no scope information: use paths */

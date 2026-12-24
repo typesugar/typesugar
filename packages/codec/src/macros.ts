@@ -600,12 +600,6 @@ function defaultToCheck(node: ts.Expression, fieldType: string): unknown {
   return fieldType === "date" ? new Date(0) : fieldType === "bigint" ? 0n : true;
 }
 
-/** The values that code beside `target` can name. */
-function valuesInScope(ctx: MacroContext, target: ts.Node): ts.Symbol[] {
-  const flags = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
-  return ctx.typeChecker.getSymbolsInScope(ts.getOriginalNode(target), flags);
-}
-
 /** Names that Node gives every CommonJS file its own value of. */
 const PER_FILE_NAMES = new Set(["require", "module", "exports", "__filename", "__dirname"]);
 
@@ -615,7 +609,12 @@ const PER_FILE_NAMES = new Set(["require", "module", "exports", "__filename", "_
  * shadowed global counts. Names declared inside the default are fine.
  */
 function nameNotAt(ctx: MacroContext, expr: ts.Expression, target: ts.Node): string | undefined {
-  const inScope = new Set(valuesInScope(ctx, target));
+  const checker = ctx.typeChecker;
+  const at = ts.getOriginalNode(target);
+  // `resolveName`, as the checker reads a name: for an exported constant of the
+  // file, `getSymbolsInScope` lists a stand-in that is no one's symbol.
+  const meantHere = (name: string) =>
+    isSyntheticNode(at) ? undefined : checker.resolveName(name, at, ts.SymbolFlags.Value, false);
   const otherFile = expr.getSourceFile() !== ctx.sourceFile;
   let found: string | undefined;
   const visit = (node: ts.Node): void => {
@@ -629,12 +628,13 @@ function nameNotAt(ctx: MacroContext, expr: ts.Expression, target: ts.Node): str
         (ts.isPropertyAssignment(parent) && parent.name === node) ||
         (ts.isBindingElement(parent) && parent.propertyName === node);
       const symbol = ts.isShorthandPropertyAssignment(parent)
-        ? ctx.typeChecker.getShorthandAssignmentValueSymbol(parent)
-        : ctx.typeChecker.getSymbolAtLocation(node);
+        ? checker.getShorthandAssignmentValueSymbol(parent)
+        : checker.getSymbolAtLocation(node);
       const inside = (symbol?.declarations ?? []).some(
         (d) => d.getSourceFile() === expr.getSourceFile() && d.pos >= expr.pos && d.end <= expr.end
       );
-      const same = symbol && inScope.has(symbol) && !(otherFile && PER_FILE_NAMES.has(node.text));
+      const same =
+        symbol && meantHere(node.text) === symbol && !(otherFile && PER_FILE_NAMES.has(node.text));
       if (!isKey && !inside && !same) found = node.text;
     }
     ts.forEachChild(node, visit);
@@ -648,11 +648,14 @@ function nameNotAt(ctx: MacroContext, expr: ts.Expression, target: ts.Node): str
  * can see. A generated constant would clash with it, or hide it.
  */
 function declaresValue(ctx: MacroContext, target: ts.Node, name: string): boolean {
-  return valuesInScope(ctx, target).some(
-    (symbol) =>
-      symbol.name === name &&
-      (symbol.declarations ?? []).some((d) => d.getSourceFile() === ctx.sourceFile)
-  );
+  const flags = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  return ctx.typeChecker
+    .getSymbolsInScope(ts.getOriginalNode(target), flags)
+    .some(
+      (symbol) =>
+        symbol.name === name &&
+        (symbol.declarations ?? []).some((d) => d.getSourceFile() === ctx.sourceFile)
+    );
 }
 
 // -------------------------------------------------------------------------

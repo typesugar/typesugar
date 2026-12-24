@@ -2944,16 +2944,10 @@ function tagTypeMatches(
   // first segment in scope, then each member of the module or namespace.
   const lookup = (name: string): ts.Symbol | undefined => {
     const [first, ...rest] = name.split(".");
-    let sym = unalias(
-      checker
-        .getSymbolsInScope(
-          location,
-          rest.length > 0
-            ? ts.SymbolFlags.Namespace | ts.SymbolFlags.Alias
-            : ts.SymbolFlags.Type | ts.SymbolFlags.Alias
-        )
-        .find((x) => x.name === first)
-    );
+    // `resolveName`, as the checker reads a name: for an exported declaration
+    // of the file, `getSymbolsInScope` lists a stand-in without its type.
+    const meaning = rest.length > 0 ? ts.SymbolFlags.Namespace : ts.SymbolFlags.Type;
+    let sym = unalias(checker.resolveName(first, location, meaning, false));
     for (const member of rest) {
       if (!sym) return undefined;
       sym = unalias(checker.getExportsOfModule(sym).find((x) => x.name === member));

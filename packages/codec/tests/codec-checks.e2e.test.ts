@@ -98,6 +98,7 @@ export class Base {
   @since(2) @defaultValue([1, "q", { deep: -42 }]) list!: unknown;
   @since(2) @defaultValue(new Date(7)) at!: Date;
 }
+export const NAME = "Ada";
 export class ScopedBase { @since(2) @defaultValue(DEFAULTS.tags) tags!: string[] }
 export class LocalNames {
   @since(2) @defaultValue((() => { const deep = 1; return { deep }; })()) made!: { deep: number };
@@ -133,6 +134,17 @@ export function make() {
   @codec(2) class Inner extends Named { a!: string }
   return [EMPTY, Inner] as const;
 }
+export { SameSchema };
+`,
+  inheritedNamedDefault: `${HEAD}import { NAME } from "./__codec_base.js";
+export const EMPTY = "none";
+const LIST = ["x"];
+export { LIST };
+class Named {
+  @since(2) @defaultValue(EMPTY) email!: string;
+  @since(2) @defaultValue({ EMPTY, LIST, NAME }) all!: unknown;
+}
+@codec(2) export class Same extends Named { a!: string }
 export { SameSchema };
 `,
   inheritedLocalNames: `${HEAD}import { LocalNames } from "./__codec_base.js";
@@ -310,6 +322,14 @@ describe("which fields", () => {
     expect(errorsOf("inheritedPerFile")[1]).toContain("field 'list' uses 'make'");
     expect(errorsOf("inheritedInnerName")).toHaveLength(1);
     expect(errorsOf("inheritedInnerName")[0]).toContain("field 'name' uses 'EMPTY'");
+  });
+
+  it("copies an inherited default that names constants of this file, exported or imported", () => {
+    expect(errorsOf("inheritedNamedDefault")).toEqual([]);
+    const { SameSchema } = run("inheritedNamedDefault", { NAME: "Ada" });
+    const byName = new Map(SameSchema.fields.map((f: any) => [f.name, f.defaultValue]));
+    expect(byName.get("email")).toBe("none");
+    expect(byName.get("all")).toEqual({ EMPTY: "none", LIST: ["x"], NAME: "Ada" });
   });
 
   it("copies an inherited default that declares its own names", () => {
