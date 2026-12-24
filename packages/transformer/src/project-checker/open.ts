@@ -75,28 +75,46 @@ function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.Source
 /** Whether the file declares something that other files can declare too: 7 has library files of its own. */
 const declaresForOthers = (program: ts.Program, file: ts.SourceFile): boolean =>
   !program.isSourceFileDefaultLibrary(file) &&
-  (!ts.isExternalModule(file) || augmentationsOf(file).length > 0);
+  (!ts.isExternalModule(file) ||
+    augmentationsOf(file).length > 0 ||
+    file.statements.some(ts.isNamespaceExportDeclaration)); // `export as namespace React`
 
 /**
- * The root files, with the JSX runtime before the first module. TypeScript 6 adds an import of
- * it to every module, 7 only to files that can hold JSX: it would load the runtime later, or not.
+ * The root files, with the JSX runtime where TypeScript 6 loads it: with the first module, after
+ * what that refers to. It adds an import of the runtime to every module, 7 only to files that can
+ * hold JSX, so 7 would load it later, or not.
  */
 function rootsWithRuntime(program: ts.Program): string[] {
   const roots = [...program.getRootFileNames()];
-  const first = roots.findIndex((name) => {
+  const implied = (file: ts.SourceFile) => importsOf(file).filter(isSyntheticNode);
+  const at = roots.findIndex((name) => {
     const file = program.getSourceFile(name);
-    return file && importsOf(file).some(isSyntheticNode);
+    return file && implied(file).length > 0;
   });
-  if (first < 0) return roots;
-  const file = program.getSourceFile(roots[first])!;
-  const added = importsOf(file)
-    .filter(isSyntheticNode)
-    .map((specifier) => program.getSourceFile(targetOf(program, file, specifier) ?? ""))
-    // Of a package installed twice, 7 loads one copy. As a root file it would be a second one.
-    .filter((target) => target && !(target as { redirectInfo?: unknown }).redirectInfo)
-    .map((target) => target!.fileName);
-  return [...roots.slice(0, first), ...added, ...roots.slice(first)];
+  const first = program.getSourceFile(roots[at] ?? "");
+  if (!first || canHoldJsx(first)) return roots;
+  const { getResolvedTypeReferenceDirectiveFromTypeReferenceDirective: typesOf } =
+    program as unknown as {
+      getResolvedTypeReferenceDirectiveFromTypeReferenceDirective(
+        reference: ts.FileReference,
+        file: ts.SourceFile
+      ): ts.ResolvedTypeReferenceDirectiveWithFailedLookupLocations | undefined;
+    };
+  const loaded = [
+    ...first.referencedFiles.map((r) => ts.resolveTripleslashReference(r.fileName, first.fileName)),
+    ...first.typeReferenceDirectives.map(
+      (r) => typesOf(r, first)?.resolvedTypeReferenceDirective?.resolvedFileName
+    ),
+    ...implied(first).map((specifier) => targetOf(program, first, specifier)),
+  ].flatMap((name) => program.getSourceFile(name ?? "") ?? []);
+  // Of a package installed twice, 7 loads one copy. As a root file it would be a second one.
+  const added = loaded.filter((file) => !(file as { redirectInfo?: unknown }).redirectInfo);
+  return [...roots.slice(0, at), ...added.map((file) => file.fileName), ...roots.slice(at)];
 }
+
+const canHoldJsx = (file: ts.SourceFile): boolean =>
+  (file as unknown as { languageVariant: ts.LanguageVariant }).languageVariant ===
+  ts.LanguageVariant.JSX;
 
 /** The files whose macros are expanded, and declarations outside `node_modules`: `F<A>` is rewritten there too. */
 const mayBeRewritten = (program: ts.Program): ts.SourceFile[] =>
@@ -174,10 +192,8 @@ const augmentationsOf = (file: ts.SourceFile): readonly (ts.StringLiteral | ts.I
  * can't hold JSX (rootsWithRuntime).
  */
 function moduleNamesOf(file: ts.SourceFile): ts.StringLiteralLike[] {
-  const { languageVariant } = file as unknown as { languageVariant: ts.LanguageVariant };
-  const imports =
-    languageVariant === ts.LanguageVariant.JSX
-      ? importsOf(file)
-      : importsOf(file).filter((specifier) => !isSyntheticNode(specifier));
+  const imports = canHoldJsx(file)
+    ? importsOf(file)
+    : importsOf(file).filter((specifier) => !isSyntheticNode(specifier));
   return [...imports, ...augmentationsOf(file).filter(ts.isStringLiteral)];
 }

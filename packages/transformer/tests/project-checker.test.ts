@@ -555,6 +555,7 @@ export const eqRow = derived<Eq<Row>>();
     expect(code).toContain("=> a.id === b.id,");
   });
 
+  const REFERENCE = `/// <reference types="other" />\n`;
   /** A project with a JSX runtime that declares `Shared` globally, as the project itself does. */
   function withRuntime(files: Record<string, string>): string {
     const main = `import "typesugar/required";
@@ -566,13 +567,20 @@ export const eqShared = derived<Eq<Shared>>();
       "package.json": `{ "name": "react" }`,
       "global.d.ts": `interface Shared { runtime: number }\n`,
       "jsx-runtime.d.ts": `/// <reference path="./global.d.ts" />
+export as namespace Runtime;
 export namespace JSX { interface IntrinsicElements { p: {} } }
 `,
     };
-    const react = path.join(dir, "node_modules/react");
-    fs.mkdirSync(react);
-    for (const [name, text] of Object.entries(runtime)) {
-      fs.writeFileSync(path.join(react, name), text);
+    const other = {
+      "package.json": `{ "name": "other" }`,
+      "index.d.ts": `interface Other { other: number }\n`,
+    };
+    for (const [name, files] of Object.entries({ react: runtime, other })) {
+      const folder = path.join(dir, "node_modules", name);
+      fs.mkdirSync(folder);
+      for (const [file, text] of Object.entries(files)) {
+        fs.writeFileSync(path.join(folder, file), text);
+      }
     }
     return path.join(dir, "src/main.ts");
   }
@@ -580,6 +588,8 @@ export namespace JSX { interface IntrinsicElements { p: {} } }
   it.each([
     ["with a file that can hold JSX", { "view.tsx": `export const view = <p />;\n` }],
     ["without one", {}],
+    ["after what the first module refers to", { "app.ts": `${REFERENCE}export const app = 1;\n` }],
+    ["and in a file that can hold JSX", { "app.tsx": `${REFERENCE}export const app = <p />;\n` }],
   ])("loads the JSX runtime where TypeScript 6 does, %s", (_, views: Record<string, string>) => {
     const main = withRuntime({ "own.d.ts": `interface Shared { own: number }\n`, ...views });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -600,6 +610,16 @@ export namespace JSX { interface IntrinsicElements { p: {} } }
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/can't be used: with TypeScript 7\S+, it loads .* in another order/)
     );
+  });
+
+  it("does so too where two modules give themselves the same global name", () => {
+    const main = withRuntime({
+      "first.d.ts": `import "../lib/module";\nexport as namespace Runtime;\nexport const own: 1;\n`,
+      "../lib/module.ts": `export const one = 1;\n`,
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    pipelineOf(path.resolve(main, "../..")).transform(main);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/it loads .* in another order/));
   });
 
   it("asks TypeScript 6 where TypeScript 7 loads a file more", () => {
