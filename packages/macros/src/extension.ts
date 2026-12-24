@@ -24,7 +24,7 @@ import { defineExpressionMacro, defineAttributeMacro } from "@typesugar/core";
 import { globalRegistry } from "@typesugar/core";
 import { TS9206, TS9402, TS9403 } from "@typesugar/core";
 import { buildStandaloneExtensionCall } from "@typesugar/core";
-import { isDefaultLibMember } from "./extension-imports.js";
+import { isDefaultLibMember } from "./default-lib-member.js";
 
 export type { StandaloneExtensionInfo } from "@typesugar/core";
 export { buildStandaloneExtensionCall };

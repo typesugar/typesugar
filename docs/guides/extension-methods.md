@@ -359,7 +359,11 @@ new Date().show();
 ```
 
 One function under two names is one extension: `{ tag }` or `{ tag: First.tag }` beside the
-declaration it names, `{ ...First }`, or `const Second = First`.
+declaration it names, `{ ...First }`, `Object.freeze(First)`, or `const Second = First`. typesugar
+reads this from the code as written, not from the types. What a call or a condition gives
+(`Object.assign({}, First)`, `wrap(First)`) is an extension of its own, and so is an object of a
+declaration file. A copy of a method that reads `this` is one too, since each object gives it another
+`this`.
 
 A matching `@extension` declaration in the file is used before any import, so the two never clash.
 

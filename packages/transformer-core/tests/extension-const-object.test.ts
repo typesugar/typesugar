@@ -25,6 +25,7 @@ const options: ts.CompilerOptions = {
   strict: true,
   noUnusedLocals: true,
   noEmit: true,
+  esModuleInterop: true,
   skipLibCheck: true,
   types: [],
 };
@@ -40,6 +41,8 @@ function transform(files: Record<string, string>, entry = "/main.ts") {
   };
   host.fileExists = (fn) => fn in files || ts.sys.fileExists(fn);
   host.readFile = (fn) => files[fn] ?? ts.sys.readFile(fn);
+  host.directoryExists = (dir) =>
+    Object.keys(files).some((fn) => fn.startsWith(`${dir}/`)) || ts.sys.directoryExists(dir);
   const program = ts.createProgram(Object.keys(files), options, host);
   const sf = program.getSourceFile(entry)!;
   const errorsLeft = filterDiagnostics(
@@ -224,6 +227,98 @@ export const out = (1).tag();`,
       });
       expect(errors).toEqual([]);
       expect(code).toContain(`out = ${used}((1))`);
+    });
+
+    it.each([
+      ["a spread of an object of a named type", `Format = { tag: (n) => "f" + n }`, `{ ...First }`],
+      ["a spread of a factory's result", `Format = make("f")`, `{ ...First, other: 1 }`],
+      ["frozen, of a named type", `Format = { tag: (n) => "f" + n }`, `Object.freeze(First)`],
+      ["another name with a type", `Format = make("f")`, `First as Format`],
+      ["a member of a factory's result", `Format = make("f")`, `{ tag: First.tag }`],
+      ["an object in an object", `Format = make("f")`, `{ ops: { ...First } }.ops`],
+      ["a spread after one without the member", `Format = make("f")`, `{ ...First, ...{ a: 1 } }`],
+    ])("nor through a named type: %s", (_name, first, second) => {
+      const { code, errors } = transform({
+        "/main.ts": `interface Format { tag(n: number): string }
+const make = (p: string): Format => ({ tag: (n) => p + n });
+/** @extension */
+const First: ${first};
+const nested = ${second.endsWith(".ops") ? second.slice(0, -4) : "{ ops: 0 }"};
+/** @extension */
+export const Second = ${second.endsWith(".ops") ? "nested.ops" : second};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain("out = First.tag((1))");
+    });
+
+    // The types say that the second object has the first one's member.
+    it.each([
+      ["Object.assign", `Object.assign({}, First, { tag: (n: number) => "b" + n })`],
+      ["a condition", `Math.random() > 2 ? First : { tag: (n: number) => "b" + n }`],
+      [
+        "a spread that may replace it",
+        `{ ...First, ...(Math.random() > 2 ? { tag: (n: number) => "b" + n } : {}) }`,
+      ],
+      ["a computed name that may replace it", `{ ...First, [key]: (n: number) => "b" + n }`],
+      ["a wrapper with a mapped type", `loud(First)`],
+      ["a wrapper that returns the same type", `same(First)`],
+      ["a member that is wrapped", `{ tag: same(First.tag) }`],
+      ["another member of it", `{ tag: First.other }`],
+      ["a member that reads another `this`", `{ ...First, tag: First.prefixed }`],
+    ])("two functions that look like one, %s: an error", (_name, second) => {
+      const { errors } = transform({
+        "/main.ts": `type Fn = (n: number) => string;
+declare const key: string;
+declare function loud<T extends Record<string, Fn>>(o: T): { [K in keyof T]: T[K] };
+declare function same<T>(o: T): T;
+interface Ops extends Record<string, Fn> { tag: Fn; other: Fn; prefixed: Fn }
+declare const made: Ops;
+/** @extension */
+const First = made;
+/** @extension */
+export const Second = ${second};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "First.tag", "Second.tag")]);
+    });
+
+    it("a method that reads `this` belongs to its object", () => {
+      const twice = (second: string) =>
+        transform({
+          "/main.ts": `/** @extension */
+const First = { p: "a", tag(n: number) { return [n].map((m) => this.p + m); } };
+/** @extension */
+const Second = ${second};
+export const out = (1).tag();`,
+        }).errors;
+      expect(twice(`{ ...First, p: "b" }`)).toEqual([
+        ambiguous("number", "First.tag", "Second.tag"),
+      ]);
+      expect(twice(`First`)).toEqual([]);
+    });
+
+    // As lodash's types are: the named import is a member of the type of `_`.
+    it.each([
+      ["and its namespace", `import { head } from "lodash";\nimport * as _ from "lodash";`],
+      ["and its default import", `/** @extension */\nimport _, { head } from "lodash";`],
+      [
+        "passed on by a file of the project",
+        `import { head } from "./own";\nimport * as _ from "lodash";`,
+      ],
+    ])("a function of a package that exports one value, %s: one function", (_name, imports) => {
+      const { code, errors, errorsLeft } = transform({
+        "/node_modules/lodash/package.json": `{ "name": "lodash", "types": "index.d.ts" }`,
+        "/node_modules/lodash/index.d.ts": `export = _;
+declare const _: _.LoDashStatic;
+declare namespace _ {
+  interface LoDashStatic { head<T>(a: T[]): T | undefined }
+}`,
+        "/own.ts": `export { head } from "lodash";`,
+        "/main.ts": `${imports}\nexport const out = [[1].head(), _.head([2])];`,
+      });
+      expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: [] });
+      expect(code).toContain("head([1])");
     });
 
     it("imported objects of one type are two extensions as well, and two names for one are one", () => {
