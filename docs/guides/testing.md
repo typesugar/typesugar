@@ -83,12 +83,21 @@ staticAssert(SUPPORTED_LOCALES.length > 0, "must have locales");
 // If true: No runtime cost (expands to a comment)
 ```
 
-The condition must be something typesugar can evaluate at compile time:
-literals, and `const` bindings initialized with them (including plain object and
-array literals). Anything else is TS9219 ("staticAssert condition must be a
-compile-time constant"). Type-only wrappers are looked through, so
-`const CONFIG = { TIMEOUT: 5 } as const` (or `satisfies`, `<T>x`, `x!`) makes
-`CONFIG.TIMEOUT > 0` a constant just like the plain object literal.
+The condition must be something typesugar can evaluate at compile time: literals,
+`const` bindings initialized with them, and calls to simple arrow functions of the same
+file. Anything else is TS9219 ("staticAssert condition must be a compile-time constant"),
+and the error's note says which part isn't known.
+
+The same goes for `comptime(expression)`. A `const` object or array has a rule of its own,
+because `const` doesn't stop the file from changing what is in it: see
+[Constants of the file](./comptime.md#constants-of-the-file). In short, passing the constant
+to a function makes its value unknown, and `as const` is the way out:
+
+```typescript
+const CONFIG = { TIMEOUT: 5 } as const;
+startServer(CONFIG);
+staticAssert(CONFIG.TIMEOUT > 0, "timeout must be positive");
+```
 
 ### typeAssert() — Type-Level Assertions
 

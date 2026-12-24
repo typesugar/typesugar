@@ -56,6 +56,7 @@ export const staticAssertMacro = defineExpressionMacro({
 
     // Extract the message string (if provided)
     let message = "Static assertion failed";
+    let whyNoMessage: string | undefined;
     if (messageArg) {
       if (ts.isStringLiteral(messageArg)) {
         message = messageArg.text;
@@ -66,6 +67,9 @@ export const staticAssertMacro = defineExpressionMacro({
         const msgResult = ctx.evaluate(messageArg);
         if (msgResult.kind === "string") {
           message = msgResult.value;
+        } else {
+          const why = msgResult.kind === "error" ? msgResult.message : `it is a ${msgResult.kind}`;
+          whyNoMessage = `The message isn't known: ${why}`;
         }
       }
     }
@@ -74,7 +78,7 @@ export const staticAssertMacro = defineExpressionMacro({
     // actually happened: a failed assertion (TS9217) printing "✓" in the
     // output read as a pass (docs review r3 #4).
     const label = onOneLine(
-      messageArg
+      messageArg && !whyNoMessage
         ? ` staticAssert: "${message}"`
         : ` staticAssert(${printConditionBrief(conditionArg)})`
     );
@@ -86,7 +90,12 @@ export const staticAssertMacro = defineExpressionMacro({
     const result = ctx.evaluate(conditionArg);
 
     if (result.kind === "error") {
-      ctx.diagnostic(TS9219).at(callExpr).note(`Original message: ${message}`).emit();
+      ctx
+        .diagnostic(TS9219)
+        .at(callExpr)
+        .note(result.message)
+        .note(whyNoMessage ?? `Original message: ${message}`)
+        .emit();
       return createRemoveExpression(ctx.factory, unverifiedComment);
     }
 
@@ -94,13 +103,16 @@ export const staticAssertMacro = defineExpressionMacro({
     const boolValue = comptimeToBoolean(result);
 
     if (boolValue === false) {
-      ctx.diagnostic(TS9217).at(callExpr).withArgs({ message }).emit();
+      const failure = ctx.diagnostic(TS9217).at(callExpr).withArgs({ message });
+      if (whyNoMessage) failure.note(whyNoMessage);
+      failure.emit();
       return createRemoveExpression(ctx.factory, failedComment);
     } else if (boolValue === null) {
       ctx
         .diagnostic(TS9219)
         .at(callExpr)
-        .note(`Cannot convert ${result.kind} to boolean. Original message: ${message}`)
+        .note(`Cannot convert ${result.kind} to boolean`)
+        .note(whyNoMessage ?? `Original message: ${message}`)
         .emit();
       return createRemoveExpression(ctx.factory, unverifiedComment);
     }

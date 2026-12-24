@@ -22,6 +22,7 @@ import {
   importEdit,
   isInOptedOutScope,
   renameImportEdits,
+  moduleExportsLabel,
   replaceNodeEdit,
   reportRetiredName,
   resolveModuleFileName,
@@ -340,11 +341,17 @@ function reportRetiredLabel(
   if (!to || isInOptedOutScope(ctx.sourceFile, use, globalResolutionScope, "macros")) return;
   const statement = ts.isLabeledStatement(use) ? use : undefined;
   reportRetiredName(ctx, statement?.label ?? use, `${label}:`, () => {
-    const edits = statement ? renameLabelEdits(ctx.sourceFile, macro, binding, to) : [];
+    // A file that passes one label on may not have the other.
+    const from = importSpecifierAt(ctx.sourceFile, binding)?.parent.parent.parent.moduleSpecifier;
+    const isOffered = !from || moduleExportsLabel(ctx.program.getTypeChecker(), from, macro, to);
+    const edits =
+      statement && isOffered ? renameLabelEdits(ctx.sourceFile, macro, binding, to) : [];
     return {
       form: label === exportName ? `\`${label}:\`` : `\`${exportName}\`, imported as \`${label}\``,
       instead: label === exportName ? `write \`${to}:\`` : `import \`${to}\``,
-      help: `\`${to}:\` does the same, from the same import.`,
+      help: isOffered
+        ? `\`${to}:\` does the same, from the same import.`
+        : `\`${to}:\` does the same. ${from.getText(ctx.sourceFile)} doesn't export \`${to}\`: export it there, or import it from where \`${exportName}\` comes from.`,
       fix: renameFix(`${exportName}:`, `${to}:`, edits),
     };
   });
@@ -353,9 +360,10 @@ function reportRetiredLabel(
 function renameLabelEdits(
   sourceFile: ts.SourceFile,
   macro: LabeledBlockMacro,
-  { label, exportName, via, specifierSpan }: LabelBinding,
+  binding: LabelBinding,
   to: string
 ): FixEdit[] {
+  const { label, exportName, via } = binding;
   const isOff = (node: ts.Node) =>
     isInOptedOutScope(sourceFile, node, globalResolutionScope, "macros");
   const labels: ts.Identifier[] = [];
@@ -375,7 +383,7 @@ function renameLabelEdits(
   // A block inside a loop can't have the loop's name.
   if (labels.some((l) => ts.findAncestor(l, isLoopCalledTo))) return [];
   if (via === "named") {
-    const specifier = importSpecifierAt(sourceFile, specifierSpan?.start);
+    const specifier = importSpecifierAt(sourceFile, binding);
     if (!specifier) return [];
     return renameImportEdits(sourceFile, specifier, to, [...labels, ...exported]);
   }
@@ -386,13 +394,14 @@ function renameLabelEdits(
 
 function importSpecifierAt(
   sourceFile: ts.SourceFile,
-  start: number | undefined
+  { specifierSpan }: LabelBinding
 ): ts.ImportSpecifier | undefined {
+  if (!specifierSpan) return undefined;
   for (const statement of sourceFile.statements) {
     if (!ts.isImportDeclaration(statement)) continue;
     const named = statement.importClause?.namedBindings;
     if (!named || !ts.isNamedImports(named)) continue;
-    const found = named.elements.find((e) => e.getStart(sourceFile) === start);
+    const found = named.elements.find((e) => e.getStart(sourceFile) === specifierSpan.start);
     if (found) return found;
   }
   return undefined;

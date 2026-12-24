@@ -736,6 +736,62 @@ export const eqPt = derived<Eq<Pt>>();
     expect(transformErrors(differ)["bad.ts"]?.[0]).toMatch(/@impl Eq<Qt>.*derived<Eq<Pt>>\(\)/s);
   });
 
+  // The scope lists a stand-in for an exported declaration of the same file,
+  // so `P2` and `geo.Pt` were "another type" as soon as they were exported.
+  it.each([
+    ["an exported type", `export interface Pt { x: number }`, "Pt", "Pt"],
+    ["an exported alias", `export interface Pt { x: number }\nexport type P2 = Pt;`, "P2", "Pt"],
+    [
+      "an exported class",
+      `export class Pt { constructor(readonly x: number) {} }\nexport type P2 = Pt;`,
+      "P2",
+      "Pt",
+    ],
+    [
+      "a member of an exported namespace",
+      `export namespace geo { export interface Pt { x: number } }`,
+      "geo.Pt",
+      "geo.Pt",
+    ],
+    [
+      "an alias of a generic type",
+      `export interface Box<A> { value: A }\nexport type Crate<A> = Box<A>;`,
+      "Box<number>",
+      "Box<number>",
+    ],
+  ])("%s of this file", (_, types, tag, type) => {
+    const head = `import type { Eq } from "@typesugar/std";\nimport { derived } from "typesugar";\n`;
+    const instance = (tagged: string) =>
+      `${head}${types}\nexport interface Other { z: string }\n` +
+      `/** @impl Eq<${tagged}> */\nexport const eq = derived<Eq<${type}>>();\n`;
+    expect(transformErrors(transformAll({ "ok.ts": instance(tag) }))).toEqual({});
+    const differ = transformErrors(transformAll({ "bad.ts": instance("Other") }))["bad.ts"];
+    expect(differ).toHaveLength(1);
+    expect(differ?.[0]).toMatch(/@impl Eq<Other> doesn't match derived/);
+  });
+
+  it("a hand-written instance in an exported namespace serves the type beside it", () => {
+    const t = transformAll({
+      "geo.ts": `import type { Eq } from "@typesugar/std";
+export namespace geo {
+  export interface Pt { x: number; y: number }
+  /** @impl Eq<Pt> */
+  export const eqByX: Eq<Pt> = {
+    equals: (a, b) => a.x === b.x,
+    notEquals: (a, b) => a.x !== b.x,
+  };
+}
+`,
+      "use.ts": `import type { Eq } from "@typesugar/std";
+import { summon } from "typesugar";
+import { geo } from "./geo";
+export const e = summon<Eq<geo.Pt>>();
+`,
+    });
+    expect(transformErrors(t)).toEqual({});
+    expect(t.code["use.ts"]).toContain("e = geo.eqByX");
+  });
+
   it("a qualified name in the tag (a namespace import's member) is resolved through the checker", () => {
     // `/** @impl Eq<geo.Point> */` on `derived<Eq<geo.Point>>()` was "the tag
     // names a different type": the tag's name was looked up whole in scope.
