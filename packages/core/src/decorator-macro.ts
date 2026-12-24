@@ -14,6 +14,8 @@ export interface DecoratorMacro {
   name: string;
   /** Is it typesugar's `@derive` (or `@deriving`), which is no registered macro? */
   isDerive: boolean;
+  /** Does a typesugar package export it? Also where the checker can't tell. */
+  isTypesugars: boolean;
 }
 
 /**
@@ -35,7 +37,24 @@ export function decoratorMacro(
   const symbol = isSyntheticNode(id) ? undefined : checker.getSymbolAtLocation(id);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) return importedMacro(checker, id, symbol);
   const isOwn = symbol?.getDeclarations()?.some((d) => !isAmbient(d));
-  return isOwn ? undefined : { name: id.text, isDerive: isDeriveName(id.text) };
+  if (isOwn) return undefined;
+  return { name: id.text, isDerive: isDeriveName(id.text), isTypesugars: true };
+}
+
+/**
+ * The name that typesugar exports `decorator` by, for a macro that reads the
+ * decorators of a declaration itself, such as `@since(2)` on a field. As
+ * {@link decoratorMacro} decides it; undefined for any other decorator, and
+ * for `@ns.name`, which no macro expands.
+ */
+export function typesugarDecoratorName(
+  checker: ts.TypeChecker,
+  decorator: ts.Decorator
+): string | undefined {
+  const { expression } = decorator;
+  const callee = ts.isCallExpression(expression) ? expression.expression : expression;
+  const macro = ts.isIdentifier(callee) ? decoratorMacro(checker, callee) : undefined;
+  return macro?.isTypesugars ? macro.name : undefined;
 }
 
 /** Is `name` that of the derive macro, or its older one? */
@@ -68,7 +87,7 @@ function importedMacro(
         if (module === undefined) continue;
         const isTypesugars = isTypesugarModule(module);
         if (isTypesugars || hasMacro(module, name)) {
-          return { name, isDerive: isTypesugars && isDeriveName(name) };
+          return { name, isDerive: isTypesugars && isDeriveName(name), isTypesugars };
         }
       }
     }
@@ -78,7 +97,9 @@ function importedMacro(
   const moduleless = [...names].find((n) =>
     globalRegistry.getCandidates(n, "attribute").some((m) => m.module === undefined)
   );
-  return moduleless === undefined ? undefined : { name: moduleless, isDerive: false };
+  return moduleless === undefined
+    ? undefined
+    : { name: moduleless, isDerive: false, isTypesugars: false };
 }
 
 /** The module and name of `import { name as x } from "module"`, and of an `export` like it. */

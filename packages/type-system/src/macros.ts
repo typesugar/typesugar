@@ -35,6 +35,7 @@ import {
   isSyntheticNode,
   readJSDocTagArguments,
   registerFileCheck,
+  typesugarDecoratorName,
   withJsDocTag,
 } from "@typesugar/core";
 import { checkRefinedRoutes } from "./refined-routes.js";
@@ -1293,8 +1294,7 @@ export const phantomAttribute = defineAttributeMacro({
 
       for (const dec of decorators) {
         if (!ts.isCallExpression(dec.expression)) continue;
-        if (!ts.isIdentifier(dec.expression.expression)) continue;
-        if (dec.expression.expression.text !== "transition") continue;
+        if (typesugarDecoratorName(ctx.typeChecker, dec) !== "transition") continue;
 
         const args = dec.expression.arguments;
         if (args.length >= 2) {
@@ -1653,25 +1653,18 @@ function effectKindsFromArgs(args: readonly ts.Expression[]): EffectKind[] {
  * A tag counts where it runs the macro, in a file that imports this package,
  * and in a `.d.ts`, which keeps the tag but may have lost that import.
  */
-function readEffectAnnotation(decl: ts.Declaration): EffectAnnotation | undefined {
+function readEffectAnnotation(
+  checker: ts.TypeChecker,
+  decl: ts.Declaration
+): EffectAnnotation | undefined {
   if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return undefined;
   for (const mod of decl.modifiers ?? []) {
     if (!ts.isDecorator(mod)) continue;
-    const expr = mod.expression;
-    if (ts.isIdentifier(expr) && expr.text === "pure") {
-      return { name: declName(decl), pure: true, effects: new Set() };
-    }
-    if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
-      if (expr.expression.text === "effect") {
-        return {
-          name: declName(decl),
-          pure: false,
-          effects: new Set(effectKindsFromArgs(expr.arguments)),
-        };
-      }
-      if (expr.expression.text === "pure") {
-        return { name: declName(decl), pure: true, effects: new Set() };
-      }
+    const name = typesugarDecoratorName(checker, mod);
+    if (name === "pure") return { name: declName(decl), pure: true, effects: new Set() };
+    if (name === "effect" && ts.isCallExpression(mod.expression)) {
+      const effects = new Set(effectKindsFromArgs(mod.expression.arguments));
+      return { name: declName(decl), pure: false, effects };
     }
   }
   const file = decl.getSourceFile();
@@ -1741,7 +1734,7 @@ function resolveCalleeAnnotation(
     return undefined;
   }
   for (const decl of symbol?.declarations ?? []) {
-    const ann = readEffectAnnotation(decl);
+    const ann = readEffectAnnotation(ctx.typeChecker, decl);
     if (ann) return ann;
   }
   return undefined;

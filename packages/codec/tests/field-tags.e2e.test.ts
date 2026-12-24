@@ -25,14 +25,15 @@ const OPTIONS: ts.CompilerOptions = {
 
 const IMPORT = `import "@typesugar/codec";\n`;
 
-function expand(main: string, others: Record<string, string> = {}) {
-  const files = new Map([[MAIN, main]]);
-  for (const [name, text] of Object.entries(others)) files.set(path.join(DIR, name), text);
+function expand(main: string, others: Record<string, string> = {}, dir = DIR) {
+  const mainFile = path.join(dir, "main.ts");
+  const files = new Map([[mainFile, main]]);
+  for (const [name, text] of Object.entries(others)) files.set(path.join(dir, name), text);
   const pipeline = new TransformationPipeline(OPTIONS, [...files.keys()], {
     readFile: (f: string) => files.get(f) ?? ts.sys.readFile(f),
     fileExists: (f: string) => files.has(f) || ts.sys.fileExists(f),
   });
-  const { code, diagnostics } = pipeline.transform(MAIN);
+  const { code, diagnostics } = pipeline.transform(mainFile);
   const errors = diagnostics.filter((d) => d.severity === "error");
   return {
     code,
@@ -302,6 +303,49 @@ describe("codec's annotations as JSDoc tags", () => {
       for (const error of errors) expect(error).toMatch(/'A' has more than one @codec/);
       expect(code).not.toContain("ASchema");
     }
+  });
+});
+
+describe("a decorator with the name of an annotation", () => {
+  // Not in a package of this repository: its files would count as typesugar's.
+  const outside = (source: string) =>
+    expand(source, { "own.ts": "export declare const own: any;" }, "/codec-own-decorators");
+  const fields = "@since(2) a?: string;\n@since(3) b?: string;";
+  const user = (codec: string) => `${codec}\nclass A {\n${fields}\n}`;
+
+  it.each([
+    ["declares", "function since(n: number): any { return () => n; }"],
+    ["imports", `import { own as since } from "./own.js";`],
+  ])("is the project's own where the file %s it", (_, own) => {
+    const { code, errors } = outside(`${IMPORT}${own}\n${user("/** @codec(3) */")}`);
+    expect(errors).toEqual([]);
+    expect(code).toContain("@since(2)");
+    // The decorators stay in the output, and would run here.
+    const schema = schemaIn(code.replace(/@since\(\d\)/g, ""), "ASchema");
+    const versions = schema.fields.map((f) => f.since);
+    expect(versions).toEqual([undefined, undefined]);
+  });
+
+  it("is codec's without a declaration, and with an ambient one", () => {
+    for (const declared of ["", "declare function since(n: number): any;\n"]) {
+      const { code, errors } = outside(`${IMPORT}${declared}${user("/** @codec(3) */")}`);
+      expect(errors).toEqual([]);
+      expect(schemaIn(code, "ASchema").fields.map((f) => f.since)).toEqual([2, 3]);
+    }
+  });
+
+  it("is @codec under the name that the file imports it by", () => {
+    const own = `import { own as codec } from "./own.js";\n`;
+    const beside = outside(`${IMPORT}${own}/** @codec(3) */\n@codec("mine")\nclass A { a = ""; }`);
+    expect(beside.errors).toEqual([]);
+    expect(beside.code).toContain("ASchema");
+
+    const twice = outside(
+      `import { codec as c } from "@typesugar/codec";\n@c(1) @c(2)\nclass A { a = ""; }`
+    );
+    expect(twice.errors.length).toBeGreaterThan(0);
+    for (const error of twice.errors) expect(error).toMatch(/'A' has more than one @codec/);
+    expect(twice.code).not.toContain("ASchema");
   });
 });
 
