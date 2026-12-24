@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/contracts-refined",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Deprecated: use @typesugar/contracts/refined. Re-exports it unchanged.",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {

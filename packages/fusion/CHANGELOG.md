@@ -1,5 +1,117 @@
 # @typesugar/fusion
 
+## 0.4.0
+
+### Minor Changes
+
+- e2266df: A `lazy()` pipeline is an iterable, computed one item at a time. It works in `for...of` and spread, as the source of another pipeline, in `zip`, and as what a `flatMap` callback returns: `lazy([1, 2]).flatMap((n) => range(0, n))`.
+- 1a9ed6e: **Breaking:** a `lazy()` pipeline reads its iterables as it needs the items and closes them when it stops, as `for...of` does. What changes:
+  - `flatMap` reads its inner iterable as the items are used; it used to copy the whole iterable first.
+    - `lazy([1]).flatMap(naturals).take(3)` stops after three items, where an endless iterable never returned.
+    - Items a later callback appends to the inner array are visited.
+    - When the inner iterable throws, the items before the error have already been passed on, and `first()` or `find()` may return before reaching it.
+  - `zip` closes the other iterable when the pipeline ends, so a generator's `finally` block runs. A generator object passed to `zip` can't be used again afterwards: a second pipeline over it gives no items, where it used to carry on. Pass an array, or an object that starts a new iterator each time.
+  - `take(0)`, or a negative or `NaN` count, reads nothing. It used to read, and run the steps before it, until one item reached it.
+  - Callbacks get no `this`. They used to get the pipeline's internal step object.
+  - Each step is a nested call, so a chain of thousands of steps, built in a loop, can overflow the stack.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 849c4ea: **Breaking:** these exports are gone, because a pipeline's own methods do the same:
+  - `lazyPipelineFunctor`, `lazyPipelineFilterable`, `lazyPipelineFoldable` and their types. No typeclass resolved to them. Call `map`, `filter` and `reduce` on the pipeline; for `foldRight`, use `p.toArray().reduceRight(...)`.
+  - `liftLazy(f)`: write `(p) => p.map(f)`. `filterMap(p, f, pred)`: write `p.map(f).filter(pred)`. `foldLazy(p, init, f)`: write `p.reduce(f, init)`.
+  - `lazyMacro` and `resetFusionCounter` from `@typesugar/fusion/macros` had no effect: remove the calls.
+
+### Patch Changes
+
+- 7d789bb: Macros now ask for what TypeScript's public checker API doesn't tell (is this an unresolved type, is this property computed as readonly, what are a mapped type's keys) through functions in `@typesugar/core`. Output is unchanged.
+- 7c9aa18: `fused(chain)` behaves as the chain in more cases, and warns when it can't build a loop:
+  - A chain with `?.` is left as written. `fused(groups[key]?.map(f).reduce(g, 0))` threw where the chain gives `undefined`.
+  - The source is evaluated before the arguments of the steps, as in the chain: `lazy(q.splice(0, 2)).take(q.length)` took too many items.
+  - An array callback gets every argument the Array method passes when its type hides a parameter (`const f: (s: string) => number = parseInt`) or it reads `arguments`. After the first step, a callback that may read its array argument leaves the chain unfused, because the loop never builds that array.
+  - Each callback is created once, before the loop, instead of once per element.
+  - When a chain is left unfused, a warning says why.
+  - The loop type-checks where the chain does when a result has literal types, `any` or `unknown`, and when `lazy()` gets its item type from the call (`lazy<number>(new Set())`).
+
+  Smaller fixes:
+  - `range()` computes each item from the start, so `range(0, 1, 0.1)` gives 10 items, not 11.
+  - The length of a `vec()` follows the array it wraps, and `magnitude()` no longer overflows to `Infinity` when the result fits.
+  - `take(n)` inside `fused()` works where a local variable is called `Math`.
+  - A compiled `pipe` notices a callback that is reassigned by destructuring or a `for...of` loop.
+  - Bundlers keep `import "@typesugar/fusion/macros"`, which registers the macros.
+
+- Updated dependencies [212dc86]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [efab3ab]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [bccf1db]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/core@0.5.0
+
 ## 0.3.0
 
 ### Minor Changes

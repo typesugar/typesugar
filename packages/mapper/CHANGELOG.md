@@ -1,5 +1,90 @@
 # @typesugar/mapper
 
+## 0.3.0
+
+### Minor Changes
+
+- 95c6292: Breaking: mappings that lost data, or gave a value the target type doesn't allow, are now compile errors:
+  - a target that is a union, a type parameter or a mapped type over one (`Partial<T>`), an array, a function, not an object, or has an index signature, and a target type that nothing names (`transformInto(x)`);
+  - `ignore.target` for a required field;
+  - `null` mapped to a target that accepts only `undefined`, or the reverse, in `nested` and `collections`;
+  - a required field read by `renamePaths` through an optional parent;
+  - a private or protected source field, outside its class, and any `#private` field;
+  - a field keyed by a symbol;
+  - a field with a `renamePaths` rule and a `nested`, `collections` or `rename` rule that contradicts it, or with `renamePaths` rules for the whole field and for a path below it;
+  - an optional field below a `renamePaths` target that nothing maps.
+
+  Breaking: for `transformArrayInto` and `collections`, an expression in `const`, or one that creates a `compute` function (`compute: { id: makeCounter() }`), runs once, not once per element: before the elements are mapped, and before the other fields of the object that holds the array. It runs even when the array is empty or absent.
+
+  `await` and `yield` work in `const` and `compute` expressions. In a call that uses one and has a `collections` rule or a source that isn't a plain variable, all `const` expressions run before the fields are read.
+
+  Breaking: with `rename: { a: "b" }` and `renamePaths` below `a`, the remaining fields come from `b`, not from a source field that is also called `a`.
+
+  Breaking: the `PathOf` type is removed. It never restricted the paths.
+
+  A nullable target (`transformInto<From, To | undefined>`) and arrays with nullable elements now map their fields.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- 7d789bb: Macros now ask for what TypeScript's public checker API doesn't tell (is this an unresolved type, is this property computed as readonly, what are a mapped type's keys) through functions in `@typesugar/core`. Output is unchanged.
+- 863cb2b: `nested` rules type-check: `rename` and `compute` inside `nested` were rejected by TypeScript although the macro applied them. `nested` and `collections` also accept optional and renamed fields, `collections` and `transformArrayInto` accept readonly arrays, and `ignore` accepts `as const` arrays.
+
+  `renamePaths` through an optional or nullable parent no longer throws when the parent is absent and the target accepts `undefined`: the target gets `undefined`. An optional source field maps to a target typed `T | undefined`.
+
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [ac73e75]
+  - @typesugar/core@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

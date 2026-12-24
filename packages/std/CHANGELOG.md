@@ -1,5 +1,302 @@
 # @typesugar/std
 
+## 0.5.0
+
+### Minor Changes
+
+- 937e307: `typesugar check --json` and `build --json` print one JSON document with each diagnostic's
+  position in the source as written, notes, help, explanation and fixes, described by a JSON
+  Schema in `@typesugar/transformer`. `typesugar fix` applies the fixes that should leave
+  the rest of the program as it is, checks again and takes back any that add an error,
+  `typesugar explain TS9001` prints an error's explanation offline, and the
+  editor offers the same fixes.
+
+  `check` and `build` warn when a `tsconfig.json` lists only `references`, because nothing is
+  checked; the exit code stays 0. An unknown `--check` value is an error; it was ignored. A
+  file's TS9224 warnings come before its errors.
+
+  TS9106 on a JSDoc `@derive` is reported at the type instead of the top of the file, and names
+  the instance to import when a package has one (`eqDate` for a `Date` field). A JSDoc
+  `@derive` of a name that isn't imported is now a TS9060 warning instead of TS9999.
+
+  `build` with `noEmitOnError` reports an output it can't write (TS5033) and exits 1; it
+  reported success. `--project=<path>` works like `--project <path>`, and `types` in a
+  tsconfig are found from its directory when a command runs in another one.
+
+  With TypeScript 6, `typesugar build` now matches `tsc` for a project that sets `outDir`, has
+  all its files in a subdirectory such as `src`, and sets no `rootDir`: it reports TS5011, exits
+  1, and writes to `dist/src`. It used to pass and write to `dist`. To keep that output, add
+  `"rootDir": "./src"` to `compilerOptions`. TypeScript 5.9 is unaffected.
+
+- 4d317ae: `match(x).case(FOO)` warns when `FOO` is a `const` that holds one known value (TS9231). A name in a pattern of a chain binds the value, so the
+  arm matched everything instead of comparing with the constant. The warning has a fix to review: a guard, `.case(v).if(v === FOO)`, or the value
+  itself where the type lists it (`"admin" | "user"`). It isn't reported when the value's type can't equal the constant, or when the arm's own
+  guard reads the name. What the arm does is unchanged.
+
+  A template literal with no `${…}` is a literal pattern, compared as the string it is, in a chain and inside a pattern of a `match: switch`.
+  Both reported an unsupported pattern.
+
+- c27d39e: `case { role: ADMIN }:` in a `match: switch` warns when `ADMIN` is a `const` that holds one known value (TS9231), as `.case({ role: ADMIN })`
+  does in a chain. Inside a pattern the name binds the value, so the case matched every role. The warning has a fix to review: a guard,
+  `case { role: v } && v === ADMIN:`, or the value itself where the type lists it. `case ADMIN:` compares with the constant, as before.
+- 79b923d: Any labeled-block macro can return a value (PEP-066 Wave 1). Define `expandExpression` instead of `expand` and the label works as a `const`/`let` initializer, after `return`, as an arrow body and after `export default`, as `let:` and `par:` already did: `const r = sum: { a; b; }`. Renamed labels now work in those positions too.
+
+  Fixes: `later(() => let: { ... } yield: f(x), 1000)` no longer loses the argument `1000`; a comprehension on a second declarator (`const a = f(), r = let: { ... }`), or on several, works; so does one in the arrow a `yield:` returns; `c ? () => par : { a: 1 }` is left alone; TS9223 also covers `yield: <expr>`; TS9223 no longer fires on `yield:` in a comment, string, property or nested function, and no longer suggests `return:`, which never parses.
+
+  For macro authors: `LabeledBlockMacro.expand` is optional, so code that calls it must check for it. Removed from `@typesugar/std/macros`: `findValueSlot` and `emitComprehensionResult`, which macros no longer need.
+
+- dcba9d5: Labels are imported names (PEP-066 Wave 0). A label such as `let:` or `requires:` means a macro only in a file that imports it, and a named import can rename it: `import { let as doLet } from "@typesugar/std/syntax/do"`, then `doLet: { ... }`. Side-effect imports of a syntax module work as before and bring in all its labels. A renamed label works in statement position only for now. Two packages may offer the same label; importing both under one name is an error in that file (TS9227).
+
+  For macro authors: a label macro must declare `syntaxModule`, and that module must export each label under its own name. Removed from `@typesugar/core`: `getLabeledBlock`, `getAttributeByTriggerLabel`, `activateLabelSyntax`, `isLabelSyntaxActivated`, and the `labels` tier of the syntax-marker fallback.
+
+- 67f2aa3: `match(value, { variant: handler })` reports a variant or case with no handler as TS9226. It used to compile and throw at
+  run time. Add the missing handler, or a `_` handler for the rest. A value that can be `null` or `undefined` needs a
+  handler for it. A value with no list of cases (a `string`, a `number`, `any`, a type parameter, a mix of objects and
+  primitives) is still not checked; the other two forms ask for a fallback there.
+
+  It also picks the discriminant as the runtime `match` does: per value, the first of the property names it knows (`kind`,
+  `_tag`, `type` and ten more) whose value has a handler. For `{ kind: "msg"; type: "a" | "b" }`, handlers `a` and `b` used
+  to be compared with `kind`, and every value threw. Two things need the property's name as the third argument, and a
+  message says so: a discriminant with a name it doesn't know, which used to compile and throw for every value, and
+  `undefined` or `null` handlers for a missing or null discriminant. That argument can now be a constant, or `0` for the
+  first element of a tuple.
+
+  Where values can be matched on different properties, or the types don't show which one, the call is left to the runtime
+  `match` instead of being compiled to a conditional chain. The same goes for handlers that aren't functions written in
+  place or names of functions (`{ a: make("a") }`): all of them are evaluated, as in the runtime form.
+
+  The runtime `match` calls `_` for an object with no discriminant. It used to throw. It matches a function that carries a tag
+  (`Object.assign(() => {}, { kind: "a" })`) by the tag, not by the function's text. Where a compiled call finds no
+  handler for an object, it throws `MatchError` with the value, as it did for a string or a number.
+
+  In an editor and under plain `tsc`, the call has the type its handlers return (it was `unknown` without a `_` handler),
+  and each handler gets its variant, whichever of the known properties it is matched on. That includes nullable values,
+  numeric and boolean tags and `"a|b"` keys. A handler that names no value is an error.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 734151c: `match(value, { … })` is a retired form (TS9232, a warning at each use, and `@deprecated` in editors). It works as before. Write the chain:
+
+  ```ts
+  match(shape, { circle: ({ r }) => r * 2, _: () => 0 });
+
+  match(shape)
+    .case({ kind: "circle", r })
+    .then(r * 2)
+    .else(0);
+  ```
+
+  `typesugar fix --code TS9232` rewrites a call where the chain is certain to give the same result. For the others the warning says why not, and which arm to write. Where other code may take its type from the result, the fix is only in the editor, because the chain keeps literal types (`1 | 2` instead of `number`).
+
+  An arm of a chain whose value has a comment on the line before it gave `undefined`. It gives its value now.
+
+- 9a56cad: Names that have a newer one are retired (TS9232, a warning). They work as before, and `typesugar fix --code TS9232` rewrites them, imports included:
+
+  | Retired                                         | Write                                                                                                          |
+  | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+  | `let:` and `all:` blocks                        | `seq:` and `par:`                                                                                              |
+  | `includeText(…)`                                | `includeStr(…)`                                                                                                |
+  | `@instance`                                     | `/** @impl … */`                                                                                               |
+  | `@deriving`                                     | `/** @derive(…) */`                                                                                            |
+  | `registerExtension(…)`, `registerExtensions(…)` | `/** @extension */` on the declaration                                                                         |
+  | `"use extension"`                               | nothing: it has no effect                                                                                      |
+  | `@contract`                                     | nothing: the `requires:` and `ensures:` blocks are enough in a file that imports `@typesugar/contracts/syntax` |
+
+  An import from a file that doesn't export the new name of a label is left for you.
+
+  `typesugar check` and `build` end with the number of retired forms. A build that fails on warnings needs the rewrite first.
+
+  A macro of your own can retire a name: set `renamedTo` on it, or `retiredLabels` on a labeled block macro. `@typesugar/typeclass` now exports `impl`.
+
+- 708df1f: `Eq` and `Hash` instances for collections: `eqSet`, `eqMap` and `eqRecord`, with `hashSet`, `hashMap` and `hashRecord`
+  to match. Insertion order doesn't count, and the contents are compared by the instances you pass.
+- d9e3ab6: These std functions return something else, or throw, where the old result was wrong:
+  - **Strings.** `words` and the case converters keep letters of every script: `titleCase("élan vital")` is
+    `"Élan Vital"`, not `"Lan Vital"`. `isPalindrome` reads them too. `truncate` and `ellipsis` never exceed the length.
+    `stripSuffix(s, "")` returns `s`. `toNumber("")` is undefined. `mask` no longer throws on a short string. `isUuid`
+    accepts versions 6 to 8. `removeSurrounding` needs both ends without overlap. `squeeze` also joins repeated newlines.
+    `fromBase64` keeps a leading U+FEFF.
+  - **Rounding.** `roundTo`, `ceilTo`, `floorTo` and `truncTo` round the number as printed: `ceilTo(1.1, 2)` is 1.1, not
+    1.11, and `roundTo(1.005, 2)` is 1.01. `toCompact(999999)` is `"1.0M"`, and `toFileSize` moves to the next unit in the
+    same way. `toDuration(-90000)` is `"-1m 30s"`.
+  - **Integers.** `isOdd` is false for `NaN` and fractions. `isqrt`, `isPerfectSquare`, `lcm`, `fromInteger` and
+    `integralNumber.mod` are exact near `Number.MAX_SAFE_INTEGER`. `saturatingAdd` and `saturatingSub` hold at both ends.
+    `factorial`, `fibonacci` and `divisors` throw for a non-integer, `toWords` beyond `Number.MAX_SAFE_INTEGER`, and
+    `pow` for a fractional exponent.
+  - **Ranges.** With a fractional step, `toArray`, `size`, `contains` and `last` agree, and `(0).until(1).step(0.1)` has 10
+    elements, not 11. `ordRange` sorts a `NaN` bound last.
+  - **Arrays and sets.** `take`, `drop`, `dropRight` and `splitAt` treat a negative count as 0. `transpose` keeps
+    `undefined` cells. `eqArray` compares a hole as `undefined`. `powerSet` throws above 24 elements.
+  - **Objects.** `deepMerge`, `defaults`, `pick`, `setPath`, `diff`, `props` and `mapToObject` store a `"__proto__"` key as
+    data; it used to replace the result's prototype. `deepEqual` accepts a prototype-less record as a plain object, and
+    tells apart errors and URLs, which were all equal. `deepFreeze` reaches objects inside a frozen one. `size` and
+    `isEmpty` count the entries of a `Map` or `Set`. `deepFreeze` skips typed arrays, and `MatchError` prints a value
+    that has no prototype and can't be serialised; both threw.
+  - **Dates.** `eachDay` no longer loses a day where a clock change skips midnight. `formatRelative` says `1 hour ago`. An
+    invalid date formats as `"Invalid Date"`, also from `formatISO`, which threw; `isWeekday` is false for it, and `ordDate`
+    sorts it last. `showDate` and `debugDate` no longer throw for one. The start and end of a
+    period are right in the years 0 to 99.
+  - **Promises.** `delay` and `timeout` with `Infinity` wait; they used to fire after 1 ms. `mapConcurrent` throws for a
+    concurrency below 1 and starts nothing after a rejection. `retry` throws for a negative count. `lazy`, `memo` and
+    `once` try again after a failure. An error made from a thrown value that isn't an `Error` has that value as its
+    `cause`.
+  - **`FlatMap` and `ParCombine` for arrays** call back with the element alone, as the types say. `Array.prototype.map`
+    also passed the index, so `flatMapArray.map(xs, parseInt)` was wrong.
+
+  Types: `readonly` arrays have the array methods, so a class that `implements ReadonlyArray` must have them too.
+  `average`, `median` and `product` need an array of numbers, `unzip` an array of pairs, `intercalate` and `transpose` an
+  array of arrays, and `zipObject` an array of keys. Narrow a union of array types, such as
+  `string[] | number[]`, before calling `unzip` or `zipObject`.
+
+- 8c915c3: The typeclass functions `minBy`, `maxBy` and `product` are now `minByWith`, `maxByWith` and `productWith`. Their old
+  names belong to the array methods, so `xs.minBy((x) => x.price)` works with `import { minBy } from "@typesugar/std"`.
+
+  The members of `MapExt` have the names of the methods: `MapExt.mapMapValues` for `MapExt.mapValues`,
+  `MapExt.mergeMap` for `MapExt.merge`, and so on. `NumberExt.isFinite` and `isNaN` are `isFiniteNum` and `isNaN_`, and
+  `DateExt.isBetween` and `clamp` are `isBetweenDates` and `clampDate`.
+
+  Every method that std declares on a built-in type can now be imported by its name. 144 of them, such as `take`,
+  `titleCase`, `toInt` and `getOrDefault`, passed `tsc` and then threw "is not a function".
+
+- 8144ed6: `===` and `!==` between two values of the type `Uint8Array` now compare their bytes, in a file that imports
+  `@typesugar/std/syntax/eq/ops` and something from `@typesugar/std`. They compared references before, because std had no
+  instance for the type. The result of `new Uint8Array(n)` has the narrower type `Uint8Array<ArrayBuffer>`, and still
+  compares by reference; call `eqUint8Array.equals(a, b)`, or declare the variable as `Uint8Array`.
+
+  The instances are `eqUint8Array` and `hashUint8Array`, so `@derive(Eq)` accepts a `Uint8Array` field.
+
+### Patch Changes
+
+- 910025f: An `await` or a `yield` in a part of a `let:` or `par:` block that runs in a callback is now an error at the keyword, which says what to write instead. It used to compile to code that doesn't parse: `y << await load(x)` after the first bind became `flatMap((x) => (await load(x)).map(…))`. Over promises, bind the promise (`y << load(x)`); otherwise, await before the block. An `await` outside the callbacks, such as in the first bind of `let:` or the binds of `par:` over promises or arrays, works as before.
+- 7d789bb: Macros now ask for what TypeScript's public checker API doesn't tell (is this an unresolved type, is this property computed as readonly, what are a mapped type's keys) through functions in `@typesugar/core`. Output is unchanged.
+- c31f745: What a decorator means is decided by the file's imports. One that a file declares, or imports from its own project or from another package, is left as written when it has the name of a typesugar macro, such as `@opaque`, `@derive` or `@invariant`: it was taken for typesugar's by its name, removed, and often reported as an error. `@derive` can be renamed on import (`import { derive as d } from "typesugar"`), as other macros can. Functions of a project named `resolveLayer` and `layerMake` are no longer taken for typesugar's either.
+
+  For macro authors: `form: "decorator"` on an attribute macro says that it has no JSDoc tag. `deriveNamesOf` moved from `@typesugar/macros` to `@typesugar/core`, and takes the type checker first.
+
+- f19f2bb: A `match: switch` case can have elements after an array's rest: `case { xs: [first, ...middle, last] }:` compiled to a syntax error, and `[...before, "stop"]` tested the wrong element. The array needs enough elements for all of them. The rest is a name or `_` (or `...[]` at the end, for an exact length); a rest that tests, such as `...[7]`, and a second rest are errors.
+
+  A case can bind any name, and its body can use any name from outside the switch. `_ext` (from a hand-written extractor) and names such as `_m` or `_excl_kind` clashed with variables in the generated code, which threw or returned the wrong value. A guard can declare a name spelled like the value of the switch.
+
+  A property key can be quoted (`case { "content-type": "json", ...rest }:`), which compiled to a syntax error or read another property. A rest leaves out every property the pattern names, `y` in `{ y: _, ...rest }` included, as in the fluent form. With a `case null:` or `case undefined:` that the value's type doesn't show (no `strictNullChecks`, or `xs[0]`), the object cases before it no longer throw.
+
+- 8083918: `match(value).case(…)` tests patterns it used to accept without testing, so some matches now take a different, correct arm:
+  - A regex inside another pattern (`{ name: /^a/ }`, `[/^a/]`, `Some(/^a/)`) matched any value. In `.or()` it matched any
+    value, or was skipped when another alternative was a literal.
+  - `[...init, last]` read its elements from the start of the array. `[a, ...[b, c]]` left `b` and `c` unbound, and
+    `[a, b, ...[]]` didn't check the length.
+  - A hand-written `Destructure` extractor with several arguments (`Email("admin", d)`) didn't test them. With one argument it
+    read the result before testing it, which could throw. Inside another pattern or in `.or()` it wasn't called at all.
+
+  These are now errors: a rest that can't be matched (`[...a, ...b]`, `[a, ...Array(b)]`, `{ a, ...{ b } }`), an unsupported
+  pattern in `.or()` or `.as()`, and a literal, regex or extractor in `.as()`, which was ignored.
+
+  In `match: switch`, an unsupported part of a pattern (`case { a: 1 + 2 }`, `case { a, ...{ b } }`) is an error that names it. The first
+  stopped the whole file with "Unhandled SyntaxKind"; the second compiled to invalid JavaScript.
+
+  Other fixes:
+  - The last arm can bind a name that the matched expression or an earlier arm uses. `match(find(x)).case(None).then("none").case(Some(x)).then(x)`
+    threw a `ReferenceError`. So did a variable named like the generated code's own (`_ext`, or `_o` in a match on `o`).
+  - When a tuple is matched with `[...init, last]`, `last` has the type of its last element. A tuple inside another pattern
+    still gives `last` the type of any element.
+  - In watch mode, `match` reports a variant added in another file. It kept using the types of the first build.
+  - A union with no property that names each variant (`{ type: "down" | "up" } | { type: "click" }`, or two variants with the
+    same tag) needs no `.else()` when the arms cover every member, and TS9226 names the tags that no arm covers. This holds
+    for `match: switch` too.
+  - A variant that is a function (`(() => void) & { kind: "a" }`) reaches its arm. It went to `.else()` or threw `MatchError`.
+  - An arm that binds a field of type `T | undefined` matches when the field was never set. It threw, or the value took the
+    last arm.
+  - A `null` or `undefined` arm is reached when the type doesn't show the null: without `strictNullChecks`, or for `xs[0]`.
+    The value threw, or took the last arm before it.
+  - A tag or field name that isn't an identifier (`"x-k"`) works in an object pattern.
+  - A union whose variants have two tags needs no `.else()` when the arms cover either one. Two rests at different levels of a
+    pattern (`{ n: { k: 1, ...inner }, ...outer }`) no longer declare the same name twice.
+  - `{ kind: null }` no longer counts as covering `null` itself.
+
+- 2ce1845: Three extension functions that returned wrong values:
+  - `words("MAX_RETRY")` gives `["MAX", "RETRY"]`. It used to split the first word into letters, so
+    `camelCase("MAX_RETRY")` gave `"mAXRetry"`. All the case converters are affected.
+  - `deepMerge` replaces a `Date`, a `Map` or a class instance with the new value. It used to merge them as plain objects,
+    which turned a `Date` into `{}`. A plain object still merges with the fields already there.
+  - `setPath` copies an array on the path as an array. It used to turn it into an object.
+
+- 890c909: A comprehension stored in a `const` can be bound in another comprehension and given callbacks (PEP-066). `got << all`, where `all` is itself a `let:` or `par:` comprehension, no longer fails with "Could not infer type constructor" and TS1214. `typesugar check` and `build` no longer report an implicit `any` (TS7031, TS7006) on the parameters of a callback passed to one, such as `all.then(({ a }) => a + 1)`; they check the callback in the expanded code, where the parameters have types.
+- Updated dependencies [212dc86]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [efab3ab]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [208aedf]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [4809b5a]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [37a72c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [bccf1db]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/core@0.5.0
+  - @typesugar/type-system@0.3.0
+  - @typesugar/typeclass@0.4.0
+
 ## 0.4.0
 
 ### Minor Changes

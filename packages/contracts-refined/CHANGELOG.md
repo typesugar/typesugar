@@ -1,5 +1,42 @@
 # @typesugar/contracts-refined
 
+## 0.3.0
+
+### Minor Changes
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7d789bb]
+- Updated dependencies [208aedf]
+- Updated dependencies [c2a5970]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [37a72c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [c31f745]
+- Updated dependencies [0881a6e]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [c79e079]
+- Updated dependencies [eab2a5f]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [9a56cad]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [ac73e75]
+  - @typesugar/contracts@0.4.0
+
 ## 0.2.1
 
 ### Patch Changes

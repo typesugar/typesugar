@@ -1,5 +1,134 @@
 # typesugar
 
+## 0.5.0
+
+### Minor Changes
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- b76aa15: New `typesugar/rolldown` entry: the Rolldown and tsdown plugin, as `typesugar/vite` is for Vite. The root also exports the types `typeInfo<T>()` returns (`TypeInfo`, `FieldInfo`, `MethodInfo`, `ParameterInfo`) and `CfgBranch`.
+- ca2ec5d: Breaking: installing `typesugar` no longer installs `@typesugar/fp`, `@typesugar/derive`, `@typesugar/reflect` or `@typesugar/contracts`, which it never used. A project that imports one of them without declaring it now has to add it to its own `package.json`. `derive`, the derive markers, `typeInfo`, `fieldNames` and `validator` can be imported from `typesugar` instead.
+
+### Patch Changes
+
+- Updated dependencies [212dc86]
+- Updated dependencies [31771c6]
+- Updated dependencies [7f0d81f]
+- Updated dependencies [910025f]
+- Updated dependencies [38e7db0]
+- Updated dependencies [012d3b6]
+- Updated dependencies [6fc82a4]
+- Updated dependencies [4e23e7d]
+- Updated dependencies [3e35deb]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [60feef5]
+- Updated dependencies [cbf9846]
+- Updated dependencies [efab3ab]
+- Updated dependencies [e256d1b]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [208aedf]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [a2d56e4]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [c3d6fd4]
+- Updated dependencies [890e508]
+- Updated dependencies [6d15cb8]
+- Updated dependencies [ec95ba9]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [9160714]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [37a72c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [5e8f935]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [13a3309]
+- Updated dependencies [84396d3]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [07bae76]
+- Updated dependencies [3ca6158]
+- Updated dependencies [7baf1dc]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [4a5ca7f]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [ed512e9]
+- Updated dependencies [832ce5c]
+- Updated dependencies [3a72f2b]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [ad6f75f]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [f4740f7]
+- Updated dependencies [9410050]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [d058060]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+- Updated dependencies [90ae0bb]
+- Updated dependencies [9053698]
+- Updated dependencies [2329b8f]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [23e2753]
+- Updated dependencies [bccf1db]
+- Updated dependencies [2401fc5]
+- Updated dependencies [d1efc98]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/transformer@0.5.0
+  - @typesugar/std@0.5.0
+  - unplugin-typesugar@0.5.0
+  - @typesugar/core@0.5.0
+  - @typesugar/type-system@0.3.0
+
 ## 0.4.0
 
 ### Minor Changes

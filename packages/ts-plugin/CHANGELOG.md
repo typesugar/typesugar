@@ -1,5 +1,76 @@
 # @typesugar/ts-plugin
 
+## 0.3.0
+
+### Minor Changes
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- 6d15cb8: When the editor plugin that the VS Code extension bundles can't load, every file that imports typesugar now shows an error on that import, with the real reason. Before, the editor showed nothing, and the TypeScript server log named a missing file instead of the cause. Nothing is reported when the project's own copy of the plugin is working.
+
+  `typesugar doctor` now warns when `tsconfig.json` lists the editor plugin but an editor running the project's TypeScript can't find it: when it isn't installed, or when a pnpm workspace without hoisting has it only in a workspace package. It says which directory to install it in.
+
+- Updated dependencies [31771c6]
+- Updated dependencies [7f0d81f]
+- Updated dependencies [4e23e7d]
+- Updated dependencies [3e35deb]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [60feef5]
+- Updated dependencies [e256d1b]
+- Updated dependencies [a2d56e4]
+- Updated dependencies [a2919d8]
+- Updated dependencies [c3d6fd4]
+- Updated dependencies [890e508]
+- Updated dependencies [6d15cb8]
+- Updated dependencies [ec95ba9]
+- Updated dependencies [9160714]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [5e8f935]
+- Updated dependencies [13a3309]
+- Updated dependencies [84396d3]
+- Updated dependencies [07bae76]
+- Updated dependencies [3ca6158]
+- Updated dependencies [7baf1dc]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [4a5ca7f]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [ed512e9]
+- Updated dependencies [3a72f2b]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [ad6f75f]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [f4740f7]
+- Updated dependencies [9410050]
+- Updated dependencies [d058060]
+- Updated dependencies [890c909]
+- Updated dependencies [90ae0bb]
+- Updated dependencies [9053698]
+- Updated dependencies [2329b8f]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [23e2753]
+- Updated dependencies [d1efc98]
+- Updated dependencies [ac73e75]
+  - @typesugar/transformer@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes
