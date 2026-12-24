@@ -272,7 +272,7 @@ describe.skipIf(!hasBuild)("check: messages", { timeout: TIMEOUT }, () => {
 
   it("lists inactive label syntax before the errors it causes (TS9224)", async () => {
     const dir = makeProject({
-      "src/a.ts": `${GUARD}export const n: string = 1;\nexport const p =\nlet: {\n  x << [1];\n}\nyield: { x }\n`,
+      "src/a.ts": `${GUARD}export const n: string = 1;\nexport const p =\nseq: {\n  x << [1];\n}\nyield: { x }\n`,
     });
     const [{ document }, text] = await Promise.all([cliJson(dir, "check"), cli(dir, "check")]);
     expect(document.diagnostics[0].code).toBe("TS9224");
@@ -404,7 +404,7 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
           `const sum = complex(3, 4) + complex(1, -2);\nconsole.log(complexToString(sum));\n` +
           `console.log(pairs.join());\n`,
         // On its own: until the block expands, its names have no type to add by.
-        "src/pairs.ts": `${GUARD}export const pairs =\nlet: {\n  x << [1, 2];\n  y << [10];\n}\nyield: { x + y }\n`,
+        "src/pairs.ts": `${GUARD}export const pairs =\nseq: {\n  x << [1, 2];\n  y << [10];\n}\nyield: { x + y }\n`,
       });
       const { document, output } = await fixAndRun(dir, "src/main.ts");
       expect(new Set(document.applied.map((a) => a.id))).toEqual(
