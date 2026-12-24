@@ -14,6 +14,9 @@ import * as ts from "typescript";
 
 import {
   resolveInstance,
+  reportNearInstance,
+  isExtendFallbackCall,
+  getTypeclassesDeclaringMethod,
   getMethodCandidates,
   getOpMapForTypeclass,
   derivedTypeclassesOf,
@@ -173,6 +176,15 @@ export function tryResolveTypeclassMethod(
     return undefined;
   }
 
+  // `extend(x).m()` found no instance and no extension. With an instance for a
+  // similar type that is an error, also where `x.m()` could run: `extend` asks
+  // for an instance, whatever is activated and whatever members `x` has.
+  if (isExtendFallbackCall(node)) {
+    const use = `extend(...).${methodName}() on '${ctx.typeChecker.typeToString(receiverType)}'`;
+    const declaring = getTypeclassesDeclaringMethod(ctx.program, methodName);
+    if (reportNearInstance(ctx, node, use, declaring, [receiverType])) return undefined;
+  }
+
   // If the receiver's type NATIVELY declares this method, leave the call alone
   // -- unless an in-scope extension forces the rewrite (e.g. the interface was
   // augmented to satisfy the type checker but has no real implementation).
@@ -248,7 +260,11 @@ export function tryResolveTypeclassMethod(
     }
   }
 
-  if (!matched) return undefined;
+  if (!matched) {
+    const types = views.map((v) => v.type).filter((t) => !isBuiltinMethodReceiver(t));
+    reportNearInstance(ctx, node, `'.${methodName}()' on '${typeName}'`, candidates, types);
+    return undefined;
+  }
 
   const factory = ctx.factory;
 

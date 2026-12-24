@@ -5,7 +5,7 @@
  * module-level search, registry fallback, and type-based matching.
  */
 
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeAll, beforeEach } from "vitest";
 import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
@@ -20,6 +20,7 @@ import {
   type ResolvedDoNotationInstance,
   brandMatchesForType,
   findInstanceInScopeByName,
+  findNearInstances,
   type ResolutionResult,
 } from "./instance-resolver.js";
 import type { MacroContext } from "@typesugar/core";
@@ -491,6 +492,98 @@ describe("findInstanceInScopeByName (PEP-056 Wave 5)", () => {
 
     const hit = findInstanceInScopeByName(ctx, "Numeric", "Point", scanner);
     expect(hit).toBeUndefined();
+  });
+});
+
+describe("an instance serves its own type, or one it reads all of", () => {
+  const TYPES = `
+interface Eq<A> { equals(a: A, b: A): boolean }
+interface Note { text: string }
+interface Memo { text: string; by?: string }
+interface Twin { by?: string; text: string }
+interface Box<T> { v: T }
+interface Doc { kind: "a"; m: Memo }
+class Base { constructor(public n: number) {} area() { return 1; } }
+class Same extends Base {}
+class Tagged extends Base { tag?: string }
+enum Color { Red, Green }
+type Brand = string & { __brand?: "id" };
+type Callback = () => void;
+declare const memo: Memo;
+`;
+  const of = (type: string) => `null! as ${type}`;
+
+  const served: [what: string, own: string, value: string][] = [
+    ["another name for its fields", "Note", of("{ text: string }")],
+    ["fields in another order", "Twin", of("Memo")],
+    ["readonly fields", "Memo", of("Readonly<Memo>")],
+    ["one generic, arguments with the same fields", "Box<Twin[]>", of("Box<Memo[]>")],
+    ["a tuple with labels", "[number, Note]", of("[n: number, note: Note]")],
+    ["an object literal without an optional field", "Memo", `{ text: "a" }`],
+    ["a frozen one", "Memo", `Object.freeze({ text: "a" as string })`],
+    ["a literal inside a literal", "Doc", `{ kind: "a" as const, m: { text: "a" } }`],
+    ["a literal with a computed key", "Record<string, Memo>", `{ [memo.text]: { text: "a" } }`],
+    ["a literal with an `any` in it", "Memo", `{ text: JSON.parse("1") }`],
+    ["a function that was written in place", "Callback", `() => {}`],
+    ["a member of a union", "Note | Memo", of("Memo")],
+    ["fewer members of a union", "1 | Note | Memo", of("1 | Memo")],
+    ["an enum", "number", of("Color")],
+    ["a branded string", "string", of("Brand")],
+  ];
+  const refused: [own: string, value: string, why: string | undefined][] = [
+    ["Note", of("Memo"), "for Note, which has no `by`"],
+    ["Memo", of("Note"), "for Memo, which also has `by`"],
+    ["Note", `({ ...memo })`, "for Note, which has no `by`"],
+    ["Note[]", of("Memo[]"), "for Note[], which holds Note, which has no `by`"],
+    ["[Note]", of("[m: Memo]"), "for [Note], which holds Note, which has no `by`"],
+    ["Box<Note>", of("Box<Memo>"), "for Box<Note>, which holds Note, which has no `by`"],
+    ["Note | 1", of("Memo | 1"), "which has the member Note, which has no `by`"],
+    ["{ at: Note }", of("{ at: Memo }"), "which declares `at` as Note, not Memo"],
+    ["{ at: Note }", `{ at: memo }`, "which declares `at` as Note, not Memo"],
+    ["Base", of("Tagged"), "for Base, which has no `tag`"],
+    ["Base", of("Same"), "and a class needs an instance of its own"],
+    ["Callback", of("() => void"), "for Callback, which is another type"],
+    ["number[]", of("any[]"), "which holds number, which is another type"],
+    ["{ other: number }", of("Memo"), undefined], // unrelated, so not named
+  ];
+
+  /** One program, with a file for each case. */
+  let base: ResolverTestContext;
+  const fileOf = (own: string, value: string) =>
+    `case${[...served.map(([, o, v]) => o + v), ...refused.map(([o, v]) => o + v)].indexOf(own + value)}.ts`;
+  beforeAll(() => {
+    const files: Record<string, string> = {};
+    for (const [own, value] of [...served.map(([, o, v]) => [o, v]), ...refused]) {
+      files[fileOf(own!, value!)] = `${TYPES}
+/** @impl Eq<${own}> */
+export const eqOwn: Eq<${own}> = { equals: () => true };
+export const probe = ${value};
+`;
+    }
+    base = createResolverContext(files, "case0.ts");
+  });
+
+  /** Resolve `Eq` for the type of `value` with one instance, for `own`, in scope. */
+  function serve(own: string, value: string) {
+    const sourceFile = base.program
+      .getSourceFiles()
+      .find((f) => path.basename(f.fileName) === fileOf(own, value))!;
+    const ctx = { ...base.ctx, sourceFile } as MacroContext;
+    const probe = sourceFile.statements.at(-1) as ts.VariableStatement;
+    const type = ctx.typeChecker.getTypeAtLocation(probe.declarationList.declarations[0].name);
+    const found = resolveInstance(ctx, "Eq", type, base.scanner)?.kind === "resolved";
+    return { found, near: findNearInstances(ctx, "Eq", type) };
+  }
+
+  it.each(served)("%s is served", (_, own, value) => {
+    expect(serve(own, value)).toEqual({ found: true, near: [] });
+  });
+
+  it.each(refused)("Eq<%s> isn't used for %s", (own, value, why) => {
+    const { found, near } = serve(own, value);
+    expect(found).toBe(false);
+    expect(near).toEqual(why === undefined ? [] : [expect.stringMatching(/^`eqOwn` is for /)]);
+    if (why !== undefined) expect(near[0]).toContain(why);
   });
 });
 

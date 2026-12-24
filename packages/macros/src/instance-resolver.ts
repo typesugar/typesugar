@@ -27,6 +27,7 @@ import {
   isSyntheticNode,
   packageNameOfSourceFile,
   resolveModuleInProgram,
+  TS9001,
 } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
@@ -60,9 +61,10 @@ import {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
+import { isBuiltinObjectType } from "./derived-in-place.js";
+import { isOneType, whyNotServed } from "./one-type.js";
 import {
   instanceArgumentFits,
-  sameTypeArgument,
   withDefaultArguments,
   typeclassArguments,
   typeParameterUses,
@@ -213,15 +215,21 @@ export function clearResolverCache(): void {
 // ============================================================================
 
 /**
- * Check if a field type matches a candidate instance's forType using the TypeChecker.
- * Uses bidirectional assignability for exact type matching (handles aliases).
+ * Which instances serve a value of a type. `"one-type"`: the type's own, and
+ * those for a type that leaves no part of the value unread
+ * ({@link whyNotServed}). `"assignable"`: any for a type that values can pass
+ * to and from, such as `Note` for a `Memo` with one more optional field.
  */
+export type InstanceMatch = "one-type" | "assignable";
+
+/** Does an instance declared for `candidateType` serve a value of type `fieldType`? */
 function isTypeMatch(
   typeChecker: ts.TypeChecker,
   fieldType: ts.Type,
   candidateType: ts.Type | undefined,
-  onFailure: ScannerCheckerFailure
-): boolean {
+  onFailure: ScannerCheckerFailure,
+  match: InstanceMatch = "one-type"
+): candidateType is ts.Type {
   if (!candidateType) return false;
 
   // `any` (including the checker's error type for an unresolvable type
@@ -233,17 +241,20 @@ function isTypeMatch(
     return false;
   }
 
-  // Bidirectional assignability = exact match (handles aliases like `type MyNum = number`)
+  const any = match === "assignable";
+  const isSame = (a: ts.Type, b: ts.Type) => (any ? sameType : isOneType)(typeChecker, a, b);
   return (
-    sameType(typeChecker, fieldType, candidateType) ||
-    isDefaultInstantiation(typeChecker, fieldType, candidateType, onFailure) ||
-    isDefaultInstantiation(typeChecker, candidateType, fieldType, onFailure)
+    (sameType(typeChecker, fieldType, candidateType) &&
+      (any || !whyNotServed(typeChecker, fieldType, candidateType))) ||
+    isDefaultInstantiation(typeChecker, fieldType, candidateType, onFailure, isSame) ||
+    isDefaultInstantiation(typeChecker, candidateType, fieldType, onFailure, isSame)
   );
 }
 
 /**
- * Would the resolver use an instance declared for `instanceType` for a value
- * of another type, `type`? Two interfaces of one shape are one type to it.
+ * Would an instance declared for `instanceType` change what the resolver does
+ * for another type, `type`? It serves that one too, or is named in an error
+ * where an operator was native before ({@link reportNearInstance}).
  */
 export function servesAnotherType(
   checker: ts.TypeChecker,
@@ -257,7 +268,7 @@ export function servesAnotherType(
     (t) => t.aliasTypeArguments?.length || (t as ts.TypeReference).typeArguments?.length
   );
   if (!generic && isSameTypeIdentity(checker, type, instanceType)) return false;
-  return isTypeMatch(checker, type, instanceType, onFailure);
+  return isTypeMatch(checker, type, instanceType, onFailure, "assignable");
 }
 
 function sameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
@@ -359,6 +370,8 @@ export function isDefaultInstantiation(
  *   at module top level before the companion is assigned (see
  *   {@link companionAssignedBefore}). Without it, only an already-expanded
  *   companion is found (`getSynthesized`), as before.
+ * @param match - Which instances serve `forType`. Only `Clone`'s derive asks
+ *   for `"assignable"` ones; {@link findNearInstances} names them in errors.
  */
 export function resolveInstance(
   ctx: MacroContext,
@@ -366,11 +379,13 @@ export function resolveInstance(
   forType: ts.Type,
   scanner: InstanceScanner = defaultScanner,
   excludeLocal?: string,
-  useSite?: ts.Node
+  useSite?: ts.Node,
+  match: InstanceMatch = "one-type"
 ): ResolutionResult {
   const ref = typeclassRefOf(tc);
-  const tcName = ref.name;
   const typeChecker = ctx.typeChecker;
+  const inStages = (type: ts.Type, identityOnly: boolean) =>
+    resolveInStages(ctx, ref, type, scanner, excludeLocal, identityOnly, match, useSite);
 
   // An enum, or a member of one (`Color.Green`, a `c: Color` narrowed to
   // `Color.Blue`), is mutually assignable with `number` (or `string`), so the
@@ -382,7 +397,7 @@ export function resolveInstance(
   // primitive's.
   const enumType = enumTypeOf(typeChecker, forType);
   if (enumType) {
-    const own = resolveInStages(ctx, ref, enumType, scanner, excludeLocal, true, useSite);
+    const own = inStages(enumType, true);
     if (own) return own;
   }
   // The same holds for any named type: an instance declared for the type
@@ -400,10 +415,77 @@ export function resolveInstance(
     own &&
     !(own.flags & (ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral))
   ) {
-    const exact = resolveInStages(ctx, ref, forType, scanner, excludeLocal, true, useSite);
+    const exact = inStages(forType, true);
     if (exact) return exact;
   }
-  return resolveInStages(ctx, ref, forType, scanner, excludeLocal, false, useSite);
+  return inStages(forType, false);
+}
+
+/**
+ * Why each instance of `tc` that takes values of type `forType` doesn't serve
+ * them ("`eqNote` is for Note, which has no `by`"): for an error, when {@link
+ * resolveInstance} has found none. Searched where it searches, then in the
+ * typeclass's own package.
+ */
+export function findNearInstances(
+  ctx: MacroContext,
+  tc: TypeclassArg,
+  forType: ts.Type,
+  useSite?: ts.Node
+): readonly string[] {
+  const ref = typeclassRefOf(tc);
+  const found =
+    resolveInstance(ctx, ref, forType, defaultScanner, undefined, useSite, "assignable") ??
+    (ref.symbol &&
+      resolveFromTypeclassHome(ctx, ref.symbol, ref, forType, defaultScanner, "assignable").result);
+  if (!found) return [];
+  const checker = ctx.typeChecker;
+  const all = found.kind === "ambiguous" ? found.candidates : [found];
+  return all.flatMap(({ localName, exportName, declaredFor }) => {
+    const isBuiltin = (t: ts.Type) => isBuiltinObjectType(ctx.program, t);
+    const why = declaredFor && whyNotServed(checker, forType, declaredFor, isBuiltin);
+    if (!why) return [];
+    const own = checker.typeToString(declaredFor);
+    return [`\`${localName ?? exportName}\` is for ${own}, which ${why()}`];
+  });
+}
+
+/** What to do when only {@link findNearInstances} finds one, for an error on a `type`. */
+export function nearInstanceAdvice(ctx: MacroContext, tcName: string, type: ts.Type): string {
+  const name = ctx.typeChecker.typeToString(type);
+  return `Derive ${tcName} for ${name}, or write an instance for it.`;
+}
+
+/**
+ * Report that `use` (`'===' on 'Memo'`) has only instances of `candidates`
+ * that would not read all of the operand. Left alone, the operator would
+ * compare references, and TypeScript's error on `memo.equals(…)` doesn't say
+ * that an instance was refused. False when there is none, and nothing said.
+ */
+export function reportNearInstance(
+  ctx: MacroContext,
+  at: ts.Node,
+  use: string,
+  candidates: readonly { readonly typeclass: TypeclassRef }[],
+  types: readonly ts.Type[],
+  useSite?: ts.Node
+): boolean {
+  for (const { typeclass } of candidates) {
+    for (const type of types) {
+      const near = findNearInstances(ctx, typeclass, type, useSite);
+      if (near.length === 0) continue;
+      const { name } = typeclass;
+      const builder = ctx
+        .diagnostic(TS9001)
+        .at(at)
+        .withArgs({ typeclass: name, type: ctx.typeChecker.typeToString(type) })
+        .note(`${use} dispatches to ${name}, and no ${name} in scope reads all of the value`);
+      for (const why of near) builder.note(why);
+      builder.help(nearInstanceAdvice(ctx, name, type)).emit();
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -616,6 +698,7 @@ function resolveInStages(
   scanner: InstanceScanner,
   excludeLocal: string | undefined,
   identityOnly: boolean,
+  match: InstanceMatch,
   useSite?: ts.Node
 ): ResolutionResult {
   const forTypeString = ctx.typeChecker.typeToString(forType);
@@ -629,12 +712,13 @@ function resolveInStages(
     scanner,
     excludeLocal,
     identityOnly,
+    match,
     useSite
   );
   if (localResult) return localResult;
 
   // Stage 2 & 3: Imports (explicit and module-level)
-  return resolveFromImports(ctx, ref, forType, forTypeString, scanner, identityOnly);
+  return resolveFromImports(ctx, ref, forType, forTypeString, scanner, identityOnly, match);
 }
 
 /**
@@ -710,8 +794,9 @@ function resolveFromLocalScope(
   forType: ts.Type,
   forTypeString: string,
   scanner: InstanceScanner,
-  excludeLocal?: string,
-  identityOnly = false,
+  excludeLocal: string | undefined,
+  identityOnly: boolean,
+  match: InstanceMatch,
   useSite?: ts.Node
 ): ResolutionResult {
   const typeChecker = ctx.typeChecker;
@@ -765,7 +850,8 @@ function resolveFromLocalScope(
     "local-scope",
     scanWarnings(ctx),
     undefined,
-    identityOnly
+    identityOnly,
+    match
   );
 
   return pickResult(matches, ref.name, forType);
@@ -1215,7 +1301,8 @@ function resolveFromImports(
   forType: ts.Type,
   forTypeString: string,
   scanner: InstanceScanner,
-  identityOnly = false
+  identityOnly: boolean,
+  match: InstanceMatch
 ): ResolutionResult {
   const typeChecker = ctx.typeChecker;
   const importMap = getImportMap(ctx);
@@ -1252,7 +1339,8 @@ function resolveFromImports(
       "module-scan",
       scanWarnings(ctx),
       entry.specifier,
-      identityOnly
+      identityOnly,
+      match
     );
 
     for (const match of allMatches) {
@@ -1305,7 +1393,8 @@ export function resolveFromTypeclassHome(
   typeclass: ts.Symbol,
   tc: TypeclassArg,
   forType: ts.Type,
-  scanner: InstanceScanner = defaultScanner
+  scanner: InstanceScanner = defaultScanner,
+  match: InstanceMatch = "one-type"
 ): { result: ResolutionResult; homePackage?: string } {
   // The home's instances are of exactly this typeclass (by identity).
   const ref: TypeclassRef = { name: typeclassRefOf(tc).name, symbol: typeclass };
@@ -1335,7 +1424,9 @@ export function resolveFromTypeclassHome(
     : scanner.scanModule(checker, moduleSymbol, entry.fileName, ctx.program, scanWarnings(ctx));
   if (
     !scanned.some(
-      (i) => isSameTypeclass(i, ref) && isTypeMatch(checker, forType, i.forType, scanWarnings(ctx))
+      (i) =>
+        isSameTypeclass(i, ref) &&
+        isTypeMatch(checker, forType, i.forType, scanWarnings(ctx), match)
     )
   ) {
     try {
@@ -1363,7 +1454,9 @@ export function resolveFromTypeclassHome(
     entry.fileName,
     "module-scan",
     scanWarnings(ctx),
-    homePackage
+    homePackage,
+    false,
+    match
   );
   return { result: pickResult(matches, tcName, forType), homePackage };
 }
@@ -1441,20 +1534,19 @@ function filterMatches(
   source: ResolutionSource,
   onFailure: ScannerCheckerFailure,
   importSpecifier?: string,
-  identityOnly = false
+  identityOnly = false,
+  match: InstanceMatch = "one-type"
 ): ResolvedInstance[] {
   const results: ResolvedInstance[] = [];
 
   for (const inst of scanned) {
     if (!isSameTypeclass(inst, ref)) continue;
 
-    // Type-based matching: use ts.Type directly from scanner
-    if (!isTypeMatch(typeChecker, forType, inst.forType, onFailure)) continue;
-
     // `identityOnly`: only an instance declared for this very type (by
-    // symbol), not one that merely matches by assignability.
+    // symbol), not one that serves it as well.
     const sameTypeIdentity = isSameTypeIdentity(typeChecker, forType, inst.forType);
     if (identityOnly && !sameTypeIdentity) continue;
+    if (!isTypeMatch(typeChecker, forType, inst.forType, onFailure, match)) continue;
 
     results.push({
       kind: "resolved",
@@ -1557,31 +1649,6 @@ export function findInstanceForArguments(
       ? buildImportedReference(ctx, exportName, hit.specifier)
       : buildModuleReferenceAt(ctx, exportName, at);
   return { found: { name: exportName, reference }, unread: [] };
-}
-
-/**
- * `found` without the instances for a type other than `type`: a smaller one
- * (`{ n: number }` for `{ n: number; by?: string }`) would leave a part of the
- * value out. Another declaration of exactly the same fields is no such type.
- * `near` are the names of those left out.
- */
-export function onlyForSameType(
-  ctx: MacroContext,
-  type: ts.Type,
-  found: ResolvedInstance | AmbiguousInstances
-): { readonly result: ResolutionResult; readonly near: readonly ResolvedInstance[] } {
-  const checker = ctx.typeChecker;
-  const isSame = ({ declaredFor: own }: ResolvedInstance): boolean =>
-    own !== undefined &&
-    (sameTypeArgument(checker, own, type, { byFields: true }) ||
-      isDefaultInstantiation(checker, type, own, scanWarnings(ctx)) ||
-      isDefaultInstantiation(checker, own, type, scanWarnings(ctx)));
-  const all = found.kind === "ambiguous" ? found.candidates : [found];
-  const same = all.filter(isSame);
-  return {
-    result: same.length > 1 ? { ...found, kind: "ambiguous", candidates: same } : same[0],
-    near: all.filter((r) => !same.includes(r)),
-  };
 }
 
 /** What is known of the types an instance's typeclass is applied to. */

@@ -266,6 +266,7 @@ export {
 } from "./instance-scanner.js";
 export {
   resolveInstance,
+  reportNearInstance,
   resolveOperatorInstance,
   resolveDictionaryInScope,
   companionAssignedBefore,

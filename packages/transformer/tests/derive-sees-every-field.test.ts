@@ -351,9 +351,13 @@ ${eq(`A${i}`, "a === b", `eq${i}`)}/** @derive(Eq) */ interface Doc${i} { f: B${
 
   it("an instance isn't used for a type that only looks like its own", () => {
     expectPassedOver(`${noteAndMemo}interface Sink<T> { put(v: T): void }\n`, [
-      ["Map<string, Note>", "Map<string, Memo>", "which is another type"],
-      ["Set<Note>", "Set<Memo>", "which is another type"],
-      ["1 | Note | Memo", "1 | Note", "which has other members too"],
+      ["Map<string, Note>", "Map<string, Memo>", "which holds Note, which has no `by`"],
+      ["Set<Note>", "Set<Memo>", "which holds Note, which has no `by`"],
+      [
+        "{ u: 1 | Note | Memo }",
+        "{ u: 1 | Note }",
+        "which declares `u` as Note | Memo | 1, not Note | 1",
+      ],
       ["{ a: 1; by?: string }", "{ a: 1 }", "which also has `by`"],
       [
         "{ [k: string]: Note }",
@@ -437,6 +441,20 @@ const result = [${fields.map((_, n) => `[D${n}.Eq.equals(ab, ac), D${n}.Eq.equal
         own
       ).toEqual(fields.map(() => [true, false]));
     }
+  });
+
+  it("a union's instance is used for a field with fewer of its members", () => {
+    const module = `${noteAndMemo}type All = Note | Memo;
+${eq("All", "JSON.stringify(a) === JSON.stringify(b)", "eqAll")}/** @derive(Eq) */ interface Doc { f: Memo }`;
+    expect(errorsOf(module)).toEqual([]);
+    expect(
+      outcome(
+        "union-instance-for-a-member",
+        `${module}
+const doc = (by: string): Doc => ({ f: { n: 1, by } });
+const result = [Doc.Eq.equals(doc("a"), doc("a")), Doc.Eq.equals(doc("a"), doc("b"))];`
+      )
+    ).toEqual([true, false]);
   });
 
   it("an instance for a generic type without its arguments is for the default ones", () => {
