@@ -457,6 +457,20 @@ const result = [Doc.Eq.equals(doc("a"), doc("a")), Doc.Eq.equals(doc("a"), doc("
     ).toEqual([true, false]);
   });
 
+  it("Clone alone still copies a field through the instance of a similar type", () => {
+    expect(
+      outcome(
+        "clone-similar-type",
+        `interface Memo { n: number; by?: string }
+interface Note { n: number }
+/** @impl Clone<Note> */
+export const cloneNote: Clone<Note> = { clone: (a) => ({ n: a.n }) };
+/** @derive(Clone) */ interface Doc { f: Memo }
+const result = Doc.Clone.clone({ f: { n: 1, by: "me" } });`
+      )
+    ).toEqual({ f: { n: 1 } });
+  });
+
   it("an instance for a generic type without its arguments is for the default ones", () => {
     const box = `${noteAndMemo}interface Box<T = Note> { v: T }\n${eq("Box", "a.v.n === b.v.n", "eqBox")}`;
     expect(errorsOf(`${box}/** @derive(Eq) */ interface Doc { f: Box }`)).toEqual([]);
