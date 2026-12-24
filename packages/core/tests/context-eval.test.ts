@@ -183,6 +183,16 @@ describe("core #45: compile-time evaluator follows JS semantics", () => {
   });
 });
 
+it("every property name of an evaluated object is printed so that it parses", () => {
+  const ctx = contextFor("export {};");
+  const value = ev("({ 'content-type': 1, ['a b']: 2, 0x10: 3, ['']: 4, plain: 5 })");
+  const printed = ctx.comptimeValueToExpression(value);
+  expect(run(printed)).toEqual({ "content-type": 1, "a b": 2, 16: 3, "": 4, plain: 5 });
+  expect(print(printed)).toContain("plain: 5");
+  const proto = ctx.createObjectLiteral([{ name: "__proto__", value: ts.factory.createTrue() }]);
+  expect(Object.keys(run(proto) as object)).toEqual(["__proto__"]);
+});
+
 describe("core #48: synthetic-node handling", () => {
   it("hasSourceText is false for a factory node that was given a real text range", () => {
     const sf = ts.createSourceFile("a.ts", "foo;", ts.ScriptTarget.Latest, true);

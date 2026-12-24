@@ -3,15 +3,19 @@
  */
 
 import * as ts from "typescript";
+import { isConstVariable, skipWrappers } from "./assignment-targets.js";
+import { COMPTIME, ConstReads } from "./const-reads.js";
 import { MacroContext, ComptimeValue, MacroDiagnostic } from "./types.js";
 import { HygieneContext, globalHygiene, FileBindingCache } from "./hygiene.js";
 import { recordFileDependency } from "./file-dependencies.js";
 import {
   cloneNodeDeep,
+  forEachDescendant,
   isSyntheticNode,
   hasSourceText,
   numberToExpression,
   bigintToExpression,
+  propertyNameFor,
 } from "./ast-utils.js";
 import {
   DiagnosticBuilder,
@@ -21,27 +25,81 @@ import {
 import { globalResolutionScope } from "./resolution-scope.js";
 import type { LabelBinding } from "./label-scope.js";
 
-/**
- * Unwrap expressions that do not change a value at runtime -- parentheses,
- * `as T` / `as const`, `satisfies T`, `<T>x` and `x!` -- so compile-time
- * evaluation sees the value they wrap (`const C = { T: 5 } as const` is as
- * constant as the same literal without `as const`).
- */
-function skipTypeOnlyWrappers(node: ts.Node): ts.Node {
-  while (
-    ts.isParenthesizedExpression(node) ||
-    ts.isAsExpression(node) ||
-    ts.isSatisfiesExpression(node) ||
-    ts.isTypeAssertionExpression(node) ||
-    ts.isNonNullExpression(node)
-  ) {
-    node = node.expression;
-  }
-  return node;
+/** Deep enough for a helper function, and well inside the JavaScript stack. */
+const MAX_CALL_DEPTH = 200;
+
+/** Expressions worked out for one `evaluate`: a second or two, for a helper that calls itself twice. */
+const MAX_STEPS = 1_000_000;
+
+function cannotEvaluate(what: string): ComptimeValue {
+  return { kind: "error", message: `Cannot evaluate ${what} at compile time` };
 }
+
+function cannotResolve(name: string, why: string): ComptimeValue {
+  return { kind: "error", message: `Cannot resolve identifier '${name}' at compile time: ${why}` };
+}
+
+/** The first error inside a value: an object holds one for each member that isn't known. */
+function errorIn(
+  value: ComptimeValue,
+  visited = new Set<ComptimeValue>()
+): ComptimeValue | undefined {
+  if (value.kind === "error") return value;
+  if (visited.has(value)) return undefined;
+  visited.add(value);
+  const parts =
+    value.kind === "array"
+      ? value.elements
+      : value.kind === "object"
+        ? value.properties.values()
+        : [];
+  for (const part of parts) {
+    const error = errorIn(part, visited);
+    if (error) return error;
+  }
+  return undefined;
+}
+
+function declaresVar(body: ts.ConciseBody): boolean {
+  let found = false;
+  forEachDescendant(body, (node) => {
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
+      found = true;
+    }
+    return !found && !ts.isFunctionLike(node);
+  });
+  return found;
+}
+
+/** The JavaScript value of a primitive, or undefined for anything else. */
+function primitiveOf(value: ComptimeValue): { value: unknown } | undefined {
+  switch (value.kind) {
+    case "number":
+    case "string":
+    case "boolean":
+    case "bigint":
+      return value;
+    case "null":
+      return { value: null };
+    case "undefined":
+      return { value: undefined };
+    default:
+      return undefined;
+  }
+}
+
+/** An optional numeric argument: undefined when left out, null when it isn't a number. */
+function optionalNumber(value: ComptimeValue | undefined): number | undefined | null {
+  if (!value || value.kind === "undefined") return undefined;
+  return value.kind === "number" ? value.value : null;
+}
+
 export class MacroContextImpl implements MacroContext {
   private diagnostics: MacroDiagnostic[] = [];
   private scope: Map<string, ComptimeValue> = new Map();
+
+  /** The scope of code in no function. Nothing is added to it. */
+  private readonly outsideFunctions = this.scope;
   private _emittedShortNames: Set<string> = new Set();
 
   /**
@@ -138,7 +196,7 @@ export class MacroContextImpl implements MacroContext {
     properties: Array<{ name: string; value: ts.Expression }>
   ): ts.ObjectLiteralExpression {
     const propAssignments = properties.map(({ name, value }) =>
-      this.factory.createPropertyAssignment(this.factory.createIdentifier(name), value)
+      this.factory.createPropertyAssignment(propertyNameFor(this.factory, name), value)
     );
     return this.factory.createObjectLiteralExpression(propAssignments, true);
   }
@@ -314,78 +372,111 @@ export class MacroContextImpl implements MacroContext {
   // -------------------------------------------------------------------------
 
   evaluate(node: ts.Node): ComptimeValue {
-    return this.evaluateNode(node);
+    const outer = this.evaluatedRoot;
+    this.evaluatedRoot = ts.getParseTreeNode(node);
+    try {
+      const value = this.evaluateNode(node);
+      return errorIn(value) ?? value;
+    } catch (e) {
+      if (e instanceof RangeError) return cannotEvaluate("an expression this deep");
+      throw e;
+    } finally {
+      this.evaluatedRoot = outer;
+      // They may count only for this expression, whose own uses of a constant are exempt.
+      if (!outer) {
+        this.constValues.clear();
+        this.steps = 0;
+      }
+    }
   }
 
   isComptime(node: ts.Node): boolean {
-    node = skipTypeOnlyWrappers(node);
-    // Check if a node can be evaluated at compile time
-    if (ts.isLiteralExpression(node)) {
-      return true;
+    try {
+      return this.isComptimeNode(node, new Map());
+    } catch (e) {
+      if (e instanceof RangeError) return false;
+      throw e;
     }
+  }
 
-    // Handle true/false keywords as literal expressions
+  /** `constants` holds the answer for each constant met; false while it is being worked out. */
+  private isComptimeNode(node: ts.Node, constants: Map<ts.Node, boolean>): boolean {
+    node = skipWrappers(node as ts.Expression);
+    const all = (...nodes: ts.Node[]): boolean =>
+      nodes.every((n) => this.isComptimeNode(n, constants));
+
+    if (ts.isNumericLiteral(node) || ts.isStringLiteralLike(node)) return true;
     if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
       return true;
     }
-
-    if (ts.isArrayLiteralExpression(node)) {
-      return node.elements.every((e) => this.isComptime(e));
-    }
-
+    if (ts.isArrayLiteralExpression(node)) return all(...node.elements);
     if (ts.isObjectLiteralExpression(node)) {
-      return node.properties.every((p) => {
-        if (ts.isPropertyAssignment(p)) {
-          return this.isComptime(p.initializer);
-        }
-        return false;
-      });
-    }
-
-    if (ts.isBinaryExpression(node)) {
-      return this.isComptime(node.left) && this.isComptime(node.right);
-    }
-
-    if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
-      return this.isComptime(node.operand);
-    }
-
-    if (ts.isConditionalExpression(node)) {
-      return (
-        this.isComptime(node.condition) &&
-        this.isComptime(node.whenTrue) &&
-        this.isComptime(node.whenFalse)
+      return node.properties.every(
+        (p) =>
+          ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && all(p.initializer)
       );
     }
-
-    if (ts.isParenthesizedExpression(node)) {
-      return this.isComptime(node.expression);
+    if (ts.isBinaryExpression(node)) {
+      const op = node.operatorToken.kind;
+      const isAssignment =
+        op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment;
+      return !isAssignment && op !== ts.SyntaxKind.CommaToken && all(node.left, node.right);
+    }
+    if (ts.isPrefixUnaryExpression(node)) {
+      return (
+        node.operator !== ts.SyntaxKind.PlusPlusToken &&
+        node.operator !== ts.SyntaxKind.MinusMinusToken &&
+        all(node.operand)
+      );
+    }
+    if (ts.isConditionalExpression(node)) {
+      return all(node.condition, node.whenTrue, node.whenFalse);
     }
 
     // Identifiers are comptime only if they refer to const values
     if (ts.isIdentifier(node)) {
-      const symbol = this.typeChecker.getSymbolAtLocation(node);
-      if (symbol) {
-        const declarations = symbol.getDeclarations();
-        if (declarations && declarations.length > 0) {
-          const decl = declarations[0];
-          if (ts.isVariableDeclaration(decl)) {
-            const parent = decl.parent;
-            if (ts.isVariableDeclarationList(parent)) {
-              if (parent.flags & ts.NodeFlags.Const) {
-                return decl.initializer ? this.isComptime(decl.initializer) : false;
-              }
-            }
-          }
-        }
+      const declaration = this.symbolOf(node)?.valueDeclaration;
+      if (!declaration || !ts.isVariableDeclaration(declaration)) return false;
+      if (!isConstVariable(declaration) || !declaration.initializer) return false;
+      let known = constants.get(declaration);
+      if (known === undefined) {
+        constants.set(declaration, false);
+        known = all(declaration.initializer);
+        constants.set(declaration, known);
       }
+      return known;
     }
 
     return false;
   }
 
+  private _constReads: ConstReads | undefined;
+  private get constReads(): ConstReads {
+    return (this._constReads ??= new ConstReads(this.program));
+  }
+
+  /** The expression `evaluate` was asked for, in the source. */
+  private evaluatedRoot: ts.Node | undefined;
+
+  /** Constants whose initializers are being evaluated. */
+  private readonly evaluatingConsts = new Set<ts.Symbol>();
+
+  /** The constants this evaluation has worked out. Errors aren't kept: they can depend on where they were met. */
+  private readonly constValues = new Map<ts.Symbol, ComptimeValue>();
+
+  /** How many expressions this evaluation has worked out. */
+  private steps = 0;
+
+  /** How many compile-time function calls are in progress. */
+  private callDepth = 0;
+
+  /**
+   * The value of `node`, or an error for anything not modelled here: a caller
+   * trusts a value, so skipping a part of the expression would give a wrong one.
+   */
   private evaluateNode(node: ts.Node): ComptimeValue {
-    node = skipTypeOnlyWrappers(node);
+    if (++this.steps > MAX_STEPS) return cannotEvaluate("an expression that takes this many steps");
+    node = skipWrappers(node as ts.Expression);
     // Numeric literals
     if (ts.isNumericLiteral(node)) {
       return { kind: "number", value: parseFloat(node.text) };
@@ -422,53 +513,11 @@ export class MacroContextImpl implements MacroContext {
 
     // Object literals
     if (ts.isObjectLiteralExpression(node)) {
-      const properties = new Map<string, ComptimeValue>();
-      for (const prop of node.properties) {
-        if (ts.isPropertyAssignment(prop)) {
-          const name = ts.isIdentifier(prop.name)
-            ? prop.name.text
-            : ts.isStringLiteral(prop.name)
-              ? prop.name.text
-              : null;
-          if (name) {
-            const value = this.evaluateNode(prop.initializer);
-            if (value.kind === "error") return value;
-            properties.set(name, value);
-          }
-        }
-      }
-      return { kind: "object", properties };
+      return this.evaluateObjectLiteral(node);
     }
 
-    // Identifiers — resolve const declarations and scope bindings
     if (ts.isIdentifier(node)) {
-      // Check local scope first (arrow function params, local variables)
-      const scopeVal = this.scope.get(node.text);
-      if (scopeVal) return scopeVal;
-
-      // Resolve via type checker — follow const declarations to their initializers
-      try {
-        const symbol = this.typeChecker.getSymbolAtLocation(node);
-        if (symbol) {
-          const declarations = symbol.getDeclarations();
-          if (declarations && declarations.length > 0) {
-            const decl = declarations[0];
-            if (ts.isVariableDeclaration(decl) && decl.initializer) {
-              const parent = decl.parent;
-              if (ts.isVariableDeclarationList(parent) && parent.flags & ts.NodeFlags.Const) {
-                return this.evaluateNode(decl.initializer);
-              }
-            }
-            // Enum members
-            if (ts.isEnumMember(decl) && decl.initializer) {
-              return this.evaluateNode(decl.initializer);
-            }
-          }
-        }
-      } catch {
-        // Type checker may not be available in all contexts
-      }
-      return { kind: "error", message: `Cannot resolve identifier '${node.text}' at compile time` };
+      return this.evaluateName(node, this.symbolOf(node));
     }
 
     // Property access — handle .length, .includes(), etc. on known values
@@ -477,7 +526,11 @@ export class MacroContextImpl implements MacroContext {
 
       // Well-known globals must be checked BEFORE evaluating the expression,
       // since globals like `Math` aren't const declarations and would fail resolution.
-      if (ts.isIdentifier(node.expression) && node.expression.text === "Math") {
+      if (
+        ts.isIdentifier(node.expression) &&
+        !this.scope.has(node.expression.text) &&
+        this.constReads.isGlobal(node.expression, "Math")
+      ) {
         const mathProps: Record<string, number> = {
           PI: Math.PI,
           E: Math.E,
@@ -488,7 +541,7 @@ export class MacroContextImpl implements MacroContext {
           SQRT2: Math.SQRT2,
           SQRT1_2: Math.SQRT1_2,
         };
-        if (prop in mathProps) return { kind: "number", value: mathProps[prop] };
+        if (Object.hasOwn(mathProps, prop)) return { kind: "number", value: mathProps[prop] };
         const mathFns: Record<string, (...args: number[]) => number> = {
           abs: Math.abs,
           ceil: Math.ceil,
@@ -504,12 +557,16 @@ export class MacroContextImpl implements MacroContext {
           log2: Math.log2,
           log10: Math.log10,
         };
-        if (prop in mathFns) {
+        if (Object.hasOwn(mathFns, prop)) {
           const fn = mathFns[prop];
           return {
             kind: "function",
             fn: (...args: ComptimeValue[]) => {
-              const nums = args.map((a) => (a.kind === "number" ? a.value : NaN));
+              const nums: number[] = [];
+              for (const arg of args) {
+                if (arg.kind !== "number") return cannotEvaluate(`Math.${prop} of ${arg.kind}`);
+                nums.push(arg.value);
+              }
               return { kind: "number" as const, value: fn(...nums) };
             },
           };
@@ -536,29 +593,16 @@ export class MacroContextImpl implements MacroContext {
             kind: "function",
             fn: () => ({ kind: "string" as const, value: obj.value.toLowerCase() }),
           };
-        if (prop === "startsWith")
+        if (prop === "startsWith" || prop === "endsWith" || prop === "includes")
           return {
             kind: "function",
-            fn: (arg: ComptimeValue) => ({
-              kind: "boolean" as const,
-              value: arg.kind === "string" && obj.value.startsWith(arg.value),
-            }),
-          };
-        if (prop === "endsWith")
-          return {
-            kind: "function",
-            fn: (arg: ComptimeValue) => ({
-              kind: "boolean" as const,
-              value: arg.kind === "string" && obj.value.endsWith(arg.value),
-            }),
-          };
-        if (prop === "includes")
-          return {
-            kind: "function",
-            fn: (arg: ComptimeValue) => ({
-              kind: "boolean" as const,
-              value: arg.kind === "string" && obj.value.includes(arg.value),
-            }),
+            fn: (search, position) => {
+              const at = optionalNumber(position);
+              if (search?.kind !== "string" || at === null) {
+                return cannotEvaluate(`these arguments of ${prop}`);
+              }
+              return { kind: "boolean", value: obj.value[prop](search.value, at) };
+            },
           };
       }
 
@@ -567,13 +611,14 @@ export class MacroContextImpl implements MacroContext {
         if (prop === "includes")
           return {
             kind: "function",
-            fn: (arg: ComptimeValue) => ({
-              kind: "boolean" as const,
-              value: obj.elements.some(
-                (e) =>
-                  e.kind === arg.kind && "value" in e && "value" in arg && e.value === arg.value
-              ),
-            }),
+            fn: (search, position) => {
+              const from = optionalNumber(position);
+              const wanted = primitiveOf(search ?? { kind: "undefined" });
+              if (!wanted || from === null) return cannotEvaluate("these arguments of includes");
+              // An object or array is never equal to a primitive.
+              const values = obj.elements.map((e) => (primitiveOf(e) ?? { value: e }).value);
+              return { kind: "boolean", value: values.includes(wanted.value, from) };
+            },
           };
       }
 
@@ -596,24 +641,20 @@ export class MacroContextImpl implements MacroContext {
       if (idx.kind === "error") return idx;
 
       if (obj.kind === "array" && idx.kind === "number") {
-        const i = Math.floor(idx.value);
-        if (i >= 0 && i < obj.elements.length) return obj.elements[i];
-        return { kind: "undefined" };
+        return obj.elements[idx.value] ?? { kind: "undefined" };
       }
 
       if (obj.kind === "object" && idx.kind === "string") {
-        return obj.properties.get(idx.value) ?? { kind: "undefined" };
+        const value = obj.properties.get(idx.value);
+        if (value) return value;
+        // `o["toString"]` is inherited, not missing.
+        if (!(idx.value in Object.prototype)) return { kind: "undefined" };
       }
 
       return {
         kind: "error",
         message: `Cannot index ${obj.kind} with ${idx.kind} at compile time`,
       };
-    }
-
-    // Parenthesized expressions
-    if (ts.isParenthesizedExpression(node)) {
-      return this.evaluateNode(node.expression);
     }
 
     // Binary expressions
@@ -643,7 +684,9 @@ export class MacroContextImpl implements MacroContext {
       for (const span of node.templateSpans) {
         const value = this.evaluateNode(span.expression);
         if (value.kind === "error") return value;
-        result += this.comptimeToString(value) + span.literal.text;
+        const text = this.comptimeToString(value);
+        if (text === null) return cannotEvaluate(`the text of a ${value.kind}`);
+        result += text + span.literal.text;
       }
       return { kind: "string", value: result };
     }
@@ -657,53 +700,11 @@ export class MacroContextImpl implements MacroContext {
       // Lexical scope: capture the bindings visible where the arrow is
       // DEFINED, not whatever `this.scope` holds when it is later called
       // (deep review core #45).
-      const definitionScope = new Map(this.scope);
+      // By reference: a later declaration of that block is visible in the body.
+      const definitionScope = this.scope;
       return {
         kind: "function",
-        fn: (...args: ComptimeValue[]) => {
-          // Bind parameters to arguments, on top of the definition scope
-          const savedScope = this.scope;
-          this.scope = new Map(definitionScope);
-          node.parameters.forEach((param, i) => {
-            if (ts.isIdentifier(param.name)) {
-              this.scope.set(
-                param.name.text,
-                i < args.length ? args[i] : { kind: "undefined" as const }
-              );
-            }
-          });
-
-          try {
-            if (ts.isBlock(node.body)) {
-              // Evaluate block body: execute statements, return last expression or undefined
-              for (const stmt of node.body.statements) {
-                if (ts.isReturnStatement(stmt)) {
-                  return stmt.expression
-                    ? this.evaluateNode(stmt.expression)
-                    : ({ kind: "undefined" } as ComptimeValue);
-                }
-                if (ts.isExpressionStatement(stmt)) {
-                  const result = this.evaluateNode(stmt.expression);
-                  if (result.kind === "error") return result;
-                }
-                if (ts.isVariableStatement(stmt)) {
-                  for (const decl of stmt.declarationList.declarations) {
-                    if (ts.isIdentifier(decl.name) && decl.initializer) {
-                      const val = this.evaluateNode(decl.initializer);
-                      if (val.kind === "error") return val;
-                      this.scope.set(decl.name.text, val);
-                    }
-                  }
-                }
-              }
-              return { kind: "undefined" } as ComptimeValue;
-            }
-            return this.evaluateNode(node.body);
-          } finally {
-            // Restore scope
-            this.scope = savedScope;
-          }
-        },
+        fn: (...args: ComptimeValue[]) => this.callArrow(node, definitionScope, args),
       };
     }
 
@@ -732,11 +733,11 @@ export class MacroContextImpl implements MacroContext {
       // Recognise comptime(() => expr) — evaluate the inner function immediately
       if (
         ts.isIdentifier(node.expression) &&
-        node.expression.text === "comptime" &&
         node.arguments.length === 1 &&
-        ts.isArrowFunction(node.arguments[0])
+        ts.isArrowFunction(node.arguments[0]) &&
+        this.isComptimeMacro(node.expression)
       ) {
-        return this.evaluateNode(node.arguments[0].body);
+        return this.callArrow(node.arguments[0], this.scope, []);
       }
 
       const fn = this.evaluateNode(node.expression);
@@ -746,12 +747,235 @@ export class MacroContextImpl implements MacroContext {
         if (errorArg) return errorArg;
         return fn.fn(...args);
       }
+      if (fn.kind === "error") return fn;
     }
 
     return {
       kind: "error",
       message: `Cannot evaluate node of kind ${ts.SyntaxKind[node.kind]} at compile time`,
     };
+  }
+
+  /**
+   * An unknown member stays in the object as an error, so the others can still
+   * be read; `evaluate` returns the error if it is part of the result.
+   */
+  private evaluateObjectLiteral(node: ts.ObjectLiteralExpression): ComptimeValue {
+    const properties = new Map<string, ComptimeValue>();
+    for (const prop of node.properties) {
+      if (ts.isSpreadAssignment(prop)) {
+        const spread = this.evaluateNode(prop.expression);
+        if (spread.kind === "error") return spread;
+        if (spread.kind === "object") {
+          for (const [key, value] of spread.properties) properties.set(key, value);
+        } else if (!primitiveOf(spread) || spread.kind === "string") {
+          return cannotEvaluate(`the spread of a ${spread.kind}`);
+        }
+        continue;
+      }
+
+      let value: ComptimeValue;
+      if (ts.isPropertyAssignment(prop)) {
+        value = this.evaluateNode(prop.initializer);
+      } else if (ts.isShorthandPropertyAssignment(prop)) {
+        const real = ts.getParseTreeNode(prop);
+        value = this.evaluateName(
+          prop.name,
+          real && this.typeChecker.getShorthandAssignmentValueSymbol(real)
+        );
+      } else if (ts.isAccessor(prop) && this.scope !== this.outsideFunctions) {
+        // Reading it may change what the other members hold, through `this` or a local.
+        return cannotEvaluate("an accessor of an object made in a function");
+      } else {
+        value = cannotEvaluate("a method or accessor");
+      }
+      const key = this.evaluatePropertyName(prop.name);
+      if (typeof key !== "string") return key;
+      // Written into a literal, this key sets the prototype instead.
+      if (key === "__proto__") return cannotEvaluate("a __proto__ property");
+      properties.set(key, value);
+    }
+    return { kind: "object", properties };
+  }
+
+  private evaluatePropertyName(name: ts.PropertyName): string | ComptimeValue {
+    if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
+    if (ts.isNumericLiteral(name)) return String(Number(name.text));
+    if (ts.isComputedPropertyName(name)) {
+      const key = this.evaluateNode(name.expression);
+      if (key.kind === "string") return key.value;
+      if (key.kind === "number") return String(key.value);
+      return key.kind === "error" ? key : cannotEvaluate(`a ${key.kind} as a property name`);
+    }
+    return cannotEvaluate("this property name");
+  }
+
+  /** The value `name` refers to: a parameter or local of the running function, or a constant. */
+  private evaluateName(name: ts.Identifier, symbol: ts.Symbol | undefined): ComptimeValue {
+    const local = this.scope.get(name.text);
+    if (local) return local;
+
+    if (!symbol?.declarations?.length) {
+      return name.text === "undefined"
+        ? { kind: "undefined" }
+        : cannotResolve(name.text, "it has no declaration here");
+    }
+    const declaration = symbol.valueDeclaration;
+    const isConstant =
+      declaration &&
+      (ts.isEnumMember(declaration) ||
+        (ts.isVariableDeclaration(declaration) && isConstVariable(declaration)));
+    if (!isConstant || !declaration.initializer) {
+      return cannotResolve(name.text, "it isn't a constant with a value in this file");
+    }
+    const known = this.constValues.get(symbol);
+    if (known) return known;
+    const value = this.evaluateInitializer(symbol, declaration.initializer);
+    if (value.kind === "error") return value;
+
+    if (value.kind === "array" || value.kind === "object") {
+      const why = this.constReads.whyUnknown(
+        declaration as Parameters<ConstReads["whyUnknown"]>[0],
+        value,
+        this.evaluatedRoot
+      );
+      if (why) return cannotResolve(name.text, why);
+    }
+    this.constValues.set(symbol, value);
+    return value;
+  }
+
+  private evaluateInitializer(symbol: ts.Symbol, initializer: ts.Expression): ComptimeValue {
+    if (this.evaluatingConsts.has(symbol)) {
+      return cannotResolve(symbol.name, "its value depends on itself");
+    }
+    // It sees its own scope, not the running function's parameters.
+    const savedScope = this.scope;
+    this.scope = this.outsideFunctions;
+    this.evaluatingConsts.add(symbol);
+    try {
+      return this.evaluateNode(initializer);
+    } finally {
+      this.evaluatingConsts.delete(symbol);
+      this.scope = savedScope;
+    }
+  }
+
+  private symbolOf(name: ts.Identifier): ts.Symbol | undefined {
+    const real = ts.getParseTreeNode(name);
+    return real && this.typeChecker.getSymbolAtLocation(real);
+  }
+
+  /** Whether `name` is the `comptime` macro. An undeclared name can be nothing else. */
+  private isComptimeMacro(name: ts.Identifier): boolean {
+    if (this.scope.has(name.text)) return false;
+    const real = ts.getParseTreeNode(name) as ts.Identifier | undefined;
+    if (!real || !this.typeChecker.getSymbolAtLocation(real)) return name.text === "comptime";
+    return this.constReads.isMacro(real, COMPTIME);
+  }
+
+  private callArrow(
+    arrow: ts.ArrowFunction,
+    definitionScope: ReadonlyMap<string, ComptimeValue>,
+    args: readonly ComptimeValue[]
+  ): ComptimeValue {
+    if (arrow.modifiers?.length) return cannotEvaluate("an async function");
+    if (this.callDepth >= MAX_CALL_DEPTH) return cannotEvaluate("a call this deep");
+    // A var belongs to the whole function, wherever it stands and whether or not it runs.
+    if (declaresVar(arrow.body)) return cannotEvaluate("a function with a var");
+    const savedScope = this.scope;
+    this.scope = new Map(definitionScope);
+    this.callDepth++;
+    try {
+      for (const { name } of arrow.parameters) {
+        if (!ts.isIdentifier(name)) return cannotEvaluate("a destructured parameter");
+        this.scope.set(name.text, cannotResolve(name.text, "it has no value yet"));
+      }
+      for (const [i, parameter] of arrow.parameters.entries()) {
+        let value: ComptimeValue = parameter.dotDotDotToken
+          ? { kind: "array", elements: args.slice(i) }
+          : (args[i] ?? { kind: "undefined" });
+        if (value.kind === "undefined" && parameter.initializer) {
+          value = this.evaluateNode(parameter.initializer);
+          if (value.kind === "error") return value;
+        }
+        this.scope.set((parameter.name as ts.Identifier).text, value);
+      }
+      if (!ts.isBlock(arrow.body)) return this.evaluateNode(arrow.body);
+      return this.runStatements(arrow.body.statements) ?? { kind: "undefined" };
+    } finally {
+      this.callDepth--;
+      this.scope = savedScope;
+    }
+  }
+
+  /** Run a block: the returned value, an error, or undefined when it runs off the end. */
+  private runStatements(statements: readonly ts.Statement[]): ComptimeValue | undefined {
+    const savedScope = this.scope;
+    this.scope = new Map(savedScope);
+    try {
+      // The block's own names hide outer ones from its first line on.
+      for (const statement of statements) {
+        const names = ts.isVariableStatement(statement)
+          ? statement.declarationList.declarations.map((d) => d.name)
+          : (ts.isFunctionDeclaration(statement) ||
+                ts.isClassDeclaration(statement) ||
+                ts.isEnumDeclaration(statement)) &&
+              statement.name
+            ? [statement.name]
+            : [];
+        for (const name of names) {
+          if (!ts.isIdentifier(name)) return cannotEvaluate("a destructured variable");
+          this.scope.set(name.text, cannotResolve(name.text, "it has no value yet"));
+        }
+      }
+      for (const statement of statements) {
+        const result = this.runStatement(statement);
+        if (result) return result;
+      }
+      return undefined;
+    } finally {
+      this.scope = savedScope;
+    }
+  }
+
+  private runStatement(statement: ts.Statement): ComptimeValue | undefined {
+    if (ts.isReturnStatement(statement)) {
+      return statement.expression ? this.evaluateNode(statement.expression) : { kind: "undefined" };
+    }
+    if (ts.isExpressionStatement(statement)) {
+      const result = this.evaluateNode(statement.expression);
+      return result.kind === "error" ? result : undefined;
+    }
+    if (ts.isVariableStatement(statement)) {
+      for (const declaration of statement.declarationList.declarations) {
+        const value: ComptimeValue = declaration.initializer
+          ? this.evaluateNode(declaration.initializer)
+          : { kind: "undefined" };
+        if (value.kind === "error") return value;
+        if (ts.isIdentifier(declaration.name)) this.scope.set(declaration.name.text, value);
+      }
+      return undefined;
+    }
+    if (ts.isIfStatement(statement)) {
+      const condition = this.evaluateNode(statement.expression);
+      if (condition.kind === "error") return condition;
+      const holds = this.comptimeToBoolean(condition);
+      if (holds === null) return cannotEvaluate("this condition");
+      const branch = holds ? statement.thenStatement : statement.elseStatement;
+      return branch && this.runStatement(branch);
+    }
+    if (ts.isBlock(statement)) return this.runStatements(statement.statements);
+    if (
+      ts.isEmptyStatement(statement) ||
+      ts.isInterfaceDeclaration(statement) ||
+      ts.isTypeAliasDeclaration(statement)
+    ) {
+      return undefined;
+    }
+    if (ts.isThrowStatement(statement)) return cannotEvaluate("a call that throws");
+    if (ts.isIterationStatement(statement, false)) return cannotEvaluate("a loop");
+    return cannotEvaluate("this kind of statement");
   }
 
   private evaluateBinaryExpression(node: ts.BinaryExpression): ComptimeValue {
@@ -789,6 +1013,10 @@ export class MacroContextImpl implements MacroContext {
       if (left.kind === "error") return left;
       if (left.kind !== "null" && left.kind !== "undefined") return left;
       return this.evaluateNode(node.right);
+    }
+
+    if (op >= ts.SyntaxKind.FirstAssignment && op <= ts.SyntaxKind.LastAssignment) {
+      return cannotEvaluate("an assignment");
     }
 
     // For all other operators, evaluate both sides
@@ -866,10 +1094,7 @@ export class MacroContextImpl implements MacroContext {
       (left.kind === "number" && right.kind === "string")
     ) {
       if (op === ts.SyntaxKind.PlusToken) {
-        return {
-          kind: "string",
-          value: this.comptimeToString(left) + this.comptimeToString(right),
-        };
+        return { kind: "string", value: `${left.value}${right.value}` };
       }
     }
 
@@ -887,7 +1112,7 @@ export class MacroContextImpl implements MacroContext {
 
     return {
       kind: "error",
-      message: `Cannot apply operator ${ts.SyntaxKind[op]} to ${left.kind} and ${right.kind}`,
+      message: `Cannot apply operator ${ts.tokenToString(op)} to ${left.kind} and ${right.kind}`,
     };
   }
 
@@ -947,33 +1172,32 @@ export class MacroContextImpl implements MacroContext {
     }
   }
 
-  private comptimeToString(value: ComptimeValue): string {
+  /** What `String(value)` gives, or null when that isn't known. */
+  private comptimeToString(value: ComptimeValue): string | null {
     switch (value.kind) {
       case "string":
         return value.value;
       case "number":
-        return String(value.value);
       case "boolean":
-        return String(value.value);
       case "bigint":
         return String(value.value); // JS: `${5n}` === "5"
       case "null":
         return "null";
       case "undefined":
         return "undefined";
-      case "array":
+      case "array": {
         // JS `String([1, [2, 3], null])` → "1,2,3," (null/undefined → "")
-        return value.elements
-          .map((e) => (e.kind === "null" || e.kind === "undefined" ? "" : this.comptimeToString(e)))
-          .join(",");
+        const parts = value.elements.map((e) =>
+          e.kind === "null" || e.kind === "undefined" ? "" : this.comptimeToString(e)
+        );
+        return parts.includes(null) ? null : parts.join(",");
+      }
       case "object":
-        return "[object Object]";
-      case "function":
-        return "[Function]";
-      case "type":
-        return "[Type]";
-      case "error":
-        return `[Error: ${value.message}]`;
+        return value.properties.has("toString") || value.properties.has("valueOf")
+          ? null
+          : "[object Object]";
+      default:
+        return null;
     }
   }
 
