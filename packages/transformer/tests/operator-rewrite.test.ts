@@ -766,6 +766,16 @@ const numNote: Num<Note> = {
     expect(errors[0]).toContain("or write an instance for it.");
   });
 
+  it("is left alone when the only instance is in the typeclass's package, which the file doesn't import", () => {
+    const { out, errors } = transform(`import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/ord/ops";
+class Day extends Date {}
+declare const x: Day, y: Day;
+export const r = [x === y, x < y];`);
+    expect(errors).toEqual([]);
+    expect(out).toContain("[x === y, x < y]");
+  });
+
   it("is left alone with no instance in scope, and rewritten with one that reads all of the value", () => {
     expect(transform(`${TYPES}export const r = memo === other;`)).toEqual({
       out: expect.stringContaining("memo === other"),

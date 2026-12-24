@@ -116,6 +116,26 @@ export const r = extend(memo).label();
       expect(errors[0]).toContain("`labelNote` is for Note, which has no `by`");
     });
 
+    it.each([
+      ["with no syntax activated", ""],
+      ["with Eq's operators activated", `import "@typesugar/std/syntax/eq/ops";`],
+    ])("the type's own @derive further down is used, %s", (_, activation) => {
+      const { code: out, diagnostics } = transformCode(
+        `${activation}
+import { extend } from "@typesugar/typeclass";
+import type { Eq } from "@typesugar/std";
+interface Note { text: string }
+/** @impl Eq<Note> */
+const eqNote: Eq<Note> = { equals: (a, b) => a.text === b.text, notEquals: (a, b) => a.text !== b.text };
+export const same = (a: Memo, b: Memo) => extend(a).equals(b);
+/** @derive(Eq) */
+interface Memo { text: string; by?: string }`,
+        { fileName: "extend-above-derive.ts" }
+      );
+      expect(diagnostics.filter((d) => d.severity === "error").map((d) => d.message)).toEqual([]);
+      expect(out).toContain("Memo.Eq.equals(a, b)");
+    });
+
     it("an extension of the file is used", () => {
       const own = `/** @extension */\nfunction label(m: Memo): string { return m.by ?? ""; }`;
       expect(errorsOf(code("", own))).toEqual([]);

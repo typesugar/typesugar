@@ -165,4 +165,13 @@ console.log(summon<Eq<Memo>>().equals(a, b));
       "`eqNote` is for Note, which has no `by`. Derive Eq for Memo, or write an instance for it."
     );
   });
+
+  it("names one in the typeclass's package, where summon looks too", () => {
+    const { errors } = transformAndRun(`import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+class Day extends Date { zone?: { id: symbol } }
+summon<Eq<Day>>();
+`);
+    expect(errors.join("\n")).toContain("`eqDate` is for Date, which has no `zone`");
+  });
 });

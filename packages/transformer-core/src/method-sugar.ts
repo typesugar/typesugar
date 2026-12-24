@@ -176,14 +176,9 @@ export function tryResolveTypeclassMethod(
     return undefined;
   }
 
-  // `extend(x).m()` found no instance and no extension. With an instance for a
-  // similar type that is an error, also where `x.m()` could run: `extend` asks
-  // for an instance, whatever is activated and whatever members `x` has.
-  if (isExtendFallbackCall(node)) {
-    const use = `extend(...).${methodName}() on '${ctx.typeChecker.typeToString(receiverType)}'`;
-    const declaring = getTypeclassesDeclaringMethod(ctx.program, methodName);
-    if (reportNearInstance(ctx, node, use, declaring, [receiverType])) return undefined;
-  }
+  // `extend(x).m()` with no instance above it and no extension. It asks for an
+  // instance, whatever is activated and whatever members `x` has.
+  const isExtend = isExtendFallbackCall(node);
 
   // If the receiver's type NATIVELY declares this method, leave the call alone
   // -- unless an in-scope extension forces the rewrite (e.g. the interface was
@@ -203,7 +198,7 @@ export function tryResolveTypeclassMethod(
       }
     }
   }
-  if (existingProp && !forceRewrite) {
+  if (existingProp && !forceRewrite && !isExtend) {
     return undefined;
   }
 
@@ -214,9 +209,11 @@ export function tryResolveTypeclassMethod(
     definedTcs.size === 0
       ? activatedMethods
       : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activatedForMethods.size === 0) return undefined;
+  if (activatedForMethods.size === 0 && !isExtend) return undefined;
 
-  const candidates = getMethodCandidates(ctx.program, activatedForMethods, methodName);
+  const candidates = isExtend
+    ? getTypeclassesDeclaringMethod(ctx.program, methodName)
+    : getMethodCandidates(ctx.program, activatedForMethods, methodName);
   if (candidates.length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
@@ -261,8 +258,9 @@ export function tryResolveTypeclassMethod(
   }
 
   if (!matched) {
-    const types = views.map((v) => v.type).filter((t) => !isBuiltinMethodReceiver(t));
-    reportNearInstance(ctx, node, `'.${methodName}()' on '${typeName}'`, candidates, types);
+    const types = views.map((v) => v.type).filter((t) => isExtend || !isBuiltinMethodReceiver(t));
+    const use = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
+    reportNearInstance(ctx, node, `${use} on '${typeName}'`, candidates, types);
     return undefined;
   }
 

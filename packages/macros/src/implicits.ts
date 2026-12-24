@@ -1037,7 +1037,7 @@ export function transformImplicitsCall(
         );
       }
 
-      for (const why of findNearInstances(ctx, typeclass, concreteTsType, callExpr)) {
+      for (const why of findNearInstances(ctx, typeclass, concreteTsType, callExpr, true)) {
         builder.note(`${why}. Pass it explicitly if it is meant`);
       }
 

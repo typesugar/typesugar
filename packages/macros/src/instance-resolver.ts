@@ -3,7 +3,7 @@
  *
  * Given a typeclass name and a target type, finds the best instance in scope
  * by searching local declarations, explicit imports, and imported module exports.
- * Matching is type-based (via TypeChecker.isTypeAssignableTo), not string-based.
+ * An instance matches a type with the same fields (`one-type.ts`), whatever the names.
  *
  * Resolution precedence (highest first):
  * 1. Local scope — @impl-annotated values in the current file (incl. non-exported)
@@ -424,19 +424,21 @@ export function resolveInstance(
 /**
  * Why each instance of `tc` that takes values of type `forType` doesn't serve
  * them ("`eqNote` is for Note, which has no `by`"): for an error, when {@link
- * resolveInstance} has found none. Searched where it searches, then in the
- * typeclass's own package.
+ * resolveInstance} has found none. Searched where it searches, and with
+ * `inHome` also in the typeclass's own package, as `summon` and `implicit()` do.
  */
 export function findNearInstances(
   ctx: MacroContext,
   tc: TypeclassArg,
   forType: ts.Type,
-  useSite?: ts.Node
+  useSite?: ts.Node,
+  inHome = false
 ): readonly string[] {
   const ref = typeclassRefOf(tc);
   const found =
     resolveInstance(ctx, ref, forType, defaultScanner, undefined, useSite, "assignable") ??
-    (ref.symbol &&
+    (inHome &&
+      ref.symbol &&
       resolveFromTypeclassHome(ctx, ref.symbol, ref, forType, defaultScanner, "assignable").result);
   if (!found) return [];
   const checker = ctx.typeChecker;

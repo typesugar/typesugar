@@ -2615,7 +2615,7 @@ export function summonInstanceExpression(
   const typeParam = typeParameterName(ctx, innerType);
   if (!typeParam && !isSyntheticNode(innerType)) {
     const forType = summonTargetType(ctx, innerType);
-    for (const why of findNearInstances(ctx, typeclass, forType, errorNode)) {
+    for (const why of findNearInstances(ctx, typeclass, forType, errorNode, true)) {
       builder.note(`${why}. ${nearInstanceAdvice(ctx, tcName, forType)}`);
     }
   }
