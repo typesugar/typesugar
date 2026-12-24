@@ -74,12 +74,14 @@ decorator form.
 
 A tag triggers a macro only when it begins a line of the comment directly above the declaration:
 `/** @derive(Eq) */` or ` * @derive(Eq)` on its own line. Anywhere else it does nothing, so
-documentation can mention macros. A tag that has its arguments in parentheses, for a macro that takes
-them ([below](#arguments-in-a-tag)), may have been meant, so in these positions it gives a warning:
+documentation can mention macros. A tag that may have been meant gives a warning there:
 
-- after text on the same line: `/** Dev only. @cfgAttr("debug") */`;
-- after another tag on the same line: `/** @pure @effect("io") */`;
-- in a comment above the last one: TypeScript reads only the last comment before a declaration.
+- in a comment above the last one, any macro's tag that starts a line: TypeScript reads only the last
+  comment before a declaration. `/** @derive(Eq) */` followed by `/** @codec(2) */` derives nothing, so
+  put both tags in one comment;
+- later on a line, `@derive(Eq)` or a tag that has its arguments in parentheses, for a macro that takes
+  them ([below](#arguments-in-a-tag)): after text, `/** Dev only. @cfgAttr("debug") */`, or after
+  another tag, `/** @pure @effect("io") */`.
 
 These never give a warning:
 

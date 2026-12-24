@@ -297,7 +297,6 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ["is a warning", `/** @effect("io") */`, 1],
     ["is a mention in a fence", '/**\n * ```ts\n * @effect("io")\n * ```\n */', 0],
     ["has no list", "/** @effect of the change */", 0],
-    ["is not a macro with arguments", "/** @tailrec(yes) */", 0],
   ])("in a comment above the last one %s", (_, comment, count) => {
     const imports = `${SUGAR}${TYPES}`;
     for (const source of [
@@ -308,6 +307,56 @@ describe("a macro's tag with arguments after other text on its line", () => {
       expect(warnings(source)).toHaveLength(count);
       if (count) expect(warnings(source)[0]).toMatch(/^warning @effect\("io"\)/);
     }
+  });
+
+  describe("in a comment above the last one, a tag of any macro", () => {
+    const IMPORTS = `${SUGAR}${TYPES}import type { Eq } from "@typesugar/std";\ninterface Show<A> { show(a: A): string }\n`;
+    const P = "export interface P { x: number }";
+    const IMPL = "export const showP: Show<{ x: number }> = { show: (p) => String(p.x) };";
+    const F = "export function f(n: number): number { return n; }";
+    const messages = (comment: string, declaration: string) => {
+      const above = `${comment}\n/** About it. */\n`;
+      const source = declaration === "method" ? `class C {\n${above}f() {} }` : above + declaration;
+      const { diagnostics } = transformCode(`${IMPORTS}${source}\n`, {
+        fileName: "/virtual/jsdoc-tag-forms.ts",
+      });
+      return diagnostics.map((d) => `${d.severity} ${/@\S+ is ignored here/.exec(d.message)}`);
+    };
+
+    it.each([
+      ["/** @derive(Eq) */", P, "@derive(...)"],
+      ["/** @derive Eq */", P, "@derive"],
+      ["/**\n * @derive(Eq)\n * It is compared by its field.\n */", P, "@derive(...)"],
+      ["/** @derive(Hash) */", P, "@derive(...)"], // not imported: the last comment says so
+      ["/** @derive(Eq) */", IMPL, "@derive(...)"],
+      ["/** @typeclass */", "export interface Size<A> { size(a: A): number }", "@typeclass"],
+      ["/** @impl Show<{ x: number }> */", IMPL, "@impl"],
+      ["/** @tailrec */", F, "@tailrec"],
+      ["/** @tailrec(yes) */", F, "@tailrec(...)"],
+      ["/** @pure */", F, "@pure"],
+      ["/** @pure */", "method", "@pure"],
+    ])("%s is a warning on %s", (comment, declaration, tag) => {
+      expect(messages(comment, declaration)).toEqual([`warning ${tag} is ignored here`]);
+    });
+
+    it.each([
+      ["/** @derive(Eq) of the type it is for */", IMPL],
+      ["/** Like @tailrec */", F],
+      // Nor would they do anything in the last comment.
+      ["/** @tailrec */", "method"],
+      ["/** @derive(Eq) */", "method"],
+    ])("%s is no warning on %s", (comment, declaration) => {
+      expect(messages(comment, declaration)).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["is a warning", "/** @typeclass @derive(Eq) */", 1],
+    ["is prose with more text after it", "/** Has @derive(Eq) support */", 0],
+    ["is another tool's where the name isn't imported", "/** Has @derive(Hash) */", 0],
+  ])("a derive after other text %s", (_, comment, count) => {
+    const source = `${SUGAR}import type { Eq } from "@typesugar/std";\n${comment}\nexport interface P { x: number }\n`;
+    expect(warnings(source)).toHaveLength(count);
   });
 
   it("is documentation in a file that doesn't import the macro", () => {
