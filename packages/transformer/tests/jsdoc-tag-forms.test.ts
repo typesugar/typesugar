@@ -362,6 +362,66 @@ describe("a macro's tag with arguments after other text on its line", () => {
     expect(warnings(source)).toHaveLength(count);
   });
 
+  describe("is no warning, in a comment above the last one or later on a line,", () => {
+    const EQ = `import type { Eq } from "@typesugar/std";\n`;
+    const P = "export interface P { x: number }\n";
+    const F = "export function f(n: number): number { return n; }\n";
+    const LAST = "/** About it. */\n";
+
+    it.each([
+      ["@instance of another tool", `/** @instance */\n${LAST}export class C {}\n`],
+      ["@extension of another tool", `/** @extension */\n${LAST}${F}`],
+      ["a derive of a local type", `interface Debug {}\n/** @derive(Debug) */\n${LAST}${P}`],
+      ["a derive in a sentence", `interface Debug {}\n/** Has @derive(Debug) */\n${P}`],
+    ])("in a file without typesugar: %s", (_, source) => {
+      expect(warnings(source)).toEqual([]);
+      expect(warnings(SUGAR + source)).toHaveLength(1);
+    });
+
+    it.each([
+      ["derive", `/** @derive(Eq) */\n${LAST}${P}`],
+      ["derive", `/** Has @derive(Eq) */\n${P}`],
+      ["typeclasses", `/** @typeclass */\n${LAST}export interface S<A> { s(a: A): number }\n`],
+    ])("in a file that turns %s off", (feature, source) => {
+      expect(warnings(`"use no typesugar ${feature}";\n${SUGAR}${EQ}${source}`)).toEqual([]);
+      expect(warnings(`${SUGAR}${EQ}${source}`)).toHaveLength(1);
+    });
+
+    it.each([
+      ["a sentence about a derive, on a function", `/** Checks a type with @derive(Eq) */\n${F}`],
+      ["one on a constant", `/** The type has @derive(Eq) */\nexport const n = 1;\n`],
+      ["text after a macro's name", `/** @pure helpers only below this line */\n${LAST}${F}`],
+      ["a derive of nothing", `/** @derive */\n${LAST}${P}`],
+      ["a derive that the last comment has", `/** @derive(Eq) */\n/** @derive(Eq) */\n${P}`],
+      [
+        "a derive that a decorator has",
+        `/** @derive(Eq) */\n${LAST}@derive(Eq)\nexport class C {}\n`,
+      ],
+      ["a tag that the last comment has", `/** @tailrec */\n/** @tailrec */\n${F}`],
+      ["the same arguments", `/** @effect("io") */\n/** @effect("io") */\n${F}`],
+      [
+        "a tag that a decorator has",
+        `class C {\n/** @effect("io") */\n${LAST}@effect("io")\nf() {} }\n`,
+      ],
+      [
+        "a macro that expands class members, on an object's",
+        `export const o = {\n/** @cfgAttr("debug") */\n${LAST}f: () => 1 };\n`,
+      ],
+    ])("for %s", (_, source) => {
+      expect(warnings(`${SUGAR}${TYPES}${EQ}${source}`)).toEqual([]);
+    });
+
+    it.each([
+      ["one more name", `/** @derive(Eq, Clone) */\n/** @derive(Eq) */\n${P}`],
+      ["other arguments", `/** @effect("io") */\n/** @effect("net") */\n${F}`],
+      ["no arguments", `/** @effect */\n${LAST}${F}`],
+      ["text below its line", `/**\n * @tailrec\n * It counts down.\n */\n${LAST}${F}`],
+      ["a class member", `class C {\n/** @cfgAttr("debug") */\n${LAST}f() {} }\n`],
+    ])("but is one for a tag with %s", (_, source) => {
+      expect(warnings(`${SUGAR}${TYPES}${EQ}${source}`)).toHaveLength(1);
+    });
+  });
+
   it("is documentation in a file that doesn't import the macro", () => {
     expect(warnings(`/** Has @effect("io") */\nexport function f() {}\n`)).toEqual([]);
   });
