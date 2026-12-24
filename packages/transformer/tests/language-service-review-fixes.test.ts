@@ -4,10 +4,13 @@
  * comptime-in-editor gate).
  */
 
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import init from "../src/language-service.js";
+import { TransformationPipeline } from "../src/pipeline.js";
 import "@typesugar/macros";
 
 const VDIR = path.resolve(__dirname, "__virtual_review__");
@@ -22,7 +25,9 @@ function createProject(files: Map<string, string>, config: Record<string, unknow
       skipLibCheck: true,
     }),
     getScriptFileNames: () => Array.from(files.keys()),
-    getScriptVersion: (f) => String(versions.get(f) ?? 1),
+    // As in tsserver, a file that doesn't exist has none.
+    getScriptVersion: (f) =>
+      (files.has(f) || ts.sys.fileExists(f) ? String(versions.get(f) ?? 1) : undefined)!,
     getScriptSnapshot: (f) => {
       const c = files.get(f) ?? ts.sys.readFile(f);
       return c === undefined ? undefined : ts.ScriptSnapshot.fromString(c);
@@ -134,5 +139,73 @@ describe("comptime in the editor is opt-in (TYPESUGAR_COMPTIME_IN_EDITOR)", () =
       ])
     );
     expect(served(main)).toContain("a = 42");
+  });
+});
+
+describe("a project with a package that isn't approved", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ls-refused-")));
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const write = (rel: string, text: string) => {
+    const file = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+    return file;
+  };
+  const MACRO = `import { fieldNames } from "@typesugar/macros";\nexport const f = fieldNames<{ id: number }>();\n`;
+  const refused = (proxy: ts.LanguageService, file: string) =>
+    proxy
+      .getSemanticDiagnostics(file)
+      .some((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n").includes("acme-dep"));
+
+  it("tries one file after a keystroke, not all, and all once the import is gone", () => {
+    write("package.json", `{ "name": "app" }`);
+    write(
+      "node_modules/acme-dep/package.json",
+      JSON.stringify({ name: "acme-dep", types: "index.d.ts", typesugar: { macros: "./m.cjs" } })
+    );
+    write("node_modules/acme-dep/index.d.ts", "export {};\n");
+    const names = Array.from({ length: 9 }, (_, i) => path.join(dir, `src/f${i}.ts`));
+    const use = path.join(dir, "src/use.ts");
+    const files = new Map([...names.map((n): [string, string] => [n, MACRO]), [use, ""]]);
+    files.set(use, `import "acme-dep";\n${MACRO}`);
+    const { proxy, edit, served } = createProject(files);
+    const tries = vi.spyOn(
+      TransformationPipeline.prototype as unknown as { runTypescriptTransformer(): unknown },
+      "runTypescriptTransformer"
+    );
+    expect(refused(proxy, names[0])).toBe(true);
+    expect(tries).toHaveBeenCalledTimes(10);
+
+    for (const key of ["\n", "\n\n"]) {
+      tries.mockClear();
+      edit(names[4], MACRO + key);
+      expect(names.map((n) => refused(proxy, n))).toEqual(names.map(() => true));
+      expect(tries).toHaveBeenCalledTimes(1);
+    }
+
+    edit(use, MACRO);
+    expect(refused(proxy, use)).toBe(false);
+    expect(names.map((n) => refused(proxy, n))).toEqual(names.map(() => false));
+    expect(names.map((n) => served(n) === files.get(n))).toEqual(names.map(() => false));
+  });
+
+  it("keeps a macro's messages for a file that imports a package without a package.json", () => {
+    write("package.json", `{ "name": "app" }`);
+    write("node_modules/bare/index.d.ts", "export declare const b: number;\n");
+    const file = path.join(dir, "src/a.ts");
+    const text = `import "bare";\nimport { comptime } from "@typesugar/macros";\nexport const c = comptime(() => 1);\n`;
+    const { proxy } = createProject(new Map([[file, text]]));
+    // comptime doesn't run in the editor, which it warns about.
+    const errors = () =>
+      proxy
+        .getSemanticDiagnostics(file)
+        .filter((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n").includes("comptime"));
+    expect([errors().length, errors().length, errors().length]).toEqual([1, 1, 1]);
   });
 });

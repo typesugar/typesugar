@@ -135,12 +135,12 @@ describe("where checker internals are read", () => {
   const INTERNAL = new Set(
     (
       "intrinsicName debugIntrinsicName checkFlags getCheckFlags getSymbolLinks " +
-      "constraintType nameType templateType getIndexType createArrayType getUnionType " +
+      "constraintType templateType getIndexType createArrayType getUnionType " +
       "getIntersectionType instantiateType resolvedTypeArguments immediateBaseConstraint"
     ).split(" ")
   );
   // Ordinary names, internal only where a cast declares them on a type or a node.
-  const INTERNAL_IN_CAST = new Set(["symbol", "id", "links", "mapper"]);
+  const INTERNAL_IN_CAST = new Set(["symbol", "id", "links", "mapper", "nameType"]);
   const packages = fileURLToPath(new URL("../..", import.meta.url));
 
   function* sources(dir: string): Generator<string> {

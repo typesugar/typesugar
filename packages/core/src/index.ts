@@ -80,6 +80,7 @@ export * from "./diagnostic-data.js";
 export * from "./retired-form.js";
 export * from "./retired-decorator.js";
 export * from "./import-fixes.js";
+export * from "./project-source.js";
 
 // Resolution Scope Tracking
 export {

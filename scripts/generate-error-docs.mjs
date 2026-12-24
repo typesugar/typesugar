@@ -128,7 +128,6 @@ const RESERVED_CODES = new Set([
 const CATALOG_FILES = new Set([
   "packages/core/src/diagnostics.ts",
   "packages/effect/src/diagnostics.ts",
-  "packages/effect/src/index.ts",
 ]);
 
 /** Non-test `.ts` sources under packages/<pkg>/src, as repo-relative paths. */
@@ -330,7 +329,7 @@ function renderIndex(entries) {
 
 async function loadCatalogs() {
   const core = await import(path.join(repoRoot, "packages", "core", "dist", "index.js"));
-  const effect = await import(path.join(repoRoot, "packages", "effect", "dist", "index.js"));
+  const effect = await import(path.join(repoRoot, "packages", "effect", "dist", "macros.js"));
 
   const entries = [];
   for (const [code, descriptor] of core.DIAGNOSTIC_CATALOG) {

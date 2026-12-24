@@ -41,6 +41,7 @@ import {
   type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type TypeRewriteProvider,
+  isProjectSource,
 } from "@typesugar/core";
 import {
   deriveAdtTypeRewrite,
@@ -53,11 +54,6 @@ import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
 // ---------------------------------------------------------------------------
 // Project sources: @opaque interfaces and @adt type aliases
 // ---------------------------------------------------------------------------
-
-/** A source file the macros would run on: not a `.d.ts`, not an external library. */
-function isProjectSource(sourceFile: ts.SourceFile, program: ts.Program): boolean {
-  return !sourceFile.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sourceFile);
-}
 
 /** Opt-out scopes per file, built once per program. */
 const scopesByProgram = new WeakMap<ts.Program, WeakMap<ts.SourceFile, ResolutionScopeTracker>>();
@@ -104,7 +100,7 @@ const sourceOpaqueProvider: TypeRewriteProvider = {
   name: "@opaque (source)",
   fallback: true,
   mayDeclareIn: (sourceFile, program) =>
-    isProjectSource(sourceFile, program) && sourceFile.text.includes("@opaque"),
+    isProjectSource(program, sourceFile) && sourceFile.text.includes("@opaque"),
   derive(declaration, program) {
     if (!ts.isInterfaceDeclaration(declaration)) return undefined;
     if (!macroWouldRun(declaration, "opaque", program)) return undefined;
@@ -118,7 +114,7 @@ const adtProvider: TypeRewriteProvider = {
   name: "@adt",
   fallback: true,
   mayDeclareIn: (sourceFile, program) =>
-    isProjectSource(sourceFile, program) && sourceFile.text.includes("@adt"),
+    isProjectSource(program, sourceFile) && sourceFile.text.includes("@adt"),
   derive(declaration, program) {
     if (!ts.isTypeAliasDeclaration(declaration)) return undefined;
     if (!macroWouldRun(declaration, "adt", program)) return undefined;
@@ -411,7 +407,7 @@ function collectPackageImports(program: ts.Program): PackageImport[] {
   const out: PackageImport[] = [];
   const checker = program.getTypeChecker();
   for (const sourceFile of program.getSourceFiles()) {
-    if (!isProjectSource(sourceFile, program)) continue;
+    if (!isProjectSource(program, sourceFile)) continue;
     for (const stmt of sourceFile.statements) {
       if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
       const spec = stmt.moduleSpecifier;
