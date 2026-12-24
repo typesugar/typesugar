@@ -47,7 +47,7 @@ register the macro. Register with `globalRegistry.register(macro)` (or
 // Expression macro: fn()
 defineExpressionMacro({ name, module, expand(ctx, callExpr, args) {} });
 
-// Attribute macro: @decorator
+// Attribute macro: /** @name */
 defineAttributeMacro({ name, module, validTargets, expand(ctx, decorator, target, args) {} });
 
 // Derive macro: @derive(Name)

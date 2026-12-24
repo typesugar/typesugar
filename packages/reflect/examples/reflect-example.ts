@@ -20,7 +20,7 @@ console.log("=== Type Reflection Example ===\n");
 
 // --- Define Types ---
 
-@reflect
+/** @reflect */
 interface User {
   id: number;
   name: string;
@@ -29,7 +29,7 @@ interface User {
   roles: string[];
 }
 
-@reflect
+/** @reflect */
 interface Post {
   id: number;
   title: string;
@@ -135,7 +135,7 @@ printFields(validUser, userInfo);
 
 console.log("\n--- Method Reflection ---");
 
-@reflect
+/** @reflect */
 class Calculator {
   add(a: number, b: number): number {
     return a + b;

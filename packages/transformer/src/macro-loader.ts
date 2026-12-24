@@ -16,14 +16,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
 import { isRequiredGuardModule } from "@typesugar/transformer-core";
-import {
-  config,
-  globalRegistry,
-  TS9704,
-  TS9707,
-  type DiagnosticDescriptor,
-  type MacroDefinition,
-} from "@typesugar/core";
+import { globalRegistry, config, TS9707, type MacroDefinition } from "@typesugar/core";
 import { useEngineTypeScript } from "./macro-typescript.js";
 
 const _require = createRequire(import.meta.url);
@@ -150,23 +143,15 @@ export function commonDirectory(files: string[]): string | undefined {
  * project directory claiming `@typesugar/std` must not stand in for the real
  * one.
  */
-const loadedEntries = new Map<string, LoadedEntry>();
-
-/** A macro entry module that was loaded. */
-interface LoadedEntry {
-  /** The macros it registered without a `module`, which only their names identify. */
-  withoutModule: string[];
-  /** The file whose import gets the warning about them: the first that asked, in every build. */
-  reportedIn?: string;
-}
+const loadedEntries = new Set<string>();
 
 /**
  * Package names whose macros are loaded from the package that name resolves
  * to as a dependency (a bare import, or a relative path into node_modules).
  * A later load of the same name is skipped. Project code (see the section
- * comment) is loaded by path and never enters this map.
+ * comment) is loaded by path and never enters this set.
  */
-const loadedPackageNames = new Map<string, LoadedEntry>();
+const loadedPackageNames = new Set<string>();
 
 /**
  * Thrown when the manifest-based discovery scan (PEP-055) finds a package
@@ -562,12 +547,10 @@ function classifyCandidates(candidates: Iterable<BareCandidate>): {
   return { load, blocked, macrosIn, unresolved };
 }
 
-/** What is wrong with a macro package that a file imports. */
+/** A macro package that is imported but whose macros could not be loaded. */
 export interface MacroPackageWarning {
   /** The imported (base) package name. */
   pkg: string;
-  /** TS9704: its macros could not be loaded. TS9707: some don't say their `module`. */
-  descriptor: DiagnosticDescriptor;
   /** Human-readable explanation, naming the package. */
   message: string;
 }
@@ -588,9 +571,7 @@ export interface MacroPackageWarning {
  */
 function loadDiscoveredPackages(
   candidates: BareCandidate[],
-  verbose?: boolean,
-  /** The file that imports them, when it is one file's. */
-  file?: string
+  verbose?: boolean
 ): { loaded: Set<string>; warnings: MacroPackageWarning[]; unapproved?: Error } {
   const { load, blocked, macrosIn, unresolved } = classifyCandidates(candidates);
   const warnings: MacroPackageWarning[] = [];
@@ -598,7 +579,6 @@ function loadDiscoveredPackages(
   for (const { pkg, fromDir } of unresolved) {
     warnings.push({
       pkg,
-      descriptor: TS9704,
       message:
         `macro package '${pkg}' could not be resolved` +
         (fromDir ? ` from ${fromDir}` : "") +
@@ -615,46 +595,23 @@ function loadDiscoveredPackages(
 
   const loaded = new Set<string>();
   for (const [pkg, info] of load) {
-    const result = tryLoadModule(pkg, info.target, verbose, info.req);
-    if ("error" in result) {
-      const { error } = result;
+    const error = tryLoadModule(pkg, info.target, verbose, info.req);
+    if (error === undefined) {
+      loaded.add(pkg);
+    } else {
       warnings.push({
         pkg,
-        descriptor: TS9704,
         message:
           `macro package '${pkg}' declares macros at '${info.target}' but loading it failed: ` +
           `${error}. Its macros will not be expanded` +
           (error.startsWith(PARTIAL_LOAD) ? " (the conflicting ones)." : "."),
       });
-    } else {
-      loaded.add(pkg);
-      if (file !== undefined) warnings.push(...warnWithoutModule(pkg, result, file));
     }
   }
 
   const unapproved =
     blocked.length > 0 ? new UnapprovedMacroPackagesError(blocked, macrosIn) : undefined;
   return { loaded, warnings, unapproved };
-}
-
-/**
- * The warning about the macros of `pkg` that don't say their `module`, in the one file
- * that gets it. In the package's own files too: its author is who can act on it.
- */
-function warnWithoutModule(
-  pkg: string,
-  loaded: LoadedEntry,
-  file: string
-): [MacroPackageWarning] | [] {
-  if (loaded.withoutModule.length === 0) return [];
-  loaded.reportedIn ??= file;
-  if (loaded.reportedIn !== file) return [];
-  const macros = loaded.withoutModule.map((name) => `'${name}'`).join(", ");
-  const message =
-    `macro package '${pkg}' defines ${macros} without a \`module\`, so an import of that name ` +
-    `from any other package is taken for the macro too. Its author can add ` +
-    `\`module: "${pkg}"\` to the definition.`;
-  return [{ pkg, descriptor: TS9707, message }];
 }
 
 /**
@@ -834,13 +791,12 @@ export function loadMacroPackagesFromFile(
     }
   }
 
-  const { fileName } = sourceFile;
-  const { unapproved, warnings } = loadDiscoveredPackages(dependencies, verbose, fileName);
+  const { unapproved, warnings } = loadDiscoveredPackages(dependencies, verbose);
 
   if (unapproved) throw unapproved;
 
   const result = warnings.map((w) => ({ ...w, node: importOf.get(w.pkg)! }));
-  for (const { dir, ...w } of loadProjectMacroPackages(project, verbose, fileName)) {
+  for (const { dir, ...w } of loadProjectMacroPackages(project, verbose)) {
     result.push({ ...w, node: projectImportOf.get(dir)! });
   }
   return result;
@@ -871,7 +827,7 @@ function loadPackage(
   // to the package root (the original behavior).
   for (const req of requires) {
     for (const target of [`${pkg}/macros`, pkg]) {
-      if (!("error" in tryLoadModule(pkg, target, verbose, req))) return true;
+      if (tryLoadModule(pkg, target, verbose, req) === undefined) return true;
     }
   }
   if (verbose) {
@@ -898,8 +854,8 @@ function loadStd(verbose: boolean | undefined, dirs: readonly string[]): void {
 const PARTIAL_LOAD = "some of its macros conflict with registered ones: ";
 
 /**
- * require() `target` and register its macros. `error` says why the module
- * could not be loaded.
+ * require() `target` and register its macros. Returns `undefined` on
+ * success, or the error message when the module could not be loaded.
  */
 function tryLoadModule(
   pkg: string,
@@ -908,15 +864,12 @@ function tryLoadModule(
   req: NodeRequire,
   /** False for project code, loaded by path (see `loadedPackageNames`). */
   byName = true
-): LoadedEntry | { error: string } {
-  const known = byName ? loadedPackageNames.get(pkg) : undefined;
-  if (known) return known;
+): string | undefined {
+  if (byName && loadedPackageNames.has(pkg)) return undefined;
   let failedForReq = failedLoads.get(req);
   if (!failedForReq) failedLoads.set(req, (failedForReq = new Map()));
   const failed = failedForReq.get(target);
-  if (failed !== undefined && !(failed.watch && hasChanged(failed.watch))) {
-    return { error: failed.message };
-  }
+  if (failed !== undefined && !(failed.watch && hasChanged(failed.watch))) return failed.message;
   let entry: string;
   try {
     entry = realPath(req.resolve(target));
@@ -926,20 +879,18 @@ function tryLoadModule(
     // changes.
     const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
     failedForReq.set(target, { message, watch: targetWatch(req, target) });
-    return { error: message };
+    return message;
   }
   try {
-    const earlier = loadedEntries.get(entry);
-    if (earlier) {
-      if (byName) loadedPackageNames.set(pkg, earlier);
-      return earlier;
+    if (loadedEntries.has(entry)) {
+      if (byName) loadedPackageNames.add(pkg);
+      return undefined;
     }
     useEngineTypeScript(entry);
     const registeredBefore = globalRegistry.getAll().length;
     const loaded = req(target);
-    const result: LoadedEntry = { withoutModule: [] };
-    loadedEntries.set(entry, result);
-    if (byName) loadedPackageNames.set(pkg, result);
+    loadedEntries.add(entry);
+    if (byName) loadedPackageNames.add(pkg);
 
     // Convention: __typesugar_macros__ exports an array of MacroDefinition
     // objects that should be registered. This is the preferred pattern for
@@ -963,7 +914,7 @@ function tryLoadModule(
       if (conflicts.length > 0) {
         const message = `${PARTIAL_LOAD}${conflicts.join("; ")}`;
         failedForReq.set(target, { message });
-        return { error: message };
+        return message;
       }
       if (verbose) {
         console.log(
@@ -976,21 +927,35 @@ function tryLoadModule(
       // module scope). The require() above already triggered this.
       console.log(`[typesugar] Loaded macro package: ${target}`);
     }
-    // A labeled block's labels are its syntax module's exports, which it has to name.
-    const names = globalRegistry
-      .getAll()
-      .slice(registeredBefore)
-      .flatMap((m) => (m.module === undefined && m.kind !== "labeled-block" ? [m.name] : []));
-    result.withoutModule = [...new Set(names)];
-    return result;
+    warnWithoutModule(pkg, globalRegistry.getAll().slice(registeredBefore));
+    return undefined;
   } catch (error) {
     // The module threw while loading. The caller decides whether that (or an
     // unresolvable target, above) is worth a warning: a manifest-declared
     // target that fails is (see `loadDiscoveredPackages`).
     const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
     failedForReq.set(target, { message });
-    return { error: message };
+    return message;
   }
+}
+
+/**
+ * Print TS9707 for those of `registered`, by loading `pkg`, that don't say their `module`.
+ *
+ * Printed when the package loads, so once, and not a diagnostic of a file that imports it: that
+ * file can't fix it, and `tsc` fails on any diagnostic.
+ */
+function warnWithoutModule(pkg: string, registered: readonly MacroDefinition[]): void {
+  // A labeled block's labels are its syntax module's exports, which it has to name.
+  const names = registered.flatMap((m) =>
+    m.module === undefined && m.kind !== "labeled-block" ? [`'${m.name}'`] : []
+  );
+  if (names.length === 0) return;
+  // The package that defines a macro may be one that `pkg` loads.
+  const message = TS9707.messageTemplate
+    .replace("{package}", () => pkg)
+    .replace("{macros}", () => [...new Set(names)].join(", "));
+  console.warn(`[typesugar] warning TS${TS9707.code}: ${message}`);
 }
 
 function isMacroDefinition(value: unknown): value is MacroDefinition {
@@ -1191,9 +1156,7 @@ function addProjectImport(
  */
 function loadProjectMacroPackages(
   found: Map<string, ProjectImport>,
-  verbose?: boolean,
-  /** The file that imports them, when it is one file's. */
-  file?: string
+  verbose?: boolean
 ): Array<MacroPackageWarning & { dir: string }> {
   const warnings: Array<MacroPackageWarning & { dir: string }> = [];
   for (const { rel, insideOnly } of found.values()) {
@@ -1202,27 +1165,17 @@ function loadProjectMacroPackages(
       warnings.push({
         pkg: rel.pkg,
         dir: rel.dir,
-        descriptor: TS9704,
         message:
           `macro package '${rel.pkg}' (imported by a relative path, from ${rel.dir}): ` +
           `${resolved.refused}. Its macros will not be expanded.`,
       });
       continue;
     }
-    const result = tryLoadModule(rel.pkg, resolved.entry, verbose, rel.info.req, false);
-    if (!("error" in result)) {
-      if (file !== undefined) {
-        const about = warnWithoutModule(rel.pkg, result, file);
-        warnings.push(...about.map((w) => ({ ...w, dir: rel.dir })));
-      }
-      continue;
-    }
-    if (insideOnly) continue;
-    const { error } = result;
+    const error = tryLoadModule(rel.pkg, resolved.entry, verbose, rel.info.req, false);
+    if (error === undefined || insideOnly) continue;
     warnings.push({
       pkg: rel.pkg,
       dir: rel.dir,
-      descriptor: TS9704,
       message:
         `macro package '${rel.pkg}' (imported by a relative path, from ${rel.dir}) declares ` +
         `macros at '${rel.field}' but loading it failed: ${error}. Its macros will not ` +

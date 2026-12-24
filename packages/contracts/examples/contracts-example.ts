@@ -17,11 +17,13 @@
 /**
  * NOTE: This file demonstrates the INTENDED usage with the typesugar transformer.
  *
- * DECORATORS (@contract, @invariant):
- *   Attribute macros, imported from "@typesugar/contracts" like any macro: the
+ * BLOCKS (requires:, ensures:):
+ *   Active in a file that imports "@typesugar/contracts/syntax".
+ *
+ * DECORATOR (@invariant):
+ *   An attribute macro, imported from "@typesugar/contracts" like any macro: the
  *   transformer recognizes the import (a local function of the same name is
- *   not the macro). @contract is optional in a file that imports
- *   "@typesugar/contracts/syntax", which activates requires:/ensures: blocks.
+ *   not the macro).
  *
  * RUNTIME FUNCTIONS (requires, ensures, old):
  *   These ARE imported and work both with and without the transformer.
@@ -48,7 +50,6 @@ import {
   requires,
   ensures,
   old,
-  contract,
   invariant,
   registerAlgebraicRule,
 } from "@typesugar/contracts";
@@ -81,7 +82,6 @@ class BankAccount {
    * The `amount > 0` precondition is PROVEN at compile time because
    * `amount` has type `Positive`, and the prover knows Positive implies > 0.
    */
-  @contract
   deposit(amount: Positive): void {
     requires: {
       amount > 0; // PROVEN: Positive type fact eliminates this check
@@ -97,7 +97,6 @@ class BankAccount {
    * The `this.balance >= amount` precondition CANNOT be proven because
    * it involves `this` — a runtime value the prover can't reason about.
    */
-  @contract
   withdraw(amount: Positive): void {
     requires: {
       this.balance >= amount; // RUNTIME: involves this.balance
@@ -111,7 +110,6 @@ class BankAccount {
   /**
    * Transfer to another account — combines multiple contracts.
    */
-  @contract
   transfer(to: BankAccount, amount: Positive): void {
     requires: {
       this.balance >= amount;
@@ -326,7 +324,6 @@ class BoundedStack<T> {
    * Precondition: stack not full (RUNTIME check — involves this)
    * Postcondition: size increased by 1
    */
-  @contract
   push(item: T): void {
     requires: {
       this.items.length < this.capacity; // RUNTIME: involves this
@@ -342,7 +339,6 @@ class BoundedStack<T> {
    * Precondition: stack not empty (RUNTIME check)
    * Postcondition: size decreased by 1
    */
-  @contract
   pop(): T {
     requires: {
       this.items.length > 0; // RUNTIME: involves this
@@ -356,7 +352,6 @@ class BoundedStack<T> {
   /**
    * Peek at the top item without removing it.
    */
-  @contract
   peek(): T {
     requires: {
       this.items.length > 0;
@@ -396,7 +391,6 @@ function isSorted(arr: readonly number[]): boolean {
  * IMPORTANT: These conditions CANNOT be proven at compile time because
  * they involve method calls (isSorted, includes). They become runtime checks.
  */
-@contract
 function insertSorted(arr: number[], value: number): number[] {
   requires: {
     isSorted(arr); // RUNTIME: method call
@@ -455,7 +449,6 @@ interface Container {
  * After push(), both obj.items and old(obj.items) point to the same array,
  * so the length comparison is always true!
  */
-@contract
 function appendBroken(obj: Container, value: number): void {
   ensures: {
     // BUG: old(obj.items) is the SAME ARRAY as obj.items after mutation!
@@ -470,7 +463,6 @@ function appendBroken(obj: Container, value: number): void {
  * Primitives are copied by value, so old(obj.items.length) captures
  * the numeric value at function entry.
  */
-@contract
 function appendCorrect(obj: Container, value: number): void {
   ensures: {
     // CORRECT: old() captures the primitive number value
@@ -497,7 +489,6 @@ interface Counter {
   value: number;
 }
 
-@contract
 function increment(counter: Counter): void {
   ensures: {
     counter.value === old(counter.value) + 1; // Works correctly!
@@ -565,7 +556,6 @@ console.log("Non-linear result:", exampleNonLinear(Positive.refine(3), Positive.
  * Preconditions are checked before the async body starts.
  * Postconditions are checked when the promise resolves.
  */
-@contract
 async function fetchData(url: string): Promise<string> {
   requires: {
     url.length > 0; // RUNTIME
@@ -594,7 +584,6 @@ fetchData("https://example.com").then((data) => {
  * However, type facts are only extracted from CONCRETE Refined types,
  * not generic type parameters.
  */
-@contract
 function firstElement<T>(arr: T[]): T {
   requires: {
     arr.length > 0; // RUNTIME: can't prove without knowing array
@@ -602,7 +591,6 @@ function firstElement<T>(arr: T[]): T {
   return arr[0];
 }
 
-@contract
 function lastElement<T>(arr: T[]): T {
   requires: {
     arr.length > 0;
@@ -637,7 +625,6 @@ class BoundedValue {
     // All three invariants are checked here after construction
   }
 
-  @contract
   setValue(newValue: number): void {
     requires: {
       newValue >= this.min;
@@ -647,7 +634,6 @@ class BoundedValue {
     // All three invariants are checked here after the method
   }
 
-  @contract
   clamp(newValue: number): void {
     ensures: {
       this.value >= this.min;

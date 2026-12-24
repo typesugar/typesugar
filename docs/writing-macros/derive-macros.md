@@ -33,14 +33,15 @@ globalRegistry.register(
 );
 ```
 
-Users write `@derive(MyDerive)` with `derive` imported from `typesugar` (or
-`@typesugar/derive`). The JSDoc form, `/** @derive(MyDerive) */`, applies only
+Users write `/** @derive(MyDerive) */`. It applies only
 when the file imports `MyDerive`, or the package your macro names as its
 `module`. Export a `MyDerive` token from your package so users can import it,
 as `@typesugar/effect` does for `EffectSchema` (`export const EffectSchema =
 "EffectSchema"`); it also lets the decorator form's argument resolve. Then say
 so with `exportName: "MyDerive"`: the tag needs that import from then on, and an
-import of something else from your package no longer turns it on.
+import of something else from your package, or `import * as`, no longer turns it on.
+If the export has another name, such as `MyDeriveMacro`, importing that turns the
+tag on too.
 
 The import decides which macro a name in `@derive(...)` means. It may rename
 yours (`import { MyDerive as Mine }`, then `@derive(Mine)`). A `MyDerive` that
@@ -138,9 +139,9 @@ globalRegistry.register(
 Usage:
 
 ```typescript
-import { derive } from "typesugar";
+import type { Printable } from "my-macros";
 
-@derive(Printable)
+/** @derive(Printable) */
 interface User {
   name: string;
   age: number;
@@ -163,7 +164,7 @@ export function printUser(value: User): string {
 ```
 
 Passing `typeInfo.typeParameters` through makes the generated function generic for a
-generic type: `@derive(Printable) interface Box<T> { value: T }` generates
+generic type: `/** @derive(Printable) */ interface Box<T> { value: T }` generates
 `function printBox<T>(value: Box<T>): string`.
 
 ## Handling Different Field Types
@@ -267,10 +268,19 @@ globalRegistry.register(
 ```
 
 ```typescript
-interface Circle { kind: "circle"; radius: number }
-interface Rect { kind: "rect"; w: number; h: number }
+import type { Guards } from "my-macros";
 
-@derive(Guards)
+interface Circle {
+  kind: "circle";
+  radius: number;
+}
+interface Rect {
+  kind: "rect";
+  w: number;
+  h: number;
+}
+
+/** @derive(Guards) */
 type Shape = Circle | Rect;
 
 // Generates isCircle(value: Shape): value is Circle and isRect(value: Shape): value is Rect
@@ -385,9 +395,9 @@ import "../src/macros"; // registers Printable
 it("generates printPoint", () => {
   const result = transformCode(
     `
-    import { derive } from "typesugar";
+    import type { Printable } from "my-macros";
 
-    @derive(Printable)
+    /** @derive(Printable) */
     interface Point { x: number; y: number }
     `,
     { fileName: "test.ts" }

@@ -1619,14 +1619,12 @@ export const effectAttribute = defineAttributeMacro({
 });
 
 /**
- * The effects of `@effect io, "async"`, a tag that reads as a forgotten list:
- * all of its text is names of built-in effects. Otherwise none.
+ * The effects of `@effect io, "async"` or `@effect (io)`, a tag that reads as a
+ * forgotten list: all of its words are names of built-in effects. Otherwise none.
  */
 function effectNamesWithoutList(tag: ts.Decorator, file: ts.SourceFile): string[] {
   const builtIn: readonly string[] = BUILT_IN_EFFECTS;
-  // `*` starts the comment's next line, which the tag runs into.
-  const [, ...words] = file.text.slice(tag.pos, tag.end).split(/[\s,*]+/);
-  const names = words.filter(Boolean).map((word) => word.replace(/^(["'`])(.*)\1$/, "$2"));
+  const [, ...names] = file.text.slice(tag.pos, tag.end).match(/[\p{L}\p{N}_-]+/gu) ?? [];
   return names.every((name) => builtIn.includes(name)) ? names : [];
 }
 

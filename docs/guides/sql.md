@@ -583,7 +583,7 @@ Codec.imap(UserCodec, toDTO, fromDTO);
 Generate `Read`/`Write`/`Codec`/`Meta` instances automatically:
 
 ```typescript
-import { deriveRead, deriveWrite, deriveCodec, Meta } from "@typesugar/sql";
+import { Read, Write, Codec, deriveRead, deriveWrite, deriveCodec, Meta } from "@typesugar/sql";
 
 interface User {
   id: number;
@@ -788,7 +788,7 @@ const program = logAccess(userId).andThen(findUser(userId));
 
 ### Do-Notation
 
-When each step uses the result of the one before, a [`let:` block](./do-notation.md) reads better
+When each step uses the result of the one before, a [`seq:` block](./do-notation.md) reads better
 than nested `flatMap` calls. The package exports the `FlatMap` instance it needs, so the file only
 has to turn the syntax on:
 
@@ -808,7 +808,7 @@ const add = (id: number, n: number) =>
 
 // Move up to `amount`, but no more than the account holds
 const transfer = (from: number, to: number, amount: number): ConnectionIO<number> =>
-  let: {
+  seq: {
     row << balance(from);
     taken << add(from, -Math.min(amount, row!.balance));
     given << add(to, Math.min(amount, row!.balance));

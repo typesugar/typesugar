@@ -43,8 +43,8 @@ function record(code: string) {
   return { exports, tests, imported, done };
 }
 
-function testsOf(source: string) {
-  const { code, errors } = expand(source);
+function testsOf(source: string, fileName?: string) {
+  const { code, errors } = expand(source, fileName);
   expect(errors).toEqual([]);
   return record(code);
 }
@@ -170,6 +170,9 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
       `const it = (s: string) => s.length;`,
       `const it = (n: number, f: () => void) => f();`,
       `const it = (a: string, b: unknown) => a === b;`,
+      `const it = (a: string, b: object) => b;`,
+      `const it = (...all: string[]) => all;`,
+      `const it = (...all: [string, number?]) => all;`,
       `const it: any = (s: string) => s.length;`,
     ]) {
       const { code } = expand(`${other}\n${use}`);
@@ -189,6 +192,71 @@ testCases(t, [cs[0], [0x3], [...cs[0]]]);`);
         [],
       ]);
     }
+  });
+
+  it.each([
+    [
+      "the runner's parameters",
+      `(...args: Parameters<(name: string, fn?: () => void, timeout?: number) => void>) => base(...args)`,
+    ],
+    [
+      "a type parameter for all of them",
+      `<A extends [name: string, fn: () => void]>(...args: A) => base(...args)`,
+    ],
+    ["a rest after the title", `(name: string, ...rest: [() => void]) => base(name, ...rest)`],
+    ["an array of anything", `(...args: any[]) => (base as Function)(...args)`],
+    ["a Function", `(name: string, fn: Function) => base(name, () => fn())`],
+    ["any", `(name: string, fn: any) => base(name, fn)`],
+    ["a type parameter", `<N extends string>(name: N, fn: () => void) => base(name, fn)`],
+    [
+      "one of several lists, as Deno's",
+      `(...args: [options: { name: string }] | [name: string, fn: () => void]) => (base as Function)(...args)`,
+    ],
+  ])("uses an `it` that takes %s", (_name, wrapper) => {
+    const { imported, tests } = testsOf(`import { it as base } from "vitest";
+const it = ${wrapper};\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
+    expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
+  });
+
+  const chosen = (other: string, one = "base") => `import { it as base } from "vitest";
+const it = Date.now() > 0 ? ${one} : ${other};
+function t(a: number) {}\ntestCases(t, [[1]]);`;
+
+  it.each([
+    ["one signature", "(name: string, fn: () => void) => base(name, fn)"],
+    [
+      "overloads",
+      "((name: string, ...rest: unknown[]) => base(name, rest.at(-1) as () => void)) as " +
+        "{ (name: string, o: object, fn: () => void): void; (name: string, fn: () => void): void }",
+    ],
+  ])("uses an `it` that a condition can make one with %s", (_name, other) => {
+    const { imported, tests } = testsOf(chosen(other), RESOLVING);
+    expect([names(imported), names(tests)]).toEqual([["t (case #1: a=1)"], []]);
+  });
+
+  it("leaves alone an `it` that a condition can make one with its options second", () => {
+    const one = "(name: string, fn?: () => void) => base(name, fn)";
+    const other = "(name: string, o?: { timeout?: number }, fn?: () => void) => base(name, fn)";
+    const { imported, tests } = testsOf(chosen(other, one), RESOLVING);
+    expect([names(imported), names(tests)]).toEqual([[], ["t (case #1: a=1)"]]);
+  });
+
+  // Called with a title and a function, such a wrapper would pass without running it.
+  it.each([
+    [
+      "options before the function",
+      `(name: string, options: { timeout: number }, fn: () => void) => base(name, { ...options }, fn)`,
+    ],
+    ["a list before it", `(name: string, tags: string[], fn: () => void) => base(name, fn)`],
+    [
+      "a rest with something before it",
+      `(...args: [name: string, tag: string, fn: () => void]) => base(args[0], args[2])`,
+    ],
+    ["the function first", `(...args: [fn: () => void, name: string]) => base(args[1], args[0])`],
+  ])("leaves alone an `it` that takes %s", (_name, wrapper) => {
+    const { imported, tests } = testsOf(`import { it as base } from "vitest";
+const it = ${wrapper};\nfunction t(a: number) {}\ntestCases(t, [[1]]);`);
+    expect([names(imported), names(tests)]).toEqual([[], ["t (case #1: a=1)"]]);
   });
 
   it("a test function that is named `it` is not the runner", () => {
@@ -239,9 +307,12 @@ testCases(((a: number) => {}) as (b: number) => void, [[1]]);`);
     ["&&", `true && testCases([{ a: 2 }]);`],
     ["a constant", `export const decorate = testCases([{ a: 2 }]);`],
     ["a spread", `const args: [Record<string, unknown>[]] = [[{ a: 2 }]];\ntestCases(...args);`],
-  ])("the test function left out is an error: %s", (_name, source) => {
+    ["only the function", `declare const t: any;\ntestCases(t);`],
+  ])("one of the two left out is an error: %s", (_name, source) => {
     expect(expand(source, RESOLVING).errors).toEqual([
-      expect.stringMatching(/^\[typesugar\] testCases needs the test function: testCases\(test, /),
+      expect.stringMatching(
+        /^\[typesugar\] testCases takes the test function and its cases: testCases\(test, /
+      ),
     ]);
   });
 
@@ -251,7 +322,7 @@ testCases(((a: number) => {}) as (b: number) => void, [[1]]);`);
 @(testCases([{ a: 1 }]))\nfunction u(a: number) {}`,
       RESOLVING
     );
-    expect(errors.filter((e) => e.includes("needs the test function"))).toEqual([]);
+    expect(errors.filter((e) => e.includes("takes the test function"))).toEqual([]);
     expect(runtime.testCases([{ a: 1 }])).toBeTypeOf("function");
   });
 });

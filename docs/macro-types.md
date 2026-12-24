@@ -44,29 +44,31 @@ The transformer:
 
 ## Attribute Macros
 
-Attribute macros use decorators to transform declarations.
+Attribute macros use JSDoc tags to transform declarations.
 
 ### Syntax
 
 ```typescript
-@macroName
-@macroName(config)
+/** @macroName */
+/** @macroName({ option: "literal" }) */
 ```
+
+An argument that isn't a literal needs a decorator (`@macroName(expr)`), on a class or a class member.
 
 ### Examples
 
 ```typescript
-import { derive, Eq, Clone, Debug, Json } from "typesugar";
+import { Eq, Clone, Debug, Json } from "typesugar";
 import { reflect } from "@typesugar/reflect";
 
 // @derive — auto-generate typeclass instances
-@derive(Eq, Clone, Debug, Json)
+/** @derive(Eq, Clone, Debug, Json) */
 class User {
   id: number;
   name: string;
 }
 
-// @reflect — enable type reflection (JSDoc form on interfaces)
+// @reflect — enable type reflection
 /** @reflect */
 interface Config {
   host: string;
@@ -79,11 +81,11 @@ interface Show<A> {
   show(a: A): string;
 }
 
-// @impl (alias @instance) — provide a typeclass instance
+// @impl — provide a typeclass instance
 /** @impl Show<number> */
 const numberShow: Show<number> = { show: String };
 
-// @derive on an interface — JSDoc form
+// @derive on an interface
 /** @derive(Eq, Clone) */
 interface Point {
   x: number;
@@ -91,16 +93,14 @@ interface Point {
 }
 ```
 
-> Interfaces, functions, and type aliases use the **JSDoc form**
-> (`/** @macro */`) above. The decorator form works under TypeSugar too, but
-> plain `tsc` flags it with TS1206 on non-class targets — see
-> [JSDoc vs Decorator Syntax](./guides/jsdoc-vs-decorators.md).
+> TypeScript allows decorators only on classes and their members, and plain `tsc` flags one anywhere
+> else with TS1206 — see [JSDoc Tags and Decorators](./guides/jsdoc-vs-decorators.md).
 
 ### How They Work
 
 The transformer:
 
-1. Finds decorated declarations
+1. Finds tagged declarations
 2. Passes the declaration AST to the macro
 3. The macro returns modified/additional declarations
 4. Replaces the original with the expanded code
@@ -162,10 +162,10 @@ continuation: {
 ### Examples
 
 ```typescript
-import "@typesugar/std/syntax/do"; // activate let:/par: label syntax (PEP-052)
+import "@typesugar/std/syntax/do"; // activate seq:/par: label syntax (PEP-052)
 
-// let:/yield: — monadic do-notation (sequential, dependent)
-const result = let: {
+// seq:/yield: — monadic do-notation (sequential, dependent)
+const result = seq: {
   user << fetchUser(id);
   posts << getPosts(user.id); // Can depend on previous bindings
   first = posts[0]; // Pure map step
@@ -173,7 +173,7 @@ const result = let: {
 yield: ({ user, first });
 
 // Guards filter, for Array / Iterable / AsyncIterable (not Promise)
-const evens = let: {
+const evens = seq: {
   n << [1, 2, 3, 4];
   if (n % 2 === 0) {
   }
@@ -191,14 +191,14 @@ yield: ({ user, config, posts });
 
 // Inside an expression
 render(
-  let: {
+  seq: {
     n << [1, 2];
   }
   yield: { n * 10 }
 );
 ```
 
-### Syntax in `let:` Blocks
+### Syntax in `seq:` Blocks
 
 | Syntax                    | Description                                        | Output                                     |
 | ------------------------- | -------------------------------------------------- | ------------------------------------------ |
@@ -219,11 +219,11 @@ render(
 
 The transformer:
 
-1. Finds labeled statements with registered labels (`let:`, `par:`)
+1. Finds labeled statements with registered labels (`seq:`, `par:`)
 2. Parses the block contents (bindings, guards, pure maps)
 3. Validates constraints (e.g., independence for `par:`)
 4. Transforms into standard JavaScript:
-   - `let:` → `flatMap`/`map` chains
+   - `seq:` → `flatMap`/`map` chains
    - `par:` → `Promise.all` for Promises, `.map().ap()` for other types
 
 ## Derive Macros
@@ -233,7 +233,7 @@ Derive macros are a special case of attribute macros that generate implementatio
 ### Syntax
 
 ```typescript
-@derive(Trait1, Trait2, ...)
+/** @derive(Trait1, Trait2, ...) */
 ```
 
 ### Available Derives
@@ -258,14 +258,14 @@ companion only in files that import the syntax marker (`@typesugar/std/syntax/eq
 ### Example
 
 ```typescript
-import { derive, Eq, Ord, Clone, Debug, Json } from "typesugar";
+import { Eq, Ord, Clone, Debug, Json } from "typesugar";
 import "@typesugar/std/syntax/eq";
 import "@typesugar/std/syntax/ord";
 import "@typesugar/std/syntax/clone";
 import "@typesugar/std/syntax/debug";
 import "@typesugar/std/syntax/json";
 
-@derive(Eq, Ord, Clone, Debug, Json)
+/** @derive(Eq, Ord, Clone, Debug, Json) */
 class Config {
   host: string = "localhost";
   port: number = 8080;

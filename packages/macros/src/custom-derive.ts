@@ -11,13 +11,19 @@
  * ```typescript
  * import { defineCustomDerive } from "typesugar";
  *
- * defineCustomDerive("ToString", (ctx, info) => {
- *   const factory = ctx.factory;
- *   // Build a toString function via AST factory
- *   return [factory.createFunctionDeclaration(...)];
- * });
+ * defineCustomDerive(
+ *   "ToString",
+ *   (ctx, info) => {
+ *     const factory = ctx.factory;
+ *     // Build a toString function via AST factory
+ *     return [factory.createFunctionDeclaration(...)];
+ *   },
+ *   { module: "my-macros" } // the package that exports it
+ * );
  *
  * // Usage:
+ * import { ToString } from "my-macros";
+ *
  * @derive(ToString)
  * interface Point { x: number; y: number; }
  * ```
@@ -135,11 +141,15 @@ export type AstDeriveCallback = (
  *
  * @example
  * ```typescript
- * defineCustomDerive("Printable", (ctx, info) => {
- *   const factory = ctx.factory;
- *   // Build AST statements using factory.create*
- *   return [factory.createExpressionStatement(...)];
- * });
+ * defineCustomDerive(
+ *   "Printable",
+ *   (ctx, info) => {
+ *     const factory = ctx.factory;
+ *     // Build AST statements using factory.create*
+ *     return [factory.createExpressionStatement(...)];
+ *   },
+ *   { module: "my-macros" }
+ * );
  * ```
  */
 export function defineCustomDerive(
@@ -242,11 +252,15 @@ export function defineCustomDeriveAst(
  *
  * @example
  * ```typescript
- * defineFieldDerive("Getter", (ctx, typeName, field) => {
- *   const factory = ctx.factory;
- *   // Build getter function via AST
- *   return [factory.createFunctionDeclaration(...)];
- * });
+ * defineFieldDerive(
+ *   "Getter",
+ *   (ctx, typeName, field) => {
+ *     const factory = ctx.factory;
+ *     // Build getter function via AST
+ *     return [factory.createFunctionDeclaration(...)];
+ *   },
+ *   { module: "my-macros" }
+ * );
  * ```
  */
 export function defineFieldDerive(
@@ -292,12 +306,16 @@ export function defineFieldDerive(
  *
  * @example
  * ```typescript
- * defineTypeFunctionDerive("Validate", (ctx, info) => ({
- *   functionName: `validate${info.name}`,
- *   params: [{ name: "value", type: "unknown" }],
- *   returnType: `value is ${info.name}`,
- *   body: [/* AST statements for the function body *\/],
- * }));
+ * defineTypeFunctionDerive(
+ *   "Validate",
+ *   (ctx, info) => ({
+ *     functionName: `validate${info.name}`,
+ *     params: [{ name: "value", type: "unknown" }],
+ *     returnType: `value is ${info.name}`,
+ *     body: [/* AST statements for the function body *\/],
+ *   }),
+ *   { module: "my-macros" }
+ * );
  * ```
  */
 export function defineTypeFunctionDerive(

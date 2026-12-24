@@ -1689,13 +1689,13 @@ export const TS9707: DiagnosticDescriptor = {
   severity: "warning",
   category: DiagnosticCategory.ImportResolution,
   messageTemplate:
-    "macro package '{package}' defines {macros} without a `module`, so an import of that name from any other package is taken for the macro too",
+    "macro package '{package}' registers {macros} without a `module`, so an import of that name from any package is taken for the macro. The definition should name the package that exports it",
   explanation: `A file's imports decide what its names mean. A macro definition without a \`module\`
 doesn't say which import it belongs to, so typesugar can match it only by its name: in a
 file that imports another package's function of that name, the macro runs instead.
 
-The definition is in the macro package, so its author fixes it, with the package that
-exports the macro's name:
+The definition is in the macro package or in one that it loads, so its author fixes it,
+with the package that exports the macro's name:
 
   export const myMacro = defineExpressionMacro({
     name: "myMacro",
@@ -1703,9 +1703,13 @@ exports the macro's name:
     expand(ctx, call, args) { ... },
   });
 
-If the name is exported under another name, say that too: \`exportName\`.
+If the name is exported under another name, say that too: \`exportName\`. The definers with
+arguments of their own take the module last: \`defineSyntaxMacro(name, options, "my-macros")\`,
+\`defineRewrite(name, pattern, expand, "my-macros")\` and
+\`defineCustomDerive(name, callback, { module: "my-macros" })\`.
 
-The warning is on one import of the package: the first that the build comes to.`,
+The warning is printed once, when the package loads. It belongs to no file, and doesn't
+fail a build.`,
   seeAlso: "https://typesugar.org/errors/TS9707",
 };
 

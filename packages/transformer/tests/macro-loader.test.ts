@@ -2,13 +2,13 @@
  * Tests for manifest-based macro-package discovery (PEP-055 Phase A).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createRequire } from "module";
 import * as ts from "typescript";
-import { config, globalRegistry, TS9707 } from "@typesugar/core";
+import { config, globalRegistry } from "@typesugar/core";
 import {
   classifyManifestPackages,
   loadMacroPackages,
@@ -321,50 +321,57 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
   });
 
   describe("a macro that doesn't say its module", () => {
-    const pkg = "@typesugar/fixture-idd";
-    const warned = (file: string, imported = pkg) =>
-      loadMacroPackagesFromFile(
-        ts.createSourceFile(
-          path.join(tmpDir, file),
-          `import "${imported}";`,
-          ts.ScriptTarget.Latest,
-          true
-        )
-      );
-    const write = (nodeModules: string, macros: Array<Record<string, string>>) =>
+    const nameless = (name: string, kind = "expression") => ({ kind, name, description: name });
+    /** What loading `macros` prints, for two files that import their package. */
+    function printed(imported: string, dir: string, pkg: string, files: Record<string, string>) {
       writeFixturePackage(
-        nodeModules,
+        dir,
         pkg,
         { typesugar: { macros: "./macros" } },
-        { "macros.js": macrosJs(macros), "index.js": "" }
+        { "index.js": "", ...files }
       );
-    const nameless = (name: string, kind = "expression") => ({ kind, name, description: name });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const returned = ["a.ts", "b.ts"].flatMap((name) => {
+          const file = path.join(tmpDir, name);
+          const text = `import "${imported}";`;
+          return loadMacroPackagesFromFile(
+            ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+          );
+        });
+        // Not a diagnostic of the file: `tsc` would fail.
+        expect(returned).toEqual([]);
+        return warn.mock.calls.map(([message]) => String(message));
+      } finally {
+        warn.mockRestore();
+      }
+    }
 
-    it("is reported with the others of its package, in the first file that imports it", () => {
-      write(path.join(tmpDir, "node_modules"), [
+    it("is printed once with the others of its package, and expands", () => {
+      const pkg = "@typesugar/fixture-idd";
+      const macros = [
         nameless("noModuleA"),
         { ...nameless("hasModule"), module: pkg },
+        nameless("$'"),
         nameless("noModuleB"),
         nameless("noModuleB", "derive"),
         { ...nameless("onlyLabels", "labeled-block"), label: "idd", syntaxModule: `${pkg}/syntax` },
+      ];
+      const files = { "macros.js": macrosJs(macros) };
+      expect(printed(pkg, path.join(tmpDir, "node_modules"), pkg, files)).toEqual([
+        expect.stringContaining(
+          `warning TS9707: macro package '${pkg}' registers 'noModuleA', '$'', 'noModuleB' without a \`module\``
+        ),
       ]);
-      const [warning, ...others] = warned("a.ts");
-      expect(others).toEqual([]);
-      expect(warning).toMatchObject({ pkg, descriptor: TS9707 });
-      expect(warning.message).toContain(
-        `'${pkg}' defines 'noModuleA', 'noModuleB' without a \`module\``
-      );
-      expect(warning.message).toContain(`\`module: "${pkg}"\``);
       expect(globalRegistry.getExpression("noModuleA")).toBeDefined();
-      expect(warned("b.ts")).toEqual([]);
-      // In every build of a watch, and always there.
-      expect(warned("a.ts")).toHaveLength(1);
     });
 
-    it("is reported in the package's own files, whose author can fix it", () => {
-      write(tmpDir, [nameless("noModuleOwn")]);
-      expect(warned("example.ts", `./${pkg}/index.js`)).toMatchObject([{ descriptor: TS9707 }]);
-      expect(warned("example.ts", `./${pkg}/index.js`)).toHaveLength(1);
+    it("is printed where the package is the project's own, whose author can fix it", () => {
+      const pkg = "@typesugar/fixture-ide";
+      const files = { "macros.js": macrosJs([nameless("noModuleOwn")]) };
+      expect(printed(`./${pkg}/index.js`, tmpDir, pkg, files)).toEqual([
+        expect.stringContaining("'noModuleOwn'"),
+      ]);
     });
   });
 

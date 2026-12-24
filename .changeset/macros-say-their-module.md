@@ -6,7 +6,7 @@
 "@typesugar/testing": patch
 ---
 
-A macro package whose macros don't say their `module` now gives a warning (TS9707). Without one, a macro is known only by its name, so it also ran for a function of that name imported from another package. The fix is in the macro's definition:
+typesugar now prints a warning (TS9707) when it loads a macro package whose macros don't say their `module`. Without one, a macro is known only by its name, so it also ran for a function of that name imported from another package. The fix is in the macro's definition:
 
 ```ts
 defineExpressionMacro({
@@ -16,6 +16,6 @@ defineExpressionMacro({
 });
 ```
 
-The warning is on one import of the package, not on every file's. The macros still expand.
+The warning is printed once for each package. The macros still expand, and the build doesn't fail.
 
-The derives `Generic`, `Arbitrary`, `Read`, `Write`, `Codec` and `Meta` had no `module` and now do. They also say their `exportName`. On a derive this now means that a `/** @derive(Name) */` tag needs `Name` imported: an import of something else from the package doesn't turn the tag on. A derive that says no `exportName` works as before.
+The derives `Generic`, `Arbitrary`, `Read`, `Write`, `Codec` and `Meta` had no `module` and now do. They also say their `exportName`. On a derive this now means that a `/** @derive(Name) */` tag needs `Name`, or that export, imported by its name: an import of something else from the package, or `import * as`, doesn't turn the tag on. A derive that says no `exportName` works as before.

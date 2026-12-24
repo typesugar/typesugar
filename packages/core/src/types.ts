@@ -306,7 +306,7 @@ export interface MacroDefinitionBase {
    * Defaults to `name` if not specified.
    * Useful when the macro name differs from the export name. On a derive macro
    * it also says that there is such an export: a `@derive(Name)` tag then needs
-   * `Name` imported, and not only something from the package.
+   * `Name` or that export imported, and not only something from the package.
    */
   exportName?: string;
 

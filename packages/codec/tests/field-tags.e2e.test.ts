@@ -285,6 +285,7 @@ export class User {
       /^new Date\(\)$/,
     ],
     ["no parentheses", "/** @since 2 */\na?: string;", /Write @since\(2\)/, /^@since 2/],
+    ["no parentheses, before **/", "/** @since 2 **/\na?: string;", /@since\(2\)/, /^@since 2/],
     [
       "no parentheses, before a description",
       "/**\n * @since 2\n * The address.\n */\na?: string;",
@@ -400,6 +401,8 @@ describe("the version of @codec", () => {
     ["/** @codec 3 - the user */", /Write @codec\(3\)/],
     ["/** @codec 1.5 */", /Write the version in parentheses/],
     ["/**\n * @codec 3\n * The user.\n */", /Write @codec\(3\)/],
+    ["/** @codec 3 **/", /Write @codec\(3\)/],
+    [`/** @codec {format: "utf8", version: 3} */`, /Write @codec\(3\)/],
     ["/** @codec (V) */", /Write the version in parentheses, .* such as @codec\(1\)/],
     [`/** @codec {format: "json"} */`, /Write the version in parentheses, .* such as @codec\(1\)/],
     ["/** @codec {version: 3} */", /Write @codec\(3\)/],

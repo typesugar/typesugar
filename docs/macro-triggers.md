@@ -9,11 +9,11 @@ The transformer recognizes several distinct trigger patterns:
 | Pattern             | AST Node Type              | Example                   | Registration                                    |
 | ------------------- | -------------------------- | ------------------------- | ----------------------------------------------- |
 | Expression Macro    | `CallExpression`           | `comptime(() => ...)`     | `defineExpressionMacro()`                       |
-| Attribute Macro     | `Decorator`                | `@typeclass`              | `defineAttributeMacro()`                        |
-| Derive Macro        | `Decorator`                | `@derive(Eq, Clone)`      | Transformer-owned (see `expandDeriveDecorator`) |
+| Attribute Macro     | JSDoc tag, or `Decorator`  | `/** @typeclass */`       | `defineAttributeMacro()`                        |
+| Derive Macro        | JSDoc tag                  | `/** @derive(Eq) */`      | Transformer-owned (see `expandDeriveDecorator`) |
 | Tagged Template     | `TaggedTemplateExpression` | `` sql`SELECT ...` ``     | `defineTaggedTemplateMacro()`                   |
 | Type Macro          | `TypeReference`            | `Add<3, 4>`               | `defineTypeMacro()`                             |
-| Labeled Block       | `LabeledStatement`         | `let: { x << Some(1) }`   | `defineLabeledBlockMacro()`                     |
+| Labeled Block       | `LabeledStatement`         | `seq: { x << Some(1) }`   | `defineLabeledBlockMacro()`                     |
 | HKT Syntax          | `TypeParameter`            | `F<A>`                    | Auto-detected                                   |
 | Extension Method    | `CallExpression`           | `x.show()`                | Auto via `@impl`                                |
 | Operator Overload   | `BinaryExpression`         | `a + b`                   | Via `@op` JSDoc on typeclass methods            |
@@ -70,32 +70,28 @@ defineExpressionMacro({
 
 ---
 
-## 2. Attribute (Decorator) Macros
+## 2. Attribute Macros
 
-**Trigger:** Decorator syntax `@macroName` or `@macroName(...)`
+**Trigger:** a JSDoc tag, `/** @macroName */` or `/** @macroName(...) */` with literal arguments. A decorator, `@macroName(expr)`, takes any argument, on a class or a class member
 
 **Valid Targets:** Classes, functions, methods, properties, getters, setters
 
 ```typescript
-@typeclass
+/** @typeclass */
 interface Show<A> {
   show(a: A): string;
 }
 
 // Operator overloading via @op JSDoc on typeclass methods
 
-// A const takes the JSDoc trigger: TypeScript has no decorators on variables.
 /** @impl Show<Point> */
 const showPoint: Show<Point> = {
   show: (p) => `(${p.x}, ${p.y})`,
 };
 ```
 
-> On interfaces, functions, and type aliases the equivalent JSDoc trigger
-> (`/** @typeclass */`) is preferred — plain `tsc` flags the decorator form with
-> TS1206 (TypeSugar suppresses it). On a `const` only the JSDoc trigger works
-> (`/** @impl Show<Point> */`). See
-> [JSDoc vs Decorator Syntax](./guides/jsdoc-vs-decorators.md).
+> A tag type-checks under plain `tsc` on any declaration; a decorator outside a class gets TS1206 there
+> (TypeSugar suppresses it). See [JSDoc Tags and Decorators](./guides/jsdoc-vs-decorators.md).
 
 **Registration:**
 
@@ -105,9 +101,9 @@ defineAttributeMacro({
   module: "typesugar",
   validTargets: ["interface"],
   expand(ctx, decorator, target, args) {
-    // decorator is the Decorator node
+    // decorator is the Decorator node, or one made from the tag
     // target is the declaration being decorated
-    // args are the decorator's arguments, or a JSDoc tag's with `takesTagArguments`
+    // args are the tag's literals (with `takesTagArguments`), or the decorator's arguments
     return [target, ...generatedStatements];
   },
 });
@@ -119,16 +115,16 @@ defineAttributeMacro({
 
 ## 3. Derive Macros
 
-**Trigger:** `@derive(Name1, Name2, ...)` decorator syntax
+**Trigger:** a `/** @derive(Name1, Name2, ...) */` JSDoc tag
 
-The `@derive` decorator is a unified handler that routes each argument to the appropriate strategy:
+`@derive` is a unified handler that routes each argument to the appropriate strategy:
 
 1. **Registered derive macro** — code-gen derives like `Eq`, `Clone`, `TypeGuard`
 2. **Built-in typeclass derivation** — `Show`, `Ord`, `Hash`, `Semigroup`, `Monoid`
 3. **Typeclass derive macro** — custom `{Name}TC` macros
 
 ```typescript
-@derive(Eq, Clone, Show, TypeGuard)
+/** @derive(Eq, Clone, Show, TypeGuard) */
 interface User {
   id: number;
   name: string;
@@ -152,7 +148,7 @@ defineDeriveMacro({
 });
 ```
 
-**Transformer Location:** `expandDeriveDecorator()` in `packages/transformer-core/src/macro-helpers.ts` (handled directly by the transformer; `@deriving` is a deprecated alias for `@derive`)
+**Transformer Location:** `expandDeriveDecorator()` in `packages/transformer-core/src/macro-helpers.ts` (handled directly by the transformer)
 
 ---
 
@@ -232,7 +228,7 @@ This pattern enables Scala/Haskell-style do-notation for monadic code:
 
 ```typescript
 // Do-notation for Option/Result/Promise
-let: {
+seq: {
   x << Some(1);
   y << Some(2);
 }
@@ -243,7 +239,7 @@ yield: {
 // Compiles to: Some(1).flatMap(x => Some(2).map(y => x + y))
 ```
 
-The macro consumes both the main labeled block (`let:`) and any following continuation blocks (`yield:`).
+The macro consumes both the main labeled block (`seq:`) and any following continuation blocks (`yield:`).
 
 A labeled-block macro can instead be attached to a `switch` (`statement: "switch"`). The
 `match:` statement form of pattern matching is one:
@@ -269,246 +265,31 @@ exhaustiveness check (TS9226). See [Pattern Matching → Statement form](./guide
 
 ```typescript
 import "@typesugar/std/syntax/do"; // all of the module's labels, under their own names
-import { let as doLet } from "@typesugar/std/syntax/do"; // one label, renamed: `doLet: { ... }`
+import { seq as step } from "@typesugar/std/syntax/do"; // one label, renamed: `step: { ... }`
 import { requires as pre } from "@typesugar/contracts/syntax";
 ```
 
-- A side-effect import of a syntax module (`@typesugar/std/syntax/do` for `let:`/`seq:`/`par:`/`all:`, `@typesugar/std/syntax/match` for `match:`, `@typesugar/contracts/syntax` for `requires:`/`ensures:`/`assert:`) brings in all of its labels under their own names. Label syntax is used as a set, and `let` cannot be imported under its own name (`import { let }` is a syntax error in a module).
+- A side-effect import of a syntax module (`@typesugar/std/syntax/do` for `seq:`/`par:`, `@typesugar/std/syntax/match` for `match:`, `@typesugar/contracts/syntax` for `requires:`/`ensures:`/`assert:`) brings in all of its labels under their own names. Label syntax is used as a set.
 - A named import brings in one label under the name the file gives it. It beats a side-effect import of the same label.
 - Continuation labels (`yield:`, `pure:`, `return:`) belong to their main label and are not imported.
 - A label is identified by the export it resolves to, re-exports followed: `@typesugar/effect/syntax/do` re-exports std's labels, so they are the same labels.
 - Two packages may offer the same label. They conflict only in a file that imports both under one name, or where one's label is the other's continuation; that is an error in that file (TS9227), and the label is left unexpanded.
 - Without an import the label is plain JavaScript, and the transformer warns (TS9224) naming the import to add. Ordinary loop labels never warn: a label is a candidate only on the statement its macro expects (a block, or a switch for `match:`).
-- The transformer removes label-only named imports from its output, and TypeScript's "declared but never read" (TS6133) on them is suppressed. A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the side-effect import is removed too (`syntax/match` does; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
-- The same holds in expression position (`const f = (x) => go: { ... } yield: { ... }` with `let` imported as `go`).
-
-**Registration:**
-
-```typescript
-defineExpressionMacro({
-  name: "comptime",
-  module: "typesugar",
-  expand(ctx, callExpr, args) {
-    // callExpr is the full CallExpression node
-    // args are the arguments to the call
-    return ctx.parseExpression("42"); // inline result
-  },
-});
-```
-
-**Transformer Location:** `tryExpandExpressionMacro()` in `packages/transformer-core/src/transformer.ts`
-
----
-
-## 2. Attribute (Decorator) Macros
-
-**Trigger:** Decorator syntax `@macroName` or `@macroName(...)`
-
-**Valid Targets:** Classes, functions, methods, properties, getters, setters
-
-```typescript
-@typeclass
-interface Show<A> {
-  show(a: A): string;
-}
-
-// Operator overloading via @op JSDoc on typeclass methods
-
-// A const takes the JSDoc trigger: TypeScript has no decorators on variables.
-/** @impl Show<Point> */
-const showPoint: Show<Point> = {
-  show: (p) => `(${p.x}, ${p.y})`,
-};
-```
-
-> On interfaces, functions, and type aliases the equivalent JSDoc trigger
-> (`/** @typeclass */`) is preferred — plain `tsc` flags the decorator form with
-> TS1206 (TypeSugar suppresses it). On a `const` only the JSDoc trigger works
-> (`/** @impl Show<Point> */`). See
-> [JSDoc vs Decorator Syntax](./guides/jsdoc-vs-decorators.md).
-
-**Registration:**
-
-```typescript
-defineAttributeMacro({
-  name: "typeclass",
-  module: "typesugar",
-  validTargets: ["interface"],
-  expand(ctx, decorator, target, args) {
-    // decorator is the Decorator node
-    // target is the declaration being decorated
-    // args are the decorator's arguments, or a JSDoc tag's with `takesTagArguments`
-    return [target, ...generatedStatements];
-  },
-});
-```
-
-**Transformer Location:** `tryExpandAttributeMacros()` (decorators) in `packages/transformer-core/src/transformer.ts` and `tryExpandJSDocMacros()` (JSDoc tags) in `macro-helpers.ts`, both through `expandAttributeSources()` in `attribute-dispatch.ts`
-
----
-
-## 3. Derive Macros
-
-**Trigger:** `@derive(Name1, Name2, ...)` decorator syntax
-
-The `@derive` decorator is a unified handler that routes each argument to the appropriate strategy:
-
-1. **Registered derive macro** — code-gen derives like `Eq`, `Clone`, `TypeGuard`
-2. **Built-in typeclass derivation** — `Show`, `Ord`, `Hash`, `Semigroup`, `Monoid`
-3. **Typeclass derive macro** — custom `{Name}TC` macros
-
-```typescript
-@derive(Eq, Clone, Show, TypeGuard)
-interface User {
-  id: number;
-  name: string;
-}
-// Generates: equals(), clone(), show(), isUser() functions
-```
-
-**Registration:**
-
-Built-in derives (Eq, Ord, Show, Clone, etc.) are registered via `registerTypeclassMacros()` in `packages/macros/src/typeclass.ts`. Custom derives use `defineDeriveMacro()` from `@typesugar/core`:
-
-```typescript
-defineDeriveMacro({
-  name: "TypeGuard",
-  module: "my-macros",
-  expand(ctx, target, typeInfo) {
-    // typeInfo contains: name, fields, kind, variants (for sum types), etc.
-    const code = `export function is${typeInfo.name}(x: unknown): x is ${typeInfo.name} { ... }`;
-    return ctx.parseStatements(code);
-  },
-});
-```
-
-**Transformer Location:** `expandDeriveDecorator()` in `packages/transformer-core/src/macro-helpers.ts` (handled directly by the transformer; `@deriving` is a deprecated alias for `@derive`)
-
----
-
-## 4. Tagged Template Macros
-
-**Trigger:** Tagged template literal syntax `` tag`...` ``
-
-```typescript
-const query = sql`SELECT * FROM users WHERE id = ${userId}`;
-// Compiles to: { text: "SELECT * FROM users WHERE id = $1", values: [userId] }
-
-const msg = fmt`Hello, ${name}!`;
-// Compiles to: "Hello, " + name + "!"
-```
-
-**Registration:**
-
-```typescript
-defineTaggedTemplateMacro({
-  name: "sql",
-  module: "typesugar/sql",
-  expand(ctx, node) {
-    // node is TaggedTemplateExpression
-    // Access template parts via node.template
-    return ctx.parseExpression(`{ text: "...", values: [...] }`);
-  },
-  validate(ctx, node) {
-    // Optional: return false to abort expansion with error
-    return true;
-  },
-});
-```
-
-**Transformer Location:** `tryExpandTaggedTemplate()` in `packages/transformer-core/src/rewriting.ts`
-
----
-
-## 5. Type Macros
-
-**Trigger:** Type reference syntax `MacroType<...>` in type positions
-
-```typescript
-// Compile-time arithmetic
-type Result = Add<3, 4>; // → 7
-
-// Compile-time string manipulation
-type Joined = Concat<"Hello", "World">; // → "HelloWorld"
-```
-
-**Registration:**
-
-```typescript
-defineTypeMacro({
-  name: "Add",
-  module: "typesugar",
-  expand(ctx, typeRef, args) {
-    // typeRef is TypeReferenceNode
-    // args are the type arguments
-    const a = /* evaluate type arg 0 */;
-    const b = /* evaluate type arg 1 */;
-    return ctx.factory.createLiteralTypeNode(
-      ctx.factory.createNumericLiteral(a + b)
-    );
-  },
-});
-```
-
-**Transformer Location:** `tryExpandTypeMacro()` in `packages/transformer-core/src/rewriting.ts`
-
----
-
-## 6. Labeled Block Macros
-
-**Trigger:** Labeled statement syntax `label: { ... }` with optional continuation labels
-
-This pattern enables Scala/Haskell-style do-notation for monadic code:
-
-```typescript
-// Do-notation for Option/Result/Promise
-let: {
-  x << Some(1);
-  y << Some(2);
-}
-yield: {
-  x + y;
-}
-
-// Compiles to: Some(1).flatMap(x => Some(2).map(y => x + y))
-```
-
-The macro consumes both the main labeled block (`let:`) and any following continuation blocks (`yield:`).
-
-A labeled-block macro can instead be attached to a `switch` (`statement: "switch"`). The
-`match:` statement form of pattern matching is one:
-
-```typescript
-import "@typesugar/std/syntax/match";
-
-match: switch (geom) {
-  case { type: "Point", coordinates: [x, y] }:
-    draw(x, y);
-    break;
-  case { type: "LineString", coordinates }:
-    for (const c of coordinates) draw(c[0], c[1]);
-    break;
-}
-// Compiles to: switch (geom.type) { case "Point": { const [x, y] = geom.coordinates; ... } ... }
-```
-
-With only literal cases the output is the switch itself, label removed (kept when a case uses `break match;`); the macro adds the
-exhaustiveness check (TS9226). See [Pattern Matching → Statement form](./guides/pattern-matching.md#statement-form-match-switch).
-
-**Activation:** a label is an imported name. A side-effect import of a syntax module brings in all its labels under their own names — `import "@typesugar/std/syntax/do";` for the `let:`/`seq:`/`par:`/`all:` comprehensions, `import "@typesugar/std/syntax/match";` for `match:` switches, `import "@typesugar/contracts/syntax";` for the `requires:`/`ensures:`/`assert:` contract trigger labels. A named import brings in one label, renamed if you like: `import { let as doLet } from "@typesugar/std/syntax/do";`, then `doLet: { ... }`. A named import beats a side-effect one; two side-effect imports that offer the same label conflict in that file (TS9227). Without the import the label is left as plain JavaScript and the transformer warns (TS9224) with a hint naming the `syntaxModule` import to add. Ordinary loop labels that collide with a macro label produce no warning (a label is a candidate only on the statement its macro expects: a block, or a switch for `match:`). A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the transformer removes that side-effect import from its output (`syntax/match` and `syntax/do` do; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
+- The transformer removes label-only named imports from its output, and TypeScript's "declared but never read" (TS6133) on them is suppressed. A macro whose `syntaxModule` has nothing the expanded code needs at load time sets `erasableSyntaxModule: true`, and the side-effect import is removed too (`syntax/match` and `syntax/do` do; an instance the expansion calls, such as `flatMapIterable`, is imported by name, and that import stays).
+- The same holds in expression position (`const f = (x) => go: { ... } yield: { ... }` with `seq` imported as `go`).
 
 **Registration:**
 
 ```typescript
 defineLabeledBlockMacro({
-  name: "let",
-  label: "let",
+  name: "seq",
+  label: "seq",
   continuationLabels: ["yield", "pure"],
-  // The module exporting the labels (`export { letLabel as let }`); a label's
+  // The module exporting the labels (`export { seqLabel as seq }`); a label's
   // identity is (this module's package, label name). Required for a label macro.
   syntaxModule: "@typesugar/std/syntax/do",
   expand(ctx, mainBlock, continuation) {
-    // mainBlock is the `let: { ... }` LabeledStatement
+    // mainBlock is the `seq: { ... }` LabeledStatement
     // continuation is the optional `yield: { ... }` LabeledStatement
     // Parse the bindings from mainBlock, build the monadic chain
     return ctx.parseStatements(`Some(1).flatMap(x => ...)`);
@@ -516,7 +297,7 @@ defineLabeledBlockMacro({
 });
 ```
 
-**Values:** a macro that defines `expandExpression` (returning an expression) instead of `expand` also works as a value: `const r = let: { ... }`, `return let: { ... }`, an arrow body and `export default`. See [Labeled Block Macros → Returning a value](./writing-macros/labeled-block-macros.md#returning-a-value).
+**Values:** a macro that defines `expandExpression` (returning an expression) instead of `expand` also works as a value: `const r = seq: { ... }`, `return seq: { ... }`, an arrow body and `export default`. See [Labeled Block Macros → Returning a value](./writing-macros/labeled-block-macros.md#returning-a-value).
 
 **Transformer Location:** `visitStatementContainer()` in `packages/transformer-core/src/transformer.ts`; values: `packages/transformer/src/label-expression-gate.ts` and `packages/transformer-core/src/label-value.ts`
 
@@ -551,14 +332,17 @@ Applying a type parameter to a type argument (`F<A>`) signals "F is a type const
 **Trigger:** Method call on a type where the method doesn't exist natively but is provided by a typeclass, in a file that has activated that typeclass's method syntax
 
 ```typescript
-import { derive, Show } from "typesugar";
+import type { Show } from "typesugar";
 import "@typesugar/std/syntax/show"; // activate Show method syntax (PEP-052); enough on its own
 
-@derive(Show)
-interface Point { x: number; y: number; }
+/** @derive(Show) */
+interface Point {
+  x: number;
+  y: number;
+}
 
 const p: Point = { x: 1, y: 2 };
-p.show();  // Method doesn't exist on Point!
+p.show(); // Method doesn't exist on Point!
 
 // Transformer rewrites to the resolved instance (here the derived companion):
 Point.Show.show(p); // "Point(x = 1, y = 2)"
@@ -570,7 +354,7 @@ This enables Scala 3-style implicit extension methods. When the transformer sees
 
 - Method syntax for the typeclass is active in the file: import its `@syntax-methods` marker module (`@typesugar/std/syntax/eq`, `…/clone`, `…/json`, `…/show`, …) or declare the typeclass in the same file. Without it the call is left alone and fails at runtime.
 - For a typeclass from a package other than `@typesugar/std`, the typeclass itself must also be imported (a type-only import is enough).
-- The type has an instance in scope (`@derive`, an explicit `@impl`/`@instance`, or a `derived<TC<T>>()` const). Instances are never ambient.
+- The type has an instance in scope (`@derive`, an explicit `@impl`, or a `derived<TC<T>>()` const). Instances are never ambient.
 - The method is declared in the typeclass.
 
 **Transformer Location:** `tryRewriteExtensionMethod()` in `packages/transformer-core/src/rewriting.ts`
@@ -667,7 +451,7 @@ When the transformer sees a call where an argument resolves to a registered inst
 
 **Requirements:**
 
-- The instance must be registered via `@impl`/`@instance` with method implementations
+- The instance must be registered via `@impl` with method implementations
 - The instance's and the function's source must be visible to the compiler. An
   instance imported from a published package's compiled `.d.ts` (for example
   `optionFunctor` from `@typesugar/fp`'s dist) has no body to inline, so the call is

@@ -48,8 +48,11 @@ describe("appliedDeriveTagNames: a derive that a package registers", () => {
   const derive = { module: "tag-names-pkg", expand: () => [] };
   globalRegistry.register(defineDeriveMacro({ ...derive, name: "Plain" }));
   globalRegistry.register(defineDeriveMacro({ ...derive, name: "Token", exportName: "Token" }));
+  globalRegistry.register(
+    defineDeriveMacro({ ...derive, name: "Shape", exportName: "ShapeDerive" })
+  );
   const applied = (imports: string) =>
-    appliedDeriveTagNames(tagOf(`/** @derive(Plain, Token) */`, imports));
+    appliedDeriveTagNames(tagOf(`/** @derive(Plain, Token, Shape) */`, imports));
 
   it("applies where the file imports the package, unless it says that it has an export", () => {
     expect(applied(`import { other } from "tag-names-pkg";`)).toEqual(["Plain"]);
@@ -59,6 +62,15 @@ describe("appliedDeriveTagNames: a derive that a package registers", () => {
   it("applies where the file imports it by name", () => {
     expect(applied(`import type { Token } from "tag-names-pkg";`)).toEqual(["Plain", "Token"]);
     expect(applied(`import { Token } from "./barrel.js";`)).toEqual(["Token"]);
+  });
+
+  it("applies where the file imports it by the name it is exported under", () => {
+    expect(applied(`import { ShapeDerive } from "tag-names-pkg";`)).toEqual(["Plain", "Shape"]);
+    expect(applied(`import { ShapeDerive as S } from "tag-names-pkg/sub";`)).toEqual([
+      "Plain",
+      "Shape",
+    ]);
+    expect(applied(`import { ShapeDerive } from "other-pkg";`)).toEqual([]);
   });
 
   it("doesn't apply in a file that imports neither", () => {
