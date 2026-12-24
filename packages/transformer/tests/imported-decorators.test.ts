@@ -383,8 +383,9 @@ describe("a name in @derive", () => {
   for (const name of ["Stamp", "Eq"]) globalRegistry.register(derive(name));
   globalRegistry.register(derive("After", ["Stamp"]));
   globalRegistry.register(derive("Seal", undefined, "SealDerive"));
+  globalRegistry.register(derive("WaxTC"));
   const stamps = {
-    "stamps.d.ts": ["Stamp", "Eq", "After", "Seal", "SealDerive"]
+    "stamps.d.ts": ["Stamp", "Eq", "After", "Seal", "SealDerive", "Wax"]
       .map((n) => `export interface ${n}<A> { a: A }`)
       .join("\n"),
   };
@@ -458,10 +459,29 @@ describe("a name in @derive", () => {
       });
       expect(errors).toEqual([
         expect.stringMatching(
-          /^\[typesugar\] Unknown derive: 'Stamp'\. .* There is a derive macro 'Stamp' in @acme\/stamps, .* write `import type \{ Stamp \} from "@acme\/stamps"`\.$/
+          /^\[typesugar\] Unknown derive: 'Stamp'\. .* There is a derive macro 'Stamp' in @acme\/stamps, .* write `import type \{ Stamp as StampDerive \} from "@acme\/stamps"` and `@derive\(StampDerive\)`\.$/
         ),
       ]);
       expect(code).not.toContain("AStamp");
+    }
+  });
+
+  it.each([
+    ["Stamp", "", "Stamp", "AStamp"],
+    ["Stamp", "interface Stamp<A> { mine: A }", "Stamp as StampDerive", "AStamp"],
+    ["Seal", "", "SealDerive", "ASeal"],
+    ["Seal", "interface Seal<A> { mine: A }", "SealDerive", "ASeal"],
+    ["Wax", "", "Wax", "AWaxTC"],
+    ["Wax", "interface Wax<A> { mine: A }", "Wax as WaxDerive", "AWaxTC"],
+  ])("is the macro after what the error says is written: %s, %s", (name, own, imported, made) => {
+    for (const form of forms) {
+      const { errors } = expand({ "a.ts": `${own}\n${form(name)}` });
+      expect(errors).toHaveLength(1);
+      const [, line, use] = /write `([^`]*)` and `@derive\((\w+)\)`\.$/.exec(errors[0]!)!;
+      expect(line).toBe(`import type { ${imported} } from "@acme/stamps"`);
+      const fixed = expand({ "a.ts": `${line};\n${own}\n${form(use!)}` });
+      expect(fixed.errors).toEqual([]);
+      expect(fixed.code).toContain(`${made} = "@acme/stamps"`);
     }
   });
 

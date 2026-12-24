@@ -275,7 +275,7 @@ describe("Derive argument dependency sorting", () => {
     });
 
     const code = `
-import type { Eq, Ord } from "typesugar";
+import type { Eq, Ord } from "test-macros";
 @derive(Ord, Eq)
 interface Val { n: number; }
     `.trim();
@@ -310,7 +310,7 @@ interface Val { n: number; }
     });
 
     const code = `
-import type { Monoid, Semigroup } from "typesugar";
+import type { Monoid, Semigroup } from "test-macros";
 @derive(Monoid, Semigroup)
 interface Accum { total: number; }
     `.trim();

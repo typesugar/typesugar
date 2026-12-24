@@ -982,7 +982,7 @@ export function expandDeriveDecorator(
     // 4. Nothing found — provide import suggestions
     const suggestions = getSuggestionsForSymbol(deriveName);
     const suggestionMsg = formatSuggestionsMessage(suggestions);
-    const elsewhere = derivesNamed(deriveName);
+    const elsewhere = derivesNamed(deriveName, topLevelNames(ctx.sourceFile));
     const why = typeclass
       ? `'${deriveName}' is a typeclass of ${typeclassKeyOf(typeclass)?.module ?? "an unknown module"} ` +
         `with no derivation registered for it (a derivation applies to a typeclass by ` +
@@ -1005,10 +1005,11 @@ export function expandDeriveDecorator(
 
 /**
  * The packages that have a derive macro `name`, for a file whose `name` isn't
- * one of theirs, and the import to write. Undefined when there are none.
+ * one of theirs, and what to write to use it. Undefined when there are none.
+ * `bound` has the names that the file already gives a meaning.
  */
-function derivesNamed(name: string): string | undefined {
-  const imports = new Map<string, string>();
+function derivesNamed(name: string, bound: ReadonlySet<string>): string | undefined {
+  const uses = new Map<string, string>();
   for (const [suffix, macros] of [
     ["", globalRegistry.getCandidates(name, "derive")],
     ["TC", globalRegistry.getCandidates(`${name}TC`, "derive")],
@@ -1016,13 +1017,18 @@ function derivesNamed(name: string): string | undefined {
     for (const { module, exportName } of macros) {
       if (!module) continue;
       const exported = suffix || !exportName ? name : exportName;
-      imports.set(module, `\`import type { ${exported} } from "${module}"\``);
+      const free = bound.has(exported) ? `${exported}Derive` : exported;
+      const specifier = free === exported ? exported : `${exported} as ${free}`;
+      uses.set(
+        module,
+        `\`import type { ${specifier} } from "${module}"\` and \`@derive(${free})\``
+      );
     }
   }
-  if (imports.size === 0) return undefined;
+  if (uses.size === 0) return undefined;
   return (
-    `There is a derive macro '${name}' in ${[...imports.keys()].join(" and ")}, but this file ` +
-    `doesn't import it from there. To use it, write ${[...imports.values()].join(" or ")}.`
+    `There is a derive macro '${name}' in ${[...uses.keys()].join(" and ")}, but this file ` +
+    `doesn't import it from there. To use it, write ${[...uses.values()].join(", or ")}.`
   );
 }
 
