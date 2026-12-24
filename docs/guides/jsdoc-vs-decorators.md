@@ -34,7 +34,9 @@ The transformer reads both through the same dispatcher, with the same
 A declaration can have both, `/** @derive(Eq) */` above `@invariant(...)`. Its
 macros run once each, the tags' first unless `expandAfter` says otherwise. A tag
 of a macro that the declaration also has as a decorator is documentation:
-`/** @reflect so that the form can list its fields */` above `@reflect`.
+`/** @reflect so that the form can list its fields */` above `@reflect`. The
+exception is `@codec`: a type has one, as a tag or as a decorator, and a second
+is an error.
 
 A `@derive` tag needs what it derives imported. The import is what
 marks the tag as TypeSugar's: a `/** @derive(Eq) */` in a file that neither

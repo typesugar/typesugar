@@ -456,6 +456,8 @@ export const testCasesAttribute = defineAttributeMacro({
   description: "Expand a single test function into multiple parameterized test cases",
   validTargets: ["function"] as AttributeTarget[],
   form: "retired",
+  // Each case is a copy of the body, with the checks of its `requires:` block.
+  expandAfter: ["contract"],
 
   expand(
     ctx: MacroContext,

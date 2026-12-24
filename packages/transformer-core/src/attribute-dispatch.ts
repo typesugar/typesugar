@@ -154,6 +154,8 @@ export function expandAttributeSources(
 
     if (
       !macro ||
+      // Another macro replaced the function: its block is no longer the target's.
+      (source === block && !ts.isFunctionLike(current)) ||
       isMacroOptedOut(ctx.sourceFile, source.optOutAt, macro) ||
       hooks.isFailed?.(source) ||
       (hooks.accepts && !hooks.accepts(source, macro, current))
