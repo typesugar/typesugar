@@ -8,7 +8,7 @@ import * as os from "os";
 import * as path from "path";
 import { createRequire } from "module";
 import * as ts from "typescript";
-import { config, globalRegistry } from "@typesugar/core";
+import { config, globalRegistry, TS9707 } from "@typesugar/core";
 import {
   classifyManifestPackages,
   loadMacroPackages,
@@ -318,6 +318,54 @@ describe("macro identity across packages (PEP-060 item 8)", () => {
     for (const pkg of ["@typesugar/fixture-ida", "@typesugar/fixture-idb"]) {
       expect(globalRegistry.getByModuleExport(pkg, "pep060Shared", "expression")?.module).toBe(pkg);
     }
+  });
+
+  describe("a macro that doesn't say its module", () => {
+    const pkg = "@typesugar/fixture-idd";
+    const warned = (file: string, imported = pkg) =>
+      loadMacroPackagesFromFile(
+        ts.createSourceFile(
+          path.join(tmpDir, file),
+          `import "${imported}";`,
+          ts.ScriptTarget.Latest,
+          true
+        )
+      );
+    const write = (nodeModules: string, macros: Array<Record<string, string>>) =>
+      writeFixturePackage(
+        nodeModules,
+        pkg,
+        { typesugar: { macros: "./macros" } },
+        { "macros.js": macrosJs(macros), "index.js": "" }
+      );
+    const nameless = (name: string, kind = "expression") => ({ kind, name, description: name });
+
+    it("is reported with the others of its package, in the first file that imports it", () => {
+      write(path.join(tmpDir, "node_modules"), [
+        nameless("noModuleA"),
+        { ...nameless("hasModule"), module: pkg },
+        nameless("noModuleB"),
+        nameless("noModuleB", "derive"),
+        { ...nameless("onlyLabels", "labeled-block"), label: "idd", syntaxModule: `${pkg}/syntax` },
+      ]);
+      const [warning, ...others] = warned("a.ts");
+      expect(others).toEqual([]);
+      expect(warning).toMatchObject({ pkg, descriptor: TS9707 });
+      expect(warning.message).toContain(
+        `'${pkg}' defines 'noModuleA', 'noModuleB' without a \`module\``
+      );
+      expect(warning.message).toContain(`\`module: "${pkg}"\``);
+      expect(globalRegistry.getExpression("noModuleA")).toBeDefined();
+      expect(warned("b.ts")).toEqual([]);
+      // In every build of a watch, and always there.
+      expect(warned("a.ts")).toHaveLength(1);
+    });
+
+    it("is reported in the package's own files, whose author can fix it", () => {
+      write(tmpDir, [nameless("noModuleOwn")]);
+      expect(warned("example.ts", `./${pkg}/index.js`)).toMatchObject([{ descriptor: TS9707 }]);
+      expect(warned("example.ts", `./${pkg}/index.js`)).toHaveLength(1);
+    });
   });
 
   it("a genuine conflict is reported, and the package's later macros still register", () => {

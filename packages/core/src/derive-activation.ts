@@ -6,10 +6,10 @@
  * form is a comment; it applies to a derivable `X` only when the file binds
  * `X` itself — an import of it (named, default or `import X = require(...)`,
  * type-only included) or a top-level declaration of it — or, for a derive
- * macro that has no export to import, when the file imports the package that
- * registers the macro. So another tool's `@derive` tag, or one in a file that
- * asked typesugar for nothing, is left alone (PEP-052: "derivables are
- * imported too").
+ * macro that says a `module` and no `exportName`, when the file imports that
+ * module: such a macro may have no export to import. So another tool's
+ * `@derive` tag, or one in a file that asked typesugar for nothing, is left
+ * alone (PEP-052: "derivables are imported too").
  *
  * Every reader of the tag goes through {@link appliedDeriveTagNames} — the
  * derive's expansion, instance scanning, operator/method sugar, the derive
@@ -73,11 +73,13 @@ export function fileImportsModule(sourceFile: ts.SourceFile, moduleName: string)
 export function isJSDocDeriveActive(sourceFile: ts.SourceFile, name: string): boolean {
   if (sourceFile.isDeclarationFile) return true;
   if (boundNames(sourceFile).has(name)) return true;
-  // A derive macro with no export to import: its package's import. A
-  // side-effect-free registry read (no ambiguity warning for a probe).
+  // A derive macro that doesn't say it has an export: its package's import.
+  // A side-effect-free registry read (no ambiguity warning for a probe).
   for (const macroName of [name, `${name}TC`]) {
     for (const macro of globalRegistry.getCandidates(macroName, "derive")) {
-      if (macro.module && fileImportsModule(sourceFile, macro.module)) return true;
+      if (macro.module && macro.exportName === undefined) {
+        if (fileImportsModule(sourceFile, macro.module)) return true;
+      }
     }
   }
   return false;

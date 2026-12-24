@@ -171,29 +171,31 @@ import {
 } from "@typesugar/core";
 
 // Expression macro: myMacro(...)
-globalRegistry.register(defineExpressionMacro({ name: "myMacro", expand(ctx, callExpr, args) { ... } }));
+globalRegistry.register(defineExpressionMacro({ name: "myMacro", module: "my-macros", expand(ctx, callExpr, args) { ... } }));
 
 // Attribute macro: @myMacro (validTargets is required)
-globalRegistry.register(defineAttributeMacro({ name: "myMacro", validTargets: ["class"], expand(ctx, decorator, target, args) { ... } }));
+globalRegistry.register(defineAttributeMacro({ name: "myMacro", module: "my-macros", validTargets: ["class"], expand(ctx, decorator, target, args) { ... } }));
 
 // Derive macro: @derive(MyDerive)
-globalRegistry.register(defineDeriveMacro({ name: "MyDerive", expand(ctx, target, typeInfo) { ... } }));
+globalRegistry.register(defineDeriveMacro({ name: "MyDerive", module: "my-macros", expand(ctx, target, typeInfo) { ... } }));
 
 // Tagged template: tag`...`
-globalRegistry.register(defineTaggedTemplateMacro({ name: "tag", expand(ctx, node) { ... } }));
+globalRegistry.register(defineTaggedTemplateMacro({ name: "tag", module: "my-macros", expand(ctx, node) { ... } }));
 
 // Type macro: MyType<T>
-globalRegistry.register(defineTypeMacro({ name: "MyType", expand(ctx, typeRef, args) { ... } }));
+globalRegistry.register(defineTypeMacro({ name: "MyType", module: "my-macros", expand(ctx, typeRef, args) { ... } }));
 
 // Labeled block: label: { ... }
 globalRegistry.register(defineLabeledBlockMacro({ name: "myBlock", label: "label", expand(ctx, mainBlock, continuation) { ... } }));
 ```
 
-Common optional fields on every definition:
+Common fields on every definition:
 
-- `module` / `exportName`: import scoping. With `module` set, the macro only expands when
-  the user imports its placeholder from that module (or from a barrel that re-exports it).
-  Without it, any call with a matching name expands. Set it for anything you publish.
+- `module` / `exportName`: the package that exports the macro's placeholder, and the name it
+  exports it by when that isn't `name`. The macro expands only where the user imports the
+  placeholder from that package (or from a barrel that re-exports it). Without a `module` it
+  expands for that name from any package, so the build warns about it
+  ([TS9707](../errors/TS9707.md)).
 - `expandAfter`: names of macros that must expand first on the same declaration.
 - `description`: shown in tooling.
 

@@ -71,6 +71,7 @@ A tag that uppercases static strings at compile time:
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "upper",
+    module: "my-macro-package",
     expand(ctx, node) {
       const template = node.template;
 
@@ -105,6 +106,7 @@ Parameterized SQL-style queries:
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "query",
+    module: "my-macro-package",
     expand(ctx, node) {
       const f = ctx.factory;
       const template = node.template;
@@ -151,6 +153,7 @@ Validate templates at build time:
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "pattern",
+    module: "my-macro-package",
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {
@@ -188,6 +191,7 @@ tag<Type>`template`;
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "typed",
+    module: "my-macro-package",
     expand(ctx, node) {
       const typeArg = node.typeArguments?.[0];
       const typeText = typeArg ? typeArg.getText(ctx.sourceFile) : "unknown";
@@ -207,6 +211,7 @@ Generate typed objects:
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "config",
+    module: "my-macro-package",
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {
@@ -241,6 +246,7 @@ globalRegistry.register(
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "verbatim",
+    module: "my-macro-package",
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {
@@ -290,6 +296,7 @@ function jsonToAst(ctx: MacroContext, value: unknown): ts.Expression {
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "json",
+    module: "my-macro-package",
     expand(ctx, node) {
       const template = node.template;
       if (!ts.isNoSubstitutionTemplateLiteral(template)) {

@@ -51,7 +51,7 @@ defineExpressionMacro({ name, module, expand(ctx, callExpr, args) {} });
 defineAttributeMacro({ name, module, validTargets, expand(ctx, decorator, target, args) {} });
 
 // Derive macro: @derive(Name)
-defineDeriveMacro({ name, expand(ctx, target, typeInfo) {} });
+defineDeriveMacro({ name, module, expand(ctx, target, typeInfo) {} });
 
 // Tagged template: tag`...`
 defineTaggedTemplateMacro({ name, module, expand(ctx, node) {} });

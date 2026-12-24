@@ -277,14 +277,13 @@ export const genericDerive = defineAttributeMacro({
  * `@derive(Generic)` — the same expansion as the `@Generic` attribute, but
  * reachable through `@derive(...)`, which dispatches to
  * `globalRegistry.getDerive(name)` (an attribute macro alone made
- * `@derive(Generic)` report "Unknown derive").
- *
- * Deliberately has no `module`: the registry's module-scoped index keys on
- * `module + name`, and this must not displace the `@Generic` attribute macro
- * registered under the same name.
+ * `@derive(Generic)` report "Unknown derive"). The two don't clash: a macro's
+ * identity includes its kind.
  */
 export const genericDeriveMacro = defineDeriveMacro({
   name: "Generic",
+  module: "typesugar",
+  exportName: "Generic",
   description: "Derive Generic instance for structural programming",
   expand(
     ctx: MacroContext,
