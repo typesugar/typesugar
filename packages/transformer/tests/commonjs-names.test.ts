@@ -177,6 +177,22 @@ export const result = summon<Eq<T>>().equals({ a: { n: 1 } }, { a: { n: 1 } });`
       true,
     ],
     [
+      "an import and an exported instance, each beside a namespace of types with its name",
+      `${EQ}import { eqBig, type Big } from "./lib.js";
+namespace eqBig { export type Key = "a"; }
+interface T { a: number }
+/** @impl Eq<T> */
+export const eqT: Eq<T> = {
+  equals: (x: T, y: T) => { const a = x.a; return a === y.a; },
+  notEquals: (x: T, y: T) => { const a = x.a; return a !== y.a; },
+} as Eq<T>;
+export namespace eqT { export type Key = "a"; }
+const b: Big = { a: 1, tags: [] };
+const keys: [eqBig.Key, eqT.Key] = ["a", "a"];
+export const result = [summon<Eq<Big>>().equals(b, b), summon<Eq<T>>().equals({ a: 1 }, { a: 2 }), keys];`,
+      [true, false, ["a", "a"]],
+    ],
+    [
       "an extension in an enum's initializer",
       `import { price, triple } from "./lib.js";
 const two = 2;

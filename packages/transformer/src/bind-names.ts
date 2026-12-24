@@ -36,6 +36,8 @@ const internal = ts as unknown as {
   getEmitFlags(node: ts.Node): ts.EmitFlags;
   /** One of `factory.createUniqueName`: printed as `path_1`, its text is `path`. */
   isGeneratedIdentifier(node: ts.Node): boolean;
+  /** 0 for a namespace that holds only types. */
+  getModuleInstanceState(node: ts.ModuleDeclaration): number;
 };
 
 /** The last `before` step of a JavaScript emit: nothing after it may add a name. */
@@ -347,6 +349,13 @@ function isNamedDeclaration(
     ts.isFunctionDeclaration(s) ||
     ts.isClassDeclaration(s) ||
     ts.isEnumDeclaration(s) ||
-    ts.isModuleDeclaration(s)
+    (ts.isModuleDeclaration(s) && !holdsOnlyTypes(s))
   );
+}
+
+/** Such a namespace isn't in the output, and can have the name of a value beside it. */
+function holdsOnlyTypes(s: ts.ModuleDeclaration): boolean {
+  // Asked of the source's node, as the emit does: it sets the parents in a rebuilt one.
+  const node = ts.getParseTreeNode(s, ts.isModuleDeclaration);
+  return node !== undefined && internal.getModuleInstanceState(node) === 0;
 }
