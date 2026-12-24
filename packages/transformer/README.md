@@ -135,9 +135,6 @@ The transformer includes a CLI for direct usage:
 # Build TypeScript files with macro expansion
 npx typesugar build
 
-# Build with disk cache (faster incremental builds)
-npx typesugar build --cache
-
 # Type-check the expanded program instead of the source
 npx typesugar build --check=expanded
 
@@ -162,15 +159,14 @@ npx typesugar run src/script.ts --cache
 
 ### CLI Options
 
-| Option                  | Description                                                                                |
-| ----------------------- | ------------------------------------------------------------------------------------------ |
-| `--cache [dir]`         | Enable disk cache for faster rebuilds (default: `.typesugar-cache/transforms`) [build/run] |
-| `--no-cache`            | Disable disk cache                                                                         |
-| `--check=expanded`      | Type-check the expanded program; errors reported where written [build/check/watch]         |
-| `--strict`              | Alias of `--check=expanded`                                                                |
-| `--emit-expanded <dir>` | Also write every source file's expanded text, as type-checked [build/check]                |
-| `--verbose`, `-v`       | Enable verbose logging                                                                     |
-| `--project`, `-p`       | Path to tsconfig.json                                                                      |
+| Option                  | Description                                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------------------------- |
+| `--cache [dir]`         | Keep transformed files on disk for the next run (default: `.typesugar-cache/transforms`) [run] |
+| `--check=expanded`      | Type-check the expanded program; errors reported where written [build/check/watch]             |
+| `--strict`              | Alias of `--check=expanded`                                                                    |
+| `--emit-expanded <dir>` | Also write every source file's expanded text, as type-checked [build/check]                    |
+| `--verbose`, `-v`       | Enable verbose logging                                                                         |
+| `--project`, `-p`       | Path to tsconfig.json                                                                          |
 
 See [Performance Architecture](../../docs/PERFORMANCE.md) for details on caching and optimization.
 

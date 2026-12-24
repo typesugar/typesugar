@@ -366,7 +366,7 @@ Give every workspace package the same version of each typesugar package:
 ### Slow builds
 
 1. Use Turborepo or Nx for task caching
-2. Enable the disk cache: `typesugar build --cache`
+2. In a package that a bundler builds, turn on the plugin's `diskCache`
 
 ### IDE issues
 

@@ -88,20 +88,20 @@ The fallback DJB2 hash is automatically used if xxhash isn't initialized.
 
 ### Enabling Disk Cache
 
-**CLI:**
+The disk cache (L3) saves work where files are transformed one at a time: in the bundler plugins, the
+pipeline API and `typesugar run`. `typesugar build`, `check` and `watch` don't use it. They
+type-check the whole program, and that takes most of their time, whether the macros' output is on
+disk or not. Use `typesugar watch` while you work, and Turborepo or Nx to skip the packages that
+didn't change.
+
+**`typesugar run`:**
 
 ```bash
 # Enable with default path (.typesugar-cache/transforms/)
-typesugar build --cache
+typesugar run examples/showcase.ts --cache
 
 # Enable with custom path
-typesugar build --cache /tmp/typesugar-cache
-
-# Disable explicitly
-typesugar build --no-cache
-
-# Also works for `run` - useful when iterating on a script
-typesugar run examples/showcase.ts --cache
+typesugar run examples/showcase.ts --cache /tmp/typesugar-cache
 ```
 
 **Vite (unplugin):**
@@ -144,7 +144,7 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 }
 ```
 
-> **ts-patch limitations:** ts-patch supports `cacheDir` for macro expansion caching. However, full transform caching (`diskCache`) and strict mode require the CLI or unplugin.
+> **ts-patch limitations:** ts-patch supports `cacheDir` for macro expansion caching. However, full transform caching (`diskCache`) requires unplugin, and strict mode the CLI or unplugin.
 >
 > This is because `tsc` type-checks the _original_ source before transformation. To type-check _expanded_ output, use:
 >
@@ -333,7 +333,7 @@ export default defineConfig({
 ```yaml
 # .github/workflows/ci.yml
 - name: Build with strict mode
-  run: typesugar build --strict --cache
+  run: typesugar build --strict
 
 - name: Run tests
   run: pnpm test
@@ -354,8 +354,7 @@ export default defineConfig({
 ### Production Build
 
 ```bash
-# Full clean build with strict checking
-rm -rf .typesugar-cache
+# Build with strict checking
 typesugar build --strict
 ```
 
@@ -386,10 +385,10 @@ The watch mode:
 
 ### Profiling Tips
 
-1. **Large projects**: Enable disk cache to avoid cold start penalty
+1. **Large projects**: Enable `diskCache` in the bundler plugin to avoid cold start penalty
 2. **Many small files**: Factory reuse gives biggest wins
 3. **Complex macros**: Expansion cache amortizes macro cost
-4. **CI pipelines**: Cache `.typesugar-cache/` between runs
+4. **CI pipelines**: Cache `.typesugar-cache/` between runs, if the bundler plugin has `diskCache` on
 
 ## Troubleshooting
 
@@ -398,12 +397,12 @@ The watch mode:
 The first build is slower because:
 
 - xxhash-wasm needs initialization
-- Disk cache is empty
+- Disk cache is empty (with `diskCache`)
 - No `oldProgram` to reuse
 
 Solutions:
 
-- Pre-warm with `typesugar check`
+- Turn on `diskCache` in the bundler plugin
 - Restore CI cache from previous run
 
 ### Cache Invalidation Issues
@@ -413,27 +412,20 @@ If the cache seems stale:
 ```bash
 # Clear all caches
 rm -rf .typesugar-cache
-
-# Rebuild
-typesugar build --cache
 ```
 
 ### Memory Usage
 
-For very large projects, consider:
-
-- Reducing `maxCacheSize` option (default: 1000)
-- Using `--no-cache` for one-off builds
+For very large projects, consider reducing the `maxCacheSize` option (default: 1000).
 
 ### Debugging Cache Behavior
 
 ```bash
-# Verbose logging shows cache hits/misses
-typesugar build --cache --verbose
+# Verbose logging shows the files that came from the disk cache
+typesugar run src/app.ts --cache --verbose
 
 # Output includes:
 # [typesugar] Disk cache hit for src/app.ts
-# [typesugar] Transform cache miss for src/changed.ts
 ```
 
 ---
