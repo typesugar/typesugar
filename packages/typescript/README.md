@@ -9,7 +9,7 @@ TypeScript 6 with it, and a project can use another version as its own `typescri
 name `typescript`, and it forwards to core's:
 
 ```json
-"dependencies": { "typescript": "npm:@typesugar/typescript@1.0.0" }
+"dependencies": { "typescript": "npm:@typesugar/typescript@0.5.0" }
 ```
 
 So there is one compiler, however many typesugar packages a project has. If each of them depended on
