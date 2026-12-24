@@ -47,11 +47,14 @@ const fix = async () => JSON.parse((await cli("fix", "--code", "TS9232", "--json
 const run = async () => JSON.parse((await cli("run", "src/main.ts")).stdout);
 
 /** What the scanner that keeps retired forms out of the docs, which has lists of its own, finds. */
-const scanned = () =>
-  scan(
+const scanned = () => {
+  // `typesugar run` keeps a cache there too.
+  const files = fs.readdirSync(path.join(dir, "src")).filter((f) => f.endsWith(".ts"));
+  return scan(
     dir,
-    fs.readdirSync(path.join(dir, "src")).map((f) => path.join("src", f))
+    files.map((f) => path.join("src", f))
   );
+};
 
 /** Each file with the retired names in it: a warning for a name comes once per file. */
 const names = (found: Array<{ file: string; form: string }>) => {
