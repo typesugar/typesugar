@@ -194,21 +194,21 @@ const TAGS_WITH_TEXT: ReadonlySet<string> = new Set([
  * The macro tags that run nothing where they are, and why. They are reported,
  * since they may be meant: above the last comment, each that does something in
  * it; later on a line, one with its arguments (`a @pure function` is prose).
- * Only in a file that imports a macro package: `@instance` and `@extension`
- * are words of other tools too.
+ * A built-in tag only in a file that imports a macro package: `@instance` and
+ * `@extension` are words of other tools too.
  */
 function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
   const file = sourceFileOf(node);
   const tags = ts.getJSDocTags(node);
   const above = tagsOfEarlierComments(node);
-  if (!file || tags.length + above.length === 0 || !importsMacroModule(file)) return [];
+  if (!file || tags.length + above.length === 0) return [];
   const isType =
     ts.isInterfaceDeclaration(node) ||
     ts.isClassDeclaration(node) ||
     ts.isTypeAliasDeclaration(node);
   const hasList = (tag: ts.JSDocTag): boolean => file.text[tag.tagName.end] === "(";
   const textBeside = (tag: ts.JSDocTag): string =>
-    /^[^\r\n]*?(?=\s*(?:\*\/|[\r\n]|$))/.exec(file.text.slice(tag.tagName.end))![0].trim();
+    /^[^\r\n]*?(?=\s*(?:\*+\/|[\r\n]|$))/.exec(file.text.slice(tag.tagName.end))![0].trim();
   // As a decorator is written: `pure`, `cfgAttr("debug")`, `impl Eq<Point>`.
   const written = (tag: ts.JSDocTag): string => {
     const name = tag.tagName.text;
@@ -238,7 +238,8 @@ function ignoredTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
 
   const mayBeMeant = (tag: ts.JSDocTag, isAbove: boolean): boolean => {
     const name = jsDocTagMacroName(tag, node);
-    if (name === undefined) return false;
+    // Any other tag has a name only where the file imports its macro's package.
+    if (!name || (JSDOC_MACRO_TAGS.has(name) && !importsMacroModule(file))) return false;
     if (isDeriveName(name)) {
       const names = deriveTagNames(tag);
       if (
@@ -728,6 +729,7 @@ export function parseJSDocMacroArgs(
 
   const trimmed = comment?.trim() ?? "";
 
+  // A tag whose text is read here belongs in TAGS_WITH_TEXT too.
   switch (macroName) {
     case "typeclass":
       if (!trimmed) return [];

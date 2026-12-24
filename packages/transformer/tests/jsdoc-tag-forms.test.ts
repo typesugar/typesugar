@@ -335,6 +335,7 @@ describe("a macro's tag with arguments after other text on its line", () => {
       ["/** @typeclass */", "export interface Size<A> { size(a: A): number }", "@typeclass"],
       ["/** @impl Show<{ x: number }> */", IMPL, "@impl"],
       ["/** @tailrec */", F, "@tailrec"],
+      ["/** @tailrec **/", F, "@tailrec"],
       ["/** @tailrec(yes) */", F, "@tailrec(...)"],
       ["/** @pure */", F, "@pure"],
       ["/** @pure */", "method", "@pure"],
@@ -420,6 +421,15 @@ describe("a macro's tag with arguments after other text on its line", () => {
     ])("but is one for a tag with %s", (_, source) => {
       expect(warnings(`${SUGAR}${TYPES}${EQ}${source}`)).toHaveLength(1);
     });
+  });
+
+  it.each(["tagged-macros", "tagged-macros/methods"])("also with only %s imported", (module) => {
+    for (const comment of ['/** @tagged("t") */\n/** It runs. */', '/** Runs. @tagged("t") */']) {
+      const source = (from: string) =>
+        `import "${from}";\nexport class C {\n${comment}\nf() {} }\n`;
+      expect(warnings(source(module))).toEqual([expect.stringMatching(/^warning @tagged\("t"\)/)]);
+      expect(warnings(source("other-macros"))).toEqual([]);
+    }
   });
 
   it("is documentation in a file that doesn't import the macro", () => {

@@ -90,7 +90,7 @@ have been meant gives a warning there:
 These never give a warning:
 
 - a tag in backticks, in a fenced code example, or later on a line of an `@example` or `@see`;
-- a tag with other text after it on its line, for a macro that doesn't read that text:
+- a tag without parentheses that has other text after it on its line, for a macro that doesn't read that text:
   `/** @pure helpers only below this line */`;
 - a tag that repeats what runs anyway, from the last comment or from a decorator;
 - a tag in a comment that TypeScript doesn't attach to the declaration, such as one on the line of the
