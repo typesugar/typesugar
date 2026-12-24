@@ -904,7 +904,8 @@ They can also be inside another type: an `Eq<{ size: number }>` serves `{ size: 
 | An operand narrowed to a member of a union     | The instance for the union                                                        |
 | An enum, or a primitive with an optional brand | The primitive's instance                                                          |
 
-A `Show<number>` serves a numeric enum. But a value of an enum type, or one of its
+A `Show<number>` serves a numeric enum, but a `Show<Color>` doesn't serve a `number`,
+which can be one that `Color` doesn't have. A value of an enum type, or one of its
 members (`Color.Green.show()`), uses the enum's own instance (`@impl
 Show<Color>`) when one is in scope, wherever it is declared, and the
 primitive's only when the enum has none. `@impl` on an enum generates no

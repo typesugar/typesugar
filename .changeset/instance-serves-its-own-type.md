@@ -18,3 +18,6 @@ The rule also refuses some instances that read everything:
 - One for a type with a function that takes other parameters: `{ on: () => void }` for `{ on: (e?: string) => void }`.
 - One for a type with a generic or overloaded function, a constructor, or a function with properties, that the value's type declares again.
 - One for an empty interface, for `{}` or another empty interface.
+- One for the same values written as another union: `{ ok: true } | { ok: false }` for `{ ok: boolean }`.
+
+An enum's instance no longer serves a `number`, which can be one that the enum doesn't have.

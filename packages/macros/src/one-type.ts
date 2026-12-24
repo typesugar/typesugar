@@ -15,7 +15,8 @@ import * as ts from "typescript";
  * same fields, all the way down ({@link isOneType}); a class is itself only.
  * It also serves three more kinds of value, which it reads all of, and a type
  * with the same fields where a field holds one of them:
- * - a primitive has no parts (an enum or a branded string for `number`, `string`);
+ * - a primitive has no parts (an enum or a branded string for `number`, `string`),
+ *   but an enum's instance needn't know every number;
  * - a union's instance reads each of its members;
  * - what a literal holds is known: nobody wrote `{ text: string }` for
  *   `{ text: "a" }`, so that value has no `by`, and an `Eq<Memo>` reads all of it.
@@ -40,16 +41,24 @@ export function whyNotServed(
   if (!checker.isTypeAssignableTo(type, own) || !checker.isTypeAssignableTo(own, type)) {
     return (!within && !isBuiltin(type) && difference(checker, type, own)) || isAnother;
   }
-  if (isPrimitive(type)) return undefined;
+  if (isPrimitive(type)) {
+    const isOnlyEnum = hasPlainNumber(type) && !hasPlainNumber(own);
+    return isOnlyEnum ? () => "doesn't have every number" : undefined;
+  }
   // Met again inside itself, the pair is served if everything else in it is.
   if (includesPair(state.served, type, own)) return undefined;
+  const known = state.refused.get(type)?.get(own);
+  if (known) return known;
   const before = state.served.length;
   state.served.push([type, own]);
   state.depth++;
   const why = whyNotRead(checker, type, own, state, isBuiltin);
   state.depth--;
   if (state.left <= 0) return () => "is too big to compare";
-  if (why) state.served.length = before;
+  if (why) {
+    state.served.length = before;
+    state.refused.set(type, (state.refused.get(type) ?? new Map()).set(own, why));
+  }
   return why;
 }
 
@@ -67,8 +76,9 @@ function whyNotRead(
     const why = inside(mine, theirs);
     if (why) return () => `holds ${checker.typeToString(theirs)}, which ${why()}`;
   }
-  // The arguments say what a generic's functions take and give. Its fields
-  // can ask more of them (`keyof T`), so those are compared as well.
+  // A generic's fields can ask more of an argument (`keyof T`), so they are
+  // compared as well. A function that asks (`errors(): Record<keyof T, string>`)
+  // isn't noticed: comparing them all makes `Map` and `Set` too big to compare.
   const isFunction = (t: ts.Type) =>
     pairs !== undefined && isPlainFunction(checker, checker.getNonNullableType(t));
   if (isFunction(type) || isSameFunction(checker, type, own, (t, u) => !inside(t, u))) {
@@ -78,9 +88,9 @@ function whyNotRead(
   const isAny = (t: ts.Type) => isLiteral && (t.flags & ts.TypeFlags.Any) !== 0;
   const isRead = (t: ts.Type, u: ts.Type) =>
     isAny(t) || isAny(u) || (isFunction(t) && isFunction(u)) || !inside(t, u);
-  if (own.isUnion()) {
-    const members = type.isUnion() ? type.types : [type];
-    if (members.every((t) => own.types.some((u) => isRead(t, u)))) return undefined;
+  if (type.isUnion() || own.isUnion()) {
+    const [mine, theirs] = [type, own].map((t) => (t.isUnion() ? t.types : [t]));
+    if (mine.every((t) => theirs.some((u) => isRead(t, u)))) return undefined;
   }
   const why = difference(checker, type, own, state, isRead, isLiteral);
   return why && isBuiltin(type) ? () => "is another type" : why;
@@ -136,6 +146,12 @@ function isPrimitive(t: ts.Type): boolean {
   return isTemplate || !(t.flags & (object | NonPrimitive | Any | Unknown | Instantiable));
 }
 
+/** Can a value of this primitive type be a number that no enum has given a name? */
+function hasPlainNumber(t: ts.Type): boolean {
+  if (t.isUnionOrIntersection()) return t.types.some(hasPlainNumber);
+  return (t.flags & ts.TypeFlags.NumberLike) !== 0 && (t.flags & ts.TypeFlags.EnumLike) === 0;
+}
+
 type TypePair = readonly [ts.Type, ts.Type];
 
 /** One comparison, with all that it compares inside the two types. */
@@ -146,6 +162,8 @@ interface TypeComparison {
   readonly served: TypePair[];
   /** Each type with those that it isn't, whatever comes of the others. */
   readonly different: Map<ts.Type, Set<ts.Type>>;
+  /** Why an instance for the second type doesn't serve the first, whatever comes of the others. */
+  readonly refused: Map<ts.Type, Map<ts.Type, () => string>>;
   /** How many pairs are being compared, each inside the one before. */
   depth: number;
   /** How many more comparisons may start. */
@@ -156,6 +174,7 @@ const newComparison = (): TypeComparison => ({
   same: [],
   served: [],
   different: new Map(),
+  refused: new Map(),
   depth: 0,
   left: 10_000,
 });

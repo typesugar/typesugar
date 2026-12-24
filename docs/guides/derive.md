@@ -413,7 +413,7 @@ Derive `Eq` for `Memo`, or write one. The same rule picks the instance for a mem
 
 Methods and classes count too:
 
-- **A method**, or a field that holds a function, is the same when it takes and returns the same types: `() => void` and `(e?: Event) => void` are two. A generic or overloaded function, a constructor, or a function with properties is the same only where both types get it from one declaration.
+- **A method**, or a field that holds a function, is the same when it takes and returns the same types: `() => void` and `(e?: Event) => void` are two. A generic or overloaded function, a constructor, or a function with properties is the same only where both types get it from one declaration. One gap is left: a function of a generic isn't compared, only the type arguments are. If `Form<T>` has `errors(): Partial<Record<keyof T, string>>`, an `Eq<Form<Note | Memo>>` serves a `Form<Memo>` too, and can leave out what `errors()` says about `by`.
 - **A class** is itself only, also inside another type: it is served by an instance for that class, and not by one for another class with the same fields. A type made from one, such as `Readonly<Point>`, is served by an instance for any type that has every member from the same classes, such as `Point` itself or a class that extends `Point` and adds nothing.
 
 `summon`, `= implicit()`, operators and method syntax follow [the same rule](./typeclasses.md#which-types-an-instance-serves). `Clone` doesn't. It copies a field through any instance whose type values can pass to and from, so with a `Clone` for `Note` the copy of a `Memo` can lose `by`. Derive `Clone` for `Memo` above the type that uses it or in another file, or write one.

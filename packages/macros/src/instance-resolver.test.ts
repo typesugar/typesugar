@@ -502,7 +502,15 @@ describe("an instance serves its own type, or one it reads all of", () => {
       const [a, b, c] = [1, 3, 5].map((by) => name + ((i * by + by) % 40));
       return `interface ${name}${i} { id: string; kind: "k${i}"; a: ${a}; b?: ${b}[]; c: ${c} | null; ${i === 39 ? last : ""} }`;
     }).join("\n");
+  /** 24 types in a chain, by an optional field: a comparison that starts again at each takes minutes. */
+  const chain = (name: string, last: string) =>
+    Array.from({ length: 24 }, (_, i) => {
+      const next = i < 23 ? `next?: ${name}${i + 1}` : last;
+      return `interface ${name}${i} { id: string; ${next} }`;
+    }).join("\n");
   const TYPES = `
+${chain("Link", "n: number")}
+${chain("LongerLink", "n: number; by?: 1")}
 ${schema("Row", "last: number")}
 ${schema("Again", "last: number")}
 ${schema("Colored", "last: Color")}
@@ -601,9 +609,11 @@ declare const memo: Memo;
     ["any", "any", of("any")],
     ["a name that can't be found, for `any`", "{ v: any }", of("{ v: Missing }")],
     ["a member of a union", "Note | Memo", of("Memo")],
+    ["a union of types with its fields", "Note", of("Note | Readonly<Note>")],
     ["fewer members of a union", "1 | Note | Memo", of("1 | Memo")],
     ["an enum", "number", of("Color")],
     ["a branded string", "string", of("Brand")],
+    ["a branded number", "number", of("number & { __brand?: 1 }")],
   ];
   const refused: [own: string, value: string, why: string | undefined][] = [
     ["Note", of("Memo"), "for Note, which has no `by`"],
@@ -636,10 +646,14 @@ declare const memo: Memo;
     ["Form<Note | Memo>[]", of("Form<Memo>[]"), "which holds Form<Memo | Note>, which declares"],
     ["Without<Note | Memo>", of("Without<Memo>"), "declares `rest` as"],
     ["If<number>", of("If<Color>"), "declares `d` as Note, not"],
-    ["Opt<Color>", of("Opt<number>"), "which also has `0`"],
+    ["Opt<Color>", of("Opt<number>"), "which holds Color, which doesn't have every number"],
     ["{ f(): void }", of("{ f: Call }"), "declares `f` as"],
     ["{ f: { (): 1; new (): Note } }", of("{ f: { (): 1; new (): Memo } }"), "declares `f` as"],
     ["Row0", of("More0"), "for Row0, which declares"],
+    ["Link0", of("LongerLink0"), "for Link0, which declares `next` as"],
+    ["Color", of("number"), "for Color, which doesn't have every number"],
+    ["Color | string", of("number | string"), "which doesn't have every number"],
+    ["{ c: Color }", of("{ c: number }"), "declares `c` as Color, not number"],
     // The first member of one union isn't the first of the other. While they are compared, `NumberIn` is
     // taken for `AnyIn2`, which has the `any` in it.
     [
