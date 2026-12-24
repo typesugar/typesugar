@@ -2,7 +2,7 @@
  * @typesugar/effect Showcase
  *
  * Self-documenting examples of deep Effect-TS integration with typesugar's
- * typeclass system: @service, @layer, resolveLayer, derives, HKT types,
+ * typeclass system: @service, layer(), resolveLayer, derives, HKT types,
  * typeclass instances, extension methods, and FlatMap do-notation.
  *
  * Type assertions used:
@@ -85,21 +85,20 @@ import type { Apply } from "@typesugar/type-system";
 // ============================================================================
 
 // @service turns an interface into a Context.Tag class plus a namespace of
-// accessors (`HttpClient.Tag`, `HttpClient.get`). @layer(HttpClient) wraps a
-// const in Layer.succeed / Layer.effect / Layer.scoped on that tag. Nothing is
-// registered by name: resolveLayer<R>() and layerMake<R>() read each @layer
-// decorator from its declaration and match services through the type
+// accessors (`HttpClient.Tag`, `HttpClient.get`). layer<HttpClient>(impl) wraps
+// impl in Layer.succeed / Layer.effect / Layer.scoped on that tag. Nothing is
+// registered by name: resolveLayer<R>() and layerMake<R>() read each layer()
+// const from its declaration and match services through the type
 // checker, so a renamed import is the same service and two unrelated
 // `Database` interfaces are two services (requires the macro transformer):
 //
-//   @service interface Database { query(sql: string): Effect.Effect<string> }
-//   @service interface UserRepo { findById(id: string): Effect.Effect<string> }
-//   @layer(Database) const databaseLive = { query: (sql) => Effect.succeed(sql) };
-//   @layer(UserRepo, { requires: [Database] })
-//   const userRepoLive = Effect.gen(function* () {
+//   /** @service */ interface Database { query(sql: string): Effect.Effect<string> }
+//   /** @service */ interface UserRepo { findById(id: string): Effect.Effect<string> }
+//   const databaseLive = layer<Database>({ query: (sql) => Effect.succeed(sql) });
+//   const userRepoLive = layer<UserRepo, [Database]>(Effect.gen(function* () {
 //     const db = yield* Database.Tag;
 //     return { findById: (id) => db.query(id) };
-//   });
+//   }));
 //   const appLayer = resolveLayer<UserRepo>(); // userRepoLive fed databaseLive
 
 // Type-level: the shapes the macros work with
@@ -221,7 +220,7 @@ assert(typeof EitherExt.flatMap === "function", "EitherExt should have flatMap")
 // ============================================================================
 
 // flatMapEffect registers with @typesugar/std's FlatMap system,
-// enabling let:/yield: syntax for Effect types.
+// enabling seq:/yield: syntax for Effect types.
 
 assert(typeof flatMapEffect.map === "function", "flatMapEffect should have map");
 assert(typeof flatMapEffect.flatMap === "function", "flatMapEffect should have flatMap");
@@ -234,13 +233,13 @@ assert(typeof flatMapEffect.flatMap === "function", "flatMapEffect should have f
 // @derive(EffectEqual) generates Equal.equals for a type
 // @derive(EffectHash) generates Hash.hash for a type
 
-// These are macro markers — they exist as values for the @derive decorator
+// These are macro markers — they exist as values so that a file can import them for its @derive tag
 assert(EffectSchema !== undefined, "EffectSchema derive marker should exist");
 assert(EffectEqual !== undefined, "EffectEqual derive marker should exist");
 assert(EffectHash !== undefined, "EffectHash derive marker should exist");
 
 // In real usage:
-// @derive(EffectSchema)
+// /** @derive(EffectSchema) */
 // interface User { id: string; name: string; age: number; }
 // → Generates: export const UserSchema = Schema.Struct({
 //     id: Schema.String, name: Schema.String, age: Schema.Number
@@ -251,7 +250,7 @@ assert(EffectHash !== undefined, "EffectHash derive marker should exist");
 // ============================================================================
 
 // The register() function is called automatically when you import @typesugar/effect.
-// It registers: FlatMap instance, @service, @layer, resolveLayer, and @derive macros.
+// It registers: FlatMap instance, @service, layer(), resolveLayer, and @derive macros.
 
 assert(typeof register === "function", "register function should be exported");
 
@@ -264,26 +263,24 @@ register();
 
 // In a real Effect-TS application, you'd use these macros together:
 //
-// @service
+// /** @service */
 // interface Logger {
 //   info(msg: string): Effect<void>
 //   error(msg: string, cause: Error): Effect<void>
 // }
 //
-// @service
+// /** @service */
 // interface UserRepo {
 //   findById(id: string): Effect<User | null, DbError>
 //   save(user: User): Effect<void, DbError>
 // }
 //
-// @layer(Logger)
-// const loggerLive = {
+// const loggerLive = layer<Logger>({
 //   info: (msg) => Effect.log(msg),
 //   error: (msg, cause) => Effect.logError(msg, cause),
-// };
+// });
 //
-// @layer(UserRepo, { requires: [Logger, Database] })
-// const userRepoLive = ...
+// const userRepoLive = layer<UserRepo, [Logger, Database]>(...);
 //
 // // Automatic layer composition:
 // const program: Effect<void, DbError, UserRepo> = ...

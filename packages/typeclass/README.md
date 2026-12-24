@@ -41,4 +41,4 @@ See [Instances for types you don't own](https://typesugar.org/guides/typeclasses
 
 - [Typeclasses guide](https://typesugar.org/guides/typeclasses) — full reference
 - [Derive Macros guide](https://typesugar.org/guides/derive) · [Operators guide](https://typesugar.org/guides/operators)
-- [JSDoc vs decorator syntax](https://typesugar.org/guides/jsdoc-vs-decorators)
+- [JSDoc tags and decorators](https://typesugar.org/guides/jsdoc-vs-decorators)

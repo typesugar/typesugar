@@ -136,7 +136,7 @@ Once you've followed your persona guide, you may need environment-specific confi
 
 ## File Extensions
 
-typesugar works with standard TypeScript files (`.ts` / `.tsx`). All features are driven by JSDoc macros (`/** @typeclass */`, `let:`, `comptime()`) and the HKT type rewrite (`F<A>` → `Kind<F, A>`) — no custom file extension or surface syntax is required.
+typesugar works with standard TypeScript files (`.ts` / `.tsx`). All features are driven by JSDoc macros (`/** @typeclass */`), labeled blocks (`seq:`), macro calls (`comptime()`) and the HKT type rewrite (`F<A>` → `Kind<F, A>`) — no custom file extension or surface syntax is required.
 
 ## Additional Setup
 

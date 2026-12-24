@@ -23,7 +23,7 @@ npm run doctor   # verify the pipeline is wired up
 | `comptime`    | `comptime(() => sum(1..100))`   | the literal `5050` — the loop is gone               |
 | `@derive`     | `/** @derive(Eq, Debug) */`     | a `Point.Eq` / `Point.Debug` companion namespace    |
 | operator sugar | `a === b`                       | `Point.Eq.equals(a, b)` — a structural compare      |
-| `match`       | `match(shape, { circle, square })` | a ternary chain; a missing variant is a compile error |
+| `match`       | `match(shape).case(…).then(…)`  | a `switch` on `kind`; a missing variant is a compile error |
 
 Run `npm run expand` and read the diff. That is the whole pitch: **none of this
 exists at runtime.**

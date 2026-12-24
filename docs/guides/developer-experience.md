@@ -177,7 +177,7 @@ const x = comptime(() => 1 + 1); // Still transformed → 2
 | Feature       | What it disables                                                 |
 | ------------- | ---------------------------------------------------------------- |
 | `macros`      | Expression macros, tagged templates, type macros, labeled blocks |
-| `derive`      | `@derive()` decorator expansion                                  |
+| `derive`      | `/** @derive(...) */` expansion                                  |
 | `extensions`  | Standalone extension method rewriting                            |
 | `typeclasses` | `@typeclass`, `@impl`, `summon()`                                |
 | `operators`   | Operator overloading                                             |

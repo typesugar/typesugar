@@ -8,7 +8,7 @@ This plugin prevents that.
 
 | Source                                             | ESLint alone                                                                       | With this plugin |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------- | ---------------- |
-| `@derive(Eq) interface Point {}`                   | "Decorators are not valid here"; the file isn't linted                             | linted           |
+| a macro decorator above an interface               | "Decorators are not valid here"; the file isn't linted                             | linted           |
 | `requires: { amount <= limit; }`                   | unused label and unused expression; `--fix` deletes the label, and so the contract | clean            |
 | `match: switch (s) {}`                             | unused label; `--fix` turns it into a plain `switch`                               | clean            |
 | `/** @derive(Pretty) */` with an imported `Pretty` | unused import                                                                      | clean            |
@@ -55,7 +55,7 @@ Lints your code as you wrote it, without expanding macros. It handles `.ts`, `.t
 
 - **Decorators** on an interface, function, type alias, variable, enum or namespace are commented
   out before parsing.
-- **Contract, `let:`/`yield:` and `match:` blocks** are linted. Reports that misread them (an unused
+- **Contract, `seq:`/`yield:` and `match:` blocks** are linted. Reports that misread them (an unused
   expression in `requires:`, a constant condition in a guarded `case`) are hidden.
 - **Unused names** are not reported when a macro uses them: names in those decorators and in
   `@derive` and `@impl` comments, `@extension` imports, imports called as a method, and every import from typesugar's
@@ -68,7 +68,7 @@ still reported: an instance behind `p.show()`, or a function in an `import * as`
 as `p.dist(q)`. For that reason `--fix` and editor suggestions never remove an import, or turn one
 into `import type`, while this preset is on.
 
-ESLint can't parse a block used as a value, `const r = let: { … }`, and reports a parsing error.
+ESLint can't parse a block used as a value, `const r = seq: { … }`, and reports a parsing error.
 Use `full` for those files, or exclude them.
 
 ### `full`
@@ -82,7 +82,7 @@ import typesugarPlugin from "@typesugar/eslint-plugin";
 export default [...tseslint.configs.recommended, typesugarPlugin.configs.full];
 ```
 
-It parses `const r = let: { … }`, but it also reports problems in generated code: each `@derive` gives
+It parses `const r = seq: { … }`, but it also reports problems in generated code: each `@derive` gives
 a `no-namespace` error under typescript-eslint's recommended rules. It is slower, and uses the
 `tsconfig.json` at or above the directory ESLint runs in. Without one, nothing is expanded.
 

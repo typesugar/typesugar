@@ -5,7 +5,7 @@
  *
  * 1. Get/Put/Meta — Single-column type mapping
  * 2. Read/Write/Codec — Row-level type mapping
- * 3. @deriving(Read, Write) — Auto-derivation from type structure
+ * 3. @derive(Read, Write) — Auto-derivation from type structure
  * 4. Compositional combinators — nullable, optional, array, imap, contramap
  * 5. Zero-cost specialization — Inline operations at compile time
  */
@@ -177,7 +177,7 @@ console.log("WriteUser.write:", params);
 // [1, "Alice", "alice@example.com", "2024-01-15T...", null]
 
 // ============================================================================
-// 5. Auto-Derivation with @deriving (Compile-Time)
+// 5. Auto-Derivation with @derive (Compile-Time)
 // ============================================================================
 
 /*
@@ -377,7 +377,7 @@ console.log("Summoned Write<User>.columns:", summonedWriter?.columns);
 /**
  * ## Auto-Derivation Flow
  *
- * When you use @deriving(Read), the macro:
+ * When you use @derive(Read), the macro:
  *
  * 1. Inspects all field types
  * 2. Resolves Get instances for each field via companion access
@@ -440,9 +440,9 @@ console.log("\n=== Scala 3-Style Auto-Derivation ===");
  * const reader = summon<Read<User>>(); // auto-derived at compile time!
  * ```
  *
- * ### Key difference from @deriving
+ * ### Key difference from @derive
  *
- * - `@deriving(Read)` is explicit — you annotate each type with each typeclass
+ * - `@derive(Read)` is explicit — you annotate each type with each typeclass
  * - Scala 3-style is implicit — summon inspects the type and derives automatically
  * - Both are compile-time, zero-cost
  * - Scala 3-style is more general: any typeclass that defines `derived`
@@ -498,19 +498,19 @@ SQL Typeclasses provide:
 
 4. Read<A> — Read entire rows
    - deriveRead() for manual derivation
-   - @deriving(Read) for explicit derivation
+   - @derive(Read) for explicit derivation
    - Scala 3-style: summon<Read<T>>() auto-derives via Mirror + Get instances
    - Combinators: Read.product, Read.tuple, Read.map
 
 5. Write<A> — Write as multiple parameters
    - deriveWrite() for manual derivation
-   - @deriving(Write) for explicit derivation
+   - @derive(Write) for explicit derivation
    - Scala 3-style: summon<Write<T>>() auto-derives via Mirror + Put instances
    - Combinators: Write.product, Write.tuple, Write.contramap
 
 6. Codec<A> — Bidirectional row-level (Read + Write)
    - deriveCodec() for manual derivation
-   - @deriving(Codec) for explicit derivation
+   - @derive(Codec) for explicit derivation
    - Scala 3-style: summon<Codec<T>>() auto-derives via Mirror + Read + Write
 
 Key features:
