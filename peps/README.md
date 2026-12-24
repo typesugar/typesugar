@@ -79,4 +79,4 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [069](PEP-069-contract-facts.md)                        | Contract Facts Beyond Parameter Types                         | All six waves implemented                                                    |
 | [070](PEP-070-one-form-per-feature.md)                  | One Form per Feature                                          | Accepted; Waves 0–2 done but for #270                                        |
 | [071](PEP-071-typescript-7.md)                          | TypeScript 7 and Newer Language Features                      | Accepted; Wave 1 and most of Wave 4 built; Wave 5 is now PEP-072             |
-| [072](PEP-072-macros-on-typescript-7.md)                | Macros on TypeScript 7.1's Type Checker                       | Wave 1 done; D1, D2 accepted, D3 pending                                     |
+| [072](PEP-072-macros-on-typescript-7.md)                | Macros on TypeScript 7.1's Type Checker                       | Accepted (D1–D3); Waves 1 and 2 built                                        |

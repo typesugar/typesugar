@@ -108,6 +108,17 @@ function writtenOf(
 /** What the declaration of the alias that `type` was made by says. */
 function writtenAs(checker: ts.TypeChecker, type: ts.Type, scope: Scope): readonly Written[] {
   if (!type.isUnion()) return [{ type, tags: stringLiterals(checker, type, scope) }];
+  const symbol: ts.Symbol | undefined = type.symbol; // An enum's union has one.
+  if (symbol && symbol.flags & ts.SymbolFlags.Enum) {
+    const declared: readonly ts.Declaration[] = (symbol.declarations ?? [])
+      .filter(ts.isEnumDeclaration)
+      .flatMap((d) => [...d.members]);
+    return declared.flatMap((d) =>
+      type.types
+        .filter((t) => t.symbol?.valueDeclaration === d)
+        .map((t) => ({ type: t, tags: new Map() }))
+    );
+  }
   const alias = type.aliasSymbol?.declarations?.find(ts.isTypeAliasDeclaration);
   if (!alias || isSyntheticNode(alias)) return [UNREADABLE];
   return writtenInAlias(checker, alias, type.aliasTypeArguments, scope);

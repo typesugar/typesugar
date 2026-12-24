@@ -125,8 +125,7 @@ export class ConditionTypes {
       const [only] = node.elements;
       const from = ts.isSpreadElement(only) ? this.fromSubject(only.expression) : undefined;
       const element = from && this.iterated(from);
-      // When the checker can't make one, the elements stay `any`.
-      return element && arrayTypeOf(this.checker, element);
+      return element && this.arrayFrom(from, element);
     }
     return undefined;
   }
@@ -155,6 +154,26 @@ export class ConditionTypes {
     return iterator && isReference(iterator)
       ? this.checker.getTypeArguments(iterator)[0]
       : undefined;
+  }
+
+  /**
+   * The type of `[...of]`, whose elements are `element`. Taken from what `of` offers
+   * where it can be: TypeScript 7's checker can't make a type (PEP-072).
+   */
+  private arrayFrom(of: ts.Type, element: ts.Type): ts.Type | undefined {
+    const spread = this.checker.getNonNullableType(of);
+    const isArrayOfElement = (type: ts.Type) =>
+      this.checker.isArrayType(type) &&
+      this.checker.getTypeArguments(type as ts.TypeReference)[0] === element &&
+      this.property(type, "push") !== undefined; // A readonly array has none.
+    if (isArrayOfElement(spread)) return spread;
+    // `slice` of a readonly array or a tuple, `split` of a string.
+    const copies = ["slice", "split"].flatMap((name) => {
+      const method = this.property(spread, name);
+      const type = method && this.checker.getTypeOfSymbolAtLocation(method, this.condition);
+      return type ? type.getCallSignatures().map((s) => s.getReturnType()) : [];
+    });
+    return copies.find(isArrayOfElement) ?? arrayTypeOf(this.checker, element);
   }
 
   /**

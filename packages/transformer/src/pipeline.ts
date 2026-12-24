@@ -31,6 +31,7 @@ import {
   forEachDescendant,
   TS9704,
   TS9705,
+  TS9706,
   TS9707,
   TS9224,
   isInOptedOutScope,
@@ -81,6 +82,13 @@ import {
 } from "./virtual-host.js";
 import { composeSourceMapChain } from "./source-map-utils.js";
 import { inProject } from "./project-typescript.js";
+import {
+  checkerKey,
+  checkerKeyOf,
+  ProjectCheckerError,
+  unansweredByProject,
+  useProjectChecker,
+} from "./project-checker/index.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import { bareWriteTargets } from "./write-targets.js";
 import {
@@ -230,9 +238,11 @@ function isTsPatchExtras(value: unknown): value is TsPatchTransformerExtras {
 function expansionCacheDir(
   cacheDir: string | undefined,
   compilerOptions: ts.CompilerOptions | undefined,
-  cfgConfig: Record<string, unknown> | undefined
+  cfgConfig: Record<string, unknown> | undefined,
+  checker?: string
 ): string {
-  const key = computeCacheConfigKey({ compilerOptions, cfgConfig, kind: "macro-expansions" });
+  const kind = "macro-expansions";
+  const key = computeCacheConfigKey({ compilerOptions, cfgConfig, kind, extra: checker });
   return path.join(cacheDir ?? ".typesugar-cache", `expansions-${key}`);
 }
 
@@ -506,7 +516,12 @@ export function macroTransformerFactory(
     expansionCache =
       cacheDir !== false
         ? new MacroExpansionCache(
-            expansionCacheDir(cacheDir, program.getCompilerOptions(), config?.cfgConfig)
+            expansionCacheDir(
+              cacheDir,
+              program.getCompilerOptions(),
+              config?.cfgConfig,
+              checkerKeyOf(program)
+            )
           )
         : undefined;
     activeExpansionCache = expansionCache;
@@ -860,7 +875,23 @@ export interface PipelineOptions {
    * don't support the full TypeScript language (namespaces, const enums, etc.).
    */
   emitJs?: boolean;
+  /**
+   * Let the project's config choose whose type checker macros ask (`checker`,
+   * PEP-072). For a command that expands a project once: TypeScript 7 opens the
+   * project again for each new Program, so an editor or `watch` doesn't set it.
+   */
+  projectChecker?: boolean;
 }
+
+/** TS9706: the project's checker couldn't answer a macro. */
+const unansweredIn = (file: string, { message }: ProjectCheckerError): TransformDiagnostic => ({
+  file,
+  start: 0,
+  length: 0,
+  message,
+  severity: "error",
+  code: TS9706.code,
+});
 
 /** Leaf token classes `generateASTSourceMap` matches between the AST and the output. */
 type LeafKind = "identifier" | "string" | "template" | "literal" | "keyword";
@@ -1355,6 +1386,8 @@ export class TransformationPipeline {
   private readonly failedIn = new WeakMap<TransformResult, WeakRef<ts.Program>>();
   private cache: TransformCache;
   private diskCache: DiskTransformCache | null = null;
+  /** Whose checker the disk cache's entries are made with ({@link checkerKey}). */
+  private checkerInKey: string | undefined;
   private verbose: boolean;
   private transformerConfig: MacroTransformerConfig;
   private customReadFile: (fileName: string) => string | undefined;
@@ -1407,6 +1440,9 @@ export class TransformationPipeline {
         options.config
           ? typesugarConfig.runWith(options.config, () => typesugarConfig.get(name))
           : typesugarConfig.get(name);
+      if (options.projectChecker) {
+        this.checkerInKey = checkerKey(compilerOptions, setting("checker"));
+      }
       // Key on everything besides file contents that changes the output
       // (review finding #3/#15): typesugar version, compiler options, cfg
       // config. Kind "expanded-ts": this cache stores expanded TypeScript,
@@ -1422,6 +1458,8 @@ export class TransformationPipeline {
               !!this.transformerConfig.warnMissingGuard && setting("requiredGuard") !== "off",
             // Which checks are emitted, removed or stripped.
             contracts: setting("contracts"),
+            // Undefined, and so not in the key, for TypeScript 6's.
+            checker: this.checkerInKey,
             // Whose macros an entry can be from. Only an expansion reports an unapproved package.
             macroPackages: setting("security.allowedMacroPackages"),
           },
@@ -1473,7 +1511,18 @@ export class TransformationPipeline {
    * Transform a single file
    */
   transform(fileName: string): TransformResult {
-    return this.withProjectConfig(() => this.transformFile(fileName));
+    return this.withProjectConfig(() => {
+      try {
+        return this.transformFile(fileName);
+      } catch (error) {
+        // Whatever the macros made, some of it rests on an answer that is missing.
+        if (!(error instanceof ProjectCheckerError)) throw error;
+        profiler.end("transform");
+        const original = this.customReadFile(fileName) ?? "";
+        const diagnostics = [unansweredIn(path.normalize(fileName), error)];
+        return { ...this.createEmptyResult(fileName), original, code: original, diagnostics };
+      }
+    });
   }
 
   private transformFile(fileName: string, isRetry = false): TransformResult {
@@ -1655,8 +1704,7 @@ export class TransformationPipeline {
         compResult.changed ? codeForTransform : undefined,
         codeBeforeLabels
       );
-      this.resetProgram();
-      this.ensureProgram();
+      this.replaceProgram();
     }
 
     // A file outside the Program (not in tsconfig's file list and not
@@ -1775,6 +1823,8 @@ export class TransformationPipeline {
         .filter((span) => !acceptsError(sourceFile, span.start))
         .map((span) => mapSpanToOriginal(preMapper, span.start, span.length));
     const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
+    const unanswered = unansweredByProject(this.program);
+    if (unanswered) throw unanswered;
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
@@ -1827,7 +1877,7 @@ export class TransformationPipeline {
       contentHash,
       dependencies,
       imports,
-      failed === undefined,
+      failed === undefined && checkerKeyOf(this.program) === this.checkerInKey,
       readHashes
     );
 
@@ -1994,7 +2044,7 @@ export class TransformationPipeline {
    */
   cleanup(): void {
     // Save expansion cache to disk for future builds
-    saveExpansionCache();
+    if (!unansweredByProject(this.program)) saveExpansionCache();
 
     // Save disk transform cache if enabled
     if (this.diskCache) {
@@ -2383,6 +2433,17 @@ export class TransformationPipeline {
     this.cachedTransformerFactory = null;
   }
 
+  /**
+   * Make the Program again with a text that rests on what the current one said, which an
+   * answer missing there (TS9706) makes wrong: the next one wouldn't know of it.
+   */
+  private replaceProgram(): void {
+    const unanswered = unansweredByProject(this.program);
+    if (unanswered) throw unanswered;
+    this.resetProgram();
+    this.ensureProgram();
+  }
+
   private ensureProgram(): void {
     if (!this.program) {
       profiler.start("ensureProgram");
@@ -2398,6 +2459,9 @@ export class TransformationPipeline {
       );
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
+      if (this.options.projectChecker) {
+        this.withProjectConfig(() => useProjectChecker(this.program!));
+      }
       const elapsed = profiler.end("ensureProgram");
       if (PROFILING_ENABLED && elapsed > 100) {
         console.log(
@@ -2405,8 +2469,7 @@ export class TransformationPipeline {
         );
       }
       if (this.withProjectConfig(() => this.serveLabelRewrites())) {
-        this.resetProgram();
-        this.ensureProgram();
+        this.replaceProgram();
       }
     }
   }

@@ -1,0 +1,124 @@
+/**
+ * The API of a project's own TypeScript (7.1 or later), and the process that
+ * answers it. The types are 7.1's, from the development dependency; the code is
+ * whatever version the project has.
+ */
+
+import { createRequire } from "node:module";
+import type * as Ast from "typescript-7/ast";
+import type * as Fs from "typescript-7/fs";
+import type * as Sync from "typescript-7/sync";
+import * as ts from "typescript";
+import type { RunnableTypeScript } from "../project-typescript.js";
+
+export type { Ast, Sync };
+export type Node7 = Ast.Node;
+export type Type7 = Sync.Type;
+export type Symbol7 = Sync.Symbol;
+export type Signature7 = Sync.Signature;
+
+export interface Api {
+  readonly sync: typeof Sync;
+  readonly ast: typeof Ast;
+  readonly fs: typeof Fs;
+  /** The connection to the process, one for each TypeScript and folder of a project. */
+  readonly process: Sync.API;
+  /** `7.1.2` */
+  readonly version: string;
+}
+
+/** By the path of the manifest and the folder. */
+const running = new Map<string, Api>();
+
+/**
+ * The API of `typescript`, with its process running; the reason in words if it can't be used.
+ * `folder` is the tsconfig's: 7.1 looks for the packages of `types` from where its process runs.
+ */
+export function startApi(typescript: RunnableTypeScript, folder: string): Api | string {
+  const { manifest, name, version, tsc } = typescript;
+  const key = JSON.stringify([manifest, folder]);
+  const known = running.get(key);
+  if (known) return known;
+  const [major, minor] = version.split(".").map(Number);
+  if (major === 7 && minor < 1) return `TypeScript ${version}, which can't be asked about types`;
+  const load = createRequire(manifest);
+  let modules: Omit<Api, "process" | "version">;
+  try {
+    modules = {
+      sync: load(`${name}/sync`) as typeof Sync,
+      ast: load(`${name}/ast`) as typeof Ast,
+      fs: load(`${name}/fs`) as typeof Fs,
+    };
+  } catch (error) {
+    return `TypeScript ${version}, whose API can't be loaded (${messageOf(error)})`;
+  }
+  const other = differentFlag(modules.sync);
+  if (other) return `TypeScript ${version}, whose ${other} isn't the one typesugar knows`;
+  const api = {
+    ...modules,
+    process: withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder })),
+    version,
+  };
+  running.set(key, api);
+  return api;
+}
+
+/** Ends the process of `api`: the next program gets another. */
+export function stopApi(api: Api): void {
+  for (const [key, known] of running) if (known === api) running.delete(key);
+  try {
+    api.process.close();
+  } catch {
+    // It has ended already.
+  }
+}
+
+/** Ends the processes. For tests: they end with this one. */
+export function stopApis(): void {
+  [...running.values()].forEach(stopApi);
+}
+
+/**
+ * Starts the process with `GOGC=200`, unless the user has set it: it collects
+ * garbage half as often, which costs 27-48 MB and saves about 4% of the CPU of
+ * a whole check (PEP-072 D3). The API passes this process's environment on.
+ */
+function withLessCollection<T>(start: () => T): T {
+  if (process.env.GOGC !== undefined) return start();
+  process.env.GOGC = "200";
+  try {
+    return start();
+  } finally {
+    delete process.env.GOGC;
+  }
+}
+
+/**
+ * The flags that types and symbols carry are passed on as they are, so they have
+ * to have the same numbers. (Object and check flags don't; `objects.ts` translates them.)
+ */
+function differentFlag(sync: typeof Sync): string | undefined {
+  const pairs = {
+    TypeFlags: [ts.TypeFlags, sync.TypeFlags],
+    SymbolFlags: [ts.SymbolFlags, sync.SymbolFlags],
+    TypeFormatFlags: [ts.TypeFormatFlags, sync.TypeFormatFlags],
+    SymbolFormatFlags: [ts.SymbolFormatFlags, sync.SymbolFormatFlags],
+    NodeBuilderFlags: [ts.NodeBuilderFlags, sync.NodeBuilderFlags],
+    ElementFlags: [ts.ElementFlags, sync.ElementFlags],
+    SignatureKind: [ts.SignatureKind, sync.SignatureKind],
+    IndexKind: [ts.IndexKind, sync.IndexKind],
+    TypePredicateKind: [ts.TypePredicateKind, sync.TypePredicateKind],
+  } as unknown as Record<string, [Record<string, number>, Record<string, number>]>;
+  for (const [name, [six, seven]] of Object.entries(pairs)) {
+    if (!seven) return name;
+    for (const [key, value] of Object.entries(six)) {
+      // A single flag: what a combination covers can grow, or shrink to nothing.
+      const isSingle = typeof value === "number" && value !== 0 && (value & (value - 1)) === 0;
+      if (isSingle && key in seven && seven[key] !== value) return `${name}.${key}`;
+    }
+  }
+  return undefined;
+}
+
+export const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);

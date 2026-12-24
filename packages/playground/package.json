@@ -61,7 +61,6 @@
   },
   "devDependencies": {
     "esbuild": "^0.20.0",
-    "tsup": "^8.5.1",
     "vitest": "^3.0.0"
   },
   "files": [

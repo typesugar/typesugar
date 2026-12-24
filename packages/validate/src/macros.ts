@@ -34,9 +34,10 @@ import * as ts from "typescript";
 import {
   defineExpressionMacro,
   globalRegistry,
+  hasUnknownKeys,
   isErrorType,
+  isInstantiable,
   isMissingMarker,
-  mappedTypeKeys,
   isSyntheticNode,
   MacroContext,
 } from "@typesugar/core";
@@ -125,23 +126,6 @@ const PRIMITIVE_LIKE =
   ts.TypeFlags.BigIntLike |
   ts.TypeFlags.BooleanLike |
   ts.TypeFlags.ESSymbolLike;
-
-/** Whether `type` maps over keys known only when a type parameter is (`Partial<T>`). */
-function hasUnknownKeys(g: Gen, type: ts.Type): boolean {
-  const keys = mappedTypeKeys(g.ctx.typeChecker, type);
-  return keys !== undefined && isInstantiable(keys);
-}
-
-function isInstantiable(type: ts.Type): boolean {
-  return (
-    (type.flags & (ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Index)) !== 0 ||
-    (type.isUnionOrIntersection() && type.types.some(isInstantiable)) ||
-    ((type.flags & ts.TypeFlags.TemplateLiteral) !== 0 &&
-      (type as ts.TemplateLiteralType).types.some(isInstantiable)) ||
-    ((type.flags & ts.TypeFlags.StringMapping) !== 0 &&
-      isInstantiable((type as ts.StringMappingType).type))
-  );
-}
 
 /**
  * The name in `names` of the global type `type` is. Any library declaration is
@@ -286,7 +270,7 @@ function classify(g: Gen, type: ts.Type, optional = false): Kind {
       const elem = checker.getTypeArguments(type as ts.TypeReference)[0];
       return { k: "array", elem: elem ?? checker.getAnyType() };
     }
-    if (hasUnknownKeys(g, type)) {
+    if (hasUnknownKeys(g.ctx.typeChecker, type)) {
       return { k: "unsupported", why: "its keys depend on a type parameter" };
     }
     if (hasUnresolvedBase(g, type)) {

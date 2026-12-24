@@ -26,6 +26,11 @@ interface Tables {
 }
 
 interface NewerTypeScript extends Tables {
+  /** The path of its `package.json`. */
+  manifest: string;
+  /** The name in there: a project can have it under another. */
+  name: string;
+  version: string;
   /** The folder of its library files. */
   folder: string;
   /** Its `tsc`. */
@@ -69,6 +74,9 @@ function readNewerTypeScript(config: string): NewerTypeScript | undefined {
     const tool = Object.keys(bin ?? {})[0] ?? "tsc"; // The preview's is `tsgo`.
     const tsc = path.join(folder, process.platform === "win32" ? `${tool}.exe` : tool);
     return {
+      manifest,
+      name,
+      version,
       folder,
       tsc,
       owner: fs.statSync(manifest).uid,
@@ -216,15 +224,36 @@ export function errorsInProject(
   return [...others, ...found.filter(isNew)];
 }
 
-/** What the project's own `tsc` finds wrong with the options; undefined if it can't say. */
-function optionErrorsOf(
-  { tsc, owner }: NewerTypeScript,
-  config: string
-): ts.Diagnostic[] | undefined {
-  // Not a program that another user has put in a folder above the project: 7's launcher
-  // runs one of these owners' only.
+/**
+ * May its `tsc` be run? Not a program that another user has put in a folder above
+ * the project: 7's launcher runs one of these owners' only.
+ */
+function canRun({ tsc, owner }: NewerTypeScript): boolean {
   const owners = [0, process.geteuid?.(), owner];
-  if (!owners.includes(fs.statSync(tsc, { throwIfNoEntry: false })?.uid)) return undefined;
+  return owners.includes(fs.statSync(tsc, { throwIfNoEntry: false })?.uid);
+}
+
+/** The TypeScript of a project, for a program that asks its API (`project-checker/`). */
+export type RunnableTypeScript = Pick<NewerTypeScript, "manifest" | "name" | "version" | "tsc">;
+
+/** The project's TypeScript if it is version 7 or later and its `tsc` can be run; else what there is, in words. */
+export function runnableTypeScript(configPath: string): RunnableTypeScript | string {
+  const newer = newerTypeScript(configPath);
+  if (newer) {
+    return canRun(newer) ? newer : `TypeScript ${newer.version}, whose tsc belongs to another user`;
+  }
+  try {
+    const manifest = createRequire(path.resolve(configPath)).resolve("typescript/package.json");
+    return `TypeScript ${JSON.parse(fs.readFileSync(manifest, "utf-8")).version}`;
+  } catch {
+    return "no TypeScript of its own";
+  }
+}
+
+/** What the project's own `tsc` finds wrong with the options; undefined if it can't say. */
+function optionErrorsOf(newer: NewerTypeScript, config: string): ts.Diagnostic[] | undefined {
+  if (!canRun(newer)) return undefined;
+  const { tsc } = newer;
   // It names files from the folder in PWD, if that is a name of the one it runs in.
   const cwd = fs.realpathSync(path.dirname(config));
   const { status, stdout } = spawnSync(

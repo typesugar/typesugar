@@ -63,6 +63,11 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
+import {
+  ProjectCheckerError,
+  unansweredByProject,
+  useProjectChecker,
+} from "./project-checker/index.js";
 import { readTsConfig } from "./tsconfig-utils.js";
 import { WrittenTexts } from "./written-texts.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
@@ -101,6 +106,7 @@ import {
   collectFileDependencies,
   withoutUsedDirectives,
   TS9224,
+  TS9706,
   TS9232,
   isLinkedSource,
 } from "@typesugar/core";
@@ -641,6 +647,33 @@ function nothingChecked(project: string, references: readonly string[]): ts.Diag
   };
 }
 
+/** Makes programs whose macros ask the checker that the project's config names, each added to `made`. */
+const createPrograms =
+  (
+    files: readonly string[],
+    options: ts.CompilerOptions,
+    host: ts.CompilerHost,
+    made: ts.Program[]
+  ) =>
+  (old?: ts.Program): ts.Program => {
+    const program = ts.createProgram(files, options, host, old);
+    useProjectChecker(program);
+    made.push(program);
+    return program;
+  };
+
+/**
+ * Ends the command with TS9706 if the project's checker couldn't answer a macro. What the
+ * macros made is then not to be written, checked or cached, and their own errors are
+ * mostly about the missing answer.
+ */
+function stopIfUnanswered(...programs: ts.Program[]): void {
+  for (const program of programs) {
+    const error = unansweredByProject(program);
+    if (error) throw error;
+  }
+}
+
 /** A file's TS9224 first: label syntax that isn't activated causes TypeScript errors all over. */
 function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
   const isCause = (d: ts.Diagnostic) => d.code === TS9224.code && isTypesugar(d);
@@ -775,7 +808,9 @@ function build(options: CliOptions): void {
 
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
-  const programAsRead = ts.createProgram(config.fileNames, compilerOptions, host);
+  const programs: ts.Program[] = [];
+  const createProgram = createPrograms(config.fileNames, compilerOptions, host, programs);
+  const programAsRead = createProgram();
   profiler.end("cli.build.createProgram");
 
   if (options.verbose && hktSources.size > 0) {
@@ -793,7 +828,7 @@ function build(options: CliOptions): void {
     (f) => path.resolve(f),
     (found, old) => {
       for (const [resolved, rw] of found) preprocessedFiles.set(resolved, rw.source);
-      return ts.createProgram(config.fileNames, compilerOptions, host, old);
+      return createProgram(old);
     },
     options.verbose
   );
@@ -920,6 +955,8 @@ function build(options: CliOptions): void {
       macroReferenced
     );
   }
+
+  stopIfUnanswered(...programs);
 
   // The rules, for A's diagnostics in code a macro discarded (policy 8) and,
   // in the source mode, for the expanded program's own.
@@ -1073,6 +1110,8 @@ function build(options: CliOptions): void {
     allDiagnostics = [nothingChecked(options.project, projects), ...allDiagnostics];
   }
   allDiagnostics = causesFirst(allDiagnostics);
+  // The checks above ask too.
+  stopIfUnanswered(...programs);
   let errorCount = reportDiagnostics(allDiagnostics, program);
   if (holdEmit && errorCount === 0) {
     const unwritten: ts.Diagnostic[] = [];
@@ -1142,6 +1181,7 @@ function build(options: CliOptions): void {
 
   profiler.end("cli.build.total");
 
+  stopIfUnanswered(...programs);
   saveExpansionCache();
 
   if (options.verbose || errorCount > 0) {
@@ -1706,15 +1746,17 @@ function expand(options: CliOptions): void {
 
     // VirtualCompilerHost preprocesses all files (including imports)
     const host = new VirtualCompilerHost({ compilerOptions });
+    const programs: ts.Program[] = [];
+    const createProgram = createPrograms([filePath], compilerOptions, host, programs);
     const { program } = rewriteProgramLabelExpressions(
-      ts.createProgram([filePath], compilerOptions, host),
+      createProgram(),
       (f) => path.resolve(f),
       (found, old) => {
         for (const sf of old.getSourceFiles()) {
           const rw = found.get(path.resolve(sf.fileName));
           if (rw) host.setContentOverride(sf.fileName, rw.source);
         }
-        return ts.createProgram([filePath], compilerOptions, host, old);
+        return createProgram(old);
       },
       options.verbose
     );
@@ -1735,6 +1777,7 @@ function expand(options: CliOptions): void {
 
     const result = ts.transform(sourceFile, [transformerFactory]);
     const transformedSourceFile = result.transformed[0];
+    stopIfUnanswered(...programs);
     reportDiagnostics(dedupeDiagnostics(macroDiagnostics));
 
     const ast = JSON.stringify(syntaxTreeToJson(transformedSourceFile), null, 2);
@@ -1754,6 +1797,7 @@ function expand(options: CliOptions): void {
   const pipeline = new TransformationPipeline({ ...config.options, noEmit: true }, allFiles, {
     verbose: options.verbose,
     emitJs: options.js,
+    projectChecker: true,
   });
   const result = pipeline.transform(filePath);
 
@@ -1762,6 +1806,7 @@ function expand(options: CliOptions): void {
     for (const d of result.diagnostics) {
       const prefix = d.severity === "error" ? "error" : "warning";
       console.error(`${d.file}:${d.start}: ${prefix}: ${d.message}`);
+      if (d.code === TS9706.code) process.exitCode = 1;
     }
   }
 
@@ -2194,6 +2239,20 @@ async function main(): Promise<void> {
 main().catch((err) => {
   if (err instanceof UnapprovedMacroPackagesError) {
     console.error(err.message);
+    process.exit(1);
+  }
+  if (err instanceof ProjectCheckerError) {
+    const diagnostic: ts.Diagnostic = {
+      category: ts.DiagnosticCategory.Error,
+      code: TS9706.code,
+      source: "typesugar",
+      file: undefined,
+      start: undefined,
+      length: undefined,
+      messageText: err.message,
+    };
+    jsonRun()?.failed([diagnostic]);
+    reportDiagnostics([diagnostic]);
     process.exit(1);
   }
   console.error(err);

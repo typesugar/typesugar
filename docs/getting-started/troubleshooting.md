@@ -43,6 +43,9 @@ the others. Without tsup's `dts`, `typesugar build --emitDeclarationOnly` writes
 Whichever you have, check your code with `npx typesugar check`: `tsc` reports errors on typesugar's
 operators and extension methods. A few other errors can also differ between 6 and 7.
 
+Macros ask TypeScript 6 about your types, also in a project on 7. To have them ask the project's
+TypeScript 7.1, set [`checker: "project"`](../reference/config.md#checker).
+
 **"The editor runs TypeScript 5.9.3, and typesugar needs TypeScript 6 there"** (or "ts-patch
 runs …"): typesugar works inside the TypeScript that your editor or `tspc` runs. Install
 TypeScript 6 in the project, and

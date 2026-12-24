@@ -1,0 +1,199 @@
+/**
+ * Opens a program of TypeScript 6 in the project's TypeScript 7.1: the same files,
+ * with the same text, and with imports that lead to the same places.
+ */
+
+import * as path from "node:path";
+import * as ts from "typescript";
+import { isProjectSource, isSyntheticNode } from "@typesugar/core";
+import type { Api, Sync } from "./api.js";
+
+type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
+type ResolutionEntry = NonNullable<Resolution["moduleResolutions"]>["entries"][number];
+
+/** Taken before `typesugar fix` has `ts.sys` serve its edits (`installOverlay`): 7 reads the disk. */
+const readDisk = ts.sys.readFile.bind(ts.sys);
+
+/** 7's program for the same files; the reason in words if it wouldn't be the same program. */
+export function openProgram(
+  program: ts.Program,
+  configFile: string,
+  api: Api
+): Sync.Program | string {
+  const { process: server } = api;
+  const { options } = server.parseConfigFile(configFile);
+  // What typesugar rewrote before the program was made, or is to fix, isn't what is on disk.
+  const rewritten = mayBeRewritten(program).flatMap((file): [string, string][] =>
+    readDisk(file.fileName) === file.text ? [] : [[file.fileName, file.text]]
+  );
+  const fileSystem = api.fs.createFileSystemLayer(rewritten);
+  const rootFiles = rootsWithRuntime(program);
+  const open = (moduleResolver?: Sync.ModuleResolver) => {
+    const created = { rootFiles, compilerOptions: options, options: { moduleResolver } };
+    const snapshot = server.createSnapshot({ createPrograms: [created], fileSystem });
+    return snapshot.operation.createdPrograms[0] as Sync.Program;
+  };
+
+  let program7 = open();
+  let notLoaded = notLoadedBy(program7, program);
+  const entries = otherResolutions(program, program7, notLoaded, api);
+  if (entries.length > 0) {
+    // Under node16, typesugar also finds an import without its extension, as a bundler
+    // would. 7 is told where those lead, and finds the others itself.
+    const moduleResolutions = { fallback: "resolve" as const, entries };
+    program7 = open(server.createModuleResolver(options, { moduleResolutions }));
+    notLoaded = notLoadedBy(program7, program);
+  }
+  const [missing] = notLoaded;
+  if (missing) return `it doesn't load ${missing.fileName}`;
+  // A `types` entry or `/// <reference types>` can lead it elsewhere. What such a file
+  // declares globally can change an answer that doesn't name it.
+  const files = new Map(program.getSourceFiles().map((file) => [canonical(file.fileName), file]));
+  const names7: readonly string[] = program7.getSourceFileNames();
+  const added = names7.find((name) => !files.has(canonical(name)));
+  if (added) return `it also loads ${added}`;
+  // The order of an interface's members and overloads is that of the files it is declared in.
+  const merged = [...files].filter(([, file]) => declaresForOthers(program, file));
+  const names = new Set(merged.map(([name]) => name));
+  const merged7 = names7.map(canonical).filter((name) => names.has(name));
+  const moved = merged.find(([name], i) => name !== merged7[i]);
+  if (moved) return `it loads ${moved[1].fileName} in another order`;
+  const [left] = entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
+  return left
+    ? `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`
+    : program7;
+}
+
+const canonical = (name: string): string =>
+  ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase();
+
+function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.SourceFile> {
+  const names = new Set<string>(program7.getSourceFileNames().map(canonical));
+  return new Set(program.getSourceFiles().filter((file) => !names.has(canonical(file.fileName))));
+}
+
+/** Whether the file declares something that other files can declare too: 7 has library files of its own. */
+const declaresForOthers = (program: ts.Program, file: ts.SourceFile): boolean =>
+  !program.isSourceFileDefaultLibrary(file) &&
+  (!ts.isExternalModule(file) ||
+    augmentationsOf(file).length > 0 ||
+    file.statements.some(ts.isNamespaceExportDeclaration)); // `export as namespace React`
+
+/**
+ * The root files, with the JSX runtime where TypeScript 6 loads it: with the first module, after
+ * what that refers to. It adds an import of the runtime to every module, 7 only to files that can
+ * hold JSX, so 7 would load it later, or not.
+ */
+function rootsWithRuntime(program: ts.Program): string[] {
+  const roots = [...program.getRootFileNames()];
+  const implied = (file: ts.SourceFile) => importsOf(file).filter(isSyntheticNode);
+  const at = roots.findIndex((name) => {
+    const file = program.getSourceFile(name);
+    return file && implied(file).length > 0;
+  });
+  const first = program.getSourceFile(roots[at] ?? "");
+  if (!first || canHoldJsx(first)) return roots;
+  const { getResolvedTypeReferenceDirectiveFromTypeReferenceDirective: typesOf } =
+    program as unknown as {
+      getResolvedTypeReferenceDirectiveFromTypeReferenceDirective(
+        reference: ts.FileReference,
+        file: ts.SourceFile
+      ): ts.ResolvedTypeReferenceDirectiveWithFailedLookupLocations | undefined;
+    };
+  const loaded = [
+    ...first.referencedFiles.map((r) => ts.resolveTripleslashReference(r.fileName, first.fileName)),
+    ...first.typeReferenceDirectives.map(
+      (r) => typesOf(r, first)?.resolvedTypeReferenceDirective?.resolvedFileName
+    ),
+    ...implied(first).map((specifier) => targetOf(program, first, specifier)),
+  ].flatMap((name) => program.getSourceFile(name ?? "") ?? []);
+  // Of a package installed twice, 7 loads one copy. As a root file it would be a second one.
+  const added = loaded.filter((file) => !(file as { redirectInfo?: unknown }).redirectInfo);
+  return [...roots.slice(0, at), ...added.map((file) => file.fileName), ...roots.slice(at)];
+}
+
+const canHoldJsx = (file: ts.SourceFile): boolean =>
+  (file as unknown as { languageVariant: ts.LanguageVariant }).languageVariant ===
+  ts.LanguageVariant.JSX;
+
+/** The files whose macros are expanded, and declarations outside `node_modules`: `F<A>` is rewritten there too. */
+const mayBeRewritten = (program: ts.Program): ts.SourceFile[] =>
+  program
+    .getSourceFiles()
+    .filter((f) => isProjectSource(program, f) || !f.fileName.includes("node_modules"));
+
+/**
+ * The imports that lead 7 to another file than typesugar, with where they lead typesugar.
+ * Those of declaration files too: a type there can have its fields from what it imports.
+ * 7 can't be asked about a file it has not loaded, so it is told where all of its imports lead.
+ */
+function otherResolutions(
+  program: ts.Program,
+  program7: Sync.Program,
+  notLoaded: ReadonlySet<ts.SourceFile>,
+  api: Api
+): ResolutionEntry[] {
+  const imports = program.getSourceFiles().flatMap((file) =>
+    moduleNamesOf(file).map((specifier) => {
+      const mode = program.getModeForUsageLocation(file, specifier);
+      return { file, name: specifier.text, mode, target: targetOf(program, file, specifier) };
+    })
+  );
+  const asked = imports.filter(({ file }) => !notLoaded.has(file));
+  const answers = api.process.batch(
+    ...asked.map(({ file, name, mode }) =>
+      program7.getResolvedModule.gen(file.fileName, name, (mode ?? ts.ModuleKind.None) as number)
+    )
+  ) as readonly (Sync.ResolvedModule | undefined)[];
+  const same = new Set(asked.filter(({ target }, i) => answers[i]?.resolvedFileName === target));
+  // Files of one directory share where a name leads.
+  const others = new Map<string, ResolutionEntry>();
+  for (const found of imports) {
+    if (same.has(found)) continue;
+    const { file, name, mode, target } = found;
+    const containingDirectory = path.posix.dirname(file.fileName);
+    others.set(JSON.stringify([containingDirectory, name, mode]), {
+      moduleName: name,
+      containingDirectory,
+      resolutionMode: mode as number as ResolutionEntry["resolutionMode"],
+      result: { resolvedFileName: target },
+    });
+  }
+  return [...others.values()];
+}
+
+/** The file that an import leads typesugar to. */
+function targetOf(
+  program: ts.Program,
+  file: ts.SourceFile,
+  specifier: ts.StringLiteralLike
+): string | undefined {
+  const internal = program as unknown as {
+    getResolvedModule(
+      file: ts.SourceFile,
+      name: string,
+      mode: ts.ResolutionMode
+    ): { resolvedModule?: ts.ResolvedModule } | undefined;
+  };
+  const mode = program.getModeForUsageLocation(file, specifier);
+  return internal.getResolvedModule(file, specifier.text, mode)?.resolvedModule?.resolvedFileName;
+}
+
+const importsOf = (file: ts.SourceFile): readonly ts.StringLiteralLike[] =>
+  (file as unknown as { imports: readonly ts.StringLiteralLike[] }).imports;
+
+/** `declare module "./other"` and `declare global` in a module. */
+const augmentationsOf = (file: ts.SourceFile): readonly (ts.StringLiteral | ts.Identifier)[] =>
+  (file as unknown as { moduleAugmentations: readonly (ts.StringLiteral | ts.Identifier)[] })
+    .moduleAugmentations;
+
+/**
+ * The modules a file imports, or adds declarations to. Without the JSX runtime where the file
+ * can't hold JSX (rootsWithRuntime).
+ */
+function moduleNamesOf(file: ts.SourceFile): ts.StringLiteralLike[] {
+  const imports = canHoldJsx(file)
+    ? importsOf(file)
+    : importsOf(file).filter((specifier) => !isSyntheticNode(specifier));
+  return [...imports, ...augmentationsOf(file).filter(ts.isStringLiteral)];
+}

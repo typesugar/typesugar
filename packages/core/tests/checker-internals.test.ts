@@ -15,8 +15,8 @@ import {
   isErrorType,
   isMissingMarker,
   isShortCircuitUndefined,
+  hasUnknownKeys,
   mappedTypeConstraint,
-  mappedTypeKeys,
   symbolOfPrintedName,
 } from "@typesugar/core";
 
@@ -106,15 +106,15 @@ describe("what the checker's public API doesn't tell", () => {
     expect(isMissingMarker(checker, checker.getUndefinedType())).toBe(false);
   });
 
-  it("gives a mapped type's keys, without and with its as clause", () => {
+  it("knows what a mapped type maps over, and whether its keys are known", () => {
     const [partial, renamed] = ["partial", "renamed"].map(typeOf);
     const text = (type: ts.Type | undefined) => type && checker.typeToString(type);
     expect(text(mappedTypeConstraint(partial))).toBe("keyof T");
-    expect(text(mappedTypeKeys(checker, partial))).toBe("keyof T");
+    expect(hasUnknownKeys(checker, partial)).toBe(true);
     expect(text(mappedTypeConstraint(renamed))).toBe("keyof T");
-    expect(text(mappedTypeKeys(checker, renamed))).toBe('keyof { [K in keyof T as "a"]: T[K]; }');
+    expect(hasUnknownKeys(checker, renamed)).toBe(true);
     expect(mappedTypeConstraint(typeOf("plain"))).toBeUndefined();
-    expect(mappedTypeKeys(checker, typeOf("plain"))).toBeUndefined();
+    expect(hasUnknownKeys(checker, typeOf("plain"))).toBe(false);
   });
 
   it("makes array types", () => {
@@ -200,7 +200,8 @@ describe("where checker internals are read", () => {
       const file = relative(packages, path).split(sep).join("/");
       return found.length ? [`${file}: ${[...new Set(found)].join(", ")}`] : [];
     });
-    expect(reading.filter((r) => !r.startsWith("core/src/checker-internals.ts:"))).toEqual([]);
-    expect(reading).toHaveLength(1);
+    // `project-checker` has internals of its own, for this module to read (PEP-072 Wave 2).
+    const elsewhere = reading.filter((r) => !r.startsWith("transformer/src/project-checker/"));
+    expect(elsewhere).toEqual([expect.stringMatching(/^core\/src\/checker-internals\.ts:/)]);
   });
 });

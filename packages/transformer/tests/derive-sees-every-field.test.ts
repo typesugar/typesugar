@@ -1244,6 +1244,49 @@ type With<T> = T | High;\n`;
     ).toEqual([]);
   });
 
+  it("Ord compares the fields of a mapped type as they are written, whatever names came first", () => {
+    expect(
+      outcome(
+        "ord-mapped",
+        `import { derived } from "typesugar";
+type Seen = "given" | "surname" | "x" | "y";
+interface Person { id: number; surname: string; given: string; age: number }
+interface Employee extends Person { boss: string; admin: boolean }
+type Axis = "y" | "x";
+const person = derived<Ord<Omit<Person, "id">>>();
+const employee = derived<Ord<Pick<Employee, "age" | "given" | "surname">>>();
+/** @derive(Ord) */ interface Sub extends Omit<Person, "id"> { extra: string }
+/** @derive(Ord) */ type Both = Omit<Person, "id"> & Record<Axis, number>;
+const axes = derived<Ord<Record<Axis, number>>>();
+/** @derive(Ord) */ interface Point extends Record<Axis, number> { z: number }
+const [a, b] = [{ surname: "Adams", given: "Zoe", age: 1 }, { surname: "Brown", given: "Amy", age: 1 }];
+const [p, q] = [{ x: 2, y: 1 }, { x: 1, y: 2 }];
+const result = [
+  person.compare(a, b),
+  employee.compare(a, b),
+  Sub.Ord.compare({ ...a, extra: "" }, { ...b, extra: "" }),
+  Both.Ord.compare({ ...a, ...p }, { ...a, ...q }),
+  axes.compare(p, q),
+  Point.Ord.compare({ ...p, z: 0 }, { ...q, z: 0 }),
+];`
+      )
+    ).toEqual([-1, -1, -1, -1, -1, -1]);
+  });
+
+  it("Ord refuses a mapped type whose fields no declaration puts in an order", () => {
+    for (const source of [
+      `export const o = derived<Ord<Record<"y" | "x", number>>>();`,
+      `/** @derive(Ord) */ type T = { at: number } & Record<"y" | "x", number>;`,
+      `/** @derive(Ord) */ type T = ({ k: "a" } & Record<"y" | "x", number>) | { k: "b" };`,
+    ]) {
+      const [error, ...more] = errorsOf(source);
+      expect(error).toMatch(/^TS9106 [^]*no declaration writes one for [xy], [xy]/);
+      expect(more).toEqual([]);
+    }
+    expect(errorsOf(`export const e = derived<Eq<Record<"y" | "x", number>>>();`)).toEqual([]);
+    expect(errorsOf(`export const o = derived<Ord<Record<"x", number>>>();`)).toEqual([]);
+  });
+
   it("Hash tells fractions and large numbers apart, and keeps a 32-bit integer's hash", () => {
     expect(
       outcome(

@@ -109,6 +109,7 @@ import {
   unionMembers,
   unwrittenMembers,
 } from "./union-members.js";
+import { fieldsAsWritten } from "./field-order.js";
 import { isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
 
 /**
@@ -1184,7 +1185,7 @@ function dataProperties(
 ): DataProperty[] {
   const checker = ctx.typeChecker;
   const out: DataProperty[] = [];
-  for (const prop of type.getProperties()) {
+  for (const prop of fieldsAsWritten(ctx.typeChecker, type).fields) {
     if (!unnamed && unnamedProperty(prop)) continue;
     const propType = checker.getTypeOfSymbolAtLocation(
       prop,
@@ -1983,6 +1984,18 @@ function variantFields(ctx: MacroContext, vt: ts.Type, discriminant: string): Da
   ];
 }
 
+/** Ord compares field by field, so it refuses a type whose fields no declaration puts in an order. */
+function refuseUnwrittenOrder(ctx: MacroContext, type: ts.Type): void {
+  const { unwritten } = fieldsAsWritten(ctx.typeChecker, type);
+  if (unwritten.length === 0) return;
+  throw new DerivationRefused(
+    `Ord compares fields in the order they are written, and no declaration writes one for ` +
+      `${unwritten.map((f) => f.name).join(", ")} of ${ctx.typeChecker.typeToString(type)}. ` +
+      `Declare the fields in an interface, or list their names in a type of its own ` +
+      `(\`type Key = "a" | "b"\`) and use that.`
+  );
+}
+
 /** Each tag once, for a strategy that {@link GenericDerivation.readsOnlyTag}. */
 function tagsOf(meta: GenericMeta): string[] {
   return [...new Set(meta.variants?.map((v) => v.tag))];
@@ -2204,6 +2217,7 @@ registerBuiltinDerivation("Ord", {
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
     const types = mirrorTypes.get(meta);
+    if (types) refuseUnwrittenOrder(ctx, types.self);
     const fields = meta.fieldNames.map((name, i) => ({
       name,
       shape: types
@@ -2239,6 +2253,7 @@ registerBuiltinDerivation("Ord", {
         cases.push(`case ${JSON.stringify(v.tag)}: return ${ref}.compare(a as any, b as any)`);
         continue;
       }
+      refuseUnwrittenOrder(ctx, vt);
       const fields = variantFields(ctx, vt, disc);
       const unordered = fields.find((f) => !isOrderedPrimitive(splitNullable(ctx, f.type).base));
       if (unordered) {
@@ -2794,7 +2809,7 @@ function cloneSumHelper(
   g.depth = 0;
   const groups: Array<{ tags: string[]; body: string }> = [];
   try {
-    for (const v of t.types) {
+    for (const v of unionMembers(g.ctx.typeChecker, t)) {
       const prop = v.getProperty(disc)!;
       const tag = (
         g.ctx.typeChecker.getTypeOfSymbolAtLocation(

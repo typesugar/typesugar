@@ -54,19 +54,20 @@ write anything until the file loads.
 
 ### `TypesugarConfig` keys
 
-| Key                                | Type                                   | Default  | Description                                                                                                                       |
-| ---------------------------------- | -------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `debug`                            | boolean                                | `false`  | Debug mode                                                                                                                        |
-| `contracts.mode`                   | `"full"` \| `"assertions"` \| `"none"` | `"full"` | `full`: all checks; `assertions`: class invariants only; `none`: all contract checks stripped                                     |
-| `contracts.proveAtCompileTime`     | boolean                                | `false`  | Try to prove conditions at compile time and drop the runtime checks that are proven (experimental)                                |
-| `contracts.warnOnUnprovenCallSite` | `"off"` \| `"warn"`                    | `"off"`  | With `proveAtCompileTime`, warn ([TS9902](../errors/TS9902.md)) about a call that isn't proven to meet the function's `requires:` |
-| `contracts.strip.preconditions`    | boolean                                | `false`  | Strip `requires` checks                                                                                                           |
-| `contracts.strip.postconditions`   | boolean                                | `false`  | Strip `ensures` checks                                                                                                            |
-| `contracts.strip.invariants`       | boolean                                | `false`  | Strip `@invariant` checks                                                                                                         |
-| `features`                         | `Record<string, boolean>`              | `{}`     | Feature flags, readable from config conditions (e.g. `"features.experimental"`)                                                   |
-| `security.allowedMacroPackages`    | string[]                               | `[]`     | Non-`@typesugar/*` packages allowed to load macros (names, or `"@scope/*"`). See below                                            |
-| `requiredGuard`                    | `"warn"` \| `"off"`                    | `"warn"` | Warn ([TS9705](../errors/TS9705.md)) about a file that uses typesugar with no `import "typesugar/required"`                       |
-| any other key                      | unknown                                | —        | Custom values, readable with `config.get("your.key")` from `@typesugar/core`                                                      |
+| Key                                | Type                                   | Default      | Description                                                                                                                       |
+| ---------------------------------- | -------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `debug`                            | boolean                                | `false`      | Debug mode                                                                                                                        |
+| `contracts.mode`                   | `"full"` \| `"assertions"` \| `"none"` | `"full"`     | `full`: all checks; `assertions`: class invariants only; `none`: all contract checks stripped                                     |
+| `contracts.proveAtCompileTime`     | boolean                                | `false`      | Try to prove conditions at compile time and drop the runtime checks that are proven (experimental)                                |
+| `contracts.warnOnUnprovenCallSite` | `"off"` \| `"warn"`                    | `"off"`      | With `proveAtCompileTime`, warn ([TS9902](../errors/TS9902.md)) about a call that isn't proven to meet the function's `requires:` |
+| `contracts.strip.preconditions`    | boolean                                | `false`      | Strip `requires` checks                                                                                                           |
+| `contracts.strip.postconditions`   | boolean                                | `false`      | Strip `ensures` checks                                                                                                            |
+| `contracts.strip.invariants`       | boolean                                | `false`      | Strip `@invariant` checks                                                                                                         |
+| `features`                         | `Record<string, boolean>`              | `{}`         | Feature flags, readable from config conditions (e.g. `"features.experimental"`)                                                   |
+| `security.allowedMacroPackages`    | string[]                               | `[]`         | Non-`@typesugar/*` packages allowed to load macros (names, or `"@scope/*"`). See below                                            |
+| `requiredGuard`                    | `"warn"` \| `"off"`                    | `"warn"`     | Warn ([TS9705](../errors/TS9705.md)) about a file that uses typesugar with no `import "typesugar/required"`                       |
+| `checker`                          | `"built-in"` \| `"project"`            | `"built-in"` | Whose type checker macros ask. See [`checker`](#checker)                                                                          |
+| any other key                      | unknown                                | —            | Custom values, readable with `config.get("your.key")` from `@typesugar/core`                                                      |
 
 `TypesugarConfig` also declares a `resolution` block (`mode`, `fileOverrides`,
 `prelude`, `trace`); no macro reads it, since instance resolution is
@@ -96,6 +97,44 @@ unapproved packages, asks for confirmation (or not, with `--yes`), and writes th
 here. It creates `typesugar.config.ts` if there is none, and otherwise rewrites only
 the `allowedMacroPackages` value. Review each entry as you would a new production
 dependency, and commit the file.
+
+### `checker`
+
+typesugar has a TypeScript 6 of its own, and by default macros ask its type checker about your types.
+In a project on TypeScript 7.1 or later, `checker: "project"` makes them ask the project's own:
+
+```typescript
+import { defineConfig } from "@typesugar/core";
+
+export default defineConfig({ checker: "project" });
+```
+
+- **Use it when the two versions disagree about a type** a macro depends on. Expanding takes longer,
+  because each question goes to another process: about 10–60% more CPU for a whole check of a project
+  with many macros, and up to twice the time.
+- **TypeScript 7 lists the members of some unions in another order,** in its own errors too. So can
+  an inferred type in a declaration, and text that a macro makes of a type: a validation message,
+  the `type` in `typeInfo<T>()`, the missing cases of a `match`.
+- **Fields without a written order can come in another one,** as in `Record<"y" | "x", number>`, or where
+  TypeScript 7 doesn't show whose fields they are, as in a generic `{ [K in keyof (A & B)]: … }`. A
+  derived `Hash` can differ then, and `Eq` compares the fields in that order. `Ord` refuses both types.
+  `fieldNames<typeof ns>()` of an imported module has its functions where they are written, where
+  TypeScript 6 has them first.
+- **A declaration can keep a type as you wrote it** where TypeScript 6 works it out: `(...a: Parameters<typeof load>)`
+  stays, instead of `(id: number)`. It means the same.
+- **It applies to `typesugar build`, `check`, `fix` and `expand`.** `watch`, bundler plugins, the Node
+  loader and editors always use TypeScript 6's.
+- **TypeScript 6 still parses your files,** so syntax newer than 6.0 doesn't work in a file that uses a macro.
+- **A question TypeScript 7 can't answer is an error,** [TS9706](../errors/TS9706.md), and the command
+  fails. The known case is a contract that spreads `result` in `ensures:`, or something read from `self`
+  in `@invariant`, when that is a `Set`, a `Map` or another iterable that isn't an array or a string.
+  Say its type there: `[...(result as Set<number>)].every(…)`.
+- **`is<T>()` and its like refuse some generic types** they accept with TypeScript 6's: a mapped type
+  whose `as` clause mentions a type parameter of the function, where the keys don't depend on it.
+- **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
+  the project is on 6 or 7.0, for example, or sets `moduleResolution: "node10"`, which 7.1 has removed.
+
+The process gets `GOGC=200`, which saves CPU for up to 50 MB more memory, unless you set `GOGC` yourself.
 
 ### Reading config from code
 

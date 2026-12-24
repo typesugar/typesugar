@@ -58,9 +58,12 @@ function isOtherUndefined(checker: ts.TypeChecker, type: ts.Type, which: string)
  */
 export function isComputedReadonly(property: ts.Symbol): boolean {
   const CHECK_FLAGS_READONLY = 1 << 3;
-  if (!(property.flags & ts.SymbolFlags.Transient)) return false;
-  const { links } = property as { links?: { checkFlags?: number } };
-  return ((links?.checkFlags ?? 0) & CHECK_FLAGS_READONLY) !== 0;
+  return (checkFlagsOf(property) & CHECK_FLAGS_READONLY) !== 0;
+}
+
+function checkFlagsOf(symbol: ts.Symbol): number {
+  if (!(symbol.flags & ts.SymbolFlags.Transient)) return 0;
+  return (symbol as { links?: { checkFlags?: number } }).links?.checkFlags ?? 0;
 }
 
 /** What `K` ranges over in the mapped type `{ [K in …]: … }`; undefined for any other type. */
@@ -72,13 +75,134 @@ export function mappedTypeConstraint(type: ts.Type): ts.Type | undefined {
 }
 
 /**
- * `keyof type` for a mapped type, with its `as` clause applied; undefined for any
- * other type. A checker that can't say gives what `K` ranges over.
+ * The type whose fields a mapped type goes over: `T` in `{ [K in keyof T]: … }` and in
+ * `Pick<T, K>`, which `Omit` is made with. Undefined for one over other keys, like `Record`,
+ * and null where the checker can't say which type it is.
  */
-export function mappedTypeKeys(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
+export function mappedTypeSource(type: ts.Type): ts.Type | null | undefined {
   if (!isMappedType(type)) return undefined;
-  const internal = checker as { getIndexType?(type: ts.Type): ts.Type };
-  return internal.getIndexType ? internal.getIndexType(type) : mappedTypeConstraint(type);
+  type.getProperties(); // As above.
+  const { modifiersType: source } = type as { modifiersType?: ts.Type | null };
+  if (source && source.flags & ts.TypeFlags.Unknown) return undefined;
+  // TypeScript 6 leaves the parameter in it for `{ [P in K]: … } & {}`, with `K extends keyof T`.
+  const keys = mappedTypeConstraint(type);
+  return source && isInstantiable(source) && keys && !isInstantiable(keys) ? null : source;
+}
+
+/**
+ * Is `type` a mapped type whose keys are known only when a type parameter is
+ * (`Partial<T>`, or an `as` clause that uses `T`)?
+ */
+export function hasUnknownKeys(checker: ts.TypeChecker, type: ts.Type): boolean {
+  if (!isMappedType(type)) return false;
+  const { getIndexType } = checker as { getIndexType?(type: ts.Type): ts.Type };
+  if (getIndexType) return isInstantiable(getIndexType(type));
+  // TypeScript 7 has no `keyof type` to give. Its `as` clause is as written, for any key.
+  const { nameType, typeParameter: key } = type as { nameType?: ts.Type; typeParameter?: ts.Type };
+  const over = mappedTypeConstraint(type);
+  return (!!over && isInstantiable(over)) || (!!nameType && usesParameter(checker, nameType, key));
+}
+
+/** Is `type` known only when a type parameter is: `T`, `keyof T`, or a type made with one? */
+export function isInstantiable(type: ts.Type): boolean {
+  return (
+    (type.flags & (ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Index)) !== 0 ||
+    (type.isUnionOrIntersection() && type.types.some(isInstantiable)) ||
+    ((type.flags & ts.TypeFlags.TemplateLiteral) !== 0 &&
+      (type as ts.TemplateLiteralType).types.some(isInstantiable)) ||
+    ((type.flags & ts.TypeFlags.StringMapping) !== 0 &&
+      isInstantiable((type as ts.StringMappingType).type))
+  );
+}
+
+/**
+ * Does `type` use a type parameter, other than `except` and those it declares or infers
+ * itself? True also when that can't be told.
+ */
+export function usesParameter(checker: ts.TypeChecker, type: ts.Type, except?: ts.Type): boolean {
+  // By symbol: a type parameter's own constraint can have another type for the same one.
+  let own = new Set<ts.Symbol | undefined>([except?.symbol]);
+  let seen = new Set<ts.Type>();
+  let asked = 0;
+  /** What `parameter` extends and its default, as declared. */
+  const usesInDeclaration = (parameter: ts.Type): boolean =>
+    (parameter.symbol?.declarations ?? []).some(
+      (d) =>
+        ts.isTypeParameterDeclaration(d) &&
+        [d.constraint, d.default].some((node) => node && uses(checker.getTypeFromTypeNode(node)))
+    );
+  const usesIn = (signature: ts.Signature): boolean => {
+    const outside = { own, seen };
+    // Its parameters are its own only in it: that of `typeof Table` has the `T` of the class.
+    if (signature.typeParameters?.some((p) => !own.has(p.symbol))) {
+      own = new Set([...own, ...signature.typeParameters.map((p) => p.symbol)]);
+      seen = new Set(seen);
+    }
+    const found = usesInParts(signature);
+    ({ own, seen } = outside);
+    return found;
+  };
+  const usesInParts = (signature: ts.Signature): boolean => {
+    const { thisParameter } = signature as { thisParameter?: ts.Symbol };
+    return (
+      (signature.typeParameters ?? []).some(usesInDeclaration) ||
+      [...(thisParameter ? [thisParameter] : []), ...signature.parameters].some((p) =>
+        uses(checker.getTypeOfSymbol(p))
+      ) ||
+      uses(checker.getTypePredicateOfSignature(signature)?.type) ||
+      uses(signature.getReturnType())
+    );
+  };
+  const uses = (type: ts.Type | undefined): boolean => {
+    if (!type || seen.has(type)) return false;
+    if (seen.size > 1000 || ++asked > 5000) return true; // It may have no end.
+    seen.add(type);
+    const { flags } = type;
+    if (flags & ts.TypeFlags.TypeParameter) {
+      if (type.symbol && own.has(type.symbol)) return false;
+      const isInferred = type.symbol?.declarations?.some((d) => ts.isInferTypeNode(d.parent));
+      return !isInferred || usesInDeclaration(type);
+    }
+    if (type.isUnionOrIntersection()) return type.types.some(uses);
+    if (flags & ts.TypeFlags.TemplateLiteral)
+      return (type as ts.TemplateLiteralType).types.some(uses);
+    if (flags & ts.TypeFlags.StringMapping) return uses((type as ts.StringMappingType).type);
+    if (flags & ts.TypeFlags.Index) return uses((type as ts.IndexType).type);
+    if (flags & ts.TypeFlags.IndexedAccess) {
+      const { objectType, indexType } = type as ts.IndexedAccessType;
+      return uses(objectType) || uses(indexType);
+    }
+    if (flags & ts.TypeFlags.Conditional) {
+      const { checkType, extendsType, resolvedTrueType, resolvedFalseType } =
+        type as ts.ConditionalType;
+      return [checkType, extendsType, resolvedTrueType, resolvedFalseType].some(uses);
+    }
+    if (!(flags & ts.TypeFlags.Object)) return (flags & ts.TypeFlags.Instantiable) !== 0;
+
+    const { objectFlags } = type as ts.ObjectType;
+    if (objectFlags & ts.ObjectFlags.Reference) {
+      return checker.getTypeArguments(type as ts.TypeReference).some(uses);
+    }
+    if (objectFlags & ts.ObjectFlags.ClassOrInterface) return false; // One that isn't generic.
+    if (objectFlags & ts.ObjectFlags.Mapped) {
+      type.getProperties(); // The checker stores the parts when it resolves the members.
+      const mapped = type as {
+        typeParameter?: ts.Type;
+        constraintType?: ts.Type;
+        nameType?: ts.Type;
+        templateType?: ts.Type;
+      };
+      own.add(mapped.typeParameter?.symbol);
+      return [mapped.constraintType, mapped.nameType, mapped.templateType].some(uses);
+    }
+    return (
+      type.getProperties().some((property) => uses(checker.getTypeOfSymbol(property))) ||
+      type.getCallSignatures().some(usesIn) ||
+      type.getConstructSignatures().some(usesIn) ||
+      checker.getIndexInfosOfType(type).some((info) => uses(info.keyType) || uses(info.type))
+    );
+  };
+  return uses(type);
 }
 
 const isMappedType = (type: ts.Type): boolean =>
@@ -96,5 +220,24 @@ export function arrayTypeOf(checker: ts.TypeChecker, element: ts.Type): ts.Type 
  * node goes. Undefined for a name the checker didn't print.
  */
 export function symbolOfPrintedName(name: ts.Identifier): ts.Symbol | undefined {
-  return (name as { symbol?: ts.Symbol }).symbol;
+  const { [PRINTED]: find, symbol } = name as PrintedName;
+  return find ? find() : symbol;
 }
+
+/**
+ * For a checker that has to look for that symbol: `find` is called when something asks.
+ * (TypeScript's printer reads `symbol` on every name it writes, so it can't be a getter.)
+ */
+export function setSymbolOfPrintedName(
+  name: ts.Identifier,
+  find: () => ts.Symbol | undefined
+): void {
+  (name as PrintedName)[PRINTED] = find;
+}
+
+/** The same in each copy of this package. */
+const PRINTED: unique symbol = Symbol.for("typesugar.symbolOfPrintedName") as never;
+type PrintedName = ts.Identifier & {
+  symbol?: ts.Symbol;
+  [PRINTED]?: () => ts.Symbol | undefined;
+};

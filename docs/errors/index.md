@@ -123,6 +123,13 @@ compiler.
 | [TS9705](./TS9705.md) | Warning | ``This file uses typesugar but has no `import "typesugar/required";`, so a build that skips the transformer would not fail`` |
 | [TS9707](./TS9707.md) | Error | `` macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: "my-macros"` `` |
 
+## Internal
+
+| Code | Severity | Message |
+| --- | --- | --- |
+| [TS9706](./TS9706.md) | Error | `TypeScript {version}'s type checker couldn't answer a macro: {reason}` |
+| [TS9999](./TS9999.md) | Error | `Internal error: {message}` |
+
 ## Operators
 
 | Code | Severity | Message |
@@ -139,12 +146,6 @@ compiler.
 | --- | --- | --- |
 | [TS9901](./TS9901.md) | Error | `This call breaks a precondition of {callee}: it requires {condition}, but {but}` |
 | [TS9902](./TS9902.md) | Warning | `Not proven that this call meets a precondition of {callee}: it requires {condition}` |
-
-## Internal
-
-| Code | Severity | Message |
-| --- | --- | --- |
-| [TS9999](./TS9999.md) | Error | `Internal error: {message}` |
 
 ## service-resolution
 

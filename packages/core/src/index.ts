@@ -220,13 +220,17 @@ export { getOrCreateWeak } from "./weak-cache.js";
 export {
   arrayTypeOf,
   booleanLiteralValue,
+  hasUnknownKeys,
   isComputedReadonly,
+  mappedTypeSource,
   isErrorType,
+  isInstantiable,
   isMissingMarker,
   isShortCircuitUndefined,
   mappedTypeConstraint,
-  mappedTypeKeys,
+  setSymbolOfPrintedName,
   symbolOfPrintedName,
+  usesParameter,
 } from "./checker-internals.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)

@@ -35,6 +35,7 @@ import {
   isComputedReadonly,
   isSyntheticNode,
 } from "@typesugar/core";
+import { fieldsAsWritten } from "./field-order.js";
 
 const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
 const dummySource = ts.createSourceFile("__dummy__.ts", "", ts.ScriptTarget.Latest);
@@ -417,9 +418,9 @@ function kindOf(checker: ts.TypeChecker, type: ts.Type): TypeInfo["kind"] {
  */
 function publicMembers(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] {
   const own = ownMemberNames(checker, type);
-  return checker
-    .getPropertiesOfType(type)
-    .filter((prop) => own.has(prop.escapedName) && isPublicNamed(prop));
+  return fieldsAsWritten(checker, type).fields.filter(
+    (prop) => own.has(prop.escapedName) && isPublicNamed(prop)
+  );
 }
 
 function ownMemberNames(checker: ts.TypeChecker, type: ts.Type): Set<ts.__String> {

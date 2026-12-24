@@ -89,20 +89,28 @@ function usesOf(ctx: MacroContext, sf: ts.SourceFile, typeclass: TypeclassRef): 
   const checker = ctx.typeChecker;
   const uses: Uses = { needed: new Set(), operands: new Set(), unknown: false };
 
-  /** `type` and, as a derivation reads them, its members, elements and fields. */
-  const need = (type: ts.Type): void => {
-    if (uses.unknown || uses.needed.has(type)) return;
-    if (uses.needed.size >= MAX_TYPES) uses.unknown = true;
-    uses.needed.add(type);
-    if (type.isUnionOrIntersection()) type.types.forEach(need);
-    const args = type.aliasTypeArguments ?? typeArgumentsOf(checker, type);
-    args.forEach(need);
-    const ofProject = (type.aliasSymbol ?? type.symbol)?.declarations?.some(
-      (d) => !ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
-    );
-    if (!ofProject || !(type.flags & ts.TypeFlags.Object)) return;
-    for (const p of checker.getPropertiesOfType(type)) {
-      if (!(p.flags & ts.SymbolFlags.Method)) need(checker.getTypeOfSymbolAtLocation(p, sf));
+  /**
+   * `type` and, as a derivation reads them, its members, elements and fields. A list and
+   * not recursion: a generic type that grows would run out of stack before {@link MAX_TYPES}.
+   */
+  const need = (outermost: ts.Type): void => {
+    const pending = [outermost];
+    while (pending.length > 0 && !uses.unknown) {
+      const type = pending.pop()!;
+      if (uses.needed.has(type)) continue;
+      if (uses.needed.size >= MAX_TYPES) uses.unknown = true;
+      uses.needed.add(type);
+      if (type.isUnionOrIntersection()) pending.push(...type.types);
+      pending.push(...(type.aliasTypeArguments ?? typeArgumentsOf(checker, type)));
+      const ofProject = (type.aliasSymbol ?? type.symbol)?.declarations?.some(
+        (d) => !ctx.program.isSourceFileDefaultLibrary(d.getSourceFile())
+      );
+      if (!ofProject || !(type.flags & ts.TypeFlags.Object)) continue;
+      for (const p of checker.getPropertiesOfType(type)) {
+        if (!(p.flags & ts.SymbolFlags.Method)) {
+          pending.push(checker.getTypeOfSymbolAtLocation(p, sf));
+        }
+      }
     }
   };
   /** The arguments of `Eq<B>`: of any typeclass, as one may be derived through another. */
