@@ -184,6 +184,13 @@ export const thisOf = <S extends string>(x: unknown) => is<This<S>>()(x);
 export const nested = <S extends string>(x: unknown) => is<Nest<S>>()(x);
 export const returned = <S,>(x: unknown) => is<Fn<S>>()(x);
 export const shaped = <S,>(x: unknown) => is<ByShape<S>>()(x);
+export class Table<T> {
+  made!: T;
+  check(x: unknown) {
+    type Own = { [K in "a" | "b" as { c: typeof Table; s: T } extends { s: string } ? K : never]: string };
+    return is<Own>()(x);
+  }
+}
 `;
 
   /** Declarations typesugar writes, of types that TypeScript 7 prints as they are written. */
@@ -475,6 +482,14 @@ function some<K extends keyof Person>(key: K) {
   type Row = Pick<Person, K> & { z: 1; y: 1 };
   return { key, row: null! as { [P in keyof Row]: number } };
 }
+class Linked<T extends object> {
+  constructor(readonly extra: T) {}
+  rows() {
+    type Row = { made: number; by?: typeof Linked } & Partial<T> & Person;
+    return null! as { [K in keyof Row]: number };
+  }
+}
+export const linked = derived<Ord<ReturnType<Linked<{ score: 1 }>["rows"]>>>();
 export const both = derived<Ord<Both<{ score: 1 }, Person>>>();
 export const inFunction = derived<Ord<ReturnType<typeof count>>>();
 export const inMethod = derived<Ord<ReturnType<Table<{ score: 1 }>["rows"]>>>();
@@ -483,7 +498,7 @@ export const picked = derived<Ord<ReturnType<typeof some<"name">>["row"]>>();
     });
     const { diagnostics } = pipelineOf(dir).transform(path.join(dir, "src/main.ts"));
     const refused = diagnostics.filter((d) => d.message.includes("no declaration writes one"));
-    expect(refused).toHaveLength(4);
+    expect(refused).toHaveLength(5);
   });
 
   it("reports TS9706, and caches nothing, when tsc has ended", () => {

@@ -121,8 +121,9 @@ export function isInstantiable(type: ts.Type): boolean {
  */
 export function usesParameter(checker: ts.TypeChecker, type: ts.Type, except?: ts.Type): boolean {
   // By symbol: a type parameter's own constraint can have another type for the same one.
-  const own = new Set<ts.Symbol | undefined>([except?.symbol]);
-  const seen = new Set<ts.Type>();
+  let own = new Set<ts.Symbol | undefined>([except?.symbol]);
+  let seen = new Set<ts.Type>();
+  let asked = 0;
   /** What `parameter` extends and its default, as declared. */
   const usesInDeclaration = (parameter: ts.Type): boolean =>
     (parameter.symbol?.declarations ?? []).some(
@@ -131,7 +132,17 @@ export function usesParameter(checker: ts.TypeChecker, type: ts.Type, except?: t
         [d.constraint, d.default].some((node) => node && uses(checker.getTypeFromTypeNode(node)))
     );
   const usesIn = (signature: ts.Signature): boolean => {
-    signature.typeParameters?.forEach((p) => own.add(p.symbol));
+    const outside = { own, seen };
+    // Its parameters are its own only in it: that of `typeof Table` has the `T` of the class.
+    if (signature.typeParameters?.some((p) => !own.has(p.symbol))) {
+      own = new Set([...own, ...signature.typeParameters.map((p) => p.symbol)]);
+      seen = new Set(seen);
+    }
+    const found = usesInParts(signature);
+    ({ own, seen } = outside);
+    return found;
+  };
+  const usesInParts = (signature: ts.Signature): boolean => {
     const { thisParameter } = signature as { thisParameter?: ts.Symbol };
     return (
       (signature.typeParameters ?? []).some(usesInDeclaration) ||
@@ -144,7 +155,7 @@ export function usesParameter(checker: ts.TypeChecker, type: ts.Type, except?: t
   };
   const uses = (type: ts.Type | undefined): boolean => {
     if (!type || seen.has(type)) return false;
-    if (seen.size > 1000) return true; // It may have no end.
+    if (seen.size > 1000 || ++asked > 5000) return true; // It may have no end.
     seen.add(type);
     const { flags } = type;
     if (flags & ts.TypeFlags.TypeParameter) {
