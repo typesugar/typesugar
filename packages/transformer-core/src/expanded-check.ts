@@ -325,6 +325,32 @@ function tokenLength(text: string, start: number): number {
 }
 
 /**
+ * An offset in the text that `layers` start from, in the text as written. One that a layer
+ * can't map, inside text it inserted, goes to the nearest one before it that it can.
+ */
+function offsetAsWritten(pos: number, { layers }: WrittenText): number {
+  let p = pos;
+  for (const layer of layers) {
+    let mapped: number | null = null;
+    for (let q = p; q >= 0 && mapped === null && p - q < 4096; q--) mapped = layer.toOriginal(q);
+    p = mapped ?? 0;
+  }
+  return p;
+}
+
+/** `d`, positioned in the text that `written`'s layers start from, moved to `file`, the one as written. */
+export function diagnosticAsWritten<D extends ts.DiagnosticRelatedInformation>(
+  d: D,
+  written: WrittenText,
+  file: ts.SourceFile
+): D {
+  if (d.start === undefined) return { ...d, file };
+  const start = offsetAsWritten(d.start, written);
+  const end = offsetAsWritten(d.start + (d.length ?? 0), written);
+  return { ...d, file, start, length: end > start ? end - start : tokenLength(file.text, start) };
+}
+
+/**
  * `program`'s file `fileName`, for a host of another program to return. When a
  * package is installed twice, a program has a stand-in for the second copy's
  * files that shows the first's, and TypeScript refuses one from a host. This is
@@ -497,27 +523,16 @@ export function checkExpandedProgram(
     if (!w.text) return aFile;
     return (w.sf ??= parseAsWritten(aFile, w.text.text));
   };
-  /** A's offset `pos` in `aFile` → the offset as written (the nearest mappable one before it). */
+  /** A's offset `pos` in `aFile` → the offset as written. */
   const toWritten = (aFile: ts.SourceFile, pos: number): number => {
-    const w = writtenOf(key(aFile.fileName)).text;
-    if (!w) return pos;
-    let p = pos;
-    for (const layer of w.layers) {
-      let mapped: number | null = null;
-      // An offset the layer can't map (inside text it inserted) goes to the
-      // nearest one before it that it can: never to offset 0.
-      for (let q = p; q >= 0 && mapped === null && p - q < 4096; q--) mapped = layer.toOriginal(q);
-      p = mapped ?? 0;
-    }
-    return p;
+    const written = writtenOf(key(aFile.fileName)).text;
+    return written ? offsetAsWritten(pos, written) : pos;
   };
   /** `d`, positioned in A's text of `aFile`, moved to the text as written. */
   const atWritten = (d: ts.Diagnostic, aFile: ts.SourceFile, start: number, length: number) => {
-    const wf = writtenFile(aFile);
-    if (wf === aFile) return { ...d, file: aFile, start, length };
-    const ws = toWritten(aFile, start);
-    const we = toWritten(aFile, start + length);
-    return { ...d, file: wf, start: ws, length: we > ws ? we - ws : tokenLength(wf.text, ws) };
+    const placed = { ...d, file: aFile, start, length };
+    const written = writtenOf(key(aFile.fileName)).text;
+    return written ? diagnosticAsWritten(placed, written, writtenFile(aFile)) : placed;
   };
 
   // The directives a macro's error used (policy 4), per file: in A's text and

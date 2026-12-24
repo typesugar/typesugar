@@ -52,7 +52,7 @@ Module resolution follows standard TypeScript rules (`bar.ts`, `bar.tsx`, `bar/i
 
 ## 1. HKT Rewriter (`@typesugar/transformer`)
 
-The HKT rewriter rewrites higher-kinded type syntax (`F<A>` applications of a type parameter) into valid TypeScript (`Kind<F, A>`). It runs inside `VirtualCompilerHost` before `ts.Program` creation, so the type checker never sees the invalid `F<A>` (which would otherwise raise TS2315).
+The HKT rewriter rewrites higher-kinded type syntax (`F<A>` applications of a type parameter) into valid TypeScript (`Kind<F, A>`). It runs in the compiler host (`VirtualCompilerHost`, and the CLI's own) as each file of the project is read, so the type checker never sees the invalid `F<A>` (which would otherwise raise TS2315). It runs again on what the rewrite of labeled blocks in expression position brings into view: TypeScript doesn't parse the code below a block in a template.
 
 ### Location
 
@@ -730,12 +730,6 @@ packages/unplugin-typesugar/src/unplugin.ts
 | `load`       | Runs the preprocessor, returns preprocessed code + source map |
 | `transform`  | Runs the macro transformer on preprocessed code               |
 
-### Known Limitation
-
-Currently, the `ts.Program` is created with original source files, but preprocessing happens later in the `load` hook. This means the type checker sees original content (`F<A>`), not preprocessed content (`Kind<F, A>`).
-
-See `docs/PLAN-implicit-operators.md` for the planned fix using a custom `CompilerHost`.
-
 ---
 
 ## 10. Build and Test Configuration
@@ -844,27 +838,6 @@ This section documents known limitations and planned enhancements.
 4. Compose preprocessor and transformer source maps for end-to-end tracing
 
 **Complexity:** High — requires changes throughout the transformer and careful handling of recursive expansions.
-
-### unplugin Type-Aware Transformation
-
-**Current State:** The `unplugin-typesugar` creates the `ts.Program` at `buildStart` with original source files. Preprocessing happens later in the `load` hook. This means the type checker sees original content (`F<A>`) rather than preprocessed content (`Kind<F, A>`).
-
-**Impact:** Macros that rely on accurate type information may produce incorrect results when HKT rewriting is involved.
-
-**Proposed Solution:**
-
-1. Preprocess files **before** creating the Program using a custom `CompilerHost`
-2. Implement disk-based caching for preprocessed content:
-   - Cache directory: `.typesugar-cache/` or `node_modules/.cache/typesugar/`
-   - Key: hash of (file content + preprocessor version)
-   - Store preprocessed code + source map
-   - LRU eviction for cache size limits
-3. `CompilerHost.readFile()` checks cache, preprocesses on miss
-4. Watch mode: invalidate cache entry when source file's mtime changes
-
-**Complexity:** Medium — can reuse `MacroExpansionCache` infrastructure from `packages/core/src/cache.ts`.
-
-See `docs/PLAN-implicit-operators.md` for the detailed implementation plan.
 
 ### Specialization Control Flow Limitations
 

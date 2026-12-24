@@ -49,11 +49,10 @@ import { initHasher, DiskTransformCache, hashContent } from "./cache.js";
 import { UnapprovedMacroPackagesError } from "./macro-loader.js";
 import {
   labelExpressionSyntaxOf,
-  mapRewrittenDiagnostic,
   mayContainLabelExpression,
-  preprocessorDiagnostics,
   rewriteLabelExpressions,
   rewriteProgramLabelExpressions,
+  withLabelHints,
   type ProgramLabelRewrite,
 } from "./label-expression-gate.js";
 import {
@@ -64,6 +63,7 @@ import {
   withProjectDefaults,
 } from "./project-typescript.js";
 import { readTsConfig } from "./tsconfig-utils.js";
+import { WrittenTexts } from "./written-texts.js";
 import { isTypesugar, jsonRun, startJsonRun } from "./json-output.js";
 import { parseWritten, tsErrorHelp } from "./ts-error-fixes.js";
 import { installOverlay, runFix } from "./fix.js";
@@ -86,11 +86,9 @@ import {
 import {
   checkExpandedProgram,
   copyCompilerOptions,
-  createPositionMapper,
   ensureTypeRewriteProviders,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
-  type WrittenText,
 } from "@typesugar/transformer-core";
 import {
   filterDiagnostics,
@@ -522,42 +520,6 @@ function notReportedAsWritten(
 }
 
 /**
- * The text as written of a file program A read preprocessed, and the layers
- * from A's text back to it (PEP-060 item 3 policy 1): the comprehension
- * rewrite, then, with `hkt`, the HKT `F<_>` rewrite (its map remade from the
- * text as written, on first use). Undefined when A's text is the text as
- * written. Cached per file and layer set.
- */
-function writtenTextOf(
-  comprehension: (resolved: string) => ProgramLabelRewrite | undefined,
-  hktSource: (resolved: string) => string | undefined
-): (resolved: string, hkt: boolean) => WrittenText | undefined {
-  const cache = new Map<string, WrittenText | undefined>();
-  return (resolved, hkt) => {
-    const cacheKey = `${hkt ? "h" : "c"}\0${resolved}`;
-    if (cache.has(cacheKey)) return cache.get(cacheKey);
-    const layers: Array<{ toOriginal(pos: number): number | null }> = [];
-    let text: string | undefined;
-    const rw = comprehension(resolved);
-    if (rw && rw.source !== rw.original) {
-      layers.push(rw.mapper);
-      text = rw.original;
-    }
-    const raw = hkt ? hktSource(resolved) : undefined;
-    if (raw !== undefined) {
-      const r = rewriteHKTTypeReferences(raw, resolved);
-      if (r.changed && r.map) {
-        layers.push(createPositionMapper(r.map, raw, r.code));
-        text = raw;
-      }
-    }
-    const result = text !== undefined ? { text, layers } : undefined;
-    cache.set(cacheKey, result);
-    return result;
-  };
-}
-
-/**
  * `build --emit-expanded <dir>`: every source file of `program` as the
  * expanded check reads it (the expansion where the macros changed it, the
  * preprocessed text elsewhere), at its path relative to the tsconfig.
@@ -799,60 +761,36 @@ function build(options: CliOptions): void {
     console.log(`🧊 Disk cache enabled`);
   }
 
-  // Stage 1: Preprocess all files (HKT F<_> type syntax)
-  profiler.start("cli.build.preprocess");
+  // Stage 1: a compiler host that serves each file with its `F<A>` rewritten, those
+  // that only an import reaches too.
   const preprocessedFiles = new Map<string, string>();
   // The text as written of each HKT-preprocessed file (its map back is
   // remade on demand, for the expanded check's diagnostics).
   const hktSources = new Map<string, string>();
-  let preprocessCount = 0;
-
-  for (const fileName of config.fileNames) {
-    // Include .ts, .tsx, .js, .jsx files
-    if (/\.[jt]sx?$/.test(fileName) && !/node_modules/.test(fileName)) {
-      try {
-        const source = ts.sys.readFile(fileName);
-        if (source === undefined) continue;
-
-        // Track content hashes for disk cache validation
-        if (diskCache) {
-          const resolvedPath = path.resolve(fileName);
-          contentHashes.set(resolvedPath, hashContent(source));
-        }
-
-        const rewritten = preprocessForProgram(fileName, source);
-        if (rewritten !== undefined) {
-          preprocessedFiles.set(path.resolve(fileName), rewritten);
-          hktSources.set(path.resolve(fileName), source);
-          preprocessCount++;
-        }
-      } catch {
-        // File read error - let TS handle it
-      }
-    }
-  }
-  profiler.end("cli.build.preprocess");
-
-  if (options.verbose && preprocessCount > 0) {
-    console.log(`🧊 Preprocessed HKT syntax in ${preprocessCount} files`);
-  }
-
-  // Create compiler host that serves preprocessed content
   const host = createProjectHost(compilerOptions);
   const originalReadFile = host.readFile.bind(host);
   host.readFile = (fileName) => {
     const resolved = path.resolve(fileName);
     const preprocessed = preprocessedFiles.get(resolved);
-    if (preprocessed !== undefined) {
-      return preprocessed;
-    }
-    return originalReadFile(fileName);
+    if (preprocessed !== undefined) return preprocessed;
+    const source = originalReadFile(fileName);
+    if (source === undefined || /node_modules/.test(fileName)) return source;
+    if (diskCache) contentHashes.set(resolved, hashContent(source));
+    const rewritten = preprocessForProgram(fileName, source);
+    if (rewritten === undefined) return source;
+    preprocessedFiles.set(resolved, rewritten);
+    hktSources.set(resolved, source);
+    return rewritten;
   };
 
   // Stage 2: Create program with preprocessed content and run macro transformer
   profiler.start("cli.build.createProgram");
-  let program = ts.createProgram(config.fileNames, compilerOptions, host);
+  const programAsRead = ts.createProgram(config.fileNames, compilerOptions, host);
   profiler.end("cli.build.createProgram");
+
+  if (options.verbose && hktSources.size > 0) {
+    console.log(`🧊 Preprocessed HKT syntax in ${hktSources.size} files`);
+  }
 
   // Stage 2b: expression-position labeled blocks (`(id) => let: {...} yield:
   // ...`), the pipeline's text rewrite (label-expression-gate.ts): it needs the
@@ -860,36 +798,18 @@ function build(options: CliOptions): void {
   // rewritten text is served through the host to a rebuilt program, whose
   // diagnostics are mapped back to the positions the user wrote.
   profiler.start("cli.build.comprehensions");
-  const comprehensionRewrites = rewriteProgramLabelExpressions(
-    program,
+  const { program, rewrites: comprehensionRewrites } = rewriteProgramLabelExpressions(
+    programAsRead,
     (f) => path.resolve(f),
+    (found, old) => {
+      for (const [resolved, rw] of found) preprocessedFiles.set(resolved, rw.source);
+      return ts.createProgram(config.fileNames, compilerOptions, host, old);
+    },
     options.verbose
   );
-  if ([...comprehensionRewrites.values()].some((rw) => rw.source !== rw.original)) {
-    for (const [resolved, rw] of comprehensionRewrites) preprocessedFiles.set(resolved, rw.source);
-    program = ts.createProgram(config.fileNames, compilerOptions, host, program);
-  }
   profiler.end("cli.build.comprehensions");
-  const originalSourceFiles = new Map<string, ts.SourceFile>();
-  const originalFile = (fileName: string, text: string): ts.SourceFile => {
-    let sf = originalSourceFiles.get(fileName);
-    if (!sf) {
-      sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false);
-      originalSourceFiles.set(fileName, sf);
-    }
-    return sf;
-  };
-  const toWrittenPositions = (ds: readonly ts.Diagnostic[]): ts.Diagnostic[] =>
-    ds.flatMap(
-      (d) =>
-        mapRewrittenDiagnostic(d, comprehensionRewrites, (f) => path.resolve(f), originalFile) ?? []
-    );
-  // The layers from program A's text back to the text as written: the
-  // comprehension rewrite, then (expanded mode) the HKT rewrite.
-  const writtenText = writtenTextOf(
-    (resolved) => comprehensionRewrites.get(resolved),
-    (resolved) => hktSources.get(resolved)
-  );
+  // Everything is reported in the text as written.
+  const texts = new WrittenTexts(comprehensionRewrites, hktSources, (f) => path.resolve(f));
 
   // Macro diagnostics side channel. TypeScript drops diagnostics a `before`
   // transformer reports via context.addDiagnostic during program.emit(), so
@@ -904,6 +824,13 @@ function build(options: CliOptions): void {
     warnMissingGuard: true,
   });
   profiler.end("cli.build.createTransformerFactory");
+  // Now that the program's macro packages are loaded.
+  const hintedRewrites = withLabelHints(
+    program,
+    comprehensionRewrites,
+    (f) => path.resolve(f),
+    options.verbose
+  );
 
   // Custom write file that caches transformed output
   const customWriteFile = diskCache
@@ -1076,14 +1003,7 @@ function build(options: CliOptions): void {
     );
   }
 
-  const comprehensionFileName = new Map(
-    program.getSourceFiles().map((sf) => [path.resolve(sf.fileName), sf.fileName] as const)
-  );
-  const preprocessorErrors = preprocessorDiagnostics(
-    comprehensionRewrites,
-    (resolved) => comprehensionFileName.get(resolved) ?? resolved,
-    originalFile
-  );
+  const preprocessorErrors = texts.labelDiagnostics(hintedRewrites, program);
 
   let allDiagnostics: ts.Diagnostic[];
   let expandedResult: CheckExpandedProgramResult | undefined;
@@ -1120,7 +1040,7 @@ function build(options: CliOptions): void {
       options: compilerOptions,
       expanded: expandedSources,
       key: (f) => path.resolve(f),
-      written: (k) => writtenText(k, true),
+      written: (k) => texts.of(k),
       macroDiagnostics,
       filterDiscarded: (ds) => rulesFilter(ds, program),
     });
@@ -1164,7 +1084,7 @@ function build(options: CliOptions): void {
         options: compilerOptions,
         expanded: expandedSources,
         key: (f) => path.resolve(f),
-        written: (k) => writtenText(k, false),
+        written: (k) => texts.of(k),
         files: expandedCheckFiles,
         checkDiscarded: false,
         filterRaw: (ds, p) => {
@@ -1195,12 +1115,12 @@ function build(options: CliOptions): void {
     // text, which they are positioned in. An error the source as written
     // already reports is not repeated by the expanded check: not at the same
     // place, nor with the same message on the same line.
-    const writtenTs = toWrittenPositions(tsDiagnostics);
+    const writtenTs = texts.diagnostics(tsDiagnostics);
     allDiagnostics = dedupeDiagnostics([
       ...preprocessorErrors,
       ...writtenTs,
       ...notReportedAsWritten(writtenTs, strictDiagnostics),
-      ...toWrittenPositions(macroDiagnostics),
+      ...texts.diagnostics(macroDiagnostics),
       ...declarationDiagnostics,
     ]);
   }
@@ -1226,10 +1146,10 @@ function build(options: CliOptions): void {
   }
   jsonRun()?.report(
     allDiagnostics,
-    { program, comprehensions: comprehensionRewrites, hktSources },
+    { program, texts },
     config.fileNames.length,
     options.showSuppressedDiagnostics
-      ? toWrittenPositions(suppressed.map((s) => s.diagnostic))
+      ? texts.diagnostics(suppressed.map((s) => s.diagnostic))
       : undefined
   );
   if (diagnosticSetsFile) {
@@ -1246,8 +1166,7 @@ function build(options: CliOptions): void {
       aAfterRules: tsDiagnostics,
       aSuppressed: suppressed,
       reported: allDiagnostics,
-      toWritten: (d) =>
-        mapRewrittenDiagnostic(d, comprehensionRewrites, (f) => path.resolve(f), originalFile),
+      toWritten: texts.diagnostic,
     });
     writeDiagnosticSets(diagnosticSetsFile, {
       ...sets,
@@ -1274,7 +1193,7 @@ function build(options: CliOptions): void {
       format: options.contractsReport,
       verbose: options.verbose,
       cwd: process.cwd(),
-      toWritten: toWrittenPositions,
+      toWritten: texts.diagnostics,
     });
   }
 
@@ -1362,17 +1281,8 @@ function watch(options: CliOptions): void {
     return ts.sys.useCaseSensitiveFileNames ? resolved : resolved.toLowerCase();
   };
   const comprehensionRewrites = new Map<string, ProgramLabelRewrite>();
-  const originalSourceFiles = new Map<string, ts.SourceFile>();
-  const originalFile = (fileName: string, text: string): ts.SourceFile => {
-    let sf = originalSourceFiles.get(fileName);
-    if (!sf || sf.text !== text) {
-      sf = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false);
-      originalSourceFiles.set(fileName, sf);
-    }
-    return sf;
-  };
-  const toWrittenPosition = (d: ts.Diagnostic): ts.Diagnostic | undefined =>
-    mapRewrittenDiagnostic(d, comprehensionRewrites, canonical, originalFile);
+  const hktSources = new Map<string, string>();
+  const texts = new WrittenTexts(comprehensionRewrites, hktSources, canonical);
 
   // The expanded check `build` and `check` run (strict-check.ts), once per
   // cycle (review 8: watch skipped it, so `user.nme` in a comprehension was
@@ -1412,19 +1322,6 @@ function watch(options: CliOptions): void {
     expandedSources.delete(path.resolve(sourceFile.fileName));
     return sourceFile;
   };
-  // The layers back to the text as written (policy 1): the comprehension
-  // rewrite as last read and, in expanded mode, the HKT rewrite of the file
-  // as it is on disk. Remade per cycle: an edit changes both.
-  const writtenTextFor = () =>
-    writtenTextOf(
-      (resolved) => comprehensionRewrites.get(canonical(resolved)),
-      (resolved) => {
-        const raw = ts.sys.readFile(resolved);
-        return raw !== undefined && preprocessForProgram(resolved, raw) !== undefined
-          ? raw
-          : undefined;
-      }
-    );
   const expandedCheck = (program: ts.Program): ts.Diagnostic[] => {
     const blindSpots = expandedMode ? undefined : expandedCheckRegions(suppressed, program);
     // --check=expanded: the whole program expanded now, as `check` does, not
@@ -1449,7 +1346,6 @@ function watch(options: CliOptions): void {
     // expanded program reuses its SourceFiles.
     const host = createProjectHost(program.getCompilerOptions());
     host.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
-    const writtenText = writtenTextFor();
     try {
       const startedAt = performance.now();
       const result = checkExpandedProgram({
@@ -1457,7 +1353,7 @@ function watch(options: CliOptions): void {
         host,
         expanded: input,
         key: (f) => path.resolve(f),
-        written: (k) => writtenText(k, expandedMode),
+        written: (k) => texts.of(k),
         ...(blindSpots
           ? {
               files,
@@ -1574,14 +1470,16 @@ function watch(options: CliOptions): void {
   function readPreprocessed(fileName: string, encoding?: string): string | undefined {
     const source = ts.sys.readFile(fileName, encoding);
     if (source === undefined) return undefined;
-    const hkt = preprocessForProgram(fileName, source) ?? source;
+    const kinds = preprocessForProgram(fileName, source);
+    if (kinds === undefined) hktSources.delete(canonical(fileName));
+    else hktSources.set(canonical(fileName), source);
+    const hkt = kinds ?? source;
     // Expression-position labeled blocks, as `build` rewrites them
     // (label-expression-gate.ts).
     comprehensionRewrites.delete(canonical(fileName));
-    if (!mayContainLabelExpression(hkt) || !/\.[jt]sx?$/.test(fileName)) return hkt;
+    if (!mayContainLabelExpression(hkt) || !/\.[cm]?[jt]sx?$/.test(fileName)) return hkt;
     const scanFile = ts.createSourceFile(fileName, hkt, ts.ScriptTarget.Latest, false);
     const syntax = labelExpressionSyntaxOf(scanFile, undefined, options.verbose);
-    if (syntax.size === 0) return hkt;
     const rewrite = rewriteLabelExpressions(hkt, fileName, syntax);
     if (!rewrite) return hkt;
     comprehensionRewrites.set(canonical(fileName), rewrite);
@@ -1621,7 +1519,7 @@ function watch(options: CliOptions): void {
       );
       if (kept.length === 0) return;
       for (const d of kept.slice(1)) {
-        const extra = toWrittenPosition(d);
+        const extra = texts.diagnostic(d);
         if (extra) {
           printedTs.push(extra);
           report([extra]);
@@ -1629,7 +1527,7 @@ function watch(options: CliOptions): void {
       }
       diagnostic = kept[0];
       // Undefined for one on the comprehension preprocessor's own tag.
-      const written = toWrittenPosition(diagnostic);
+      const written = texts.diagnostic(diagnostic);
       if (written) {
         printedTs.push(written);
         report([written]);
@@ -1759,12 +1657,11 @@ function watch(options: CliOptions): void {
       const macroErrors = crossFileEmitter.diagnostics();
       report(
         dedupeDiagnostics([
-          ...preprocessorDiagnostics(
-            rewritten,
-            (resolved) => program.getSourceFile(resolved)?.fileName ?? resolved,
-            originalFile
+          ...texts.labelDiagnostics(
+            withLabelHints(program, rewritten, canonical, options.verbose),
+            program
           ),
-          ...(expandedMode ? [] : macroErrors.flatMap((d) => toWrittenPosition(d) ?? [])),
+          ...(expandedMode ? [] : macroErrors.flatMap((d) => texts.diagnostic(d) ?? [])),
         ])
       );
       return result;
@@ -1867,7 +1764,18 @@ function expand(options: CliOptions): void {
 
     // VirtualCompilerHost preprocesses all files (including imports)
     const host = new VirtualCompilerHost({ compilerOptions });
-    const program = ts.createProgram([filePath], compilerOptions, host);
+    const { program } = rewriteProgramLabelExpressions(
+      ts.createProgram([filePath], compilerOptions, host),
+      (f) => path.resolve(f),
+      (found, old) => {
+        for (const sf of old.getSourceFiles()) {
+          const rw = found.get(path.resolve(sf.fileName));
+          if (rw) host.setContentOverride(sf.fileName, rw.source);
+        }
+        return ts.createProgram([filePath], compilerOptions, host, old);
+      },
+      options.verbose
+    );
     const sourceFile = program.getSourceFile(filePath);
 
     if (!sourceFile) {
@@ -1924,67 +1832,6 @@ function expand(options: CliOptions): void {
   } else {
     console.log(result.code);
   }
-}
-
-/**
- * Transform a single file using the unplugin-style two-stage pipeline:
- * 1. Preprocess custom syntax (HKT F<_>, |>, ::, @instance, @typeclass)
- * 2. Run macro transformer
- *
- * Uses VirtualCompilerHost so ALL files in the program (including imports)
- * get preprocessed before the macro transformer sees them.
- */
-function transformFile(
-  filePath: string,
-  config: ts.ParsedCommandLine,
-  options: { verbose?: boolean }
-): string {
-  // VirtualCompilerHost preprocesses all files (including imports) on demand
-  const host = new VirtualCompilerHost({
-    compilerOptions: config.options,
-  });
-
-  const allFiles = [...config.fileNames];
-  if (!allFiles.includes(filePath)) {
-    allFiles.push(filePath);
-  }
-
-  let program = ts.createProgram(allFiles, config.options, host);
-  // Expression-position labeled blocks, as `build` rewrites them.
-  const rewrites = rewriteProgramLabelExpressions(program, (f) => path.resolve(f), options.verbose);
-  if ([...rewrites.values()].some((rw) => rw.source !== rw.original)) {
-    for (const sf of program.getSourceFiles()) {
-      const rw = rewrites.get(path.resolve(sf.fileName));
-      if (rw) host.setContentOverride(sf.fileName, rw.source);
-    }
-    program = ts.createProgram(allFiles, config.options, host, program);
-  }
-  const sourceFile = program.getSourceFile(filePath);
-
-  if (!sourceFile) {
-    throw new Error(`Could not load source file: ${filePath}`);
-  }
-
-  if (options.verbose) {
-    const preprocessed = host.hasPreprocessed(filePath);
-    if (preprocessed) {
-      console.log(`🧊 Preprocessed custom syntax in ${filePath}`);
-    }
-  }
-
-  const transformerFactory = macroTransformerFactory(program, {
-    verbose: options.verbose,
-  });
-
-  const result = ts.transform(sourceFile, [transformerFactory]);
-  const transformedSourceFile = result.transformed[0];
-
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
-  const transformedCode = printer.printFile(transformedSourceFile as ts.SourceFile);
-
-  result.dispose();
-
-  return transformedCode;
 }
 
 async function run(options: CliOptions): Promise<void> {
@@ -2084,9 +1931,9 @@ async function run(options: CliOptions): Promise<void> {
           cb: (args: { path: string }) => Promise<{ contents: string; loader: "js" | "jsx" }>
         ) => void;
       }) {
-        // Match .ts, .tsx files — preprocess HKT syntax then transpile to JS
+        // Match .ts, .tsx, .mts, .cts files — preprocess HKT syntax then transpile to JS
         // so esbuild doesn't choke on namespaces/const enums
-        build.onLoad({ filter: /\.tsx?$/ }, async (args: { path: string }) => {
+        build.onLoad({ filter: /\.[cm]?tsx?$/ }, async (args: { path: string }) => {
           const isTsx = args.path.endsWith(".tsx");
           let code: string;
           if (pipeline.shouldTransform(args.path)) {

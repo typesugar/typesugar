@@ -27,6 +27,11 @@ export function hasHKTPatterns(source: string): boolean {
   return /\b[A-Z]\b\s*</.test(source);
 }
 
+/** Is `F<A>` rewritten in this file: TypeScript, and not a package's? */
+export function isHKTSource(fileName: string): boolean {
+  return /\.[cm]?tsx?$/.test(fileName) && !fileName.includes("node_modules");
+}
+
 /**
  * Rewrite HKT type references in a TypeScript source file.
  *
