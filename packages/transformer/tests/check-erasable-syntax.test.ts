@@ -137,12 +137,10 @@ describe.skipIf(!fs.existsSync(cliPath))("erasableSyntaxOnly", () => {
   });
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-  const expectedIn = (name: string, text: string, linesTooLow = 0): string[] =>
+  const expectedIn = (name: string, text: string): string[] =>
     text
       .split("\n")
-      .flatMap((line, i) =>
-        line.includes("// not erasable") ? [`TS1294 ${name}:${i + 1 + linesTooLow}`] : []
-      );
+      .flatMap((line, i) => (line.includes("// not erasable") ? [`TS1294 ${name}:${i + 1}`] : []));
   const expected = Object.entries(FILES)
     .flatMap(([name, text]) => expectedIn(name, text))
     .sort();
@@ -161,13 +159,7 @@ describe.skipIf(!fs.existsSync(cliPath))("erasableSyntaxOnly", () => {
       timeout: 60_000,
     });
     const errors = [...(stdout + stderr).matchAll(/(\w+\.ts)\((\d+),\d+\): error (TS\d+)/g)];
-    // The source check places every error in a file with `F<A>` one line too low.
-    const isTooLow = (name: string) => flags.length === 0 && FILES[name].includes("F<A>");
-    expect(errors.map((m) => `${m[3]} ${m[1]}:${m[2]}`).sort()).toEqual(
-      Object.entries(FILES)
-        .flatMap(([name, text]) => expectedIn(name, text, isTooLow(name) ? 1 : 0))
-        .sort()
-    );
+    expect(errors.map((m) => `${m[3]} ${m[1]}:${m[2]}`).sort()).toEqual(expected);
   });
 
   it.each([true, "incremental"] as const)("a bundler plugin's `strict: %j`", (strict) => {

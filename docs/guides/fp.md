@@ -254,7 +254,7 @@ type is inferred keeps it: `export const a = Some(3)` is declared `a: Option<num
 
 Converting between an opaque type and its representation is explicit:
 `fromNullable(x)` and `toNullable(o)` for `Option`, or `x as unknown as Option<number>`.
-`const o: Option<number> = maybeNull` is an error under `--check=expanded`, the 1.0 default;
+`const o: Option<number> = maybeNull` is an error under `--check=expanded`, the default in a later release;
 today's default check still accepts it, except inside `match`, `seq:` and contracts, where it
 reads the expanded code.
 

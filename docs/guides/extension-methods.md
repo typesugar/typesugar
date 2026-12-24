@@ -413,7 +413,7 @@ const price: Money = { cents: 1999 };
 price.print(); // → printableMoney.print(price) → "$19.99"
 ```
 
-An instance is used only for the type it is declared for, compared by identity. If you import
+An instance is used only for the type it is declared for, or [one with exactly the same fields](./typeclasses.md#which-types-an-instance-serves). If you import
 `showColor` (an `@impl Show<Color>` for a numeric enum `Color`), `color.show()` becomes
 `showColor.show(color)`, but `n.show()` on a `number` is not rewritten to it, even though a
 `number` can be assigned to `Color`.

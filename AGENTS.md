@@ -76,7 +76,7 @@ packages/
 ├── transformer/        # @typesugar/transformer — Node.js pipeline: CLI, register loader, language service, ts-patch plugin
 ├── transformer-core/   # @typesugar/transformer-core — browser-compatible transform core
 ├── unplugin-typesugar/ # unplugin-typesugar — build tool integrations (Vite, esbuild, Rollup, Webpack)
-├── ts-plugin/          # @typesugar/ts-plugin — tsserver plugin wrapper (the 1.0 editor engine)
+├── ts-plugin/          # @typesugar/ts-plugin — tsserver plugin wrapper (the editor engine)
 ├── lsp-common/         # @typesugar/lsp-common — shared language-service helpers
 │
 │   ## Developer Experience

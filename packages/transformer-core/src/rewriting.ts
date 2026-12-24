@@ -14,6 +14,7 @@ import {
   transformHKTDeclaration,
   getOperatorCandidates,
   resolveInstance,
+  reportNearInstance,
   resolveOperatorInstance,
   resolveDictionaryInScope,
   companionAssignedBefore,
@@ -1105,6 +1106,9 @@ export function tryRewriteTypeclassOperator(
     ) {
       return undefined;
     }
+    const use = `'${opString}' on '${typeName}'`;
+    const types = [leftType, ...typesToTry()];
+    if (reportNearInstance(ctx, node.operatorToken, use, candidates, types, node)) return undefined;
     return hintIfInactiveMatch();
   }
 
@@ -1537,6 +1541,8 @@ export function tryRewriteTypeclassUnaryOperator(
     matched = { typeclass: candidate.typeclass, method: candidate.method, resolved: result };
   }
   if (!matched) {
+    const use = `'${opString}' on '${typeName}'`;
+    if (reportNearInstance(ctx, node, use, candidates, [operandType])) return undefined;
     if (!mayHint) return undefined;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {

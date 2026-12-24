@@ -137,3 +137,44 @@ console.log(extend(x).show());
     expect(r.logs).toEqual(["#3"]);
   });
 });
+
+describe("summon with an instance for a similar type only", () => {
+  const program = (memo: string) => `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+interface Note { text: string }
+interface Memo { text: string; ${memo} }
+/** @impl Eq<Note> */
+const eqNote: Eq<Note> = {
+  equals: (a, b) => a.text === b.text,
+  notEquals: (a, b) => a.text !== b.text,
+};
+const a: Memo = { text: "a", by: "x" } as Memo, b: Memo = { text: "a", by: "y" } as Memo;
+console.log(summon<Eq<Memo>>().equals(a, b));
+`;
+
+  it("derives one in place, which reads every field", () => {
+    const r = transformAndRun(program("by?: string"));
+    expect(r.errors).toEqual([]);
+    expect(r.logs).toEqual([false]);
+  });
+
+  it("is TS9001 when it can't, and names the instance and the field", () => {
+    const { errors } = transformAndRun(program("by?: string; tags?: { deep: symbol }"));
+    expect(errors.join("\n")).toContain("TS9001");
+    expect(errors.join("\n")).toContain(
+      "`eqNote` is for Note, which has no `by`. Derive Eq for Memo, or write an instance for it."
+    );
+  });
+
+  it.each([
+    ["summon", "summon<Eq<Day>>();"],
+    ["implicit", "const f = (d: Day, E: Eq<Day> = implicit()) => E;\nf(new Day());"],
+  ])("%s names one in the typeclass's package, where it looks too", (name, use) => {
+    const { errors } = transformAndRun(`import { ${name} } from "typesugar";
+import type { Eq } from "typesugar";
+class Day extends Date { zone?: { id: symbol } }
+${use}
+`);
+    expect(errors.join("\n")).toContain("`eqDate` is for Date, which has no `zone`");
+  });
+});

@@ -1,6 +1,6 @@
 /**
  * Editor features the tsserver plugin provides now that it is the single
- * editor engine for 1.0 (PEP-060 D5): the custom tsserver requests behind the
+ * editor engine (PEP-060 D5): the custom tsserver requests behind the
  * VS Code expansion views, macro-expansion inlay hints, the trusted
  * `comptimeInEditor` opt-in, loading at most once per project, and macro
  * refactors that actually do something.

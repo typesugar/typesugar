@@ -292,3 +292,45 @@ export function wrongResult<A>(c: Calc<A>, a: A, b: A): string {
     });
   }
 );
+
+describe.skipIf(!hasBuild)("typesugar check: an instance for a similar type only", () => {
+  // TypeScript's own "Property 'equals' does not exist" alone wouldn't say that
+  // there is an instance, and why it isn't used.
+  it("names the instance for an operator, a method, summon and implicit()", () => {
+    const dir = makeProject({
+      "src/memo.ts": `import { summon, implicit } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/eq";
+interface Note { text: string }
+interface Memo { text: string; by?: string; tags?: Set<string> }
+/** @impl Eq<Note> */
+export const eqNote: Eq<Note> = {
+  equals: (a, b) => a.text === b.text,
+  notEquals: (a, b) => a.text !== b.text,
+};
+function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean { return E.equals(a, b); }
+export function all(a: Memo, b: Memo) {
+  return [
+    a === b,
+    a.equals(b),
+    summon<Eq<Memo>>().equals(a, b),
+    same(a, b),
+  ];
+}
+`,
+    });
+    try {
+      const { status, output } = check(dir);
+      expect(status).not.toBe(0);
+      const errors = output.split(/(?=^\S+memo\.ts\()/m).filter((e) => e.includes("error TS9001"));
+      expect(
+        errors.map((e) => /memo\.ts\((\d+),/.exec(e)?.[1]),
+        output
+      ).toEqual(["15", "16", "17", "18"]);
+      for (const e of errors) expect(e).toContain("`eqNote` is for Note, which has no `by`");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

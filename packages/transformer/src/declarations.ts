@@ -30,7 +30,7 @@ import {
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import type { RawSourceMap } from "@typesugar/core";
 import { generateASTSourceMap, macroTransformerFactory } from "./pipeline.js";
-import { hasHKTPatterns, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
+import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rewriter.js";
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import { commonDirectory } from "./macro-loader.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
@@ -369,8 +369,7 @@ function createPreprocessingHost(options: ts.CompilerOptions): ts.CompilerHost {
  * file is left as-is.
  */
 export function preprocessHKTForProgram(fileName: string, source: string): string | undefined {
-  if (!/\.[jt]sx?$/.test(fileName) || /node_modules/.test(fileName)) return undefined;
-  if (!hasHKTPatterns(source)) return undefined;
+  if (!isHKTSource(fileName) || !hasHKTPatterns(source)) return undefined;
   const result = rewriteHKTTypeReferences(source, fileName);
   return result.changed ? result.code : undefined;
 }

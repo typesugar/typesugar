@@ -146,7 +146,8 @@ function isWithin(node: ts.Node, scope: ts.Node): boolean {
   return false;
 }
 
-function skipWrappers(node: ts.Expression): ts.Expression {
+/** `node` without the parentheses, `!` and type assertions around it. */
+export function skipWrappers(node: ts.Expression): ts.Expression {
   while (
     ts.isParenthesizedExpression(node) ||
     ts.isNonNullExpression(node) ||
@@ -354,7 +355,7 @@ function keepsTable(
 }
 
 /** Can a call of `callback` not read the argument at `index`? */
-function takesFewer(program: ts.Program, callback: ts.Expression, index: number): boolean {
+export function takesFewer(program: ts.Program, callback: ts.Expression, index: number): boolean {
   let fn: ts.Node = skipWrappers(callback);
   if (ts.isIdentifier(fn)) {
     const [declaration, ...others] = declarationsOf(program, fn, true);
@@ -399,7 +400,7 @@ function mentionsArguments(node: ts.Node): boolean {
 }
 
 /** `node` with the parentheses, `!` and type assertions around it. */
-function outermost(node: ts.Expression): ts.Expression {
+export function outermost(node: ts.Expression): ts.Expression {
   while (ts.isExpression(node.parent) && skipWrappers(node.parent) !== node.parent) {
     node = node.parent;
   }
@@ -457,8 +458,10 @@ function isOwnValue(program: ts.Program, value: ts.Expression): boolean {
   return !isSyntheticNode(value) && isPrimitive(program.getTypeChecker().getTypeAtLocation(value));
 }
 
-function isPrimitive(type: ts.Type): boolean {
+export function isPrimitive(type: ts.Type): boolean {
   if (type.isUnion()) return type.types.every(isPrimitive);
+  // A branded primitive: `string & { __brand: "Id" }`.
+  if (type.isIntersection()) return type.types.some(isPrimitive);
   const { TypeFlags } = ts;
   const primitive =
     TypeFlags.NumberLike |

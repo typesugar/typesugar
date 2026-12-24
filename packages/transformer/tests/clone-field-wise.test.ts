@@ -720,6 +720,19 @@ export class Registry extends Map<string, number> {
     expect(errs[0]).toMatch(/Clone<Registry>.*Map/s);
   });
 
+  it("the helper for a union is typed by the union's name when the file exports it too", () => {
+    const t = transformAll({
+      "scene.ts": `import type { Clone } from "typesugar";
+export type Shape = { kind: "a"; xs: number[] } | { kind: "b"; ys: string[] };
+/** @derive(Clone) */
+export interface Scene { main: Shape }
+`,
+    });
+    expect(t.diagnostics["scene.ts"]).toEqual([]);
+    expect(typecheck(t.code)).toEqual([]);
+    expect(t.code["scene.ts"]).toContain("(a: Shape): Shape");
+  });
+
   it("no comment from the user's file leaks into a derived Map clone", () => {
     const t = transformAll({
       "bag.ts": `import type { Clone } from "typesugar";

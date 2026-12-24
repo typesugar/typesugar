@@ -8,6 +8,7 @@
  * left operand's type has a matching instance.
  */
 
+import * as path from "node:path";
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { transformCode } from "../src/pipeline.js";
 import { config } from "@typesugar/core";
@@ -721,5 +722,76 @@ export const q = g(calcBig, showBig, y, x);
     const out = evaluate(result.code);
     expect(out.r).toBe("big 3");
     expect(out.q).toBe("big 1");
+  });
+});
+
+describe("An operator with an instance for a similar type only", () => {
+  const TYPES = `
+/** @typeclass */
+interface Num<A> {
+  /** @op + */ add(a: A, b: A): A;
+  /** @op - */ negate(a: A): A;
+  /** @op === */ equals(a: A, b: A): boolean;
+}
+interface Note { n: number }
+interface Memo { n: number; by?: string }
+declare const memo: Memo, other: Memo, note: Note;
+`;
+  const INSTANCE = `/** @impl Num<Note> */
+const numNote: Num<Note> = {
+  add: (a, b) => ({ n: a.n + b.n }),
+  negate: (a) => ({ n: 0 - a.n }),
+  equals: (a, b) => a.n === b.n,
+};
+`;
+  const transform = (code: string, fileName = "op-near.ts") => {
+    const { code: out, diagnostics } = transformCode(code, { fileName });
+    return { out, errors: diagnostics.filter((d) => d.severity === "error").map((d) => d.message) };
+  };
+
+  it.each([
+    ["memo === other", "'===' on 'Memo'"],
+    ["memo + other", "'+' on 'Memo'"],
+    ["-memo", "'-' on 'Memo'"],
+    ["memo + other === memo", "'+' on 'Memo'"],
+    ["[memo] === [other]", "Memo[]"],
+  ])("%s is TS9001, and names the instance and the field", (expression, use) => {
+    const own = expression.startsWith("[")
+      ? INSTANCE.replaceAll("Num<Note>", "Num<Note[]>")
+      : INSTANCE;
+    const { errors } = transform(`${TYPES}${own}export const r = ${expression};`);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0]).toContain("TS9001");
+    expect(errors[0]).toContain(use);
+    expect(errors[0]).toContain("which has no `by`");
+    expect(errors[0]).toContain("or write an instance for it.");
+  });
+
+  it("is left alone when the only instance is in the typeclass's package, which the file doesn't import", () => {
+    // In this folder, where the package can be found.
+    const { out, errors } = transform(
+      `import type { Eq, Ord } from "typesugar";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/ord/ops";
+class Day extends Date {}
+declare const x: Day, y: Day;
+export const r = [x === y, x < y];`,
+      path.join(__dirname, "op-near.ts")
+    );
+    expect(errors).toEqual([]);
+    expect(out).toContain("[x === y, x < y]");
+  });
+
+  it("is left alone with no instance in scope, and rewritten with one that reads all of the value", () => {
+    expect(transform(`${TYPES}export const r = memo === other;`)).toEqual({
+      out: expect.stringContaining("memo === other"),
+      errors: [],
+    });
+    const literal = transform(
+      `${TYPES}${INSTANCE.replaceAll("Note", "Memo")}const one = { n: 1 }, two = { n: 1 };
+export const r = one === two;`
+    );
+    expect(literal.errors).toEqual([]);
+    expect(literal.out).not.toContain("one === two");
   });
 });

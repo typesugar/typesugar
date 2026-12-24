@@ -155,6 +155,45 @@ describe("Macro Syntax Diagnostics", () => {
     expectDiag(result, 9209, { messageContains: "compile time" });
   });
 
+  it("TS9209: comptime gives the reason for a constant of the file, not the sandbox's", () => {
+    const result = transform(`
+      const config = { port: 1 };
+      const get = () => config;
+      const port = comptime(config.port * 2);
+    `);
+    expectDiag(result, 9209, { messageContains: "may change it; 'as const' marks it as fixed" });
+    expect(result.diagnostics.some((d) => d.message.includes("fs: 'read'"))).toBe(false);
+  });
+
+  it.each([
+    ["a constant", "const Number = { MAX_VALUE: 5 }; const f = () => Number;", "Number.MAX_VALUE"],
+    ["a shorthand property", "const Map = { n: 1 }; const f = () => Map;", "({ Map }).Map.n"],
+    ["a function", "const parseInt = (s: string) => { for (;;) return 9; };", "parseInt('5')"],
+    ["an import", 'import { Map } from "./my-map.js";', "new Map().size"],
+  ])("TS9209: a global doesn't answer for %s of the file", (_what, declaration, expression) => {
+    expectDiag(transform(`${declaration} const x = comptime(${expression});`), 9209);
+  });
+
+  it("comptime still runs an expression with only names of its own in the sandbox", () => {
+    const result = transform(`
+      const length = 5;
+      declare const process: any;
+      const a = comptime([1, 2].map((length) => ({ length }).length * 2));
+      const b = comptime(typeof process);
+    `);
+    expectNoDiags(result);
+    expect(result.code.replace(/\s+/g, " ")).toContain("[2, 4]");
+  });
+
+  it("TS9205: includeStr says why it doesn't know the path", () => {
+    const result = transform(`
+      const paths = { a: "./a.txt" };
+      paths.a = "./b.txt";
+      const content = includeStr(paths.a);
+    `);
+    expectDiag(result, 9205, { messageContains: "changes it" });
+  });
+
   it("TS9212: includeStr with non-existent file", () => {
     const result = transform(`
       const content = includeStr("./this-file-does-not-exist.txt");

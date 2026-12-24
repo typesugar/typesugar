@@ -9,7 +9,7 @@
  * - `unreachable(value?)` — Mark impossible code paths
  * - `debugOnly(fn)` — Code meant for development only
  *
- * NOT STRIPPED IN PRODUCTION (1.0): there is no production flag yet.
+ * NOT STRIPPED IN PRODUCTION: there is no production flag yet.
  * `invariant` always compiles to a check and `debugOnly(fn)` always compiles
  * to `fn()` — in every build. Don't put work you can't afford in production
  * inside them (deep review core #54).
@@ -200,7 +200,7 @@ export const debugOnlyMacro = defineExpressionMacro({
     }
 
     // Always inline: there is no production flag yet, so this is NOT erased
-    // in production (documented above; a 1.0 gap, deep review core #54).
+    // in production (documented above; deep review core #54).
     const fn = args[0];
     return factory.createCallExpression(fn, undefined, []);
   },
