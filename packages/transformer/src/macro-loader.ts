@@ -79,7 +79,7 @@ const projectRequireCache = new Map<string, NodeRequire>();
  *    project (pnpm's strict layout puts it in the project's `node_modules`,
  *    invisible from the transformer's install) must still load (docs review
  *    2026-10);
- * 2. the transformer's own install -- the pre-1.0 behaviour (its own
+ * 2. the transformer's own install -- the earlier behaviour (its own
  *    dependencies), kept as a fallback for hosts whose files have no real
  *    on-disk location.
  *
