@@ -145,6 +145,17 @@ function moduleFileOf(
 }
 
 /**
+ * Does the module that declares `service` export it under its own name? Not
+ * `Clock` in an exported namespace, nor with `export { Clock as Watch }`.
+ */
+function isExportedByItsName(checker: ts.TypeChecker, service: ts.Symbol): boolean {
+  const file = service.declarations?.[0]?.getSourceFile();
+  const exported = file && checker.getSymbolAtLocation(file)?.exports?.get(service.escapedName);
+  // An alias for `export { Clock }`, as every bundled `.d.ts` has it.
+  return !!exported && serviceKey(aliasTarget(checker, exported)) === serviceKey(service);
+}
+
+/**
  * The tag VALUE of `service` that this file can reference, for a service
  * reference that has no runtime value here (a type-only import).
  *
@@ -170,14 +181,7 @@ function reachableTagValue(
 ): ts.Expression | undefined {
   const checker = ctx.typeChecker;
   const declaringFile = service.declarations?.[0]?.getSourceFile();
-  if (!declaringFile) return undefined;
-  // Only a module's own export is found by its name: `Clock` in an exported
-  // namespace is not the module's `Clock`.
-  const exported = checker.getSymbolAtLocation(declaringFile)?.exports?.get(service.escapedName);
-  // An alias for `export { Clock }`, as every bundled `.d.ts` has it.
-  if (!exported || serviceKey(aliasTarget(checker, exported)) !== serviceKey(service)) {
-    return undefined;
-  }
+  if (!declaringFile || !isExportedByItsName(checker, service)) return undefined;
   const tagExport = form === "namespace-tag" ? `${service.name}Tag` : service.name;
 
   let directSpecifier: string | undefined;
@@ -246,11 +250,13 @@ function serviceTagExpression(
     }
     if (tag) return tag;
     const tagName = form === "namespace-tag" ? `${symbol.name}Tag` : symbol.name;
+    const importTag = isExportedByItsName(ctx.typeChecker, symbol)
+      ? `Import '${tagName}' (a value) from the module that declares ${symbol.name}, or import`
+      : "Import";
     ctx.reportError(
       node,
       `${spelling}: '${root.text}' is imported with 'import type', so it has no value here ` +
-        `and the layer's tag cannot be referenced. Import '${tagName}' (a value) from the ` +
-        `module that declares ${symbol.name}, or import '${root.text}' without 'type'.`
+        `and the layer's tag cannot be referenced. ${importTag} '${root.text}' without 'type'.`
     );
     return undefined;
   }
@@ -568,6 +574,13 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
     }
 
     if (reportTagProperties(ctx, [parsedArgs.service, ...parsedArgs.requires])) return target;
+    for (const part of parsedArgs.unreadable) {
+      ctx.reportWarning(
+        part,
+        `@layer: '${part.getText()}' is ignored: only the names of services written in the list ` +
+          "are read. Write requires: [Database, Clock]."
+      );
+    }
     const tag = decoratorTagExpression(ctx, parsedArgs.service);
     if (!tag) return target;
     const layerType = layerTypeOf(ctx, target.initializer, () =>

@@ -97,7 +97,7 @@ The extension adds:
   (`fieldNames<User>()  = ["id", "name"]`). VS Code only asks the TypeScript server for inlay
   hints when at least one `typescript.inlayHints.*` setting is on, for example
   `"typescript.inlayHints.variableTypes.enabled": true`.
-- Syntax highlighting for `let:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
+- Syntax highlighting for `seq:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
   calls and JSDoc tags, and unit literals (`` units`42 km` ``).
 
 Both commands are in the command palette and in the editor's context menu.
@@ -319,7 +319,7 @@ export default [
 ```
 
 It is slower and also reports problems in generated code. Use it only when you need to lint
-`const r = let: { … }`, which the recommended config can't parse.
+`const r = seq: { … }`, which the recommended config can't parse.
 
 Each typesugar `configs.*` entry is a single flat-config object, so put it in the array as
 is (spreading it with `...` throws "is not iterable"). The plugin needs ESLint 9 or
@@ -329,8 +329,8 @@ later; legacy `.eslintrc` configs are not supported.
 
 ESLint sees your source before macro expansion. Without the plugin:
 
-- "Decorators are not valid here" stops ESLint on `@derive(Eq)` above an interface.
-- `requires:`, `let:` and `match:` are unused labels, and `eslint --fix` deletes them.
+- "Decorators are not valid here" stops ESLint on a decorator above an interface.
+- `requires:`, `seq:` and `match:` are unused labels, and `eslint --fix` deletes them.
 - Imports that only a macro uses are unused.
 
 [The plugin's README](https://github.com/typesugar/typesugar/tree/main/packages/eslint-plugin#readme)

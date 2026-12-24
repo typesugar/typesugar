@@ -127,7 +127,7 @@ const combined = value1 + value2; // { count: 3, sum: 15 }
 
 ### FlatMap — Sequencing
 
-Enables `let:/yield:` do-notation for any type. Instance resolution is scope-based (PEP-052): the built-in instances for Array, Promise, Iterable, and AsyncIterable come with the `import "@typesugar/std/syntax/do"` marker, and custom types declare an `@impl`-tagged instance instead of calling a registration function:
+Enables `seq:/yield:` do-notation for any type. Instance resolution is scope-based (PEP-052): the built-in instances for Array, Promise, Iterable, and AsyncIterable come with the `import "@typesugar/std/syntax/do"` marker, and custom types declare an `@impl`-tagged instance instead of calling a registration function:
 
 ```typescript
 // Declare in this file, or export and import the module

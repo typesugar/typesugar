@@ -266,7 +266,7 @@ function generateTagClass(
     factory.createExpressionWithTypeArguments(tagCall, [
       identifier(),
       // The literal has only this declaration's members, and can't use its type parameters.
-      iface.typeParameters || iface.heritageClauses || isMerged(ctx, iface)
+      iface.typeParameters || iface.heritageClauses || declarationsOf(ctx, iface).length > 1
         ? identifier()
         : buildShapeType(ctx, iface),
     ]),
@@ -287,11 +287,14 @@ function generateTagClass(
   );
 }
 
-/** Is the interface declared in more than one place? */
-function isMerged(ctx: MacroContext, iface: ts.InterfaceDeclaration): boolean {
-  if (isSyntheticNode(iface.name)) return false;
+/** The declarations of the interface: several when it is merged. */
+function declarationsOf(
+  ctx: MacroContext,
+  iface: ts.InterfaceDeclaration
+): readonly ts.InterfaceDeclaration[] {
+  if (isSyntheticNode(iface.name)) return [iface];
   const symbol = ctx.typeChecker.getSymbolAtLocation(iface.name);
-  return (symbol?.declarations ?? []).filter(ts.isInterfaceDeclaration).length > 1;
+  return symbol?.declarations?.filter(ts.isInterfaceDeclaration) ?? [iface];
 }
 
 /** The name, in a service's namespace, of the key of its marker member. */
@@ -310,6 +313,7 @@ const SERVICE_KEY = "ServiceKey";
  * The key is effect's own unique symbol for tags, so that it is one key in all
  * packages. It is in `keyof X`, and not in `keyof X & string`. An interface
  * that extends another service has the markers of both, or it couldn't extend it.
+ * Another declaration of the interface in this file can be the one that extends it.
  */
 function markInterface(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.InterfaceDeclaration {
   const factory = ctx.factory;
@@ -328,7 +332,10 @@ function markInterface(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.In
       factory.createLiteralTypeNode(factory.createTrue())
     ),
   ]);
-  const bases = (iface.heritageClauses ?? []).flatMap((clause) => clause.types);
+  const bases = declarationsOf(ctx, iface)
+    .filter((d) => d.getSourceFile().fileName === ctx.sourceFile.fileName)
+    .flatMap((d) => d.heritageClauses ?? [])
+    .flatMap((clause) => clause.types);
   const marker = factory.createPropertySignature(
     readonly(),
     key(),

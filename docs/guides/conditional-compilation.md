@@ -18,18 +18,16 @@ const logger = cfg(
 logger.log("Application started");
 ```
 
-### @cfgAttr Decorator
+### @cfgAttr
 
 ```typescript
 import { cfgAttr } from "typesugar";
 
-@cfgAttr("feature.experimental")
+/** @cfgAttr("feature.experimental") */
 function experimentalFeature(): void {
   // This function is removed if feature.experimental is false
 }
 ```
-
-A decorator on a function declaration is not valid TypeScript, so plain `tsc` reports TS1206 on it; the typesugar transformer still handles it. On classes, methods and properties, `@cfgAttr` is an ordinary decorator. [On a function](#on-functions), the JSDoc form avoids TS1206.
 
 ## Configuration
 
@@ -159,7 +157,7 @@ debug("Processing", data); // A no-op in production
 ### Feature Flags
 
 ```typescript
-@cfgAttr("feature.newUI")
+/** @cfgAttr("feature.newUI") */
 function renderNewUI(): JSX.Element {
   return <NewUI />;
 }
@@ -189,7 +187,7 @@ const storage = cfg(
 ### Development Tools
 
 ```typescript
-@cfgAttr("debug")
+/** @cfgAttr("debug") */
 function setupDevTools(): void {
   // Only compiled in debug builds
   window.__DEV_TOOLS__ = createDevTools();
@@ -213,19 +211,16 @@ const value = 0;
 ### On Functions
 
 ```typescript
-@cfgAttr("debug")
-function debugOnly(): void { /* ... */ }
-// Function is completely removed if debug is false
-```
+import "typesugar";
 
-The JSDoc form does the same and is valid in plain TypeScript, where a decorator on a function reports TS1206. It needs an import from `typesugar` in the file (`import "typesugar"` is enough):
-
-```typescript
 /** @cfgAttr("debug") */
 function debugOnly(): void {
   /* ... */
 }
+// Function is completely removed if debug is false
 ```
+
+The tag needs an import from `typesugar` in the file (`import "typesugar"` is enough).
 
 It also works on classes, interfaces and type aliases, not on enums. On a variable it is an error: use `cfg()` for the variable's value. On an overloaded function it is an error too, because a tag belongs to one signature.
 
@@ -234,7 +229,7 @@ With other macro tags on the same declaration, put `@cfgAttr` last: once it remo
 ### On Classes
 
 ```typescript
-@cfgAttr("feature.admin")
+/** @cfgAttr("feature.admin") */
 class AdminPanel {
   /* ... */
 }
@@ -247,7 +242,7 @@ Only the declaration is removed, not the code that uses it. Guard each usage too
 
 ```typescript
 class Service {
-  @cfgAttr("debug")
+  /** @cfgAttr("debug") */
   debugInfo(): string {
     return JSON.stringify(this);
   }
@@ -259,7 +254,7 @@ class Service {
 ### With Conditions
 
 ```typescript
-@cfgAttr("platform === 'node'")
+/** @cfgAttr("platform === 'node'") */
 function readFile(path: string): string {
   return fs.readFileSync(path, "utf8");
 }
@@ -339,7 +334,7 @@ Usage in code:
 ```typescript
 import { cfg, cfgAttr } from "typesugar";
 
-@cfgAttr("features.analytics")
+/** @cfgAttr("features.analytics") */
 function trackEvent(name: string): void {
   analytics.track(name);
 }
