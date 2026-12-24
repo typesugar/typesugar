@@ -677,21 +677,16 @@ function nothingChecked(project: string, references: readonly string[]): ts.Diag
   };
 }
 
-/** TS9706 if the project's checker couldn't answer a macro. */
-function unanswered(program: ts.Program): ts.Diagnostic[] {
-  const found = unansweredByProject(program);
-  if (!found) return [];
-  return [
-    {
-      category: ts.DiagnosticCategory.Error,
-      code: TS9706.code,
-      source: "typesugar",
-      file: undefined,
-      start: undefined,
-      length: undefined,
-      messageText: found.message,
-    },
-  ];
+/**
+ * Ends the command with TS9706 if the project's checker couldn't answer a macro. What the
+ * macros made is then not to be written, checked or cached, and their own errors are
+ * mostly about the missing answer.
+ */
+function stopIfUnanswered(...programs: ts.Program[]): void {
+  for (const program of programs) {
+    const error = unansweredByProject(program);
+    if (error) throw error;
+  }
 }
 
 /** A file's TS9224 first: label syntax that isn't activated causes TypeScript errors all over. */
@@ -1083,6 +1078,8 @@ function build(options: CliOptions): void {
     );
   }
 
+  stopIfUnanswered(firstProgram, program);
+
   // The rules, for A's diagnostics in code a macro discarded (policy 8) and,
   // in the source mode, for the expanded program's own.
   const rulesFilter = (ds: readonly ts.Diagnostic[], p: ts.Program): readonly ts.Diagnostic[] => {
@@ -1235,8 +1232,8 @@ function build(options: CliOptions): void {
     allDiagnostics = [nothingChecked(options.project, projects), ...allDiagnostics];
   }
   allDiagnostics = causesFirst(allDiagnostics);
-  const open = dedupeDiagnostics([...unanswered(firstProgram), ...unanswered(program)]);
-  allDiagnostics.push(...open);
+  // The checks above ask too.
+  stopIfUnanswered(firstProgram, program);
   let errorCount = reportDiagnostics(allDiagnostics, program);
   if (holdEmit && errorCount === 0) {
     const unwritten: ts.Diagnostic[] = [];
@@ -1308,10 +1305,10 @@ function build(options: CliOptions): void {
 
   profiler.end("cli.build.total");
 
-  // Save caches to disk, but not what a macro made without an answer it asked for.
-  const isComplete = open.length === 0;
-  if (isComplete) saveExpansionCache();
-  if (diskCache && isComplete) {
+  // Save caches to disk
+  stopIfUnanswered(program);
+  saveExpansionCache();
+  if (diskCache) {
     diskCache.save();
     if (options.verbose) {
       console.log(`🧊 ${diskCache.getStatsString()}`);
@@ -1915,9 +1912,8 @@ function expand(options: CliOptions): void {
 
     const result = ts.transform(sourceFile, [transformerFactory]);
     const transformedSourceFile = result.transformed[0];
-    const open = unanswered(program);
-    if (open.length > 0) process.exitCode = 1;
-    reportDiagnostics(dedupeDiagnostics([...macroDiagnostics, ...open]));
+    stopIfUnanswered(program);
+    reportDiagnostics(dedupeDiagnostics(macroDiagnostics));
 
     const ast = JSON.stringify(syntaxTreeToJson(transformedSourceFile), null, 2);
     console.log(ast);
@@ -2443,8 +2439,17 @@ main().catch((err) => {
     process.exit(1);
   }
   if (err instanceof ProjectCheckerError) {
-    // Asked outside a macro. `unanswered` reports the others.
-    console.error(`error TS${TS9706.code}: ${err.message}`);
+    const diagnostic: ts.Diagnostic = {
+      category: ts.DiagnosticCategory.Error,
+      code: TS9706.code,
+      source: "typesugar",
+      file: undefined,
+      start: undefined,
+      length: undefined,
+      messageText: err.message,
+    };
+    jsonRun()?.failed([diagnostic]);
+    reportDiagnostics([diagnostic]);
     process.exit(1);
   }
   console.error(err);

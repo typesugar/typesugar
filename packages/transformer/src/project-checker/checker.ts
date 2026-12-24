@@ -8,16 +8,18 @@
  */
 
 import * as ts from "typescript";
+import { isProjectSource } from "@typesugar/core";
 import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { Objects, refusingUnknown, sevenOf } from "./objects.js";
 import { prefetch } from "./prefetch.js";
+import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
-import { TypeNodes, type Meaning } from "./type-nodes.js";
+import { TypeNodes } from "./type-nodes.js";
 
-const { SymbolFlags, TypeFlags } = ts;
+const { SymbolFlags } = ts;
 
 /** Methods that TypeScript 6 has for its own use, which its objects or typesugar call. */
 interface Internal {
@@ -31,7 +33,7 @@ interface Internal {
     flags?: ts.TypeFormatFlags
   ): string;
   createArrayType(element: ts.Type): ts.Type;
-  /** 7.1 can't make a type. `@typesugar/core`'s `mappedTypeKeys` does without this one. */
+  /** 7.1 can't make a type. `@typesugar/core`'s `hasUnknownKeys` does without this one. */
   getIndexType: undefined;
 }
 
@@ -64,7 +66,7 @@ export function createChecker(
     const file = ts.getParseTreeNode(node)!.getSourceFile();
     if (!asked.has(file)) {
       asked.add(file);
-      if (!file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file)) {
+      if (isProjectSource(program, file)) {
         prefetch(file, api, seven, nodes, questions);
       }
     }
@@ -111,25 +113,6 @@ export function createChecker(
     () => objects,
     () => scope.scriptFile()
   );
-
-  /**
-   * What a name in a printed type stands for. 7 doesn't say, so it is looked for among
-   * the symbols that make up the type. One that isn't what the name means at `enclosing`
-   * is returned before one that is: callers ask so as to find out whether they differ.
-   */
-  const meaningIn =
-    (parts: () => readonly (ts.Type | ts.Symbol)[], enclosing: ts.Node | undefined): Meaning =>
-    (name) => {
-      const any = SymbolFlags.Type | SymbolFlags.Value | SymbolFlags.Namespace | SymbolFlags.Alias;
-      const resolved = checker.resolveName!(name, enclosing, any, false);
-      const target = (symbol: ts.Symbol) =>
-        symbol.flags & SymbolFlags.Alias ? checker.getAliasedSymbol!(symbol) : symbol;
-      const here = resolved && target(resolved);
-      for (const symbol of symbolsOf(parts(), checker as ts.TypeChecker)) {
-        if (symbol.name === name && target(symbol) !== here) return symbol;
-      }
-      return resolved;
-    };
 
   /** `SymbolFlags.All` is every bit in TypeScript 6, and every flag there is in 7. */
   const known = (meaning: ts.SymbolFlags) => meaning & (api.sync.SymbolFlags.All as number);
@@ -275,7 +258,7 @@ export function createChecker(
         (typeNodes.convert(
           node,
           flags,
-          meaningIn(() => [type], enclosing)
+          meaningIn(type, enclosing, flags, checker as ts.TypeChecker, failures)
         ) as ts.TypeNode)
       );
     },
@@ -293,11 +276,8 @@ export function createChecker(
         counterpart(enclosing),
         flags
       );
-      const parts = () => {
-        const { typeParameters = [], parameters } = signature;
-        return [...typeParameters, ...parameters, signature.getReturnType()];
-      };
-      return node && typeNodes.convert(node, flags, meaningIn(parts, enclosing));
+      const meaning = meaningIn(signature, enclosing, flags, checker as ts.TypeChecker, failures);
+      return node && typeNodes.convert(node, flags, meaning);
     }) as ts.TypeChecker["signatureToSignatureDeclaration"],
 
     // The same for every program
@@ -331,7 +311,7 @@ export function createChecker(
     { checker: checker as ts.TypeChecker, nodes, questions, failures },
     api.sync
   );
-  const scope = new Scope(program, api, seven, nodes, objects, questions);
+  const scope = new Scope(program, api, seven, nodes, objects, questions, failures);
   return checker as ts.TypeChecker;
 }
 
@@ -390,65 +370,3 @@ class Properties {
     return (this.forAll = names);
   }
 }
-
-/** The symbols of the types that a printed type names, from the outside in. */
-function* symbolsOf(
-  parts: readonly (ts.Type | ts.Symbol)[],
-  checker: ts.TypeChecker
-): Iterable<ts.Symbol> {
-  const seen = new Set<ts.Type>();
-  const queue: ts.Type[] = [];
-  const add = (type: ts.Type | undefined) => {
-    if (type && !seen.has(type)) {
-      seen.add(type);
-      queue.push(type);
-    }
-  };
-  for (const part of parts) {
-    if ("escapedName" in part && "getDeclarations" in part)
-      add(checker.getTypeOfSymbol(part as ts.Symbol));
-    else add(part as ts.Type);
-  }
-  for (const type of queue) {
-    if (type.aliasSymbol) {
-      yield type.aliasSymbol;
-      type.aliasTypeArguments?.forEach(add);
-    }
-    const { symbol } = type as { symbol?: ts.Symbol };
-    if (symbol) {
-      yield symbol;
-      // `A.B` starts with `A`.
-      for (let at = parentOf(symbol); at; at = parentOf(at)) yield at;
-    }
-    if (type.flags & TypeFlags.UnionOrIntersection) (type as ts.UnionType).types.forEach(add);
-    if (type.isTypeParameter()) {
-      add(type.getConstraint());
-      add(type.getDefault());
-    }
-    if (type.flags & TypeFlags.IndexedAccess) {
-      add((type as ts.IndexedAccessType).objectType);
-      add((type as ts.IndexedAccessType).indexType);
-    }
-    if (type.flags & TypeFlags.Index) add((type as ts.IndexType).type);
-    if (type.flags & TypeFlags.Conditional) {
-      const { checkType, extendsType, resolvedTrueType, resolvedFalseType } =
-        type as ts.ConditionalType;
-      [checkType, extendsType, resolvedTrueType, resolvedFalseType].forEach(add);
-    }
-    if (!(type.flags & TypeFlags.Object)) continue;
-    const { objectFlags } = type as ts.ObjectType;
-    if (objectFlags & ts.ObjectFlags.Reference) {
-      checker.getTypeArguments(type as ts.TypeReference).forEach(add);
-    } else if (objectFlags & ts.ObjectFlags.Anonymous) {
-      // Written out member by member.
-      for (const property of type.getProperties()) add(checker.getTypeOfSymbol(property));
-      for (const signature of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
-        signature.parameters.forEach((p) => add(checker.getTypeOfSymbol(p)));
-        add(signature.getReturnType());
-      }
-    }
-  }
-}
-
-const parentOf = (symbol: ts.Symbol): ts.Symbol | undefined =>
-  (symbol as { parent?: ts.Symbol }).parent;

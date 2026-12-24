@@ -61,8 +61,8 @@ export class Nodes {
   }
 
   /**
-   * The counterpart of a node, or of the one it was made from. Undefined for a node
-   * that isn't the program's (a macro's own), for which TypeScript 6 has no answer either.
+   * The counterpart of a node, or of the one it was made from. Undefined for a node that
+   * a macro made, for which TypeScript 6 has no answer either.
    */
   of(from: ts.Node | undefined): Node7 | undefined {
     const node = from && ts.getParseTreeNode(from);
@@ -70,9 +70,11 @@ export class Nodes {
     const known = this.to7.get(node);
     if (known) return known;
     const file = this.fileOf(node);
-    if (!file) return undefined;
-    if (!this.files.has(file) && this.program.getSourceFile(file.fileName) !== file) {
-      return undefined;
+    if (!file || (!this.files.has(file) && this.program.getSourceFile(file.fileName) !== file)) {
+      const at = file ? ` at ${placeOf(file, node.pos)}` : "";
+      throw this.failures.record(
+        `it was asked about the ${ts.SyntaxKind[node.kind]}${at} of a tree that isn't the program's`
+      );
     }
     // 7 has no node for the gap in `[, x]`, and it has no type.
     if (ts.isOmittedExpression(node)) return undefined;

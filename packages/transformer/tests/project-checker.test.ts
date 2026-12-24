@@ -14,6 +14,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
+import { isTypeNodeNameableAt } from "@typesugar/core";
 import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
 import { startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
@@ -133,7 +134,9 @@ describe("the same output with either checker", { timeout: 180_000 }, () => {
     return result;
   }
 
-  const examples = fs.readdirSync(path.join(repoRoot, "examples/dry-runs"));
+  const examples = fs
+    .readdirSync(path.join(repoRoot, "examples/dry-runs"), { withFileTypes: true })
+    .flatMap((entry) => (entry.isDirectory() ? [entry.name] : []));
   const SPREADS = `import "@typesugar/contracts/syntax";
 import { contract } from "@typesugar/contracts";
 interface Odd { check(): boolean }
@@ -149,6 +152,20 @@ export function text(x: string): string { ensures: { [...result].every((s) => s.
 export function impure(x: Odd[]): Odd[] { ensures: { [...result].every((s) => s.check()); } return x; }
 `;
 
+  /** Mapped types whose keys are known, and not. */
+  const KEYS = `import { is } from "@typesugar/validate";
+type Named<T> = { [K in "a" | "b" as \`x\${K}\`]: T };
+type Getters<T> = { [K in keyof T as K extends \`_\${infer R}\` ? R : Exclude<K, "gone">]: T[K] };
+export const named = is<Named<string>>();
+export const getters = is<Getters<{ _a: string; b: number; gone: 1 }>>();
+export const part = is<Partial<{ a: string }>>();
+export function unknown<T, S extends string>(x: unknown) {
+  type Prefixed = { [K in "a" | "b" as \`\${K}\${S}\`]: string };
+  type Filtered = { [K in "a" | "b" as K extends S ? K : never]: string };
+  return [is<Prefixed>()(x), is<Filtered>()(x), is<Partial<T>>()(x)];
+}
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -157,12 +174,13 @@ export function impure(x: Odd[]): Odd[] { ensures: { [...result].every((s) => s.
     ],
     ["the documentation examples", () => filesOf("docs/examples"), 30],
     [
-      "the examples, and contracts that spread their subject",
+      "the examples, contracts that spread their subject, and mapped types",
       () => ({
         ...Object.assign({}, ...examples.map((e) => filesOf(`examples/dry-runs/${e}`, e))),
         ...filesOf("examples/basic/src", "basic"),
         ...filesOf("examples/implicits", "implicits"),
         "spreads.ts": SPREADS,
+        "keys.ts": KEYS,
       }),
       8,
     ],
@@ -201,8 +219,8 @@ export interface User { id: Id; name: string }
   }
 
   /** A program with its checker in TypeScript 7.1, and what it couldn't answer. */
-  function open(files: Record<string, string>) {
-    const dir = makeProject(files);
+  function open(files: Record<string, string>, options = {}) {
+    const dir = makeProject(files, options);
     const configFile = path.join(dir, "tsconfig.json");
     return inProject(configFile, () => {
       const parsed = readTsConfig(configFile);
@@ -291,7 +309,8 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
   });
 
   it("finds what TypeScript 7 doesn't: under node16, an import without its extension", () => {
-    const dir = makeProject(FILES, { module: "Node16", moduleResolution: "Node16" });
+    const files = { ...FILES, "other.ts": `export type { Id } from "./id";\n` };
+    const dir = makeProject(files, { module: "Node16", moduleResolution: "Node16" });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const main = path.join(dir, "src/main.ts");
     const { code, diagnostics } = pipelineOf(dir).transform(main);
@@ -310,8 +329,8 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     pipeline.getProgram().getTypeChecker(); // Opens the project.
     stopApis();
     const { diagnostics } = pipeline.transform(path.join(dir, "src/main.ts"));
-    const [found] = diagnostics.filter((d) => d.code === 9706);
-    expect(found).toMatchObject({ severity: "error", message: expect.stringContaining(FAILED) });
+    const message = expect.stringContaining(FAILED);
+    expect(diagnostics).toEqual([expect.objectContaining({ code: 9706, message })]);
     pipeline.cleanup();
     const manifest = path.join(cache, "manifest.json");
     expect(fs.existsSync(manifest) ? fs.readFileSync(manifest, "utf-8") : "").not.toContain(
@@ -335,27 +354,154 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     const made = ts.factory.createIdentifier("a");
     expect(checker.getSymbolAtLocation(made)).toBeUndefined();
     expect(checker.typeToString(checker.getTypeAtLocation(made))).toBe("any");
+    // It may have one for a tree of the caller's own.
+    const own = ts.createSourceFile("own.ts", "own;", ts.ScriptTarget.ES2022, true);
+    expect(() => checker.getTypeAtLocation(own.statements[0])).toThrow(
+      /a tree that isn't the prog/
+    );
+  });
+
+  it("knows what the names in a printed type stand for", () => {
+    const shadowed = "class L { inner = 1 }";
+    const { program, checker, failures, file } = open({
+      "x.ts": "export interface Foo { foreign: 1 }",
+      "main.ts": `import type { Foo as FF } from "./x";
+export class L { outer = 1 }
+export interface Foo { local: 1 }
+export function index() { ${shadowed} return {} as { [k: string]: L }; }
+export function guard() { ${shadowed} return (x: unknown): x is L => x instanceof L; }
+export function own() { ${shadowed} return function (this: L) { return 1; }; }
+export function mapped<T>() { ${shadowed} return {} as { [K in keyof T]: L }; }
+export function plain() { ${shadowed} return { a: new L() }; }
+export function outer() { return { a: new L() }; }
+export function both(): { a: Foo; b: FF } { return null!; }
+`,
+    });
+    const nameable = (c: ts.TypeChecker) =>
+      file.statements.filter(ts.isFunctionDeclaration).map((declaration) => {
+        const type = c.getReturnTypeOfSignature(c.getSignatureFromDeclaration(declaration)!);
+        const node = c.typeToTypeNode(type, file, ts.NodeBuilderFlags.NoTruncation)!;
+        return [declaration.name!.text, isTypeNodeNameableAt(c, node, file)];
+      });
+    expect(Object.fromEntries(nameable(checker))).toEqual({
+      ...{ index: false, guard: false, own: false, mapped: false, plain: false },
+      ...{ outer: true, both: true },
+    });
+    expect(nameable(checker)).toEqual(nameable(program.getTypeChecker()));
+    expect(failures.first).toBeUndefined();
+  });
+
+  const NO_LIB = `interface Array<T> { length: number } interface String {} interface Boolean {}
+interface Number {} interface Function {} interface CallableFunction {} interface Object {}
+interface NewableFunction {} interface RegExp {} interface IArguments {} declare var glob: number;`;
+  it.each<[string, Record<string, string>, Record<string, unknown>]>([
+    [
+      "a namespace, enum and interface that other files add to",
+      {
+        "more.ts": `namespace N { export const there = 1; export interface T {} }
+enum E { There = 1 } interface I<A> { there: A }`,
+        "main.ts": `namespace N { export const here = 1; export function f() { return there; } }
+enum E { Here } interface I<A> { here: A }`,
+      },
+      {},
+    ],
+    [
+      "a module that another file augments",
+      {
+        "more.ts": `export {}; declare module "./main" { interface More {} }`,
+        "main.ts": "export function f() { return 1; }",
+      },
+      {},
+    ],
+    [
+      "globals without a library",
+      { "lib.ts": NO_LIB, "main.ts": "export function f(x: number) { return x; }" },
+      { noLib: true },
+    ],
+  ])("lists the names in scope: %s", (_name, files, options) => {
+    const { program, checker, failures, file } = open(files, options);
+    const six = program.getTypeChecker();
+    const visit = (node: ts.Node) => {
+      for (const meaning of [ts.SymbolFlags.Value, ts.SymbolFlags.Type, ts.SymbolFlags.Namespace]) {
+        const names = (c: ts.TypeChecker) =>
+          [...new Set(c.getSymbolsInScope(node, meaning).map((s) => s.name))].sort();
+        expect(names(checker), node.getText()).toEqual(names(six));
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    expect(failures.first).toBeUndefined();
+  });
+
+  it("reads a linked package as typesugar rewrote it", () => {
+    const dir = makeProject({
+      "main.ts": `import { Eq } from "@typesugar/std";
+import type { Holder, ArrayF } from "linked";
+export declare const held: Holder<ArrayF>;
+export const value = held.value;
+/** @derive(Eq) */
+export interface User { id: Holder<ArrayF>["id"] }
+`,
+    });
+    const linked = path.join(dir, "linked");
+    fs.mkdirSync(linked);
+    fs.writeFileSync(
+      path.join(linked, "package.json"),
+      `{"name":"linked","type":"module","exports":"./index.ts"}`
+    );
+    fs.writeFileSync(
+      path.join(linked, "index.ts"),
+      `import type { Kind, TypeFunction } from "@typesugar/type-system";
+export interface ArrayF extends TypeFunction { _: this["__kind__"][] }
+export interface Holder<F> { value: F<number>; id: number }
+`
+    );
+    fs.symlinkSync(linked, path.join(dir, "node_modules/linked"), "dir");
+    const main = path.join(dir, "src/main.ts");
+    const pipeline = pipelineOf(dir);
+    const program = pipeline.getProgram();
+    const declaration = program.getSourceFile(main)!.statements[3] as ts.VariableStatement;
+    const { name } = declaration.declarationList.declarations[0];
+    const typeIn = (c: ts.TypeChecker) => c.typeToString(c.getTypeAtLocation(name));
+    expect(typeIn(program.getTypeChecker())).toMatch(/^Kind<ArrayF, number>$/);
+    expect(pipeline.transform(main).diagnostics).toEqual([]);
   });
 
   it("fails the command when a macro goes on without its answer", async () => {
-    const dir = makeProject({
-      "main.ts": `import "@typesugar/contracts/syntax";
+    const dir = makeProject(
+      {
+        "main.ts": `import "@typesugar/contracts/syntax";
 import { contract } from "@typesugar/contracts";
 @contract
 export function set(x: Set<number>): Set<number> { ensures: { [...result].every((v) => v > 0); } return x; }
 `,
-    });
+      },
+      { noEmitOnError: true, declaration: true }
+    );
     const env = { TYPESUGAR_CHECKER: "project" };
-    const [check, expand] = await Promise.all([
-      runCli(dir, ["check"], env),
-      runCli(dir, ["expand", "src/main.ts"], env),
-    ]);
-    for (const { code, output } of [check, expand]) {
-      expect(output).toContain(FAILED);
+    const runs = await Promise.all(
+      [
+        ["check"],
+        ["check", "--json"],
+        ["build", "--cache", path.join(dir, "cache")],
+        ["expand", "src/main.ts"],
+        ["expand", "--ast", "src/main.ts"],
+      ].map((args) => runCli(dir, args, env))
+    );
+    for (const [i, { code, output }] of runs.entries()) {
+      // Once (`--json` prints it to both outputs), and without the macro's own error,
+      // which blames the condition.
+      expect(output.split(FAILED)).toHaveLength(i === 1 ? 3 : 2);
       expect(output).toContain("it can't make the type of an array of `number`");
+      expect(output).not.toContain("TS9999");
       expect(code).toBe(1);
     }
-    expect(check.output).toContain("error TS9706");
+    expect(runs[0].output).toContain("error TS9706");
+    const { diagnostics } = JSON.parse(runs[1].output.replace(/^[^{]*/, ""));
+    expect(diagnostics).toEqual([expect.objectContaining({ code: "TS9706", severity: "error" })]);
+    // Nothing is written from what the macro made: no output, declarations or cache.
+    const written = fs.readdirSync(dir, { recursive: true, encoding: "utf-8" });
+    expect(written.filter((f) => /^(out|cache|\.typesugar-cache)\b.*\.\w+$/.test(f))).toEqual([]);
   });
 
   it("isn't used unless the configuration asks for it, nor by a host that doesn't", () => {

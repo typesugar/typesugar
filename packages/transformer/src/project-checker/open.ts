@@ -5,6 +5,7 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
+import { isProjectSource } from "@typesugar/core";
 import type { Api, Sync } from "./api.js";
 
 type Resolution = Parameters<Sync.API["createModuleResolver"]>[1] & {};
@@ -50,10 +51,9 @@ export function openProgram(
   return missing ? `it doesn't load ${missing.fileName}` : program7;
 }
 
+/** The files whose macros are expanded, so whose text may not be what is on disk. */
 const ownFiles = (program: ts.Program): ts.SourceFile[] =>
-  program
-    .getSourceFiles()
-    .filter((file) => !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file));
+  program.getSourceFiles().filter((file) => isProjectSource(program, file));
 
 /** The imports that lead 7 to another file than typesugar, with where they lead typesugar. */
 function otherResolutions(
@@ -80,15 +80,17 @@ function otherResolutions(
       program7.getResolvedModule.gen(file.fileName, name, (mode ?? ts.ModuleKind.None) as number)
     )
   ) as readonly (Sync.ResolvedModule | undefined)[];
-  return imports.flatMap(({ file, name, mode, target }, i): ResolutionEntry[] => {
-    if (found[i]?.resolvedFileName === target) return [];
-    return [
-      {
-        moduleName: name,
-        containingDirectory: path.posix.dirname(file.fileName),
-        resolutionMode: mode as number as ResolutionEntry["resolutionMode"],
-        result: { resolvedFileName: target },
-      },
-    ];
+  // Files of one directory share where a name leads.
+  const others = new Map<string, ResolutionEntry>();
+  imports.forEach(({ file, name, mode, target }, i) => {
+    if (found[i]?.resolvedFileName === target) return;
+    const containingDirectory = path.posix.dirname(file.fileName);
+    others.set(JSON.stringify([containingDirectory, name, mode]), {
+      moduleName: name,
+      containingDirectory,
+      resolutionMode: mode as number as ResolutionEntry["resolutionMode"],
+      result: { resolvedFileName: target },
+    });
   });
+  return [...others.values()];
 }

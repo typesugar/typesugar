@@ -219,6 +219,14 @@ class ProjectType {
     return this.isMapped ? this.fetchType("getConstraintType") : undefined;
   }
 
+  /** The `as` clause of a mapped type, and what its members are made from. */
+  get nameType(): ts.Type | undefined {
+    return this.isMapped ? this.fetchType("getNameType") : undefined;
+  }
+  get templateType(): ts.Type | undefined {
+    return this.isMapped ? this.fetchType("getTemplateType") : undefined;
+  }
+
   getApparentProperties(): ts.Symbol[] {
     return this.objects.symbols(this.fetch("getApparentProperties"));
   }

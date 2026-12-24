@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { setSymbolOfPrintedName } from "@typesugar/core";
 import type { Api, Ast, Node7 } from "./api.js";
 import type { Failures } from "./failure.js";
 import type { Nodes } from "./nodes.js";
@@ -55,21 +56,11 @@ export class TypeNodes {
   private maybeAll = <T extends ts.Node>(nodes: Iterable<Node7> | undefined): T[] | undefined =>
     nodes && this.all<T>(nodes);
 
-  /** What a name means is looked up when something reads it: most names are only printed. */
+  /** What a name means is looked for when something asks: most names are only printed. */
   private name(text: string): ts.Identifier {
     const name = ts.setEmitFlags(factory.createIdentifier(text), EmitFlags.NoAsciiEscaping);
     const { meaning } = this;
-    Object.defineProperty(name, "symbol", {
-      configurable: true,
-      get() {
-        const value = meaning(text);
-        Object.defineProperty(name, "symbol", { value, writable: true, configurable: true });
-        return value;
-      },
-      set(value) {
-        Object.defineProperty(name, "symbol", { value, writable: true, configurable: true });
-      },
-    });
+    setSymbolOfPrintedName(name, () => meaning(text));
     return name;
   }
 

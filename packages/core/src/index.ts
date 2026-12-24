@@ -217,12 +217,14 @@ export { getOrCreateWeak } from "./weak-cache.js";
 export {
   arrayTypeOf,
   booleanLiteralValue,
+  hasUnknownKeys,
   isComputedReadonly,
   isErrorType,
+  isInstantiable,
   isMissingMarker,
   isShortCircuitUndefined,
   mappedTypeConstraint,
-  mappedTypeKeys,
+  setSymbolOfPrintedName,
   symbolOfPrintedName,
 } from "./checker-internals.js";
 

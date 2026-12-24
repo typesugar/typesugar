@@ -42,6 +42,7 @@ export function useProjectChecker(
     if (checker) return checker;
     const opened = open(program);
     if (typeof opened !== "string") return (checker = opened);
+    keys.delete(program);
     warn(`\`checker: "project"\` can't be used: ${opened}. Macros ask TypeScript 6's checker.`);
     program.getTypeChecker = ownChecker;
     return ownChecker();
@@ -53,12 +54,18 @@ export function useProjectChecker(
  * The command has to report it, as the macro that asked may have caught the exception,
  * and no cache may keep what was made.
  */
-export const unansweredByProject = (program: ts.Program): ProjectCheckerError | undefined =>
-  failuresOf.get(program)?.first;
+export const unansweredByProject = (
+  program: ts.Program | null | undefined
+): ProjectCheckerError | undefined => (program ? failuresOf.get(program)?.first : undefined);
 
 /** By program: {@link checkerKey}. */
 const keys = new WeakMap<ts.Program, string | undefined>();
-export const checkerKeyOf = (program: ts.Program): string | undefined => keys.get(program);
+/** For a program: opens it, as only then is it known whether the project's checker can be used. */
+export function checkerKeyOf(program: ts.Program | null | undefined): string | undefined {
+  if (!program || !keys.has(program)) return undefined;
+  program.getTypeChecker();
+  return keys.get(program);
+}
 
 /** For the key of a cache of expansions: which checker they were made with, unless it is TypeScript 6's. */
 export function checkerKey(options: ts.CompilerOptions, wanted: unknown): string | undefined {

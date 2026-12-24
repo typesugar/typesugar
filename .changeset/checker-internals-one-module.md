@@ -11,4 +11,4 @@
 "@typesugar/validate": patch
 ---
 
-Macros now ask for what TypeScript's public checker API doesn't tell (is this an unresolved type, is this property computed as readonly, what are a mapped type's keys) through functions in `@typesugar/core`. Output is unchanged.
+Macros now ask for what TypeScript's public checker API doesn't tell (is this an unresolved type, is this property computed as readonly, are a mapped type's keys known) through functions in `@typesugar/core`. Output is unchanged.

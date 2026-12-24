@@ -1371,6 +1371,8 @@ export class TransformationPipeline {
   private readonly failedIn = new WeakMap<TransformResult, WeakRef<ts.Program>>();
   private cache: TransformCache;
   private diskCache: DiskTransformCache | null = null;
+  /** Whose checker the disk cache's entries are made with ({@link checkerKey}). */
+  private checkerInKey: string | undefined;
   private verbose: boolean;
   private transformerConfig: MacroTransformerConfig;
   private customReadFile: (fileName: string) => string | undefined;
@@ -1426,6 +1428,9 @@ export class TransformationPipeline {
         options.config
           ? typesugarConfig.runWith(options.config, () => typesugarConfig.get(name))
           : typesugarConfig.get(name);
+      if (options.projectChecker) {
+        this.checkerInKey = checkerKey(compilerOptions, setting("checker"));
+      }
       // Key on everything besides file contents that changes the output
       // (review finding #3/#15): typesugar version, compiler options, cfg
       // config. Kind "expanded-ts": this cache stores expanded TypeScript,
@@ -1442,9 +1447,7 @@ export class TransformationPipeline {
             // Which checks are emitted, removed or stripped.
             contracts: setting("contracts"),
             // Undefined, and so not in the key, for TypeScript 6's.
-            checker: options.projectChecker
-              ? checkerKey(compilerOptions, setting("checker"))
-              : undefined,
+            checker: this.checkerInKey,
             // Whose macros an entry can be from. Only an expansion reports an unapproved package.
             macroPackages: setting("security.allowedMacroPackages"),
           },
@@ -1500,7 +1503,7 @@ export class TransformationPipeline {
       try {
         return this.transformFile(fileName);
       } catch (error) {
-        // Asked before the file's macros ran, for the labels it uses, say.
+        // Whatever the macros made, some of it rests on an answer that is missing.
         if (!(error instanceof ProjectCheckerError)) throw error;
         profiler.end("transform");
         const original = this.customReadFile(fileName) ?? "";
@@ -1810,6 +1813,7 @@ export class TransformationPipeline {
         .map((span) => mapSpanToOriginal(preMapper, span.start, span.length));
     const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
     const unanswered = unansweredByProject(this.program);
+    if (unanswered) throw unanswered;
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
@@ -1839,11 +1843,7 @@ export class TransformationPipeline {
       sourceMap: composedMap,
       mapper,
       changed,
-      diagnostics: [
-        ...compDiagnostics,
-        ...diagnostics,
-        ...(unanswered ? [unansweredIn(normalizedFileName, unanswered)] : []),
-      ],
+      diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
       dependencies,
       readFiles: macroReadFiles,
       expansions,
@@ -1866,7 +1866,7 @@ export class TransformationPipeline {
       contentHash,
       dependencies,
       imports,
-      failed === undefined && !unanswered,
+      failed === undefined && checkerKeyOf(this.program) === this.checkerInKey,
       readHashes
     );
 
@@ -2033,7 +2033,7 @@ export class TransformationPipeline {
    */
   cleanup(): void {
     // Save expansion cache to disk for future builds
-    saveExpansionCache();
+    if (!unansweredByProject(this.program)) saveExpansionCache();
 
     // Save disk transform cache if enabled
     if (this.diskCache) {
@@ -2653,19 +2653,15 @@ export class TransformationPipeline {
       return {
         code: originalCode,
         map: null,
-        diagnostics:
-          // Recorded for the whole program, and reported from there as TS9706.
-          error instanceof ProjectCheckerError
-            ? []
-            : [
-                {
-                  file: sourceFile.fileName,
-                  start: 0,
-                  length: 0,
-                  message: failed,
-                  severity: "error",
-                },
-              ],
+        diagnostics: [
+          {
+            file: sourceFile.fileName,
+            start: 0,
+            length: 0,
+            message: failed,
+            severity: "error",
+          },
+        ],
         printMs: 0,
         failed,
       };
