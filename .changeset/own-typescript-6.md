@@ -25,6 +25,7 @@
 "@typesugar/ts-plugin": minor
 "@typesugar/type-system": minor
 "@typesugar/typeclass": minor
+"@typesugar/typescript": minor
 "@typesugar/units": minor
 "@typesugar/validate": minor
 "typesugar": minor
