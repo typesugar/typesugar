@@ -184,6 +184,30 @@ ${tag}\n@testCases([{ n: 1 }, { n: 2 }])\nexport function adds(n: number) { ${CO
   expect(code.match(/it\("adds .*?Precondition failed: n >= 0/g)).toHaveLength(2);
 });
 
+// Those copies share the nodes inside.
+describe.each(["", "@pure", "/** @pure */"])(
+  "each has the check of what is inside it: %s",
+  (head) => {
+    const G = `g(k: number): number { requires: { k > 5; } return k; }`;
+    it.each([
+      ["a function", `${head}\nfunction ${G}\ng(n);`],
+      ["a method", `class Q { x = 1;\n${head}\n${G} }\nnew Q().g(n);`],
+      [
+        "a method of a class with an invariant",
+        `@invariant((q: Q) => q.x > 0)\nclass Q { x = 1;\n${head}\n${G} }\nnew Q().g(n);`,
+      ],
+    ])("%s", (_, body) => {
+      const { code, messages } = transform(`${IMPORTS}
+import { testCases } from "@typesugar/testing";
+@testCases([{ n: 6 }, { n: 7 }])
+export function adds(n: number) {\n${body}\n}\n`);
+      expect(messages).toEqual([]);
+      expect(code.match(/if \(!\(k > 5\)\)/g)).toHaveLength(2);
+      expect(code).not.toContain("requires:");
+    });
+  }
+);
+
 it("a macro that leaves no function has no contract to check", () => {
   const name = "asNumber";
   const expand = () => ts.factory.createExpressionStatement(ts.factory.createNumericLiteral(1));

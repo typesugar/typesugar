@@ -15,3 +15,5 @@ Look for such tags before you upgrade: one that did nothing until now takes effe
 `@tailrec` works on a function with `requires:`, as a decorator too: the condition is checked in each step of the loop. With `ensures:` it is an error, because that block is checked after each recursive call returns.
 
 `@cfgAttr` removes what other macros make of the declaration, such as the instances of its `@derive`. They stayed in the output.
+
+A function inside the body of `@testCases` has the check of its `requires:` in each test. Only the first test had it.

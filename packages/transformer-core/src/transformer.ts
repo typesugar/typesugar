@@ -235,9 +235,10 @@ class MacroTransformer {
   private failedDecorators = new WeakSet<ts.Decorator>();
 
   /**
-   * Function/method nodes (and their implicit trigger-label results) that
-   * the implicit trigger-label macro has already been applied to, so a
-   * result that still carries its trigger label is not re-expanded forever.
+   * What the macro of a contract block made of a function or method, so a
+   * result that still has the label isn't expanded forever. Not the function
+   * it was made from (unless that is the result): the tests of `@testCases`
+   * share the functions in their body, and each needs its own expansion.
    */
   private implicitLabelApplied = new WeakSet<ts.Node>();
   /** Functions, as written, whose labels that aren't imported have been reported. */
@@ -1613,7 +1614,7 @@ class MacroTransformer {
         this.blockMacroSource(node)
       );
       jsdocOut.appliedTagNames?.forEach((name) => this.appliedTagNames.add(name));
-      if (jsdocOut.ranBlock) this.implicitLabelApplied.add(node);
+      if (jsdocOut.ranBlock && result === undefined) this.implicitLabelApplied.add(node);
       // Mark even when nothing changed: a VariableDeclaration inherits its
       // statement's JSDoc tags, so a failed `/** @impl */ const x = ...`
       // would otherwise be dispatched again on the descent and report every
@@ -2576,10 +2577,7 @@ class MacroTransformer {
     } else if (remainingDecorators.length !== decorators.length) {
       currentNode = updateNodeDecorators(this.ctx.factory, currentNode, remainingDecorators);
     }
-    if (expansion.ranBlock) {
-      this.implicitLabelApplied.add(node);
-      this.implicitLabelApplied.add(currentNode);
-    }
+    if (expansion.ranBlock) this.implicitLabelApplied.add(currentNode);
 
     let visited: ts.Node;
     try {
@@ -2667,7 +2665,6 @@ class MacroTransformer {
       return undefined;
     }
 
-    this.implicitLabelApplied.add(node);
     this.implicitLabelApplied.add(currentNode);
 
     let visited: ts.Node;
