@@ -45,42 +45,36 @@ export function isTypeReference(type: ts.Type): type is ts.TypeReference {
  * out (`{ s: string }`, `(n: number) => string`) have no declaration in common:
  * they are the same when all their members are. An instance for `{ n: number }`
  * would ignore the `by` of `{ n: number; by?: string }`, though either type can
- * be assigned to the other. With `byFields`, two declared types are compared
- * by their members too.
+ * be assigned to the other.
  */
 export function sameTypeArgument(
   checker: ts.TypeChecker,
   a: ts.Type,
   b: ts.Type,
-  { byFields = false, depth = 0 } = {}
+  depth = 0
 ): boolean {
   if (a === b) return true;
   if (depth > 8) return false;
-  const inner = { byFields, depth: depth + 1 };
   if (a.isUnion() && b.isUnion()) {
     return (
       a.types.length === b.types.length &&
-      a.types.every((m) => b.types.some((n) => sameTypeArgument(checker, m, n, inner)))
+      a.types.every((m) => b.types.some((n) => sameTypeArgument(checker, m, n, depth + 1)))
     );
   }
-  if (isTypeReference(a) && isTypeReference(b) && (a.target === b.target || !byFields)) {
+  if (isTypeReference(a) && isTypeReference(b)) {
     if (a.target !== b.target) return false;
     const xa = checker.getTypeArguments(a);
     const xb = checker.getTypeArguments(b);
     return (
-      xa.length === xb.length && xa.every((t, i) => sameTypeArgument(checker, t, xb[i], inner))
+      xa.length === xb.length && xa.every((t, i) => sameTypeArgument(checker, t, xb[i], depth + 1))
     );
   }
-  if (byFields) {
-    if (!(a.flags & b.flags & ts.TypeFlags.Object)) return false;
-  } else {
-    if (!isWrittenOut(a) || !isWrittenOut(b)) return false;
-    if (a.aliasSymbol && b.aliasSymbol && a.aliasSymbol !== b.aliasSymbol) return false;
-  }
+  if (!isWrittenOut(a) || !isWrittenOut(b)) return false;
+  if (a.aliasSymbol && b.aliasSymbol && a.aliasSymbol !== b.aliasSymbol) return false;
   // Also decides what isn't compared below: type parameters and construct signatures.
   if (!checker.isTypeAssignableTo(a, b) || !checker.isTypeAssignableTo(b, a)) return false;
   const same = (x: ts.Type | undefined, y: ts.Type | undefined) =>
-    x === y || (!!x && !!y && sameTypeArgument(checker, x, y, inner));
+    x === y || (!!x && !!y && sameTypeArgument(checker, x, y, depth + 1));
   const members = (t: ts.Type) => ({
     properties: t.getProperties(),
     indexes: checker.getIndexInfosOfType(t),

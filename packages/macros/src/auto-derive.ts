@@ -87,10 +87,12 @@ import type { ResolutionAttempt } from "@typesugar/core";
 // cycle (a lazy require() of it doesn't resolve when tests run the sources).
 import {
   buildInstanceReference,
-  isDefaultInstantiation,
+  findNearInstances,
+  nearInstanceAdvice,
   resolveInstance,
   scanWarnings,
 } from "./instance-resolver.js";
+import { isFunctionType, isSameReference } from "./one-type.js";
 import {
   sameTypeclassRef,
   typeclassCacheKey,
@@ -1161,11 +1163,6 @@ function isComputedProperty(prop: ts.Symbol): boolean {
   return prop.declarations?.some((d) => ts.isAccessor(d) && ts.isClassLike(d.parent)) ?? false;
 }
 
-/** Values of this type are functions or constructors. */
-function isFunctionType(t: ts.Type): boolean {
-  return t.getCallSignatures().length > 0 || t.getConstructSignatures().length > 0;
-}
-
 /** A data (non-method) property of a type. */
 interface DataProperty {
   readonly name: string;
@@ -1808,25 +1805,21 @@ function fieldInstanceRef(
   };
   try {
     const r = resolveInstance(ctx, fieldTypeclassRef(tc), base);
-    if (r && r.kind === "resolved") {
+    if (!r) {
+      const own = companion();
+      if (own) return own;
+      for (const why of findNearInstances(ctx, fieldTypeclassRef(tc), base)) {
+        deriveState.passedOver.push(`${why}. ${nearInstanceAdvice(ctx, tc.name, base)}`);
+      }
+      return undefined;
+    }
+    if (r.kind === "resolved") {
       const { declaredFor } = r;
       if (declaredFor && !isSameReference(checker, base, declaredFor)) {
         // The type's own derive goes first. The resolver doesn't see one that
         // comes later in the file, which isn't expanded yet.
         const own = companion();
         if (own) return own;
-        // The resolver takes an instance for any type that values can pass to
-        // and from, which may not read all of this one's fields.
-        const isSame = (a: ts.Type, b: ts.Type) => isOneType(checker, a, b);
-        const why = !isSame(base, declaredFor) && difference(checker, base, declaredFor);
-        if (why && !isDefaultInstantiation(checker, base, declaredFor, scanWarnings(ctx), isSame)) {
-          deriveState.passedOver.push(
-            `\`${r.localName ?? r.exportName}\` is for ${checker.typeToString(declaredFor)}, ` +
-              `which ${isLibType(ctx, base) ? "is another type" : why()}. ` +
-              `Derive ${tc.name} for ${checker.typeToString(base)}, or write an instance for it.`
-          );
-          return undefined;
-        }
       }
       if (probe) return r.localName ?? r.exportName;
       deriveState.scopeDependence++;
@@ -1840,167 +1833,6 @@ function fieldInstanceRef(
     );
   }
   return companion();
-}
-
-/** What {@link isOneType} is in the middle of comparing, and how many more comparisons it may start. */
-interface TypeComparison {
-  readonly pairs: Array<readonly [ts.Type, ts.Type]>;
-  left: number;
-}
-
-/**
- * Are `a` and `b` one type? An interface or a class is its declaration
- * (CLAUDE.md: identity, not names), with arguments that are one type too. A
- * type without a declaration of its own (a union, an intersection, a literal,
- * a mapped type such as `Readonly<Point>`), whatever aliases name it, is its
- * parts. No after 10,000 comparisons, or 50 inside one another: such a type
- * can go on for ever.
- */
-function isOneType(
-  checker: ts.TypeChecker,
-  a: ts.Type,
-  b: ts.Type,
-  state: TypeComparison = { pairs: [], left: 10_000 }
-): boolean {
-  if (a === b) return true;
-  const isMapped = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Mapped);
-  const isMadeOfParts = (t: ts.Type) =>
-    t.isUnionOrIntersection() || isMapped(t) || hasObjectFlag(t, ts.ObjectFlags.Anonymous);
-  const areReferences = [a, b].every((t) => hasObjectFlag(t, ts.ObjectFlags.Reference));
-  const hasParts = (isMadeOfParts(a) && isMadeOfParts(b)) || isMapped(a) || isMapped(b);
-  if (!areReferences && !hasParts) return false;
-  // Met again inside itself, a pair is one type if everything else in it is.
-  if (state.pairs.some(([x, y]) => x === a && y === b)) return true;
-  if (state.pairs.length >= 50 || state.left-- <= 0) return false;
-  state.pairs.push([a, b]);
-  try {
-    if (!areReferences) return !difference(checker, a, b, state);
-    const [x, y] = [a as ts.TypeReference, b as ts.TypeReference];
-    const [args, others] = [checker.getTypeArguments(x), checker.getTypeArguments(y)];
-    return (
-      x.target === y.target &&
-      args.length === others.length &&
-      args.every((t, i) => isOneType(checker, t, others[i], state))
-    );
-  } finally {
-    state.pairs.pop();
-  }
-}
-
-/**
- * Is an instance for `b` one for a field that is written as `a`? For the type
- * itself, or for one generic with arguments that are one type each: the checker
- * makes a type for each `Box<{ n: number }>` that is written.
- */
-function isSameReference(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
-  if (a === b) return true;
-  // `b` may have another name for `a`, as in `type UserPage = Page<User>`.
-  if (!a.aliasSymbol) {
-    const isReference = (t: ts.Type) => hasObjectFlag(t, ts.ObjectFlags.Reference);
-    return isReference(a) && isReference(b) && isOneType(checker, a, b);
-  }
-  const [args, others] = [a.aliasTypeArguments ?? [], b.aliasTypeArguments ?? []];
-  return (
-    a.aliasSymbol === b.aliasSymbol &&
-    args.length > 0 &&
-    args.length === others.length &&
-    args.every((t, i) => isOneType(checker, t, others[i]))
-  );
-}
-
-function hasObjectFlag(t: ts.Type, flag: ts.ObjectFlags): boolean {
-  return (t.flags & ts.TypeFlags.Object) !== 0 && ((t as ts.ObjectType).objectFlags & flag) !== 0;
-}
-
-/**
- * Why an instance for `b` doesn't read all of an `a`, as what `b` "has" or
- * "is" (a function, because the text is for errors only), or undefined when
- * it does: `a` and `b` have the same members (two unions) or the same fields
- * and index signatures, each of one type. `readonly` changes nothing that is
- * read. A class's values also have a prototype and may hold what no field
- * shows, so a class, or a field that one declares (`Readonly<Point>`), is
- * only read by an instance for that class.
- */
-function difference(
-  checker: ts.TypeChecker,
-  a: ts.Type,
-  b: ts.Type,
-  state?: TypeComparison
-): (() => string) | undefined {
-  const text = (t: ts.Type) => checker.typeToString(t);
-  const isSame = (x: ts.Type, y: ts.Type) => isOneType(checker, x, y, state);
-  const declares = (what: string, theirs: ts.Type, mine: ts.Type) => () =>
-    `declares ${what} as ` +
-    (text(theirs) === text(mine) ? "another type" : `${text(theirs)}, not ${text(mine)}`);
-  if (a.isUnion() && b.isUnion()) {
-    const added = a.types.find((t) => !b.types.some((u) => isSame(t, u)));
-    if (added) {
-      return () => {
-        const near = b.types.find(
-          (t) =>
-            !checker.isArrayLikeType(t) &&
-            checker.isTypeAssignableTo(added, t) &&
-            checker.isTypeAssignableTo(t, added)
-        );
-        const why = near && difference(checker, added, near);
-        return why
-          ? `has the member ${text(near)}, which ${why()}`
-          : `has no member ${text(added)}`;
-      };
-    }
-    const hasMore = b.types.some((u) => !a.types.some((t) => isSame(t, u)));
-    return hasMore ? () => "has other members too" : undefined;
-  }
-  const [mine, theirs] = [fieldsOf(a), fieldsOf(b)];
-  if (!mine || !theirs) return () => "is another type";
-  const [indexes, others] = [a, b].map((t) => checker.getIndexInfosOfType(t));
-  if (mine.size + indexes.length === 0) return () => "is another type";
-  const nameOf = (field: ts.Symbol) => `\`${checker.symbolToString(field)}\``;
-  // First of all, what the instance wouldn't read.
-  for (const [key, p] of mine) if (!theirs.has(key)) return () => `has no ${nameOf(p)}`;
-  for (const [key, q] of theirs) if (!mine.has(key)) return () => `also has ${nameOf(q)}`;
-  if (((a.symbol?.flags ?? 0) & ts.SymbolFlags.Class) !== 0) {
-    return () => "is another type, and a class needs an instance of its own";
-  }
-  for (const [key, p] of mine) {
-    const q = theirs.get(key)!;
-    if (isOptional(p) !== isOptional(q)) {
-      return () => `declares ${nameOf(q)} as ${isOptional(q) ? "optional" : "required"}`;
-    }
-    if (isClassMember(p) && !p.declarations!.some((d) => q.declarations?.includes(d))) {
-      return () => `doesn't take ${nameOf(q)} from the class that ${text(a)} is made from`;
-    }
-    const [has, wants] = [q, p].map((field) => checker.getTypeOfSymbol(field));
-    if (!isSame(wants, has)) return declares(nameOf(q), has, wants);
-  }
-  for (const i of indexes) {
-    const other = others.find((o) => o.keyType === i.keyType);
-    if (!other) return () => `has no [key: ${text(i.keyType)}]`;
-    if (!isSame(i.type, other.type)) {
-      return declares(`[key: ${text(i.keyType)}]`, other.type, i.type);
-    }
-  }
-  return others.length > indexes.length ? () => "also has an index signature" : undefined;
-}
-
-/** Is `p` declared in a class, also when the type is made from the class, as `Pick<C, "x">` is? */
-function isClassMember(p: ts.Symbol): boolean {
-  const isIn = (d: ts.Declaration) =>
-    ts.isClassLike(d.parent) || ts.isParameterPropertyDeclaration(d, d.parent);
-  return p.declarations?.some(isIn) ?? false;
-}
-
-function isOptional(field: ts.Symbol): boolean {
-  return (field.flags & ts.SymbolFlags.Optional) !== 0;
-}
-
-/** The fields and methods of `t` by key. Not for a branded primitive or a function. */
-function fieldsOf(t: ts.Type): ReadonlyMap<ts.__String, ts.Symbol> | undefined {
-  const constituents = t.isIntersection() ? t.types : [t];
-  if (!constituents.every((m) => m.flags & ts.TypeFlags.Object) || isFunctionType(t)) {
-    return undefined;
-  }
-  return new Map(t.getProperties().map((p) => [p.escapedName, p]));
 }
 
 function printRef(e: ts.Expression): string {
@@ -2649,7 +2481,8 @@ function isLibType(ctx: MacroContext, t: ts.Type): boolean {
 function cloneInstanceRef(ctx: MacroContext, t: ts.Type, exact: boolean): string | undefined {
   const base = exact ? t : splitNullable(ctx, t).base;
   try {
-    const r = resolveInstance(ctx, fieldTypeclassRef(STD_CLONE), base);
+    const ref = fieldTypeclassRef(STD_CLONE);
+    const r = resolveInstance(ctx, ref, base, undefined, undefined, undefined, "assignable");
     if (r && r.kind === "resolved") {
       deriveState.scopeDependence++;
       return printRef(buildInstanceReference(ctx, r));

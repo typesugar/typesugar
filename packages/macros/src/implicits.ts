@@ -66,8 +66,7 @@ import {
   buildInstanceReferenceAt,
   findInstanceForArguments,
   restArgumentsFit,
-  onlyForSameType,
-  type ResolvedInstance,
+  findNearInstances,
 } from "./instance-resolver.js";
 import {
   isTypeReference,
@@ -413,8 +412,6 @@ interface ImplicitRequest {
    * `a: A`. `"inside"`: a value has it in it (`o: { v: A }`).
    */
   readonly passed: "itself" | "inside" | undefined;
-  /** Whether an instance for a type of the same shape serves too ({@link onlyForSameType}). */
-  readonly near: boolean;
   /**
    * Whether the call's arguments are for `types` in the place of `wanted`,
    * also those that use a `let:` block's bindings. `isFor` says so of a type
@@ -603,7 +600,6 @@ function implicitRequests(
         : evidenceFor(annotated[0]).by === "any"
           ? "inside"
           : undefined;
-    const near = bare && (written || values.some((p) => !p.questionToken));
     const given: ImplicitRequest["given"] = (types, isFor) => {
       const says = new Set<boolean | undefined>();
       declared.forEach((d, n) => {
@@ -621,9 +617,7 @@ function implicitRequests(
       });
       return says.has(false) ? false : says.has(undefined) || says.size === 0 ? undefined : true;
     };
-    return (
-      type && { typeclass, wanted: [{ ...first, type }, ...rest], target, passed, near, given }
-    );
+    return type && { typeclass, wanted: [{ ...first, type }, ...rest], target, passed, given };
   };
 }
 
@@ -835,7 +829,7 @@ export function transformImplicitsCall(
       );
       return undefined;
     }
-    const { typeclass, wanted, target, near: nearServes } = request;
+    const { typeclass, wanted, target } = request;
     const [{ type: concreteTsType }, ...rest] = wanted;
     const typeclassSymbol = typeclass.symbol;
     const typeclassName = typeclass.name;
@@ -902,20 +896,12 @@ export function transformImplicitsCall(
     //    `getSynthesized` table alongside the pass-start scan.
     let instanceExpr: ts.Expression | undefined;
     let unread: readonly ScannedInstance[] = [];
-    const near = new Map<string, ResolvedInstance>();
     try {
       const lookUp = (t: ts.Type) => {
         let found = resolveInstance(ctx, typeclass, t, undefined, undefined, callExpr);
         // Then the typeclass's own package (see resolveFromTypeclassHome).
         if (!found && typeclassSymbol) {
           found = resolveFromTypeclassHome(ctx, typeclassSymbol, typeclass, t).result;
-        }
-        // For `a: A`, an instance for a type of the same shape serves as well
-        // (`summon` takes it too). Anywhere else, only one for the type itself.
-        if (found && !nearServes) {
-          const same = onlyForSameType(ctx, t, found);
-          same.near.forEach((r) => near.set(r.exportName, r));
-          found = same.result;
         }
         if (rest.length === 0 || !found) return found;
         // It compared the first type argument only.
@@ -1051,12 +1037,8 @@ export function transformImplicitsCall(
         );
       }
 
-      for (const { localName, exportName, declaredFor } of near.values()) {
-        const own = declaredFor ? ctx.typeChecker.typeToString(declaredFor) : "another type";
-        builder.note(
-          `'${localName ?? exportName}' is for '${own}', which is not the same type: it could ` +
-            `leave a part of the value out. Pass it explicitly if it is meant`
-        );
+      for (const why of findNearInstances(ctx, typeclass, concreteTsType, callExpr, true)) {
+        builder.note(`${why}. Pass it explicitly if it is meant`);
       }
 
       const tcSuggestions = getSuggestionsForTypeclass(typeclassName);

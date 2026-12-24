@@ -128,6 +128,8 @@ import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hk
 import {
   resolveInstance,
   resolveFromTypeclassHome,
+  findNearInstances,
+  nearInstanceAdvice,
   followTypeclassSymbol,
   typeclassKeyName,
   resolveTypeclassNameAt,
@@ -2621,6 +2623,12 @@ export function summonInstanceExpression(
 
   const tcSuggestions = getSuggestionsForTypeclass(tcName);
   const typeParam = typeParameterName(ctx, innerType);
+  if (!typeParam && !isSyntheticNode(innerType)) {
+    const forType = summonTargetType(ctx, innerType);
+    for (const why of findNearInstances(ctx, typeclass, forType, errorNode, true)) {
+      builder.note(`${why}. ${nearInstanceAdvice(ctx, tcName, forType)}`);
+    }
+  }
   const notOwned = (() => {
     if (typeParam || isSyntheticNode(innerType)) return undefined;
     try {
