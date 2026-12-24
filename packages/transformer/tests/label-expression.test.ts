@@ -340,6 +340,19 @@ describe("where the value ends", () => {
     expect(ok(`declare const c: boolean;\n${body}`)).toMatch(/=> (\(?)1 \+ 2/);
   });
 
+  it.each(["return sum: { 3; 4; };", "const r = sum: { 3; 4; };return r;"])(
+    "right after the `;` of a `return` without braces: %s",
+    (next) => {
+      const { code, errors } = run(
+        `export function f(c: boolean) { if (c) return sum: { 1; 2; };${next} }`
+      );
+      expect(errors).toEqual([]);
+      expect(code.replace(/\s+/g, " ")).toMatch(
+        /if \(c\) \{ const (\w+) = 1 \+ 2; return \1; \} ?(return|const r =) 3 \+ 4;/
+      );
+    }
+  );
+
   it("the `;` after a nested block still ends the outer statement", () => {
     const code = ok(
       "const f = () => let: { x << [1]; } yield: () => let: { y << [x]; } yield: y;\n(later)(f);",
