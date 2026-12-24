@@ -302,6 +302,7 @@ describe("#10 macro kind is part of symbol->macro resolution", () => {
     globalRegistry.register(
       defineExpressionMacro({
         name: "__dualKind",
+        module: "test-macros",
         expand(ctx: MacroContext, call) {
           calls.push(`expr:${ts.SyntaxKind[call.kind]}`);
           return ctx.factory.createNumericLiteral(42);
@@ -311,6 +312,7 @@ describe("#10 macro kind is part of symbol->macro resolution", () => {
     globalRegistry.register(
       defineAttributeMacro({
         name: "__dualKind",
+        module: "test-macros",
         validTargets: ["class"],
         expand(_ctx, _dec, target) {
           calls.push("attr");
@@ -321,6 +323,7 @@ describe("#10 macro kind is part of symbol->macro resolution", () => {
     globalRegistry.register(
       defineExpressionMacro({
         name: "__exprOnly",
+        module: "test-macros",
         expand(ctx: MacroContext) {
           calls.push("exprOnly");
           return ctx.factory.createNumericLiteral(7);
@@ -333,9 +336,9 @@ describe("#10 macro kind is part of symbol->macro resolution", () => {
     calls.length = 0;
     const r = run(
       {
-        "/dual.ts": `export function __dualKind(...a: any[]): any { return 0; }`,
+        "/node_modules/test-macros/index.d.ts": `export declare function __dualKind(...a: any[]): any;`,
         "/main.ts": `
-          import { __dualKind } from "./dual";
+          import { __dualKind } from "test-macros";
           export const v = __dualKind(1);
           @__dualKind
           export class X { a = 1; }
@@ -385,9 +388,9 @@ describe("#10 macro kind is part of symbol->macro resolution", () => {
     calls.length = 0;
     const r = run(
       {
-        "/m.ts": `export function __exprOnly(...a: any[]): any { return 0; }`,
+        "/node_modules/test-macros/index.d.ts": `export declare function __exprOnly(...a: any[]): any;`,
         "/main.ts": `
-          import { __exprOnly } from "./m";
+          import { __exprOnly } from "test-macros";
           export const v = __exprOnly();
           @__exprOnly
           export class Y { a = 1; }
@@ -409,6 +412,7 @@ describe("#13 throwing attribute macro", () => {
     globalRegistry.register(
       defineAttributeMacro({
         name: "__boomAttr",
+        module: "test-macros",
         validTargets: ["class"],
         expand() {
           calls++;
@@ -422,8 +426,8 @@ describe("#13 throwing attribute macro", () => {
     calls = 0;
     const r = run(
       {
-        "/boom.ts": `export function __boomAttr(t: any): any { return t; }`,
-        "/main.ts": `import { __boomAttr } from "./boom";\n@__boomAttr\nexport class X { a = 1; }\n`,
+        "/node_modules/test-macros/index.d.ts": `export declare function __boomAttr(t: any): any;`,
+        "/main.ts": `import { __boomAttr } from "test-macros";\n@__boomAttr\nexport class X { a = 1; }\n`,
       },
       "/main.ts"
     );
@@ -598,6 +602,7 @@ describe("contracts #6 trigger labels outside function/method declarations", () 
     globalRegistry.register(
       defineAttributeMacro({
         name: "__testUnsupportedTrigger",
+        module: "test-macros",
         validTargets: ["function", "method"],
         triggerLabels: ["__requires6"],
         syntaxModule: SYNTAX_MODULE,
@@ -819,6 +824,7 @@ describe("attribute macro results after the first are visited", () => {
     globalRegistry.register(
       defineExpressionMacro({
         name: "__twiceInner",
+        module: "test-macros",
         expand(ctx: MacroContext, _call, args) {
           return ctx.factory.createArrayLiteralExpression([args[0], args[0]]);
         },
@@ -827,6 +833,7 @@ describe("attribute macro results after the first are visited", () => {
     globalRegistry.register(
       defineAttributeMacro({
         name: "__emitArgAfter",
+        module: "test-macros",
         validTargets: ["class"],
         expand(ctx, decorator, target, args) {
           // Second statement carries the decorator's (real) argument, which
@@ -850,12 +857,12 @@ describe("attribute macro results after the first are visited", () => {
   it("expands a macro inside result.slice(1)", () => {
     const r = run(
       {
-        "/m.ts": [
-          "export function __twiceInner(...a: any[]): any { return 0; }",
-          "export function __emitArgAfter(...a: any[]): any { return () => {}; }",
+        "/node_modules/test-macros/index.d.ts": [
+          "export declare function __twiceInner(...a: any[]): any;",
+          "export declare function __emitArgAfter(...a: any[]): any;",
         ].join("\n"),
         "/main.ts": `
-          import { __twiceInner, __emitArgAfter } from "./m";
+          import { __twiceInner, __emitArgAfter } from "test-macros";
           @__emitArgAfter(__twiceInner(3))
           export class W { a = 1; }
         `,
@@ -877,6 +884,7 @@ describe("member and parameter attribute macros", () => {
     globalRegistry.register(
       defineAttributeMacro({
         name: "__memberNoop",
+        module: "test-macros",
         validTargets: ["property", "accessor", "parameter", "method"],
         expand(_ctx, _dec, target) {
           calls.push(ts.SyntaxKind[target.kind]);
@@ -890,9 +898,10 @@ describe("member and parameter attribute macros", () => {
     calls.length = 0;
     const r = run(
       {
-        "/m.ts": "export function __memberNoop(...a: any[]): any { return () => {}; }",
+        "/node_modules/test-macros/index.d.ts":
+          "export declare function __memberNoop(...a: any[]): any;",
         "/main.ts": `
-          import { __memberNoop } from "./m";
+          import { __memberNoop } from "test-macros";
           export class V {
             @__memberNoop x = 1;
             @__memberNoop get y() { return 2; }
@@ -918,6 +927,7 @@ describe("attribute macro on a const declaration", () => {
     globalRegistry.register(
       defineAttributeMacro({
         name: "__wrapConst",
+        module: "test-macros",
         validTargets: ["property"],
         expand(ctx, _dec, target) {
           seen.push(ts.SyntaxKind[target.kind]);
@@ -937,9 +947,10 @@ describe("attribute macro on a const declaration", () => {
     seen.length = 0;
     const r = run(
       {
-        "/m.ts": "export function __wrapConst(...a: any[]): any { return () => {}; }",
+        "/node_modules/test-macros/index.d.ts":
+          "export declare function __wrapConst(...a: any[]): any;",
         "/main.ts": `
-          import { __wrapConst } from "./m";
+          import { __wrapConst } from "test-macros";
           // @ts-ignore -- decorators are not valid here (typesugar handles them)
           @__wrapConst
           export const v = 1;

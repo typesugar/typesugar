@@ -17,7 +17,9 @@ const IMPORT = `import { testCases, assert } from "@typesugar/testing";\n`;
 /** `fileName` is where imports resolve from: by default, nowhere. */
 function expand(source: string, fileName = "/virtual/project/x.test.ts") {
   const r = transformCode(IMPORT + source, { fileName });
-  return { code: r.code, errors: r.diagnostics.map((d) => d.message) };
+  // TS9232 is the warning about the decorator, which gives the same tests until it is removed.
+  const errors = r.diagnostics.filter((d) => d.code !== 9232).map((d) => d.message);
+  return { code: r.code, errors };
 }
 
 const RESOLVING = fileURLToPath(new URL("./x.test.ts", import.meta.url));

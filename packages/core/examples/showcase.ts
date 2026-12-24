@@ -82,7 +82,7 @@ typeAssert<
 // Expression macros are triggered by function calls: macroName(...)
 const myMacro = defineExpressionMacro({
   name: "myShowcase",
-  module: undefined,
+  module: "@typesugar/core",
   description: "A showcase expression macro",
   expand(_ctx, callExpr, _args) {
     return callExpr;

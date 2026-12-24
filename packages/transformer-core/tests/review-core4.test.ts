@@ -181,6 +181,7 @@ describe("cleanupMacroImports keeps a macro import the expansion still needs at 
       globalRegistry.register(
         defineExpressionMacro({
           name: NAME,
+          module: "test-macros-rt",
           description: "falls back to its own runtime export",
           expand(ctx, _call, args) {
             return ctx.factory.createCallExpression(
@@ -231,6 +232,7 @@ describe("removing a macro-only import keeps its leading comments outside import
       globalRegistry.register(
         defineExpressionMacro({
           name: NAME,
+          module: "test-macros-rm",
           description: "expands to a call of a helper from ANOTHER module (an injected import)",
           expand(ctx, _call, args) {
             return ctx.factory.createCallExpression(

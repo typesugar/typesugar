@@ -776,10 +776,11 @@ combines primitives, arrays and tuples inline, and everything else through an
 instance.
 
 Give the field's type an instance, in scope where \`derived<...>()\` is
-written, and it is used for that field:
+written, and it is used for that field. Each such field needs one:
 
-  \`export const eqProperties: Eq<GeoJsonProperties> = { equals, notEquals };\`
-  \`export const eqFeature = derived<Eq<Feature>>();\`   // compares properties with eqProperties
+  \`export const eqGeometry: Eq<Geometry> = { ... };\`
+  \`export const eqProperties: Eq<GeoJsonProperties> = { ... };\`
+  \`export const eqFeature = derived<Eq<Feature>>();\`   // compares each field with its instance
 
 or derive one for it first (\`derived<{typeclass}<FieldType>>()\`, or \`@derive\` on
 a type you own), or write the whole instance by hand with
@@ -1351,16 +1352,22 @@ a constant matches everything:
   const ADMIN = "admin";
   match(role).case(ADMIN).then(1).else(0);   // always 1
 
+In a match: switch, a name alone is compared (case ADMIN:), as in every switch.
+Inside a pattern it binds (case { role: ADMIN }:).
+
 Reported for the name of a const that holds one known value, on its own or
 inside a pattern: { role: ADMIN }, [ADMIN, rest], Some(ADMIN). Not where the
 name must be meant to bind: the value has a type that can't equal the constant,
-or the arm's own .if() reads the name.
+the arm's own guard reads the name, or the constant has no value there yet (it
+is declared further down, or in another case of the switch).
 
 Fix one of:
 1. Compare in a guard:
      match(role).case(v).if(v === ADMIN).then(1).else(0)
      .case({ role: v }).if(v === ADMIN)
-   An arm with a guard covers no value, so the match may need an .else().
+     case { role: v } && v === ADMIN:       // in a match: switch
+   An arm with a guard covers no value, so the match may need an .else(), or
+   the switch a default: that doesn't throw.
 2. Write the literal, .case("admin"), or a member of an enum or of an
    "as const" object, .case(Role.Admin): both are compared, and count towards
    covering a type that lists its values ("admin" | "user").
@@ -1388,6 +1395,14 @@ Names:
 - registerExtension(s)(...)  -> /** @extension */ on the declaration
 - "use extension"            -> nothing: it has no effect
 - @contract                  -> nothing: requires: and ensures: blocks are enough
+
+Decorators:
+- @derive(Eq), @impl(...) and the others that have a tag
+                             -> /** @derive(Eq) */ above the declaration
+- @mock                      -> mock<T>()
+- @testCases(...)            -> testCases(test, [[...], [...]])
+- @layer(Service, ...)       -> layer<Service, [Requires]>(...)
+- @laws(...), @verifyLaws    -> laws(instance, myLaws, ...) in a test file
 
 Forms:
 - match(value, { a: f })     -> match(value).case("a").then(...)`,
@@ -1710,6 +1725,39 @@ To turn the warning off for a project, set \`requiredGuard: "off"\` in typesugar
   seeAlso: "https://typesugar.org/errors/TS9705",
 };
 
+export const TS9707: DiagnosticDescriptor = {
+  code: 9707,
+  severity: "error",
+  category: DiagnosticCategory.ImportResolution,
+  messageTemplate:
+    "macro package '{package}' can't be used: the definition of {macros}, there or in a package that it loads, has no `module`. Add the package that exports it, as in `module: \"my-macros\"`",
+  explanation: `A file's imports decide what its names mean. A macro definition without a \`module\`
+doesn't say which import it belongs to: matched by its name alone, it would also run for
+another package's function of that name. So typesugar refuses it.
+
+The author of the definition adds the package that exports the macro's name. For a
+project's own macros, that is the \`name\` in its package.json:
+
+  export const myMacro = defineExpressionMacro({
+    name: "myMacro",
+    module: "my-macros",
+    expand(ctx, call, args) { ... },
+  });
+
+If the name is exported under another name, say that too: \`exportName\`. The definers with
+arguments of their own take the module last: \`defineSyntaxMacro(name, options, "my-macros")\`,
+\`defineRewrite(name, pattern, expand, "my-macros")\` and
+\`defineCustomDerive(name, callback, { module: "my-macros" })\`.
+
+A labeled-block macro has a \`syntaxModule\` instead, which exports its labels.
+
+\`globalRegistry.register\` throws the same error, so a test of the macro shows it too.
+
+If the source of your macro package says the \`module\` and the error stays, its built macros file is
+from before that: delete the file that the error names, and build the package again.`,
+  seeAlso: "https://typesugar.org/errors/TS9707",
+};
+
 // ============================================================================
 // Error Catalog: Operator System (9800-9899)
 // ============================================================================
@@ -1990,6 +2038,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9703, TS9703],
   [9704, TS9704],
   [9705, TS9705],
+  [9707, TS9707],
 
   // Operator System (9800-9899)
   [9800, TS9800],

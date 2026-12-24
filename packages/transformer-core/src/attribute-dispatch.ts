@@ -30,6 +30,8 @@ export interface AttributeSource {
   macroName: string;
   /** Is it typesugar's `@derive`? Another package can have a macro of that name. */
   isDerive: boolean;
+  /** The macro it names, if there is one; a `@derive` has none. */
+  macro?: AttributeMacro;
   args: ts.Expression[];
   /** The decorator `expand` receives: the real one, or one synthesized from the tag. */
   decorator: ts.Decorator;
@@ -50,10 +52,13 @@ export interface AttributeSource {
   prose?: boolean;
 }
 
-/** What differs between the syntaxes: how a name finds its macro, and what each records. */
+/** What differs between the syntaxes: what a macro applies to, and what each records. */
 export interface AttributeDispatchHooks {
-  /** The macro a source names, if any (the decorator path resolves by symbol first). */
-  resolve(source: AttributeSource): AttributeMacro | undefined;
+  /**
+   * The macro of the function's contract block (`requires:`). It runs last,
+   * unless another has to come after it (`expandAfter`), or a source names it too.
+   */
+  block?: AttributeSource;
   /** Whether `macro` applies to `target` from this syntax; reports why not itself. */
   accepts?(source: AttributeSource, macro: AttributeMacro, target: ts.Node): boolean;
   /** A source that failed on an earlier visit of the same node: not retried. */
@@ -72,8 +77,12 @@ export interface AttributeExpansion {
   visitExtras: Set<ts.Statement>;
   /** Sources left as written: no macro, opted out, refused, failed, or no change. */
   unhandled: AttributeSource[];
+  /** The sources that ran, and those that didn't have to: `@cfgAttr` removed the declaration. */
+  expanded: AttributeSource[];
   /** Whether anything was expanded or reported as handled. */
   transformed: boolean;
+  /** Whether the macro of the contract block ran, as `block` or as a source. */
+  ranBlock: boolean;
 }
 
 const isTypeDeclaration = (node: ts.Node): boolean =>
@@ -92,18 +101,21 @@ export function expandAttributeSources(
   declaration: ts.Node,
   target: ts.Node,
   sources: readonly AttributeSource[],
-  hooks: AttributeDispatchHooks
+  hooks: AttributeDispatchHooks = {}
 ): AttributeExpansion {
+  const { block } = hooks;
+  const isNamed = !!block && sources.some((s) => s.macro === block.macro);
+  const all = block && !isNamed ? [...sources, block] : sources;
   let current = target;
   const extras: ts.Statement[] = [];
   const visitExtras = new Set<ts.Statement>();
   const unhandled: AttributeSource[] = [];
+  const expanded: AttributeSource[] = [];
   let transformed = false;
 
-  // Resolved before they are sorted: the order is that of the macros that run.
-  const macros = new Map(sources.map((s) => [s, s.isDerive ? undefined : hooks.resolve(s)]));
-  for (const source of sortSourcesByDependency(sources, (s) => macros.get(s)?.expandAfter)) {
-    const { macroName, args } = source;
+  const sorted = sortSourcesByDependency(all, (s) => s.macro?.expandAfter);
+  for (const [i, source] of sorted.entries()) {
+    const { macroName, macro, args } = source;
 
     if (source.isDerive) {
       // @derive(Eq, Clone, ...) is handled here: no attribute macro named
@@ -131,14 +143,19 @@ export function expandAttributeSources(
       // TypeScript on an interface or type alias and would be an undefined
       // decorator on a class. On anything else expandDeriveDecorator reported
       // TS9102 and the source stays.
-      if (derives || isTypeDeclaration(declaration)) transformed = true;
-      else unhandled.push(source);
+      if (derives || isTypeDeclaration(declaration)) {
+        transformed = true;
+        expanded.push(source);
+      } else {
+        unhandled.push(source);
+      }
       continue;
     }
 
-    const macro = macros.get(source);
     if (
       !macro ||
+      // Another macro replaced the function: its block is no longer the target's.
+      (source === block && !ts.isFunctionLike(current)) ||
       isMacroOptedOut(ctx.sourceFile, source.optOutAt, macro) ||
       hooks.isFailed?.(source) ||
       (hooks.accepts && !hooks.accepts(source, macro, current))
@@ -169,7 +186,14 @@ export function expandAttributeSources(
         current = result;
       }
       transformed = true;
+      expanded.push(source);
       hooks.recordExpansion?.(macroName, current);
+      // `@cfgAttr` removed the declaration, and what other macros add to it goes too.
+      if (!Array.isArray(result) && ts.isEmptyStatement(result)) {
+        extras.length = 0;
+        expanded.push(...sorted.slice(i + 1).filter((s) => s.isDerive || s.macro));
+        break;
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       ctx.reportError(source.reportAt, `@${macroName} macro expansion failed: ${message}`);
@@ -188,7 +212,8 @@ export function expandAttributeSources(
     }
   }
 
-  return { target: current, extras, visitExtras, unhandled, transformed };
+  const ranBlock = !!block && !all.some((s) => s.macro === block.macro && unhandled.includes(s));
+  return { target: current, extras, visitExtras, unhandled, expanded, transformed, ranBlock };
 }
 
 /**

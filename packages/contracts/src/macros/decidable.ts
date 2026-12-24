@@ -65,6 +65,7 @@ export const decidableAttribute = defineAttributeMacro({
   description:
     "Annotates a refinement type with its decidability level and preferred proof strategy.",
   validTargets: ["type"],
+  form: "tag",
   takesTagArguments: true,
 
   expand(

@@ -20,6 +20,7 @@ import * as ts from "typescript";
 globalRegistry.register(
   defineDeriveMacro({
     name: "MyDerive",
+    module: "my-macros",
     expand(ctx, target, typeInfo) {
       // target: the interface, class or type alias carrying @derive(MyDerive)
       // typeInfo: name, fields, kind, variants, ... (see below)
@@ -36,7 +37,11 @@ Users write `/** @derive(MyDerive) */`. It applies only
 when the file imports `MyDerive`, or the package your macro names as its
 `module`. Export a `MyDerive` token from your package so users can import it,
 as `@typesugar/effect` does for `EffectSchema` (`export const EffectSchema =
-"EffectSchema"`).
+"EffectSchema"`). Then say so with `exportName: "MyDerive"`: the tag needs that
+import from then on, and an import of something else from your package, or
+`import * as`, no longer turns it on.
+If the export has another name, such as `MyDeriveMacro`, importing that turns the
+tag on too.
 
 ## DeriveTypeInfo Structure
 
@@ -78,6 +83,7 @@ import * as ts from "typescript";
 globalRegistry.register(
   defineDeriveMacro({
     name: "Printable",
+    module: "my-macros",
     expand(ctx, target, typeInfo) {
       const f = ctx.factory;
       const { name, fields } = typeInfo;
@@ -165,6 +171,7 @@ Switch on `field.typeString` (or inspect `field.type` with the checker):
 globalRegistry.register(
   defineDeriveMacro({
     name: "Default",
+    module: "my-macros",
     expand(ctx, target, typeInfo) {
       const f = ctx.factory;
       if (typeInfo.kind !== "product") {
@@ -211,6 +218,7 @@ variant:
 globalRegistry.register(
   defineDeriveMacro({
     name: "Guards",
+    module: "my-macros",
     expand(ctx, target, typeInfo) {
       const f = ctx.factory;
       if (typeInfo.kind !== "sum" || !typeInfo.variants || !typeInfo.discriminant) {
@@ -286,60 +294,68 @@ import * as ts from "typescript";
 
 // (ctx, info) => ts.Statement[]; info has name, fields (name/type/optional/readonly),
 // typeParams, fieldNames, hasField(), getField()
-defineCustomDerive("TypeName", (ctx, info) => {
-  const f = ctx.factory;
-  // export const UserTypeName = "User";
-  return [
-    f.createVariableStatement(
-      [f.createModifier(ts.SyntaxKind.ExportKeyword)],
-      f.createVariableDeclarationList(
-        [
-          f.createVariableDeclaration(
-            `${info.name}TypeName`,
-            undefined,
-            undefined,
-            f.createStringLiteral(info.name)
-          ),
-        ],
-        ts.NodeFlags.Const
-      )
-    ),
-  ];
-});
+defineCustomDerive(
+  "TypeName",
+  (ctx, info) => {
+    const f = ctx.factory;
+    // export const UserTypeName = "User";
+    return [
+      f.createVariableStatement(
+        [f.createModifier(ts.SyntaxKind.ExportKeyword)],
+        f.createVariableDeclarationList(
+          [
+            f.createVariableDeclaration(
+              `${info.name}TypeName`,
+              undefined,
+              undefined,
+              f.createStringLiteral(info.name)
+            ),
+          ],
+          ts.NodeFlags.Const
+        )
+      ),
+    ];
+  },
+  { module: "my-macros" }
+);
 ```
 
 For field-level derives, the callback runs once per field:
 
 ```typescript
 // (ctx, typeName, field) => ts.Statement[]
-defineFieldDerive("Getters", (ctx, typeName, field) => {
-  const f = ctx.factory;
-  const cap = field.name[0].toUpperCase() + field.name.slice(1);
-  // export function getUserName(value: User) { return value.name; }
-  return [
-    f.createFunctionDeclaration(
-      [f.createModifier(ts.SyntaxKind.ExportKeyword)],
-      undefined,
-      `get${typeName}${cap}`,
-      undefined,
-      [
-        f.createParameterDeclaration(
-          undefined,
-          undefined,
-          "value",
-          undefined,
-          f.createTypeReferenceNode(typeName)
-        ),
-      ],
-      undefined,
-      f.createBlock([
-        f.createReturnStatement(
-          f.createPropertyAccessExpression(f.createIdentifier("value"), field.name)
-        ),
-      ])
-    ),
-  ];
-});
+defineFieldDerive(
+  "Getters",
+  (ctx, typeName, field) => {
+    const f = ctx.factory;
+    const cap = field.name[0].toUpperCase() + field.name.slice(1);
+    // export function getUserName(value: User) { return value.name; }
+    return [
+      f.createFunctionDeclaration(
+        [f.createModifier(ts.SyntaxKind.ExportKeyword)],
+        undefined,
+        `get${typeName}${cap}`,
+        undefined,
+        [
+          f.createParameterDeclaration(
+            undefined,
+            undefined,
+            "value",
+            undefined,
+            f.createTypeReferenceNode(typeName)
+          ),
+        ],
+        undefined,
+        f.createBlock([
+          f.createReturnStatement(
+            f.createPropertyAccessExpression(f.createIdentifier("value"), field.name)
+          ),
+        ])
+      ),
+    ];
+  },
+  { module: "my-macros" }
+);
 ```
 
 ## Dependencies Between Derives
@@ -351,6 +367,7 @@ There is no `requires` field. If your derive must run after another on the same 
 globalRegistry.register(
   defineDeriveMacro({
     name: "Report",
+    module: "my-macros",
     expandAfter: ["Printable"], // when both are listed, Printable expands first
     expand(ctx, target, typeInfo) {
       return [];

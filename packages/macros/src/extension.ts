@@ -61,6 +61,7 @@ export const extensionAttribute: AttributeMacro = defineAttributeMacro({
   cacheable: false, // reports its validation diagnostics on expand; a cache hit would skip them
   description: "Mark a function as an extension method (first param becomes receiver)",
   validTargets: ["function", "property"],
+  form: "tag",
 
   expand(
     ctx: MacroContext,
