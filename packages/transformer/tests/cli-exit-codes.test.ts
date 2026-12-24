@@ -210,12 +210,73 @@ describe.skipIf(!hasBuild)("typesugar CLI exit codes", () => {
     }
   }, 120_000);
 
+  it("watch: editing a file a macro read re-emits the file that read it (PEP-067 Wave 1)", async () => {
+    const project = makeProject("typesugar-cli-watch-read-", {
+      "src/greeting.txt": "hello",
+      "src/name.txt": "world",
+      "src/main.ts":
+        `import { includeStr } from "typesugar";\n` +
+        `export const g = includeStr("./greeting.txt");\n` +
+        `export const n = includeStr("./name.txt");\n`,
+    });
+    const emitted = path.join(project, "out", "main.js");
+    try {
+      const child = spawn(process.execPath, [cliPath, "watch"], {
+        cwd: project,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      const cycles = (n: number) =>
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 60_000);
+          const check = (): void => {
+            if ((output.match(/Watching for file changes/g) ?? []).length >= n) {
+              clearTimeout(timer);
+              resolve();
+            }
+          };
+          child.stdout.on("data", check);
+          child.stderr.on("data", check);
+          check();
+        });
+      const onData = (chunk: Buffer): void => {
+        output += chunk.toString();
+      };
+      child.stdout.on("data", onData);
+      child.stderr.on("data", onData);
+
+      await cycles(1);
+      const first = fs.readFileSync(emitted, "utf-8");
+      // Both read files change together: two changes before TypeScript
+      // re-reads main.ts must not cancel out.
+      fs.writeFileSync(path.join(project, "src", "greeting.txt"), "goodbye");
+      fs.writeFileSync(path.join(project, "src", "name.txt"), "moon");
+      await cycles(2);
+      const second = fs.readFileSync(emitted, "utf-8");
+      // A later, single change is still seen.
+      fs.writeFileSync(path.join(project, "src", "greeting.txt"), "hi again");
+      await cycles(3);
+      const third = fs.readFileSync(emitted, "utf-8");
+      const exited = new Promise((resolve) => child.on("close", resolve));
+      child.kill("SIGTERM");
+      await exited;
+
+      expect(first, output).toContain(`"hello"`);
+      expect(second, output).toContain(`"goodbye"`);
+      expect(second, output).toContain(`"moon"`);
+      expect(third, output).toContain(`"hi again"`);
+      expect(output).toContain("Found 0 errors. Watching for file changes.");
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  }, 150_000);
+
   it("watch: the error count is what is reported, at the positions as written, across a rebuild", async () => {
     // A statement-position comprehension: TypeScript reports its own syntax
     // (the labels, the bound names, each `a << e`) and the suppression filter
     // hides all of it -- but TypeScript's "Found N errors" counted it ("Found
     // 18 errors" over two printed). The expression-position one is rewritten
-    // (`COMP; export const both = __letyield_0;`, one line up), and watch
+    // (`COMP; export const both = __labelvalue_0;`, one line up), and watch
     // reported `nope` at the rewritten line 4 where check says line 5.
     const project = makeProject("typesugar-cli-watch-count-", {
       "src/stmt.ts": `import "@typesugar/std/syntax/do";
@@ -276,7 +337,7 @@ export const bad: number = "oops";
       expect(first, output).toContain("comp.ts(5,26): error TS2304: Cannot find name 'nope'.");
       expect(first).toContain("comp.ts(8,14): error TS2322");
       expect(output).not.toContain("comp.ts(4,26)");
-      expect(output).not.toContain("__letyield");
+      expect(output).not.toContain("__labelvalue");
       expect(second).toContain("comp.ts(9,14): error TS2322");
       // Each run's summary counts the errors it printed.
       for (const run of runs) {
@@ -287,6 +348,66 @@ export const bad: number = "oops";
       }
       expect(first).toContain("Found 2 errors.");
       expect(second).toContain("Found 3 errors.");
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  }, 150_000);
+
+  it("watch: a check comes back when the function that proved it promises less (PEP-069 Wave 4)", async () => {
+    // TypeScript emits only floor.ts for the second edit: an `ensures:` block
+    // is not part of a function's type. (It takes any FIRST edit for a new type.)
+    const floor = (least: string): string => `import "@typesugar/contracts/syntax";
+export function floor(x: number): number {
+  ensures: { result >= ${least}; }
+  return Math.max(${least}, x) || 0;
+}
+`;
+    const project = makeProject("typesugar-cli-watch-ensures-", {
+      ".typesugarrc.json": JSON.stringify({
+        contracts: { mode: "full", proveAtCompileTime: true },
+      }),
+      "src/floor.ts": floor("0"),
+      "src/app.ts": `import "@typesugar/contracts/syntax";
+import { floor } from "./floor.js";
+export function app(x: number): number {
+  ensures: { result >= 0; }
+  const v = floor(x);
+  return v;
+}
+`,
+    });
+    const appJs = path.join(project, "out", "app.js");
+    const isChecked: boolean[] = [];
+    try {
+      const child = spawn(process.execPath, [cliPath, "watch"], {
+        cwd: project,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let output = "";
+      const edits = [`${floor("0")}// edited\n`, floor("-1")];
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 100_000);
+        const onData = (chunk: Buffer): void => {
+          output += chunk.toString();
+          const seen = output.match(/Watching for file changes/g)?.length ?? 0;
+          if (seen === isChecked.length) return;
+          isChecked.push(fs.readFileSync(appJs, "utf8").includes("PostconditionError"));
+          const next = edits.shift();
+          if (next === undefined) {
+            clearTimeout(timer);
+            resolve();
+          } else {
+            // A moment after the watchers are up, or FSEvents can miss it.
+            setTimeout(() => fs.writeFileSync(path.join(project, "src", "floor.ts"), next), 1000);
+          }
+        };
+        child.stdout.on("data", onData);
+        child.stderr.on("data", onData);
+      });
+      const exited = new Promise((resolve) => child.on("close", resolve));
+      child.kill("SIGTERM");
+      await exited;
+      expect(isChecked, output).toEqual([false, false, true]);
     } finally {
       fs.rmSync(project, { recursive: true, force: true });
     }

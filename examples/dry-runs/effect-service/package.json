@@ -7,7 +7,6 @@
     "@typesugar/core": "workspace:*",
     "@typesugar/derive": "workspace:*",
     "@typesugar/effect": "workspace:*",
-    "@typesugar/erased": "workspace:*",
     "@typesugar/fp": "workspace:*",
     "@typesugar/macros": "workspace:*",
     "@typesugar/mapper": "workspace:*",
@@ -17,7 +16,7 @@
     "@typesugar/typeclass": "workspace:*",
     "@typesugar/validate": "workspace:*",
     "effect": "^3.0.0",
-    "typescript": "^5.9.3",
+    "typescript": "^6.0.3",
     "typesugar": "workspace:*",
     "unplugin-typesugar": "workspace:*"
   },

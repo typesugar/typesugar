@@ -7,7 +7,7 @@ each TypeScript module through the same pipeline the bundler plugins use.
 ## Installation
 
 ```bash
-npm install --save-dev typesugar typescript
+npm install --save-dev typesugar typescript@6
 ```
 
 ## Usage
@@ -66,7 +66,7 @@ from a TypeScript file resolves to `./lib.ts` when there is no `lib.js`
 type stripping does not.
 
 On Node 22.15+ / 23.5+ the hooks use `module.registerHooks()`, which covers `require()`
-too. On older Node (20.6+) they fall back to `module.register()`, which runs the hooks
+too. On Node 22.12 to 22.14 they fall back to `module.register()`, which runs the hooks
 in a worker thread and covers `import` only.
 
 ## Limits

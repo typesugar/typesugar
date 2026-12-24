@@ -8,6 +8,7 @@
 import ts from "typescript";
 import type { MacroContext } from "./types.js";
 import { evaluateConfigCondition } from "./config-condition.js";
+import { copyErasure } from "./erasure-table.js";
 
 // =============================================================================
 // hasExportModifier — Check for `export` keyword on a node
@@ -148,6 +149,46 @@ export function hasSourceText(node: ts.Node): boolean {
   return !isSyntheticNode(node) && ts.isParseTreeNode(node);
 }
 
+/**
+ * Whether `name` (`it`, `describe`) at `at` is a test runner's function that the
+ * file imports or declares, so that generated code can use the name there. False
+ * for a global. It is told by its type: a signature takes a string first and a
+ * function second. An import whose types are missing counts too.
+ */
+export function ownTestFunctionInScope(ctx: MacroContext, at: ts.Node, name: string): boolean {
+  const parsed = ts.getParseTreeNode(at);
+  const location = parsed && !isSyntheticNode(parsed) ? parsed : ctx.sourceFile;
+  const checker = ctx.typeChecker;
+  const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+  const symbol = checker.resolveName(name, location, meaning, /* excludeGlobals */ true);
+  if (!symbol || symbol.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
+  const type = checker.getTypeOfSymbolAtLocation(symbol, location);
+  if (type.flags & ts.TypeFlags.Any) return (symbol.flags & ts.SymbolFlags.Alias) !== 0;
+  return type.getCallSignatures().some((signature) => {
+    const [title, body] = signature
+      .getParameters()
+      .map((p) => checker.getTypeOfSymbolAtLocation(p, location));
+    if (!title || !body || !checker.isTypeAssignableTo(checker.getStringType(), title))
+      return false;
+    return (body.isUnion() ? body.types : [body]).some((t) => t.getCallSignatures().length > 0);
+  });
+}
+
+/**
+ * Whether `call`, of a function that is also a decorator factory (`laws`,
+ * `testCases`), gives a decorator (by its resolved signature) and isn't written
+ * as one (`@laws(…)`).
+ */
+export function isStrayDecoratorCall(ctx: MacroContext, call: ts.CallExpression): boolean {
+  const parsed = ts.getParseTreeNode(call, ts.isCallExpression);
+  if (!parsed || isSyntheticNode(parsed)) return false;
+  let { parent } = parsed;
+  while (ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (ts.isDecorator(parent)) return false;
+  const signature = ctx.typeChecker.getResolvedSignature(parsed);
+  return !!signature && signature.getReturnType().getCallSignatures().length > 0;
+}
+
 // =============================================================================
 // forEachDescendant — whole-tree walks without one stack frame per level
 // =============================================================================
@@ -262,6 +303,7 @@ export function cloneNodeDeep<T extends ts.Node>(node: T): T {
   ts.setSyntheticTrailingComments(clone, undefined);
   // factory.update* (used by visitEachChild) links clones back to their
   // originals; sever that so the printer never consults the foreign file.
+  copyErasure(node, clone);
   ts.setOriginalNode(clone, undefined);
   return clone;
 }
@@ -687,29 +729,38 @@ export function getRemoveComment(node: ts.Node): string | undefined {
  * A tag with no real source position (synthetic) is accepted, as before.
  */
 export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
-  if (tag.pos < 0) return true;
+  return jsDocTagPosition(tag) === "line start";
+}
+
+/**
+ * Where a tag stands: at the start of a comment line, after something else on
+ * its line, or in an example (a fence, backticks, a comment in a comment, or the text
+ * of an `@example` or `@see`). Only the first is a real tag
+ * ({@link isJSDocTagAtLineStart}).
+ */
+export function jsDocTagPosition(tag: ts.JSDocTag): "line start" | "mid-line" | "example" {
+  if (tag.pos < 0) return "line start";
   let jsDoc: ts.Node | undefined = tag.parent;
   while (jsDoc && jsDoc.kind !== ts.SyntaxKind.JSDoc) jsDoc = jsDoc.parent;
   let root: ts.Node | undefined = jsDoc;
   while (root && root.kind !== ts.SyntaxKind.SourceFile) root = root.parent;
-  if (!jsDoc || !root || jsDoc.pos < 0) return true;
+  if (!jsDoc || !root || jsDoc.pos < 0) return "line start";
   const text = (root as ts.SourceFile).text;
   const commentStart = jsDoc.pos;
   const tagPos = tag.pos;
-  if (text.charCodeAt(tagPos) !== 64 /* @ */) return true;
+  if (text.charCodeAt(tagPos) !== 64 /* @ */) return "line start";
 
-  // Prefix of the tag's own line.
-  const lineStart = text.lastIndexOf("\n", tagPos - 1) + 1;
-  const prefix =
-    lineStart <= commentStart
-      ? text.slice(commentStart, tagPos).replace(/^\/\*\*/, "")
-      : text.slice(lineStart, tagPos).replace(/^[ \t]*\*/, "");
-  if (!/^[ \t]*$/.test(prefix)) return false;
-
+  // What is before a tag on its own line.
+  const startOfLine = (pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
+  const before = (pos: number) =>
+    startOfLine(pos) <= commentStart
+      ? text.slice(commentStart, pos).replace(/^\/\*\*/, "")
+      : text.slice(startOfLine(pos), pos).replace(/^[ \t]*\*/, "");
+  const lineStart = startOfLine(tagPos);
+  const prefix = before(tagPos);
   // Code-fence state over the comment lines BEFORE the tag's line.
   let inFence = false;
-  const before = text.slice(commentStart, lineStart);
-  for (const rawLine of before.split("\n")) {
+  for (const rawLine of text.slice(commentStart, lineStart).split("\n")) {
     const line = rawLine
       .replace(/^[ \t]*\/\*\*/, "")
       .replace(/^[ \t]*\*/, "")
@@ -722,7 +773,25 @@ export function isJSDocTagAtLineStart(tag: ts.JSDocTag): boolean {
   // line-start `@derive` example code. Treating every tag after `@example`
   // as code silently dropped a real `@derive`/`@impl`/`@typeclass` written
   // below an example.
-  return !inFence;
+  if (inFence || prefix.includes("/**")) return "example";
+  if (/^[ \t]*$/.test(prefix)) return "line start";
+  if (prefix.split("`").length % 2 === 0) return "example"; // an open backtick
+  // The text of a tag runs to the next one that starts a line.
+  for (const other of [...((jsDoc as ts.JSDoc).tags ?? [])].reverse()) {
+    if (other.pos >= tagPos) continue;
+    if (other.tagName.text === "example" || other.tagName.text === "see") return "example";
+    if (/^[ \t]*$/.test(before(other.pos))) break;
+  }
+  return "mid-line";
+}
+
+/**
+ * The tags of the comments before the last one above `node`. TypeScript reads
+ * only the last, so `ts.getJSDocTags` leaves these out.
+ */
+export function tagsOfEarlierComments(node: ts.Node): ts.JSDocTag[] {
+  const comments = (node as { jsDoc?: readonly ts.JSDoc[] }).jsDoc ?? [];
+  return comments.slice(0, -1).flatMap((comment) => [...(comment.tags ?? [])]);
 }
 
 // =============================================================================
@@ -758,137 +827,4 @@ export function parseDeriveList(comment: string): string[] {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-// =============================================================================
-// opaqueTypesAsUnderlying — the runtime view of @opaque types, for type-checking expanded output
-// =============================================================================
-
-/**
- * `text` with each `/** @opaque U *\/ interface T<…> { … }` declaration
- * replaced by `type T<…> = U;`: the view of `@opaque` types the EXPANDED code
- * is written against. Expansion erases `Some(x)` to `x` and `opt.map(f)` to
- * `map(opt, f)`, so in expanded code an `Option<number>` is a `number | null`
- * wherever it appears (a parameter, a variable, a return, a property, a type
- * argument), and the companions that take one take that. Checking expanded
- * code against the interface reported every such position as an error (or,
- * where an annotation had been stripped to avoid that, typed the value as the
- * raw payload, or `any` for a parameter, and changed the declarations emitted
- * from the expanded program).
- *
- * Used only to serve source text to a checker of expanded output
- * (`strictOutput`, `typesugar build --strict`); nothing is emitted from it.
- * Text in, text out, because a compiler host serves text: each replacement is
- * padded to the declaration's length with the same number of line breaks, so
- * every diagnostic position after it is unchanged. Returns `text` itself when
- * there is no `@opaque` interface.
- */
-export function opaqueTypesAsUnderlying(fileName: string, text: string): string {
-  return opaqueTypesAsUnderlyingServed(fileName, text).text;
-}
-
-/** A file's text as served to a program, and how its offsets moved. */
-export interface ServedText {
-  readonly text: string;
-  /** An offset in the original text → the served text (inside an edit: the edit's start). */
-  toServed(pos: number): number;
-  /** An offset in the served text → the original text (inside an edit: the edit's start). */
-  toOriginal(pos: number): number;
-}
-
-/**
- * {@link opaqueTypesAsUnderlying}, with the offset translation: a
- * replacement longer than the interface it replaces moves what follows.
- */
-export function opaqueTypesAsUnderlyingServed(fileName: string, text: string): ServedText {
-  const identity: ServedText = { text, toServed: (p) => p, toOriginal: (p) => p };
-  if (!text.includes("@opaque")) return identity;
-  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
-  const edits: { start: number; end: number; text: string }[] = [];
-  const visitStatements = (statements: readonly ts.Statement[]): void => {
-    for (const stmt of statements) {
-      if (ts.isModuleDeclaration(stmt) && stmt.body && ts.isModuleBlock(stmt.body)) {
-        visitStatements(stmt.body.statements);
-        continue;
-      }
-      if (!ts.isInterfaceDeclaration(stmt)) continue;
-      const underlying = opaqueTagText(stmt);
-      if (!underlying) continue;
-      const start = stmt.getStart(sourceFile);
-      const keywords = (ts.getModifiers(stmt) ?? [])
-        .filter(
-          (m) => m.kind === ts.SyntaxKind.ExportKeyword || m.kind === ts.SyntaxKind.DeclareKeyword
-        )
-        .map((m) => m.getText(sourceFile) + " ")
-        .join("");
-      const params = stmt.typeParameters
-        ? `<${stmt.typeParameters.map((p) => p.getText(sourceFile)).join(", ")}>`
-        : "";
-      edits.push({
-        start,
-        end: stmt.end,
-        text: `${keywords}type ${stmt.name.text}${params} = ${underlying};`,
-      });
-    }
-  };
-  visitStatements(sourceFile.statements);
-  if (edits.length === 0) return identity;
-
-  // In ascending order: each edit's original span and its served length.
-  const applied: Array<{ start: number; end: number; length: number }> = [];
-  let out = "";
-  let at = 0;
-  for (const edit of edits) {
-    const original = text.slice(edit.start, edit.end);
-    const lineBreaks = original.split("\n").length - 1;
-    const room = original.length - edit.text.length - lineBreaks;
-    // Same length and line breaks where it fits, so nothing after it moves.
-    const replacement =
-      room >= 0 ? edit.text + " ".repeat(room) + "\n".repeat(lineBreaks) : edit.text;
-    out += text.slice(at, edit.start) + replacement;
-    at = edit.end;
-    applied.push({ start: edit.start, end: edit.end, length: replacement.length });
-  }
-  out += text.slice(at);
-  if (applied.every((e) => e.length === e.end - e.start)) return { ...identity, text: out };
-  return {
-    text: out,
-    toServed(pos) {
-      let delta = 0;
-      for (const e of applied) {
-        if (pos < e.start) break;
-        if (pos < e.end) return e.start + delta + Math.min(pos - e.start, e.length);
-        delta += e.length - (e.end - e.start);
-      }
-      return pos + delta;
-    },
-    toOriginal(pos) {
-      let delta = 0;
-      for (const e of applied) {
-        const servedStart = e.start + delta;
-        if (pos < servedStart) break;
-        if (pos < servedStart + e.length)
-          return e.start + Math.min(pos - servedStart, e.end - e.start);
-        delta += e.length - (e.end - e.start);
-      }
-      return pos - delta;
-    },
-  };
-}
-
-/**
- * The underlying type text of an `@opaque` JSDoc tag, joined onto one line.
- * Only a tag that starts a line: "an @opaque type" in prose is not one
- * (typesugar's own `.d.ts` says that, and its interface became `type
- * MethodInlinePattern = type can be inlined ...`, a syntax error).
- */
-function opaqueTagText(node: ts.Node): string | undefined {
-  for (const tag of ts.getJSDocTags(node)) {
-    if (tag.tagName.text !== "opaque" || !isJSDocTagAtLineStart(tag)) continue;
-    const comment =
-      typeof tag.comment === "string" ? tag.comment : ts.getTextOfJSDocComment(tag.comment);
-    const value = comment?.replace(/\s+/g, " ").trim();
-    if (value) return value;
-  }
-  return undefined;
 }

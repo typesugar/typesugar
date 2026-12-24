@@ -101,6 +101,16 @@ afterEach(() => {
   delete process.env.TYPESUGAR_COMPTIME_IN_EDITOR;
 });
 
+describe("the editor's TypeScript", () => {
+  it.each(["5.9.3", "7.1.2"])("stops with a message on %s", (version) => {
+    const editor = { ...ts, version, versionMajorMinor: version.slice(0, 3) } as typeof ts;
+    expect(() => init({ typescript: editor })).toThrow(
+      `The editor runs TypeScript ${version}, and typesugar needs TypeScript 6 there: ` +
+        "npm install --save-dev typescript@6"
+    );
+  });
+});
+
 describe("custom tsserver requests for the VS Code expansion views", () => {
   it(`${SHOW_TRANSFORMED_REQUEST} returns the original and transformed text of a project file`, () => {
     const main = path.join(VDIR, "ed-show.ts");
@@ -295,5 +305,41 @@ describe("macro refactors", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("quick fixes from the data typesugar fix uses", () => {
+  /** The file after the first typesugar fix for `code` at `at`. */
+  function quickFix(src: string, code: number, at: string): string | undefined {
+    const main = path.join(VDIR, "ed-fix.ts");
+    const { proxy } = createProject(new Map([[main, src]]));
+    proxy.getSemanticDiagnostics(main);
+    const start = src.indexOf(at);
+    const fixes = proxy.getCodeFixesAtPosition(main, start, start + at.length, [code], {}, {});
+    const fix = fixes.find((f) => f.fixName === "typesugar-fix");
+    if (!fix) return undefined;
+    expect(fix.changes.map((c) => c.fileName)).toEqual([main]);
+    return [...fix.changes[0].textChanges]
+      .sort((a, b) => b.span.start - a.span.start)
+      .reduce(
+        (text, { span, newText }) =>
+          text.slice(0, span.start) + newText + text.slice(span.start + span.length),
+        src
+      );
+  }
+
+  it("declares an instance instead of summoning it (TS9009), below HKT syntax", () => {
+    const src =
+      `import "typesugar/required";\nimport { summon, type Eq } from "typesugar";\n` +
+      `export interface Lift<F> { lift(f: F<number>): F<string> }\n` +
+      `interface P { x: number }\nexport const eqP = summon<Eq<P>>();\n`;
+    expect(quickFix(src, 9009, "summon<Eq<P>>()")).toBe(
+      src.replace("{ summon,", "{ derived,").replace("= summon<", "= derived<")
+    );
+  });
+
+  it("imports a typesugar name TypeScript can't find (TS2304)", () => {
+    const src = `import { summon } from "typesugar";\nexport const e = summon<Eq<number>>();\n`;
+    expect(quickFix(src, 2304, "Eq")).toBe(src.replace("{ summon }", "{ summon, type Eq }"));
   });
 });

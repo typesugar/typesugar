@@ -32,17 +32,22 @@
 
 import * as ts from "typescript";
 import {
+  booleanLiteralValue,
   defineExpressionMacro,
   globalRegistry,
   isSyntheticNode,
+  type DiagnosticFix,
   type MacroContext,
   typeToPortableTypeNode,
   TS9202,
   TS9216,
   TS9226,
 } from "@typesugar/core";
+import { warnConstantNames } from "./match-constant-names.js";
+import { missingChainArmsFix } from "./match-missing-fix.js";
 import {
   extractorErrorReported,
+  nodeCache,
   resolveExtractor,
   SELF_PAYLOAD,
   type ExtractorDef,
@@ -85,8 +90,9 @@ export interface ObjectPropertyPattern {
   isRest: boolean;
   /**
    * The scrutinee's type guarantees the field is there (a required field of
-   * the one variant a discriminant switch's `case` selects), so the test
-   * omits `"key" in x`. Set only by the discriminant switch.
+   * every variant the pattern's tag selects), so the test omits `"key" in x`.
+   * A field of type `T | undefined` may be unset and still counts as covered,
+   * so its arm must not test for it.
    */
   present?: boolean;
 }
@@ -107,9 +113,25 @@ export type PatternInfo =
   | { kind: "array"; elements: ArrayElementPattern[]; hasRest: boolean }
   | { kind: "object"; properties: ObjectPropertyPattern[]; hasRest: boolean }
   | { kind: "type-constructor"; constructorName: string; binding: PatternInfo }
-  | { kind: "extractor"; extractorName: string; bindings: PatternInfo[]; def: ExtractorDef }
+  | {
+      kind: "extractor";
+      extractorName: string;
+      bindings: PatternInfo[];
+      def: ExtractorDef;
+      /** A custom extractor's call below an arm's top level, see {@link hoistExtractions}. */
+      extraction?: Extraction;
+    }
   | { kind: "regex"; node: ts.Expression }
-  | { kind: "unsupported"; node: ts.Expression; reason?: string };
+  | { kind: "unsupported"; node: ts.Node; reason?: string };
+
+/**
+ * How a test calls a custom extractor: `(_ext = instance.extract(v)) !==
+ * undefined`, or without the variable when no argument reads the result.
+ */
+interface Extraction {
+  instance: () => ts.Expression;
+  temp?: string;
+}
 
 // ============================================================================
 // Extractor Registry
@@ -121,6 +143,9 @@ export type PatternInfo =
  * {@link withBuiltinExtractorsFor} around each expansion.
  */
 let extractorContext: MacroContext | undefined;
+
+/** Every identifier written in the match being expanded ({@link shortName}). */
+let namesInMatch: ReadonlySet<string> = new Set();
 
 /**
  * The extractor `name` stands for: the `Destructure` instance in scope for
@@ -194,7 +219,8 @@ export function calleeKind(callee: ts.Identifier): "constructor" | "value" | "mi
 function typeConstructorProblem(pattern: ts.CallExpression): string | undefined {
   const callee = pattern.expression as ts.Identifier;
   const name = callee.text;
-  if (extractorErrorReported(callee)) return undefined; // already an error
+  // Already an error: don't add a second one.
+  if (extractorContext && extractorErrorReported(extractorContext, callee)) return undefined;
   const noInstance =
     `no Destructure instance for ${name} is in scope, so ${name}(...) is a type test ` +
     `(\`value instanceof ${name}\`) that binds the whole value to one name`;
@@ -417,6 +443,42 @@ function patternHasBindings(p: PatternInfo): boolean {
   }
 }
 
+/** Is `p`, or a pattern inside it, a hand-written extractor, whose test may need a variable? */
+function hasCustomExtractor(p: PatternInfo): boolean {
+  switch (p.kind) {
+    case "array":
+      return p.elements.some((e) => hasCustomExtractor(e.pattern));
+    case "object":
+      return p.properties.some((pr) => hasCustomExtractor(pr.pattern));
+    case "type-constructor":
+      return hasCustomExtractor(p.binding);
+    case "extractor":
+      return p.def.kind === "custom" || p.bindings.some(hasCustomExtractor);
+    default:
+      return false;
+  }
+}
+
+/**
+ * The parts of an `.as()` pattern that do more than name something. The arm's
+ * pattern has matched by then, so nothing tests them.
+ */
+function notOnlyNames(node: ts.Expression): ts.Expression[] {
+  const p = analyzePattern(node);
+  if (p.kind === "wildcard" || p.kind === "variable" || p.kind === "unsupported") return [];
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.flatMap((e) =>
+      ts.isOmittedExpression(e) ? [] : notOnlyNames(ts.isSpreadElement(e) ? e.expression : e)
+    );
+  }
+  if (ts.isObjectLiteralExpression(node)) {
+    return node.properties.flatMap((e) =>
+      ts.isPropertyAssignment(e) ? notOnlyNames(e.initializer) : []
+    );
+  }
+  return [node];
+}
+
 /** The unsupported sub-patterns of `p` (`p` itself too unless `top`). */
 function nestedUnsupportedPatterns(
   p: PatternInfo,
@@ -444,7 +506,7 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
   if (ts.isNumericLiteral(pattern)) {
     return { kind: "literal", node: pattern };
   }
-  if (ts.isStringLiteral(pattern)) {
+  if (ts.isStringLiteralLike(pattern)) {
     return { kind: "literal", node: pattern };
   }
   if (pattern.kind === ts.SyntaxKind.TrueKeyword || pattern.kind === ts.SyntaxKind.FalseKeyword) {
@@ -487,9 +549,24 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
       if (ts.isOmittedExpression(elem)) {
         elements.push({ pattern: { kind: "wildcard" }, isRest: false });
       } else if (ts.isSpreadElement(elem)) {
+        if (hasRest) {
+          return {
+            kind: "unsupported",
+            node: pattern,
+            reason: "an array pattern has one rest element (`[first, ...middle, last]`)",
+          };
+        }
         hasRest = true;
+        const rest = analyzePattern(elem.expression);
         elements.push({
-          pattern: analyzePattern(elem.expression),
+          pattern:
+            patternCoversAll(rest) || rest.kind === "array" || rest.kind === "unsupported"
+              ? rest
+              : {
+                  kind: "unsupported",
+                  node: elem,
+                  reason: "the rest of an array pattern must be a name, _ or an array pattern",
+                },
           isRest: true,
         });
       } else {
@@ -510,8 +587,15 @@ export function analyzePattern(pattern: ts.Expression): PatternInfo {
 
     for (const prop of pattern.properties) {
       if (ts.isSpreadAssignment(prop)) {
+        if (hasRest || !ts.isIdentifier(prop.expression)) {
+          return {
+            kind: "unsupported",
+            node: pattern,
+            reason: "the rest of an object pattern must be one name (`...name`)",
+          };
+        }
         hasRest = true;
-        const name = ts.isIdentifier(prop.expression) ? prop.expression.text : "__rest";
+        const name = prop.expression.text;
         properties.push({
           key: name,
           pattern: { kind: "variable", name },
@@ -656,10 +740,7 @@ export interface ScrutineeAnalysis {
 export function getLiteralValueFromType(type: ts.Type): string | undefined {
   if (type.isStringLiteral()) return JSON.stringify(type.value);
   if (type.isNumberLiteral()) return String(type.value);
-  if (type.flags & ts.TypeFlags.BooleanLiteral) {
-    return (type as { intrinsicName?: string }).intrinsicName;
-  }
-  return undefined;
+  return booleanLiteralValue(type)?.toString();
 }
 
 /** @internal shared with match-switch.ts */
@@ -812,11 +893,11 @@ function findDiscriminant(
  * the user sees that exhaustiveness/optimizations were skipped (deep review
  * #32) instead of the analysis silently disappearing.
  */
-const scrutineeTypeCache = new WeakMap<ts.Node, { type?: ts.Type }>();
+const scrutineeTypeCache = nodeCache<{ type?: ts.Type }>();
 
 /** @internal shared with match-switch.ts */
 export function getScrutineeType(ctx: MacroContext, scrutinee: ts.Expression): ts.Type | undefined {
-  const cached = scrutineeTypeCache.get(scrutinee);
+  const cached = scrutineeTypeCache.get(ctx.program, scrutinee);
   if (cached) return cached.type;
   let type: ts.Type | undefined;
   if (!isSyntheticNode(scrutinee)) {
@@ -830,7 +911,7 @@ export function getScrutineeType(ctx: MacroContext, scrutinee: ts.Expression): t
       );
     }
   }
-  scrutineeTypeCache.set(scrutinee, { type });
+  scrutineeTypeCache.set(ctx.program, scrutinee, { type });
   return type;
 }
 
@@ -839,9 +920,14 @@ export function getScrutineeType(ctx: MacroContext, scrutinee: ts.Expression): t
  * type (read from its symbol, so narrowing doesn't apply) is a discriminated
  * union of two or more object types, and its type here is narrower. Decided
  * through the checker (the declared type's members and their literal-typed
- * fields), not by names.
+ * fields), not by names. `isTagged` says which unions count as discriminated.
  */
-function isNarrowedFromUnion(ctx: MacroContext, scrutinee: ts.Expression, type: ts.Type): boolean {
+function isNarrowedFromUnion(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  type: ts.Type,
+  isTagged = (objects: ts.Type[]) => findDiscriminant(ctx.typeChecker, objects) !== undefined
+): boolean {
   const checker = ctx.typeChecker;
   try {
     const declaredType = declaredTypeOfScrutinee(ctx, scrutinee);
@@ -849,7 +935,7 @@ function isNarrowedFromUnion(ctx: MacroContext, scrutinee: ts.Expression, type: 
     const declared = checker.getNonNullableType(declaredType);
     if (declared === checker.getNonNullableType(type) || !declared.isUnion()) return false;
     const objects = declared.types.filter((t) => (t.flags & ts.TypeFlags.Object) !== 0);
-    return objects.length >= 2 && findDiscriminant(checker, objects) !== undefined;
+    return objects.length >= 2 && isTagged(objects);
   } catch (e) {
     ctx.reportWarning(
       scrutinee,
@@ -892,7 +978,7 @@ interface ScrutineeReading {
   assertion?: () => ts.TypeNode | undefined;
 }
 
-const scrutineeReadingCache = new WeakMap<ts.Node, ScrutineeReading>();
+const scrutineeReadingCache = nodeCache<ScrutineeReading>();
 
 function isObjectLike(t: ts.Type): boolean {
   return (t.flags & ts.TypeFlags.Object) !== 0 || t.isIntersection();
@@ -926,10 +1012,10 @@ function isLiteralLike(t: ts.Type): boolean {
  * stays as it was. The assertion is erased from the JavaScript.
  */
 function scrutineeReading(ctx: MacroContext, scrutinee: ts.Expression): ScrutineeReading {
-  const cached = scrutineeReadingCache.get(scrutinee);
+  const cached = scrutineeReadingCache.get(ctx.program, scrutinee);
   if (cached) return cached;
   const reading = computeScrutineeReading(ctx, scrutinee);
-  scrutineeReadingCache.set(scrutinee, reading);
+  scrutineeReadingCache.set(ctx.program, scrutinee, reading);
   return reading;
 }
 
@@ -1002,18 +1088,78 @@ function isNullishTypeNode(n: ts.TypeNode): boolean {
   return ts.isLiteralTypeNode(n) && n.literal.kind === ts.SyntaxKind.NullKeyword;
 }
 
-/** `scrutinee`, asserted to its declared type when {@link scrutineeReading} says so. */
-function readScrutinee(ctx: MacroContext, scrutinee: ts.Expression): ts.Expression {
-  const node = scrutineeReading(ctx, scrutinee).assertion?.();
+/**
+ * {@link scrutineeReading} for these patterns: as it is when every object
+ * pattern has a tag, and fields, of a variant that is left. The variants
+ * narrowed out may lack a field (or the tag) that all those left have.
+ */
+function readingFor(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  patterns: readonly PatternInfo[]
+): ScrutineeReading {
+  const reading = scrutineeReading(ctx, scrutinee);
+  const left = reading.assertion ? variantMembers(ctx, scrutinee) : undefined;
+  if (!left?.every(isObjectLike)) return reading;
+  const checker = ctx.typeChecker;
+  const fits = (p: PatternInfo): boolean => {
+    if (patternCoversAll(p)) return true;
+    if (p.kind === "literal") return ["null", "undefined"].includes(getPatternLiteralKey(p) ?? "");
+    if (p.kind !== "object") return false;
+    const fields = p.properties.filter((prop) => !prop.isRest);
+    return fields.some((tag) => {
+      const key = getPatternLiteralKey(tag.pattern);
+      const variants = left.filter((m) => key !== undefined && tagCanBe(checker, m, tag.key, key));
+      return (
+        variants.length > 0 &&
+        fields.every(({ key }) => variants.some((m) => checker.getPropertyOfType(m, key)))
+      );
+    });
+  };
+  return patterns.every(fits) ? { members: left } : reading;
+}
+
+/** The patterns of `arms`, `.or()` alternatives included. */
+const patternsOf = (arms: readonly CaseArm[]): PatternInfo[] =>
+  arms.flatMap((arm) => [arm.pattern, ...arm.alternatives].map(analyzePattern));
+
+/**
+ * Does an arm test the value for a `null` or `undefined` that its type doesn't
+ * show (no strictNullChecks, or `xs[0]`)? Then the type doesn't list every
+ * value: the object patterns need their guard, and no arm may drop its test.
+ * `Some(x)` with `None` is complete whatever the type says.
+ */
+function testsHiddenNull(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  arms: readonly CaseArm[]
+): boolean {
+  const patterns = patternsOf(arms);
+  const extractorTests = new Set(patterns.map((p) => p.kind === "extractor" && p.def.test));
+  const tested = patterns.flatMap((p) => (p.kind === "literal" && getPatternLiteralKey(p)) || []);
+  if (extractorTests.has("null") && !extractorTests.has("not-null")) tested.push("null");
+  const nullish = tested.filter((key) => key === "null" || key === "undefined");
+  if (nullish.length === 0) return false;
+  const type = typesShowNull(ctx.typeChecker) ? getScrutineeType(ctx, scrutinee) : undefined;
+  const shown = (type?.isUnion() ? type.types : type ? [type] : []).map(nullishKeyOfType);
+  return nullish.some((key) => !shown.includes(key));
+}
+
+/** `scrutinee`, asserted to its declared type when `reading` says so. */
+function readScrutinee(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  reading: ScrutineeReading
+): ts.Expression {
+  const node = reading.assertion?.();
   return node ? ctx.factory.createAsExpression(scrutinee, node) : scrutinee;
 }
 
 /**
  * The fields a value is sure to have when its discriminant `field` is the
- * literal `key`: the required fields of the one member of `members` whose
- * `field` can be `key`. Undefined when the tag doesn't pick out one member
- * (two carry it, a member's `field` isn't a literal, or a member has no such
- * field and so could carry anything there).
+ * literal `key`: those that every member of `members` whose `field` can be
+ * `key` requires. Undefined when no member has the tag, or one could have it
+ * without its type saying so (its `field` isn't a literal, or it has none).
  */
 function fieldsTheTagGuarantees(
   checker: ts.TypeChecker,
@@ -1021,7 +1167,7 @@ function fieldsTheTagGuarantees(
   field: string,
   key: string
 ): Set<string> | undefined {
-  let variant: ts.Type | undefined;
+  let present: Set<string> | undefined;
   for (const member of members) {
     if (!isObjectLike(member)) return undefined;
     const prop = checker.getPropertyOfType(member, field);
@@ -1030,13 +1176,12 @@ function fieldsTheTagGuarantees(
     const values = (t.isUnion() ? t.types : [t]).map(getLiteralValueFromType);
     if (values.some((v) => v === undefined)) return undefined;
     if (!values.includes(key)) continue;
-    if (variant) return undefined;
-    variant = member;
-  }
-  if (!variant) return undefined;
-  const present = new Set<string>();
-  for (const prop of checker.getPropertiesOfType(variant)) {
-    if (!(prop.flags & ts.SymbolFlags.Optional)) present.add(prop.getName());
+    const required = checker
+      .getPropertiesOfType(member)
+      .filter((p) => !(p.flags & ts.SymbolFlags.Optional))
+      .map((p) => p.getName());
+    const others = present;
+    present = new Set(others ? required.filter((name) => others.has(name)) : required);
   }
   return present;
 }
@@ -1070,7 +1215,7 @@ export function getPatternLiteralKey(pattern: PatternInfo): string | undefined {
   if (pattern.kind !== "literal") return undefined;
   if (pattern.key !== undefined) return pattern.key;
   const node = pattern.node;
-  if (ts.isStringLiteral(node)) return JSON.stringify(node.text);
+  if (ts.isStringLiteralLike(node)) return JSON.stringify(node.text);
   if (ts.isNumericLiteral(node)) return String(Number(node.text));
   if (node.kind === ts.SyntaxKind.TrueKeyword) return "true";
   if (node.kind === ts.SyntaxKind.FalseKeyword) return "false";
@@ -1184,7 +1329,9 @@ function checkExhaustiveness(
   const patterns = arms
     .filter((arm) => !arm.guard)
     .flatMap((arm) => [arm.pattern, ...arm.alternatives].map(analyzePattern));
-  reportMissingCases(ctx, chainExpr, findMissingCases(ctx, scrutinee, patterns), ".else() / _");
+  const coverage = findMissingCases(ctx, scrutinee, patterns);
+  const fix = missingChainArmsFix(chainExpr, coverage);
+  reportMissingCases(ctx, chainExpr, coverage, ".else() / _", fix);
 }
 
 /**
@@ -1196,7 +1343,15 @@ function checkExhaustiveness(
 export type MatchCoverage =
   /** `unanalysed`: the type couldn't be analysed, so nothing is reported — and nothing proven. */
   | { kind: "complete"; unanalysed?: true }
-  | { kind: "missing"; what: "cases" | "variants"; missing: string }
+  | {
+      kind: "missing";
+      what: "cases" | "variants";
+      missing: string;
+      /** The missing literals or tags, in `getPatternLiteralKey` form. */
+      keys: string[];
+      /** The discriminant the tags are values of (variants only). */
+      field?: string;
+    }
   | { kind: "not-enumerable" };
 
 /** @internal shared with the `match:` switch (match-switch.ts) */
@@ -1261,7 +1416,7 @@ export function findMissingCases(
       }
       const missing = [...analysis.literalMembers].filter((m) => !covered.has(m));
       return missing.length > 0
-        ? { kind: "missing", what: "cases", missing: missing.join(", ") }
+        ? { kind: "missing", what: "cases", missing: missing.join(", "), keys: missing }
         : { kind: "complete" };
     }
 
@@ -1269,60 +1424,178 @@ export function findMissingCases(
       if (!analysis.variantValues || !analysis.discriminantField) {
         return { kind: "complete", unanalysed: true };
       }
-      const field = analysis.discriminantField;
-      const members = variantMembers(ctx, scrutinee);
-      const required = (key: string): ReadonlySet<string> | undefined => {
-        if (!members) return undefined;
-        try {
-          return fieldsTheTagGuarantees(ctx.typeChecker, members, field, key);
-        } catch (e) {
-          ctx.reportWarning(
-            scrutinee,
-            `match: could not read which fields the ${key} variant requires ` +
-              `(${e instanceof Error ? e.message : String(e)}); its arms are checked by their patterns alone.`
-          );
-          return undefined;
-        }
-      };
-      const optionalBound = new Map<string, Set<string>>();
-      const covered = new Set<string>();
-      for (const p of patterns) {
-        const key = coveredVariantKey(p, field, required, optionalBound);
-        if (key !== undefined) covered.add(key);
+      let { discriminantField: field, variantValues: values } = analysis;
+      // The variants may have a second tag, and the arms may test that one.
+      const tests = (key: string) =>
+        patterns.some((p) => p.kind === "object" && p.properties.some((prop) => prop.key === key));
+      if (!tests(field)) {
+        const tag = testedTag(ctx.typeChecker, variantMembers(ctx, scrutinee) ?? [], patterns);
+        if (tag) ({ field, values } = tag);
       }
-      const expected = [...analysis.variantValues, ...(analysis.nullishMembers ?? [])];
-      const missing = expected.filter((m) => !covered.has(m));
-      if (missing.length === 0) return { kind: "complete" };
-      // Patterns that test below the discriminant (`{ kind: "slot", value:
-      // Some(v) }` + `{ kind: "slot", value: None }`) cover a variant
-      // together; judge them member by member, recursively (F19).
-      if (nestedObjects && coveredByExtractorTests(ctx, scrutinee, patterns, true)) {
-        return { kind: "complete" };
-      }
-      const notes = missing
-        .filter((m) => optionalBound.has(m))
-        .map((m) => {
-          const names = [...optionalBound.get(m)!].map((n) => `"${n}"`).join(", ");
-          return (
-            `the ${m} arm matches only when optional field${optionalBound.get(m)!.size > 1 ? "s" : ""} ` +
-            `${names} ${optionalBound.get(m)!.size > 1 ? "are" : "is"} present`
-          );
-        });
-      return {
-        kind: "missing",
-        what: "variants",
-        missing:
-          `${missing.join(", ")} (discriminant: "${field}")` +
-          (notes.length > 0 ? `; ${notes.join("; ")}` : ""),
-      };
+      const tags = [...values, ...(analysis.nullishMembers ?? [])];
+      return variantCoverage(ctx, scrutinee, patterns, field, tags, nestedObjects);
     }
 
-    case "non-enumerable":
-      return { kind: "not-enumerable" };
+    case "non-enumerable": {
+      // Several object types that no one field tells apart: a variant's tag is
+      // itself a union, or two variants share a tag. The patterns can cover
+      // them member by member, or tag by tag.
+      const type = getScrutineeType(ctx, scrutinee);
+      const members = variantMembers(ctx, scrutinee);
+      if (!nestedObjects || !type || !members) return { kind: "not-enumerable" };
+      const tagOf = (objects: ts.Type[]) => testedTag(ctx.typeChecker, objects, patterns);
+      if (
+        members.length < 2 &&
+        !isNarrowedFromUnion(ctx, scrutinee, type, (objects) => tagOf(objects) !== undefined)
+      ) {
+        return { kind: "not-enumerable" };
+      }
+      const all = type.isUnion() ? type.types : [type];
+      // A `void` value may be anything, so no list of cases covers it.
+      const tag = all.some((t) => t.flags & ts.TypeFlags.Void) ? undefined : tagOf(members);
+      if (tag) {
+        const nullish = all.flatMap((t) => nullishKeyOfType(t) ?? []);
+        const tags = [...tag.values, ...nullish];
+        return variantCoverage(ctx, scrutinee, patterns, tag.field, tags, true);
+      }
+      return coveredByExtractorTests(ctx, scrutinee, patterns, true)
+        ? { kind: "complete" }
+        : { kind: "not-enumerable" };
+    }
 
     case "unknown":
       return { kind: "complete", unanalysed: true };
   }
+}
+
+/**
+ * The field the patterns test for a literal, when every value of `members` has
+ * one of a known list of literals there: `kind`, for a variant with the tag
+ * `"above" | "below"` and one with `"rise" | "fall"`. The field most patterns
+ * test, if there are several. The members' types decide, read through the checker.
+ */
+function testedTag(
+  checker: ts.TypeChecker,
+  members: readonly ts.Type[],
+  patterns: readonly PatternInfo[]
+): { field: string; values: Set<string> } | undefined {
+  if (members.length === 0 || !members.every((m) => alwaysPlainObject(checker, m))) {
+    return undefined;
+  }
+  const uses = new Map<string, number>();
+  for (const p of patterns) {
+    if (p.kind !== "object") continue;
+    for (const prop of p.properties) {
+      if (prop.isRest || prop.pattern.kind !== "literal") continue;
+      uses.set(prop.key, (uses.get(prop.key) ?? 0) + 1);
+    }
+  }
+  const byUse = [...uses.keys()].sort((a, b) => uses.get(b)! - uses.get(a)!);
+  for (const field of byUse) {
+    const values = members.flatMap((member): (string | undefined)[] => {
+      const prop = checker.getPropertyOfType(member, field);
+      if (!prop || prop.flags & ts.SymbolFlags.Optional) return [undefined];
+      const t = checker.getTypeOfSymbol(prop);
+      return (t.isUnion() ? t.types : [t]).map(getLiteralValueFromType);
+    });
+    const known = values.filter((v) => v !== undefined);
+    if (known.length === values.length) return { field, values: new Set(known) };
+  }
+  return undefined;
+}
+
+/** Can `member`'s field `field` be the literal `tag`? By the literal types the checker gives. */
+function tagCanBe(checker: ts.TypeChecker, member: ts.Type, field: string, tag: string): boolean {
+  const prop = checker.getPropertyOfType(member, field);
+  if (!prop) return false;
+  const t = checker.getTypeOfSymbol(prop);
+  return (t.isUnion() ? t.types : [t]).some((v) => getLiteralValueFromType(v) === tag);
+}
+
+/** What `p` still tests of a value whose `field` is `tag`; undefined when it can't match one. */
+function withoutTagTest(p: PatternInfo, field: string, tag: string): PatternInfo | undefined {
+  if (p.kind !== "object") return p;
+  const own = p.properties.find((prop) => !prop.isRest && prop.key === field);
+  if (!own || patternCoversAll(own.pattern)) return p;
+  if (getPatternLiteralKey(own.pattern) !== tag) return undefined;
+  return { ...p, properties: p.properties.filter((prop) => prop !== own) };
+}
+
+/** Which of `tags`, the values of the discriminant `field` and the nullish members, no pattern covers. */
+function variantCoverage(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  patterns: readonly PatternInfo[],
+  field: string,
+  tags: readonly string[],
+  /** See {@link findMissingCases}. */
+  nestedObjects: boolean
+): MatchCoverage {
+  const members = variantMembers(ctx, scrutinee);
+  // As the generated code does: it tests for a field that a variant it reads the value as may lack.
+  const read = members && (readingFor(ctx, scrutinee, patterns).members ?? members);
+  const required = (key: string): ReadonlySet<string> | undefined => {
+    if (!read) return undefined;
+    try {
+      return fieldsTheTagGuarantees(ctx.typeChecker, read, field, key);
+    } catch (e) {
+      ctx.reportWarning(
+        scrutinee,
+        `match: could not read which fields the ${key} variant requires ` +
+          `(${e instanceof Error ? e.message : String(e)}); its arms are checked by their patterns alone.`
+      );
+      return undefined;
+    }
+  };
+  const optionalBound = new Map<string, Set<string>>();
+  const covered = new Set<string>();
+  for (const p of patterns) {
+    const key = coveredVariantKey(p, field, required, optionalBound);
+    // `{ kind: null }` matches a null tag, not a null value.
+    if (p.kind === "object" && (key === "null" || key === "undefined")) continue;
+    if (key !== undefined) covered.add(key);
+  }
+  let missing = tags.filter((m) => !covered.has(m));
+  if (missing.length === 0) return { kind: "complete" };
+  const tagged = (tag: string, among: readonly ts.Type[] | undefined = members) =>
+    (among ?? []).filter((m) => tagCanBe(ctx.typeChecker, m, field, tag));
+  if (nestedObjects) {
+    if (coveredByExtractorTests(ctx, scrutinee, patterns, true)) return { kind: "complete" };
+    // Patterns that test below the discriminant (`{ kind: "slot", value:
+    // Some(v) }` + `{ kind: "slot", value: None }`) cover a tag together:
+    // judge them, without the tag's test, on the members that can have it.
+    missing = missing.filter((tag) => {
+      const own = patterns.flatMap((p) => withoutTagTest(p, field, tag) ?? []);
+      const variants = tagged(tag);
+      return !(
+        variants.length > 0 &&
+        variants.every((m) => coveredByExtractorTests(ctx, scrutinee, own, true, m))
+      );
+    });
+    if (missing.length === 0) return { kind: "complete" };
+  }
+  const notes = missing
+    .filter((m) => optionalBound.has(m))
+    .map((m) => {
+      const names = [...optionalBound.get(m)!].map((n) => `"${n}"`).join(", ");
+      const optional = tagged(m, read).length > 1 ? "" : "optional ";
+      return (
+        `the ${m} arm matches only when ${optional}field${optionalBound.get(m)!.size > 1 ? "s" : ""} ` +
+        `${names} ${optionalBound.get(m)!.size > 1 ? "are" : "is"} present` +
+        (tagged(m, read).length > tagged(m).length
+          ? ", because another arm names a variant that is ruled out here"
+          : "")
+      );
+    });
+  return {
+    kind: "missing",
+    what: "variants",
+    missing:
+      `${missing.join(", ")} (discriminant: "${field}")` +
+      (notes.length > 0 ? `; ${notes.join("; ")}` : ""),
+    keys: missing,
+    field,
+  };
 }
 
 /**
@@ -1351,6 +1624,7 @@ function findCoveringArmIndex(
   scrutinee: ts.Expression,
   arms: CaseArm[]
 ): number {
+  if (testsHiddenNull(ctx, scrutinee, arms)) return -1;
   const patterns: PatternInfo[] = [];
   for (let i = 0; i < arms.length; i++) {
     const arm = arms[i];
@@ -1413,8 +1687,9 @@ function arrayPatternCannotFail(
   p: PatternInfo & { kind: "array" },
   type: ts.Type
 ): boolean {
-  const fixed = p.elements.filter((e) => !e.isRest);
-  const rest = p.elements.find((e) => e.isRest);
+  const elements = withoutNestedRests(p);
+  const fixed = elements.filter((e) => !e.isRest);
+  const rest = elements.find((e) => e.isRest);
   if (rest && !patternCoversAll(rest.pattern)) return false;
   if (checker.isArrayType(type)) return !!rest && fixed.length === 0;
   if (!checker.isTupleType(type)) return false;
@@ -1425,9 +1700,11 @@ function arrayPatternCannotFail(
     : !variable && target.minLength === fixed.length && target.fixedLength === fixed.length;
   if (!lengthOk) return false;
   const elementTypes = variable ? undefined : checker.getTypeArguments(type as ts.TypeReference);
+  const restAt = rest ? elements.indexOf(rest) : fixed.length;
   return fixed.every((e, i) => {
     if (patternCoversAll(e.pattern)) return true;
-    const elementType = elementTypes?.[i];
+    // An element after the rest is matched from the tuple's end.
+    const elementType = elementTypes?.[i < restAt ? i : elementTypes.length - fixed.length + i];
     return (
       e.pattern.kind === "array" &&
       elementType !== undefined &&
@@ -1455,10 +1732,12 @@ function coveredByExtractorTests(
   ctx: MacroContext,
   scrutinee: ts.Expression,
   patterns: readonly PatternInfo[],
-  objects: boolean
+  objects: boolean,
+  /** One member of the scrutinee's type, to judge that alone. */
+  member?: ts.Type
 ): boolean {
   try {
-    return patternsCoverType(ctx, getScrutineeType(ctx, scrutinee), patterns, objects);
+    return patternsCoverType(ctx, member ?? getScrutineeType(ctx, scrutinee), patterns, objects);
   } catch (e) {
     ctx.reportWarning(
       scrutinee,
@@ -1559,7 +1838,7 @@ function objectPatternsCoverMember(
   // Without strictNullChecks a field's type doesn't say it can't be null, so
   // an object pattern never covers it (review of #121).
   const options = ctx.program.getCompilerOptions();
-  if (!(options.strictNullChecks ?? options.strict)) return false;
+  if (!typesShowNull(checker)) return false;
   if (!alwaysPlainObject(checker, member)) return false;
   const fieldType = (key: string): ts.Type | undefined => {
     const prop = checker.getPropertyOfType(member, key);
@@ -1598,6 +1877,13 @@ function objectPatternsCoverMember(
 }
 
 /**
+ * Do types say where a null can be (`strictNullChecks`)? Asked of the checker:
+ * the options leave out a default, and TypeScript 6 turned `strict` on by default.
+ */
+const typesShowNull = (checker: ts.TypeChecker): boolean =>
+  !checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType());
+
+/**
  * May a required property `prop` (of type `t`) be missing at run time? When
  * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
  * `void`; a class implementing the type may leave it unset) unless it is
@@ -1614,7 +1900,7 @@ export function fieldMayBeMissing(
   t: ts.Type,
   options: ts.CompilerOptions
 ): boolean {
-  if (!(options.strictNullChecks ?? options.strict)) return true;
+  if (!typesShowNull(checker)) return true;
   const decls = prop.declarations ?? [];
   if (decls.some(ts.isSetAccessorDeclaration) && !decls.some(ts.isGetAccessorDeclaration)) {
     return true;
@@ -1838,7 +2124,8 @@ export function reportMissingCases(
   ctx: MacroContext,
   at: ts.Node,
   coverage: MatchCoverage,
-  fallback: string
+  fallback: string,
+  fix?: DiagnosticFix
 ): void {
   if (coverage.kind === "missing") {
     ctx
@@ -1846,6 +2133,7 @@ export function reportMissingCases(
       .at(at)
       .withArgs({ what: coverage.what, missing: coverage.missing })
       .help(`Add the missing cases or use ${fallback} to handle remaining values.`)
+      .fix(fix)
       .emit();
   } else if (coverage.kind === "not-enumerable") {
     ctx
@@ -1857,6 +2145,7 @@ export function reportMissingCases(
           ? "Add .else() or a _ wildcard to handle all remaining values."
           : `Add ${fallback} to handle all remaining values.`
       )
+      .fix(fix)
       .emit();
   }
 }
@@ -1960,9 +2249,31 @@ export function isAllPureLiteralArms(arms: CaseArm[]): boolean {
   });
 }
 
+/** Every identifier written in `node`. */
+function identifiersIn(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (ts.isIdentifier(n)) names.add(n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
+
+/**
+ * A name for a generated const: `preferred`, unless the match uses it. A
+ * pattern's variable (`Some(_o)`) isn't a declaration in the file, so
+ * `tryShortName` can't see it, and `const _o = _o` reads itself.
+ */
+function shortName(ctx: MacroContext, preferred: string): ts.Identifier {
+  return namesInMatch.has(preferred)
+    ? ctx.generateUniqueName(preferred)
+    : ctx.tryShortName(preferred);
+}
+
 function scrutineeShortName(ctx: MacroContext, scrutinee: ts.Expression): ts.Identifier {
   const preferred = ts.isIdentifier(scrutinee) ? `_${scrutinee.text}` : "_m";
-  return ctx.tryShortName(preferred);
+  return shortName(ctx, preferred);
 }
 
 // ============================================================================
@@ -2094,7 +2405,7 @@ function generateSwitchIIFE(
             scrutineeName,
             undefined,
             undefined,
-            readScrutinee(ctx, scrutinee)
+            readScrutinee(ctx, scrutinee, scrutineeReading(ctx, scrutinee))
           ),
         ],
         ts.NodeFlags.Const
@@ -2212,7 +2523,7 @@ function analyzeDiscriminantPattern(arms: CaseArm[]): DiscriminantMatch | undefi
  *
  * ```
  * const _s = scrutinee;
- * if (typeof _s === "object" && _s !== null) {   // only when _s may be non-object
+ * if (_s != null) {   // only when _s may be null; also tests typeof when it may be a primitive
  *   switch (_s.kind) {
  *     case "circle": {
  *       { if (<residual test>) { <bindings>; if (guard) return r1; } }   // arm 1
@@ -2242,12 +2553,25 @@ function generateDiscriminantSwitchIIFE(
   const scrutineeRef = () => f.createIdentifier(scrutineeName.text);
 
   const analysis = getScrutineeAnalysis(ctx, scrutinee);
+  const checker = ctx.typeChecker;
+  const type = getScrutineeType(ctx, scrutinee);
+  const objectUnlessNull =
+    type !== undefined &&
+    typesShowNull(checker) &&
+    isGuaranteedObjectType(checker, checker.getNonNullableType(type));
   const needsNullGuard = !(
-    analysis?.kind === "discriminated-union" && analysis.nullishMembers === undefined
+    (analysis?.kind === "discriminated-union" && analysis.nullishMembers === undefined) ||
+    // An element read (`xs[0]`) may be undefined though its type doesn't say
+    // so: `.else()` and a last `_` take it.
+    (objectUnlessNull &&
+      isGuaranteedObject(ctx, scrutinee) &&
+      !dm.catchAllArm &&
+      elseResult === undefined)
   );
   // The variant each tag selects, from the type the switch reads the value
   // at: its required fields need no `"field" in _s` test in that case.
-  const members = scrutineeReading(ctx, scrutinee).members;
+  const reading = readingFor(ctx, scrutinee, patternsOf(arms));
+  const { members } = reading;
 
   // Group arms by discriminant value, preserving source order. Arms with
   // different tags are mutually exclusive, so grouping keeps first-match.
@@ -2319,7 +2643,7 @@ function generateDiscriminantSwitchIIFE(
     members.every((m) => variantTagsReturn(ctx.typeChecker, m, dm.discriminantKey, returningTags));
 
   const switchStmt = f.createSwitchStatement(
-    f.createPropertyAccessExpression(scrutineeRef(), dm.discriminantKey),
+    readField(f, scrutineeRef(), dm.discriminantKey),
     f.createCaseBlock(caseClauses)
   );
 
@@ -2332,7 +2656,7 @@ function generateDiscriminantSwitchIIFE(
             scrutineeName,
             undefined,
             undefined,
-            readScrutinee(ctx, scrutinee)
+            readScrutinee(ctx, scrutinee, reading)
           ),
         ],
         ts.NodeFlags.Const
@@ -2341,20 +2665,11 @@ function generateDiscriminantSwitchIIFE(
   ];
 
   if (needsNullGuard) {
-    const isObject = f.createBinaryExpression(
-      f.createBinaryExpression(
-        f.createTypeOfExpression(scrutineeRef()),
-        ts.SyntaxKind.EqualsEqualsEqualsToken,
-        f.createStringLiteral("object")
-      ),
-      ts.SyntaxKind.AmpersandAmpersandToken,
-      f.createBinaryExpression(
-        scrutineeRef(),
-        ts.SyntaxKind.ExclamationEqualsEqualsToken,
-        f.createNull()
-      )
-    );
-    stmts.push(f.createIfStatement(isObject, f.createBlock([switchStmt], true)));
+    const [notNull, isObject] = objectTests(f, scrutineeRef());
+    const test = objectUnlessNull
+      ? notNull
+      : f.createBinaryExpression(notNull, ts.SyntaxKind.AmpersandAmpersandToken, isObject);
+    stmts.push(f.createIfStatement(test, f.createBlock([switchStmt], true)));
   } else {
     stmts.push(switchStmt);
   }
@@ -2522,9 +2837,15 @@ export function expandFluentMatch(
   chainExpr: ts.CallExpression,
   rootArgs: readonly ts.Expression[]
 ): ts.Expression {
-  return withBuiltinExtractorsFor(ctx, rootArgs[0], () =>
-    expandFluentMatchInner(ctx, chainExpr, rootArgs)
-  );
+  const outerNames = namesInMatch;
+  namesInMatch = identifiersIn(chainExpr);
+  try {
+    return withBuiltinExtractorsFor(ctx, rootArgs[0], () =>
+      expandFluentMatchInner(ctx, chainExpr, rootArgs)
+    );
+  } finally {
+    namesInMatch = outerNames;
+  }
 }
 
 /**
@@ -2587,8 +2908,14 @@ function expandFluentMatchInner(
   // as an unsupported top-level pattern is.
   let nestedUnsupported = false;
   for (const arm of arms) {
-    for (const pat of [arm.pattern, ...arm.alternatives]) {
-      for (const bad of nestedUnsupportedPatterns(analyzePattern(pat), true)) {
+    // A pattern on its own in `.case()` is reported where the arm is emitted.
+    const alone = arm.alternatives.length === 0;
+    const parts = [
+      ...[arm.pattern, ...arm.alternatives].map((node) => ({ node, top: alone })),
+      ...(arm.asPattern ? [{ node: arm.asPattern, top: false }] : []),
+    ];
+    for (const { node, top } of parts) {
+      for (const bad of nestedUnsupportedPatterns(analyzePattern(node), top)) {
         ctx.reportError(
           bad.node,
           bad.reason
@@ -2599,8 +2926,25 @@ function expandFluentMatchInner(
         nestedUnsupported = true;
       }
     }
+    for (const part of arm.asPattern ? notOnlyNames(arm.asPattern) : []) {
+      ctx.reportError(
+        part,
+        `match: .as() only names what matched, so it can't test \`${part.getText()}\`. Put the test in .case()`
+      );
+      nestedUnsupported = true;
+    }
   }
   if (nestedUnsupported) return chainExpr;
+
+  for (const arm of arms) {
+    warnConstantNames(ctx, arm, {
+      scrutineeType: getScrutineeType(ctx, scrutinee),
+      hasElse: elseResult !== undefined,
+      binds: (id) => analyzePattern(id).kind === "variable",
+      extractorFor,
+      taken: namesInMatch,
+    });
+  }
 
   // Wave 5: Exhaustiveness check (type-driven, gracefully degrades)
   checkExhaustiveness(ctx, chainExpr, scrutinee, arms, elseResult !== undefined);
@@ -2697,7 +3041,8 @@ function tryGenerateConditionalChain(
         p.kind === "literal" ||
         (p.kind === "extractor" &&
           (p.def.kind === "sum-variant" || p.def.kind === "product") &&
-          !patternHasBindings(p));
+          !patternHasBindings(p) &&
+          !hasCustomExtractor(p));
       if (!testOnly) return undefined;
     }
     if (coveredAt() === i) {
@@ -2730,7 +3075,8 @@ function tryGenerateConditionalChain(
           : f.createThis()
     );
 
-  const skipObjectGuard = !literalOnly && isGuaranteedObject(ctx, scrutinee);
+  const skipObjectGuard =
+    !literalOnly && isGuaranteedObject(ctx, scrutinee) && !testsHiddenNull(ctx, scrutinee, arms);
   const scrutineeType = literalOnly ? undefined : getScrutineeType(ctx, scrutinee);
   const test = (p: PatternInfo): ts.Expression =>
     p.kind === "literal"
@@ -2814,68 +3160,10 @@ function collectBindings(
         ),
       ];
 
-    case "array": {
-      const stmts: ts.Statement[] = [];
-      const nonRestElements = pattern.elements.filter((e) => !e.isRest);
-      const restElement = pattern.elements.find((e) => e.isRest);
-
-      for (let i = 0; i < nonRestElements.length; i++) {
-        const elem = nonRestElements[i];
-        if (elem.pattern.kind === "wildcard") continue;
-
-        const elemAccess = f.createElementAccessExpression(accessor, i);
-
-        if (elem.pattern.kind === "variable") {
-          stmts.push(
-            f.createVariableStatement(
-              undefined,
-              f.createVariableDeclarationList(
-                [
-                  f.createVariableDeclaration(
-                    f.createIdentifier(elem.pattern.name),
-                    undefined,
-                    undefined,
-                    elemAccess
-                  ),
-                ],
-                ts.NodeFlags.Const
-              )
-            )
-          );
-        } else if (elem.pattern.kind === "literal") {
-          // Literal in array position — no binding, checked via condition
-        } else {
-          stmts.push(...collectBindings(f, elem.pattern, elemAccess));
-        }
-      }
-
-      if (restElement && restElement.pattern.kind === "variable") {
-        // const tail = accessor.slice(nonRestElements.length)
-        const sliceCall = f.createCallExpression(
-          f.createPropertyAccessExpression(accessor, "slice"),
-          undefined,
-          [f.createNumericLiteral(nonRestElements.length)]
-        );
-        stmts.push(
-          f.createVariableStatement(
-            undefined,
-            f.createVariableDeclarationList(
-              [
-                f.createVariableDeclaration(
-                  f.createIdentifier(restElement.pattern.name),
-                  undefined,
-                  undefined,
-                  sliceCall
-                ),
-              ],
-              ts.NodeFlags.Const
-            )
-          )
-        );
-      }
-
-      return stmts;
-    }
+    case "array":
+      return arrayParts(f, pattern, accessor, accessorType).flatMap((part) =>
+        collectBindings(f, part.pattern, part.read())
+      );
 
     case "object": {
       const stmts: ts.Statement[] = [];
@@ -2883,7 +3171,7 @@ function collectBindings(
       const restProp = pattern.properties.find((p) => p.isRest);
 
       for (const prop of nonRestProps) {
-        const propAccess = f.createPropertyAccessExpression(accessor, prop.key);
+        const propAccess = readField(f, accessor, prop.key);
 
         if (prop.pattern.kind === "variable") {
           stmts.push(
@@ -2914,12 +3202,14 @@ function collectBindings(
         const restName = restProp.pattern.name;
 
         const bindingElements = [
-          ...excludeKeys.map((k) =>
-            f.createBindingElement(
-              undefined,
-              f.createIdentifier(k),
-              f.createIdentifier(`_excl_${k}`)
-            )
+          ...excludeKeys.map((k, i) =>
+            isIdentifierName(k)
+              ? f.createBindingElement(undefined, k, `_excl_${restName}_${i}`)
+              : f.createBindingElement(
+                  undefined,
+                  f.createStringLiteral(k),
+                  `_excl_${restName}_${i}`
+                )
           ),
           f.createBindingElement(
             f.createToken(ts.SyntaxKind.DotDotDotToken),
@@ -2982,10 +3272,13 @@ function collectBindings(
           stmts.push(...collectBindings(f, binding, fieldAccess));
         }
       } else if (def.kind === "custom") {
-        // Custom extractors: bindings apply to the extracted result.
-        // The temp variable for the result is set up in generateArmStatements;
-        // here we collect from the first binding against that temp.
-        // This path is handled in generateArmStatements for custom extractors.
+        // At an arm's top level generateCustomExtractorArm binds instead.
+        const temp = pattern.extraction?.temp;
+        if (temp !== undefined) {
+          for (const part of extractedParts(f, pattern, () => f.createIdentifier(temp))) {
+            stmts.push(...collectBindings(f, part.pattern, part.read()));
+          }
+        }
       }
 
       return stmts;
@@ -2997,6 +3290,58 @@ function collectBindings(
     default:
       return [];
   }
+}
+
+/**
+ * `v != null` and `(typeof v === "object" || typeof v === "function")`: can
+ * `v` have the fields of an object pattern? A function with them
+ * (`Object.assign(() => 1, { kind: "a" })`, a Redux action creator) has the
+ * type they test, so it matches, and coverage can trust the types.
+ */
+function objectTests(f: ts.NodeFactory, v: ts.Expression): [ts.Expression, ts.Expression] {
+  const typeIs = (t: string) =>
+    f.createBinaryExpression(
+      f.createTypeOfExpression(v),
+      ts.SyntaxKind.EqualsEqualsEqualsToken,
+      f.createStringLiteral(t)
+    );
+  return [
+    f.createBinaryExpression(v, ts.SyntaxKind.ExclamationEqualsToken, f.createNull()),
+    f.createParenthesizedExpression(
+      f.createBinaryExpression(typeIs("object"), ts.SyntaxKind.BarBarToken, typeIs("function"))
+    ),
+  ];
+}
+
+/** `v.key`, or `v["key"]` when the key is not an identifier. */
+function readField(f: ts.NodeFactory, v: ts.Expression, key: string): ts.Expression {
+  return isIdentifierName(key)
+    ? f.createPropertyAccessExpression(v, key)
+    : f.createElementAccessExpression(v, f.createStringLiteral(key));
+}
+
+/**
+ * `p`, an arm's object pattern, with the fields its tag guarantees marked as
+ * present, and the tag first: its test narrows the value for the others.
+ */
+function withTaggedFields(
+  ctx: MacroContext,
+  /** The variants the value is read as. */
+  members: readonly ts.Type[] | undefined,
+  p: PatternInfo
+): PatternInfo {
+  if (p.kind !== "object" || !members) return p;
+  for (const tag of p.properties) {
+    const key = tag.isRest ? undefined : getPatternLiteralKey(tag.pattern);
+    if (key === undefined) continue;
+    const present = fieldsTheTagGuarantees(ctx.typeChecker, members, tag.key, key);
+    if (!present) continue;
+    const others = p.properties
+      .filter((prop) => prop !== tag)
+      .map((prop) => (!prop.isRest && present.has(prop.key) ? { ...prop, present: true } : prop));
+    return { ...p, properties: [tag, ...others] };
+  }
+  return p;
 }
 
 /**
@@ -3031,45 +3376,24 @@ export function buildCondition(
         )
       );
 
-      const nonRestElements = pattern.elements.filter((e) => !e.isRest);
-      const hasRest = pattern.hasRest;
+      const elements = arrayParts(f, pattern, accessor, accessorType);
+      const fixed = elements.filter((e) => !e.isRest).length;
+      const hasRest = fixed < elements.length;
 
       // Length check
-      if (hasRest) {
-        if (nonRestElements.length > 0) {
-          parts.push(
-            f.createBinaryExpression(
-              f.createPropertyAccessExpression(accessor, "length"),
-              ts.SyntaxKind.GreaterThanEqualsToken,
-              f.createNumericLiteral(nonRestElements.length)
-            )
-          );
-        }
-      } else {
+      if (!hasRest || fixed > 0) {
         parts.push(
           f.createBinaryExpression(
             f.createPropertyAccessExpression(accessor, "length"),
-            ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createNumericLiteral(nonRestElements.length)
+            hasRest ? ts.SyntaxKind.GreaterThanEqualsToken : ts.SyntaxKind.EqualsEqualsEqualsToken,
+            f.createNumericLiteral(fixed)
           )
         );
       }
 
-      // Literal element checks
-      for (let i = 0; i < nonRestElements.length; i++) {
-        const elem = nonRestElements[i];
-        if (elem.pattern.kind === "literal") {
-          parts.push(
-            literalCheck(f, f.createElementAccessExpression(accessor, i), elem.pattern.node)
-          );
-        } else if (elem.pattern.kind !== "wildcard" && elem.pattern.kind !== "variable") {
-          const nested = buildCondition(
-            f,
-            elem.pattern,
-            f.createElementAccessExpression(accessor, i)
-          );
-          if (nested) parts.push(nested);
-        }
+      for (const element of elements) {
+        const nested = buildCondition(f, element.pattern, element.read());
+        if (nested) parts.push(nested);
       }
 
       return parts.reduce((a, b) =>
@@ -3082,29 +3406,7 @@ export function buildCondition(
       const nonRestProps = pattern.properties.filter((p) => !p.isRest);
 
       if (!skipObjectGuard) {
-        // accessor != null && (typeof accessor === "object" || typeof accessor === "function")
-        // A function with the pattern's properties (`Object.assign(() => 1,
-        // { kind: "a" })`, a Redux action creator) has the type the
-        // pattern's fields test, so it matches, as in `match: switch` and the
-        // decision tree; coverage can then trust the types (review of #121).
-        const typeIs = (t: string) =>
-          f.createBinaryExpression(
-            f.createTypeOfExpression(accessor),
-            ts.SyntaxKind.EqualsEqualsEqualsToken,
-            f.createStringLiteral(t)
-          );
-        parts.push(
-          f.createBinaryExpression(accessor, ts.SyntaxKind.ExclamationEqualsToken, f.createNull())
-        );
-        parts.push(
-          f.createParenthesizedExpression(
-            f.createBinaryExpression(
-              typeIs("object"),
-              ts.SyntaxKind.BarBarToken,
-              typeIs("function")
-            )
-          )
-        );
+        parts.push(...objectTests(f, accessor));
       }
 
       for (const prop of nonRestProps) {
@@ -3119,15 +3421,9 @@ export function buildCondition(
         }
 
         if (prop.pattern.kind === "literal") {
-          parts.push(
-            literalCheck(f, f.createPropertyAccessExpression(accessor, prop.key), prop.pattern.node)
-          );
+          parts.push(literalCheck(f, readField(f, accessor, prop.key), prop.pattern.node));
         } else if (prop.pattern.kind !== "wildcard" && prop.pattern.kind !== "variable") {
-          const nested = buildCondition(
-            f,
-            prop.pattern,
-            f.createPropertyAccessExpression(accessor, prop.key)
-          );
+          const nested = buildCondition(f, prop.pattern, readField(f, accessor, prop.key));
           if (nested) parts.push(nested);
         }
       }
@@ -3302,18 +3598,198 @@ export function buildCondition(
         );
       }
 
-      // Custom extractors: condition is handled in generateArmStatements
-      // with extract() call + undefined check
-      return undefined;
+      // Custom: `(_ext = instance.extract(v)) !== undefined`, then what the
+      // arguments test in the result.
+      const { extraction } = pattern;
+      if (!extraction) {
+        throw new Error(`match: ${pattern.extractorName}(...) was not prepared for a nested test`);
+      }
+      const { temp } = extraction;
+      const call = f.createCallExpression(
+        f.createPropertyAccessExpression(extraction.instance(), "extract"),
+        undefined,
+        [accessor]
+      );
+      const extracted = f.createBinaryExpression(
+        temp === undefined
+          ? call
+          : f.createParenthesizedExpression(f.createAssignment(f.createIdentifier(temp), call)),
+        ts.SyntaxKind.ExclamationEqualsEqualsToken,
+        f.createIdentifier("undefined")
+      );
+      const inner =
+        temp === undefined
+          ? []
+          : extractedParts(f, pattern, () => f.createIdentifier(temp)).flatMap(
+              (part) => buildCondition(f, part.pattern, part.read()) ?? []
+            );
+      return [extracted, ...inner].reduce((a, b) =>
+        f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b)
+      );
     }
 
     case "regex":
-      // Regex conditions are handled in generateRegexArmStatements
-      return undefined;
+      // A regex literal is a new object each time it is evaluated, so a `g` or
+      // `y` flag carries no `lastIndex` from one test to the next.
+      return f.createBinaryExpression(
+        f.createBinaryExpression(
+          f.createTypeOfExpression(accessor),
+          ts.SyntaxKind.EqualsEqualsEqualsToken,
+          f.createStringLiteral("string")
+        ),
+        ts.SyntaxKind.AmpersandAmpersandToken,
+        f.createCallExpression(f.createPropertyAccessExpression(pattern.node, "test"), undefined, [
+          accessor,
+        ])
+      );
 
     case "unsupported":
+      // Reported before anything is emitted (nestedUnsupportedPatterns).
       return undefined;
   }
+}
+
+/** A sub-pattern and the expression it reads. `read` gives a fresh node. */
+interface PatternPart {
+  pattern: PatternInfo;
+  read: () => ts.Expression;
+}
+
+/** The elements of `p`, whose rest continues it when that is an array pattern: `[a, ...[b, c]]` is `[a, b, c]`. */
+function withoutNestedRests(p: PatternInfo & { kind: "array" }): ArrayElementPattern[] {
+  return p.elements.flatMap((e) =>
+    e.isRest && e.pattern.kind === "array" ? withoutNestedRests(e.pattern) : [e]
+  );
+}
+
+/** The length of every value of `type`, null and undefined aside, if it is a tuple with one length. */
+function tupleLength(type: ts.Type | undefined): number | undefined {
+  const checker = extractorContext?.typeChecker;
+  if (!checker || !type) return undefined;
+  const lengths = new Set(
+    (type.isUnion() ? type.types : [type])
+      .filter((t) => !nullishKeyOfType(t))
+      .map((t) => {
+        if (!checker.isTupleType(t)) return undefined;
+        const { combinedFlags, minLength, fixedLength } = (t as ts.TypeReference)
+          .target as ts.TupleType;
+        const oneLength = !(combinedFlags & ts.ElementFlags.Variable) && minLength === fixedLength;
+        return oneLength ? fixedLength : undefined;
+      })
+  );
+  return lengths.size === 1 ? [...lengths][0] : undefined;
+}
+
+/**
+ * The parts of an array pattern on `accessor`. An element after the rest is
+ * read from the end: `x[x.length - 1]`, or `x[2]` on a triple, which keeps
+ * the element's own type.
+ */
+function arrayParts(
+  f: ts.NodeFactory,
+  pattern: PatternInfo & { kind: "array" },
+  accessor: ts.Expression,
+  accessorType: ts.Type | undefined
+): (PatternPart & { isRest: boolean })[] {
+  const elements = withoutNestedRests(pattern);
+  const length = tupleLength(accessorType);
+  const restAt = elements.findIndex((e) => e.isRest);
+  const after = restAt === -1 ? 0 : elements.length - 1 - restAt;
+  return elements.map((e, i) => ({
+    ...e,
+    read: () => {
+      if (e.isRest) {
+        const bounds = [f.createNumericLiteral(restAt)] as ts.Expression[];
+        if (after > 0) {
+          bounds.push(
+            f.createPrefixUnaryExpression(ts.SyntaxKind.MinusToken, f.createNumericLiteral(after))
+          );
+        }
+        return f.createCallExpression(
+          f.createPropertyAccessExpression(accessor, "slice"),
+          undefined,
+          bounds
+        );
+      }
+      return f.createElementAccessExpression(
+        accessor,
+        restAt === -1 || i < restAt
+          ? f.createNumericLiteral(i)
+          : length !== undefined && length >= elements.length - 1
+            ? f.createNumericLiteral(length - (elements.length - i))
+            : f.createBinaryExpression(
+                f.createPropertyAccessExpression(accessor, "length"),
+                ts.SyntaxKind.MinusToken,
+                f.createNumericLiteral(elements.length - i)
+              )
+      );
+    },
+  }));
+}
+
+/** A custom extractor's arguments: one reads the whole result, several read its elements. */
+function extractedParts(
+  f: ts.NodeFactory,
+  pattern: ExtractorPattern,
+  result: () => ts.Expression
+): PatternPart[] {
+  return pattern.bindings.map((binding, i) => ({
+    pattern: binding,
+    read: () =>
+      pattern.bindings.length === 1 ? result() : f.createElementAccessExpression(result(), i),
+  }));
+}
+
+/**
+ * Give every custom extractor in `pattern` the {@link Extraction} its test
+ * needs, and return the variables to declare before that test.
+ */
+function hoistExtractions(ctx: MacroContext, pattern: PatternInfo): ts.Statement[] {
+  const f = ctx.factory;
+  switch (pattern.kind) {
+    case "array":
+      return pattern.elements.flatMap((e) => hoistExtractions(ctx, e.pattern));
+    case "object":
+      return pattern.properties.flatMap((p) => hoistExtractions(ctx, p.pattern));
+    case "type-constructor":
+      return hoistExtractions(ctx, pattern.binding);
+    case "extractor": {
+      const nested = pattern.bindings.flatMap((b) => hoistExtractions(ctx, b));
+      if (pattern.def.kind !== "custom") return nested;
+      const instance = () => extractorInstance(ctx, pattern);
+      if (pattern.bindings.every((b) => b.kind === "wildcard")) {
+        pattern.extraction = { instance };
+        return nested;
+      }
+      const temp = shortName(ctx, "_ext");
+      pattern.extraction = { instance, temp: temp.text };
+      return [
+        f.createVariableStatement(
+          undefined,
+          f.createVariableDeclarationList([f.createVariableDeclaration(temp)], ts.NodeFlags.Let)
+        ),
+        ...nested,
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
+/** The `Destructure` instance a custom extractor's `extract` is called on. */
+function extractorInstance(ctx: MacroContext, pattern: ExtractorPattern): ts.Expression {
+  return pattern.def.instance?.(ctx) ?? ctx.factory.createIdentifier(pattern.extractorName);
+}
+
+/** `statements` after the `declarations` they use, in a block when there are any. */
+function withDeclarations(
+  f: ts.NodeFactory,
+  declarations: ts.Statement[],
+  statements: ts.Statement[]
+): ts.Statement[] {
+  return declarations.length === 0
+    ? statements
+    : [f.createBlock([...declarations, ...statements], true)];
 }
 
 /** `typeof`/`instanceof`/`Array.isArray` test for a type-constructor pattern. */
@@ -3405,32 +3881,37 @@ function generateAsBindings(
  * Generate statements for an OR pattern arm: `.case(A).or(B).or(C).then(result)`
  * Produces: `if (condA || condB || condC) return result;`
  *
- * If any alternative is a wildcard or variable (always matches), the entire
- * OR is unconditional. Variable bindings inside OR alternatives are not
+ * If any alternative always matches (a wildcard, an `always` extractor), the
+ * entire OR is unconditional. Variable bindings inside OR alternatives are not
  * supported — only literals and wildcards are valid OR operands.
  */
 function generateOrArmStatements(
   ctx: MacroContext,
   f: ts.NodeFactory,
   arm: CaseArm,
+  members: readonly ts.Type[] | undefined,
   scrutineeRef: ts.Expression,
   skipObjectGuard = false,
   scrutineeType?: ts.Type
 ): ts.Statement[] {
   const allPatterns = [arm.pattern, ...arm.alternatives];
+  const declarations: ts.Statement[] = [];
   const conditions: ts.Expression[] = [];
   let hasUnconditional = false;
 
   for (const pat of allPatterns) {
-    const analyzed = analyzePattern(pat);
+    const analyzed = withTaggedFields(ctx, members, analyzePattern(pat));
     if (patternCoversAll(analyzed)) {
       hasUnconditional = true;
       break;
     }
+    declarations.push(...hoistExtractions(ctx, analyzed));
     const cond = buildCondition(f, analyzed, scrutineeRef, skipObjectGuard, scrutineeType);
-    if (cond) {
-      conditions.push(cond);
+    if (!cond) {
+      hasUnconditional = true;
+      break;
     }
+    conditions.push(cond);
   }
 
   // `.as()` bindings are emitted before the guard so the guard and result
@@ -3446,7 +3927,7 @@ function generateOrArmStatements(
   );
   const bodyStmt = body.length === 1 ? body[0] : f.createBlock(body, true);
 
-  if (hasUnconditional || conditions.length === 0) {
+  if (hasUnconditional) {
     return [bodyStmt];
   }
 
@@ -3460,10 +3941,12 @@ function generateOrArmStatements(
       ts.SyntaxKind.AmpersandAmpersandToken,
       arm.guard
     );
-    return [f.createIfStatement(check, f.createReturnStatement(arm.result))];
+    return withDeclarations(f, declarations, [
+      f.createIfStatement(check, f.createReturnStatement(arm.result)),
+    ]);
   }
 
-  return [f.createIfStatement(combined, bodyStmt)];
+  return withDeclarations(f, declarations, [f.createIfStatement(combined, bodyStmt)]);
 }
 
 // ============================================================================
@@ -3492,7 +3975,7 @@ function generateRegexArmStatements(
   arm: CaseArm,
   scrutineeRef: ts.Expression
 ): ts.Statement[] {
-  const regexResultId = ctx.tryShortName("_r");
+  const regexResultId = shortName(ctx, "_r");
 
   // const __r = typeof __m === "string" ? __m.match(/regex/) : null;
   // (non-strings have no .match — deep review #14)
@@ -3549,14 +4032,14 @@ function generateRegexArmStatements(
 
 /**
  * Generate statements for a custom Destructure extractor pattern.
- * Calls `ExtractorName.extract(scrutinee)`, checks for undefined,
- * then binds the result and recurses into nested patterns.
+ * Calls `extract(scrutinee)` once, checks for undefined and the arguments'
+ * own tests, then binds.
  *
  * Generated shape:
  * ```
  * {
  *   const __ext = ExtractorName.extract(__m);
- *   if (__ext !== undefined) {
+ *   if (__ext !== undefined) { // && the arguments' own tests
  *     // bindings from nested patterns applied to __ext
  *     return result;
  *   }
@@ -3572,13 +4055,11 @@ function generateCustomExtractorArm(
   result: ts.Expression,
   asBindings: ts.Statement[]
 ): ts.Statement[] {
-  const extName = pattern.extractorName;
-  const tempName = ctx.tryShortName("_ext");
+  const tempName = shortName(ctx, "_ext");
 
   // const _ext = destructureX.extract(_m) — the Destructure instance, called once
-  const instance = pattern.def.instance?.(ctx) ?? f.createIdentifier(extName);
   const extractCall = f.createCallExpression(
-    f.createPropertyAccessExpression(instance, "extract"),
+    f.createPropertyAccessExpression(extractorInstance(ctx, pattern), "extract"),
     undefined,
     [scrutineeRef]
   );
@@ -3590,53 +4071,31 @@ function generateCustomExtractorArm(
     )
   );
 
-  const extRef = f.createIdentifier(tempName.text);
+  const extRef = () => f.createIdentifier(tempName.text);
+  const parts = extractedParts(f, pattern, extRef);
+  const declarations = parts.flatMap((part) => hoistExtractions(ctx, part.pattern));
 
-  // Collect bindings from the first nested pattern against __ext
-  const innerBindings: ts.Statement[] = [];
-  if (pattern.bindings.length === 1) {
-    innerBindings.push(...collectBindings(f, pattern.bindings[0], extRef));
-  } else if (pattern.bindings.length > 1) {
-    // Multiple positional bindings: treat __ext as tuple-like
-    for (let i = 0; i < pattern.bindings.length; i++) {
-      const binding = pattern.bindings[i];
-      const elemAccess = f.createElementAccessExpression(extRef, i);
-      innerBindings.push(...collectBindings(f, binding, elemAccess));
-    }
-  }
+  // _ext !== undefined, and what the arguments test, before anything is read
+  const condition = [
+    f.createBinaryExpression(
+      extRef(),
+      ts.SyntaxKind.ExclamationEqualsEqualsToken,
+      f.createIdentifier("undefined")
+    ) as ts.Expression,
+    ...parts.flatMap((part) => buildCondition(f, part.pattern, part.read()) ?? []),
+  ].reduce((a, b) => f.createBinaryExpression(a, ts.SyntaxKind.AmpersandAmpersandToken, b));
 
-  const innerBody: ts.Statement[] = [...asBindings, ...innerBindings];
-
-  // Build nested conditions for non-trivial inner patterns
-  let nestedCondition: ts.Expression | undefined;
-  if (pattern.bindings.length === 1) {
-    nestedCondition = buildCondition(f, pattern.bindings[0], extRef);
-  }
-
-  if (guard && nestedCondition) {
-    innerBody.push(
-      f.createIfStatement(
-        f.createBinaryExpression(nestedCondition, ts.SyntaxKind.AmpersandAmpersandToken, guard),
-        f.createReturnStatement(result)
-      )
-    );
-  } else if (guard) {
-    innerBody.push(f.createIfStatement(guard, f.createReturnStatement(result)));
-  } else if (nestedCondition) {
-    innerBody.push(f.createIfStatement(nestedCondition, f.createReturnStatement(result)));
-  } else {
-    innerBody.push(f.createReturnStatement(result));
-  }
-
-  // if (__ext !== undefined) { ... }
-  const nullCheck = f.createBinaryExpression(
-    extRef,
-    ts.SyntaxKind.ExclamationEqualsEqualsToken,
-    f.createIdentifier("undefined")
+  const returned = f.createReturnStatement(result);
+  const body = f.createBlock(
+    [
+      ...asBindings,
+      ...parts.flatMap((part) => collectBindings(f, part.pattern, part.read())),
+      guard ? f.createIfStatement(guard, returned) : returned,
+    ],
+    true
   );
-  const ifStmt = f.createIfStatement(nullCheck, f.createBlock(innerBody, true));
 
-  return [f.createBlock([extDecl, ifStmt], true)];
+  return [f.createBlock([extDecl, ...declarations, f.createIfStatement(condition, body)], true)];
 }
 
 // ============================================================================
@@ -3722,6 +4181,7 @@ function generateArmStatements(
     case "array":
     case "object":
     case "type-constructor": {
+      const declarations = hoistExtractions(ctx, pattern);
       const condition = buildCondition(f, pattern, scrutineeRef, skipObjectGuard, scrutineeType);
       const bindings = collectBindings(f, pattern, scrutineeRef, scrutineeType);
 
@@ -3735,7 +4195,7 @@ function generateArmStatements(
       const body = f.createBlock(bodyStatements, true);
 
       if (condition) {
-        return [f.createIfStatement(condition, body)];
+        return withDeclarations(f, declarations, [f.createIfStatement(condition, body)]);
       }
       return [body];
     }
@@ -3748,6 +4208,7 @@ function generateArmStatements(
       }
 
       // Sum-variant and product extractors: inlined structural checks (zero-cost)
+      const declarations = hoistExtractions(ctx, pattern);
       const condition = buildCondition(f, pattern, scrutineeRef, skipObjectGuard, scrutineeType);
       const bindings = collectBindings(f, pattern, scrutineeRef, scrutineeType);
 
@@ -3760,7 +4221,7 @@ function generateArmStatements(
 
       const body = f.createBlock(bodyStatements, true);
       if (condition) {
-        return [f.createIfStatement(condition, body)];
+        return withDeclarations(f, declarations, [f.createIfStatement(condition, body)]);
       }
       return [body];
     }
@@ -3828,6 +4289,49 @@ export function isGuaranteedObjectType(
   return checkSingleType(type);
 }
 
+/**
+ * Append the statements of a branch that needs no test, in a block of their
+ * own when they declare a name the statements before them use:
+ * `const _m = find(x); const x = _m;` reads `x` before it is initialized.
+ */
+function pushInScope(f: ts.NodeFactory, statements: ts.Statement[], tail: ts.Statement[]): void {
+  const declared = declaredNames(tail);
+  if (declared.size > 0 && statements.some((s) => usesName(s, declared))) {
+    statements.push(f.createBlock(tail, true));
+  } else {
+    statements.push(...tail);
+  }
+}
+
+/** The names `statements` declare with `const`/`let`, not looking into blocks. */
+function declaredNames(statements: readonly ts.Statement[]): Set<string> {
+  const names = new Set<string>();
+  const add = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name)) names.add(name.text);
+    else for (const e of name.elements) if (ts.isBindingElement(e)) add(e.name);
+  };
+  for (const s of statements) {
+    if (ts.isVariableStatement(s)) s.declarationList.declarations.forEach((d) => add(d.name));
+  }
+  return names;
+}
+
+/** Does `node` use one of `names` from outside itself? A member name (`o.x`, `{ x: 1 }`) doesn't. */
+function usesName(node: ts.Node, names: ReadonlySet<string>): boolean {
+  if (ts.isIdentifier(node)) return names.has(node.text);
+  if (ts.isPropertyAccessExpression(node)) return usesName(node.expression, names);
+  if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name)) {
+    return usesName(node.initializer, names);
+  }
+  let free = names;
+  if (ts.isBlock(node)) {
+    const own = declaredNames(node.statements);
+    free = new Set([...names].filter((n) => !own.has(n)));
+    if (free.size === 0) return false;
+  }
+  return ts.forEachChild(node, (child) => usesName(child, free)) ?? false;
+}
+
 function generateIIFE(
   ctx: MacroContext,
   chainExpr: ts.Expression,
@@ -3841,10 +4345,16 @@ function generateIIFE(
   const statements: ts.Statement[] = [];
 
   // Skip per-arm typeof/null guards when scrutinee is guaranteed to be a non-null object
-  const skipObjectGuard = isGuaranteedObject(ctx, scrutinee);
+  const skipObjectGuard =
+    isGuaranteedObject(ctx, scrutinee) && !testsHiddenNull(ctx, scrutinee, arms);
 
   // Wave 5: the arm after which the arms provably cover the scrutinee's type
   const coveringIdx = findCoveringArmIndex(ctx, scrutinee, arms);
+
+  const reading =
+    coveringIdx === -1
+      ? readingFor(ctx, scrutinee, patternsOf(arms))
+      : { members: variantMembers(ctx, scrutinee) };
 
   // const __m = scrutinee;  — at its declared type (scrutineeReading), unless
   // an arm covers the NARROWED type: that arm binds with no test, so its
@@ -3858,7 +4368,7 @@ function generateIIFE(
             scrutineeName,
             undefined,
             undefined,
-            coveringIdx === -1 ? readScrutinee(ctx, scrutinee) : scrutinee
+            readScrutinee(ctx, scrutinee, reading)
           ),
         ],
         ts.NodeFlags.Const
@@ -3877,16 +4387,12 @@ function generateIIFE(
     // Wave 5: the covering arm returns unconditionally: no test, only its
     // bindings (AS patterns and destructuring), and nothing after it.
     if (i === coveringIdx) {
-      if (arm.asPattern) {
-        const asBindings = generateAsBindings(f, arm.asPattern, scrutineeRef);
-        statements.push(...asBindings);
-      }
       const armPattern = analyzePattern(arm.pattern);
-      if (armPattern.kind !== "literal" && armPattern.kind !== "wildcard") {
-        const bindings = collectBindings(f, armPattern, scrutineeRef, scrutineeType);
-        statements.push(...bindings);
-      }
-      statements.push(f.createReturnStatement(arm.result));
+      pushInScope(f, statements, [
+        ...(arm.asPattern ? generateAsBindings(f, arm.asPattern, scrutineeRef) : []),
+        ...collectBindings(f, armPattern, scrutineeRef, scrutineeType),
+        f.createReturnStatement(arm.result),
+      ]);
       // Every later arm (and the else / MatchError) is unreachable.
       break;
     }
@@ -3894,12 +4400,20 @@ function generateIIFE(
     // OR patterns: build || chain of conditions
     if (arm.alternatives.length > 0) {
       statements.push(
-        ...generateOrArmStatements(ctx, f, arm, scrutineeRef, skipObjectGuard, scrutineeType)
+        ...generateOrArmStatements(
+          ctx,
+          f,
+          arm,
+          reading.members,
+          scrutineeRef,
+          skipObjectGuard,
+          scrutineeType
+        )
       );
       continue;
     }
 
-    const pattern = analyzePattern(arm.pattern);
+    const pattern = withTaggedFields(ctx, reading.members, analyzePattern(arm.pattern));
 
     // Regex patterns: special block with temp variable
     if (pattern.kind === "regex") {
@@ -4168,31 +4682,8 @@ function groupPayloadType(
 }
 
 /**
- * Every identifier written in the match chain. A pattern binding
- * (`Ok(Ok(_value))`) is not a declaration in the file, so `tryShortName`
- * can't see it; a payload const named like one would be shadowed by it
- * (`const _value = _value.value`, a TDZ error).
- */
-function identifiersIn(node: ts.Node): Set<string> {
-  const names = new Set<string>();
-  const visit = (n: ts.Node): void => {
-    if (ts.isIdentifier(n)) names.add(n.text);
-    ts.forEachChild(n, visit);
-  };
-  visit(node);
-  return names;
-}
-
-/** The payload const's name: `_<field>`, unless the match itself uses that name. */
-function treePayloadName(ctx: MacroContext, field: string, reserved: ReadonlySet<string>) {
-  const preferred = `_${field}`;
-  return reserved.has(preferred) ? ctx.generateUniqueName(preferred) : ctx.tryShortName(preferred);
-}
-
-/**
  * Emit a group: its test (on `accessor`), and its body — the payload const
  * and the sub-patterns' level. `exits`: the body always returns.
- * `reserved`: the names written in the match ({@link identifiersIn}).
  */
 function emitTreeGroup(
   ctx: MacroContext,
@@ -4200,8 +4691,7 @@ function emitTreeGroup(
   accessor: () => ts.Expression,
   level: TreeLevelTypes,
   skipObjectGuard: boolean,
-  at: ts.Node,
-  reserved: ReadonlySet<string>
+  at: ts.Node
 ): {
   test: ts.Expression | undefined;
   body: ts.Statement[];
@@ -4214,7 +4704,7 @@ function emitTreeGroup(
   const field = def.payloadFields![0];
   const test = buildCondition(f, whole, accessor(), skipObjectGuard, level.bind);
   const typing = level.bind && def.payloadTyping?.(level.bind);
-  const payloadName = treePayloadName(ctx, field, reserved);
+  const payloadName = shortName(ctx, `_${field}`);
   const decl = f.createVariableStatement(
     undefined,
     f.createVariableDeclarationList(
@@ -4234,8 +4724,7 @@ function emitTreeGroup(
     unit.arms.map((a) => ({ pattern: a.sub, result: a.result })),
     () => f.createIdentifier(payloadName.text),
     { bind: typing?.types[0], proof: groupPayloadType(ctx, def, level.proof, at) },
-    at,
-    reserved
+    at
   );
   return { test, body: [decl, ...inner.statements], exits: inner.exits, whole };
 }
@@ -4271,8 +4760,7 @@ function emitTreeLevel(
   arms: readonly TreeArm[],
   accessor: () => ts.Expression,
   level: TreeLevelTypes,
-  at: ts.Node,
-  reserved: ReadonlySet<string>
+  at: ts.Node
 ): { statements: ts.Statement[]; exits: boolean } {
   const f = ctx.factory;
   const { bind: type, proof } = level;
@@ -4281,9 +4769,9 @@ function emitTreeLevel(
   const covered: PatternInfo[] = [];
   for (const unit of formTreeUnits(arms)) {
     if (unit.kind === "group") {
-      const g = emitTreeGroup(ctx, unit, accessor, level, skipObjectGuard, at, reserved);
+      const g = emitTreeGroup(ctx, unit, accessor, level, skipObjectGuard, at);
       if (g.exits && treeLevelCovered(ctx, proof, [...covered, g.whole], at)) {
-        statements.push(...g.body);
+        pushInScope(f, statements, g.body);
         return { statements, exits: true };
       }
       statements.push(
@@ -4313,10 +4801,10 @@ function emitTreeLevel(
     }
     const contribution = coverageContribution(p);
     if (treeLevelCovered(ctx, proof, [...covered, ...contribution], at)) {
-      statements.push(
+      pushInScope(f, statements, [
         ...collectBindings(f, p, accessor(), type),
-        f.createReturnStatement(unit.arm.result)
-      );
+        f.createReturnStatement(unit.arm.result),
+      ]);
       return { statements, exits: true };
     }
     covered.push(...contribution);
@@ -4352,25 +4840,29 @@ function tryGenerateDecisionTree(
   arms: CaseArm[],
   elseResult: ts.Expression | undefined
 ): ts.Expression | undefined {
+  const { assertion, members } = scrutineeReading(ctx, scrutinee);
+  const patternOf = (node: ts.Expression) => withTaggedFields(ctx, members, analyzePattern(node));
   const treeArms: TreeArm[] = arms.map((arm) => ({
     pattern:
       arm.guard || arm.alternatives.length > 0 || arm.asPattern
         ? undefined
-        : analyzePattern(arm.pattern),
+        : patternOf(arm.pattern),
     result: arm.result,
     arm,
   }));
   const units = formTreeUnits(treeArms);
   if (!units.some((u) => u.kind === "group") || !unitsTreeSafe(units)) return undefined;
-  if (scrutineeReading(ctx, scrutinee).assertion) return undefined;
+  if (assertion) return undefined;
 
   const f = ctx.factory;
   const scrutineeName = scrutineeShortName(ctx, scrutinee);
   const ref = () => f.createIdentifier(scrutineeName.text);
   const scrutineeType = getScrutineeType(ctx, scrutinee);
-  const skipObjectGuard = isGuaranteedObject(ctx, scrutinee);
+  const hiddenNull = testsHiddenNull(ctx, scrutinee, arms);
+  const skipObjectGuard = isGuaranteedObject(ctx, scrutinee) && !hiddenNull;
   // Drops a test, so nested object patterns don't count (findMissingCases).
   const covers = (patterns: PatternInfo[]) => {
+    if (hiddenNull) return false;
     const c = findMissingCases(ctx, scrutinee, patterns, false);
     return c.kind === "complete" && !c.unanalysed;
   };
@@ -4385,7 +4877,6 @@ function tryGenerateDecisionTree(
     ),
   ];
   const covered: PatternInfo[] = [];
-  const reserved = identifiersIn(chainExpr);
   let done = false;
 
   for (const unit of units) {
@@ -4396,11 +4887,10 @@ function tryGenerateDecisionTree(
         ref,
         { bind: scrutineeType, proof: scrutineeType },
         skipObjectGuard,
-        chainExpr,
-        reserved
+        chainExpr
       );
       if (g.exits && covers([...covered, g.whole])) {
-        statements.push(...g.body);
+        pushInScope(f, statements, g.body);
         done = true;
         break;
       }
@@ -4415,17 +4905,17 @@ function tryGenerateDecisionTree(
 
     // An arm the tree doesn't group: as generateIIFE emits it.
     const arm = unit.arm.arm!;
-    const own = [arm.pattern, ...arm.alternatives].map(analyzePattern);
+    const own = [arm.pattern, ...arm.alternatives].map(patternOf);
     const p = own[0];
     if (!arm.guard && !own.some(patternCoversAll)) {
       const contribution = own.flatMap(coverageContribution);
       if (covers([...covered, ...contribution])) {
         // The covering arm: no test, only its bindings.
-        if (arm.asPattern) statements.push(...generateAsBindings(f, arm.asPattern, ref()));
-        if (p.kind !== "literal" && p.kind !== "wildcard") {
-          statements.push(...collectBindings(f, p, ref(), scrutineeType));
-        }
-        statements.push(f.createReturnStatement(arm.result));
+        pushInScope(f, statements, [
+          ...(arm.asPattern ? generateAsBindings(f, arm.asPattern, ref()) : []),
+          ...collectBindings(f, p, ref(), scrutineeType),
+          f.createReturnStatement(arm.result),
+        ]);
         done = true;
         break;
       }
@@ -4433,7 +4923,7 @@ function tryGenerateDecisionTree(
     }
     if (arm.alternatives.length > 0) {
       statements.push(
-        ...generateOrArmStatements(ctx, f, arm, ref(), skipObjectGuard, scrutineeType)
+        ...generateOrArmStatements(ctx, f, arm, members, ref(), skipObjectGuard, scrutineeType)
       );
     } else if (p.kind === "regex") {
       statements.push(...generateRegexArmStatements(ctx, f, p, arm, ref()));
@@ -4497,10 +4987,10 @@ const OBJECT_HANDLER_DISCRIMINANTS = [
 ];
 
 /**
- * Leave the dispatch to the runtime `match(value, handlers)` (match-runtime.ts).
- * Used whenever the macro can't produce code that provably agrees with it:
- * `any`/`unknown` values, mixed primitive/object or nullable unions, objects
- * with no recognisable discriminant, or a type the checker can't give us.
+ * Leave the dispatch to the runtime `match(value, handlers)` (match-runtime.ts),
+ * with the arguments as written. Used whenever the runtime might not look at one
+ * and the same property for every value of the type, so that the two always
+ * agree: what the macro can't be sure of, it doesn't decide.
  * The callee is a fresh synthetic import, which the visitor never re-expands.
  */
 function deferToRuntimeMatch(ctx: MacroContext, callExpr: ts.CallExpression): ts.Expression {
@@ -4524,8 +5014,12 @@ function handlerKeyText(name: ts.PropertyName): string | undefined {
  * number `1` for `number`; `true` is the boolean for a boolean tag
  * (deep review #6 — the old code guessed from the key text alone).
  */
-function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type): ts.Expression[] {
-  const parts = tagType.isUnion() ? tagType.types : [tagType];
+function literalsForHandlerKey(
+  f: ts.NodeFactory,
+  key: string,
+  tagTypes: readonly ts.Type[]
+): ts.Expression[] {
+  const parts = tagTypes.flatMap((t) => (t.isIntersection() ? t.types : [t]));
   let wantString = false;
   let wantNumber = false;
   let wantBool = false;
@@ -4533,14 +5027,14 @@ function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type)
   for (const t of parts) {
     if (t.isStringLiteral()) {
       if (t.value === key) wantString = true;
-    } else if (t.flags & (ts.TypeFlags.String | ts.TypeFlags.TemplateLiteral)) {
+    } else if (t.flags & ts.TypeFlags.StringLike) {
       wantString = true;
     } else if (t.isNumberLiteral()) {
       if (String(t.value) === key) wantNumber = true;
     } else if (t.flags & (ts.TypeFlags.Number | ts.TypeFlags.Enum)) {
       if (numericKey) wantNumber = true;
     } else if (t.flags & ts.TypeFlags.BooleanLiteral) {
-      if ((t as { intrinsicName?: string }).intrinsicName === key) wantBool = true;
+      if (String(booleanLiteralValue(t)) === key) wantBool = true;
     } else if (t.flags & ts.TypeFlags.Boolean) {
       if (key === "true" || key === "false") wantBool = true;
     }
@@ -4559,25 +5053,499 @@ function literalsForHandlerKey(f: ts.NodeFactory, key: string, tagType: ts.Type)
     );
   }
   if (wantBool) out.push(key === "true" ? f.createTrue() : f.createFalse());
+  // An optional tag (`kind?: "a"`), when the call names the property.
+  if (parts.some((t) => nullishKeyOfType(t) === key)) {
+    out.push(key === "null" ? f.createNull() : f.createVoidZero());
+  }
   return out;
 }
 
 /**
- * Does some handler key name every member of `tagType`, a union of literal
- * types (string, number or boolean literals)? False when a member is not a
- * literal (`string`, `number`, an object), so a wide tag keeps its fallback.
+ * The text of a string literal, or of a constant whose type is one. Not a call
+ * whose type is one: it may have effects, and the macro would drop it.
  */
-function handlersCoverTag(entries: ReadonlyArray<{ keys: string[] }>, tagType: ts.Type): boolean {
-  const members = tagType.isUnion() ? tagType.types : [tagType];
-  const keys = new Set(entries.flatMap((e) => e.keys));
-  return members.every((t) => {
-    if (t.isStringLiteral()) return keys.has(t.value);
-    if (t.isNumberLiteral()) return keys.has(String(t.value));
-    if (t.flags & ts.TypeFlags.BooleanLiteral) {
-      return keys.has((t as { intrinsicName?: string }).intrinsicName ?? "");
-    }
-    return false;
+function stringLiteralValue(ctx: MacroContext, expr: ts.Expression): string | undefined {
+  if (ts.isStringLiteralLike(expr)) return expr.text;
+  if (isSyntheticNode(expr) || !isSideEffectFree(expr)) return undefined;
+  const type = ctx.getTypeOf(expr);
+  return type.isStringLiteral() ? type.value : undefined;
+}
+
+/**
+ * The handler key a value of the literal type `t` is looked up by, as the
+ * runtime spells it (`String(value)`). A branded literal (`"a" & Brand`) is its
+ * literal. Undefined for a type with no single value (`string`, an object).
+ */
+function handlerKeyOfType(t: ts.Type): string | undefined {
+  if (t.isIntersection()) return firstDefined(t.types, handlerKeyOfType);
+  if (t.isStringLiteral()) return t.value;
+  if (t.isNumberLiteral()) return String(t.value);
+  if (t.flags & ts.TypeFlags.BigIntLiteral) return bigintText(t);
+  return getLiteralValueFromType(t) ?? nullishKeyOfType(t);
+}
+
+function bigintText(t: ts.Type): string {
+  const { negative, base10Value } = (t as ts.BigIntLiteralType).value;
+  return `${negative ? "-" : ""}${base10Value}`;
+}
+
+function firstDefined<A, B>(items: readonly A[], f: (a: A) => B | undefined): B | undefined {
+  for (const item of items) {
+    const found = f(item);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+const unionMembers = (t: ts.Type): readonly ts.Type[] => (t.isUnion() ? t.types : [t]);
+
+/** Can a value of the type `t` have the handler key `key`? */
+function mayHaveKey(t: ts.Type, key: string): boolean {
+  if (t.isIntersection()) return t.types.some((part) => mayHaveKey(part, key));
+  const own = handlerKeyOfType(t);
+  if (own !== undefined) return own === key;
+  const { StringLike, NumberLike, BigIntLike, Any, Unknown, Instantiable } = ts.TypeFlags;
+  if (t.flags & (StringLike | Any | Unknown | Instantiable)) return true;
+  if (t.flags & NumberLike) return String(Number(key)) === key;
+  return (t.flags & BigIntLike) !== 0 && /^(0|-?[1-9]\d*)$/.test(key);
+}
+
+/**
+ * The members of `types` that no handler key names, printed as TS9226 prints
+ * them. Not those with no single value (`string`, `number`).
+ */
+function membersWithoutHandler(keys: ReadonlySet<string>, types: readonly ts.Type[]): string[] {
+  // null and undefined last, as someone would write them.
+  const isNullish = (t: ts.Type) => nullishKeyOfType(t) !== undefined;
+  const ordered = [...types.filter((t) => !isNullish(t)), ...types.filter(isNullish)];
+  return ordered.flatMap((t) => {
+    const key = handlerKeyOfType(t);
+    return key === undefined || keys.has(key) ? [] : [printedLiteral(t) ?? key];
   });
+}
+
+const printedLiteral = (t: ts.Type): string | undefined => {
+  if (t.isIntersection()) return firstDefined(t.types, printedLiteral);
+  if (t.flags & ts.TypeFlags.BigIntLiteral) return `${bigintText(t)}n`;
+  return getLiteralValueFromType(t);
+};
+
+/** Can `t` hold a value of one of these kinds? A branded string (`string & Brand`) is a string. */
+const holds = (t: ts.Type, flags: ts.TypeFlags): boolean =>
+  (t.flags & flags) !== 0 || (t.isIntersection() && t.types.some((part) => holds(part, flags)));
+
+/** A type parameter, also one a condition has narrowed (`T & {}`). */
+const isGeneric = (t: ts.Type): boolean => holds(t, ts.TypeFlags.Instantiable);
+
+/**
+ * Can `t` include a value that a condition has already ruled out? The checker
+ * gives a type parameter as such even where one has narrowed it. Not when the
+ * tag comes from somewhere else (`Shape & T`, with a plain `T`).
+ */
+function mayBeNarrowed(checker: ts.TypeChecker, t: ts.Type): boolean {
+  if (t.isIntersection()) return t.types.some((part) => mayBeNarrowed(checker, part));
+  const constraint = isGeneric(t) ? checker.getBaseConstraintOfType(t) : undefined;
+  return (
+    constraint !== undefined &&
+    unionMembers(constraint).some(
+      (c) => holds(c, PLAIN_TAG | BigIntLike) || checker.getPropertiesOfType(c).length > 0
+    )
+  );
+}
+
+/** The union members of `type`, a type parameter standing for its constraint. */
+function membersOfTag(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  return unionMembers(type).flatMap((t) => {
+    const constraint = isGeneric(t) ? checker.getBaseConstraintOfType(t) : undefined;
+    return constraint ? unionMembers(constraint) : [t];
+  });
+}
+
+const { StringLike, NumberLike, BooleanLike, BigIntLike } = ts.TypeFlags;
+/** A type that says nothing about whether its values are tags. */
+const OPEN = ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Instantiable;
+/** Tags that `===` tells apart as the runtime's `String(tag)` does, together with `literalsForHandlerKey`. */
+const PLAIN_TAG = StringLike | NumberLike | BooleanLike;
+
+/** The types a property has across `variants`, each member once. */
+function tagTypesOf(
+  checker: ts.TypeChecker,
+  variants: readonly ts.Type[],
+  name: string
+): ts.Type[] {
+  const types = variants.flatMap((variant) => {
+    const property = checker.getPropertyOfType(variant, name);
+    return property ? membersOfTag(checker, checker.getTypeOfSymbol(property)) : [];
+  });
+  return [...new Set(types)];
+}
+
+/**
+ * Follow the runtime's `inferDiscriminant` through the value's type. It tries
+ * the properties in order for each value, and stops at the first that holds a
+ * string, number, boolean or bigint with a handler (`_` handles any). So
+ * variants, and values of one variant, can stop at different properties.
+ */
+function searchDiscriminants(
+  checker: ts.TypeChecker,
+  variants: readonly ts.Type[],
+  keys: ReadonlySet<string>,
+  hasWildcard: boolean
+): {
+  /** Every property it can stop at, in order. */
+  stops: string[];
+  /** The variants with values it stops at none for. */
+  unmatched: ts.Type[];
+} {
+  const stops = new Set<string>();
+  const unmatched = variants.filter((variant) => {
+    for (const name of OBJECT_HANDLER_DISCRIMINANTS) {
+      const property = checker.getPropertyOfType(variant, name);
+      if (!property) continue;
+      let goesOn = (property.flags & ts.SymbolFlags.Optional) !== 0;
+      for (const t of tagTypesOf(checker, [variant], name)) {
+        const isTag = holds(t, PLAIN_TAG | BigIntLike);
+        const handled =
+          (isTag || holds(t, OPEN)) && (hasWildcard || [...keys].some((key) => mayHaveKey(t, key)));
+        if (handled) stops.add(name);
+        const always = hasWildcard || handlerKeyOfType(t) !== undefined;
+        if (!(handled && isTag && always)) goesOn = true;
+      }
+      if (!goesOn) return false;
+    }
+    return true;
+  });
+  return { stops: OBJECT_HANDLER_DISCRIMINANTS.filter((name) => stops.has(name)), unmatched };
+}
+
+/** The property, listed names first, whose literal values include the most of `keys`. */
+function propertyNamedBy(
+  checker: ts.TypeChecker,
+  variants: readonly ts.Type[],
+  keys: readonly string[]
+): string | undefined {
+  const names = new Set([
+    ...OBJECT_HANDLER_DISCRIMINANTS,
+    ...variants.flatMap((v) => checker.getPropertiesOfType(v).map((property) => property.name)),
+  ]);
+  let best: { name: string; count: number } | undefined;
+  for (const name of names) {
+    const own = new Set(tagTypesOf(checker, variants, name).map(handlerKeyOfType));
+    const count = keys.filter((key) => own.has(key)).length;
+    if (count > (best?.count ?? 0)) best = { name, count };
+  }
+  return best?.name;
+}
+
+/** One handler of `match(value, { ... })`: its key as written, and the tags that key stands for. */
+interface HandlerEntry {
+  name: string;
+  keys: string[];
+  handler: ts.Expression;
+  node: ts.Node;
+}
+
+/** What the macro needs to dispatch by itself. */
+interface HandlerPlan {
+  /** The property every value is matched on. None when the value itself is matched. */
+  discriminant?: string;
+  tagTypes: readonly ts.Type[];
+  /** The handlers name every value of the type, so the last one needs no test. */
+  covered: boolean;
+}
+
+/** What `inferredTag` and `planHandlers` work with. */
+interface HandlerCall {
+  ctx: MacroContext;
+  callExpr: ts.CallExpression;
+  entries: readonly HandlerEntry[];
+  hasWildcard: boolean;
+  /** The object types of the value. */
+  variants: readonly ts.Type[];
+  /** Report what no handler names. */
+  checkMissing: boolean;
+}
+
+/** How the values of a type are matched. */
+interface HandlerTag {
+  discriminant?: string;
+  /** Every type the matched tag can have. */
+  tagTypes: readonly ts.Type[];
+  /** What no handler names, as TS9226 prints it. */
+  missing: string[];
+  /** Every value is matched on `discriminant`. */
+  certain: boolean;
+  /** The handlers name values of no tag here, and that is reported or as intended. */
+  explained?: boolean;
+}
+
+const nameTheProperty = (name: string) =>
+  `Pass the property to match on as the third argument: match(value, handlers, "${name}").`;
+
+/** The tag of a call that names its discriminant. */
+function namedTag({ ctx, entries, variants }: HandlerCall, discriminant: string): HandlerTag {
+  const checker = ctx.typeChecker;
+  const certain = variants.every((v) => checker.getPropertyOfType(v, discriminant));
+  const tagTypes = tagTypesOf(checker, variants, discriminant);
+  if (!certain && !tagTypes.some((t) => nullishKeyOfType(t) === "undefined")) {
+    tagTypes.push(checker.getUndefinedType());
+  }
+  const keys = new Set(entries.flatMap((e) => e.keys));
+  return { discriminant, tagTypes, missing: membersWithoutHandler(keys, tagTypes), certain };
+}
+
+/**
+ * The tag of a call that leaves the runtime to find it. A missing or null tag
+ * is no tag to that search, so `undefined` and `null` handlers are for calls
+ * that name the property. `undefined` when an error says so.
+ */
+function inferredTag(call: HandlerCall): HandlerTag | undefined {
+  const { ctx, callExpr, entries, hasWildcard, variants } = call;
+  const checker = ctx.typeChecker;
+  const isNullish = (t: ts.Type) => nullishKeyOfType(t) !== undefined;
+  const keys = new Set(entries.flatMap((e) => e.keys));
+  const keyOfTag = (t: ts.Type) => (isNullish(t) ? undefined : handlerKeyOfType(t));
+  const { stops, unmatched } = searchDiscriminants(checker, variants, keys, hasWildcard);
+
+  // The search's last resort, with exactly the handlers `true` and `false`: the
+  // value's first boolean property, whatever its name. Left to the runtime.
+  const names = entries.map((e) => e.name);
+  const onlyBooleans = names.length === 2 && names.includes("true") && names.includes("false");
+  const mayBeBoolean = (t: ts.Type) => holds(t, BooleanLike | OPEN);
+  const withoutBoolean = unmatched.filter(
+    (variant) =>
+      !checker
+        .getPropertiesOfType(variant)
+        .some(
+          (p) =>
+            !(p.flags & ts.SymbolFlags.Optional) &&
+            tagTypesOf(checker, [variant], p.name).every(mayBeBoolean)
+        )
+  );
+  const mayHaveBoolean = (variant: ts.Type) =>
+    checker
+      .getPropertiesOfType(variant)
+      .some((p) => tagTypesOf(checker, [variant], p.name).some(mayBeBoolean));
+  if (onlyBooleans && unmatched.some(mayHaveBoolean)) {
+    const missing = withoutBoolean.map((v) => checker.typeToString(v));
+    return { tagTypes: [], missing, certain: false, explained: true };
+  }
+
+  const namesTagOf = (name: string) =>
+    tagTypesOf(checker, variants, name).some((t) => keys.has(keyOfTag(t) ?? ""));
+  const discriminant = stops.find(namesTagOf) ?? stops[0];
+  const tagTypes = stops.flatMap((name) => tagTypesOf(checker, variants, name));
+
+  const missing: string[] = [];
+  if (!hasWildcard && discriminant === undefined) {
+    if (!call.checkMissing) return undefined;
+    const named = propertyNamedBy(checker, variants, [...keys]);
+    ctx.reportError(
+      callExpr,
+      `match(value, handlers) looks for one of ${OBJECT_HANDLER_DISCRIMINANTS.join(", ")}, and no ` +
+        `handler names a value of any of them, so it would throw. ${nameTheProperty(named ?? "property")}`
+    );
+    return undefined;
+  }
+  if (!hasWildcard && namesTagOf(discriminant)) {
+    const isTag = (t: ts.Type) => isNullish(t) || holds(t, PLAIN_TAG | BigIntLike | OPEN);
+    const at = unmatched.filter(
+      (v) =>
+        checker.getPropertyOfType(v, discriminant) &&
+        tagTypesOf(checker, [v], discriminant).every(isTag)
+    );
+    const tags = tagTypesOf(checker, at, discriminant);
+    const present = tags.filter((t) => !isNullish(t));
+    missing.push(...membersWithoutHandler(keys, present));
+    missing.push(...membersWithoutHandler(new Set(), tags.filter(isNullish)));
+    // No tag there. Named by its own, if a handler for each value would do.
+    for (const variant of unmatched.filter((v) => !at.includes(v))) {
+      const own = firstDefined(OBJECT_HANDLER_DISCRIMINANTS, (name) => {
+        const types = tagTypesOf(checker, [variant], name);
+        const literals = types.flatMap((t) => printedLiteral(t) ?? []);
+        return literals.length > 0 && literals.length === types.length
+          ? `{ ${name}: ${literals.join(" | ")} }`
+          : undefined;
+      });
+      missing.push(own ?? checker.typeToString(variant));
+    }
+  }
+
+  // Handlers that all name values of a property the search doesn't get to.
+  const reached = new Set(tagTypes.map(keyOfTag));
+  const other = entries.some((e) => e.keys.some((k) => reached.has(k)))
+    ? undefined
+    : propertyNamedBy(checker, variants, [...keys]);
+  const explained = other !== undefined && other !== discriminant;
+  if (explained && missing.length === 0) {
+    const rest = hasWildcard ? ", and `_` takes every value it has no handler for" : "";
+    // Not an error: a plain `string` there can still hold what they name.
+    ctx.reportWarning(
+      callExpr,
+      (discriminant === undefined
+        ? `match(value, handlers) finds no property to match on${rest}. `
+        : `match(value, handlers) matches on '${discriminant}'${rest}. The handlers name values of '${other}'. `) +
+        nameTheProperty(other)
+    );
+  }
+
+  const certain =
+    stops.length === 1 && variants.every((v) => checker.getPropertyOfType(v, stops[0]));
+  return {
+    discriminant,
+    tagTypes: tagTypes.filter((t) => !isNullish(t)),
+    missing,
+    certain,
+    explained,
+  };
+}
+
+/**
+ * Check the handlers against the value's type, and decide who dispatches: a
+ * plan when the runtime would look at one and the same property (or at the
+ * value itself) for every value, `undefined` to leave it to the runtime.
+ *
+ * Without a `_` handler, a value the runtime `match` would throw for is an
+ * error. A handler that no value reaches is a warning.
+ */
+function planHandlers(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  valueType: ts.Type,
+  entries: readonly HandlerEntry[],
+  hasWildcard: boolean,
+  explicitDiscriminant: string | undefined
+): HandlerPlan | undefined {
+  const checker = ctx.typeChecker;
+  const keys = new Set(entries.flatMap((e) => e.keys));
+  // Without strictNullChecks no type says where a null or a missing tag can be.
+  const nullsInTypes = typesShowNull(checker);
+  if (!nullsInTypes && (keys.has("null") || keys.has("undefined"))) return undefined;
+
+  const valueMembers = membersOfTag(checker, valueType);
+  const nullish = valueMembers.filter((t) => nullishKeyOfType(t) !== undefined);
+  const members = valueMembers.filter((t) => !nullish.includes(t));
+  const primitive = PLAIN_TAG | BigIntLike;
+  const isPrimitive = members.every((t) => holds(t, primitive));
+  // An index signature that hides which properties a value has: not by symbol,
+  // and by number only for `true` and `false`, which can be any property's.
+  const hidesTag = ({ keyType }: ts.IndexInfo) =>
+    holds(keyType, NumberLike)
+      ? keys.has("true") || keys.has("false")
+      : !holds(keyType, ts.TypeFlags.ESSymbolLike);
+  // Not a function, which the runtime tags by any property but its own `name`,
+  // and nothing a string can be (`{}`).
+  const isVariant = (t: ts.Type) =>
+    holds(t, ts.TypeFlags.Object) &&
+    !holds(t, primitive) &&
+    !["call", "apply", "bind"].every((name) => checker.getPropertyOfType(t, name)) &&
+    !checker.isTypeAssignableTo(checker.getStringType(), t) &&
+    (!checker.getIndexInfosOfType(t).some(hidesTag) ||
+      (explicitDiscriminant !== undefined &&
+        checker.getPropertyOfType(t, explicitDiscriminant) !== undefined));
+  // A mix of primitives and objects: the runtime tells them apart per value.
+  if (!isPrimitive && !members.every(isVariant)) return undefined;
+
+  const checkMissing =
+    !hasWildcard && !unionMembers(valueType).some((t) => mayBeNarrowed(checker, t));
+  const call: HandlerCall = {
+    ctx,
+    callExpr,
+    entries,
+    hasWildcard,
+    variants: members,
+    checkMissing,
+  };
+  const tag: HandlerTag | undefined = isPrimitive
+    ? { tagTypes: members, missing: membersWithoutHandler(keys, members), certain: true }
+    : explicitDiscriminant !== undefined
+      ? namedTag(call, explicitDiscriminant)
+      : inferredTag(call);
+  if (tag === undefined) return undefined;
+
+  const missing = hasWildcard ? [] : [...tag.missing, ...membersWithoutHandler(keys, nullish)];
+  const { discriminant } = tag;
+  /** What to add when one of `names` is a handler for a missing or null tag. */
+  const byName = (names: readonly string[]) => {
+    const noTag = names.find((name) => name === "undefined" || name === "null");
+    return explicitDiscriminant === undefined && discriminant !== undefined && noTag !== undefined
+      ? ` A handler for a missing or null tag needs its name: match(value, { ..., ${noTag}: handler }, "${discriminant}").`
+      : "";
+  };
+  if (checkMissing && missing.length > 0) {
+    ctx
+      .diagnostic(TS9226)
+      .at(callExpr)
+      .withArgs({
+        what: isPrimitive ? "cases" : "variants",
+        missing:
+          missing.join(", ") +
+          (discriminant === undefined ? "" : ` (discriminant: "${discriminant}")`),
+      })
+      .help(
+        `Add the missing cases or use a \`_\` handler to handle remaining values.${byName(tag.missing)}`
+      )
+      .emit();
+  }
+
+  const types = [...tag.tagTypes, ...nullish];
+  for (const entry of entries) {
+    if (tag.explained || (missing.length > 0 && byName([entry.name]) !== "")) continue;
+    if (types.some((t) => entry.keys.some((k) => mayHaveKey(t, k)))) continue;
+    ctx.reportWarning(
+      entry.node,
+      `match(value, handlers): handler key '${entry.name}' can never match a value of type ` +
+        `'${types.map((t) => checker.typeToString(t)).join(" | ")}'.${byName([entry.name])}`
+    );
+  }
+
+  const mayLackTag = members.some((t) => {
+    const property = discriminant && checker.getPropertyOfType(t, discriminant);
+    return !!property && (property.flags & ts.SymbolFlags.Optional) !== 0;
+  });
+  const single = tag.tagTypes.every((t) => handlerKeyOfType(t) !== undefined);
+  const complete = !hasWildcard && missing.length === 0;
+  const sameAsRuntime =
+    tag.certain &&
+    // `_` takes a null too, which has no property to read, and the last handler
+    // would take a missing tag.
+    (nullsInTypes || isPrimitive || !(hasWildcard || mayLackTag)) &&
+    (complete || !checkMissing) &&
+    nullish.length === 0 &&
+    tag.tagTypes.every((t) => holds(t, PLAIN_TAG) || nullishKeyOfType(t) !== undefined) &&
+    // `=== NaN` is never true; `String(NaN)` is a key.
+    !keys.has("NaN");
+  return sameAsRuntime
+    ? { discriminant, tagTypes: tag.tagTypes, covered: complete && single }
+    : undefined;
+}
+
+const isIdentifierName = (text: string): boolean =>
+  /^[\p{ID_Start}$_][\p{ID_Continue}$\u200c\u200d]*$/u.test(text);
+
+/**
+ * How many arguments to call the handler `h` with, or undefined to leave the
+ * call to the runtime. That evaluates every handler first, whichever arm runs
+ * (`make("a")`), and calls it without a `this` (`obj.method`), so only a
+ * function written inline, or a name that is certainly one, can be called in
+ * its arm. One written with no parameters (`circle: () => "c"`) gets none:
+ * passing the value failed strict checking with "Expected 0 arguments, but got
+ * 1" (docs review r3 guides-b #3). The runtime does pass it, so not one that
+ * can still read it: `arguments`, or a name whose type hides its parameters.
+ */
+function handlerArity(ctx: MacroContext, h: ts.Expression): 0 | 1 | undefined {
+  if (ts.isArrowFunction(h) || ts.isFunctionExpression(h)) {
+    const isThis = (p: ts.ParameterDeclaration) =>
+      ts.isIdentifier(p.name) && p.name.text === "this";
+    if (!h.parameters.every(isThis)) return 1;
+    const readsArguments = (node: ts.Node): boolean =>
+      (ts.isIdentifier(node) && node.text === "arguments") ||
+      ts.forEachChild(node, readsArguments) === true;
+    return ts.isFunctionExpression(h) && readsArguments(h.body) ? undefined : 0;
+  }
+  if (!ts.isIdentifier(h) || isSyntheticNode(h)) return undefined;
+  const signatures = ctx.getTypeOf(h).getCallSignatures();
+  return signatures.length > 0 && signatures.every((s) => s.parameters.length > 0) ? 1 : undefined;
 }
 
 /**
@@ -4598,7 +5566,7 @@ function expandObjectHandlerMatch(
 
   // Collect handler entries. Every entry shape is either understood or
   // rejected — a silently dropped handler changes behaviour (#6).
-  const entries: Array<{ keys: string[]; handler: ts.Expression; node: ts.Node }> = [];
+  const entries: HandlerEntry[] = [];
   let wildcardHandler: ts.Expression | undefined;
 
   for (const prop of handlers.properties) {
@@ -4633,11 +5601,15 @@ function expandObjectHandlerMatch(
     if (name === "_") {
       wildcardHandler = handler;
     } else {
-      // Handle OR patterns: "a|b" splits into ["a", "b"]
-      const keys = name.includes("|") ? name.split("|").filter(Boolean) : [name];
-      entries.push({ keys, handler, node: prop });
+      // "a|b" is the key "a|b" and an OR of "a" and "b". The whole key is
+      // dropped below unless the tag can have that value.
+      const keys = name.includes("|") ? [name, ...name.split("|").filter(Boolean)] : [name];
+      entries.push({ name, keys, handler, node: prop });
     }
   }
+  // A handler's own name comes before an OR that includes it, whatever the order.
+  const names = new Set(entries.map((e) => e.name));
+  for (const e of entries) e.keys = e.keys.filter((k) => k === e.name || !names.has(k));
 
   // Decide how to dispatch from the value's type (CLAUDE.md rule 3: never ask
   // the checker about a synthetic node; warn when degrading after a failure).
@@ -4657,49 +5629,36 @@ function expandObjectHandlerMatch(
     return deferToRuntimeMatch(ctx, callExpr);
   }
 
-  const members = valueType.isUnion() ? valueType.types : [valueType];
-  const PRIMITIVE = ts.TypeFlags.StringLike | ts.TypeFlags.NumberLike | ts.TypeFlags.BooleanLike;
-  const isPrimitive = members.every((t) => (t.flags & PRIMITIVE) !== 0);
-  const isObject = members.every(
-    (t) => (t.flags & ts.TypeFlags.Object) !== 0 || t.isIntersection()
-  );
+  let plan: HandlerPlan | undefined;
+  try {
+    plan = planHandlers(
+      ctx,
+      callExpr,
+      valueType,
+      entries,
+      wildcardHandler !== undefined,
+      explicitDiscriminant
+    );
+  } catch (e) {
+    ctx.reportWarning(
+      value,
+      `match(value, handlers): could not inspect the value's properties (${e instanceof Error ? e.message : String(e)}); ` +
+        `falling back to runtime dispatch.`
+    );
+  }
+  const written = [...entries.map((e) => e.handler), ...(wildcardHandler ? [wildcardHandler] : [])];
+  if (plan === undefined || written.some((h) => handlerArity(ctx, h) === undefined)) {
+    return deferToRuntimeMatch(ctx, callExpr);
+  }
+  const { discriminant, tagTypes, covered } = plan;
 
   const paramName = f.createUniqueName("_m");
-  let tagExpr: ts.Expression;
-  let tagType: ts.Type;
+  let tagExpr: ts.Expression = paramName;
   // Object dispatch reads the discriminant ONCE into a const (`const _k =
   // _m.kind`) and compares that: TS narrows `_m` through the aliased
-  // discriminant, and the non-exhaustive throw can name `_k` — reading
-  // `_m.kind` there failed strict checking because every variant has
-  // already narrowed `_m` to `never` (docs review r3 guides-b #3).
+  // discriminant.
   let discriminantDecl: ts.Statement | undefined;
-
-  if (isPrimitive) {
-    tagExpr = paramName;
-    tagType = valueType;
-  } else if (isObject) {
-    let discProp: ts.Symbol | undefined;
-    let discriminant: string | undefined;
-    try {
-      for (const name of explicitDiscriminant
-        ? [explicitDiscriminant]
-        : OBJECT_HANDLER_DISCRIMINANTS) {
-        const sym = ctx.typeChecker.getPropertyOfType(valueType, name);
-        if (sym) {
-          discProp = sym;
-          discriminant = name;
-          break;
-        }
-      }
-    } catch (e) {
-      ctx.reportWarning(
-        value,
-        `match(value, handlers): could not inspect the value's properties (${e instanceof Error ? e.message : String(e)}); ` +
-          `falling back to runtime dispatch.`
-      );
-      return deferToRuntimeMatch(ctx, callExpr);
-    }
-    if (!discProp || !discriminant) return deferToRuntimeMatch(ctx, callExpr);
+  if (discriminant !== undefined) {
     const tagName = f.createUniqueName("_k");
     discriminantDecl = f.createVariableStatement(
       undefined,
@@ -4709,41 +5668,33 @@ function expandObjectHandlerMatch(
             tagName,
             undefined,
             undefined,
-            f.createPropertyAccessExpression(paramName, discriminant)
+            isIdentifierName(discriminant)
+              ? f.createPropertyAccessExpression(paramName, discriminant)
+              : f.createElementAccessExpression(paramName, f.createStringLiteral(discriminant))
           ),
         ],
         ts.NodeFlags.Const
       )
     );
     tagExpr = tagName;
-    tagType = ctx.typeChecker.getTypeOfSymbol(discProp);
-  } else {
-    // Mixed primitive/object or nullable unions: the runtime switches between
-    // literal and discriminant dispatch per value — let it.
-    return deferToRuntimeMatch(ctx, callExpr);
   }
 
-  // An inline handler that declares no parameters (`circle: () => "c"`) is
-  // called with none — passing the value failed strict checking with
-  // "Expected 0 arguments, but got 1" (docs review r3 guides-b #3).
-  const callHandler = (h: ts.Expression) => {
-    const inline = ts.isArrowFunction(h) || ts.isFunctionExpression(h);
-    return f.createCallExpression(
-      inline ? f.createParenthesizedExpression(h) : h,
+  const callHandler = (h: ts.Expression) =>
+    f.createCallExpression(
+      ts.isIdentifier(h) ? h : f.createParenthesizedExpression(h),
       undefined,
-      inline && h.parameters.length === 0 ? [] : [paramName]
+      handlerArity(ctx, h) === 0 ? [] : [paramName]
     );
-  };
 
   // Handlers for every member of the tag's literal union: the last handler
   // needs no test, and nothing after it (MatchError, the non-exhaustive
   // throw) can run, as with the fluent form's covering arm. A value outside
   // the static type takes the last handler. Members compared as types.
   const covering =
-    wildcardHandler === undefined && handlersCoverTag(entries, tagType)
+    wildcardHandler === undefined && covered
       ? entries.reduce<(typeof entries)[number] | undefined>(
           (last, e) =>
-            e.keys.some((k) => literalsForHandlerKey(f, k, tagType).length > 0) ? e : last,
+            e.keys.some((k) => literalsForHandlerKey(f, k, tagTypes).length > 0) ? e : last,
           undefined
         )
       : undefined;
@@ -4753,58 +5704,24 @@ function expandObjectHandlerMatch(
     result = callHandler(covering.handler);
   } else if (wildcardHandler) {
     result = callHandler(wildcardHandler);
-  } else if (isPrimitive) {
+  } else {
     result = f.createCallExpression(
       f.createPropertyAccessExpression(ctx.ensureImport("MatchError", "@typesugar/std"), "throw"),
       undefined,
       [paramName]
     );
-  } else {
-    result = f.createCallExpression(
-      f.createParenthesizedExpression(
-        f.createArrowFunction(
-          undefined,
-          undefined,
-          [],
-          undefined,
-          f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
-          f.createBlock(
-            [
-              f.createThrowStatement(
-                f.createNewExpression(f.createIdentifier("Error"), undefined, [
-                  f.createTemplateExpression(
-                    f.createTemplateHead("Non-exhaustive match: no handler for '"),
-                    [f.createTemplateSpan(tagExpr, f.createTemplateTail("'"))]
-                  ),
-                ])
-              ),
-            ],
-            true
-          )
-        )
-      ),
-      undefined,
-      []
-    );
   }
 
   // Build ternary chain from last to first
   for (let i = entries.length - 1; i >= 0; i--) {
-    const { keys, handler, node } = entries[i];
+    const { keys, handler } = entries[i];
     if (entries[i] === covering) continue;
     const conditions = keys.flatMap((k) =>
-      literalsForHandlerKey(f, k, tagType).map((lit) =>
+      literalsForHandlerKey(f, k, tagTypes).map((lit) =>
         f.createBinaryExpression(tagExpr, ts.SyntaxKind.EqualsEqualsEqualsToken, lit)
       )
     );
-    if (conditions.length === 0) {
-      ctx.reportWarning(
-        node,
-        `match(value, handlers): handler key '${keys.join("|")}' can never match a value of type ` +
-          `'${ctx.typeChecker.typeToString(tagType)}'`
-      );
-      continue;
-    }
+    if (conditions.length === 0) continue; // planHandlers warned
     const condition = conditions.reduce((a, b) =>
       f.createBinaryExpression(a, ts.SyntaxKind.BarBarToken, b)
     );
@@ -4873,8 +5790,10 @@ function expandMatch(
   // Object-handler form: match(value, { variant: handler })
   if (ts.isObjectLiteralExpression(handlersOrArms)) {
     let explicitDiscriminant: string | undefined;
-    if (args.length >= 3 && ts.isStringLiteral(args[2])) {
-      explicitDiscriminant = args[2].text;
+    if (args.length >= 3) {
+      explicitDiscriminant = stringLiteralValue(ctx, args[2]);
+      // A name only known at run time: the runtime reads it.
+      if (explicitDiscriminant === undefined) return deferToRuntimeMatch(ctx, callExpr);
     }
     return expandObjectHandlerMatch(ctx, callExpr, value, handlersOrArms, explicitDiscriminant);
   }

@@ -1,7 +1,7 @@
 {
   "name": "@typesugar/graph",
   "version": "0.2.1",
-  "description": "Compile-time graph algorithms and state machine verification — Boost.Graph for TypeScript",
+  "description": "Graph algorithms and compile-time state machine verification — Boost.Graph for TypeScript",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
     "type": "git",
@@ -55,15 +55,12 @@
   "dependencies": {
     "@typesugar/collections": "workspace:*",
     "@typesugar/core": "workspace:*",
-    "@typesugar/std": "workspace:*"
+    "@typesugar/std": "workspace:*",
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "tsup": "^8.0.0",
-    "typescript": "^5.5.0",
     "vitest": "^3.0.0"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
   },
   "files": [
     "dist",

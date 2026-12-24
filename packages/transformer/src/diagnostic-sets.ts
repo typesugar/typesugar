@@ -11,11 +11,11 @@
  *   lists what the rules hid, by rule (`TypeRewriteAssignment` entries are
  *   the implicit `@opaque` conversions PEP-060 Q1 sizes).
  * - `bRaw`: program B's (the expanded program's) diagnostics for every file,
- *   no rule applied, `@opaque` types in the runtime view (today's
- *   `strict-check.ts` view).
+ *   no rule applied, `@opaque` types as declared (since PEP-060 item 3 W2;
+ *   W0 measured them in the runtime view).
  * - `bAfterRules`: as `bRaw`, filtered by the rules against B.
- * - `bDeclaredRaw`: as `bRaw` with `@opaque` interfaces as declared: the
- *   errors PEP-060 Q1 (b) makes the expansion assert away.
+ * - `bDeclaredRaw`: the same set as `bRaw` since W2 (W0's declared view),
+ *   kept so the report's format doesn't change.
  * - `reported`: what the command printed.
  *
  * Every B diagnostic is mapped back to the source as written through the
@@ -29,7 +29,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as ts from "typescript";
-import type { RawSourceMap } from "@typesugar/core";
+import type { ExpandedCheckFile } from "@typesugar/transformer-core";
 import {
   expandedCheckRegions,
   inBlindSpot,
@@ -61,7 +61,7 @@ export interface SerializedDiagnostic {
   blindSpot?: boolean;
   /**
    * The comprehension layer couldn't place it in the text as written: the
-   * CLI drops it (its own `__letyield_` tag) or reports it at offset 0.
+   * CLI drops it (its own `__labelvalue_` tag) or reports it at offset 0.
    * `line`/`column` are then in the rewritten text.
    */
   mappingFailure?: boolean;
@@ -133,8 +133,7 @@ function serializeB(
   raw: readonly ts.Diagnostic[],
   params: {
     program: ts.Program;
-    expanded: ReadonlyMap<string, string>;
-    maps: ReadonlyMap<string, () => RawSourceMap | null>;
+    expanded: ReadonlyMap<string, ExpandedCheckFile>;
     projectDir: string;
     toWritten: (d: ts.Diagnostic) => ts.Diagnostic | undefined;
     regions: ReadonlyMap<string, ReadonlyArray<[number, number]>>;
@@ -166,8 +165,7 @@ export function collectDiagnosticSets(params: {
   options: ts.CompilerOptions;
   host: ts.CompilerHost;
   program: ts.Program;
-  expanded: ReadonlyMap<string, string>;
-  maps: ReadonlyMap<string, () => RawSourceMap | null>;
+  expanded: ReadonlyMap<string, ExpandedCheckFile>;
   aRaw: readonly ts.Diagnostic[];
   aAfterRules: readonly ts.Diagnostic[];
   aSuppressed: ReadonlyArray<{ diagnostic: ts.Diagnostic; rule: string }>;
@@ -178,7 +176,7 @@ export function collectDiagnosticSets(params: {
   const regions = expandedCheckRegions(params.aSuppressed, params.program);
   const ser = (ds: readonly ts.Diagnostic[]) =>
     ds.map((d) => serializeDiagnostic(params.toWritten(d) ?? d, projectDir));
-  const b = (suppress: boolean, opaqueView: "underlying" | "declared") =>
+  const b = (suppress: boolean) =>
     serializeB(
       typecheckExpandedProgram({
         rootNames: params.rootNames,
@@ -187,10 +185,10 @@ export function collectDiagnosticSets(params: {
         expanded: params.expanded,
         reuse: params.program,
         suppress,
-        opaqueView,
       }),
       { ...params, projectDir, regions }
     );
+  const bRaw = b(false);
   return {
     version: 1,
     project: path.basename(params.projectPath),
@@ -205,9 +203,11 @@ export function collectDiagnosticSets(params: {
     aSuppressed: params.aSuppressed.map(({ diagnostic, rule }) =>
       serializeDiagnostic(params.toWritten(diagnostic) ?? diagnostic, projectDir, { rule })
     ),
-    bRaw: b(false, "underlying"),
-    bAfterRules: b(true, "underlying"),
-    bDeclaredRaw: b(false, "declared"),
+    bRaw,
+    bAfterRules: b(true),
+    // Since PEP-060 item 3 W2 B is always checked with @opaque types as
+    // declared (W0 measured the two views apart); kept for the report's format.
+    bDeclaredRaw: bRaw,
     reported: params.reported.map((d) => serializeDiagnostic(d, projectDir)),
   };
 }

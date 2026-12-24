@@ -1,0 +1,16 @@
+{
+  "name": "@typesugar/test-host",
+  "version": "0.0.0",
+  "private": true,
+  "description": "In-memory TypeScript programs for this repository's tests",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3"
+  }
+}

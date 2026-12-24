@@ -13,7 +13,7 @@ npm install @typesugar/testing
 ## Quick Start
 
 ```typescript
-import { assert, staticAssert, typeAssert, type Equal } from "@typesugar/testing";
+import { assert, staticAssert, typeAssert, testCases, type Equal } from "@typesugar/testing";
 
 // Power assertion — captures sub-expression values on failure
 assert(users.length === expected.length);
@@ -23,6 +23,12 @@ staticAssert(CONFIG.TIMEOUT > 0, "timeout must be positive");
 
 // Type assertion — verifies types at compile time
 typeAssert<Equal<ReturnType<typeof parse>, AST>>();
+
+// Parameterized tests — one it() per list of arguments
+testCases(testIsBlank, [
+  ["", true],
+  ["hello", false],
+]);
 ```
 
 ## Notes
@@ -36,12 +42,38 @@ typeAssert<Equal<ReturnType<typeof parse>, AST>>();
   can call `createMockObject` directly when the transformer is not configured. Function members of
   `defaults` become each method's persistent implementation (like `mockImplementation`, so
   `mockReset()` clears them); other members are copied onto the mock as plain properties.
-  `defaults` is typed `Partial<T>`, so a wrong key or signature is a compile error.
+  `defaults` is typed `Partial<T>`, so a wrong key or signature is a compile error. Optional methods
+  are mocked too, and default functions run with the mock as `this`. The mocked methods record calls
+  and can be stubbed, but they aren't Vitest or Jest spies: check `_calls` or `.calls` rather than
+  `toHaveBeenCalled()`.
 
   ```typescript
   const repo = mock<UserRepo>({ get: async (id) => ({ id }) });
   await repo.get("1"); // { id: "1" }, and repo._calls.get is [["1"]]
   repo.get.mockReturnValue(other); // overrides the default
+  ```
+
+- `@derive(Arbitrary)` generates primitives, literals, enums, unions, objects, arrays, tuples,
+  records, `Date`, `Map` and `Set`, nested and recursive. A type it can't generate (a required
+  method, a private member, a branded primitive, a generic declaration) is a compile error.
+- `forAll` fails when the property throws, returns `false`, or returns a promise that rejects or
+  resolves to `false`. Await it when the property is async.
+
+  ```typescript
+  import { derive } from "typesugar";
+  import { Arbitrary, forAll } from "@typesugar/testing";
+
+  @derive(Arbitrary)
+  interface Order {
+    status: "open" | "paid";
+    items: { sku: string; quantity: number }[];
+    paidAt: Date | null;
+  }
+
+  forAll(arbitraryOrder, (order) => {
+    const copy = structuredClone(order);
+    return copy.items.length === order.items.length && copy.status === order.status;
+  });
   ```
 
 - `assertSnapshot(expr)` keys snapshots by project-relative file path and expression text (no

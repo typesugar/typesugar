@@ -48,7 +48,20 @@ const invalid = d1.add(t); // ✗ Compile error (TS2345): can't add meters and s
 
 There is no operator syntax for units: `d1 + d2` is plain JavaScript `+` on two
 objects (it concatenates their strings), and `d1 === d2` is reference equality.
-Use `d1.equals(d2)` to compare values.
+Use `d1.equals(d2)` to test for equality. It ignores float rounding (one part in
+10¹²); `d1.equals(d2, centimeters(1))` allows a fixed difference. Only zero equals
+zero by default, so pass a tolerance when you compare a difference with zero.
+
+`<`, `>`, `<=` and `>=` do work. They compare SI values, and TypeScript rejects
+two different dimensions:
+
+```typescript
+import { kilometers, meters } from "@typesugar/units";
+
+meters(10) > meters(9); // true
+meters(500) < kilometers(1); // true
+[kilometers(1), meters(20), meters(5)].sort((a, b) => (a < b ? -1 : 1)); // 5 m, 20 m, 1 km
+```
 
 ## Unit Literals
 
@@ -61,7 +74,7 @@ const mass = units`5.5 kg`; // expands to kilograms(5.5)
 const energy = units`1000 J`; // expands to joules(1000)
 ```
 
-The macro rewrites each literal to a call to the matching typed constructor (`kilometersPerHour(100)` returns `Unit<Velocity>`), and adds the import for you. In your source, though, TypeScript type-checks the call against the runtime fallback signature, `units(strings): Unit<any>`: the dimension depends on the literal's text, which a `TemplateStringsArray` cannot express. So ``units`100 km/h` `` is statically `Unit<any>` and gets no dimension checking in the editor. It is assignable to any `Unit<D>` annotation, such as ``const d: Unit<Velocity> = units`100 km/h` ``. For a precisely typed value in source, call the constructor (`kilometersPerHour(100)`) directly. Substitutions (`${...}`) in the template are an error.
+The macro rewrites each literal to a call to the matching typed constructor (`kilometersPerHour(100)` returns `Unit<Velocity>`), and adds the import for you. In your source, though, TypeScript type-checks the call against the runtime fallback signature, `units(strings): Unit<any>`: the dimension depends on the literal's text, which a `TemplateStringsArray` cannot express. So ``units`100 km/h` `` is statically `Unit<any>` and gets no dimension checking in the editor. It is assignable to any `Unit<D>` annotation, such as ``const d: Unit<Velocity> = units`100 km/h` ``. For a precisely typed value in source, call the constructor (`kilometersPerHour(100)`) directly. Substitutions (`${...}`) in the template are an error. A literal with no unit, such as ``units`42` ``, is `dimensionless(42)`.
 
 ## Unit Values and Display
 
@@ -81,32 +94,37 @@ console.log(f.value); // 0.3048 (stored as meters)
 
 ## Conversion
 
-Convert between units of the same dimension with `.to()`:
+`.in()` returns the number of another unit of the same dimension. `.to()` returns
+the same quantity, printed in that unit:
 
 ```typescript
 import { kilometers, meters, feet, miles } from "@typesugar/units";
 
 const marathon = kilometers(42.195);
 
-marathon.to(meters); // Unit(42195, "m")
-marathon.to(miles); // Unit(26.219..., "mi")
-marathon.to(feet); // Unit(138435..., "ft")
+marathon.in(meters); // 42195
+marathon.in(miles); // 26.218...
+marathon.to(feet).toString(); // "138435.039370079 ft"
 ```
 
-`.to()` takes a unit constructor function (like `meters`, `feet`, `miles`) — not a string. The conversion is type-safe: you can only convert to units with the same dimensions.
+Both take a unit constructor (like `meters`, `feet`, `miles`), not a string, and only one with the same dimensions:
 
 ```typescript
-import { hours, minutes, seconds, meters } from "@typesugar/units";
+import { hours, minutes, meters } from "@typesugar/units";
 
 const workday = hours(8);
 
-workday.to(minutes); // Unit(480, "min")
-workday.to(seconds); // Unit(28800, "s")
+workday.in(minutes); // 480
+workday.to(minutes).toString(); // "480 min"
 
-// workday.to(meters);  // ✗ Compile error: can't convert time to length
+// workday.in(meters);  // ✗ Compile error: can't convert time to length
 ```
 
-> **Note**: `.to()` applies the target unit's offset as well as its factor, so absolute temperature conversion works: `celsius(0).to(kelvin)` is `273.15 K`.
+`.to()` doesn't change `.value`, which is always in SI units, so its result works in further arithmetic:
+`meters(1000).to(kilometers).add(meters(1))` is `1.001 km`.
+
+Temperatures convert with their offset: `celsius(0).in(kelvin)` is `273.15`. `sub` on two temperatures gives a difference
+that prints without the offset, but `.in()` and `.to()` treat it as a temperature and apply the offset again.
 
 ## Available Units
 
@@ -143,16 +161,19 @@ workday.to(seconds); // Unit(28800, "s")
 
 ### Derived Units
 
-| Unit         | Function                    | Dimensions   |
-| ------------ | --------------------------- | ------------ |
-| Velocity     | `metersPerSecond(n)`        | m/s          |
-| Velocity     | `kilometersPerHour(n)`      | km/h         |
-| Acceleration | `metersPerSecondSquared(n)` | m/s²         |
-| Force        | `newtons(n)`                | N (kg·m/s²)  |
-| Energy       | `joules(n)`                 | J (kg·m²/s²) |
-| Power        | `watts(n)`                  | W (J/s)      |
-| Pressure     | `pascals(n)`                | Pa (N/m²)    |
-| Temperature  | `kelvin(n)`, `celsius(n)`   | K, °C        |
+| Dimension     | Functions and symbols                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------ |
+| Dimensionless | `dimensionless(n)`, for a ratio or `1 / t`: `dimensionless(1).div(seconds(2))`                         |
+| Velocity      | `metersPerSecond(n)` m/s, `kilometersPerHour(n)` km/h, `milesPerHour(n)` mph                           |
+| Acceleration  | `metersPerSecondSquared(n)` m/s²                                                                       |
+| Force         | `newtons(n)` N                                                                                         |
+| Energy        | `joules(n)` J, `kilojoules(n)` kJ, `calories(n)` cal, `kilocalories(n)` kcal (thermochemical, 4.184 J) |
+| Power         | `watts(n)` W, `kilowatts(n)` kW                                                                        |
+| Pressure      | `pascals(n)` Pa, `kilopascals(n)` kPa, `atmospheres(n)` atm                                            |
+| Temperature   | `kelvin(n)` K, `celsius(n)` °C, `fahrenheit(n)` °F                                                     |
+| Frequency     | `hertz(n)` Hz, `kilohertz(n)` kHz, `megahertz(n)` MHz, `gigahertz(n)` GHz                              |
+| Voltage       | `volts(n)` V, `millivolts(n)` mV, `kilovolts(n)` kV                                                    |
+| Resistance    | `ohms(n)` Ω, `kilohms(n)` kΩ, `megohms(n)` MΩ                                                          |
 
 ## API Reference
 
@@ -174,6 +195,7 @@ class Unit<D extends Dimensions> {
   div<D2>(other: Unit<D2>): Unit<DivDimensions<D, D2>>;
 
   // Conversion (same dimensions, different units)
+  in(unit: (v: number) => Unit<D>): number;
   to(targetConstructor: (v: number) => Unit<D>): Unit<D>;
 
   // Scalar operations
@@ -181,7 +203,7 @@ class Unit<D extends Dimensions> {
   neg(): Unit<D>;
 
   // Comparison
-  equals(other: Unit<D>, tolerance?: number): boolean;
+  equals(other: Unit<D>, tolerance?: Unit<D>): boolean;
 
   // Display
   toString(): string; // "value symbol", value in the displayed unit
@@ -194,14 +216,14 @@ The type-level dimension tracking:
 
 ```typescript
 type Dimensions<
-  Length, Mass, Time, Current, Temperature, Amount, Luminosity
+  Mass, Length, Time, Current, Temperature, Amount, Luminosity
 >
 ```
 
 ### Tagged Template
 
 ```typescript
-function units(strings: TemplateStringsArray): Unit<Dimensions>;
+function units(strings: TemplateStringsArray): Unit<any>;
 ```
 
 ## How It Works
@@ -209,11 +231,11 @@ function units(strings: TemplateStringsArray): Unit<Dimensions>;
 Each unit carries its dimensions at the type level:
 
 ```typescript
-meters(1); // Unit<Dimensions<1, 0, 0, ...>>  (length=1)
+meters(1); // Unit<Dimensions<0, 1, 0, ...>>  (length=1)
 seconds(1); // Unit<Dimensions<0, 0, 1, ...>>  (time=1)
 
 // meters / seconds:
-// Unit<Dimensions<1, 0, -1, ...>>  (length=1, time=-1 = velocity)
+// Unit<Dimensions<0, 1, -1, ...>>  (length=1, time=-1 = velocity)
 ```
 
 When you add or subtract, dimensions must match exactly. When you multiply or divide, dimensions combine:

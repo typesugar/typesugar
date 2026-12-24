@@ -102,26 +102,53 @@ typeAssert<Extends<"hello", string>>();
 typeAssert<Equal<ReturnType<typeof parse>, AST>>();
 ```
 
-### @testCases() — Parameterized Tests
+### testCases() — Parameterized Tests
 
-Expand one test function into multiple cases.
+Run one test function with several lists of arguments. Each list becomes its own `it()` test, with the values in its title.
 
 ```typescript
 import { testCases } from "@typesugar/testing";
 
-@testCases([
-  { input: "", expected: true },
-  { input: "hello", expected: false },
-  { input: "  ", expected: true },
-])
 function testIsBlank(input: string, expected: boolean) {
   expect(isBlank(input)).toBe(expected);
 }
 
-// Expands to:
-// it('testIsBlank (case #1: input="", expected=true)', ...)
-// it('testIsBlank (case #2: input="hello", expected=false)', ...)
-// it('testIsBlank (case #3: input=" ", expected=true)', ...)  (whitespace in the label is collapsed)
+testCases(testIsBlank, [
+  ["", true],
+  ["hello", false],
+  ["  ", true],
+]);
+
+// testIsBlank (case #1: input="", expected=true)
+// testIsBlank (case #2: input="hello", expected=false)
+// testIsBlank (case #3: input=" ", expected=true)      (whitespace in the title is collapsed)
+```
+
+TypeScript checks every value against its parameter. The test function can be `async`, and can be written in the call. The
+cases can come from a variable or a spread; their titles then show the values without the parameters' names. An empty list, or
+one with a hole in it, is an error.
+
+A test fails when it throws, or when it returns `false` or a promise of `false`. It also fails when it returns a generator or a
+function, because nothing would run that. Prefer an assertion, whose message says what went wrong.
+
+The tests use the `it` that the file imports, or else a global one (vitest with `globals: true`, or jest). Without the
+transformer they need the global one, and their titles have no parameter names. An `it` that is used only this way, such as
+`const it = base.extend({ … })`, is reported as unused: write `void it;` after it.
+
+`testCases(cases)` without the test function runs nothing. The transformer reports it as an error; without the transformer,
+nothing does. Don't call `testCases` in a hook such as `beforeAll` either: vitest ignores an `it` there.
+
+The decorator form takes each case as an object, matched to the parameters by name. TypeScript doesn't allow a decorator
+on a function, so plain `tsc` reports TS1206 for it.
+
+```typescript
+@testCases([
+  { input: "", expected: true },
+  { input: "hello", expected: false },
+])
+function testIsBlank(input: string, expected: boolean) {
+  expect(isBlank(input)).toBe(expected);
+}
 ```
 
 ### assertSnapshot() — Source-Capturing Snapshots
@@ -140,13 +167,12 @@ assertSnapshot(renderComponent(props), "dark mode");
 
 ### forAll() — Property-Based Testing
 
-Test properties with auto-generated values. Combine with `@derive(Arbitrary)` from `@typesugar/derive` to generate inputs for your own types.
+Test properties with auto-generated values. Derive `Arbitrary` to generate inputs for your own types.
 
 ```typescript
-import { forAll } from "@typesugar/testing";
-import { derive } from "@typesugar/derive";
+import { Arbitrary, forAll } from "@typesugar/testing";
 
-@derive(Arbitrary)
+/** @derive(Arbitrary) */
 interface User {
   name: string;
   age: number;
@@ -242,7 +268,8 @@ See the [`examples/`](https://github.com/typesugar/typesugar/tree/main/packages/
 
 ### Parameterized Testing
 
-- `@testCases(cases)` — Expand to multiple test cases
+- `testCases(test, cases)` — One `it()` test per list of arguments
+- `@testCases(cases)` — The same, as a decorator, with each case an object
 
 ### Property-Based Testing
 

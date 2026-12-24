@@ -82,6 +82,7 @@ import {
   TS9225,
 } from "@typesugar/core";
 import {
+  comprehensionBindSource,
   resolveDoNotationInstance,
   STD_FLATMAP,
   STD_PAR_COMBINE,
@@ -107,12 +108,12 @@ import {
   createMetadataJoin,
   createSequentialBinds,
   createTupleBindingPattern,
-  emitComprehensionResult,
   importSelfReceiver,
   bindTypeOf,
 } from "./comprehension-utils.js";
 import { extractParSteps, validateIndependence } from "./par-yield.js";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
+import { reportSuspensionsInCallbacks } from "./comprehension-suspensions.js";
 
 /**
  * Brands whose comprehensions can FILTER (`if (cond) {}` guards): the ones
@@ -148,31 +149,30 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
   name: "letYield",
   label: ["let", "seq"],
   continuationLabels: ["yield", "pure", "return"],
-  valueProducing: true,
   syntaxModule: "@typesugar/std/syntax/do",
   // Std's do instances are plain values; the expansion imports by name any it
   // calls (neverthrow case study F9: the side-effect import made
   // @typesugar/std a runtime dependency of every do-notation user).
   erasableSyntaxModule: true,
-  expand(
+  expandExpression(
     ctx: MacroContext,
     mainBlock: ts.LabeledStatement,
     continuation: ts.LabeledStatement | undefined
-  ): ts.Statement | ts.Statement[] {
-    const { factory, typeChecker } = ctx;
+  ): ts.Expression | undefined {
+    const { typeChecker } = ctx;
     const label = mainBlock.label.text;
 
     // The main block must be a Block
     if (!ts.isBlock(mainBlock.statement)) {
       ctx.reportError(mainBlock, `${label}: must be followed by a block { ... }`);
-      return mainBlock;
+      return undefined;
     }
 
     // Extract steps from the let/seq block
     const steps = extractSteps(ctx, mainBlock.statement, label);
     if (!steps || steps.length === 0) {
       ctx.reportError(mainBlock, `${label}: block must contain at least one binding or guard`);
-      return mainBlock;
+      return undefined;
     }
 
     // Must have at least one bind step (or parallel-group with binds)
@@ -182,7 +182,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         mainBlock,
         `${label}: block must contain at least one \`name << expression\` binding`
       );
-      return mainBlock;
+      return undefined;
     }
 
     // Infer the type constructor from the first bind step (possibly inside a
@@ -201,14 +201,15 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         mainBlock,
         `${label}: block must contain at least one \`name << expression\` binding`
       );
-      return mainBlock;
+      return undefined;
     }
-    let typeConstructorName = inferTypeConstructor(
-      firstBind.effect,
-      typeChecker,
-      ctx.sourceFile,
-      ctx
-    );
+    // A bind of a stored comprehension is typed as that comprehension's own bind.
+    const { source: bindSource, problem } = comprehensionBindSource(firstBind.effect, ctx.program);
+    if (problem) {
+      ctx.reportError(firstBind.effect, problem);
+      return undefined;
+    }
+    let typeConstructorName = inferTypeConstructor(bindSource, typeChecker, ctx.sourceFile, ctx);
 
     if (!typeConstructorName) {
       ctx.reportError(
@@ -216,7 +217,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         "Could not infer type constructor from expression. " +
           "Make sure the expression has a known type (Array, Promise, Option, etc.)"
       );
-      return mainBlock;
+      return undefined;
     }
 
     // PEP-052 Wave 3: instance resolution is scope-based — an instance
@@ -230,10 +231,10 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       typeConstructorName,
       undefined,
       firstBind.effect,
-      bindTypeOf(firstBind.effect, typeChecker)
+      bindTypeOf(bindSource, typeChecker)
     );
     // Two instances in scope: reported there; no fallback, no TS9225.
-    if (isAmbiguousDoNotationInstance(found)) return mainBlock;
+    if (isAmbiguousDoNotationInstance(found)) return undefined;
     // Found by type (a bind typed `Ok<…>` for `@impl FlatMap<Result>`): go
     // on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
@@ -255,7 +256,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
             : `Import a module exporting an @impl FlatMap<${typeConstructorName}> instance, or declare one in this file.`
         )
         .emit();
-      return mainBlock;
+      return undefined;
     }
 
     // Method names + emission style from the instance's @do-methods metadata.
@@ -272,7 +273,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
             `they are supported for Array, Iterable and AsyncIterable, not ${typeConstructorName}. ` +
             `Filter inside a bind instead (e.g. \`x << (cond ? some(v) : none)\`).`
         );
-        return mainBlock;
+        return undefined;
       }
     }
     if (doMeta.unrecognized?.length) {
@@ -297,7 +298,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
             `orElse= in its @do-methods, so \`<< expr || fallback\` / \`?? fallback\` is not supported ` +
             `for ${typeConstructorName}. Recover inside the bind instead (e.g. \`x << orElse(expr, () => fallback)\`).`
         );
-        return mainBlock;
+        return undefined;
       }
     }
     const methods: MethodNames = {
@@ -306,13 +307,23 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       orElse: doMeta.orElse ?? "orElse",
     };
 
+    const checked = (built: ts.Expression, result?: ts.Expression): ts.Expression | undefined =>
+      reportSuspensionsInCallbacks(ctx, built, {
+        label,
+        steps,
+        result,
+        doMeta,
+      })
+        ? undefined
+        : built;
+
     // Handle yield expression or implicit return
     let returnExpr: ts.Expression;
     if (continuation) {
       // `yield: { expr }` or `yield: expr` (e.g. `yield: ({ a, b })`).
       const extracted = extractReturnExpr(ctx, continuation.statement);
       if (!extracted) {
-        return mainBlock;
+        return undefined;
       }
       returnExpr = extracted;
     } else {
@@ -320,7 +331,7 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       const lastBind = [...steps].reverse().find((s): s is BindStep => s.kind === "bind");
       if (!lastBind) {
         ctx.reportError(mainBlock, "No bind step found for implicit return");
-        return mainBlock;
+        return undefined;
       }
 
       // The last bind's effect IS the result. Anything after it (a guard, a
@@ -333,13 +344,13 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
           `${label}: without a yield: block the result is the last \`name << expr\` binding, ` +
             `so nothing may follow it — add a yield: { ... } block.`
         );
-        return mainBlock;
+        return undefined;
       }
       const tail = applyOrElse(ctx, lastBind, methods, doMeta);
       const stepsWithoutLast = steps.slice(0, lastIdx);
       if (stepsWithoutLast.length === 0) {
         // Only one bind step — just return the expression directly
-        return emitComprehensionResult(factory, mainBlock, continuation, tail);
+        return checked(tail);
       }
       // The tail is already an effect: every bind before it must flatten.
       const chain = buildChain(
@@ -351,13 +362,13 @@ export const letYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
         doMeta,
         true
       );
-      return emitComprehensionResult(factory, mainBlock, continuation, chain);
+      return checked(chain);
     }
 
     // Build the chain
     const result = buildChain(ctx, steps, returnExpr, methods, typeConstructorName, doMeta);
 
-    return emitComprehensionResult(factory, mainBlock, continuation, result);
+    return checked(result, returnExpr);
   },
 });
 
@@ -394,10 +405,11 @@ function extractSteps(
       continue;
     }
 
-    // Nested parallel group: par: { ... } or all: { ... }
+    // Nested parallel group: par: { ... } or all: { ... }, under whatever
+    // name the file imports them (PEP-066 §6).
     if (ts.isLabeledStatement(stmt)) {
       const parLabel = stmt.label.text;
-      if (parLabel === "par" || parLabel === "all") {
+      if (ctx.labelBinding(parLabel)?.macro.name === "parYield") {
         if (!ts.isBlock(stmt.statement)) {
           ctx.reportError(stmt, `${parLabel}: must be followed by a block { ... }`);
           return undefined;

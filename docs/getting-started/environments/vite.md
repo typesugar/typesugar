@@ -47,7 +47,7 @@ typesugar({
   // Enable verbose logging for debugging
   verbose: false,
 
-  // Files to transform: globs (picomatch) or RegExps; default /\.[jt]sx?$/.
+  // Files to transform: globs (picomatch) or RegExps; default /\.[cm]?[jt]sx?$/.
   // Relative globs resolve against Vite's root.
   include: ["src/**/*.ts", "src/**/*.tsx"],
 
@@ -151,7 +151,8 @@ export default defineConfig({
 
 ## tsconfig.json
 
-Even with the Vite plugin, you should configure `tsconfig.json` for IDE support and type checking:
+Even with the Vite plugin, you should configure `tsconfig.json` for IDE support and type checking.
+On TypeScript 7, leave `plugins` out: [it can't run them](../troubleshooting.md#typescript-7).
 
 ```json
 {

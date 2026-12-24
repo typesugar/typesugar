@@ -17,6 +17,8 @@ import {
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
   packageNameOfFile,
+  cloneNodeDeep,
+  isProjectSource,
 } from "@typesugar/core";
 import {
   chooseExtensionMatch,
@@ -28,6 +30,28 @@ import {
 // ---------------------------------------------------------------------------
 // Import tracking
 // ---------------------------------------------------------------------------
+
+/**
+ * Is `symbol` (a name resolved at a call site) bound there only as a TYPE? A
+ * `type` import specifier, an `import type` declaration, or an alias chain
+ * through a type-only re-export (`export type { Pt } from "./ord.js"`) still
+ * resolves under value meaning (the checker reports TS1361 only under
+ * `--strict` checking of the output), but emits no binding: a body that uses
+ * `Pt` as a value there throws a ReferenceError (review 8). So does a name
+ * whose target has no value side at all. Decided on the alias declarations
+ * the checker resolves through (`isTypeOnlyImportOrExportDeclaration`), not
+ * by name.
+ */
+export function isTypeOnlyBinding(checker: ts.TypeChecker, symbol: ts.Symbol): boolean {
+  let current: ts.Symbol | undefined = symbol;
+  const seen = new Set<ts.Symbol>();
+  while (current && current.flags & ts.SymbolFlags.Alias && !seen.has(current)) {
+    seen.add(current);
+    if (current.declarations?.some((d) => ts.isTypeOnlyImportOrExportDeclaration(d))) return true;
+    current = checker.getImmediateAliasedSymbol(current);
+  }
+  return !!current && !(current.flags & ts.SymbolFlags.Value);
+}
 
 /** Get-or-create a Set for the given import declaration and add a value. */
 function trackMacroImport(
@@ -92,6 +116,24 @@ export function recordMacroImport(
 // ---------------------------------------------------------------------------
 
 /**
+ * Is `node` the name `parent` declares or selects (`const x`, `a.x`), not a
+ * reference? The name of `{ x }` and `export { x }` refers to `x` as well.
+ */
+function isNameOf(node: ts.Identifier, parent: ts.Node | undefined): boolean {
+  if (!parent || (parent as { name?: ts.Node }).name !== node) return false;
+  if (ts.isShorthandPropertyAssignment(parent)) return false;
+  return !(ts.isExportSpecifier(parent) && !parent.propertyName);
+}
+
+/** `Option` in `import O = Option.Some`, which refers to an import; not `import x = require("m")`. */
+function importEqualsRoot(stmt: ts.ImportEqualsDeclaration): string | undefined {
+  if (ts.isExternalModuleReference(stmt.moduleReference)) return undefined;
+  let root = stmt.moduleReference;
+  while (ts.isQualifiedName(root)) root = root.left;
+  return root.text;
+}
+
+/**
  * Collect the identifier texts still used as VALUE references in the
  * transformed (non-import) statements: skips type positions, property-access
  * names, and declaration names, but counts shorthand properties and
@@ -104,18 +146,17 @@ export function collectValueReferences(statements: readonly ts.Statement[]): Set
   const stack: Array<[ts.Node, ts.Node | undefined]> = [];
   for (const stmt of statements) {
     if (ts.isImportDeclaration(stmt)) continue;
-    if (ts.isImportEqualsDeclaration(stmt)) continue;
+    if (ts.isImportEqualsDeclaration(stmt)) {
+      const root = stmt.isTypeOnly ? undefined : importEqualsRoot(stmt);
+      if (root !== undefined) refs.add(root);
+      continue;
+    }
     stack.push([stmt, undefined]);
   }
   while (stack.length > 0) {
     const [node, parent] = stack.pop()!;
     if (ts.isIdentifier(node)) {
-      if (parent && (parent as { name?: ts.Node }).name === node) {
-        if (ts.isShorthandPropertyAssignment(parent)) refs.add(node.text);
-        else if (ts.isExportSpecifier(parent) && !parent.propertyName) refs.add(node.text);
-        continue;
-      }
-      refs.add(node.text);
+      if (!isNameOf(node, parent)) refs.add(node.text);
       continue;
     }
     if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) continue;
@@ -134,22 +175,29 @@ export function collectValueReferences(statements: readonly ts.Statement[]): Set
 
 /**
  * Collect every identifier text used in `statements` (imports excluded), in
- * value AND type positions. Deliberately over-inclusive -- only the name side
- * of `a.b` and `A.B` is skipped -- because it decides when an import is KEPT:
- * a false hit keeps an import, which is the pre-existing behaviour.
+ * value AND type positions. Deliberately over-inclusive -- only names that can
+ * never refer to an import are skipped: the name side of `a.b` and `A.B`, and
+ * a declaration's own name (a derive declares `const Clone` in the type's
+ * namespace) -- because it decides when an import is KEPT: a false hit keeps
+ * an import, which is the pre-existing behaviour.
  */
 function collectAllReferences(statements: readonly ts.Statement[]): Set<string> {
   const refs = new Set<string>();
   // Iterative, as collectValueReferences.
   const stack: Array<[ts.Node, ts.Node | undefined]> = [];
   for (const stmt of statements) {
-    if (ts.isImportDeclaration(stmt) || ts.isImportEqualsDeclaration(stmt)) continue;
+    if (ts.isImportDeclaration(stmt)) continue;
+    if (ts.isImportEqualsDeclaration(stmt)) {
+      const root = importEqualsRoot(stmt);
+      if (root !== undefined) refs.add(root);
+      continue;
+    }
     stack.push([stmt, undefined]);
   }
   while (stack.length > 0) {
     const [node, parent] = stack.pop()!;
     if (ts.isIdentifier(node)) {
-      if (parent && ts.isPropertyAccessExpression(parent) && parent.name === node) continue;
+      if (isNameOf(node, parent)) continue;
       if (parent && ts.isQualifiedName(parent) && parent.right === node) continue;
       refs.add(node.text);
       continue;
@@ -169,24 +217,6 @@ function originalSourceFile(node: ts.Node): ts.SourceFile | undefined {
 }
 
 /**
- * Remove or trim import declarations whose specifiers resolved to macros.
- *
- * A specifier is only removed when no value reference to its local name
- * survives in the transformed statements: an opted-out call (`"use no
- * typesugar"`, `// @ts-no-typesugar`), a value use (`const f = pipe`,
- * `export { pipe }`) or a call left unexpanded still needs the runtime
- * binding (deep-review core #11). Name-based, so a same-named shadowing local
- * also keeps the import -- a harmless false positive.
- *
- * In the same declaration, a NON-macro specifier is removed when the original
- * file used its name but the transformed statements no longer do, in any
- * position: every use was inside a macro call that expanded away (`Clone` in
- * `import { summon, Clone } from "typesugar"; summon<Clone<P>>()`). tsc and
- * esbuild would elide it anyway, except under `verbatimModuleSyntax`, where it
- * stayed in the emitted JS as a runtime import of the macro package. A
- * specifier the original file never used is left alone.
- */
-/**
  * A statement that prints nothing but `stmt`'s leading comments (copied as
  * synthetic comments; the printer drops an original node's comments with the
  * node). Comment text is copied verbatim, not generated.
@@ -204,6 +234,65 @@ export function commentPlaceholderFor(factory: ts.NodeFactory, stmt: ts.Statemen
     ts.addSyntheticLeadingComment(placeholder, range.kind, body, range.hasTrailingNewLine);
   }
   return placeholder;
+}
+
+/**
+ * Remove the named imports of labels (PEP-066 §6) from a file the transform
+ * changed: `import { let as doLet } from "@typesugar/std/syntax/do"` imports
+ * a label, which the transform consumed, not a value the output uses. A
+ * specifier the output still references as a value is kept. When every
+ * specifier of a declaration goes, it becomes a side-effect import of the
+ * same module (which `removeErasableSyntaxImports` may then remove), so
+ * whatever else the syntax module does at load time still happens.
+ *
+ * `labels` are the local names of the file's named label imports
+ * (`FileResolutionScope` label bindings with `via: "named"`); matched by
+ * name because the statements may come from a preprocessed copy of the file.
+ */
+export function removeLabelImports(
+  factory: ts.NodeFactory,
+  statements: ts.Statement[],
+  labels: ReadonlySet<string>
+): ts.Statement[] {
+  if (labels.size === 0) return statements;
+  let stillReferenced: Set<string> | undefined;
+  let changed = false;
+  const out = statements.map((stmt) => {
+    const clause = ts.isImportDeclaration(stmt) ? stmt.importClause : undefined;
+    const named = clause?.namedBindings;
+    if (!clause || clause.isTypeOnly || !named || !ts.isNamedImports(named)) return stmt;
+    if (!named.elements.some((e) => labels.has(e.name.text))) return stmt;
+    stillReferenced ??= collectValueReferences(statements);
+    const refs = stillReferenced;
+    const remaining = named.elements.filter(
+      (e) => e.isTypeOnly || !labels.has(e.name.text) || refs.has(e.name.text)
+    );
+    if (remaining.length === named.elements.length) return stmt;
+    changed = true;
+    const decl = stmt as ts.ImportDeclaration;
+    if (remaining.length === 0 && !clause.name) {
+      return factory.updateImportDeclaration(
+        decl,
+        decl.modifiers,
+        undefined,
+        decl.moduleSpecifier,
+        decl.attributes
+      );
+    }
+    return factory.updateImportDeclaration(
+      decl,
+      decl.modifiers,
+      factory.updateImportClause(
+        clause,
+        clause.isTypeOnly,
+        clause.name,
+        remaining.length > 0 ? factory.updateNamedImports(named, remaining) : undefined
+      ),
+      decl.moduleSpecifier,
+      decl.attributes
+    );
+  });
+  return changed ? out : statements;
 }
 
 /**
@@ -240,6 +329,80 @@ export function removeErasableSyntaxImports(
   return changed ? out : statements;
 }
 
+/** What an import declaration brings in that was used as a macro. */
+type MacroImportBindings = ReadonlySet<ts.ImportSpecifier | "namespace" | "default">;
+
+/**
+ * Does `decl`, which no value is imported by any more, still have to run the
+ * file it names? A project file that re-exports a package's macros (`export {
+ * comptime } from "typesugar"`) is part of the program, so its other statements
+ * run. One that exports a macro of the project's own is the compiler's, and is
+ * dropped: it may import TypeScript.
+ */
+export function runsReexportingFile(
+  typeChecker: ts.TypeChecker,
+  program: ts.Program,
+  decl: ts.ImportDeclaration,
+  macros: MacroImportBindings
+): boolean {
+  if (!isNodeInProgram(program, decl.moduleSpecifier)) return false;
+  const own = resolveModuleSpecifier(decl.getSourceFile().fileName);
+  const inProject = (file: ts.SourceFile): boolean => {
+    if (!isProjectSource(program, file)) return false;
+    const pkg = resolveModuleSpecifier(file.fileName);
+    return !pkg || pkg === own || !isMacroModuleSpecifier(pkg);
+  };
+  const module = typeChecker.getSymbolAtLocation(decl.moduleSpecifier);
+  if (!module?.getDeclarations()?.some((d) => ts.isSourceFile(d) && inProject(d))) return false;
+
+  const declaredInProject = (symbol: ts.Symbol | undefined): boolean => {
+    const target =
+      symbol && symbol.flags & ts.SymbolFlags.Alias ? typeChecker.getAliasedSymbol(symbol) : symbol;
+    return !!target?.getDeclarations()?.some((d) => inProject(d.getSourceFile()));
+  };
+  for (const used of macros) {
+    const name = used === "default" ? decl.importClause?.name : used === "namespace" || used.name;
+    if (typeof name === "object" && declaredInProject(typeChecker.getSymbolAtLocation(name))) {
+      return false;
+    }
+  }
+  const ownMacros = new Set<string>();
+  for (const m of globalRegistry.getAll()) {
+    if (!m.module || m.module === own) ownMacros.add(m.exportName ?? m.name);
+  }
+  return !typeChecker
+    .getExportsOfModule(module)
+    .some((s) => ownMacros.has(s.name) && declaredInProject(s));
+}
+
+/**
+ * Remove or trim import declarations whose specifiers resolved to macros.
+ *
+ * A specifier is only removed when no value reference to its local name
+ * survives in the transformed statements: an opted-out call (`"use no
+ * typesugar"`, `// @ts-no-typesugar`), a value use (`const f = pipe`,
+ * `export { pipe }`) or a call left unexpanded still needs the runtime
+ * binding (deep-review core #11). Name-based, so a same-named shadowing local
+ * also keeps the import -- a harmless false positive.
+ *
+ * In the same declaration, a NON-macro specifier is removed when the original
+ * file used its name but the transformed statements no longer do, in any
+ * position: every use was inside a macro call that expanded away (`Clone` in
+ * `import { summon, Clone } from "typesugar"; summon<Clone<P>>()`). tsc and
+ * esbuild would elide it anyway, except under `verbatimModuleSyntax`, where it
+ * stayed in the emitted JS as a runtime import of the macro package. A
+ * specifier the original file never used is left alone.
+ *
+ * `appliedTagNames` are the names JSDoc macro tags spelled (`@tailrec`,
+ * `@derive(Clone)`). A tag is a comment, so its names are in no reference
+ * walk, before or after: a specifier imported from a macro module goes when a
+ * tag used its name and nothing in the transformed statements does. A
+ * type-only one is left, since no JavaScript emit keeps it; so is one from the
+ * user's own module, whose import may be there for its side effects.
+ *
+ * When `stillRuns` says that the file of a trimmed import still runs, `import
+ * "./file"` stays, also beside an import of types, which TypeScript drops.
+ */
 export function cleanupMacroImports(
   factory: ts.NodeFactory,
   macroImportSpecifiers: Map<
@@ -247,12 +410,16 @@ export function cleanupMacroImports(
     Set<ts.ImportSpecifier | "namespace" | "default">
   >,
   statements: ts.Statement[],
-  verbose: boolean
+  verbose: boolean,
+  appliedTagNames: ReadonlySet<string> = new Set(),
+  stillRuns: (decl: ts.ImportDeclaration, macros: MacroImportBindings) => boolean = () => false
 ): ts.Statement[] {
-  if (macroImportSpecifiers.size === 0) return statements;
+  if (macroImportSpecifiers.size === 0 && appliedTagNames.size === 0) return statements;
 
   const stillReferenced = collectValueReferences(statements);
   let usedAfter: Set<string> | undefined;
+  const unusedAfter = (name: string): boolean =>
+    !(usedAfter ??= collectAllReferences(statements)).has(name);
   const usedBefore = new Map<ts.SourceFile, Set<string>>();
   /** True when the original file used `name` and the transformed code does not. */
   const consumedByExpansion = (decl: ts.ImportDeclaration, name: string): boolean => {
@@ -263,20 +430,14 @@ export function cleanupMacroImports(
       before = collectAllReferences(sf.statements);
       usedBefore.set(sf, before);
     }
-    if (!before.has(name)) return false;
-    usedAfter ??= collectAllReferences(statements);
-    return !usedAfter.has(name);
+    return before.has(name) && unusedAfter(name);
   };
+  const consumedByTag = (name: string): boolean => appliedTagNames.has(name) && unusedAfter(name);
+  const noMacroSpecifiers: ReadonlySet<ts.ImportSpecifier | "namespace" | "default"> = new Set();
   const result: ts.Statement[] = [];
 
   for (const stmt of statements) {
     if (!ts.isImportDeclaration(stmt)) {
-      result.push(stmt);
-      continue;
-    }
-
-    const tracked = macroImportSpecifiers.get(stmt);
-    if (!tracked) {
       result.push(stmt);
       continue;
     }
@@ -287,6 +448,15 @@ export function cleanupMacroImports(
       continue;
     }
 
+    const macroSpecifiers = macroImportSpecifiers.get(stmt);
+    const mayHoldTagNames =
+      appliedTagNames.size > 0 && !importClause.isTypeOnly && isMacroModuleImport(stmt);
+    if (!macroSpecifiers && !mayHoldTagNames) {
+      result.push(stmt);
+      continue;
+    }
+    const tracked = macroSpecifiers ?? noMacroSpecifiers;
+
     const hasDefaultImport = importClause.name !== undefined;
     const defaultIsMacro =
       tracked.has("default") && !stillReferenced.has(importClause.name?.text ?? "");
@@ -294,10 +464,15 @@ export function cleanupMacroImports(
 
     const namedBindings = importClause.namedBindings;
     let newNamedBindings: ts.NamedImportBindings | undefined;
+    let onlyTypesLeft = false;
 
     if (namedBindings) {
       if (ts.isNamespaceImport(namedBindings)) {
-        if (tracked.has("namespace") && !stillReferenced.has(namedBindings.name.text)) {
+        const name = namedBindings.name.text;
+        if (
+          (tracked.has("namespace") && !stillReferenced.has(name)) ||
+          (mayHoldTagNames && consumedByTag(name))
+        ) {
           newNamedBindings = undefined;
         } else {
           newNamedBindings = namedBindings;
@@ -306,17 +481,60 @@ export function cleanupMacroImports(
         const remainingSpecifiers = namedBindings.elements.filter((spec) =>
           tracked.has(spec)
             ? stillReferenced.has(spec.name.text)
-            : !consumedByExpansion(stmt, spec.name.text)
+            : !(macroSpecifiers && consumedByExpansion(stmt, spec.name.text)) &&
+              !(mayHoldTagNames && !spec.isTypeOnly && consumedByTag(spec.name.text))
         );
 
-        if (remainingSpecifiers.length === namedBindings.elements.length) {
+        const trimmed = remainingSpecifiers.length < namedBindings.elements.length;
+        // `import { type A }` still runs the module under `verbatimModuleSyntax`,
+        // which only the removed names asked for. `import type { A }` does not.
+        onlyTypesLeft =
+          !keepDefault &&
+          (trimmed || hasDefaultImport) &&
+          remainingSpecifiers.every((spec) => spec.isTypeOnly);
+        if (!trimmed && !onlyTypesLeft) {
           newNamedBindings = namedBindings;
         } else if (remainingSpecifiers.length > 0) {
-          newNamedBindings = factory.updateNamedImports(namedBindings, remainingSpecifiers);
+          newNamedBindings = factory.updateNamedImports(
+            namedBindings,
+            onlyTypesLeft
+              ? remainingSpecifiers.map((spec) =>
+                  factory.updateImportSpecifier(spec, false, spec.propertyName, spec.name)
+                )
+              : remainingSpecifiers
+          );
         } else {
           newNamedBindings = undefined;
         }
       }
+    }
+
+    const removed = keepDefault !== hasDefaultImport || newNamedBindings !== namedBindings;
+    const kept = [
+      ...(keepDefault ? [importClause.name!.text] : []),
+      ...(!newNamedBindings
+        ? []
+        : ts.isNamespaceImport(newNamedBindings)
+          ? [newNamedBindings.name.text]
+          : newNamedBindings.elements.map((e) => e.name.text)),
+    ];
+    if (removed && !kept.some((n) => stillReferenced.has(n)) && stillRuns(stmt, tracked)) {
+      if (kept.length === 0) {
+        const { modifiers, moduleSpecifier, attributes } = stmt;
+        result.push(
+          factory.updateImportDeclaration(stmt, modifiers, undefined, moduleSpecifier, attributes)
+        );
+        continue;
+      }
+      const specifier = (stmt.moduleSpecifier as ts.StringLiteral).text;
+      result.push(
+        factory.createImportDeclaration(
+          undefined,
+          undefined,
+          factory.createStringLiteral(specifier),
+          stmt.attributes && cloneNodeDeep(stmt.attributes)
+        )
+      );
     }
 
     if (!keepDefault && !newNamedBindings) {
@@ -336,7 +554,7 @@ export function cleanupMacroImports(
 
     const newImportClause = factory.updateImportClause(
       importClause,
-      importClause.isTypeOnly,
+      importClause.isTypeOnly || onlyTypesLeft,
       keepDefault ? importClause.name : undefined,
       newNamedBindings
     );
@@ -503,7 +721,9 @@ function bareNameLookup(name: string, kind: MacroDefinition["kind"]): MacroDefin
     case "type":
       return globalRegistry.getType(name);
     case "labeled-block":
-      return globalRegistry.getLabeledBlock(name);
+      // A label is never looked up by name: each file's imports decide what
+      // it means (PEP-066 §6, `globalResolutionScope.getLabelBinding`).
+      return undefined;
   }
 }
 
@@ -553,38 +773,111 @@ export function fallbackNameLookupWithImports(
 ): MacroDefinition | undefined {
   const imp = findImportForName(sourceFile, name);
   const importedName = imp?.importedName ?? name;
-
+  // Only the name it is imported by: `import { flow as pipe }` is `flow`. A
+  // default export has no name but the one the file gives it.
+  const candidates = [
+    ...candidatesFor(importedName, kind),
+    ...(importedName === "default" ? candidatesFor(name, kind) : []),
+  ];
   if (imp) {
-    const exact = globalRegistry.getByModuleExport(imp.module, importedName, kind);
-    if (exact && exact.kind === kind) return exact;
+    const found = macroImportedFrom(
+      sourceFile,
+      name,
+      kind,
+      { module: imp.module, name: importedName },
+      candidates,
+      declaringModules
+    );
+    if (found !== undefined) return found ?? undefined;
   }
-
-  const candidates = [...candidatesFor(importedName, kind)];
-  if (importedName !== name) {
-    for (const m of candidatesFor(name, kind)) if (!candidates.includes(m)) candidates.push(m);
-  }
-
-  if (imp) {
-    const scoped = candidates.filter((m) => m.module !== undefined);
-    const sameModule = scoped.find((m) => m.module === imp.module);
-    if (sameModule) return sameModule;
-    const family = scoped.filter((m) => moduleMatchesMacro(imp.module, m.module!));
-    if (family.length === 1) return family[0];
-    if (family.length > 1) {
-      const declared = family.filter((m) => declaringModules.includes(m.module!));
-      if (declared.length === 1) return declared[0];
-      warnAmbiguous(
-        sourceFile,
-        name,
-        kind,
-        family,
-        `the import from "${imp.module}" does not say which`
-      );
-      return undefined;
-    }
-  }
-
   return candidates.find((m) => m.module === undefined);
+}
+
+/**
+ * The macro that `export` (a name some module exports) means: steps 1 to 3 of
+ * {@link fallbackNameLookupWithImports}. `null` when several modules' macros
+ * fit and nothing says which (with a warning), undefined when none does.
+ */
+function macroImportedFrom(
+  sourceFile: ts.SourceFile,
+  name: string,
+  kind: MacroDefinition["kind"],
+  from: ModuleExport,
+  candidates: readonly MacroDefinition[],
+  declaringModules: readonly string[]
+): MacroDefinition | null | undefined {
+  const exact = globalRegistry.getByModuleExport(from.module, from.name, kind);
+  if (exact && exact.kind === kind) return exact;
+  const scoped = candidates.filter((m) => m.module !== undefined);
+  const sameModule = scoped.find((m) => m.module === from.module);
+  if (sameModule) return sameModule;
+  const family = scoped.filter((m) => moduleMatchesMacro(from.module, m.module!));
+  if (family.length <= 1) return family[0];
+  const declared = family.filter((m) => declaringModules.includes(m.module!));
+  if (declared.length === 1) return declared[0];
+  const why = `the import from "${from.module}" does not say which`;
+  warnAmbiguous(sourceFile, name, kind, family, why);
+  return null;
+}
+
+/** Is `symbol` the binding of `import { x as y }`, whose name `y` says nothing about what it is? */
+function isRenamedImport(symbol: ts.Symbol): boolean {
+  return !!symbol
+    .getDeclarations()
+    ?.some(
+      (d) =>
+        ts.isImportSpecifier(d) &&
+        d.propertyName &&
+        d.propertyName.text !== "default" &&
+        d.propertyName.text !== d.name.text
+    );
+}
+
+/** A name as a module exports it. */
+interface ModuleExport {
+  module: string;
+  name: string;
+}
+
+/**
+ * What `symbol`, used in `sourceFile`, is exported as by the packages it comes
+ * through, nearest first: `T.summon` with `import * as T from "typesugar"` is
+ * `typesugar`'s `summon`, and so is a `summon` imported from a project file
+ * that says `export { summon } from "typesugar"`. Follows the checker's
+ * aliases one at a time.
+ *
+ * Exports only: a method is not one, whatever its name and wherever it is
+ * declared. And only other packages': a package's own function that shares a
+ * macro's name, reached by a relative import, is that function.
+ */
+function packageExportsOf(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol
+): ModuleExport[] {
+  const own = resolveModuleSpecifier(sourceFile.fileName);
+  const out: ModuleExport[] = [];
+  const seen = new Set<ts.Symbol>();
+  for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
+    seen.add(s);
+    for (const decl of s.getDeclarations() ?? []) {
+      if (!isModuleExport(decl)) continue;
+      const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
+      if (module && module !== own) out.push({ module, name: s.name });
+    }
+    s = s.flags & ts.SymbolFlags.Alias ? typeChecker.getImmediateAliasedSymbol(s) : undefined;
+  }
+  return out;
+}
+
+/** `export { x }`, `export { x } from "…"`, or a function or variable at a file's top level. */
+function isModuleExport(decl: ts.Declaration): boolean {
+  if (ts.isExportSpecifier(decl)) return true;
+  const statement = ts.isVariableDeclaration(decl) ? decl.parent.parent : decl;
+  return (
+    (ts.isFunctionDeclaration(statement) || ts.isVariableStatement(statement)) &&
+    ts.isSourceFile(statement.parent)
+  );
 }
 
 /** Does `sourceFile` import `mod` (or a subpath of it)? `wildcard` also accepts {@link moduleMatchesMacro}. */
@@ -679,6 +972,13 @@ export function isMacroModuleSpecifier(spec: string): boolean {
   return macroModulesCache.modules.has(spec);
 }
 
+/** Does this declaration import typesugar, or a module that provides macros? */
+export function isMacroModuleImport(decl: ts.ImportDeclaration): boolean {
+  if (!ts.isStringLiteral(decl.moduleSpecifier)) return false;
+  const spec = decl.moduleSpecifier.text;
+  return spec.startsWith("typesugar/") || isMacroModuleSpecifier(spec);
+}
+
 function modulesOf(all: readonly MacroDefinition[] = globalRegistry.getAll()): Set<string> {
   const modules = new Set<string>();
   for (const m of all) if (m.module) modules.add(m.module);
@@ -716,7 +1016,11 @@ export function resolveSymbolToMacro(
 
   const declarations = resolved.getDeclarations();
   if (!declarations || declarations.length === 0) {
-    return fallbackNameLookupWithImports(sourceFile, macroName, kind);
+    // Under `moduleResolution: node10` typesugar's own re-exports lead nowhere.
+    return (
+      fallbackNameLookupWithImports(sourceFile, macroName, kind) ??
+      macroReexportedAs(typeChecker, sourceFile, symbol, macroName, kind, [])
+    );
   }
 
   // Track whether we found any declaration resolving to a recognized
@@ -742,7 +1046,7 @@ export function resolveSymbolToMacro(
       if (macro && macro.kind === kind) {
         return macro;
       }
-      if (exportName !== macroName) {
+      if (exportName !== macroName && !isRenamedImport(symbol)) {
         const macroByName = globalRegistry.getByModuleExport(moduleSpecifier, macroName, kind);
         if (macroByName && macroByName.kind === kind) {
           return macroByName;
@@ -780,49 +1084,53 @@ export function resolveSymbolToMacro(
     if (byOriginalName) return byOriginalName;
   }
 
+  return macroReexportedAs(typeChecker, sourceFile, symbol, macroName, kind, declaringModules);
+}
+
+/**
+ * The macro of a name no import of this file binds to a package: it is reached
+ * through a namespace (`T.summon`) or a project file that re-exports it, and
+ * means what importing it from the package that exports it means.
+ *
+ * `declaringModules` is where the checker says it is declared. A package that
+ * declares neither the macro nor typesugar's stubs has a function of its own
+ * under that name (`@typesugar/fp`'s `pipe`), which stays a call.
+ */
+function macroReexportedAs(
+  typeChecker: ts.TypeChecker,
+  sourceFile: ts.SourceFile,
+  symbol: ts.Symbol,
+  macroName: string,
+  kind: MacroDefinition["kind"],
+  declaringModules: readonly string[]
+): MacroDefinition | undefined {
+  const declaredFor = (m: MacroDefinition): boolean =>
+    declaringModules.length === 0 ||
+    declaringModules.some((d) => d === m.module || STUB_PACKAGES.has(d));
+  for (const from of packageExportsOf(typeChecker, sourceFile, symbol)) {
+    const candidates = candidatesFor(from.name, kind).filter(declaredFor);
+    const found = macroImportedFrom(
+      sourceFile,
+      macroName,
+      kind,
+      from,
+      candidates,
+      declaringModules
+    );
+    if (found !== undefined) return found ?? undefined;
+  }
   return undefined;
 }
 
 /**
- * Does `node` name the user's OWN implementation — a function, class or
- * initialized variable declared in a source file of the program, reached
- * without an import? Such a name is never a macro, so a caller must not
- * fall back to a bare-name registry lookup for it: a local
- * `function reflect(t) {…}` used as `@reflect` is the user's decorator, not
- * the `reflect` macro (arch review 2026-11 B2).
- *
- * Ambient declarations (`declare function derive(…)`, a `.d.ts`) are NOT
- * implementations: they are how a file types a macro name it doesn't import,
- * so they keep the fallback. A synthetic node, or one outside the program's
- * own copy of the file, is outside the checker's contract (CLAUDE.md) and
- * answers false.
+ * The packages that declare the functions typesugar's own macros are called by
+ * (`@typesugar/testing` declares its own `staticAssert` and `typeInfo`).
  */
-export function isLocalImplementationName(
-  typeChecker: ts.TypeChecker,
-  program: ts.Program,
-  node: ts.Node
-): boolean {
-  if (isSyntheticNode(node) || !isNodeInProgram(program, node)) return false;
-  let symbol: ts.Symbol | undefined;
-  try {
-    symbol = typeChecker.getSymbolAtLocation(node);
-  } catch {
-    return false;
-  }
-  if (!symbol || symbol.flags & ts.SymbolFlags.Alias) return false;
-  const declarations = symbol.getDeclarations();
-  if (!declarations || declarations.length === 0) return false;
-  return declarations.some((decl) => {
-    if (decl.getSourceFile().isDeclarationFile) return false;
-    if (ts.getCombinedModifierFlags(decl as ts.Declaration) & ts.ModifierFlags.Ambient)
-      return false;
-    return (
-      (ts.isFunctionDeclaration(decl) && decl.body !== undefined) ||
-      ts.isClassDeclaration(decl) ||
-      (ts.isVariableDeclaration(decl) && decl.initializer !== undefined)
-    );
-  });
-}
+const STUB_PACKAGES: ReadonlySet<string> = new Set([
+  "typesugar",
+  "@typesugar/macros",
+  "@typesugar/testing",
+]);
 
 /**
  * Per program, per SourceFile: is the file the program's own copy? Keyed by

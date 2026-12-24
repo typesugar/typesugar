@@ -188,7 +188,7 @@ Source: `packages/macros/src/typeclass.ts`, `packages/macros/src/specialize.ts`,
 
 **Key functions:**
 - `inlineMethod(ctx, method, callArgs)` — inlines a method body
-- `registerInstanceMethodsFromAST(dictName, brand, methods)` — AST-based registration used by `@impl`/`@instance` (the string-source `registerInstanceMethods` was removed in PEP-053)
+- `registerInstanceMethodsFromAST(program, declaration, brand, methods)` — caches the methods read from an instance's declaration (`@impl` and `tryExtractInstanceFromSource` call it); not for an instance that is reassigned or has a method replaced
 - `findInstance(typeclassName, typeName)` — looks up a registered instance
 - `getTypeclass(name)` — retrieves typeclass metadata
 - `extractMetaFromTypeChecker(ctx, typeName)` — Mirror-style metadata for auto-derivation
@@ -275,6 +275,8 @@ yield: ({ user, config })
 ```
 
 `let:` syntax: `x << expr` (bind), `x << expr || fallback`, `_ << expr` (discard), `x = expr` (pure map), `if (cond) {}` (guard).
+
+A comprehension is a value: it can be assigned, returned, or used inside an expression (`f(let: { … } yield: { … })`). A labeled block macro gets the same by defining `expandExpression` (`docs/writing-macros/labeled-block-macros.md`).
 
 `par:` restrictions: no guards, no fallbacks, bindings must be independent.
 

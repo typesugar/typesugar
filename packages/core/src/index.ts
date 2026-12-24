@@ -6,6 +6,18 @@
  * - Runtime safety primitives (invariant, unreachable, debugOnly)
  */
 
+// First: it checks which TypeScript this package got, and the modules after it
+// use the compiler API while they load. Every host also checks the TypeScript
+// it is given.
+export {
+  assertSupportedTypeScript,
+  assertProgramOfSupportedTypeScript,
+  getUnsupportedTypeScriptReason,
+  UnsupportedTypeScriptError,
+  SUPPORTED_TYPESCRIPT_RANGE,
+  TYPESCRIPT_SUPPORT_URL,
+} from "./typescript-version.js";
+
 export * from "./types.js";
 export * from "./registry.js";
 export * from "./context.js";
@@ -64,16 +76,9 @@ export {
 
 // Diagnostics System
 export * from "./diagnostics.js";
-
-// TypeScript-major guard (PEP-060 item 1): every host calls this once before
-// its first compiler-API access, so TypeScript 7 fails with one clear message.
-export {
-  assertSupportedTypeScript,
-  getUnsupportedTypeScriptReason,
-  UnsupportedTypeScriptError,
-  SUPPORTED_TYPESCRIPT_RANGE,
-  TYPESCRIPT_SUPPORT_URL,
-} from "./typescript-version.js";
+export * from "./diagnostic-data.js";
+export * from "./import-fixes.js";
+export * from "./project-source.js";
 
 // Resolution Scope Tracking
 export {
@@ -89,6 +94,25 @@ export {
   resolveMarkerTypeclass,
   type UnresolvedSyntaxMarker,
 } from "./resolution-scope.js";
+
+// Labels a file imports (PEP-066 §6)
+export {
+  computeFileLabelScope,
+  type LabelBinding,
+  type LabelScopeProblem,
+  type ImportSpan,
+  importSpanOf,
+  type FileLabelScope,
+} from "./label-scope.js";
+export { labelsOfMacro } from "./types.js";
+export {
+  labelValueTag,
+  isLabelValueTag,
+  mayContainLabelValueTag,
+  startsWithLabelValueTag,
+  isLabelValueWrapper,
+  enclosingFunction,
+} from "./label-value.js";
 
 // Syntax Marker Fallback (PEP-052 Wave 6)
 // `clearSyntaxMarkerFallbackRegistry` is deliberately NOT re-exported here:
@@ -116,6 +140,7 @@ export {
   isDeclaredOnlyInDefaultLib,
   packageNameOfSourceFile,
   registerProgramHost,
+  resolveModuleFileName,
   resolveModuleInProgram,
   unresolvedImportRef,
   packageNameOfSpecifier,
@@ -188,12 +213,33 @@ export {
 
 export { getOrCreateWeak } from "./weak-cache.js";
 
+// What the checker knows and its public API doesn't tell (PEP-072)
+export {
+  arrayTypeOf,
+  booleanLiteralValue,
+  isComputedReadonly,
+  isErrorType,
+  isMissingMarker,
+  isShortCircuitUndefined,
+  mappedTypeConstraint,
+  mappedTypeKeys,
+  symbolOfPrintedName,
+} from "./checker-internals.js";
+
+// Files macros read during expansion (PEP-067 Wave 1)
+export { tagParts, type TagParts } from "./member-tag.js";
+export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
+export { hashFileOnDisk, settledFileStamp } from "./file-hash.js";
+export { isWithinDirectory, projectRoots } from "./project-roots.js";
+
 // AST Utilities
 export {
   hasExportModifier,
   stripDecorator,
   isSyntheticNode,
   hasSourceText,
+  ownTestFunctionInScope,
+  isStrayDecoratorCall,
   stripPositions,
   stripCommentsDeep,
   cloneWithoutPositions,
@@ -214,18 +260,93 @@ export {
   isRemoveExpression,
   getRemoveComment,
   isJSDocTagAtLineStart,
+  jsDocTagPosition,
+  tagsOfEarlierComments,
   deriveTagNames,
   parseDeriveList,
-  opaqueTypesAsUnderlying,
-  opaqueTypesAsUnderlyingServed,
-  type ServedText,
   type JsValueContext,
 } from "./ast-utils.js";
 export {
   isJSDocDeriveActive,
   appliedDeriveTagNames,
+  deriveNamesOf,
   fileImportsModule,
 } from "./derive-activation.js";
+export { decoratorMacro, isDeriveName, type DecoratorMacro } from "./decorator-macro.js";
+export { isImportUsedByJSDocTag, jsDocTagSpelledNames } from "./jsdoc-tag-imports.js";
+
+// The literal arguments of a JSDoc macro tag
+export {
+  isJSDocTagWithoutList,
+  isJSDocTagDecorator,
+  readJSDocTagArguments,
+  type JSDocTagArguments,
+} from "./jsdoc-tag-args.js";
+
+// JSDoc tags left behind by an attribute macro
+export { hasJsDocTag, withJsDocTag, withJsDocTags } from "./jsdoc-tags.js";
+
+// What an assignment, `++` or loop header writes to
+export {
+  assignmentTargets,
+  isConstVariable,
+  isOwnTarget,
+  isStructuredClone,
+} from "./assignment-targets.js";
+
+// The labeled statements of a function body, at any depth
+export { labeledStatementsIn } from "./labeled-statements.js";
+
+// Checks that read a whole file, registered by a package's ./macros entry
+export { registerFileCheck, runFileChecks, type FileCheck } from "./file-checks.js";
+export {
+  UNUSED_EXPECT_ERROR,
+  acceptsError,
+  commentDirectives,
+  isUnchecked,
+  parseAsWritten,
+  directiveAbove,
+  lineCoveredBy,
+  usedDirectivesIn,
+  withoutUsedDirectives,
+  type CommentDirective,
+} from "./expected-errors.js";
+
+// Uses of a package's exports in a file, by identity
+export { ImportedUses } from "./imported-uses.js";
+
+// Is a type a `Refined` type (@typesugar/type-system)?
+export { excludesRefined, isFrozenType, refinedBrandOf } from "./refined-brand.js";
+
+// What the contracts prover did, for `typesugar check --contracts-report`
+export {
+  recordContractCondition,
+  recordUncheckedRoute,
+  recordContractCall,
+  countContractCalls,
+  contractsReportFor,
+  type ContractsReport,
+  type ContractConditionRecord,
+  type ContractCallRecord,
+  type CallSiteCounts,
+  type PublishedRequires,
+  type UncheckedRouteRecord,
+  type TrustedFact,
+  type ReportSite,
+  trustedCallee,
+  type TrustedCallee,
+} from "./contracts-report.js";
+
+// Facts one file is expanded with from another, for a host that keeps output
+export {
+  followCrossFileFacts,
+  canUseCrossFileFacts,
+  startCrossFileReads,
+  recordCrossFileRead,
+  recordExpanded,
+  crossFileReadsOf,
+  type CrossFileReads,
+} from "./cross-file-facts.js";
 
 // Receiver vs. an extension function's first parameter (transformer + suppression)
 export {
@@ -236,6 +357,7 @@ export {
 } from "./extension-receiver.js";
 export {
   packageNameOfFile,
+  packageOfSpecifier,
   clearPackageIdentityCache,
   declaredExportOf,
 } from "./package-identity.js";
@@ -308,6 +430,10 @@ export {
   getTypeRewriteForDeclaration,
   getTypeRewriteForSymbol,
   getTypeRewriteForType,
+  getMemberRewrites,
+  getTypeRewritesWithin,
+  getTypeRewriteDeclarations,
+  forEachTypeWithin,
   getModuleExportSymbols,
   hasTypeRewriteProviders,
   type TypeRewriteProvider,
@@ -328,6 +454,49 @@ export {
   relativeImportStyleOf,
   type RelativeImportStyle,
 } from "./portable-type-node.js";
+
+// Can a name in a type node be written at a place in a file?
+export { isTypeNodeNameableAt, canonicalSymbol, leftmostIdentifier } from "./type-node-scope.js";
+
+// The type a JSDoc tag names, without its description
+export { typeInTag, type TagType } from "./tag-type.js";
+
+// What an @opaque type's declarations say about its representation: its
+// members, what `value` reads, which constructors return their argument
+export {
+  OPAQUE_IDENTITY_TAG,
+  onlyValueOf,
+  returnsItsParameter,
+  valueAccessorOf,
+  withoutCasts,
+} from "./representation.js";
+export {
+  askMember,
+  hasMember,
+  isOwnSourceFile,
+  programWithInsertions,
+  type HasMember,
+  type Insertions,
+  type ValueAccessor,
+} from "./representation-probe.js";
+
+// Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
+// text the type check and the declarations are made from (PEP-060 item 3 W2)
+export {
+  eraseTo,
+  eraseTagName,
+  isErased,
+  erasedValueOf,
+  skipErasures,
+  parenthesizedErasure,
+  exponentBase,
+  withKeptForms,
+  writtenFormOf,
+  findErasedReads,
+  type CheckedTree,
+  type ErasedReads,
+  type KeptImport,
+} from "./erased-expression.js";
 
 // Performance profiling (moved from @typesugar/transformer in PEP-056 Wave 3 --
 // shared by both the CLI/legacy pipeline and transformer-core, not just one)

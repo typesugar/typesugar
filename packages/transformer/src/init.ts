@@ -8,7 +8,22 @@ import * as ts from "typescript";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
+import MagicString from "magic-string";
+import { TYPESCRIPT_SUPPORT_URL } from "@typesugar/core";
 import { findAiDir, scaffoldAiContext } from "./ai-context.js";
+import {
+  findConfigProperty,
+  findExportedConfig,
+  parseConfigFile,
+  unwrapConfig,
+} from "./config-object.js";
+import {
+  cannotRunPlugins,
+  chosenTypeScript,
+  tsPatchScripts,
+  type ProjectTypeScript,
+} from "./project-packages.js";
+import { readTsConfigPlugins } from "./tsconfig-utils.js";
 
 interface PackageJson {
   name?: string;
@@ -20,7 +35,8 @@ interface PackageJson {
 interface DetectedStack {
   packageManager: "npm" | "pnpm" | "yarn" | "bun";
   bundler: "vite" | "webpack" | "esbuild" | "rollup" | "next" | "none";
-  hasTypeScript: boolean;
+  /** The TypeScript that the project chose, if it did. */
+  typescript?: ProjectTypeScript;
   hasTsConfig: boolean;
   hasTsPatch: boolean;
   configFile?: string;
@@ -161,7 +177,49 @@ async function select<T extends string>(
   return options[0].value;
 }
 
-function detectStack(cwd: string): DetectedStack {
+/**
+ * The config files each bundler looks for, in its own order: the first one
+ * that exists is the one it loads. esbuild has none.
+ */
+const CONFIG_FILES: Record<string, { names: string[]; extensions: string[] }> = {
+  next: { names: ["next.config"], extensions: ["js", "mjs", "ts", "mts"] },
+  vite: { names: ["vite.config"], extensions: ["js", "mjs", "ts", "cjs", "mts", "cts"] },
+  webpack: {
+    names: ["webpack.config", ".webpack/webpack.config", ".webpack/webpackfile"],
+    extensions: ["js", "mjs", "cjs", "ts", "cts", "mts"],
+  },
+  rollup: { names: ["rollup.config"], extensions: ["mjs", "cjs", "ts", "js"] },
+};
+
+function findBundlerConfig(cwd: string, bundler: string): string | undefined {
+  const { names, extensions } = CONFIG_FILES[bundler] ?? { names: [], extensions: [] };
+  return names
+    .flatMap((name) => extensions.map((extension) => `${name}.${extension}`))
+    .find((file) => fs.existsSync(path.join(cwd, file)));
+}
+
+/** The config files in `cwd` a build can load the plugin from, tsup's too. */
+export function findBuildConfigs(cwd: string): string[] {
+  return [
+    ...Object.keys(CONFIG_FILES).map((bundler) => findBundlerConfig(cwd, bundler)),
+    findConfig(cwd, "tsup.config"),
+  ].filter((file) => file !== undefined);
+}
+
+/** The config file `name`, in any form TypeScript or JavaScript allows. */
+export function findConfig(cwd: string, name: string): string | undefined {
+  return ["ts", "mts", "cts", "js", "mjs", "cjs"]
+    .map((extension) => `${name}.${extension}`)
+    .find((file) => fs.existsSync(path.join(cwd, file)));
+}
+
+/** Does `file`, a build config or script in `cwd`, load the typesugar plugin? */
+export function loadsTypesugarPlugin(cwd: string, file: string): boolean {
+  const text = fs.readFileSync(path.join(cwd, file), "utf-8");
+  return importsTypesugarPlugin(parseConfigFile(file, text));
+}
+
+export function detectStack(cwd: string): DetectedStack {
   const pkgPath = path.join(cwd, "package.json");
   const pkg: PackageJson = fs.existsSync(pkgPath)
     ? JSON.parse(fs.readFileSync(pkgPath, "utf-8"))
@@ -174,54 +232,20 @@ function detectStack(cwd: string): DetectedStack {
     packageManager = "pnpm";
   } else if (fs.existsSync(path.join(cwd, "yarn.lock"))) {
     packageManager = "yarn";
-  } else if (fs.existsSync(path.join(cwd, "bun.lockb"))) {
+  } else if (["bun.lock", "bun.lockb"].some((file) => fs.existsSync(path.join(cwd, file)))) {
     packageManager = "bun";
   }
 
-  let bundler: DetectedStack["bundler"] = "none";
-  let configFile: string | undefined;
-
-  if (allDeps["next"]) {
-    bundler = "next";
-    if (fs.existsSync(path.join(cwd, "next.config.ts"))) {
-      configFile = "next.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "next.config.mjs"))) {
-      configFile = "next.config.mjs";
-    } else if (fs.existsSync(path.join(cwd, "next.config.js"))) {
-      configFile = "next.config.js";
-    }
-  } else if (allDeps["vite"]) {
-    bundler = "vite";
-    if (fs.existsSync(path.join(cwd, "vite.config.ts"))) {
-      configFile = "vite.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "vite.config.js"))) {
-      configFile = "vite.config.js";
-    }
-  } else if (allDeps["webpack"]) {
-    bundler = "webpack";
-    if (fs.existsSync(path.join(cwd, "webpack.config.ts"))) {
-      configFile = "webpack.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "webpack.config.js"))) {
-      configFile = "webpack.config.js";
-    }
-  } else if (allDeps["esbuild"]) {
-    bundler = "esbuild";
-  } else if (allDeps["rollup"]) {
-    bundler = "rollup";
-    if (fs.existsSync(path.join(cwd, "rollup.config.ts"))) {
-      configFile = "rollup.config.ts";
-    } else if (fs.existsSync(path.join(cwd, "rollup.config.js"))) {
-      configFile = "rollup.config.js";
-    }
-  }
+  const bundlers = ["next", "vite", "webpack", "esbuild", "rollup"] as const;
+  const bundler = bundlers.find((name) => allDeps[name]) ?? "none";
 
   return {
     packageManager,
     bundler,
-    hasTypeScript: "typescript" in allDeps,
+    typescript: chosenTypeScript(cwd),
     hasTsConfig: fs.existsSync(path.join(cwd, "tsconfig.json")),
     hasTsPatch: "ts-patch" in allDeps,
-    configFile,
+    configFile: findBundlerConfig(cwd, bundler),
   };
 }
 
@@ -277,7 +301,17 @@ function getInstallCommand(
   }
 }
 
-export function patchTsConfig(cwd: string): boolean {
+/** The editor's plugin and ts-patch's. */
+const TSCONFIG_PLUGINS = [
+  { name: LANGUAGE_SERVICE_PLUGIN_NAME },
+  { transform: "@typesugar/transformer", type: "program" },
+];
+
+/**
+ * Write a tsconfig.json, or add typesugar's plugins to the one there. Without
+ * `withPlugins`, for a project whose TypeScript can't run them, neither gets any.
+ */
+export function patchTsConfig(cwd: string, withPlugins = true): boolean {
   const tsconfigPath = path.join(cwd, "tsconfig.json");
 
   if (!fs.existsSync(tsconfigPath)) {
@@ -292,10 +326,7 @@ export function patchTsConfig(cwd: string): boolean {
         declaration: true,
         outDir: "./dist",
         rootDir: "./src",
-        plugins: [
-          { name: LANGUAGE_SERVICE_PLUGIN_NAME },
-          { transform: "@typesugar/transformer", type: "program" },
-        ],
+        ...(withPlugins && { plugins: TSCONFIG_PLUGINS }),
       },
       include: ["src/**/*"],
     };
@@ -303,6 +334,8 @@ export function patchTsConfig(cwd: string): boolean {
     fs.writeFileSync(tsconfigPath, JSON.stringify(defaultTsConfig, null, 2));
     return true;
   }
+
+  if (!withPlugins) return true;
 
   try {
     const content = fs.readFileSync(tsconfigPath, "utf-8");
@@ -337,11 +370,11 @@ export function patchTsConfig(cwd: string): boolean {
     const hasTransformer = plugins.some((p) => p.transform === "@typesugar/transformer");
 
     if (!hasLanguageService) {
-      plugins.unshift({ name: LANGUAGE_SERVICE_PLUGIN_NAME });
+      plugins.unshift(TSCONFIG_PLUGINS[0]);
     }
 
     if (!hasTransformer) {
-      plugins.push({ transform: "@typesugar/transformer", type: "program" });
+      plugins.push(TSCONFIG_PLUGINS[1]);
     }
 
     fs.writeFileSync(tsconfigPath, JSON.stringify(tsconfig, null, 2));
@@ -351,28 +384,48 @@ export function patchTsConfig(cwd: string): boolean {
   }
 }
 
+const PATCH_COMMAND = "ts-patch install -s";
+
 function patchPackageJson(cwd: string): boolean {
+  return editPackageJson(cwd, (pkg) => {
+    const prepare = pkg.scripts?.prepare;
+    if (prepare?.includes("ts-patch")) return;
+    pkg.scripts = {
+      ...pkg.scripts,
+      prepare: prepare ? `${PATCH_COMMAND} && ${prepare}` : PATCH_COMMAND,
+    };
+  });
+}
+
+/**
+ * Take out of the `prepare` script what `patchPackageJson` put there, in a project that has moved
+ * to TypeScript 7: ts-patch crashes on it, and with it every install. False if nothing was taken
+ * out: there was nothing, or package.json can't be written.
+ */
+function dropTsPatch(cwd: string): boolean {
+  if ((chosenTypeScript(cwd)?.major ?? 6) <= 6) return false;
+  let removed = false;
+  const saved = editPackageJson(cwd, (pkg) => {
+    const [first, ...rest] = pkg.scripts?.prepare?.split(" && ") ?? [];
+    if (first !== PATCH_COMMAND) return;
+    removed = true;
+    const { prepare: _, ...others } = pkg.scripts!;
+    pkg.scripts = rest.length > 0 ? { ...pkg.scripts, prepare: rest.join(" && ") } : others;
+  });
+  if (!removed || !saved) return false;
+  success('Removed ts-patch from the "prepare" script: it crashes on TypeScript 7');
+  return true;
+}
+
+function editPackageJson(cwd: string, edit: (pkg: PackageJson) => void): boolean {
   const pkgPath = path.join(cwd, "package.json");
-
-  if (!fs.existsSync(pkgPath)) {
-    return false;
-  }
-
   try {
-    const content = fs.readFileSync(pkgPath, "utf-8");
-    const pkg = JSON.parse(content);
-
-    if (!pkg.scripts) {
-      pkg.scripts = {};
+    const before = fs.readFileSync(pkgPath, "utf-8");
+    const pkg = JSON.parse(before) as PackageJson;
+    edit(pkg);
+    if (JSON.stringify(pkg) !== JSON.stringify(JSON.parse(before))) {
+      fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + "\n");
     }
-
-    if (!pkg.scripts.prepare) {
-      pkg.scripts.prepare = "ts-patch install -s";
-    } else if (!pkg.scripts.prepare.includes("ts-patch")) {
-      pkg.scripts.prepare = `ts-patch install -s && ${pkg.scripts.prepare}`;
-    }
-
-    fs.writeFileSync(pkgPath, JSON.stringify(pkg, null, 2));
     return true;
   } catch {
     return false;
@@ -451,15 +504,20 @@ export function patchBundlerConfig(
 
   if (!configFile) {
     const newFile = defaultFiles[bundler];
-    const fullPath = path.join(cwd, newFile);
-    fs.writeFileSync(fullPath, generators[bundler]());
-    return { created: true, patched: false, file: newFile };
+    try {
+      // `wx`: a file of that name is the user's, such as an esbuild project's build script.
+      fs.writeFileSync(path.join(cwd, newFile), generators[bundler](), { flag: "wx" });
+      return { created: true, patched: false, file: newFile };
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      configFile = newFile;
+    }
   }
 
   const fullPath = path.join(cwd, configFile);
   const content = fs.readFileSync(fullPath, "utf-8");
 
-  if (content.includes("unplugin-typesugar")) {
+  if (importsTypesugarPlugin(parseConfigFile(configFile, content))) {
     return { created: false, patched: false, alreadyConfigured: true, file: configFile };
   }
 
@@ -469,7 +527,7 @@ export function patchBundlerConfig(
     return { created: false, patched: false, file: configFile };
   }
 
-  const patched = injectPluginIntoConfig(content, bundler);
+  const patched = injectPluginIntoConfig(content, bundler, configFile);
   if (patched === undefined) {
     return { created: false, patched: false, file: configFile };
   }
@@ -478,60 +536,164 @@ export function patchBundlerConfig(
   return { created: false, patched: true, file: configFile };
 }
 
+/** Does the config already load the plugin, from any entry of `unplugin-typesugar` or through `typesugar`? */
+function importsTypesugarPlugin(sourceFile: ts.SourceFile): boolean {
+  const isPlugin = (node: ts.Node | undefined): boolean =>
+    node !== undefined &&
+    ts.isStringLiteralLike(node) &&
+    /^(?:unplugin-typesugar(?:\/.+)?|typesugar\/(?:vite|webpack|esbuild|rollup|tsup))$/.test(
+      node.text
+    );
+  const visit = (node: ts.Node): boolean => {
+    if (ts.isImportDeclaration(node)) {
+      return !isTypeOnlyImport(node.importClause) && isPlugin(node.moduleSpecifier);
+    }
+    if (ts.isImportEqualsDeclaration(node) && node.isTypeOnly) return false;
+    if (ts.isExternalModuleReference(node)) return isPlugin(node.expression);
+    if (ts.isCallExpression(node) && isPlugin(node.arguments[0])) return true;
+    return ts.forEachChild(node, visit) ?? false;
+  };
+  return visit(sourceFile);
+}
+
+function isTypeOnlyImport(clause: ts.ImportClause | undefined): boolean {
+  if (!clause) return false;
+  if (clause.isTypeOnly) return true;
+  const names = clause.namedBindings;
+  if (clause.name || !names || !ts.isNamedImports(names)) return false;
+  return names.elements.length > 0 && names.elements.every((element) => element.isTypeOnly);
+}
+
 /**
- * Textually inject the typesugar unplugin into an existing bundler config:
- * add the import/require after the last single-line import/require, and
- * insert `typesugar()` as the first element of the first `plugins: [...]`
- * array. Returns undefined when the config has no recognizable plugins
- * array — the caller then falls back to the "add it manually" hint, which
- * becomes the exception rather than the silent default.
+ * The object literal a bundler config evaluates to: exported as it is, from
+ * `defineConfig(...)`, from a function's only `return`, or through a `const`.
+ * Undefined for any other shape, such as an array of configs.
+ */
+function findBundlerConfigObject(
+  expression: ts.Expression,
+  sourceFile: ts.SourceFile
+): ts.ObjectLiteralExpression | undefined {
+  const expr = unwrapConfig(expression);
+  if (ts.isObjectLiteralExpression(expr)) return expr;
+  if (ts.isIdentifier(expr)) {
+    const initializer = sourceFile.statements
+      .filter(ts.isVariableStatement)
+      .flatMap((stmt) => [...stmt.declarationList.declarations])
+      .find((d) => ts.isIdentifier(d.name) && d.name.text === expr.text)?.initializer;
+    // One step: a chain (or a cycle) of names is not worth following.
+    return initializer && !ts.isIdentifier(initializer)
+      ? findBundlerConfigObject(initializer, sourceFile)
+      : undefined;
+  }
+  if (ts.isArrowFunction(expr) && !ts.isBlock(expr.body)) {
+    return findBundlerConfigObject(expr.body, sourceFile);
+  }
+  if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) {
+    const returned: Array<ts.Expression | undefined> = [];
+    const visit = (node: ts.Node): void => {
+      if (ts.isFunctionLike(node)) return;
+      if (ts.isReturnStatement(node)) returned.push(node.expression);
+      ts.forEachChild(node, visit);
+    };
+    ts.forEachChild(expr.body, visit);
+    const [only] = returned;
+    const value = returned.length === 1 && only ? unwrapConfig(only) : undefined;
+    return value && ts.isObjectLiteralExpression(value) ? value : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Add the typesugar plugin to an existing bundler config: `typesugar()` as the
+ * first element of the config's own `plugins: [...]`, and its import (or
+ * `require`) after the last one. Undefined when the config has no such array;
+ * the caller then prints how to add it by hand.
  *
- * Deliberately textual, not AST-based: this runs inside a USER's project
- * against a config file we don't control, and the edit is two anchored
- * insertions into real, human-authored source — the same "patch one small
- * region, leave the rest byte-for-byte untouched" reasoning as
- * config-writer.ts (see CLAUDE.md). A parse-and-reprint would destroy the
- * user's comments and formatting.
+ * The syntax tree says where; the two insertions go into the text, which
+ * leaves the user's comments and formatting as they are.
  */
 export function injectPluginIntoConfig(
   content: string,
-  bundler: "vite" | "webpack" | "rollup"
+  bundler: "vite" | "webpack" | "rollup",
+  fileName = `${bundler}.config.ts`
 ): string | undefined {
-  const pluginsMatch = /\bplugins\s*:\s*\[/.exec(content);
-  if (!pluginsMatch) return undefined;
+  const sourceFile = parseConfigFile(fileName, content);
+  const exported = findExportedConfig(sourceFile);
+  const config = exported && findBundlerConfigObject(exported.expression, sourceFile);
+  const plugins = config && findConfigProperty(config, "plugins");
+  if (!plugins || typeof plugins === "string") return undefined;
+  if (!ts.isArrayLiteralExpression(plugins.initializer)) return undefined;
 
-  // CJS configs (module.exports, no ESM imports) need a require; unplugin's
-  // CJS entry exposes the factory on `.default`.
-  const isCjs = /\bmodule\.exports\b/.test(content) && !/^\s*import\b/m.test(content);
-  const importLine = isCjs
+  if (bindsName(sourceFile, "typesugar")) return undefined;
+
+  const s = new MagicString(content);
+  const { elements } = plugins.initializer;
+  s.appendLeft(
+    plugins.initializer.getStart(sourceFile) + 1,
+    `typesugar()${elements.length > 0 ? ", " : ""}`
+  );
+
+  // unplugin's CommonJS entry has the factory on `.default`.
+  const imports = sourceFile.statements.filter(ts.isImportDeclaration);
+  const useRequire = exported.commonJs && imports.length === 0;
+  const importLine = useRequire
     ? `const typesugar = require("unplugin-typesugar/${bundler}").default;`
     : `import typesugar from "unplugin-typesugar/${bundler}";`;
-
-  // 1. Insert typesugar() as the first plugins element (no separator needed
-  //    before a closing bracket — trailing comma is valid otherwise).
-  const insertPos = pluginsMatch.index + pluginsMatch[0].length;
-  const separator = /^\s*\]/.test(content.slice(insertPos)) ? "" : ", ";
-  let result = content.slice(0, insertPos) + "typesugar()" + separator + content.slice(insertPos);
-
-  // 2. Insert the import after the last SINGLE-LINE import/require (a
-  //    multi-line import's opening line is not a safe anchor; if only those
-  //    exist, prepend at the very top, which is always safe).
-  const lines = result.split("\n");
-  const anchorRe = isCjs
-    ? /^\s*(?:const|let|var)\s+.*=\s*require\(.*\);?\s*$/
-    : /^\s*import\b.*(?:from\s*["'][^"']+["']|["'][^"']+["'])\s*;?\s*$/;
-  let lastAnchor = -1;
-  for (let i = 0; i < lines.length; i++) {
-    if (anchorRe.test(lines[i])) lastAnchor = i;
-  }
-  if (lastAnchor >= 0) {
-    lines.splice(lastAnchor + 1, 0, importLine);
+  const anchor = useRequire
+    ? sourceFile.statements
+        .filter((stmt) => stmt.end <= plugins.pos && (isPrologue(stmt) || isRequire(stmt)))
+        .at(-1)
+    : imports.at(-1);
+  if (anchor) {
+    const comments = ts.getTrailingCommentRanges(content, anchor.getEnd());
+    s.appendLeft(comments?.at(-1)?.end ?? anchor.getEnd(), `\n${importLine}`);
   } else {
-    lines.unshift(importLine);
+    // A `#!` line must stay first.
+    const start = ts.getShebang(content)?.length;
+    if (start === undefined) s.prepend(`${importLine}\n`);
+    else s.appendLeft(start, `\n${importLine}`);
   }
-  result = lines.join("\n");
+  return s.toString();
+}
 
-  return result;
+/** Does the file declare or import `name` anywhere? */
+function bindsName(sourceFile: ts.SourceFile, name: string): boolean {
+  const visit = (node: ts.Node): boolean =>
+    ((ts.isVariableDeclaration(node) ||
+      ts.isBindingElement(node) ||
+      ts.isParameter(node) ||
+      ts.isFunctionDeclaration(node) ||
+      ts.isClassDeclaration(node) ||
+      ts.isImportEqualsDeclaration(node) ||
+      ts.isImportClause(node) ||
+      ts.isImportSpecifier(node) ||
+      ts.isNamespaceImport(node)) &&
+      node.name !== undefined &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === name) ||
+    (ts.forEachChild(node, visit) ?? false);
+  return visit(sourceFile);
+}
+
+/** `"use strict";` */
+function isPrologue(stmt: ts.Statement): boolean {
+  return ts.isExpressionStatement(stmt) && ts.isStringLiteral(stmt.expression);
+}
+
+/** `const x = require("...")`, with or without a property read or call on the result. */
+function isRequire(stmt: ts.Statement): boolean {
+  const init = ts.isVariableStatement(stmt)
+    ? stmt.declarationList.declarations[0]?.initializer
+    : undefined;
+  let expr: ts.Expression | undefined = init;
+  while (expr) {
+    if (ts.isCallExpression(expr) && ts.isIdentifier(expr.expression)) {
+      return expr.expression.text === "require";
+    }
+    if (!ts.isCallExpression(expr) && !ts.isPropertyAccessExpression(expr)) return false;
+    expr = expr.expression;
+  }
+  return false;
 }
 
 export function createExampleFile(cwd: string): void {
@@ -597,11 +759,18 @@ console.log(\`JSON: \${JSON.stringify(user1.toJson())}\`);
   fs.writeFileSync(examplePath, content);
 }
 
-function getPackagesForPersona(
+/**
+ * `runtime` lists every package `createExampleFile`'s file imports: a strict
+ * package manager such as pnpm doesn't make a dependency's own dependencies
+ * importable.
+ */
+export function getPackagesForPersona(
   persona: Persona,
-  bundler: DetectedStack["bundler"]
+  bundler: DetectedStack["bundler"],
+  typescript?: ProjectTypeScript
 ): { runtime: string[]; dev: string[] } {
-  const dev: string[] = ["@typesugar/transformer", "ts-patch"];
+  const dev: string[] = ["@typesugar/transformer"];
+  if (!typescript) dev.push("typescript@6");
 
   if (bundler !== "none") {
     dev.push("unplugin-typesugar");
@@ -613,13 +782,13 @@ function getPackagesForPersona(
 
     case "app-developer":
       return {
-        runtime: ["typesugar", "@typesugar/derive", "@typesugar/reflect"],
+        runtime: ["typesugar", "@typesugar/std"],
         dev,
       };
 
     case "extension-author":
       return {
-        runtime: ["typesugar", "@typesugar/core"],
+        runtime: ["typesugar", "@typesugar/std", "@typesugar/core"],
         dev: [...dev, "@typesugar/testing"],
       };
   }
@@ -676,6 +845,41 @@ export interface InitOptions {
   ai?: boolean;
 }
 
+function warnAboutPlugins(typescript: ProjectTypeScript): void {
+  warn(
+    `This project's TypeScript is ${typescript.version}. Editors and ts-patch need 6 to run typesugar,`
+  );
+  log("  so init doesn't set them up. The typesugar commands and the bundler plugins work.");
+  log(`  See ${TYPESCRIPT_SUPPORT_URL}`);
+}
+
+/** Name what is left of a setup for TypeScript 6, in a project on another. */
+function reportLeftovers(cwd: string, typescript: ProjectTypeScript): void {
+  const scripts = tsPatchScripts(cwd);
+  if (scripts.length > 0) {
+    warn(`These scripts run ts-patch, which can't run typesugar here: ${scripts.join(", ")}`);
+    if ((typescript.major ?? 0) > 6) {
+      log(
+        "  Take it out of them: it crashes on this TypeScript, and fails `npm install` in prepare."
+      );
+    }
+    log("  Build with `typesugar build` instead of `tspc`.");
+  }
+  const read = readTsConfigPlugins(path.join(cwd, "tsconfig.json"));
+  const unused = [
+    ...(detectStack(cwd).hasTsPatch ? ["ts-patch in package.json"] : []),
+    ...(!("error" in read) &&
+    read.plugins.some(
+      (p) =>
+        p.transform === "@typesugar/transformer" ||
+        KNOWN_LANGUAGE_SERVICE_PLUGIN_NAMES.includes(p.name ?? "")
+    )
+      ? ["typesugar's plugins in tsconfig.json"]
+      : []),
+  ];
+  if (unused.length > 0) info(`You can remove what needs TypeScript 6: ${unused.join(", ")}`);
+}
+
 export async function runInit(verbose: boolean, options: InitOptions = {}): Promise<void> {
   const cwd = process.cwd();
   const aiMode = options.ai;
@@ -689,9 +893,9 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
 
   info(`Package manager: ${COLORS.bright}${stack.packageManager}${COLORS.reset}`);
   info(`Bundler: ${COLORS.bright}${stack.bundler}${COLORS.reset}`);
-  info(`TypeScript: ${stack.hasTypeScript ? "yes" : "no"}`);
+  info(`TypeScript: ${stack.typescript?.version ?? "will be installed"}`);
   info(`tsconfig.json: ${stack.hasTsConfig ? "exists" : "will be created"}`);
-  info(`ts-patch: ${stack.hasTsPatch ? "installed" : "will be installed"}`);
+  info(`ts-patch: ${stack.hasTsPatch ? "installed" : "will be installed on TypeScript 6"}`);
 
   if (stack.configFile) {
     info(`Config file: ${stack.configFile}`);
@@ -721,7 +925,7 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
     options.persona ?? "app-developer"
   );
 
-  const packages = getPackagesForPersona(persona, stack.bundler);
+  const packages = getPackagesForPersona(persona, stack.bundler, stack.typescript);
 
   log("");
   header("Installation Plan");
@@ -743,27 +947,49 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
   const installCmds = getInstallCommands(stack.packageManager, packages);
 
   const { execSync } = await import("child_process");
-  for (const installCmd of installCmds) {
+  const install = (installCmd: string): void => {
     info(`Running: ${installCmd}`);
     log("");
     try {
       execSync(installCmd, { cwd, stdio: "inherit" });
       success("Packages installed");
     } catch {
-      error("Package installation failed");
-      log(`\nRun manually: ${installCmd}`);
+      // Yarn 1 and bun run the `prepare` script here, on the TypeScript that they just installed.
+      if (dropTsPatch(cwd)) return install(installCmd);
+      const typescript = chosenTypeScript(cwd);
+      if (cannotRunPlugins(typescript)) reportLeftovers(cwd, typescript);
+      error("Package installation failed, so init stopped there.");
+      log(`\nFix the error above and run typesugar init again. The command was:\n  ${installCmd}`);
+      process.exit(1);
     }
+  };
+  dropTsPatch(cwd);
+  installCmds.forEach(install);
+  dropTsPatch(cwd);
+
+  // Only now is the project's TypeScript known: `latest` or `^7.1.2` may say something else than
+  // what was installed before.
+  const typescript = chosenTypeScript(cwd);
+  const withPlugins = !typescript || typescript.major === 6;
+  if (!withPlugins) {
+    warnAboutPlugins(typescript);
+  } else if (!stack.hasTsPatch) {
+    getInstallCommands(stack.packageManager, { runtime: [], dev: ["ts-patch"] }).forEach(install);
   }
 
   header("Configuring project...");
 
-  if (patchTsConfig(cwd)) {
-    success("tsconfig.json configured with typesugar transformer");
+  if (patchTsConfig(cwd, withPlugins)) {
+    if (withPlugins) success("tsconfig.json configured with typesugar transformer");
+    else if (stack.hasTsConfig) info("tsconfig.json needs no changes");
+    else success("Created tsconfig.json");
   } else {
     warn("Could not patch tsconfig.json - please add the plugin manually");
   }
 
-  if (patchPackageJson(cwd)) {
+  if (!withPlugins) {
+    reportLeftovers(cwd, typescript);
+  } else if (patchPackageJson(cwd)) {
     success('Added "prepare" script for ts-patch');
   }
 
@@ -799,12 +1025,14 @@ export async function runInit(verbose: boolean, options: InitOptions = {}): Prom
   // a macro import.
   await scaffoldAiContextStep(cwd, aiMode);
 
-  header("Running ts-patch install...");
-  try {
-    execSync("npx ts-patch install -s", { cwd, stdio: "inherit" });
-    success("ts-patch installed");
-  } catch {
-    warn("ts-patch install failed - run manually: npx ts-patch install");
+  if (withPlugins) {
+    header("Running ts-patch install...");
+    try {
+      execSync("npx ts-patch install -s", { cwd, stdio: "inherit" });
+      success("ts-patch installed");
+    } catch {
+      warn("ts-patch install failed - run manually: npx ts-patch install");
+    }
   }
 
   header("✨ Setup complete!");

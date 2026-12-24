@@ -1,5 +1,5 @@
 import type { Codec, FieldMeta, Schema } from "./types.js";
-import { defineSchema, validateSchema } from "./schema.js";
+import { assertValidSchema, defineSchema } from "./schema.js";
 import { createJsonCodec } from "./json-codec.js";
 import { createBinaryCodec, type FieldLayout } from "./binary-codec.js";
 
@@ -59,15 +59,10 @@ export class SchemaBuilder<T> {
     const s = defineSchema(this._name, {
       version: this._version,
       format: this._format,
-      fields: this._fields,
+      fields: [...this._fields],
     });
 
-    const errors = validateSchema(s);
-    if (errors.length > 0) {
-      const messages = errors.map((e) => `  ${e.field}: ${e.message}`);
-      throw new Error(`Schema "${this._name}" validation failed:\n${messages.join("\n")}`);
-    }
-
+    assertValidSchema(s);
     return s;
   }
 
@@ -93,4 +88,27 @@ export function schema<T>(
   format?: "json" | "binary"
 ): SchemaBuilder<T> {
   return new SchemaBuilder<T>(name, version, format);
+}
+
+/**
+ * The schema of `T` with defaults that `@defaultValue` in a comment can't hold:
+ * a constant, a call, a `Date`. The field annotations are read from `T`'s
+ * members, and TypeScript checks each default against its member's type.
+ *
+ * ```ts
+ * interface Settings {
+ *   name: string;
+ *   /** @since(2) *\/
+ *   theme: Theme;
+ * }
+ * const SettingsSchema = codecSchema<Settings>(2, { theme: DEFAULT_THEME });
+ * ```
+ *
+ * Expanded by the typesugar transformer; it throws when that hasn't run.
+ */
+export function codecSchema<T extends object>(
+  _version: number | { version?: number; format?: "json" | "binary" },
+  _defaults: Partial<T>
+): Schema {
+  throw new Error("codecSchema() must be processed by the typesugar transformer at compile time");
 }

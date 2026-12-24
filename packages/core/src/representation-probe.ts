@@ -1,0 +1,451 @@
+/**
+ * Questions about the representation of an `@opaque` type, the type its tag
+ * names, answered by TypeScript.
+ *
+ * The tag is a comment, so the checker of a program has no node, and no type,
+ * for it. This makes a second program, P, from the first one's (A's) own
+ * SourceFiles, in which every `@opaque` interface has one more property, of
+ * the tag's type:
+ *
+ *     interface Box<A> { readonly value: A; "typesugar representation": A }
+ *
+ * There the tag means what it does where it is written, whatever syntax it is,
+ * and the checker instantiates it: the property of a `Box<string>` is a
+ * `string`, and that of an `@opaque Box<string>` leads on to it.
+ *
+ * P is asked for answers only. Its types and symbols never leave this module,
+ * it is never checked or emitted, and nothing else sees its text, so no
+ * diagnostic, source map, `.d.ts` or cache can come from it. It is made when a
+ * question first needs it, once per program: an edit in the editor or in
+ * `watch` makes a new program, and with it a new P.
+ *
+ * A may be another copy of TypeScript's (`tspc` runs `tsc.js`, and the editor
+ * its own). Each copy numbers the symbols and nodes it has seen, on the objects
+ * themselves, so two copies can't work on one SourceFile. P then has its own
+ * parse of every file ({@link isOwnSourceFile}).
+ */
+
+import * as ts from "typescript";
+import { isErrorType } from "./checker-internals.js";
+import { typeInTag } from "./tag-type.js";
+import { declaredRepresentations } from "./type-rewrite-registry.js";
+import { hostOfProgram } from "./typeclass-ref.js";
+
+const REPRESENTATION = "typesugar representation";
+
+/** What a value has of a property's name. `"open"`: an index signature, or `any`. */
+export type HasMember = boolean | "open" | undefined;
+
+/**
+ * What reading `value` of an `@opaque` type gives. `reads`:
+ *
+ * - `"representation"`: the value itself (`m.value` is `m`), and the read is erased;
+ * - `"member"`: a member that the representation has (`value: number` on
+ *   `@opaque { value: number; currency: string }`), and the read stays.
+ *
+ * A read stays only when the representation is known to have the member: left
+ * where there is none, it gives `undefined`. `problem` is what to report at
+ * the declaration:
+ *
+ * - `"mismatch"`: its declared type is neither the representation's nor the
+ *   member's (`value: number` on `@opaque string`);
+ * - `"partial"`: it is the member's, and the value can be one without the member
+ *   (`value: string` on `@opaque { value: string } | string`), where the read
+ *   gives `undefined` or throws;
+ * - `"unknown"`: TypeScript has no type for the tag (a name that isn't in scope).
+ */
+export interface ValueAccessor {
+  readonly reads: "representation" | "member";
+  readonly problem?: "mismatch" | "partial" | "unknown";
+  /** With `"partial"`: its declared type is the whole representation's as well as the member's. */
+  readonly isWhole?: boolean;
+}
+
+const UNKNOWN: ValueAccessor = { reads: "representation", problem: "unknown" };
+
+/** What P says of `value`, of an `@opaque` interface of `program` with the tag's type `tag`. */
+export function askValue(
+  program: ts.Program,
+  opaque: ts.InterfaceDeclaration,
+  tag: string
+): ValueAccessor {
+  return (
+    ask(program, opaque, tag, (probe) => {
+      const { checker } = probe;
+      const type = probe.declaredType(opaque);
+      const whole = type && probe.representationOf(type);
+      const property = type && checker.getPropertyOfType(type, "value");
+      if (!whole || !property || isErrorType(whole)) return undefined;
+      const declared = checker.getTypeOfSymbol(property);
+      const own = probe.partsOf(whole).flatMap((t) => {
+        const member = checker.getPropertyOfType(t, "value");
+        const type = member ? checker.getTypeOfSymbol(member) : openMember(checker, t);
+        return type ? [{ type, isDeclared: member !== undefined }] : [];
+      });
+      if (own.length > 0 && declared.flags & ts.TypeFlags.Any) {
+        return { reads: own.some((m) => m.isDeclared) ? "member" : "representation" };
+      }
+      // What a read of the member gives where there is none: `undefined`, or it throws.
+      const isPartial = probe
+        .partsOf(whole)
+        .some(
+          (t) =>
+            hasMember(checker, t, "value") === false &&
+            (isNullish(t) || !checker.isTypeAssignableTo(checker.getUndefinedType(), declared))
+        );
+      const member: ValueAccessor = isPartial
+        ? { reads: "member", problem: "partial", isWhole: probe.fits[0]!(whole, declared) }
+        : { reads: "member" };
+      // An `any` is assignable both ways, which says nothing.
+      const known = own.filter((m) => !(m.type.flags & ts.TypeFlags.Any));
+      for (const fits of probe.fits) {
+        const isMember = (m: (typeof own)[number]): boolean => fits(m.type, declared);
+        // Of two that fit alike, a member that is declared (`Tree`, with a
+        // `value: Tree`), then the representation, then a member of any name.
+        if (known.some((m) => m.isDeclared && isMember(m))) return member;
+        if (fits(whole, declared)) return { reads: "representation" };
+        if (known.some(isMember)) return member;
+      }
+      if (own.length === 0) return { reads: "representation", problem: "mismatch" };
+      return { reads: "member", problem: known.length < own.length ? undefined : "mismatch" };
+    }) ?? UNKNOWN
+  );
+}
+
+/**
+ * Has a value of `opaque` a property `name`, for each type its representation
+ * can be: an answer, or a number for whatever type parameter `i` stands for.
+ * Undefined when that can't be told. With `copied`: has a copy of it (`{ ...x }`)?
+ */
+export function askMember(
+  program: ts.Program,
+  opaque: ts.InterfaceDeclaration,
+  tag: string,
+  name: string,
+  copied = false
+): readonly (HasMember | number)[] | undefined {
+  return ask(program, opaque, tag, (probe) => {
+    const type = probe.declaredType(opaque);
+    const whole = type && probe.representationOf(type);
+    if (!whole || isErrorType(whole)) return undefined;
+    const parameters = (type as ts.InterfaceType).typeParameters ?? [];
+    return probe.partsOf(whole, parameters).map((t) => {
+      const parameter = parameters.indexOf(t as ts.TypeParameter);
+      return parameter >= 0 ? parameter : hasMember(probe.checker, t, name, copied);
+    });
+  });
+}
+
+/** The one value the declared type of a constant allows, if it is `null` or `undefined`. */
+export function askOnlyValue(
+  program: ts.Program,
+  opaque: ts.InterfaceDeclaration | ts.TypeAliasDeclaration,
+  tag: string,
+  constant: ts.VariableDeclaration
+): string | undefined {
+  return ask(program, opaque, tag, (probe) => {
+    const there = probe.counterpart(constant, ts.isVariableDeclaration);
+    if (!there) return undefined;
+    const parts = probe.partsOf(probe.checker.getTypeAtLocation(there.name));
+    const [only, ...others] = new Set(
+      parts.map((t) => t.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined))
+    );
+    if (others.length > 0 || !only) return undefined;
+    return only === ts.TypeFlags.Null ? "null" : "undefined";
+  });
+}
+
+/**
+ * Has a value of `type` a property of this name, or with `copied`, a spread of
+ * it? A checker's own answer, of any program.
+ */
+export function hasMember(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  name: string,
+  copied = false
+): HasMember {
+  if (copied && isCopiedEmpty(checker, type)) return false;
+  if (checker.getPropertyOfType(type, name)) return true;
+  if (openMember(checker, type)) return "open";
+  // A type that depends on a type parameter (`Partial<A>`) may have it once that is known.
+  const objectFlags = (type as ts.ObjectType).objectFlags ?? 0;
+  const isOpenMapping =
+    (objectFlags & ts.ObjectFlags.Mapped) !== 0 && checker.getPropertiesOfType(type).length === 0;
+  const depends = (t: ts.Type): boolean =>
+    (t.flags & ts.TypeFlags.Instantiable) !== 0 || (t.isIntersection() && t.types.some(depends));
+  return isOpenMapping || depends(type) ? undefined : false;
+}
+
+/** Has `{ ...x }` no named member, for an `x` of this type? A primitive's and an array's aren't its own. */
+function isCopiedEmpty(checker: ts.TypeChecker, type: ts.Type): boolean {
+  const primitive =
+    ts.TypeFlags.StringLike |
+    ts.TypeFlags.NumberLike |
+    ts.TypeFlags.BigIntLike |
+    ts.TypeFlags.BooleanLike |
+    ts.TypeFlags.ESSymbolLike |
+    ts.TypeFlags.VoidLike |
+    ts.TypeFlags.Null;
+  return (type.flags & primitive) !== 0 || checker.isArrayType(type) || checker.isTupleType(type);
+}
+
+/** The type of a member of any name, if `type` allows that. */
+function openMember(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
+  if (type.flags & ts.TypeFlags.Any) return type;
+  return checker.getIndexTypeOfType(type, ts.IndexKind.String);
+}
+
+function isNullish(type: ts.Type): boolean {
+  return (type.flags & (ts.TypeFlags.Null | ts.TypeFlags.Undefined)) !== 0;
+}
+
+// ---------------------------------------------------------------------------
+// P
+// ---------------------------------------------------------------------------
+
+type Representations = ReadonlyMap<ts.InterfaceDeclaration, string>;
+
+const probes = new WeakMap<ts.Program, { tags: Representations; probe: Probe | undefined }>();
+
+/**
+ * `question`'s answer; undefined, with a warning, when TypeScript fails on it.
+ * `opaque` and `tag` are what is asked about, in case no provider names it.
+ */
+function ask<T>(
+  program: ts.Program,
+  opaque: ts.InterfaceDeclaration | ts.TypeAliasDeclaration,
+  tag: string,
+  question: (probe: Probe) => T | undefined
+): T | undefined {
+  try {
+    let made = probes.get(program);
+    if (!made || (ts.isInterfaceDeclaration(opaque) && !made.tags.has(opaque))) {
+      const tags = new Map(made?.tags ?? declaredRepresentations(program));
+      if (ts.isInterfaceDeclaration(opaque) && !tags.has(opaque)) tags.set(opaque, tag);
+      probes.set(program, (made = { tags, probe: undefined }));
+      made.probe = new Probe(program, tags);
+    }
+    // One that couldn't be made was reported then.
+    return made.probe && question(made.probe);
+  } catch (error) {
+    console.warn(
+      `[typesugar] could not ask TypeScript about the type in the @opaque tag of ` +
+        `'${opaque.name.text}' in ${opaque.getSourceFile().fileName}: ` +
+        `${error instanceof Error ? error.message : String(error)}`
+    );
+    return undefined;
+  }
+}
+
+class Probe {
+  readonly checker: ts.TypeChecker;
+  private readonly P: ts.Program;
+  private readonly added: Insertions;
+
+  constructor(program: ts.Program, tags: Representations) {
+    this.added = insertionsOf(tags);
+    this.P = programWithInsertions(program, this.added);
+    this.checker = this.P.getTypeChecker();
+  }
+
+  /** The type `declaration`, a node of A's, declares in P. */
+  declaredType(declaration: ts.InterfaceDeclaration): ts.Type | undefined {
+    const there = this.counterpart(declaration, ts.isInterfaceDeclaration);
+    const symbol = there && this.checker.getSymbolAtLocation(there.name);
+    return symbol && this.checker.getDeclaredTypeOfSymbol(symbol);
+  }
+
+  /** The type of the tag, over `type`'s arguments. */
+  representationOf(type: ts.Type): ts.Type | undefined {
+    if (type.flags & ts.TypeFlags.Any) return undefined;
+    const property = this.checker.getPropertyOfType(type, REPRESENTATION);
+    return property && this.checker.getTypeOfSymbol(property);
+  }
+
+  /**
+   * The types a value of `type` can be at run time: a union's members, and for
+   * an `@opaque` one what it is represented by, down to the innermost. Not
+   * past `parameters`.
+   */
+  partsOf(type: ts.Type, parameters: readonly ts.Type[] = []): ts.Type[] {
+    const parts = new Set<ts.Type>();
+    const seen = new Set<ts.Type>();
+    const walk = (t: ts.Type): void => {
+      if (seen.has(t)) return;
+      seen.add(t);
+      if (t.isUnion()) return t.types.forEach(walk);
+      const representation = parameters.includes(t) ? undefined : this.representationOf(t);
+      if (representation) walk(representation);
+      else parts.add(t);
+    };
+    walk(type);
+    return [...parts];
+  }
+
+  /** Ways a type can be the declared one, the closest first. */
+  readonly fits: readonly ((type: ts.Type, declared: ts.Type) => boolean)[] = [
+    (a, b) => this.isAssignable(a, b) && this.isAssignable(b, a),
+    (a, b) => this.isAssignable(a, b),
+    (a, b) => this.isAssignable(b, a),
+    // `A | null` declared as `A | undefined`.
+    (a, b) =>
+      this.partsOf(a).some((x) =>
+        this.partsOf(b).some(
+          (y) => this.checker.isTypeAssignableTo(x, y) || this.checker.isTypeAssignableTo(y, x)
+        )
+      ),
+  ];
+
+  /** Is `a` a `b`, as declared or as each is at run time? */
+  private isAssignable(a: ts.Type, b: ts.Type): boolean {
+    const { checker } = this;
+    if (checker.isTypeAssignableTo(a, b)) return true;
+    const to = this.partsOf(b);
+    return this.partsOf(a).every((x) => to.some((y) => checker.isTypeAssignableTo(x, y)));
+  }
+
+  /**
+   * The node of P, of the kind that `is` tells, for a node of A: the same one in
+   * a file they share, else the one in the same place. Only the position is
+   * taken from A's node, which another copy of TypeScript may have made.
+   */
+  counterpart<T extends ts.Node>(node: T, is: (n: ts.Node) => n is T): T | undefined {
+    const file = node.getSourceFile();
+    const there = this.P.getSourceFile(file.fileName);
+    if (!there || there === file) return there && node;
+    const moved = (position: number): number =>
+      (this.added.get(file) ?? []).reduce(
+        (sum, { at, text }) => (at < position ? sum + text.length : sum),
+        position
+      );
+    const [pos, end] = [moved(node.pos), moved(node.end)];
+    const find = (n: ts.Node): T | undefined => {
+      if (n.pos > pos || n.end < end) return undefined;
+      return n.pos === pos && n.end === end && is(n) ? n : ts.forEachChild(n, find);
+    };
+    return find(there);
+  }
+}
+
+/** The text added to each of a program's files, and where. */
+export type Insertions = ReadonlyMap<ts.SourceFile, readonly { at: number; text: string }[]>;
+
+function insertionsOf(tags: Representations): Insertions {
+  const added = new Map<ts.SourceFile, { at: number; text: string }[]>();
+  for (const [declaration, comment] of tags) {
+    const tag = typeInTag(comment);
+    if (!tag) continue; // Reported by the macro.
+    const file = declaration.getSourceFile();
+    const at = declaration.end - 1; // its closing brace
+    if (file.text[at] !== "}") continue;
+    const text = `\n${JSON.stringify(REPRESENTATION)}: ${tag.text}\n`;
+    added.set(file, [...(added.get(file) ?? []), { at, text }]);
+  }
+  return added;
+}
+
+/**
+ * Did this copy of TypeScript make `file`? Another's can't go into a program
+ * made here. TypeScript doesn't document how to tell; if it no longer lets us,
+ * no file counts as our own, which is slower but right.
+ */
+export function isOwnSourceFile(file: ts.SourceFile): boolean {
+  const { objectAllocator } = ts as unknown as {
+    objectAllocator?: { getSourceFileConstructor?(): new () => ts.SourceFile };
+  };
+  const SourceFile = objectAllocator?.getSourceFileConstructor?.();
+  return SourceFile !== undefined && file instanceof SourceFile;
+}
+
+/** This copy's parse of another's file. An edit changes few of a program's files. */
+const reparsed = new WeakMap<ts.SourceFile, ts.SourceFile>();
+
+/** What a program keeps of the host it was made with (internal to TypeScript). */
+type HostOfProgram = Pick<ts.CompilerHost, "fileExists" | "readFile" | "directoryExists"> & {
+  realpath?: ts.CompilerHost["realpath"];
+  useCaseSensitiveFileNames(): boolean;
+  getCanonicalFileName(fileName: string): string;
+};
+
+/** What a SourceFile keeps of how it was made (internal to TypeScript). */
+interface MadeSourceFile extends ts.SourceFile {
+  redirectInfo?: { unredirected: ts.SourceFile };
+  scriptKind?: ts.ScriptKind;
+  version?: string;
+  packageJsonLocations?: readonly string[];
+  packageJsonScope?: unknown;
+}
+
+/**
+ * A program of `A`'s files, options and resolutions, with text added to some
+ * files. Those are parsed for it, one with nothing added too (`[]`), so that its
+ * nodes and symbols are this program's own. The others are A's.
+ */
+export function programWithInsertions(A: ts.Program, added: Insertions): ts.Program {
+  const isOwn = A.getSourceFiles().every(isOwnSourceFile);
+  const kept = A as unknown as HostOfProgram;
+  // How that host resolves imports, which the program doesn't keep.
+  const resolver = hostOfProgram(A) as Partial<ts.CompilerHost> | undefined;
+  const libs = A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName ?? "";
+  const libDirectory = libs.slice(0, libs.lastIndexOf("/"));
+  const host: ts.CompilerHost = {
+    getSourceFile(fileName, languageVersionOrOptions) {
+      const known = A.getSourceFile(fileName) as MadeSourceFile | undefined;
+      const file = (known?.redirectInfo?.unredirected ?? known) as MadeSourceFile | undefined;
+      const insertions = file && added.get(file);
+      if (file && !insertions) {
+        const own = isOwn ? file : reparsed.get(file);
+        if (own) return own;
+      }
+      // A module that only a tag names (`import("./stats.js").Stats`) isn't in A.
+      let text = file?.text ?? kept.readFile(fileName);
+      if (text === undefined) return undefined;
+      for (const { at, text: inserted } of [...(insertions ?? [])].sort((a, b) => b.at - a.at)) {
+        text = text.slice(0, at) + inserted + text.slice(at);
+      }
+      const options =
+        typeof languageVersionOrOptions === "object" && file
+          ? { ...languageVersionOrOptions, impliedNodeFormat: file.impliedNodeFormat }
+          : languageVersionOrOptions;
+      const made: MadeSourceFile = ts.createSourceFile(
+        fileName,
+        text,
+        options,
+        true,
+        file?.scriptKind
+      );
+      made.version = file?.version;
+      if (file && !insertions) reparsed.set(file, made);
+      return made;
+    },
+    resolveModuleNames: resolver?.resolveModuleNames?.bind(resolver),
+    resolveModuleNameLiterals: resolver?.resolveModuleNameLiterals?.bind(resolver),
+    fileExists: (f) => A.getSourceFile(f) !== undefined || kept.fileExists(f),
+    readFile: (f) => A.getSourceFile(f)?.text ?? kept.readFile(f),
+    directoryExists: kept.directoryExists && ((d) => kept.directoryExists!(d)),
+    realpath: kept.realpath,
+    getDefaultLibLocation: () => libDirectory,
+    getDefaultLibFileName: (options) => `${libDirectory}/${ts.getDefaultLibFileName(options)}`,
+    getCurrentDirectory: () => A.getCurrentDirectory(),
+    getCanonicalFileName: (f) => kept.getCanonicalFileName(f),
+    useCaseSensitiveFileNames: () => kept.useCaseSensitiveFileNames(),
+    getNewLine: () => "\n",
+    writeFile: () => {},
+  };
+
+  // Making a program sets these on every file, the shared ones included.
+  const shared = isOwn ? (A.getSourceFiles() as readonly MadeSourceFile[]) : [];
+  const before = shared.map((f) => [f.packageJsonLocations, f.packageJsonScope] as const);
+  try {
+    return ts.createProgram({
+      rootNames: A.getRootFileNames(),
+      options: A.getCompilerOptions(),
+      projectReferences: A.getProjectReferences(),
+      host,
+      oldProgram: isOwn ? A : undefined,
+    });
+  } finally {
+    shared.forEach((f, i) => ([f.packageJsonLocations, f.packageJsonScope] = before[i]!));
+  }
+}

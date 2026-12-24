@@ -64,13 +64,16 @@ my-macro-package/
   },
   "keywords": ["typesugar", "macro", "typescript"],
   "peerDependencies": {
-    "@typesugar/core": ">=0.1.0",
-    "typescript": ">=5.9.0 <7.0.0"
+    "@typesugar/core": ">=0.4.0",
+    "typescript": "*"
+  },
+  "peerDependenciesMeta": {
+    "typescript": { "optional": true }
   },
   "devDependencies": {
-    "@typesugar/core": "^0.1.0",
-    "@typesugar/testing": "^0.1.0",
-    "@typesugar/transformer": "^0.1.0",
+    "@typesugar/core": "^0.4.0",
+    "@typesugar/testing": "^0.2.1",
+    "@typesugar/transformer": "^0.4.0",
     "tsup": "^8.0.0",
     "typescript": "^6.0.0",
     "vitest": "^2.0.0"
@@ -80,6 +83,18 @@ my-macro-package/
 
 The `typesugar.macros` field is what makes the transformer load your `./macros` entry.
 See [Getting Discovered](#getting-discovered).
+
+### Your macros' TypeScript
+
+A user's project can be on TypeScript 7, which has no compiler API for macros. So typesugar gives
+your macros its own TypeScript 6: `import * as ts from "typescript"` in the macros entry, and in the
+files it loads, finds that one.
+
+- **Keep the peer dependency optional, and any version (`"*"`).** Whatever the range leaves out, npm
+  refuses to install next to your package: 7 for `<7.0.0`, and 5.9 for `>=6.0.0`. The peer is for the places where macros still load the project's
+  TypeScript: Node.js before 22.15, and typesugar's VS Code extension.
+- **Bundle any library that loads `typescript`,** such as a code printer. It isn't a macro package,
+  so it would find the project's.
 
 ### tsconfig.json
 
@@ -96,12 +111,16 @@ See [Getting Discovered](#getting-discovered).
     "rootDir": "./src",
     "strict": true,
     "esModuleInterop": true,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "ignoreDeprecations": "6.0"
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "tests"]
 }
 ```
+
+`ignoreDeprecations` is for tsup: it sets `baseUrl` when it writes declarations, which
+TypeScript 6 otherwise rejects with TS5101.
 
 ### tsup.config.ts
 
@@ -267,6 +286,7 @@ Requires the typesugar transformer to be configured (for example `unplugin-types
 ## Usage
 
 ```typescript
+import "typesugar/required"; // a build without the transformer fails here
 import { myMacro } from "my-macro-package";
 
 const result = myMacro(21); // Compiles to: (21) + (21)
@@ -293,7 +313,7 @@ myMacro(x); // → (x) + (x)
 
 ## Requirements
 
-- TypeScript `>=5.9.0 <7.0.0` (5.9 or 6.x; TypeScript 7 is not supported)
+- TypeScript 6 or 7
 - @typesugar/core and the typesugar transformer
 ````
 
@@ -427,13 +447,16 @@ placeholders throw at runtime.
 ```json
 // Bad: a regular dependency (duplicate copies, version conflicts)
 "dependencies": {
-  "@typesugar/core": "^0.1.0"
+  "@typesugar/core": "^0.4.0"
 }
 
 // Good: peerDependency (the user's install provides it)
 "peerDependencies": {
-  "@typesugar/core": ">=0.1.0",
-  "typescript": ">=5.9.0 <7.0.0"
+  "@typesugar/core": ">=0.4.0",
+  "typescript": "*"
+},
+"peerDependenciesMeta": {
+  "typescript": { "optional": true }
 }
 ```
 

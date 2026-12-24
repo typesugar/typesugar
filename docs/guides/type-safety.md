@@ -108,17 +108,19 @@ During expansion, type-aware macros use the TypeScript TypeChecker to make decis
 When a macro detects a problem, it reports a diagnostic:
 
 ```
-error[TS9001]: No instance found for `Eq<Color>`
-  --> src/palette.ts:12:5
-   |
-10 | interface Palette { primary: Color; accent: Color }
-11 |
-12 | p1 === p2
-   |     ^^^ Eq<Palette> requires Eq<Color>
-   |
-   = note: field `primary` has type `Color` which lacks Eq
-   = help: Add @derive(Eq) to Color, or provide an instance: /** @impl Eq<Color> */
+src/palette.ts(15,17): error TS9001: [typesugar] [TS9001] No instance found for `Eq<Point>`
+  = help: Add @derive(Eq) to Color, or provide an instance: /** @impl Eq<Color> */
 ```
+
+[Error Messages](./error-messages.md#what-they-look-like) shows the code behind this error
+and its full resolution trace.
+
+::: warning `===` without an instance is reference equality
+An operator is rewritten only when an instance for the operand's type is in scope. If
+`Palette` has no `Eq` instance and no `@derive(Eq)`, `p1 === p2` compares references, with
+no diagnostic, even in a file that imports `@typesugar/std/syntax/eq/ops`. Call
+`summon<Eq<Palette>>()` where a missing instance must be an error.
+:::
 
 These diagnostics use typesugar's error code range (TS9001–TS9999). They work like regular TypeScript errors in the IDE and CLI.
 
@@ -140,7 +142,7 @@ typesugar({
 | Type errors in macro output | Not caught until `typesugar check` | Caught; the build fails          |
 | Recommended for             | Development                        | CI, production builds            |
 
-With `strict: true` (or `strict: "incremental"`, which only re-checks files whose macro output changed), type errors in the expanded output fail the build: Vite/Rollup report them through the plugin's error, and webpack and esbuild fail the build too.
+With `strict: true` (or `strict: "incremental"`, which only re-checks files whose text or macro output changed, and what depends on that output), type errors in the expanded output fail the build: Vite/Rollup report them through the plugin's error, and webpack and esbuild fail the build too.
 
 **Rule of thumb:** Use `strict: false` for development (fast iteration), `strict: true` or `typesugar check` for CI.
 

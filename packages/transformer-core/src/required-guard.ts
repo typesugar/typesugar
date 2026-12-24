@@ -18,6 +18,7 @@
 
 import * as ts from "typescript";
 import { collectValueReferences, commentPlaceholderFor } from "./import-resolution.js";
+import { isProjectSource } from "@typesugar/core";
 
 /** The import to write in an application. */
 export const REQUIRED_GUARD_MODULE = "typesugar/required";
@@ -98,19 +99,13 @@ const coveredByProgram = new WeakMap<ts.Program, ReadonlySet<ts.SourceFile>>();
 function coveredFiles(program: ts.Program): ReadonlySet<ts.SourceFile> {
   const cached = coveredByProgram.get(program);
   if (cached) return cached;
-  const isProjectSource = (file: ts.SourceFile): boolean =>
-    !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file);
-  const files = program.getSourceFiles().filter(isProjectSource);
+  const files = program.getSourceFiles().filter((f) => isProjectSource(program, f));
   const covered = new Set(files.filter((f) => f.statements.some(isRequiredGuardImport)));
   if (covered.size > 0) {
-    const checker = program.getTypeChecker();
-    const verbatim = !!program.getCompilerOptions().verbatimModuleSyntax;
     const loadedBy = new Map<ts.SourceFile, ts.SourceFile[]>();
     for (const file of files) {
-      for (const specifier of loadedSpecifiers(file, verbatim)) {
-        // The program's own node, so the checker can be asked about it.
-        const target = checker.getSymbolAtLocation(specifier)?.declarations?.find(ts.isSourceFile);
-        if (!target || !isProjectSource(target)) continue;
+      for (const target of loadedFiles(file, program)) {
+        if (!isProjectSource(program, target)) continue;
         const importers = loadedBy.get(target);
         if (importers) importers.push(file);
         else loadedBy.set(target, [file]);
@@ -123,6 +118,59 @@ function coveredFiles(program: ts.Program): ReadonlySet<ts.SourceFile> {
   }
   coveredByProgram.set(program, covered);
   return covered;
+}
+
+/** The files of the program that running `file` loads directly. */
+function loadedFiles(file: ts.SourceFile, program: ts.Program): ts.SourceFile[] {
+  const checker = program.getTypeChecker();
+  const verbatim = !!program.getCompilerOptions().verbatimModuleSyntax;
+  return loadedSpecifiers(file, verbatim).flatMap(
+    // The program's own node, so the checker can be asked about it.
+    (s) => checker.getSymbolAtLocation(s)?.declarations?.find(ts.isSourceFile) ?? []
+  );
+}
+
+/**
+ * Which of `uncovered` (program files reported by TS9705) to give the import,
+ * so that every one of them is covered, with as few as possible: the leaves,
+ * and one file of a cycle.
+ */
+export function filesToGuard(
+  uncovered: ReadonlySet<ts.SourceFile>,
+  program: ts.Program
+): Set<ts.SourceFile> {
+  const importers = new Map([...uncovered].map((f) => [f, [] as ts.SourceFile[]]));
+  for (const file of uncovered) {
+    for (const target of loadedFiles(file, program)) importers.get(target)?.push(file);
+  }
+  /** `file` and what loads it, directly or not, each after its own importers. */
+  const loadersOf = (file: ts.SourceFile, seen: Set<ts.SourceFile>): ts.SourceFile[] => {
+    const done: ts.SourceFile[] = [];
+    if (seen.has(file)) return done;
+    seen.add(file);
+    const stack = [{ file, next: [...importers.get(file)!] }];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const importer = top.next.pop();
+      if (!importer) {
+        done.push(stack.pop()!.file);
+      } else if (!seen.has(importer)) {
+        seen.add(importer);
+        stack.push({ file: importer, next: [...importers.get(importer)!] });
+      }
+    }
+    return done;
+  };
+  // Last finished first: a file comes before the files that only load it, so
+  // the first one not yet covered is a leaf, or in a cycle that loads no other.
+  const visited = new Set<ts.SourceFile>();
+  const order = [...uncovered].flatMap((f) => loadersOf(f, visited)).reverse();
+  const chosen = new Set<ts.SourceFile>();
+  const covered = new Set<ts.SourceFile>();
+  for (const file of order) {
+    if (loadersOf(file, covered).length > 0) chosen.add(file);
+  }
+  return chosen;
 }
 
 /**

@@ -4,7 +4,6 @@
   "description": "Syntactic sugar for TypeScript with zero calories. Typeclasses, operator overloading, pattern matching and more through compile-time macros and zero-cost abstractions.",
   "type": "module",
   "scripts": {
-    "postinstall": "node scripts/setup-ts-plugin.js",
     "build": "pnpm -r --filter '!typesugar-example-*' build",
     "build:watch": "pnpm -r --parallel --filter '!typesugar-example-*' build:watch",
     "build:all": "pnpm -r build",
@@ -22,9 +21,9 @@
     "docs:dev": "vitepress dev docs",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "deploy": "pnpm build && pnpm docs:build && node scripts/build-vercel-output.mjs && npx vercel deploy --prebuilt --prod --yes",
+    "deploy:site": "pnpm build && pnpm docs:build && node scripts/build-vercel-output.mjs && npx vercel deploy --prebuilt --prod --yes",
     "changeset": "changeset",
-    "version": "changeset version",
+    "version": "changeset version && node scripts/check-version-ranges.mjs --write",
     "release": "pnpm build && changeset publish"
   },
   "keywords": [
@@ -52,7 +51,6 @@
     "@typesugar/core": "workspace:*",
     "@typesugar/derive": "workspace:*",
     "@typesugar/effect": "workspace:*",
-    "@typesugar/erased": "workspace:*",
     "@typesugar/fp": "workspace:*",
     "@typesugar/fusion": "workspace:*",
     "@typesugar/graph": "workspace:*",
@@ -83,7 +81,7 @@
     "ts-patch": "^3.3.0",
     "tsup": "^8.5.1",
     "tsx": "^4.21.0",
-    "typescript": "^5.8.3",
+    "typescript": "^6.0.3",
     "typesugar": "workspace:*",
     "unplugin-typesugar": "workspace:*",
     "vitepress": "^1.6.4",

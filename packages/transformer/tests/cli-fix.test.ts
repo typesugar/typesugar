@@ -1,0 +1,1065 @@
+/**
+ * `check --json`, `fix` and `explain`, at the process boundary: the built CLI
+ * (`dist/cli.js`) on throwaway projects. Each fix is tested as a user meets
+ * it: a project with the error, `fix`, a clean `check`, and the program runs.
+ *
+ * Build first: `pnpm --filter @typesugar/transformer build`.
+ */
+import { afterAll, describe, expect, it } from "vitest";
+import Ajv from "ajv";
+import { spawn, spawnSync } from "child_process";
+import * as fs from "fs";
+import { createRequire } from "module";
+import * as os from "os";
+import * as path from "path";
+import { fileURLToPath } from "url";
+import type { JsonDiagnostic, JsonDocument } from "../src/json-output.js";
+
+const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = path.resolve(pkgRoot, "..", "..");
+const cliPath = path.join(pkgRoot, "dist", "cli.js");
+const hasBuild = fs.existsSync(cliPath);
+const TIMEOUT = 240_000;
+// The repo's: the package's own `typescript` has no tsc.
+const require = createRequire(path.join(repoRoot, "package.json"));
+
+const validate = new Ajv({ allErrors: true }).compile(
+  JSON.parse(fs.readFileSync(path.join(pkgRoot, "schema", "diagnostics.schema.json"), "utf-8"))
+);
+
+const dirs: string[] = [];
+afterAll(() => {
+  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function makeProject(files: Record<string, string>, options: object = {}): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ts-cli-fix-"));
+  dirs.push(dir);
+  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
+  const compilerOptions = {
+    target: "ES2022",
+    module: "ESNext",
+    moduleResolution: "Bundler",
+    strict: true,
+    skipLibCheck: true,
+    types: ["node"],
+    outDir: "out",
+    rootDir: "src",
+    ...options,
+  };
+  write(dir, "tsconfig.json", JSON.stringify({ compilerOptions, include: ["src"] }));
+  write(dir, "package.json", JSON.stringify({ name: "fixture", private: true, type: "module" }));
+  for (const [rel, text] of Object.entries(files)) write(dir, rel, text);
+  return dir;
+}
+
+function write(dir: string, rel: string, text: string): void {
+  const file = path.join(dir, rel);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+const read = (dir: string, rel: string): string => fs.readFileSync(path.join(dir, rel), "utf-8");
+
+/** Not spawnSync: a blocked worker can't answer vitest, which then reports an error. */
+function cli(cwd: string, ...args: string[]) {
+  return cliWith({}, cwd, ...args);
+}
+
+function cliWith(env: Record<string, string>, cwd: string, ...args: string[]) {
+  const child = spawn(process.execPath, [cliPath, ...args], {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: TIMEOUT,
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf-8").on("data", (text: string) => (stdout += text));
+  child.stderr.setEncoding("utf-8").on("data", (text: string) => (stderr += text));
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>(
+    (resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (status) => resolve({ status, stdout, stderr }));
+    }
+  );
+}
+
+/** Run with `--json`; the output must be one document that fits the schema. */
+async function cliJson<T = JsonDocument>(cwd: string, ...args: string[]) {
+  return cliJsonWith<T>({}, cwd, ...args);
+}
+
+async function cliJsonWith<T>(env: Record<string, string>, cwd: string, ...args: string[]) {
+  const r = await cliWith(env, cwd, ...args, "--json");
+  const document = JSON.parse(r.stdout) as T;
+  expect(validate(document) ? [] : validate.errors).toEqual([]);
+  return { ...r, document };
+}
+
+interface FixDocument extends Omit<JsonDocument, "diagnostics" | "summary"> {
+  rounds: number;
+  applied: Array<{ code: string; id: string; file: string }>;
+  rolledBack: Array<{ code: string; id: string; file: string; reason: string }>;
+  untried: Array<{ code: string; id: string; file: string; reason?: string }>;
+  changedFiles: string[];
+  diff?: string;
+  remaining: JsonDiagnostic[];
+  summary: JsonDocument["summary"] & { applied: number };
+}
+
+/** `fix`, then a clean check, then the program's output. */
+async function fixAndRun(dir: string, main: string, ...args: string[]) {
+  const { document, status } = await cliJson<FixDocument>(dir, "fix", ...args);
+  expect(document.remaining).toEqual([]);
+  expect(status).toBe(0);
+  const checked = await cliJson(dir, "check");
+  expect(checked.document.diagnostics).toEqual([]);
+  const run = await cli(dir, "run", main);
+  expect(run.stderr).toBe("");
+  return { document, output: run.stdout };
+}
+
+/** The text of the lines a diagnostic's span covers, read from the file on disk. */
+function spanText(dir: string, d: JsonDiagnostic): string {
+  const text = read(dir, d.file!);
+  expect(
+    text
+      .split("\n")
+      .slice(0, d.start!.line - 1)
+      .join("\n").length + d.start!.column
+  ).toBe(d.start!.offset + (d.start!.line === 1 ? 1 : 0));
+  return text.slice(d.start!.offset, d.end!.offset);
+}
+
+const GUARD = `import "typesugar/required";\n`;
+
+describe.skipIf(!hasBuild)("check --json", () => {
+  it(
+    "reports macro and TypeScript errors at the source as written",
+    async () => {
+      const dir = makeProject({
+        "src/a.ts":
+          `${GUARD}import { summon } from "typesugar";\nimport type { Eq } from "typesugar";\n\n` +
+          `// HKT syntax shifts the text the macros see: F<number>\n` +
+          `export interface Lift<F> { lift(f: F<number>): F<string> }\n\n` +
+          `interface Job { run: () => void }\n` +
+          `  const e = summon<Eq<Job>>();\n` +
+          `const n: number = "text";\nexport { e, n };\n`,
+      });
+      const { document, status, stderr } = await cliJson(dir, "check");
+      expect(status).toBe(1);
+      expect(document).toMatchObject({ schemaVersion: 1, command: "check", ok: false });
+      expect(document.summary.errors).toBe(2);
+      const missing = document.diagnostics.find((d) => d.code === "TS9001")!;
+      expect(missing).toMatchObject({ source: "typesugar", severity: "error", file: "src/a.ts" });
+      expect(missing.message).not.toContain("TS9001");
+      expect(missing.notes.length).toBeGreaterThan(0);
+      expect(missing.explanation).toBeTruthy();
+      expect(spanText(dir, missing)).toBe("summon<Eq<Job>>()");
+      const plain = document.diagnostics.find((d) => d.code === "TS2322")!;
+      expect(plain).toMatchObject({ source: "typescript", category: null, fixes: [] });
+      expect(spanText(dir, plain)).toBe("n");
+      // People still get the ordinary messages.
+      expect(stderr).toContain("TS9001");
+
+      const expanded = (await cliJson(dir, "check", "--check=expanded")).document;
+      expect(expanded.diagnostics.map((d) => [d.code, spanText(dir, d)]).sort()).toEqual([
+        ["TS2322", "n"],
+        ["TS9001", "summon<Eq<Job>>()"],
+      ]);
+    },
+    TIMEOUT
+  );
+
+  it(
+    "prints a document when the project can't be read, or a flag is wrong",
+    async () => {
+      const dir = makeProject({ "src/a.ts": "export const a = 1;\n" }, { target: "nope" });
+      const bad = await cliJson(dir, "check");
+      expect(bad.status).toBe(1);
+      expect(bad.document.ok).toBe(false);
+      expect(bad.document.diagnostics[0].message).toContain("--target");
+
+      const missing = await cliJson(dir, "check", "-p", "none/tsconfig.json");
+      expect(missing.status).toBe(1);
+      expect(missing.document.diagnostics).toHaveLength(1);
+
+      const flag = await cliJson(dir, "check", "--check", "sideways");
+      expect(flag.status).toBe(1);
+      expect(flag.document.diagnostics[0].message).toContain("sideways");
+    },
+    TIMEOUT
+  );
+
+  it(
+    "build --json emits, keeps macro output off stdout, and says ok",
+    async () => {
+      const dir = makeProject({
+        "src/a.ts":
+          `${GUARD}import { comptime } from "typesugar";\n` +
+          `export const a = comptime(() => { console.log("from comptime"); return 41 + 1; });\n`,
+      });
+      const { document, status } = await cliJson(dir, "build", "--verbose");
+      expect(status).toBe(0);
+      expect(document).toMatchObject({ command: "build", ok: true, diagnostics: [] });
+      expect(read(dir, "out/a.js")).toContain("42");
+    },
+    TIMEOUT
+  );
+});
+
+describe.skipIf(!hasBuild)("check and build --json", { timeout: TIMEOUT }, () => {
+  it("build says when it could not write its output", async () => {
+    const dir = makeProject({ "src/a.ts": `export const n = 1;\n` }, { noEmitOnError: true });
+    write(dir, "out", "a file");
+    const { document, status } = await cliJson(dir, "build");
+    expect(status).toBe(1);
+    expect(document.ok).toBe(false);
+    expect(document.diagnostics[0].code).toBe("TS5033");
+  });
+
+  it("treats a missing rootDir as the installed tsc does (TS5011 from TypeScript 6)", async () => {
+    const dir = makeProject(
+      { "src/a.ts": `export const n = 1;\n` },
+      { rootDir: undefined, types: [] }
+    );
+    const emitted = () => {
+      const files = fs.readdirSync(path.join(dir, "out"), { recursive: true }).map(String);
+      fs.rmSync(path.join(dir, "out"), { recursive: true });
+      return files.sort();
+    };
+    const { document, status } = await cliJson(dir, "build");
+    const ours = emitted();
+    expect(document.diagnostics.map((d) => d.code)).toEqual(["TS5011"]);
+    expect(status).toBe(1);
+
+    const tsc = spawnSync(process.execPath, [require.resolve("typescript/lib/tsc.js")], {
+      cwd: dir,
+      encoding: "utf-8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    expect(tsc.stdout).toContain("TS5011");
+    expect(tsc.status).not.toBe(0);
+    expect(ours).toEqual(emitted());
+
+    // Without output there is nothing to lay out, as with `tsc --noEmit`.
+    expect((await cliJson(dir, "check")).document.diagnostics).toEqual([]);
+  });
+
+  it("reads --project=<path> from another directory, and --help is not a passed check", async () => {
+    const dir = makeProject({ "src/a.ts": `export const n: string = 1;\n` });
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "ts-cli-elsewhere-"));
+    dirs.push(elsewhere);
+    const { document } = await cliJson(elsewhere, "check", `--project=${dir}/tsconfig.json`);
+    // Only the file's own error: the project's `types` are found from its directory.
+    expect(document.diagnostics.map((d) => d.code)).toEqual(["TS2322"]);
+    const help = await cli(dir, "check", "--json", "--help");
+    expect(help.stdout).toContain("USAGE");
+  });
+});
+
+describe.skipIf(!hasBuild)("check: messages", { timeout: TIMEOUT }, () => {
+  it("refuses an unknown --check value like any other wrong flag", async () => {
+    const dir = makeProject({ "src/a.ts": `export const n = 1;\n` });
+    const [json, text] = await Promise.all([
+      cliJson(dir, "check", "--check=nope"),
+      cli(dir, "check", "--check=nope"),
+    ]);
+    expect([json.status, text.status]).toEqual([1, 1]);
+    expect(json.document.diagnostics[0].message).toContain("nope");
+  });
+
+  it("lists inactive label syntax before the errors it causes (TS9224)", async () => {
+    const dir = makeProject({
+      "src/a.ts": `${GUARD}export const n: string = 1;\nexport const p =\nlet: {\n  x << [1];\n}\nyield: { x }\n`,
+    });
+    const [{ document }, text] = await Promise.all([cliJson(dir, "check"), cli(dir, "check")]);
+    expect(document.diagnostics[0].code).toBe("TS9224");
+    expect(document.diagnostics.length).toBeGreaterThan(1);
+    const printed = text.stdout + text.stderr;
+    expect(printed.indexOf("TS9224")).toBeLessThan(printed.indexOf("error TS"));
+  });
+
+  it("names @derive where a type's derived member is used as a value (TS2693)", async () => {
+    const dir = makeProject({
+      "src/a.ts":
+        `${GUARD}import type { Clone } from "typesugar";\nexport interface Posting { n: number }\n` +
+        `export const c = (p: Posting) => Posting.Clone.clone(p);\n` +
+        `export const o = Posting.Other;\nexport type C = Clone<Posting>;\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.help?.includes("@derive(Clone)")])).toEqual([
+      ["TS2693", true],
+      ["TS2693", undefined],
+    ]);
+  });
+});
+
+describe.skipIf(!hasBuild)("typesugar fix", () => {
+  it(
+    "imports what is missing, guards the leaf, activates syntax, and the program runs",
+    async () => {
+      const dir = makeProject({
+        "src/main.ts":
+          `import { comptime } from "typesugar";\nimport { origin, same } from "./point.js";\n\n` +
+          `console.log(comptime(() => 1), same(origin, { x: 0 }), summon<Eq<number>>().equals(1, 2));\n`,
+        "src/point.ts":
+          `import { comptime } from "typesugar";\n\n` +
+          `export interface Point { x: number }\n` +
+          `export const origin: Point = { x: comptime(() => 0) };\n` +
+          `const eqPoint = derived<Eq<Point>>();\n` +
+          `export const same = (a: Point, b: Point): boolean => eqPoint.equals(a, b);\n`,
+      });
+      const { document, output } = await fixAndRun(dir, "src/main.ts");
+      expect(output).toBe("1 true false\n");
+      const ids = document.applied.map((a) => `${a.file} ${a.id}`);
+      expect(ids).toContain("src/main.ts add-import");
+      expect(ids).toContain("src/point.ts add-import");
+      // Only the leaf: main.ts loads point.ts, so it is covered by it.
+      expect(ids.filter((i) => i.endsWith("add-required-guard"))).toEqual([
+        "src/point.ts add-required-guard",
+      ]);
+      expect(read(dir, "src/point.ts").startsWith(GUARD)).toBe(true);
+    },
+    TIMEOUT
+  );
+
+  it(
+    "declares the instances summon derived in place (TS9009)",
+    async () => {
+      const dir = makeProject({
+        "src/main.ts":
+          `${GUARD}import { summon, type Eq, type Show } from "typesugar";\n\n` +
+          `interface P { x: number }\n\n` +
+          `// The instance\nexport const eqP = summon<Eq<P>>();\n\n` +
+          `// Uses one\nexport function text(p: P): string {\n  return summon<Show<P>>().show(p);\n}\n` +
+          `console.log(eqP.equals({ x: 1 }, { x: 1 }), text({ x: 2 }));\n`,
+      });
+      const before = (await cliJson(dir, "check")).document;
+      expect(before.diagnostics.map((d) => d.code)).toEqual(["TS9009", "TS9009"]);
+      const { output } = await fixAndRun(dir, "src/main.ts");
+      expect(output).toMatch(/^true .*2/);
+      const text = read(dir, "src/main.ts");
+      expect(text).toContain("export const eqP = derived<Eq<P>>();");
+      expect(text).toContain("\nconst showP = derived<Show<P>>();");
+      expect(text).toContain(
+        "// Uses one\nexport function text(p: P): string {\n  return showP.show(p);"
+      );
+    },
+    TIMEOUT
+  );
+
+  it(
+    "imports an instance a package ships, for a Date under @derive(Eq) (TS9106)",
+    async () => {
+      const dir = makeProject({
+        "src/main.ts":
+          `${GUARD}import type { Eq } from "typesugar";\nimport { summon } from "typesugar";\n\n` +
+          `/** @derive(Eq) */\nexport interface Event { name: string; at: Date }\n\n` +
+          `const a: Event = { name: "a", at: new Date(5) };\n` +
+          `console.log(summon<Eq<Event>>().equals(a, { name: "a", at: new Date(5) }));\n`,
+      });
+      const failed = (await cliJson(dir, "check")).document.diagnostics.find(
+        (d) => d.code === "TS9106"
+      )!;
+      expect(spanText(dir, failed)).toBe("Event");
+      expect(failed.help).toContain(`import { eqDate } from "@typesugar/std"`);
+      const { output } = await fixAndRun(dir, "src/main.ts");
+      expect(output).toBe("true\n");
+      expect(read(dir, "src/main.ts")).toContain(`import { eqDate } from "@typesugar/std";`);
+    },
+    TIMEOUT
+  );
+
+  it(
+    "derives the types of the fields, down to the last (TS9106)",
+    async () => {
+      const dir = makeProject({
+        "src/main.ts":
+          `${GUARD}import { summon, type Eq } from "typesugar";\nimport type { Line } from "./shapes.js";\n\n` +
+          `/** @derive(Eq) */\nexport interface Drawing { lines: Line }\n\n` +
+          `const at = (x: number): Drawing => ({ lines: { from: { x } } });\n` +
+          `console.log(summon<Eq<Drawing>>().equals(at(1), at(1)), summon<Eq<Drawing>>().equals(at(1), at(2)));\n`,
+        "src/shapes.ts":
+          `export interface Point { x: number }\n\n` +
+          `/** Two ends. */\nexport interface Line { from: Point }\n`,
+      });
+      const { output } = await fixAndRun(dir, "src/main.ts");
+      expect(output).toBe("true false\n");
+      const shapes = read(dir, "src/shapes.ts");
+      expect(shapes.match(/@derive\(Eq\)/g)).toHaveLength(2);
+      expect(shapes).toContain("Two ends.");
+    },
+    TIMEOUT
+  );
+
+  it(
+    "activates operator and label syntax (TS9804, TS9224)",
+    async () => {
+      const dir = makeProject({
+        "src/main.ts":
+          `${GUARD}import { complex, complexToString } from "@typesugar/math";\n\n` +
+          `import { pairs } from "./pairs.js";\n` +
+          `const sum = complex(3, 4) + complex(1, -2);\nconsole.log(complexToString(sum));\n` +
+          `console.log(pairs.join());\n`,
+        // On its own: until the block expands, its names have no type to add by.
+        "src/pairs.ts": `${GUARD}export const pairs =\nlet: {\n  x << [1, 2];\n  y << [10];\n}\nyield: { x + y }\n`,
+      });
+      const { document, output } = await fixAndRun(dir, "src/main.ts");
+      expect(new Set(document.applied.map((a) => a.id))).toEqual(
+        new Set(["activate-operator-syntax", "activate-label-syntax"])
+      );
+      expect(output).toBe("4 + 2i\n11,12\n");
+    },
+    TIMEOUT
+  );
+
+  it(
+    "turns a decorator on an interface into a JSDoc tag (TS1206)",
+    async () => {
+      const dir = makeProject({
+        "src/main.ts":
+          `${GUARD}import { derive, summon, type Eq } from "typesugar";\n\n` +
+          `/** A point. */\n@derive(Eq)\nexport interface P { x: number }\n` +
+          `console.log(summon<Eq<P>>().equals({ x: 1 }, { x: 2 }));\n`,
+      });
+      const { document, output } = await fixAndRun(dir, "src/main.ts", "--code", "TS1206");
+      expect(document.applied).toMatchObject([{ code: "TS1206", id: "decorator-to-jsdoc" }]);
+      expect(output).toBe("false\n");
+      expect(read(dir, "src/main.ts")).toContain(
+        `/** A point.\n * @derive(Eq)\n */\nexport interface P`
+      );
+    },
+    TIMEOUT
+  );
+
+  it(
+    "offers the missing match arms but does not write them",
+    async () => {
+      const source =
+        `${GUARD}import { match } from "typesugar";\n` +
+        `type S = { kind: "a"; n: number } | { kind: "b" } | { kind: "c" };\n` +
+        `export const f = (s: S): number =>\n` +
+        `  match(s)\n    .case({ kind: "a", n: n }).then(n)\n    .case({ kind: "b" }).then(0);\n`;
+      const dir = makeProject({ "src/a.ts": source });
+      const { document, status } = await cliJson<FixDocument>(dir, "fix");
+      expect(status).toBe(1);
+      expect(document.applied).toEqual([]);
+      const [fix] = document.remaining.flatMap((d) => d.fixes);
+      expect(fix).toMatchObject({ preferred: true, safe: false });
+      expect(fix.edits[0].newText).toContain(`"c"`);
+      expect(read(dir, "src/a.ts")).toBe(source);
+    },
+    TIMEOUT
+  );
+
+  it(
+    "--dry-run shows a diff and writes nothing; --code limits it; comments, CRLF and a BOM stay",
+    async () => {
+      const source =
+        `\uFEFFimport { summon } from 'typesugar'; // keep me\r\n\r\n` +
+        `/*  odd   spacing */  export const r = summon<Eq<number>>( ).equals(1,1)\r\n`;
+      const dir = makeProject({ "src/a.ts": source });
+
+      const dry = await cliJson<FixDocument>(dir, "fix", "--dry-run");
+      expect(dry.document.diff).toContain("+++ b/src/a.ts");
+      expect(read(dir, "src/a.ts")).toBe(source);
+
+      const one = await cliJson<FixDocument>(dir, "fix", "--code", "9705");
+      expect(one.document.applied.every((a) => a.code === "TS9705")).toBe(true);
+      expect(one.document.ok).toBe(false);
+
+      const all = await cliJson<FixDocument>(dir, "fix");
+      expect(all.document.ok).toBe(true);
+      expect(read(dir, "src/a.ts")).toBe(
+        source.replace(
+          "import { summon }",
+          "import 'typesugar/required';\r\nimport { summon, type Eq }"
+        )
+      );
+    },
+    TIMEOUT
+  );
+});
+
+describe.skipIf(!hasBuild)("typesugar fix keeps what works", { timeout: TIMEOUT }, () => {
+  const SHOW = `${GUARD}import { summon, type Show } from "typesugar";\n`;
+  const EQ = `${GUARD}import { summon, type Eq } from "typesugar";\n`;
+
+  /** `fix` with nothing applied: the files stay, and the fix is offered for review. */
+  async function expectOnlyOffered(dir: string, rel: string, id: string, ...args: string[]) {
+    const before = read(dir, rel);
+    const { document } = await cliJson<FixDocument>(dir, "fix", ...args);
+    expect(document.applied.filter((a) => a.file === rel)).toEqual([]);
+    expect(read(dir, rel)).toBe(before);
+    const offered = document.remaining.filter((d) => d.file === rel).flatMap((d) => d.fixes);
+    expect(offered.map((f) => f.id)).toContain(id);
+    expect(offered.find((f) => f.id === id)!.safe).toBe(false);
+  }
+
+  it("declares an instance above code that already uses it (TS9009)", async () => {
+    const dir = makeProject({
+      "src/main.ts":
+        `${SHOW}interface P { x: number }\nconsole.log(text({ x: 2 }));\n` +
+        `function text(p: P): string { return summon<Show<P>>().show(p); }\n`,
+    });
+    const before = await cli(dir, "run", "src/main.ts");
+    expect(before.status).toBe(0);
+    const { output } = await fixAndRun(dir, "src/main.ts");
+    expect(output).toBe(before.stdout);
+  });
+
+  it("only offers an instance that something can reach first (TS9009)", async () => {
+    // cycle.ts calls text() while it loads, before main.ts has run a line.
+    const dir = makeProject({
+      "src/main.ts":
+        `${SHOW}import { early } from "./cycle.js";\nexport interface P { x: number }\n` +
+        `export function text(p: P): string { return summon<Show<P>>().show(p); }\n` +
+        `console.log(early);\n`,
+      "src/cycle.ts": `import { text } from "./main.js";\nexport const early = text({ x: 1 });\n`,
+      // The instance is made from Q's own, which is below a call.
+      "src/order.ts":
+        `${EQ}export interface R { q: Q }\nconsole.log("first");\n` +
+        `/** @derive(Eq) */\nexport interface Q { x: number }\n` +
+        `export function same(a: R, b: R): boolean { return summon<Eq<R>>().equals(a, b); }\n`,
+    });
+    await expectOnlyOffered(dir, "src/main.ts", "declare-derived-instance");
+    await expectOnlyOffered(dir, "src/order.ts", "declare-derived-instance");
+  });
+
+  it("adds no export, and nothing between overloads (TS9009)", async () => {
+    const uses = (f: string) =>
+      `${SHOW}import type { P } from "./p.js";\n` +
+      `export const ${f} = (p: P): string => summon<Show<P>>().show(p);\n`;
+    const dir = makeProject({
+      "src/p.ts": `export interface P { x: number }\n`,
+      "src/a.ts": uses("fa"),
+      "src/b.ts": uses("fb"),
+      "src/overloaded.ts":
+        `${SHOW}export interface Q { y: number }\nexport function text(q: Q): string;\n` +
+        `export function text(q: Q, n: number): string;\n` +
+        `export function text(q: Q): string { return summon<Show<Q>>().show(q); }\n`,
+      "src/index.ts":
+        `${GUARD}export * from "./a.js";\nexport * from "./b.js";\n` +
+        `import { fa } from "./a.js";\nimport { text } from "./overloaded.js";\n` +
+        `console.log(fa({ x: 1 }), text({ y: 2 }));\n`,
+    });
+    const { document } = await fixAndRun(dir, "src/index.ts");
+    expect(document.applied).toHaveLength(3);
+    expect(document.rolledBack).toEqual([]);
+    for (const file of ["src/a.ts", "src/b.ts", "src/overloaded.ts"]) {
+      expect(read(dir, file)).toMatch(/^const show\w = derived/m);
+    }
+  });
+
+  it("leaves no unused import, and gives no type two instances (TS9009)", async () => {
+    const dir = makeProject(
+      {
+        "src/consts.ts":
+          `${GUARD}import { summon, type Show, type Eq } from "typesugar";\n` +
+          `export interface P { p: string }\n` +
+          `export const eqP = summon<Eq<P>>();\nexport const showP = summon<Show<P>>();\n`,
+        "src/main.ts":
+          `${EQ}interface Inner { x: number }\ninterface Outer { inner: Inner }\n` +
+          `const outer = (a: Outer, b: Outer): boolean => summon<Eq<Outer>>().equals(a, b);\n` +
+          `const inner = (a: Inner, b: Inner): boolean => summon<Eq<Inner>>().equals(a, b);\n` +
+          `console.log(outer({ inner: { x: 1 } }, { inner: { x: 1 } }), inner({ x: 1 }, { x: 2 }));\n`,
+      },
+      { noUnusedLocals: true }
+    );
+    const { document, output } = await fixAndRun(dir, "src/main.ts");
+    expect(output).toBe("true false\n");
+    expect(document.rolledBack).toEqual([]);
+    expect(read(dir, "src/consts.ts")).not.toContain("summon");
+    // Inner has its own instance now, so its summon stays.
+    const main = read(dir, "src/main.ts");
+    expect(main).toContain("/** @derive(Eq) */\ninterface Inner");
+    expect(main).toContain("eqOuter.equals(a, b)");
+    expect(main).toContain("summon<Eq<Inner>>()");
+  });
+
+  it("offers no @derive on a field's type where that would not help (TS9001)", async () => {
+    // A derived Show takes only primitive fields: it does not use an instance of Inner.
+    const dir = makeProject({
+      "src/main.ts":
+        `${SHOW}interface Inner { x: number }\ninterface Outer { inner: Inner }\n` +
+        `export const text = (o: Outer): string => summon<Show<Outer>>().show(o);\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.fixes])).toEqual([["TS9001", []]]);
+  });
+
+  it("imports a re-exported value as a value (TS2304)", async () => {
+    const dir = makeProject({
+      "src/index.ts": `${GUARD}export { Some };\n`,
+      "src/main.ts": `import * as lib from "./index.js";\nconsole.log("Some" in lib);\n`,
+    });
+    const { output } = await fixAndRun(dir, "src/main.ts");
+    expect(output).toBe("true\n");
+    expect(read(dir, "src/index.ts")).toContain("import { Some } from");
+  });
+
+  it("only offers a name the project knows from elsewhere (TS2304)", async () => {
+    const dir = makeProject({
+      "src/lib.ts": `export type Box<A> = { value: A };\n`,
+      "src/other.ts": `import type { Box as Either } from "./lib.js";\nexport type E = Either<number>;\n`,
+      "src/main.ts":
+        `import { comptime } from "typesugar";\nexport const n = comptime(() => 1);\n` +
+        `export type F = Either<string, number>;\n`,
+      // Nothing says that this file uses typesugar.
+      "src/plain.ts": `export const isEq = (e: Eq<number>) => e;\n`,
+    });
+    await expectOnlyOffered(dir, "src/main.ts", "add-import", "--code", "TS2304");
+    await expectOnlyOffered(dir, "src/plain.ts", "add-import", "--code", "TS2304");
+  });
+
+  it("takes back a fix that adds an error, and keeps the others", async () => {
+    const name = `import { summon } from "typesugar";\nexport const one = summon<Eq<number>>();\n`;
+    const dir = makeProject({
+      "src/good.ts": GUARD + name,
+      // While Eq has no meaning, the call is not checked.
+      "src/bad.ts":
+        `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+        `export const same = (e: Eq<number>): boolean => e.equals(1, 1);\n` +
+        `export const wrong = same("not an Eq");\n`,
+    });
+    const bad = read(dir, "src/bad.ts");
+    const { document, status } = await cliJson<FixDocument>(dir, "fix");
+    expect(status).toBe(1);
+    expect(read(dir, "src/bad.ts")).toBe(bad);
+    expect(read(dir, "src/good.ts")).toContain("type Eq");
+    expect(document.applied.map((a) => a.file)).toEqual(["src/good.ts"]);
+    expect(document.rolledBack).toMatchObject([{ file: "src/bad.ts", id: "add-import" }]);
+    expect(document.rolledBack[0].reason).toContain("TS2345");
+    expect(document.remaining.map((d) => d.code)).toEqual(["TS2304"]);
+
+    const text = await cli(dir, "fix");
+    expect(text.stderr).toContain("Taken back: src/bad.ts:4 TS2304");
+  });
+
+  it("keeps the other fixes of the file with the error", async () => {
+    const dir = makeProject({
+      "src/main.ts":
+        `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+        `export type O = Ord<number>;\n` +
+        `export const same = (e: Eq<number>): boolean => e.equals(1, 1);\n` +
+        `export const wrong = same("not an Eq");\nexport type C = Clone<number>;\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(read(dir, "src/main.ts")).toMatch(/^import type \{ (?=.*Ord)(?=.*Clone)(?!.*Eq).* \}/m);
+    expect(document.applied).toHaveLength(2);
+    expect(document.rolledBack).toHaveLength(1);
+    expect(document.rolledBack[0].reason).toContain("TS2345");
+    expect(document.remaining.map((d) => d.code)).toEqual(["TS2304"]);
+  });
+
+  const usesOfEq =
+    `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+    `export type O = Ord<number>;\n` +
+    `export const same = (e: Eq<number>, f: Eq<number>): boolean => e.equals(1, 1);\n` +
+    `export const wrong = same("x", "y");\n` +
+    ["A", "B", "C", "D", "E"].map((n) => `export type ${n} = Eq<${n}[]>;\n`).join("");
+
+  it("tries the uses of one name as one fix", async () => {
+    const dir = makeProject({ "src/main.ts": usesOfEq });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(read(dir, "src/main.ts")).toMatch(/^import type \{ (?=.*Ord)(?!.*Eq).* \}/m);
+    expect(document.applied).toHaveLength(1);
+    expect(document.rolledBack).toHaveLength(7);
+    expect(document).toMatchObject({ limitReached: false, rounds: 3, untried: [] });
+  });
+
+  it("says which fixes it had no round left to try, and the error", async () => {
+    const dir = makeProject({ "src/main.ts": usesOfEq });
+    const { document } = await cliJson<FixDocument>(dir, "fix", "--max-rounds", "1");
+    expect(document).toMatchObject({ applied: [], rolledBack: [], limitReached: true });
+    expect(document.untried).toHaveLength(8);
+    expect(document.untried[0].reason).toContain("TS2345");
+    const text = await cli(dir, "fix", "--max-rounds", "1");
+    expect(text.stderr).toContain("Still to try: src/main.ts:4 TS2304");
+    expect(text.stderr).toContain("Stopped after 1 round; raise --max-rounds to continue.");
+  });
+
+  it("lists every fix left when it has to stop, with an error only for the suspects", async () => {
+    const using = `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n`;
+    const dir = makeProject({
+      "src/good.ts": `${using}export type O = Ord<number>;\n`,
+      "src/bad.ts":
+        `${using}export const same = (e: Eq<number>): boolean => e.equals(1, 1);\n` +
+        `export const wrong = same("x");\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix", "--max-rounds", "1");
+    expect(document).toMatchObject({ applied: [], rolledBack: [], limitReached: true });
+    expect(document.untried.map((u) => [u.file, u.reason?.slice(0, 10)])).toEqual([
+      ["src/bad.ts", "src/bad.ts"],
+      ["src/good.ts", undefined],
+    ]);
+    const text = await cli(dir, "fix", "--max-rounds", "1");
+    expect(text.stderr).not.toContain("Nothing to fix");
+    expect(text.stderr).toContain("Still to try: src/good.ts:4 TS2304");
+    // Three rounds are all it takes: both fixes, the good one, the bad one.
+    const all = await cliJson<FixDocument>(dir, "fix", "--max-rounds", "3");
+    expect(all.document).toMatchObject({ limitReached: false, untried: [] });
+    expect(all.document.applied.map((f) => f.file)).toEqual(["src/good.ts"]);
+    expect(all.document.rolledBack.map((f) => f.file)).toEqual(["src/bad.ts"]);
+  });
+
+  it("keeps the only fix of the file with the error when another is to blame", async () => {
+    const using = `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n`;
+    const dir = makeProject({
+      "src/b.ts": `${using}export type T = Eq<number>;\n`,
+      "src/user.ts":
+        `${using}import type { T } from "./b.js";\nexport type O = Ord<number>;\n` +
+        `export const t: T = "not an Eq";\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(document.applied.map((f) => f.file)).toEqual(["src/user.ts"]);
+    expect(document.rolledBack.map((f) => f.file)).toEqual(["src/b.ts"]);
+  });
+
+  it("finds the fix that adds an error in a file no fix touched", async () => {
+    const using = (name: string) =>
+      `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+      `export type T = ${name}<number>;\n`;
+    const dir = makeProject({
+      "src/a.ts": using("Ord"),
+      "src/b.ts": using("Eq"),
+      "src/c.ts": using("Clone"),
+      "src/user.ts": `${GUARD}import type { T } from "./b.js";\nexport const t: T = "not an Eq";\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(document.applied.map((a) => a.file).sort()).toEqual(["src/a.ts", "src/c.ts"]);
+    expect(document.rolledBack).toMatchObject([{ file: "src/b.ts", id: "add-import" }]);
+    expect(document.rolledBack[0].reason).toMatch(/^src\/user\.ts.*TS2322/);
+  });
+
+  it("only offers operator syntax where a string is added to the same type (TS9804)", async () => {
+    const dir = makeProject({
+      "src/main.ts":
+        `${GUARD}import { complex } from "@typesugar/math";\nconst z = complex(3, 4);\n` +
+        `// @ts-expect-error\nexport const u = z + z;\nexport const t = z + "!";\n`,
+    });
+    await expectOnlyOffered(dir, "src/main.ts", "activate-operator-syntax");
+  });
+
+  it("only offers to import for a @derive that may be another tool's (TS9060)", async () => {
+    const tagged =
+      `/** @derive(Debug) handled by our own generator */\n` + `export interface P { x: number }\n`;
+    const dir = makeProject({
+      "src/theirs.ts":
+        `${GUARD}import { comptime } from "typesugar";\n${tagged}` +
+        `export const n = comptime(() => 1);\n`,
+      "src/ours.ts":
+        `${GUARD}import type { Eq } from "typesugar";\n` +
+        `/** @derive(Eq, Debug) */\nexport interface Q { x: number }\n`,
+    });
+    await expectOnlyOffered(dir, "src/theirs.ts", "add-import");
+    expect(read(dir, "src/ours.ts")).toContain("import type { Eq, Debug }");
+  });
+
+  it("only offers an instance that would serve another type too (TS9009)", async () => {
+    const twins = `interface A { x: number }\ninterface B { x: number }\n`;
+    const dir = makeProject({
+      "src/twin.ts":
+        `${SHOW}${twins}export const fa = (a: A) => summon<Show<A>>().show(a);\n` +
+        `export const fb = (b: B) => summon<Show<B>>().show(b);\n`,
+      "src/optional.ts":
+        `${EQ}interface A { x: number }\ninterface B { x: number; y?: number }\n` +
+        `export const fa = (a: A) => summon<Eq<A>>().equals(a, a);\n` +
+        `export const fb = (a: B, b: B) => summon<Eq<B>>().equals(a, b);\n`,
+      "src/const.ts":
+        `${SHOW}${twins}const showA = summon<Show<A>>();\nexport const a = showA.show({ x: 1 });\n` +
+        `export const fb = (b: B) => summon<Show<B>>().show(b);\n`,
+      "src/implicit.ts":
+        `${GUARD}import { implicit, type Show } from "typesugar";\n${twins}` +
+        `function p<T>(v: T, S: Show<T> = implicit()): string { return S.show(v); }\n` +
+        `export const fa = (a: A) => p(a);\nexport const fb = (b: B) => p(b);\n`,
+      "src/field.ts":
+        `${EQ}${twins}/** @derive(Eq) */\nexport interface Outer { b: B }\n` +
+        `export const fa = (a: A) => summon<Eq<A>>().equals(a, a);\n`,
+      "src/alone.ts":
+        `${SHOW}interface A { x: number }\ninterface C { y: number }\n` +
+        `export const fa = (a: A) => summon<Show<A>>().show(a);\n` +
+        `export const fc = (c: C) => summon<Show<C>>().show(c);\n`,
+      "src/main.ts":
+        `import { fa, fb } from "./twin.js";\nimport * as optional from "./optional.js";\n` +
+        `console.log(fa({ x: 1 }), fb({ x: 2 }), optional.fb({ x: 1, y: 1 }, { x: 1, y: 2 }));\n`,
+    });
+    const output = `A(x = 1) B(x = 2) false\n`;
+    expect((await cli(dir, "run", "src/main.ts")).stdout).toBe(output);
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(new Set(document.applied.map((a) => a.file))).toEqual(new Set(["src/alone.ts"]));
+    expect(document.applied).toHaveLength(2);
+    const offered = document.remaining.filter((d) => d.fixes.some((f) => !f.safe));
+    expect(new Set(offered.map((d) => d.file))).toEqual(
+      new Set(["twin", "optional", "const", "implicit", "field"].map((f) => `src/${f}.ts`))
+    );
+    expect((await cli(dir, "run", "src/main.ts")).stdout).toBe(output);
+  });
+
+  it("sees an import cycle through import = require and require (TS9009)", async () => {
+    const main = (other: string) =>
+      `${SHOW}import { b } from "./${other}.cjs";\nexport interface P { x: number }\n` +
+      `export function text(p: P): string { return summon<Show<P>>().show(p); }\nconsole.log(b);\n`;
+    const early = `export const b = m.text({ x: 1 });\n`;
+    const dir = makeProject(
+      {
+        "src/equals.cts": main("equals-b"),
+        "src/equals-b.cts": `import m = require("./equals.cjs");\n${early}`,
+        "src/exported.cts": main("exported-b"),
+        "src/exported-b.cts": `export import m = require("./exported.cjs");\n${early}`,
+        "src/call.cts": main("call-b"),
+        "src/call-b.cts": `const m = require("./call.cjs");\n${early}`,
+        "src/js.cts": main("js-b"),
+        "src/js-b.cjs": `const m = require("./js.cjs");\nexports.b = m.text({ x: 1 });\n`,
+        "src/js-b.d.cts": `export declare const b: string;\n`,
+        // A stylesheet imports nothing.
+        "src/style.cts":
+          `${SHOW}import "./style.css";\nexport interface P { x: number }\n` +
+          `export function text(p: P): string { return summon<Show<P>>().show(p); }\n`,
+        // Loaded when b() runs, after both files.
+        "src/dynamic.cts": main("dynamic-b"),
+        "src/dynamic-b.cts": `export const b = () => import("./dynamic.cjs");\n`,
+      },
+      { module: "NodeNext", moduleResolution: "NodeNext", noUncheckedSideEffectImports: false }
+    );
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    const applied = document.applied.map((a) => a.file).sort();
+    expect(applied).toEqual(["src/dynamic.cts", "src/style.cts"]);
+    expect(document.remaining.map((d) => [d.file, d.fixes.map((f) => f.safe)]).sort()).toEqual([
+      ["src/call.cts", [false]],
+      ["src/equals.cts", [false]],
+      ["src/exported.cts", [false]],
+      ["src/js.cts", [false]],
+    ]);
+  });
+
+  it("offers every module a missing name could come from (TS2304)", async () => {
+    const use =
+      `${GUARD}import { comptime } from "typesugar";\nexport const n = comptime(() => 1);\n` +
+      `export type E = Either<string, number>;\n`;
+    const offers = async (files: Record<string, string>) => {
+      const dir = makeProject({ ...files, "src/main.ts": use + (files["src/main.ts"] ?? "") });
+      const { document } = await cliJson<FixDocument>(dir, "fix");
+      expect(document.applied).toEqual([]);
+      const { fixes } = document.remaining.find((d) => d.file === "src/main.ts")!;
+      expect(fixes.filter((f) => f.safe || f.preferred)).toEqual([]);
+      return fixes.map((f) => /from "(.*)"/.exec(f.description)![1]);
+    };
+    const [named, star, own, declared, imported] = await Promise.all([
+      offers({ "src/prelude.ts": `export { Either, Option } from "effect";\n` }),
+      offers({ "src/prelude.ts": `export * from "effect";\n` }),
+      offers({
+        "src/main.ts": `import { Effect } from "effect";\nexport const e = Effect.void;\n`,
+      }),
+      offers({
+        "src/types.d.ts": `export type Either<A, B> = { a: A } | { b: B };\nexport type Id = string;\n`,
+        "src/use.ts": `import type { Id } from "./types.js";\nexport type U = Id;\n`,
+      }),
+      offers({
+        "src/types.d.ts": `import type { Either } from "not-installed";\nexport type G = Either;\n`,
+      }),
+    ]);
+    expect(named).toEqual(["@typesugar/fp", "./prelude", "effect"]);
+    expect(star).toEqual(named);
+    expect(own).toEqual(["@typesugar/fp", "effect"]);
+    expect(declared).toEqual(["@typesugar/fp", "./types.js"]);
+    expect(imported).toEqual(["@typesugar/fp"]);
+  });
+
+  it("imports a type-only name alike under Bundler and NodeNext (TS2304)", async () => {
+    const files = {
+      "src/a.ts": `${GUARD}import type { Clone } from "typesugar";\nexport type C = Clone<number>;\n`,
+      "src/b.ts":
+        `${GUARD}import type { Eq } from "typesugar";\nexport type C = Clone<number>;\n` +
+        `export type E = Eq<number>;\n`,
+    };
+    const nodeNext = { module: "NodeNext", moduleResolution: "NodeNext" };
+    for (const dir of [makeProject(files), makeProject(files, nodeNext)]) {
+      const { document } = await cliJson<FixDocument>(dir, "fix");
+      expect(document.remaining).toEqual([]);
+      expect(read(dir, "src/b.ts")).toContain(`import type { Eq, Clone } from "typesugar";`);
+    }
+  });
+
+  it("only offers an export of a package that any word may name (TS2304)", async () => {
+    const dir = makeProject({
+      "src/other.ts": `import { Some } from "@typesugar/fp";\nexport const s = Some(1);\n`,
+      "src/main.ts":
+        `${GUARD}import { comptime } from "typesugar";\nexport const n = comptime(() => 1);\n` +
+        `export const v = isValid;\n`,
+    });
+    await expectOnlyOffered(dir, "src/main.ts", "add-import");
+  });
+
+  it("writes nothing when a file changed after the check read it", async () => {
+    const source =
+      `${GUARD}import { comptime } from "typesugar";\n` +
+      `export const n = comptime(() => 1);\nexport type E = Eq<number>;\n`;
+    const dir = makeProject({ "src/main.ts": source });
+    const file = path.join(dir, "src", "main.ts");
+    const edited = `// Added while fix was running.\n${source}`;
+    // The first check changes the file as it exits.
+    write(
+      dir,
+      "race.cjs",
+      `const fs = require("fs");\n` +
+        `if (process.argv[2] === "check") process.on("exit", () => ` +
+        `fs.writeFileSync(${JSON.stringify(file)}, ${JSON.stringify(edited)}));\n`
+    );
+    const env = { NODE_OPTIONS: `--require ${path.join(dir, "race.cjs")}` };
+    const { document, status } = await cliJsonWith<FixDocument>(env, dir, "fix");
+    expect(status).toBe(1);
+    expect(document).toMatchObject({ ok: false, applied: [], changedFiles: [] });
+    expect(document.remaining[0].message).toContain("src/main.ts changed while");
+    expect(read(dir, "src/main.ts")).toBe(edited);
+  });
+
+  it("takes back a fix whose new error reads like one that was there", async () => {
+    const dir = makeProject({
+      "src/main.ts":
+        `${GUARD}import type { Show } from "typesugar";\nexport type S = Show<number>;\n` +
+        `export const old = (e: import("typesugar").Eq<number>): boolean => e.equals(1, 1);\n` +
+        `export const same = (e: Eq<number>): boolean => e.equals(1, 1);\n` +
+        `export const a = old("not an Eq"), b = same("not an Eq");\n`,
+    });
+    const before = read(dir, "src/main.ts");
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(read(dir, "src/main.ts")).toBe(before);
+    expect(document.applied).toEqual([]);
+    expect(document.rolledBack).toMatchObject([{ id: "add-import" }]);
+    expect(document.remaining.map((d) => d.code)).toEqual(["TS2304", "TS2345"]);
+  });
+
+  it("only offers operator syntax where an operand may be any type (TS9804)", async () => {
+    const file = (rest: string) =>
+      `${GUARD}import { complex, type Complex } from "@typesugar/math";\nconst z = complex(3, 4);\n` +
+      `// @ts-expect-error\nexport const w = z + z;\n${rest}`;
+    const dir = makeProject({
+      "src/any.ts": file(`const a: any = "q";\nexport const s = a + z;\n`),
+      "src/generic.ts": file(
+        `// @ts-expect-error\nexport const f = <T>(v: T, k: Complex) => v + k;\n`
+      ),
+      "src/append.ts": file(`export let s = "a";\ns += z;\n`),
+      "src/alone.ts": file(``).replace("// @ts-expect-error\n", ""),
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(document.applied.map((a) => a.file)).toEqual(["src/alone.ts"]);
+    for (const name of ["any", "generic", "append"]) {
+      const offered = document.remaining.filter((d) => d.file === `src/${name}.ts`);
+      expect(offered.flatMap((d) => d.fixes.map((f) => f.id))).toContain(
+        "activate-operator-syntax"
+      );
+    }
+  });
+
+  it("keeps the import of a summon that is exported or a shorthand property (TS9009)", async () => {
+    const use = `interface P { x: number }\nexport const f = (p: P): string => summon<Show<P>>().show(p);\n`;
+    const dir = makeProject({
+      "src/exported.ts": `${SHOW}${use}export { summon };\n`,
+      "src/shorthand.ts": `${SHOW}${use}export const h = { summon };\n`,
+    });
+    const { document } = await cliJson<FixDocument>(dir, "fix");
+    expect(document).toMatchObject({ ok: true, rolledBack: [], remaining: [] });
+    expect(document.applied).toHaveLength(2);
+  });
+
+  describe("when a file can't be written", () => {
+    const uses = `${SHOW}interface P { x: number }\nexport const f = (p: P): string => summon<Show<P>>().show(p);\n`;
+
+    // The administrator may write to a read-only file.
+    it.skipIf(process.getuid?.() === 0)("writes none of them", async () => {
+      const dir = makeProject({ "src/a.ts": uses, "src/b.ts": uses });
+      fs.chmodSync(path.join(dir, "src", "b.ts"), 0o444);
+      const { document, status } = await cliJson<FixDocument>(dir, "fix");
+      expect(status).toBe(1);
+      expect(document).toMatchObject({ ok: false, applied: [], changedFiles: [] });
+      expect(document.remaining[0].message).toContain("Nothing was written");
+      expect([read(dir, "src/a.ts"), read(dir, "src/b.ts")]).toEqual([uses, uses]);
+    });
+
+    it("restores those already written, or names them", async () => {
+      // The disk fails at the second file; with STUCK, at restoring the first too.
+      const preload =
+        `const fs = require("fs"), write = fs.writeFileSync;\nlet failed = false;\n` +
+        `fs.writeFileSync = (file, ...rest) => {\n` +
+        `  if (String(file).endsWith("b.ts")) { failed = true; throw new Error("disk full"); }\n` +
+        `  if (failed && process.env.STUCK) throw new Error("disk full");\n` +
+        `  return write(file, ...rest);\n};\n`;
+      const run = async (stuck: string) => {
+        const dir = makeProject({ "src/a.ts": uses, "src/b.ts": uses, "disk.cjs": preload });
+        const env = { NODE_OPTIONS: `--require ${path.join(dir, "disk.cjs")}`, STUCK: stuck };
+        const { document } = await cliJsonWith<FixDocument>(env, dir, "fix");
+        expect(document.ok).toBe(false);
+        expect(read(dir, "src/b.ts")).toBe(uses);
+        return { document, a: read(dir, "src/a.ts") };
+      };
+      const [restored, stuck] = await Promise.all([run(""), run("1")]);
+      expect(restored).toMatchObject({ a: uses, document: { applied: [], changedFiles: [] } });
+      expect(stuck.a).not.toBe(uses);
+      expect(stuck.document.changedFiles).toEqual(["src/a.ts"]);
+    });
+  });
+
+  it("says that a tsconfig with only references checks nothing", async () => {
+    const dir = makeProject({ "src/a.ts": `export const n: string = 1;\n` });
+    fs.renameSync(path.join(dir, "tsconfig.json"), path.join(dir, "tsconfig.lib.json"));
+    write(
+      dir,
+      "tsconfig.json",
+      JSON.stringify({ files: [], references: [{ path: "./tsconfig.lib.json" }] })
+    );
+    const [check, fix, text] = await Promise.all([
+      cliJson(dir, "check"),
+      cliJson<FixDocument>(dir, "fix"),
+      cli(dir, "check"),
+    ]);
+    expect([check.status, fix.status, text.status]).toEqual([0, 0, 0]);
+    for (const d of [check.document.diagnostics, fix.document.remaining]) {
+      expect(d).toMatchObject([{ severity: "warning", code: null }]);
+      expect(d[0].message).toContain("tsconfig.lib.json");
+    }
+    expect(text.stdout + text.stderr).toContain("Nothing was checked");
+  });
+
+  it("prints a document for a run that can't start", async () => {
+    const dir = makeProject({ "src/a.ts": `export {};\n` });
+    const { document, status } = await cliJson<FixDocument>(dir, "fix", "--bogus");
+    expect(status).toBe(1);
+    expect(document).toMatchObject({ command: "fix", ok: false, applied: [], changedFiles: [] });
+    expect(document.remaining[0].message).toContain("--bogus");
+  });
+});
+
+describe.skipIf(!hasBuild)("typesugar explain", { timeout: TIMEOUT }, () => {
+  // Away from any project and its node_modules.
+  const nowhere = os.tmpdir();
+
+  it("prints the catalogue entry, with either spelling of the code", async () => {
+    const { status, stdout } = await cli(nowhere, "explain", "TS9001");
+    expect(status).toBe(0);
+    expect(stdout).toContain("TS9001");
+    expect((await cli(nowhere, "explain", "9001")).stdout).toBe(stdout);
+  });
+
+  it("prints JSON that fits the schema", async () => {
+    const { document } = await cliJson<{ entries: Array<{ code: string; explanation: string }> }>(
+      nowhere,
+      "explain",
+      "TS9001"
+    );
+    expect(document.entries).toHaveLength(1);
+    expect(document.entries[0].explanation.length).toBeGreaterThan(40);
+    expect(document.entries[0].explanation).not.toMatch(/\{\w+\}/);
+    expect(
+      (await cliJson<{ entries: unknown[] }>(nowhere, "explain")).document.entries.length
+    ).toBeGreaterThan(50);
+  });
+
+  it("fails for a code that isn't typesugar's", async () => {
+    const { status, stderr } = await cli(nowhere, "explain", "TS2304");
+    expect(status).toBe(1);
+    expect(stderr).toContain("TS2304");
+  });
+});

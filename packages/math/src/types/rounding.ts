@@ -7,11 +7,13 @@
  * ```typescript
  * import { RoundingMode, roundBigInt } from "@typesugar/math";
  *
- * // Round 250 (representing 2.50) to 1 decimal place
- * roundBigInt(250n, 1, 2, "HALF_EVEN"); // 200n (2.0)
- * roundBigInt(350n, 1, 2, "HALF_EVEN"); // 400n (4.0 - round to even)
+ * // Round 2.25 and 2.35 to 1 decimal place
+ * roundBigInt(225n, 1, 2, "HALF_EVEN"); // 22n (2.2, the even neighbour)
+ * roundBigInt(235n, 1, 2, "HALF_EVEN"); // 24n (2.4)
  * ```
  */
+
+import { decimalOfNumber } from "./decimal-string.js";
 
 /**
  * Standard rounding modes for decimal arithmetic.
@@ -142,7 +144,8 @@ export function roundDiv(
 }
 
 /**
- * Round a number to a specified number of decimal places.
+ * Round a number to a specified number of decimal places. The number is read as
+ * the decimal it prints as, so 1.005 is a tie at two places.
  *
  * @param value - The number to round
  * @param places - Number of decimal places
@@ -161,81 +164,15 @@ export function roundNumber(
   places: number,
   mode: RoundingMode = DEFAULT_ROUNDING_MODE
 ): number {
+  if (!Number.isInteger(places)) {
+    throw new RangeError(`roundNumber: places must be an integer, got ${places}`);
+  }
   if (!Number.isFinite(value)) {
     return value;
   }
-
-  const factor = Math.pow(10, places);
-  const scaled = value * factor;
-
-  switch (mode) {
-    case "CEIL":
-      return Math.ceil(scaled) / factor;
-
-    case "FLOOR":
-      return Math.floor(scaled) / factor;
-
-    case "TRUNC":
-      return Math.trunc(scaled) / factor;
-
-    case "HALF_UP": {
-      // Math.round rounds away from zero for positive, but we need consistency
-      const sign = value < 0 ? -1 : 1;
-      return (sign * Math.round(Math.abs(scaled))) / factor;
-    }
-
-    case "HALF_DOWN": {
-      const intPart = Math.trunc(scaled);
-      const fracPart = Math.abs(scaled - intPart);
-      if (fracPart <= 0.5) {
-        return intPart / factor;
-      }
-      return (intPart + (scaled > 0 ? 1 : -1)) / factor;
-    }
-
-    case "HALF_EVEN": {
-      const intPart = Math.trunc(scaled);
-      const fracPart = Math.abs(scaled - intPart);
-      if (fracPart < 0.5) {
-        return intPart / factor;
-      }
-      if (fracPart > 0.5) {
-        return (intPart + (scaled > 0 ? 1 : -1)) / factor;
-      }
-      // Exactly 0.5: round to even
-      const absInt = Math.abs(intPart);
-      if (absInt % 2 === 0) {
-        return intPart / factor;
-      }
-      return (intPart + (scaled > 0 ? 1 : -1)) / factor;
-    }
-
-    case "HALF_CEIL": {
-      const intPart = Math.trunc(scaled);
-      const fracPart = scaled - intPart;
-      if (fracPart >= 0.5) {
-        return (intPart + 1) / factor;
-      }
-      // More than half below: round down (toward -∞). Exactly -0.5 rounds
-      // toward +∞, i.e. stays at the truncated value (MU-4).
-      if (fracPart < -0.5) {
-        return (intPart - 1) / factor;
-      }
-      return intPart / factor;
-    }
-
-    case "HALF_FLOOR": {
-      const intPart = Math.trunc(scaled);
-      const fracPart = scaled - intPart;
-      if (fracPart <= -0.5) {
-        return (intPart - 1) / factor;
-      }
-      if (fracPart > 0.5) {
-        return (intPart + 1) / factor;
-      }
-      return intPart / factor;
-    }
-  }
+  const { unscaled, scale } = decimalOfNumber(value, "roundNumber");
+  if (places >= scale) return value;
+  return Number(`${roundBigInt(unscaled, places, scale, mode)}e${-places}`);
 }
 
 /**

@@ -41,6 +41,7 @@ import { MacroContext, ComptimeValue } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
 import { jsValueToExpression } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
+import { recordFileDependency } from "@typesugar/core";
 
 /**
  * Permissions that can be granted to comptime blocks.
@@ -241,6 +242,9 @@ function createHostOperations(
     "fs.readFile": (p, enc) => {
       checkRead();
       const abs = resolvePath(p);
+      // Re-expand when the file changes (PEP-067 Wave 1). Recorded before
+      // the read, so a file that doesn't exist yet is tracked too.
+      recordFileDependency(abs);
       const encoding = validEncoding(enc);
       if (encoding) return { text: nodeFs.readFileSync(abs, encoding) };
       return { base64: nodeFs.readFileSync(abs).toString("base64") };
@@ -679,6 +683,15 @@ function parsePermissions(ctx: MacroContextImpl, expr: ts.Expression): ComptimeP
   return permissions;
 }
 
+/**
+ * What each `comptime(...)` call became, per transform of a file (each has its
+ * own context). A call can be expanded twice (`@typesugar/contracts` reads the
+ * value of `const MAX = comptime(...)` before the constant itself is
+ * expanded), and evaluating it again could give another value (`Date.now()`,
+ * a file that changed), so it is evaluated once.
+ */
+const evaluated = new WeakMap<MacroContext, WeakMap<ts.Node, ts.Expression>>();
+
 export const comptimeMacro = defineExpressionMacro({
   name: "comptime",
   module: "typesugar",
@@ -690,56 +703,72 @@ export const comptimeMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     args: readonly ts.Expression[]
   ): ts.Expression {
-    if (args.length < 1 || args.length > 2) {
-      ctx.reportError(
-        callExpr,
-        "comptime expects 1 or 2 arguments: comptime(fn) or comptime(permissions, fn)"
-      );
-      return callExpr;
+    let results = evaluated.get(ctx);
+    if (!results) evaluated.set(ctx, (results = new WeakMap()));
+    const written = ts.getOriginalNode(callExpr);
+    let result = results.get(written);
+    if (!result) {
+      result = expandComptime(ctx, callExpr, args);
+      results.set(written, result);
     }
-
-    if (!comptimeEvaluationEnabled) {
-      // Editor hosts disable comptime so that opening a file never executes
-      // its code. Leave the call as-is and say so, rather than skipping
-      // silently.
-      ctx.reportWarning(
-        callExpr,
-        "comptime evaluation is disabled in this host (e.g. the editor language service); " +
-          "the call was left unexpanded. comptime runs code with build-time privileges, " +
-          "so editors only evaluate it when explicitly enabled."
-      );
-      return callExpr;
-    }
-
-    let permissions: ComptimePermissions = {};
-    let fnArg: ts.Expression;
-
-    if (args.length === 2) {
-      // comptime({ fs: 'read' }, () => { ... })
-      permissions = parsePermissions(ctx as MacroContextImpl, args[0]);
-      fnArg = args[1];
-    } else {
-      // comptime(() => { ... })
-      fnArg = args[0];
-    }
-
-    // If it's an arrow function or function expression, evaluate via vm
-    if (ts.isArrowFunction(fnArg) || ts.isFunctionExpression(fnArg)) {
-      return evaluateViaVm(ctx as MacroContextImpl, fnArg, callExpr, permissions);
-    }
-
-    // For simple expressions without permissions, try the lightweight AST evaluator first
-    if (args.length === 1) {
-      const result = ctx.evaluate(fnArg);
-      if (result.kind !== "error") {
-        return (ctx as MacroContextImpl).comptimeValueToExpression(result);
-      }
-    }
-
-    // Fall back to vm-based evaluation for complex expressions
-    return evaluateViaVm(ctx as MacroContextImpl, fnArg, callExpr, permissions);
+    return result;
   },
 });
+
+function expandComptime(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  args: readonly ts.Expression[]
+): ts.Expression {
+  if (args.length < 1 || args.length > 2) {
+    ctx.reportError(
+      callExpr,
+      "comptime expects 1 or 2 arguments: comptime(fn) or comptime(permissions, fn)"
+    );
+    return callExpr;
+  }
+
+  if (!comptimeEvaluationEnabled) {
+    // Editor hosts disable comptime so that opening a file never executes
+    // its code. Leave the call as-is and say so, rather than skipping
+    // silently.
+    ctx.reportWarning(
+      callExpr,
+      "comptime evaluation is disabled in this host (e.g. the editor language service); " +
+        "the call was left unexpanded. comptime runs code with build-time privileges, " +
+        "so editors only evaluate it when explicitly enabled."
+    );
+    return callExpr;
+  }
+
+  let permissions: ComptimePermissions = {};
+  let fnArg: ts.Expression;
+
+  if (args.length === 2) {
+    // comptime({ fs: 'read' }, () => { ... })
+    permissions = parsePermissions(ctx as MacroContextImpl, args[0]);
+    fnArg = args[1];
+  } else {
+    // comptime(() => { ... })
+    fnArg = args[0];
+  }
+
+  // If it's an arrow function or function expression, evaluate via vm
+  if (ts.isArrowFunction(fnArg) || ts.isFunctionExpression(fnArg)) {
+    return evaluateViaVm(ctx as MacroContextImpl, fnArg, callExpr, permissions);
+  }
+
+  // For simple expressions without permissions, try the lightweight AST evaluator first
+  if (args.length === 1) {
+    const result = ctx.evaluate(fnArg);
+    if (result.kind !== "error") {
+      return (ctx as MacroContextImpl).comptimeValueToExpression(result);
+    }
+  }
+
+  // Fall back to vm-based evaluation for complex expressions
+  return evaluateViaVm(ctx as MacroContextImpl, fnArg, callExpr, permissions);
+}
 
 /**
  * Evaluate a TypeScript expression/function at compile time using Node's vm module.

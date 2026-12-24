@@ -50,18 +50,42 @@ PEP for migration):
   is why a cache hit must NOT be re-visited (PEP-056 Wave 2): `parseExpression`
   strips positions, making the reparsed node synthetic, and the visitor skips
   macro expansion on synthetic nodes by design.
-- `contracts/src/prover/refinement-index.ts` — `parsePredicateTemplate`
-  parses the predicate of a refined type's `@refinement` JSDoc tag with
-  `ts.createSourceFile` (not `ctx.parseExpression`: the index is built per
-  `ts.Program`, outside any `MacroContext`). The predicate lives in a
-  comment, so the checker hands it over only as text
-  (`ts.getTextOfJSDocComment`); there is no AST to receive and keep. It is
-  user-written source, not generated code, so this is the quasi-quote case
-  rather than string codegen. The one rewrite before parsing, `${N}` → a
-  placeholder identifier for the type parameter, works on the scanner's
-  tokens, not a regex; after parsing, `$` and the placeholders are
-  substituted on the syntax tree. A predicate that is not a single
-  expression is reported and gives no facts. Not a migration target.
+- `contracts/src/prover/expression-text.ts` — `parseExpressionText` parses a
+  condition that a JSDoc tag carries, with `ts.createSourceFile` (not
+  `ctx.parseExpression`: it runs per `ts.Program`, outside any `MacroContext`).
+  Two users: the predicate of a refined type's `@refinement` tag
+  (`refinement-index.ts`) and a published function's `@contractRequires` and
+  `@contractEnsures` tags (`callee-summary.ts`). The text lives in a comment, so the checker hands it
+  over only as text (`ts.getTextOfJSDocComment`); there is no AST to receive
+  and keep, and a `.d.ts` has no function body to read a condition from
+  instead. The first is user-written source; the second `@contract` prints
+  from an AST. They only become facts, or errors about a call that breaks a condition: no code is
+  generated from them. The one
+  rewrite before parsing, `${N}` → a placeholder identifier for a refinement's
+  type parameter, works on the scanner's tokens, not a regex; after parsing,
+  `$`, the placeholders and a summary's names are substituted on the syntax
+  tree. Text that is not a single expression gives no facts (a `@refinement`
+  is also reported). Not a migration target.
+- `core/src/tag-type.ts` — `typeInTag` parses the comment of an `@opaque` tag
+  with `ts.createSourceFile` (outside any `MacroContext`) to find where its
+  type ends and a description begins. The tag is user-written source that the
+  checker hands over only as text (the refinement-tag case). Nothing is
+  generated from the parsed node, and what the type means isn't read from it.
+- `core/src/representation-probe.ts` — asks the checker what an `@opaque`
+  tag's type means. A tag is comment text, so the checker has no node for it:
+  the text is added as a property of the interface, in a second `ts.Program`
+  that shares the first one's other SourceFiles, and the files with a tag are
+  parsed again with `ts.createSourceFile` (all of them, when another copy of
+  TypeScript made the first program, as under `tspc` or in the editor). A checker only takes types from a
+  program's own source, so a `ts.factory` node can't be asked about instead.
+  Only answers leave the module (does `value` read the representation or a
+  member of it), never its types, nodes or text; it replaced code that worked
+  out types by hand and got ordinary ones wrong. Not a migration target.
+- `transformer-core/src/type-rewrite-providers.ts` — `leadingTag` parses the
+  JSDoc comment before a declaration of a `.d.ts` with `ts.createSourceFile`.
+  TypeScript may leave the JSDoc of a program's files unparsed
+  (`jsDocParsingMode`), so there is no tag node to receive. It reads the tag
+  and generates nothing.
 
 The original `builtinDerivations` + `convertToCompanionAssignment` legacy exception
 was removed in 2026-05 after they were confirmed to be dead code (orphaned by
@@ -99,11 +123,18 @@ approve-macros` (PEP-055) CLI command's `typesugar.config.ts` writer. When
   AST — because the file is something a human wrote and may have their own
   comments/formatting elsewhere in it that a full reprint would discard.
   Same reasoning `hkt-rewriter.ts` and `dts-transform.ts`'s
-  `parseOpaqueTypeExpression` already use for the analogous "patch one
+  `transformDtsContent` already use for the analogous "patch one
   small region of real source, leave the rest untouched" problem. Falls
   back to printing a snippet for the user to add by hand (writes nothing)
   for any config-file shape it doesn't recognize — see the file for the
   exact cases.
+- `packages/transformer/src/arrow-comprehension-preprocess.ts` — the text rewrite for a
+  labeled block in expression position (`const r = sum: {…}`, PEP-066). It edits the user's
+  text with `MagicString` before the program is parsed, because such a block does not parse:
+  the error-recovered AST has lost the block's shape, so there is no AST to repair. It moves
+  the user's own text and adds only a statement that reads a tag, or an arrow around the
+  block that returns it (`f(x(), sum: {…})`); everything after the
+  reparse (filling the tag, collapsing it) is AST-based (`transformer-core` `label-value.ts`).
 
 ## Guard every file the transformer must run on
 
@@ -152,7 +183,16 @@ shape: `resolveLayer` reads each `@layer` decorator from its declaration and
 matches services by the declaration their names resolve to. So are refinement
 facts (`@typesugar/contracts`' `prover/refinement-index.ts`): the prover reads a
 refined type's `@refinement`/`@widens`/`@decidable` tags from the alias a
-parameter's type resolves to, built-ins included. So is which typeclass a
+parameter's type resolves to, built-ins included. So are the facts of a function's
+body (`prover/body-facts.ts`): read from the statements the user wrote, and none at all when
+another macro has rebuilt the body. So is what a function's `ensures:` promises its callers
+(`prover/callee-summary.ts`): read from its declaration, or from the tags in its `.d.ts`, and
+none when another macro is on it. So is what its `requires:` asks of them, and whether each call
+in a file meets it (`prover/call-sites.ts`, before any macro in the file expands). What a file's
+expansion read in other files is recorded (`recordCrossFileRead` in `@typesugar/core`: a log, not a
+lookup), so that `watch` and the pipeline expand it again when that changes; a new cross-file read
+that output or an error rests on must record itself too. A type the checker gives needs no record: a file that
+a macro changed counts as resting on every type it can reach (`recordExpanded`; under `watch`, every file does). So is which typeclass a
 `@derive(X)` derives (`derivedTypeclassesOf` in `@typesugar/macros`): `X` is
 resolved at the annotated declaration, or, in a `.d.ts` whose import of `X`
 declaration emit dropped, read from the companion member's own `@impl
@@ -189,6 +229,85 @@ Name checks are fine for syntax: which macro a call names, which label a
 block has, which JSDoc tag is present. If you add type dispatch, resolve a
 typeclass instance from scope (PEP-062's principle) rather than a table
 keyed by type name, and say in a comment which comparison you used.
+
+## What a name means in a file: imports, not a central registry
+
+Dean's rule (2026-12-06): a file brings every macro, label and instance it uses into scope
+by importing it, and may rename it on import. What a name means in a file is decided by
+that file's imports, resolved through the checker to a module export, never by a
+build-wide table keyed by the name. Two packages may offer the same name; they conflict
+only in a file that imports both under one name, and that is an error in that file.
+
+One documented exception: a side-effect import of a syntax module (the `syntax/*`
+activation modules carrying `@syntax-labels`, e.g. `import "@typesugar/std/syntax/do"`)
+activates all of its labels under their own names, because label syntax is used as a set
+and some labels are reserved words (`import { let }` is a module syntax error). To rename
+one, import it by name (`import { let as doLet } from "@typesugar/std/syntax/do"`); a named
+import beats the side-effect one. See PEP-066 §6.
+
+A table is fine as a cache keyed by declaration identity (a symbol resolved through the
+checker), never as the source of truth keyed by a name. An `@opaque` type's methods need no
+import: they are found from the value's type, resolved to the declaration that made it
+opaque (PEP-060 D2).
+
+If you add a lookup keyed by a bare name (a label, a JSDoc tag, a trigger label, an
+operator), either resolve it through the file's imports or add it here as a further
+exception with its reason.
+
+Lookups keyed by a bare name that remain, each for a stated reason:
+
+- `MacroRegistry.findLabelMacros(label)`, and the label names
+  `unimportedLabelExpressionHints` (`label-expression-gate.ts`) looks for: only to place and
+  word the TS9224 hint for a label the file does NOT import (which packages offer it). It never decides what a label means;
+  the file's label table (`@typesugar/core` `label-scope.ts`) does.
+- `modulesExporting(name)` (`@typesugar/core` `import-fixes.ts`): which typesugar
+  package to suggest for a name the file uses and nothing declares (TS2304, TS9060).
+  There is no declaration to resolve. It only words a suggested import, which
+  `typesugar fix` applies unasked only when the export index has the name, the file
+  already uses typesugar, and no other module the project uses exports the name.
+
+Macros matched by bare name, for a stated reason:
+
+- `isUnknownMacro` and `isMacroStatement` in `contracts/src/prover/effects.ts` ask whether any
+  registered macro has the name a call, template or JSDoc tag uses. They only end facts and
+  proofs: a function that merely shares a macro's name keeps a check, and never loses one.
+
+JSDoc tags matched by bare name, for a stated reason:
+
+- `@refinement`, `@widens` and `@decidable` (and `@frozen`, only to report that it does nothing) on a type alias
+  (`contracts/src/prover/refinement-index.ts`): a tag has no import to resolve, and must
+  still be readable in a published `.d.ts`, where declaration emit drops unused imports.
+  They are read only from the declaration of a type that carries `Refined`'s brand, and
+  only at a real tag position (`isJSDocTagAtLineStart`).
+- `@contractRequires`, `@contractEnsures` and `@contractStatus` on a function or static method
+  in a `.d.ts` (`contracts/src/prover/callee-summary.ts`): what `@contract` leaves behind of its
+  `requires:` and `ensures:` blocks, for the reason above. Read only from the declaration a call's callee
+  resolves to, and only at a real tag position. The names are ours alone (`@ensures` is not).
+- Any tag that is the name of a registered attribute macro, on a function whose summary is
+  read (`isOnlyOurs` in the same file), or on code whose calls are looked at
+  (`mayBeRewritten`): it only ends summaries and leaves calls unknown, never gives a fact.
+- `@pure` on a function, method, getter or `const` (`contracts/src/parser/purity.ts`): what
+  the `@pure` macro leaves behind so that a `.d.ts` still says it, for the reason above. The
+  decorator form is resolved to `@typesugar/type-system`'s export.
+- `@codec`, `@since`, `@removed`, `@renamed` and `@defaultValue` on a type and its members
+  (`codec/src/macros.ts`), as tags or decorators: none is exported, so there is no import to
+  resolve. The field ones are read only from the members of a type whose schema `@codec` or
+  `codecSchema` generates, and a tag only with an argument list or a whole number alone.
+- `@effect("io")` on a function or method (`type-system/src/macros.ts`, `readEffectAnnotation`),
+  for the reason above. In a source file it counts only when the file imports
+  `@typesugar/type-system`; a `.d.ts` may have lost that import, so there it counts by name, only
+  with a list of strings, and only to report a call of a marked `@pure` or `@effect` function.
+
+## One spelling for each job
+
+Each job has one spelling (PEP-070, accepted 2026-12-23). A second is added only for a job
+the first can't do, and the docs say which job. A new spelling for an existing job replaces
+the old one, with a deprecation and an automatic fix, in the same release.
+
+This covers macros, labels, tags, directives, decorators, options and exported functions.
+Before adding one, look for the form that does the job today: extend it, or retire it in the
+same change. An alias "for convenience" is a second spelling. PEP-070's first table lists the
+forms that are kept and the ones on their way out; new code, docs and examples use the kept ones.
 
 ## Calling the type checker on macro-generated nodes
 

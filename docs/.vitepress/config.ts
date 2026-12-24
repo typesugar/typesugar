@@ -107,6 +107,7 @@ export default defineConfig({
             items: [
               { text: "@typesugar/effect", link: "/reference/packages#effect" },
               { text: "@typesugar/sql", link: "/reference/packages#sql" },
+              { text: "@typesugar/graphql", link: "/reference/packages#graphql" },
             ],
           },
           {

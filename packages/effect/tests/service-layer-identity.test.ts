@@ -11,8 +11,7 @@
  *   transformed before the files that declare its services and layers gets
  *   the same output.
  *
- * Drives the real pipeline over an on-disk project (one Program), then
- * transpiles and EXECUTES every output against the installed `effect`.
+ * Drives the real pipeline over a project held in memory, then transpiles and EXECUTES every output against the installed `effect`.
  */
 
 import { describe, it, expect, afterAll } from "vitest";
@@ -24,6 +23,7 @@ import { createRequire } from "module";
 import { fileURLToPath } from "url";
 import { Effect } from "effect";
 import "../src/macros.js";
+import { serviceTagKey } from "../src/macros/service.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
 import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 
@@ -85,21 +85,44 @@ export const made = layerMake<UserRepo>(userRepoLive, dbA);
 `,
 };
 
-const dirs: string[] = [];
-afterAll(() => {
-  for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
-});
+/**
+ * Where the in-memory projects live: in the repository, so `effect` resolves,
+ * but not under `packages/effect`, whose files count as this package's own.
+ */
+const DIR = path.join(repoRoot, "__identity__");
+const OPTIONS: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  skipLibCheck: true,
+  types: [],
+};
 
-function makeProject(files: Record<string, string>): string {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "effect-layer-identity-")));
-  dirs.push(dir);
-  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
-  for (const [rel, content] of Object.entries(files)) {
-    const p = path.join(dir, rel);
-    fs.mkdirSync(path.dirname(p), { recursive: true });
-    fs.writeFileSync(p, content);
+/** The current project's files, by absolute path. */
+let project = new Map<string, string>();
+const pipelines = new Map<string, any>();
+
+/**
+ * One pipeline for each list of files. Every call gets a new Program, which
+ * reuses the parsed SourceFile of each file whose text is unchanged: the lib,
+ * `effect`, and a project file that an earlier call had at the same path.
+ */
+function pipelineFor(files: Record<string, string>): any {
+  project = new Map(Object.entries(files).map(([rel, text]) => [path.join(DIR, rel), text]));
+  const roots = [...project.keys()];
+  const key = roots.join("\n");
+  let pipeline = pipelines.get(key);
+  if (!pipeline) {
+    pipeline = new TransformationPipeline(OPTIONS, roots, {
+      readFile: (f: string) =>
+        project.get(f) ?? (f.startsWith(DIR) ? undefined : ts.sys.readFile(f)),
+      fileExists: (f: string) => project.has(f) || (!f.startsWith(DIR) && ts.sys.fileExists(f)),
+    });
+    pipelines.set(key, pipeline);
   }
-  return dir;
+  for (const f of roots) pipeline.invalidate(f);
+  return pipeline;
 }
 
 interface Output {
@@ -109,20 +132,27 @@ interface Output {
 
 /** Transform the project's files in `order` (one pipeline, one Program). */
 function transformInOrder(order: string[], files = FILES): Record<string, Output> {
-  const dir = makeProject(files);
-  const roots = Object.keys(files).map((rel) => path.join(dir, rel));
-  const pipeline = new TransformationPipeline(
-    {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: true,
-      skipLibCheck: true,
-      types: [],
-    },
-    roots,
-    {}
+  return transformFiles(pipelineFor(files), DIR, order);
+}
+
+/**
+ * Transform one copy of the project per order. Each copy has its own directory
+ * and Program, so nothing recorded for a path, a SourceFile or a Program in one
+ * order can be found in the next, which would hide a dependence on the order.
+ */
+function transformInOrders(orders: string[][], files = FILES): Record<string, Output>[] {
+  const copies = orders.flatMap((_, i) =>
+    Object.entries(files).map(([rel, text]) => [`copy${i}/${rel}`, text])
   );
+  const pipeline = pipelineFor(Object.fromEntries(copies));
+  return orders.map((order, i) => {
+    const dir = path.join(DIR, `copy${i}`);
+    pipeline.invalidate(path.join(dir, order[0]));
+    return transformFiles(pipeline, dir, order);
+  });
+}
+
+function transformFiles(pipeline: any, dir: string, order: string[]): Record<string, Output> {
   const out: Record<string, Output> = {};
   for (const rel of order) {
     const result = pipeline.transform(path.join(dir, rel));
@@ -171,9 +201,13 @@ const ORDERS: Array<[string, string[]]> = [
 ];
 
 describe("@service / @layer are resolved by declaration identity", () => {
-  for (const [label, order] of ORDERS) {
+  let inEachOrder: Record<string, Output>[] | undefined;
+  const outputsOf = (i: number): Record<string, Output> =>
+    (inEachOrder ??= transformInOrders(ORDERS.map(([, order]) => order)))[i];
+
+  for (const [i, [label]] of ORDERS.entries()) {
     it(`each same-named Database gets its own layer (${label})`, () => {
-      const outputs = transformInOrder(order);
+      const outputs = outputsOf(i);
       for (const [rel, o] of Object.entries(outputs)) expect(o.errors.join("\n"), rel).toBe("");
       const app = run(outputs, "src/app.ts");
       expect(Effect.runSync(Effect.provide(app.prog, app.appLayer))).toBe("a:user 42");
@@ -186,24 +220,42 @@ describe("@service / @layer are resolved by declaration identity", () => {
   }
 
   it("transform order does not change any output", () => {
-    const first = transformInOrder(ORDERS[0][1]);
-    for (const [, order] of ORDERS.slice(1)) {
-      const other = transformInOrder(order);
-      for (const rel of Object.keys(FILES)) {
-        // Temp directories differ; outputs carry no absolute paths.
-        expect(other[rel].code, rel).toBe(first[rel].code);
-      }
+    for (const rel of Object.keys(FILES)) {
+      // A service's key names its module, so it differs by the copy's directory alone.
+      const codeOf = (i: number) => outputsOf(i)[rel].code.replaceAll(`/copy${i}/`, "/copy/");
+      const first = codeOf(0);
+      expect(first, rel).not.toContain(repoRoot);
+      for (let i = 1; i < ORDERS.length; i++) expect(codeOf(i), rel).toBe(first);
     }
   });
 
   it("a renamed service import builds the layer on that service's own Tag", () => {
     const outputs = transformInOrder(DEFINING);
     expect(outputs["src/repo.ts"].code).toMatch(
-      /const userRepoLive = Layer\.effect\(UserRepo\.Tag,/
+      /const userRepoLive = Layer\.scoped\(UserRepo\.Tag,/
     );
     expect(outputs["src/a/db.ts"].code).toMatch(
       /const databaseLive = Layer\.succeed\(Database\.Tag,/
     );
+  });
+
+  it("a program that uses both same-named services gets each one's own implementation", () => {
+    const outputs = transformInOrder(ORDERS[0][1], {
+      ...FILES,
+      "src/app.ts": `import { Effect } from "effect";
+import { layerMake } from "@typesugar/effect";
+import { databaseLive as liveA, Database as DbA } from "./a/db.js";
+import { databaseLive as liveB, Database as DbB } from "./b/db.js";
+export const live = layerMake<DbA | DbB>(liveA, liveB);
+export const prog = Effect.gen(function* () {
+  const a = yield* DbA.Tag;
+  const b = yield* DbB.Tag;
+  return [yield* a.query("x"), yield* b.query("x")];
+});
+`,
+    });
+    const app = run(outputs, "src/app.ts");
+    expect(Effect.runSync(Effect.provide(app.prog, app.live))).toEqual(["a:x", "b:x"]);
   });
 
   it("does not use a layer the consumer does not import", () => {
@@ -226,6 +278,94 @@ export const keep = userRepoLive;
       expect(errors).toMatch(/databaseLive \(.*[\\/]a[\\/]db\.ts\)/);
       expect(errors).not.toMatch(/[\\/]b[\\/]db\.ts/);
     }
+  });
+
+  it("another module's resolveLayer and layerMake stay calls", () => {
+    const calls = ["layerMake", "resolveLayer"].map((n) => `export const ${n}d = ${n}<Db>();`);
+    const { code, errors } = transformInOrder(["src/app.ts"], {
+      ...FILES,
+      "src/own.ts": `export const layerMake = <T>() => 1;\nexport const resolveLayer = <T>() => 2;\n`,
+      "src/app.ts": `import { layerMake, resolveLayer } from "./own.js";
+import { type Database as Db, databaseLive } from "./a/db.js";
+${calls.join("\n")}
+void databaseLive;
+`,
+    })["src/app.ts"];
+    expect(errors).toEqual([]);
+    for (const call of calls) expect(code).toContain(call);
+  });
+});
+
+describe("serviceTagKey", () => {
+  const keyIn = (cwd: string, file: string, files: string[] = [file]) =>
+    serviceTagKey(file, "Database", {
+      getCurrentDirectory: () => cwd,
+      getSourceFiles: () => files.map((f) => ts.createSourceFile(f, "", ts.ScriptTarget.Latest)),
+      isSourceFileFromExternalLibrary: () => false,
+    });
+  const dirs: string[] = [];
+  afterAll(() => {
+    for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+  });
+  /** A directory on disk with a package.json of this name in each listed subdirectory. */
+  function withPackages(names: Record<string, string | undefined>): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "effect-service-key-"));
+    dirs.push(dir);
+    for (const [rel, name] of Object.entries(names)) {
+      fs.mkdirSync(path.join(dir, rel), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel, "package.json"), JSON.stringify({ name }));
+    }
+    return dir;
+  }
+
+  it("is the package, the module's path in it and the name, wherever the build runs", () => {
+    const dir = withPackages({ ".": "my-app", "src/esm": undefined });
+    expect(keyIn("/elsewhere", `${dir}/src/db/index.ts`)).toBe("my-app/src/db/index/Database");
+    // A package.json without a name is not a package of its own.
+    expect(keyIn(dir, `${dir}/src/esm/db.mts`)).toBe("my-app/src/esm/db/Database");
+  });
+
+  it("is the same in a checkout nested in another checkout of the package", () => {
+    const dir = withPackages({ ".": "my-app", "worktrees/f1": "my-app" });
+    expect(keyIn(dir, `${dir}/worktrees/f1/src/db.ts`)).toBe("my-app/src/db/Database");
+  });
+
+  it("starts at the directory the program's files share when no package has a name", () => {
+    const files = [
+      "/no-package/app/a/db.ts",
+      "/no-package/app/b/db.ts",
+      "/no-package/types/global.d.ts",
+    ];
+    expect(files.slice(0, 2).map((f) => keyIn("/elsewhere", f, files))).toEqual([
+      "a/db/Database",
+      "b/db/Database",
+    ]);
+    expect(keyIn("/no-package/app", "a/db.ts", ["a/db.ts", "b/db.ts"])).toBe("a/db/Database");
+    expect(keyIn("/", "input.ts")).toBe("input/Database");
+    expect(keyIn("/", "/a/db.ts", ["/a/db.ts", "/b/db.ts"])).toBe("a/db/Database");
+    expect(keyIn("C:/", "C:/a/db.ts", ["C:/a/db.ts", "D:/b/db.ts"])).toBe("a/db/Database");
+    expect(keyIn("C:\\p", "C:\\p\\a\\db.ts", ["C:\\p\\a\\db.ts", "C:\\p\\main.ts"])).toBe(
+      "a/db/Database"
+    );
+  });
+});
+
+describe("messages name a service by its own name", () => {
+  it("when a module the consumer never imports declares another of that name", () => {
+    const files = {
+      // Before b's in the program's order, and unrelated to the consumer.
+      "src/a/db.ts": databaseModule("a"),
+      "src/b/db.ts": databaseModule("b"),
+      "src/repo.ts": FILES["src/repo.ts"].replace("./a/db.js", "./b/db.js"),
+      "src/app.ts": `import { resolveLayer } from "@typesugar/effect";
+import { userRepoLive, UserRepo } from "./repo.js";
+export const appLayer = resolveLayer<UserRepo>();
+export const keep = userRepoLive;
+`,
+    };
+    const errors = transformInOrder(["src/app.ts"], files)["src/app.ts"].errors.join("\n");
+    expect(errors).toMatch(/\[EFFECT001\] No layer provides `Database`/);
+    expect(errors).toMatch(/databaseLive \(.*[\\/]b[\\/]db\.ts\)/);
   });
 });
 

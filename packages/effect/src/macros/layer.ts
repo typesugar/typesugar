@@ -1,9 +1,25 @@
 /**
- * @layer Attribute Macro
+ * The `layer<Service, [Requires], Error>(impl)` expression macro and the
+ * `@layer(Service, { requires })` attribute macro
  *
- * Transforms a const declaration into an Effect Layer.
+ * Both make an Effect Layer, and the same one.
  *
  * Input:
+ * ```typescript
+ * const httpClientLive = layer<HttpClient>({
+ *   get: (url) => Effect.tryPromise(() => fetch(url)),
+ *   post: (url, body) => Effect.tryPromise(() => fetch(url, { method: "POST", body: JSON.stringify(body) })),
+ * })
+ *
+ * const userRepoLive = layer<UserRepo, [Database]>(Effect.gen(function*() {
+ *   const db = yield* DatabaseTag
+ *   return {
+ *     findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id])
+ *   }
+ * }))
+ * ```
+ *
+ * Input, as a decorator:
  * ```typescript
  * @layer(HttpClient)
  * const httpClientLive = {
@@ -13,7 +29,7 @@
  *
  * @layer(UserRepo, { requires: [Database] })
  * const userRepoLive = Effect.gen(function*() {
- *   const db = yield* Database
+ *   const db = yield* DatabaseTag
  *   return {
  *     findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id])
  *   }
@@ -28,13 +44,17 @@
  *   post: (url, body) => Effect.tryPromise(() => fetch(url, { method: "POST", body: JSON.stringify(body) })),
  * })
  *
- * const userRepoLive = Layer.effect(UserRepo.Tag, Effect.gen(function*() {
- *   const db = yield* Database
+ * // `Layer.effect` where the Effect is known to need no `Scope`
+ * const userRepoLive = Layer.scoped(UserRepo.Tag, Effect.gen(function*() {
+ *   const db = yield* DatabaseTag
  *   return {
  *     findById: (id) => db.query(`SELECT * FROM users WHERE id = $1`, [id])
  *   }
  * }))
  * ```
+ *
+ * The call's output also says `satisfies` the layer type that its type arguments
+ * give, so the expanded code is checked against them.
  *
  * @module
  */
@@ -42,15 +62,29 @@
 import * as ts from "typescript";
 import {
   type AttributeMacro,
+  type ExpressionMacro,
   type MacroContext,
   defineAttributeMacro,
+  defineExpressionMacro,
   isSyntheticNode,
+  leftmostIdentifier,
 } from "@typesugar/core";
 import {
+  aliasTarget,
   detectLayerType,
+  isEffectOrValue,
+  layerCallOf,
+  parseLayerCall,
   parseLayerDecoratorArgs,
+  referenceText,
   resolveServiceExpression,
+  resolveServiceName,
+  serviceNameText,
+  serviceKey,
   serviceTagForm,
+  tagPropertyError,
+  tagIdentifier,
+  type ServiceTagForm,
 } from "./service-layer-index.js";
 
 /**
@@ -59,7 +93,11 @@ import {
  * (`ServiceIds` in service-layer-index.ts), never looked up by name.
  */
 export interface LayerInfo {
-  /** The expression name the composition refers to the layer by */
+  /**
+   * What the composition refers to the layer by. A layer that provides several
+   * services has one entry for each, all with its name; two different layers
+   * never share one.
+   */
   name: string;
   /** Service this layer provides */
   provides: string;
@@ -72,18 +110,19 @@ export interface LayerInfo {
 }
 
 /**
- * Does `expr` (an identifier) reach its declaration only through a
- * type-only import or re-export (`import type { Database }`, `import { type
- * Database }`, a barrel's `export type { Database }`)? Then the name has no
- * runtime value in this file, whatever the service's own module exports:
- * `Database.Tag` written here would be a ReferenceError.
+ * Does `name` reach its declaration only through a type-only import or
+ * re-export (`import type { Database }`, `import { type Database }`, a
+ * barrel's `export type { Database }`)? Then the name has no runtime value in
+ * this file, whatever the service's own module exports: `Database.Tag`
+ * written here would be a ReferenceError. For `Services.Database`, `name` is
+ * `Services`.
  */
-function isTypeOnlyReference(checker: ts.TypeChecker, expr: ts.Identifier): boolean {
+function isTypeOnlyReference(checker: ts.TypeChecker, name: ts.Identifier): boolean {
   // A type-only alias used as a value does not resolve at the use site
   // (that is TS1361); the file's scope still has the alias itself.
   let symbol =
-    checker.getSymbolAtLocation(expr) ??
-    checker.getSymbolsInScope(expr, ts.SymbolFlags.Alias).find((s) => s.name === expr.text);
+    checker.getSymbolAtLocation(name) ??
+    checker.getSymbolsInScope(name, ts.SymbolFlags.Alias).find((s) => s.name === name.text);
   const seen = new Set<ts.Symbol>();
   while (symbol && symbol.flags & ts.SymbolFlags.Alias && !seen.has(symbol)) {
     seen.add(symbol);
@@ -132,6 +171,13 @@ function reachableTagValue(
   const checker = ctx.typeChecker;
   const declaringFile = service.declarations?.[0]?.getSourceFile();
   if (!declaringFile) return undefined;
+  // Only a module's own export is found by its name: `Clock` in an exported
+  // namespace is not the module's `Clock`.
+  const exported = checker.getSymbolAtLocation(declaringFile)?.exports?.get(service.escapedName);
+  // An alias for `export { Clock }`, as every bundled `.d.ts` has it.
+  if (!exported || serviceKey(aliasTarget(checker, exported)) !== serviceKey(service)) {
+    return undefined;
+  }
   const tagExport = form === "namespace-tag" ? `${service.name}Tag` : service.name;
 
   let directSpecifier: string | undefined;
@@ -153,8 +199,22 @@ function reachableTagValue(
   return directSpecifier !== undefined ? ctx.ensureImport(tagExport, directSpecifier) : undefined;
 }
 
+/** The service a layer provides, as one of the two spellings names it. */
+interface ProvidedService {
+  /** What the user wrote, for diagnostics. */
+  readonly node: ts.Node;
+  /** The spelling, for messages: `@layer(Database)`, `layer<Database>(…)`. */
+  readonly spelling: string;
+  readonly symbol: ts.Symbol | undefined;
+  readonly form: ServiceTagForm;
+  /** The leftmost name of the reference, which decides whether it has a value here. */
+  readonly root: ts.Identifier | undefined;
+  /** The reference as a value. */
+  readonly reference: ts.Expression;
+}
+
 /**
- * The tag expression a layer for `serviceExpr` is built on.
+ * The tag expression a layer for `service` is built on.
  *
  * - The service is a tag value (a `Context.Tag` class, a `Context.GenericTag`
  *   const): the reference itself.
@@ -164,34 +224,69 @@ function reachableTagValue(
  * - Either, when the reference reaches the service only through a type-only
  *   import: the tag value this file can reach instead
  *   ({@link reachableTagValue}), or an error when it can reach none.
- * - Unknown (the name does not resolve to a service): `<name>Tag`, as
- *   before, with a warning.
  *
- * Undefined after an error has been reported.
+ * Undefined after an error has been reported, and for an unknown service.
  */
 function serviceTagExpression(
   ctx: MacroContext,
+  service: ProvidedService
+): ts.Expression | undefined {
+  const { node, spelling, symbol, form, root } = service;
+  if (!symbol || form === "unknown") return undefined;
+  if (root && !isSyntheticNode(root) && isTypeOnlyReference(ctx.typeChecker, root)) {
+    let tag: ts.Expression | undefined;
+    try {
+      tag = reachableTagValue(ctx, symbol, form);
+    } catch (e) {
+      ctx.reportWarning(
+        node,
+        `${spelling}: the type checker failed resolving this file's imports ` +
+          `(${e instanceof Error ? e.message : String(e)}).`
+      );
+    }
+    if (tag) return tag;
+    const tagName = form === "namespace-tag" ? `${symbol.name}Tag` : symbol.name;
+    ctx.reportError(
+      node,
+      `${spelling}: '${root.text}' is imported with 'import type', so it has no value here ` +
+        `and the layer's tag cannot be referenced. Import '${tagName}' (a value) from the ` +
+        `module that declares ${symbol.name}, or import '${root.text}' without 'type'.`
+    );
+    return undefined;
+  }
+  return form === "value"
+    ? service.reference
+    : ctx.factory.createPropertyAccessExpression(service.reference, "Tag");
+}
+
+/** The service named by the first argument of `@layer(Service)`. */
+function decoratorService(ctx: MacroContext, serviceExpr: ts.Expression): ProvidedService {
+  const text = referenceText(serviceExpr);
+  const symbol = resolveServiceExpression(ctx.typeChecker, serviceExpr);
+  return {
+    node: serviceExpr,
+    spelling: `@layer(${text})`,
+    symbol,
+    form: symbol ? serviceTagForm(ctx.typeChecker, symbol) : "unknown",
+    root: ts.isIdentifier(serviceExpr) ? serviceExpr : undefined,
+    reference: ts.isStringLiteral(serviceExpr)
+      ? ctx.factory.createIdentifier(serviceExpr.text)
+      : serviceExpr,
+  };
+}
+
+/**
+ * The tag expression for the decorator's service. A name that does not resolve
+ * to a service is `<name>Tag`, with a warning.
+ */
+function decoratorTagExpression(
+  ctx: MacroContext,
   serviceExpr: ts.Expression
 ): ts.Expression | undefined {
-  const factory = ctx.factory;
-  const text = ts.isStringLiteral(serviceExpr)
-    ? serviceExpr.text
-    : ts.isIdentifier(serviceExpr)
-      ? serviceExpr.text
-      : ts.isPropertyAccessExpression(serviceExpr)
-        ? serviceExpr.name.text
-        : "?";
-  const reference = (): ts.Expression =>
-    ts.isStringLiteral(serviceExpr) ? factory.createIdentifier(serviceExpr.text) : serviceExpr;
-
-  let service: ts.Symbol | undefined;
-  let typeOnly = false;
+  const text = referenceText(serviceExpr);
+  let service: ProvidedService | undefined;
   try {
-    service = resolveServiceExpression(ctx.typeChecker, serviceExpr);
-    typeOnly =
-      ts.isIdentifier(serviceExpr) &&
-      !isSyntheticNode(serviceExpr) &&
-      isTypeOnlyReference(ctx.typeChecker, serviceExpr);
+    service = decoratorService(ctx, serviceExpr);
   } catch (e) {
     ctx.reportWarning(
       serviceExpr,
@@ -199,38 +294,25 @@ function serviceTagExpression(
         `(${e instanceof Error ? e.message : String(e)}); assuming an @service interface.`
     );
   }
-  const form = service ? serviceTagForm(ctx.typeChecker, service) : "unknown";
-  if (service && form !== "unknown" && typeOnly) {
-    let tag: ts.Expression | undefined;
-    try {
-      tag = reachableTagValue(ctx, service, form);
-    } catch (e) {
-      ctx.reportWarning(
-        serviceExpr,
-        `@layer: the type checker failed resolving this file's imports ` +
-          `(${e instanceof Error ? e.message : String(e)}).`
-      );
-    }
-    if (tag) return tag;
-    const tagName = form === "namespace-tag" ? `${service.name}Tag` : service.name;
-    ctx.reportError(
-      serviceExpr,
-      `@layer(${text}): '${text}' is imported with 'import type', so it has no value here ` +
-        `and the layer's tag cannot be referenced. Import '${tagName}' (a value) from the ` +
-        `module that declares ${service.name}, or import '${text}' without 'type'.`
-    );
-    return undefined;
-  }
-  if (form === "value") return reference();
-  if (form === "namespace-tag") {
-    return factory.createPropertyAccessExpression(reference(), factory.createIdentifier("Tag"));
-  }
+  if (service && service.form !== "unknown") return serviceTagExpression(ctx, service);
   ctx.reportWarning(
     serviceExpr,
     `Service '${text}' not found. Make sure @service is applied to the interface ` +
       `(or pass a Context.Tag) and that this file imports it.`
   );
-  return factory.createIdentifier(`${text}Tag`);
+  return ctx.factory.createIdentifier(`${text}Tag`);
+}
+
+/** Report the tags among a decorator's services that are a property. True when there are any. */
+function reportTagProperties(ctx: MacroContext, services: readonly ts.Expression[]): boolean {
+  let found = false;
+  for (const service of services) {
+    const error = tagPropertyError(ctx.typeChecker, service);
+    if (!error) continue;
+    ctx.reportError(service, `@layer: ${error}`);
+    found = true;
+  }
+  return found;
 }
 
 /**
@@ -252,6 +334,191 @@ function generateLayerWrapper(
     [tag, initializer]
   );
 }
+
+/** {@link detectLayerType}; a checker failure is reported, and the syntax alone decides. */
+function layerTypeOf(
+  ctx: MacroContext,
+  impl: ts.Expression,
+  service: () => ts.Symbol | undefined
+): "succeed" | "effect" | "scoped" {
+  try {
+    return detectLayerType(impl, ctx.typeChecker, service());
+  } catch (e) {
+    const type = detectLayerType(impl, undefined, undefined);
+    ctx.reportWarning(
+      impl,
+      `layer: the type checker failed on this implementation ` +
+        `(${e instanceof Error ? e.message : String(e)}); using Layer.${type}.`
+    );
+    return type;
+  }
+}
+
+/**
+ * `live satisfies LayerFor<Service, [Requires], Error>`, with the type arguments
+ * the user wrote. Where the implementation uses a tag that `@service`
+ * generates, only the expanded code has the types to check them against. An
+ * import type, so that the file needs no import for it.
+ */
+function satisfiesLayerType(
+  factory: ts.NodeFactory,
+  live: ts.Expression,
+  typeArguments: readonly ts.TypeNode[]
+): ts.Expression {
+  return factory.createSatisfiesExpression(
+    live,
+    factory.createImportTypeNode(
+      factory.createLiteralTypeNode(factory.createStringLiteral("@typesugar/effect")),
+      undefined,
+      factory.createIdentifier("LayerFor"),
+      typeArguments
+    )
+  );
+}
+
+/** A type-position name (`UserRepo`, `Services.UserRepo`) as an expression. */
+function entityNameToExpression(factory: ts.NodeFactory, name: ts.EntityName): ts.Expression {
+  return ts.isIdentifier(name)
+    ? factory.createIdentifier(name.text)
+    : factory.createPropertyAccessExpression(
+        entityNameToExpression(factory, name.left),
+        name.right.text
+      );
+}
+
+/** The service named by the first type argument of `layer<Service>(impl)`, or an error. */
+function callService(
+  ctx: MacroContext,
+  node: ts.TypeReferenceNode | ts.TypeQueryNode
+): ProvidedService | undefined {
+  const checker = ctx.typeChecker;
+  const name = ts.isTypeReferenceNode(node) ? node.typeName : node.exprName;
+  const text = serviceNameText(node);
+  const symbol = resolveServiceName(checker, node);
+  if (symbol && ts.isTypeReferenceNode(node) && symbol.flags & ts.SymbolFlags.Class) {
+    // As a type, a class is its instance; the tag is the class itself.
+    ctx.reportError(
+      node,
+      `layer<${text}>(…): '${text}' is a class, and its tag is the class itself. ` +
+        `Write layer<typeof ${name.getText()}>(…).`
+    );
+    return undefined;
+  }
+  let form: ServiceTagForm = symbol ? serviceTagForm(checker, symbol) : "unknown";
+  if (symbol && form === "value" && !tagIdentifier(checker, symbol)) {
+    // `interface Config` next to an unrelated `const Config`: not a tag.
+    form = "unknown";
+  }
+  if (form === "unknown") {
+    const property = tagPropertyError(checker, node);
+    ctx.reportError(
+      node,
+      property
+        ? `layer<…>(…): ${property}`
+        : `layer<${node.getText()}>(…): '${text}' is not a service. Name an interface with ` +
+            `/** @service */ on it, or a Context.Tag as layer<typeof ${text}>(…).`
+    );
+    return undefined;
+  }
+  return {
+    node,
+    spelling: `layer<${node.getText()}>(…)`,
+    symbol,
+    form,
+    root: leftmostIdentifier(name),
+    reference: entityNameToExpression(ctx.factory, name),
+  };
+}
+
+const LAYER_CALL_USAGE =
+  "write layer<Service>(impl), layer<Service, [Requires]>(impl) or " +
+  "layer<Service, [Requires], Error>(impl)";
+
+/**
+ * layer<Service, [Requires], Error>(impl) expression macro.
+ *
+ * The same layer as `@layer(Service, { requires: [...] })` on a const. The
+ * type arguments are for the checker, which the output passes them on to
+ * ({@link satisfiesLayerType}), and for `resolveLayer<R>()` /
+ * `layerMake<R>()`, which read them from the declaration
+ * (service-layer-index.ts); nothing is registered here. Services are matched
+ * by the declaration their names resolve to.
+ */
+export const layerExpression: ExpressionMacro = defineExpressionMacro({
+  name: "layer",
+  module: "@typesugar/effect",
+  description: "Make an Effect Layer for a service from its implementation",
+
+  expand(
+    ctx: MacroContext,
+    callExpr: ts.CallExpression,
+    args: readonly ts.Expression[]
+  ): ts.Expression {
+    // `@layer(Service)` is the attribute macro's; one it left in place has
+    // had its error.
+    if (callExpr.parent && ts.isDecorator(callExpr.parent)) return callExpr;
+
+    if (!callExpr.typeArguments?.length) {
+      ctx.reportError(
+        callExpr,
+        `layer(…) needs its service as a type argument: ${LAYER_CALL_USAGE}.`
+      );
+      return callExpr;
+    }
+    const [impl] = args;
+    if (args.length !== 1 || ts.isSpreadElement(impl)) {
+      ctx.reportError(
+        callExpr,
+        `layer<…>(…) takes one argument, the implementation: ${LAYER_CALL_USAGE}.`
+      );
+      return callExpr;
+    }
+
+    try {
+      const { service: serviceNode, unreadable } = parseLayerCall(ctx.typeChecker, callExpr);
+      for (const node of unreadable) {
+        ctx.reportError(
+          node,
+          `layer<…>(…): ` +
+            (tagPropertyError(ctx.typeChecker, node) ??
+              `'${node.getText()}' does not name the services this layer requires. ` +
+                `List them by name: layer<Service, [Database, typeof Clock]>(…).`)
+        );
+      }
+      if (!serviceNode) {
+        ctx.reportError(
+          callExpr.typeArguments[0],
+          `layer<…>(…) provides one service, named by an interface or 'typeof' a Context.Tag: ` +
+            `${LAYER_CALL_USAGE}.`
+        );
+        return callExpr;
+      }
+      const service = callService(ctx, serviceNode);
+      if (service && isEffectOrValue(ctx.typeChecker, impl, service.symbol)) {
+        ctx.reportError(
+          impl,
+          `layer<…>(…): this is an Effect in one case and a plain value in another. ` +
+            `Make it an Effect in both, with Effect.succeed(…).`
+        );
+        return callExpr;
+      }
+      const tag = service && serviceTagExpression(ctx, service);
+      if (!tag || unreadable.length > 0) return callExpr;
+      const layerType = layerTypeOf(ctx, impl, () => service.symbol);
+      const live = generateLayerWrapper(ctx, tag, impl, layerType);
+      return layerType === "succeed"
+        ? live
+        : satisfiesLayerType(ctx.factory, live, callExpr.typeArguments);
+    } catch (e) {
+      ctx.reportError(
+        callExpr,
+        `layer<…>(…): the type checker failed resolving the services ` +
+          `(${e instanceof Error ? e.message : String(e)})`
+      );
+      return callExpr;
+    }
+  },
+});
 
 /**
  * @layer attribute macro.
@@ -295,9 +562,17 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
       return target;
     }
 
-    const layerType = detectLayerType(target.initializer);
-    const tag = serviceTagExpression(ctx, parsedArgs.service);
+    if (!isSyntheticNode(target.initializer) && layerCallOf(target.initializer, ctx.typeChecker)) {
+      ctx.reportError(target, "This const is already a layer<…>(…): remove the @layer decorator");
+      return target;
+    }
+
+    if (reportTagProperties(ctx, [parsedArgs.service, ...parsedArgs.requires])) return target;
+    const tag = decoratorTagExpression(ctx, parsedArgs.service);
     if (!tag) return target;
+    const layerType = layerTypeOf(ctx, target.initializer, () =>
+      resolveServiceExpression(ctx.typeChecker, parsedArgs.service)
+    );
 
     return factory.createVariableDeclaration(
       target.name,
@@ -308,10 +583,5 @@ export const layerAttribute: AttributeMacro = defineAttributeMacro({
   },
 });
 
-/**
- * Runtime placeholder for @layer decorator.
- * This is a decorator factory that returns a no-op decorator.
- */
-export function layer<S>(_service: S, _options?: { requires?: unknown[] }): <T>(target: T) => T {
-  return (target) => target;
-}
+// The runtime placeholder for both spellings, with the types plain tsc checks.
+export { layer } from "../index.js";

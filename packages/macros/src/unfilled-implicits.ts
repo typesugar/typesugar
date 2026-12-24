@@ -1,0 +1,225 @@
+/**
+ * Defaults that run typesugar's `implicit()`, which throws, because a call
+ * doesn't fill them in: only a parameter that is `= implicit()` and nothing
+ * else is ({@link transformImplicitsCall}).
+ */
+
+import * as ts from "typescript";
+import { isSyntheticNode, type MacroContext } from "@typesugar/core";
+import {
+  filledArguments,
+  isImplicitDefault,
+  unfilledDefault,
+  valueParameters,
+} from "./implicit-params.js";
+
+/**
+ * Report each parameter that the call of `decl` leaves to a default that would
+ * run typesugar's `implicit()`, or may, and that is not filled in. `args` are
+ * the arguments that line up with `decl`'s parameters.
+ */
+export function reportUnfilledDefaults(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  decl: ts.SignatureDeclaration,
+  args: readonly ts.Expression[]
+): void {
+  const checker = ctx.typeChecker;
+  const implementation = implementationOf(checker, decl);
+  valueParameters(implementation ?? decl).forEach((param, i) => {
+    if (!ts.isIdentifier(param.name)) reportUnfilledElements(ctx, callExpr, param, args, i);
+    const overloaded = implementation && isImplicitDefault(param.initializer, checker);
+    const problem = overloaded ? "overloaded" : unfilledDefault(param.initializer, checker);
+    if (runsImplicit(checker, param.initializer)) reportUndefined(ctx, callExpr, param, args, i);
+    if (!problem || i < filledArguments(checker, args).count) return;
+    const what = `implicit(): '${param.name.getText()}' is not filled in here. `;
+    if (problem === "overloaded") {
+      ctx.reportError(
+        callExpr,
+        `${what}The overload that is called doesn't have '= implicit()', only the function's ` +
+          `implementation does, where it throws. Pass the instance explicitly.`
+      );
+    } else if (problem === "throws") {
+      ctx.reportError(
+        callExpr,
+        `${what}Its default does more than call typesugar's implicit(), which throws if it runs. ` +
+          `Write '= implicit()' as the default, or pass the instance explicitly.`
+      );
+    } else {
+      ctx.reportWarning(
+        callExpr,
+        `${what}Its default calls a function named 'implicit' that isn't known to be ` +
+          `typesugar's. If it is, re-export it instead: export { implicit } from "typesugar".`
+      );
+    }
+  });
+}
+
+/** Report the argument for `param` that is `undefined`, or may be: then the default runs. */
+function reportUndefined(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  param: ts.ParameterDeclaration,
+  args: readonly ts.Expression[],
+  index: number
+): void {
+  const arg = args[index];
+  if (!arg || args.slice(0, index + 1).some(ts.isSpreadElement) || isSyntheticNode(arg)) return;
+  const type = ctx.typeChecker.getTypeAtLocation(arg);
+  const given = givenFrom(ctx.typeChecker, type);
+  if (type.flags & ts.TypeFlags.Any || (given.type && !given.maybe)) return;
+  const name = param.name.getText();
+  if (given.type) {
+    ctx.reportWarning(
+      callExpr,
+      `implicit(): what is passed for '${name}' may be undefined. Its default, which throws, is ` +
+        `not filled in then. Pass an instance that is always there.`
+    );
+  } else {
+    ctx.reportError(
+      callExpr,
+      `implicit(): undefined is passed for '${name}', so its default runs, which throws. Leave ` +
+        `the argument out, or pass an instance.`
+    );
+  }
+}
+
+/** The declaration with the code of the overload `decl`. */
+function implementationOf(
+  checker: ts.TypeChecker,
+  decl: ts.SignatureDeclaration
+): ts.SignatureDeclaration | undefined {
+  if (!ts.isFunctionDeclaration(decl) && !ts.isMethodDeclaration(decl)) return undefined;
+  if (decl.body || !decl.name || isSyntheticNode(decl)) return undefined;
+  return checker
+    .getSymbolAtLocation(decl.name)
+    ?.declarations?.find(
+      (d): d is ts.FunctionDeclaration | ts.MethodDeclaration =>
+        (ts.isFunctionDeclaration(d) || ts.isMethodDeclaration(d)) && d.body !== undefined
+    );
+}
+
+/** What is given for a name: a type, or undefined for nothing; `maybe` when it can be `undefined`. */
+interface Given {
+  readonly type: ts.Type | undefined;
+  readonly maybe: boolean;
+}
+
+/**
+ * Report each `S` in a parameter like `{ S = implicit() }` that the call's
+ * argument doesn't have, or may not have.
+ */
+function reportUnfilledElements(
+  ctx: MacroContext,
+  callExpr: ts.CallExpression,
+  param: ts.ParameterDeclaration,
+  args: readonly ts.Expression[],
+  index: number
+): void {
+  const arg = args[index];
+  if (args.slice(0, index + 1).some(ts.isSpreadElement) || (arg && isSyntheticNode(arg))) return;
+  const type = arg && ctx.typeChecker.getTypeAtLocation(arg);
+  const found = new Map<ts.BindingElement, "throws" | "maybe">();
+  findUnfilled(ctx.typeChecker, param, givenFrom(ctx.typeChecker, type), false, found);
+  for (const [{ name }, problem] of found) {
+    const what =
+      `because it is part of a destructured parameter. Pass it explicitly, or make it a ` +
+      `parameter of its own.`;
+    if (problem === "throws") {
+      ctx.reportError(
+        callExpr,
+        `implicit(): '${name.getText()}' is not filled in here, so its default throws, ${what}`
+      );
+    } else {
+      ctx.reportWarning(
+        callExpr,
+        `implicit(): '${name.getText()}' may be undefined here. Its default, which throws, is ` +
+          `not filled in, ${what}`
+      );
+    }
+  }
+}
+
+function givenFrom(checker: ts.TypeChecker, type: ts.Type | undefined): Given {
+  const { Any, Undefined, Void } = ts.TypeFlags;
+  if (!type || type.flags & (Undefined | Void)) return { type: undefined, maybe: false };
+  const members = type.isUnion() ? type.types : [type];
+  return { type, maybe: members.some((t) => (t.flags & (Any | Undefined | Void)) !== 0) };
+}
+
+/** Collect what a name or pattern with a default leaves to `implicit()` when it gets `given`. */
+function findUnfilled(
+  checker: ts.TypeChecker,
+  node: ts.ParameterDeclaration | ts.BindingElement,
+  { type, maybe }: Given,
+  unsure: boolean,
+  found: Map<ts.BindingElement, "throws" | "maybe">
+): void {
+  const { name, initializer: init } = node;
+  const problem = unsure || maybe ? "maybe" : "throws";
+  if (!type || maybe) {
+    if (ts.isBindingElement(node) && runsImplicit(checker, init)) {
+      if (found.get(node) !== "throws") found.set(node, problem);
+      return;
+    }
+    if (init && !ts.isIdentifier(name) && !isSyntheticNode(init)) {
+      const given = checker.getTypeAtLocation(init);
+      findInPattern(checker, name, given, problem === "maybe", found);
+    }
+  }
+  if (type && !ts.isIdentifier(name))
+    findInPattern(checker, name, type, problem === "maybe", found);
+}
+
+function findInPattern(
+  checker: ts.TypeChecker,
+  pattern: ts.BindingPattern,
+  type: ts.Type,
+  unsure: boolean,
+  found: Map<ts.BindingElement, "throws" | "maybe">
+): void {
+  const from = checker.getNonNullableType(type);
+  pattern.elements.forEach((element, i) => {
+    if (ts.isOmittedExpression(element) || element.dotDotDotToken) return;
+    findUnfilled(checker, element, elementOf(checker, from, element, i), unsure, found);
+  });
+}
+
+/** What `from` has for `element`, the `index`th of its pattern. */
+function elementOf(
+  checker: ts.TypeChecker,
+  from: ts.Type,
+  element: ts.BindingElement,
+  index: number
+): Given {
+  const { parent, propertyName, name } = element;
+  if (from.flags & ts.TypeFlags.Any) return { type: from, maybe: true };
+  const list = ts.isArrayBindingPattern(parent);
+  const key = propertyName ?? name;
+  const text = list
+    ? String(index)
+    : ts.isIdentifier(key) || ts.isStringLiteralLike(key) || ts.isNumericLiteral(key)
+      ? key.text
+      : undefined;
+  const property = text === undefined ? undefined : checker.getPropertyOfType(from, text);
+  if (property) {
+    const given = givenFrom(checker, checker.getTypeOfSymbol(property));
+    return property.flags & ts.SymbolFlags.Optional ? { ...given, maybe: true } : given;
+  }
+  if (from.isUnion()) {
+    const [some] = from.types
+      .map((member) => elementOf(checker, member, element, index))
+      .filter(({ type }) => type !== undefined);
+    if (some) return { ...some, maybe: true };
+  }
+  // `[S]` of a list, `{ S }` of a record, and `{ [key]: S }` may be there.
+  const indexed = list ? from.getNumberIndexType() : from.getStringIndexType();
+  if (indexed && !checker.isTupleType(from)) return { type: indexed, maybe: true };
+  return text === undefined
+    ? { type: checker.getTypeAtLocation(name), maybe: true }
+    : { type: undefined, maybe: false };
+}
+
+function runsImplicit(checker: ts.TypeChecker, init: ts.Expression | undefined): boolean {
+  return isImplicitDefault(init, checker) || unfilledDefault(init, checker) === "throws";
+}

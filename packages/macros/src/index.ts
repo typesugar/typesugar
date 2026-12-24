@@ -5,8 +5,8 @@
  * with the global registry when imported.
  */
 
-// MUST stay the first import: rejects TypeScript 7 (no JS compiler API) with one
-// clear message before any module below reads `ts.*` at load (PEP-060 item 1).
+// MUST stay the first import: rejects an unsupported TypeScript with one clear
+// message before any module below reads `ts.*` at load.
 import "./ts-guard.js";
 
 // Import to register all built-in macros
@@ -102,10 +102,13 @@ export {
   resolveFieldInstance,
   tryExpandGenericDerive,
   reportGenericDeriveFailure,
+  reportUnionProblem,
   GenericDeriveError,
   registerTypeclassMacros,
   instanceVarName,
   tryExtractSumType,
+  describeSumTypeProblem,
+  type SumType,
   getTypeclassesForMethod,
   extractOpFromJSDoc,
   extractOpsFromJSDoc,
@@ -159,13 +162,14 @@ export {
   extractBrandFromImpl,
   type InstanceExtractionContext,
 } from "./instance-extraction.js";
+export { rewrittenSyntax, type RewriteCheckHost } from "./rewritten-syntax.js";
+export { activatedOperatorTypeclasses } from "./syntax-activation.js";
 // --- Implicit parameter resolution (= implicit() default pattern) ---
+export { isImplicitDefault, valueParameters } from "./implicit-params.js";
 export {
   summonAllMacro,
-  isImplicitDefault,
   hasImplicitParams,
   getImplicitParamIndices,
-  valueParameters,
   functionCallTarget,
   buildImplicitScopeFromDecl,
   transformImplicitsCall,
@@ -253,7 +257,6 @@ export {
 export {
   InstanceScanner,
   instanceScanner,
-  deriveNamesOf,
   derivedTypeclassesOf,
   parseDoMethodsTag,
   DEFAULT_DO_METHODS,
@@ -407,7 +410,12 @@ export {
 } from "./extension.js";
 
 // --- Opaque type macro (PEP-012) ---
-export { opaqueAttribute, deriveOpaqueInterfaceRewrite } from "./opaque.js";
+export {
+  opaqueAttribute,
+  opaqueIdentityAttribute,
+  deriveOpaqueInterfaceRewrite,
+  opaqueTagType,
+} from "./opaque.js";
 
 // --- ADT macro (PEP-014) ---
 export { adtAttribute, deriveAdtTypeRewrite } from "./adt.js";
@@ -425,10 +433,11 @@ export {
   createDerivedCompanionAccessRule,
   createDerivedDeclarationReferenceRule,
   createJSDocDeriveImportRule,
+  createLabelImportRule,
   createExtensionImportRule,
   generatedValueNames,
   isDerivedValueSymbol,
-  activatedOperatorTypeclasses,
+  comprehensionBindSource,
 } from "./diagnostic-suppression-rules.js";
 
 // --- Unified Diagnostic Suppression Registration (PEP-034) ---

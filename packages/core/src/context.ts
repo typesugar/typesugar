@@ -6,6 +6,7 @@ import * as ts from "typescript";
 import { COMPTIME, ConstReads, isConst, isTypeOnlyWrapper } from "./const-reads.js";
 import { MacroContext, ComptimeValue, MacroDiagnostic } from "./types.js";
 import { HygieneContext, globalHygiene, FileBindingCache } from "./hygiene.js";
+import { recordFileDependency } from "./file-dependencies.js";
 import {
   cloneNodeDeep,
   forEachDescendant,
@@ -19,6 +20,8 @@ import {
   type DiagnosticDescriptor,
   richToLegacyDiagnostic,
 } from "./diagnostics.js";
+import { globalResolutionScope } from "./resolution-scope.js";
+import type { LabelBinding } from "./label-scope.js";
 
 /**
  * Unwrap expressions that do not change a value at runtime -- parentheses,
@@ -350,12 +353,17 @@ export class MacroContextImpl implements MacroContext {
         message: legacy.message,
         node: legacy.node,
         suggestion: legacy.suggestion,
+        data: legacy.data,
       });
     });
   }
 
   getDiagnostics(): MacroDiagnostic[] {
     return [...this.diagnostics];
+  }
+
+  addDependency(absolutePath: string): void {
+    recordFileDependency(absolutePath);
   }
 
   clearDiagnostics(): void {
@@ -1242,6 +1250,10 @@ export class MacroContextImpl implements MacroContext {
       at,
       (node, message) => this.reportWarning(node, message)
     );
+  }
+
+  labelBinding(label: string): LabelBinding | undefined {
+    return globalResolutionScope.getLabelBinding(this.sourceFile.fileName, label);
   }
 
   // -------------------------------------------------------------------------

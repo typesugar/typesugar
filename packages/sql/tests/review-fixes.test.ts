@@ -291,7 +291,7 @@ describe("SQL-3: typed combinators keep segments.length === params.length + 1", 
   it("composes through whereAndTyped without losing params", () => {
     const eq = new TypedFragment(["name = ", ""], ["bob"]);
     expect(whereAndTyped(inListTyped("id", [1, 2, 3]), eq).query).toEqual({
-      text: "WHERE id IN ($1, $2, $3) AND name = $4",
+      text: "WHERE (id IN ($1, $2, $3)) AND (name = $4)",
       params: [1, 2, 3, "bob"],
     });
   });
@@ -314,7 +314,7 @@ describe("SQL-8: orTyped parenthesizes", () => {
     const a = new TypedFragment(["a = ", ""], [1]);
     const b = new TypedFragment(["b = ", ""], [2]);
     const c = new TypedFragment(["c = ", ""], [3]);
-    expect(andTyped(orTyped(a, b), c).query.text).toBe("(a = $1 OR b = $2) AND c = $3");
+    expect(andTyped(orTyped(a, b), c).query.text).toBe("((a = $1 OR b = $2)) AND (c = $3)");
   });
 });
 
@@ -575,7 +575,7 @@ describe("SQL-11: identifiers are validated or quoted", () => {
   it("Fragment.ident / quoteIdent quote per dialect", () => {
     expect(Fragment.ident('we"ird').text).toBe('"we""ird"');
     expect(quoteIdent("s.t")).toBe('"s"."t"');
-    expect(Fragment.ident("we`ird", "mysql").text).toBe("`we``ird`");
+    expect(Fragment.ident("we`ird").render("mysql").text).toBe("`we``ird`");
   });
 
   it("RETURNING detection is case-insensitive", async () => {

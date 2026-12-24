@@ -46,6 +46,22 @@ describe("TransformationPipeline", () => {
     });
   });
 
+  it("maps a file with `F<A>` and a macro to the text as written", () => {
+    const original = `/** @typeclass */
+export interface Functor<F> {
+  map<A, B>(fa: F<A>, f: (a: A) => B): F<B>;
+}
+export const after = 1;
+`;
+    const { code, sourceMap, mapper } = transformCode(original, { fileName: "/test/functor.ts" });
+    expect(code).toContain("Kind<F, A>");
+    expect(mapper.toOriginal(code.indexOf("after ="))).toBe(original.indexOf("after ="));
+    expect(sourceMap).toMatchObject({
+      sources: ["/test/functor.ts"],
+      sourcesContent: [original],
+    });
+  });
+
   describe("TransformationPipeline (project)", () => {
     let pipeline: TransformationPipeline;
 
@@ -114,6 +130,29 @@ describe("TransformationPipeline", () => {
       expect(pipeline.shouldTransform("/test/index.ts")).toBe(true);
       expect(pipeline.shouldTransform("/test/index.d.ts")).toBe(false);
       expect(pipeline.shouldTransform("/node_modules/foo.ts")).toBe(false);
+      expect(pipeline.shouldTransform("/test/vendor/node_modules/pkg/index.ts")).toBe(false);
+      expect(pipeline.shouldTransform("/test/style.css")).toBe(false);
+      expect(pipeline.shouldTransform("/test/data.json")).toBe(false);
+      // A directory named "d.ts" doesn't make its files declarations.
+      expect(pipeline.shouldTransform("/test/d.ts/file.ts")).toBe(true);
+      for (const name of ["app.test.ts", "view.tsx", "legacy.js", "view.jsx"]) {
+        expect(pipeline.shouldTransform(`/test/${name}`)).toBe(true);
+      }
+    });
+
+    it("reports a file that disappears after it was transformed", () => {
+      const files = new Map([["/test/index.ts", `export const x = 1;`]]);
+      const p = new TransformationPipeline({ target: ts.ScriptTarget.Latest }, ["/test/index.ts"], {
+        readFile: (f) => files.get(f),
+        fileExists: (f) => files.has(f),
+      });
+      expect(p.transform("/test/index.ts").original).toBe(`export const x = 1;`);
+
+      files.delete("/test/index.ts");
+      p.invalidate("/test/index.ts");
+      const result = p.transform("/test/index.ts");
+      expect(result.code).toBe("");
+      expect(result.diagnostics[0].message).toContain("not found");
     });
   });
 

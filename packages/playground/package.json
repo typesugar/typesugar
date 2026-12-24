@@ -2,7 +2,7 @@
   "name": "@typesugar/playground",
   "version": "0.2.2",
   "private": true,
-  "description": "Browser-compatible typesugar bundle for the interactive playground",
+  "description": "Browser bundle of the typesugar runtime packages",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {
     "type": "git",
@@ -18,11 +18,9 @@
   "main": "./dist/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
-  "browser": "./dist/browser.js",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "browser": "./dist/browser.js",
       "import": "./dist/index.js"
     }
   },
@@ -65,9 +63,6 @@
     "esbuild": "^0.20.0",
     "tsup": "^8.5.1",
     "vitest": "^3.0.0"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
   },
   "files": [
     "dist",

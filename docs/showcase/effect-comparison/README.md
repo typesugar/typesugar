@@ -48,7 +48,7 @@ const AppLayer = UserRepoLive.pipe(Layer.provide(DatabaseLive), Layer.provide(Lo
 
 ```typescript
 // Clean interface — macro generates Tag and accessors
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<User | null, DbError>
   save(user: User): Effect.Effect<User, DbError>
@@ -101,7 +101,7 @@ error[EFFECT001]: No layer provides `UserRepo`
    = note: Effect<void, Error, UserRepo | Database> needs:
            - UserRepo (no layer found)
            - Database (provided by databaseLive at src/layers.ts:8)
-   = help: Add a layer with @layer(UserRepo)
+   = help: Add a layer: const live = layer<UserRepo>(…), or @layer(UserRepo) on a const.
 ```
 
 ```

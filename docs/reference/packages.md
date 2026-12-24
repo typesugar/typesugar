@@ -376,7 +376,8 @@ npm install @typesugar/type-system
 (Newtype, wrap, unwrap, newtypeCtor);
 
 // Refinement (types; build values with the refinement helpers, not a `refine` macro)
-Refined;
+(Refined, refinement, unsafeRefine);
+(Frozen, freeze, frozen, unsafeFrozenRefine); // objects and arrays that can't change
 (Positive, NonNegative, Int, Byte, Port);
 (NonEmpty, Email, Url, Uuid);
 
@@ -404,10 +405,12 @@ npm install @typesugar/contracts
 ```typescript
 requires:; // labeled block
 ensures:; // labeled block
+assert:; // labeled block, anywhere in the function body
 invariant(); // decorator
 old();
+(forall, exists, range); // conditions about the elements of an array
 (setContractConfig, getContractConfig);
-(PreconditionError, PostconditionError, InvariantError);
+(PreconditionError, PostconditionError, AssertionError, InvariantError);
 ```
 
 **Inspired by:** Eiffel contracts, Coq proofs
@@ -596,29 +599,6 @@ digraph`...`; // tagged template
 
 [Guide](/guides/graph)
 
-### @typesugar/erased {#erased}
-
-> 🧊 **Frozen.** Not under active development.
-
-Typeclass-based type erasure for heterogeneous collections.
-
-```bash
-npm install @typesugar/erased
-```
-
-**Exports:**
-
-```typescript
-eraseWith();
-(showable(), equatable(), showableEq());
-(show(), equals(), compare(), hash(), clone());
-(widen(), narrow(), hasCapability());
-```
-
-**Inspired by:** Rust dyn Trait
-
-[Guide](/guides/erased)
-
 ### @typesugar/codec {#codec}
 
 > 🧊 **Frozen.** Not under active development.
@@ -636,7 +616,10 @@ schema();
 createJsonCodec();
 createBinaryCodec();
 generateMigrations();
+codecSchema<T>(); // schema of an interface or class, from its tags
 ```
+
+**JSDoc tags and decorators:** `@codec`, `@since`, `@removed`, `@renamed`, `@defaultValue`
 
 **Inspired by:** serde, Boost.Serialization, Protocol Buffers
 
@@ -736,9 +719,9 @@ npm install @typesugar/effect effect
 ```typescript
 // Service & Layer (primary)
 service(); // decorator
-layer(); // decorator
+layer<S, [Requires], Error>(impl); // a layer for S, also a decorator: @layer(S, { requires })
 layerMake<R>(); // ZIO-style explicit wiring
-resolveLayer<R>(); // implicit wiring from the @layer consts in scope
+resolveLayer<R>(); // implicit wiring from the layer consts in scope
 // "@typesugar/effect/macros": formatDebugTree() — resolved graph visualization
 
 // Derives
@@ -776,18 +759,41 @@ Transactor;
 
 [Guide](/guides/sql)
 
+### @typesugar/graphql {#graphql}
+
+GraphQL queries checked and typed at compile time from a schema file. Experimental, and not on npm yet.
+
+**Exports:**
+
+```typescript
+gql`...`; // tagged template
+gql.billing`...`; // against the schema of the project "billing"
+(Scalars, TypedDocumentNode, GqlTag); // types
+```
+
+[Guide](/guides/graphql)
+
+### @typesugar/schema-provider {#schema-provider}
+
+The base for macros that take their types from a schema file, such as `gql`. For authors of provider packages. Experimental, and not on npm yet.
+
+**Exports:**
+
+```typescript
+defineSchemaProvider(provider);
+(SchemaSite, SchemaError, TemplateText);
+```
+
+[README](https://github.com/typesugar/typesugar/tree/main/packages/schema-provider)
+
 ---
 
-## Peer Dependencies
+## TypeScript
 
-Most packages have:
+typesugar brings its own TypeScript 6, so none of its packages has a `typescript` peer dependency.
+Your project's version matters to your editor and to `tsc`: see
+[Troubleshooting](/getting-started/troubleshooting#typescript-7).
 
-- `typescript: >=5.9.0 <7.0.0` (TypeScript 5.9 or 6.x; TypeScript 7 has no JavaScript
-  compiler API, see [Troubleshooting](/getting-started/troubleshooting#typescript-7)).
-  Packages whose runtime entry never loads TypeScript (fp, validate, contracts,
-  collections, codec, fusion, mapper, parser, strings, units, erased, testing and the
-  `typesugar` umbrella) mark it optional: a production install doesn't need it, but
-  their `./macros` entries still do at build time.
-- `@typesugar/transformer: >=0.1.0` (peer)
-
-Check each package's package.json for specifics.
+`@typesugar/core` depends on `typescript` itself. The other packages get core's through
+[`@typesugar/typescript`](https://github.com/typesugar/typesugar/tree/main/packages/typescript),
+so that npm installs one compiler and not one for each. You don't install it yourself.

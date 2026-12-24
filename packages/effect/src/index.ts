@@ -4,24 +4,24 @@
  * Deep Effect-TS integration with typesugar's typeclass system.
  *
  * This `.` entry is **runtime-only** and does NOT import `typescript`. It exposes:
- * - the runtime placeholders that the `@service`, `@layer`, `resolveLayer<R>()`,
+ * - the runtime placeholders that the `@service`, `@layer`, `layer<S>()`, `resolveLayer<R>()`,
  *   `@compiled`/`compileGen()`, `@fused`/`fusePipeline()` and
  *   `specializeSchema()` macros replace at compile time (they throw / no-op if the
  *   transformer didn't run),
  * - the `@derive` tokens (`EffectSchema`, `EffectEqual`, `EffectHash`),
- * - the Effect typeclass instances, extension namespaces, testing utilities and
- *   diagnostics, and
+ * - the Effect typeclass instances, extension namespaces and testing utilities, and
  * - the `FlatMap`/`ParCombine` instances for Effect that power @typesugar/std's
  *   generic `let:/yield:`/`par:` do-notation (PEP-052: resolved from scope —
  *   bring them in with `import "@typesugar/effect/syntax/do"`).
  *
- * The macro *definitions* (which import `typescript`) live in the `./macros`
- * entry, loaded by the transformer at build time. See PEP-050.
+ * The macro *definitions* and their diagnostics (which import `typescript`) live in
+ * the `./macros` entry, loaded by the transformer at build time. See PEP-050.
  *
  * @module
  */
 
 import { Effect } from "effect";
+import type { Context, Layer, Scope } from "effect";
 // std's do-notation typeclasses: the instances below are THEIR instances, by
 // declaration (PEP-060 item 13). Without this import the `@impl FlatMap<Effect>`
 // tag in the bundled `.d.ts` resolves to this package's own HKT `FlatMap`
@@ -40,18 +40,64 @@ export function service<T>(_target: T): T {
   return _target;
 }
 
+/** What an implementation of `S` looks like: an interface is its own shape, a tag (`typeof Clock`) names one. */
+export type ServiceShape<S> = S extends Context.Tag<any, infer Shape> ? Shape : S;
+
+/** What Effect calls the service `S` in a requirement: the interface itself, or a tag's identifier. */
+export type ServiceId<S> = S extends Context.Tag<infer Id, any> ? Id : S;
+
+/** The layer that `layer<S, R, E>(impl)` is. It has its own `Scope`, so it requires none. */
+export type LayerFor<S, R extends readonly unknown[] = [], E = never> = Layer.Layer<
+  ServiceId<S>,
+  E,
+  Exclude<ServiceId<R[number]>, Scope.Scope>
+>;
+
 /**
- * Runtime placeholder for the `@layer` decorator factory.
- * Returns a no-op decorator; transformed away at compile time.
+ * `layer<Service, [Requires], Error>(impl)`: a layer that provides `Service`,
+ * built from an object with its members, a function, or an Effect that makes
+ * one.
+ *
+ * - `Service`: an `@service` interface, or `typeof` a `Context.Tag`.
+ * - `Requires`: the services the Effect uses. Leave it out when there are none.
+ * - `Error`: what the Effect can fail with. Leave it out when it can't fail.
+ *
+ * Replaced at compile time with `Layer.succeed`, `Layer.effect` or
+ * `Layer.scoped`; a `Scope` the Effect needs comes from the layer.
  */
-export function layer<S>(_service: S, _options?: { requires?: unknown[] }): <T>(target: T) => T {
-  return (target) => target;
+// First, because TypeScript types a call with a wrong argument by the first
+// overload. `S` is `unknown` when it is left out, which is never this form, and
+// `any` when its name is misspelt, which has its error already.
+export function layer<S, R extends readonly unknown[] = [], E = never>(
+  impl: 0 extends 1 & S
+    ? unknown
+    : unknown extends S
+      ? never
+      : ServiceShape<S> | Effect.Effect<ServiceShape<S>, E, ServiceId<R[number]> | Scope.Scope>
+): LayerFor<S, R, E>;
+/**
+ * Decorator form, `@layer(Service, { requires: [...] })` on a `const`:
+ * transformed away at compile time, and an error at run time if it wasn't.
+ */
+export function layer(service: unknown, options?: { requires?: unknown[] }): <T>(target: T) => T;
+export function layer(): never {
+  throw new Error(
+    "layer() was not transformed at compile time. " +
+      "Make sure @typesugar/effect is registered with the transformer."
+  );
 }
 
 /**
  * Runtime placeholder for `resolveLayer<R>()`. Should be transformed at compile time.
+ *
+ * Before expansion its type is a layer that provides `R` (for `typeof Clock`,
+ * what the tag identifies as) and cannot fail. Only the expanded code
+ * (`typesugar check --strict`) shows what else the layers provide and the
+ * errors they can fail with.
  */
-export function resolveLayer<R>(_options?: { debug?: boolean }): never {
+export function resolveLayer<R>(_options?: {
+  debug?: boolean;
+}): import("effect").Layer.Layer<ServiceId<R>> {
   void _options;
   throw new Error(
     "resolveLayer<R>() was not transformed at compile time. " +
@@ -61,8 +107,13 @@ export function resolveLayer<R>(_options?: { debug?: boolean }): never {
 
 /**
  * Runtime placeholder for `layerMake<R>(...)`. Should be transformed at compile time.
+ *
+ * Before expansion its type is a layer that provides `R` (for `typeof Clock`,
+ * what the tag identifies as) and cannot fail. Only the expanded code
+ * (`typesugar check --strict`) shows what else the layers provide and the
+ * errors they can fail with.
  */
-export function layerMake<R>(...args: unknown[]): never {
+export function layerMake<R>(...args: unknown[]): import("effect").Layer.Layer<ServiceId<R>> {
   void args;
   throw new Error(
     "layerMake<R>() was not transformed at compile time. " +
@@ -209,33 +260,6 @@ export {
 // ============================================================================
 
 export { EffectExt, OptionExt, EitherExt } from "./extensions.js";
-
-// ============================================================================
-// Diagnostics
-// ============================================================================
-
-export {
-  EFFECT001,
-  EFFECT002,
-  EFFECT003,
-  EFFECT010,
-  EFFECT011,
-  EFFECT020,
-  EFFECT021,
-  EFFECT030,
-  EFFECT040,
-  effectDiagnostics,
-  getEffectDiagnostic,
-  EffectDiagnosticBuilder,
-  EffectDiagnosticCategory,
-  formatEffectDiagnosticCLI,
-  toTsDiagnostic,
-  reportEffectDiagnostic,
-  type EffectDiagnosticDescriptor,
-  type EffectLabeledSpan,
-  type EffectCodeSuggestion,
-  type EffectRichDiagnostic,
-} from "./diagnostics.js";
 
 // ============================================================================
 // Testing utilities

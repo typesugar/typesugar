@@ -11,6 +11,9 @@ import * as ts from "typescript";
 import {
   tryExpandGenericDerive,
   tryExtractSumType,
+  describeSumTypeProblem,
+  reportUnionProblem,
+  type SumType,
   instanceScanner,
   resolveTypeclassNameAt,
   reportGenericDeriveFailure,
@@ -35,14 +38,23 @@ import {
   DeriveVariantInfo,
   globalResolutionScope,
   isInOptedOutScope,
+  isMacroOptedOut,
   getSuggestionsForSymbol,
   formatSuggestionsMessage,
+  addImportFixes,
+  isSyntheticNode,
+  topLevelNames,
+  TS9060,
   TS9101,
   TS9102,
-  TS9103,
   TS9104,
   isJSDocTagAtLineStart,
+  jsDocTagPosition,
+  tagsOfEarlierComments,
   deriveTagNames,
+  jsDocTagSpelledNames,
+  readJSDocTagArguments,
+  isDeriveName,
   isJSDocDeriveActive,
   fileImportsModule,
   type TypeclassRef,
@@ -54,8 +66,9 @@ export { isJSDocTagAtLineStart };
 
 import { safeGetNodeText, isPrimitiveType, type VisitFn } from "./transformer-utils.js";
 import {
-  lookupMacroByName,
   isMacroModuleSpecifier,
+  lookupMacroByName,
+  isMacroModuleImport,
   isMacroNameRegistered,
 } from "./import-resolution.js";
 
@@ -128,7 +141,7 @@ export function jsDocTagMacroName(tag: ts.JSDocTag, node: ts.Node): string | und
   // Several modules may register an attribute macro of this name (PEP-060
   // item 8): the file's imports pick one.
   const macro = lookupMacroByName(sf, name, "attribute");
-  if (!macro?.module) return undefined;
+  if (macro?.kind !== "attribute" || !macro.module || macro.form === "decorator") return undefined;
   return sf && fileImportsModule(sf, macro.module) ? name : undefined;
 }
 
@@ -161,16 +174,130 @@ export function hasJSDocMacroTags(node: ts.Node): boolean {
 
   const tags = ts.getJSDocTags(node);
   for (const tag of tags) {
-    if (jsDocTagMacroName(tag, node) && isJSDocTagAtLineStart(tag)) {
-      return true;
+    const name = jsDocTagMacroName(tag, node);
+    if (name && isJSDocTagAtLineStart(tag)) return true;
+  }
+  return ignoredArgumentTags(node).length > 0;
+}
+
+/**
+ * The tags of macros, with their arguments, that run nothing where they are
+ * (as prose doesn't), and why. They are reported, since they may be meant.
+ */
+function ignoredArgumentTags(node: ts.Node): { tag: ts.JSDocTag; message: string }[] {
+  const file = sourceFileOf(node);
+  const hasArguments = (tag: ts.JSDocTag): boolean => {
+    if (file?.text[tag.tagName.end] !== "(") return false;
+    const name = jsDocTagMacroName(tag, node);
+    return name !== undefined && !!tagArgumentsMacro(file, name);
+  };
+  const tags = ts.getJSDocTags(node);
+  const midLine = tags.filter(
+    (tag) =>
+      hasArguments(tag) &&
+      jsDocTagPosition(tag) === "mid-line" &&
+      // `@cfgAttr("see @effect(io)")`: only text, in the list of the tag before it.
+      !tags.some((t) => t.pos < tag.pos && (readJSDocTagArguments(t).end ?? 0) > tag.pos)
+  );
+  const earlier = tagsOfEarlierComments(node).filter(
+    (tag) => hasArguments(tag) && isJSDocTagAtLineStart(tag)
+  );
+  return [
+    ...midLine.map((tag) => ({
+      tag,
+      message:
+        `@${tag.tagName.text}(...) is ignored here: a macro's tag must start a line of the comment. ` +
+        `Put it on a line of its own, or put it in backticks if it is only a mention.`,
+    })),
+    ...earlier.map((tag) => ({
+      tag,
+      message:
+        `@${tag.tagName.text}(...) is ignored here: TypeScript reads only the last of the comments ` +
+        `above a declaration. Move the tag to that one.`,
+    })),
+  ];
+}
+
+/** The attribute macro `name` is in `file`, if it takes arguments in a tag. */
+function tagArgumentsMacro(
+  file: ts.SourceFile | undefined,
+  name: string
+): AttributeMacro | undefined {
+  const macro = lookupMacroByName(file, name, "attribute");
+  return macro?.kind === "attribute" && macro.takesTagArguments ? macro : undefined;
+}
+
+/**
+ * Run `checkMember` of each macro that a class member or object-literal
+ * property names in a JSDoc tag. Which macro a tag names is decided as for a
+ * declaration ({@link jsDocTagMacroName}). The member is checked as the user
+ * wrote it, since a macro on its class may have rebuilt it.
+ *
+ * On a class member, a macro with `expandsTaggedMembers` expands as its
+ * decorator does. Returns the member that replaces `node`, if one does.
+ */
+export function applyMemberTags(
+  ctx: MacroContextImpl,
+  verbose: boolean,
+  node: ts.Node,
+  /** Receives the names of the tags whose macro ran, for cleanupMacroImports. */
+  appliedTagNames: Set<string>,
+  recordExpansion?: AttributeDispatchHooks["recordExpansion"]
+): ts.Node | undefined {
+  const member = ts.getOriginalNode(node);
+  if (
+    !(ts.isClassElement(member) || ts.isPropertyAssignment(member)) ||
+    isSyntheticNode(member) ||
+    isInOptedOutScope(ctx.sourceFile, member, globalResolutionScope, "macros")
+  ) {
+    return undefined;
+  }
+  const sources: AttributeSource[] = [];
+  for (const { tag, message } of ignoredArgumentTags(member)) ctx.reportWarning(tag, message);
+  for (const tag of ts.getJSDocTags(member)) {
+    const name = jsDocTagMacroName(tag, member);
+    if (!name || !isJSDocTagAtLineStart(tag)) continue;
+    const macro = lookupMacroByName(ctx.sourceFile, name, "attribute");
+    if (macro && macro.kind === "attribute" && !isMacroOptedOut(ctx.sourceFile, member, macro)) {
+      macro.checkMember?.(ctx, member);
+      if (macro.checkMember || macro.expandsTaggedMembers) appliedTagNames.add(name);
+      if (!macro.expandsTaggedMembers || !ts.isClassElement(member)) continue;
+      const args = literalTagArgs(ctx, tag, name);
+      if (args) sources.push(tagSource(ctx, tag, name, args, member));
     }
   }
-  return false;
+  if (sources.length === 0) return undefined;
+  const { target } = expandAttributeSources(ctx, verbose, node, node, sources, {
+    resolve: ({ macroName }) =>
+      lookupMacroByName(ctx.sourceFile, macroName, "attribute") as AttributeMacro | undefined,
+    recordExpansion,
+  });
+  return target === node ? undefined : target;
+}
+
+/** A JSDoc tag on `optOutAt`, as a source for the shared dispatcher (attribute-dispatch.ts). */
+function tagSource(
+  ctx: MacroContextImpl,
+  tag: ts.JSDocTag,
+  macroName: string,
+  args: ts.Expression[],
+  optOutAt: ts.Node
+): AttributeSource {
+  const decorator = createSyntheticDecorator(ctx, tag, macroName, args);
+  const isDerive = isDeriveName(macroName);
+  return { macroName, isDerive, args, decorator, reportAt: tag, optOutAt };
 }
 
 // ---------------------------------------------------------------------------
 // JSDoc macro expansion
 // ---------------------------------------------------------------------------
+
+export interface JSDocExpansionOut {
+  /** Statements to visit: macros in them have not expanded yet. */
+  visitExtras?: ReadonlySet<ts.Statement>;
+  /** File-local names the applied tags spelled, for cleanupMacroImports. */
+  appliedTagNames?: readonly string[];
+}
 
 export function tryExpandJSDocMacros(
   ctx: MacroContextImpl,
@@ -180,9 +307,10 @@ export function tryExpandJSDocMacros(
   recordExpansion?: AttributeDispatchHooks["recordExpansion"],
   /**
    * Receives the extra statements macros returned (not derive output), which
-   * the caller visits so macros inside them expand, as for a decorator.
+   * the caller visits so macros inside them expand, as for a decorator, and
+   * the names the applied tags spelled (`jsDocTagSpelledNames`).
    */
-  out?: { visitExtras?: ReadonlySet<ts.Statement> }
+  out?: JSDocExpansionOut
 ): ts.Node | ts.Node[] | undefined {
   if (isInOptedOutScope(ctx.sourceFile, node, globalResolutionScope, "macros")) {
     return undefined;
@@ -209,6 +337,9 @@ export function tryExpandJSDocMacros(
   // The tags, as sources for the shared dispatcher (attribute-dispatch.ts).
   const sources: AttributeSource[] = [];
   const tagOf = new Map<AttributeSource, ts.JSDocTag>();
+  // A derive that did not apply used no import.
+  const inactiveDerives = new Set<string>();
+  for (const { tag, message } of ignoredArgumentTags(node)) ctx.reportWarning(tag, message);
   for (const tag of ts.getJSDocTags(node)) {
     const macroName = jsDocTagMacroName(tag, node);
     if (!macroName) continue;
@@ -217,7 +348,8 @@ export function tryExpandJSDocMacros(
 
     let args: ts.Expression[];
     let prose: boolean | undefined;
-    if (macroName === "derive" || macroName === "deriving") {
+    const isDerive = isDeriveName(macroName);
+    if (isDerive) {
       const tagArgs = parseJSDocMacroArgs(ctx, tag, macroName);
       // Import-scoped like every other trigger (PEP-052): only the derivables
       // the file imports or declares apply (isJSDocDeriveActive, the gate
@@ -226,6 +358,7 @@ export function tryExpandJSDocMacros(
         (a) => !ts.isIdentifier(a) || isJSDocDeriveActive(ctx.sourceFile, a.text)
       );
       const inactive = tagArgs.filter((a) => !args.includes(a));
+      for (const a of inactive) if (ts.isIdentifier(a)) inactiveDerives.add(a.text);
       prose = isDeriveProse(tag);
       if (
         inactive.length > 0 &&
@@ -248,16 +381,11 @@ export function tryExpandJSDocMacros(
         );
         continue;
       }
-      args = parseJSDocMacroArgs(ctx, tag, macroName);
+      const literals = literalTagArgs(ctx, tag, macroName);
+      if (!literals) continue;
+      args = literals;
     }
-    const source: AttributeSource = {
-      macroName,
-      args,
-      decorator: createSyntheticDecorator(ctx, tag, macroName, args),
-      reportAt: tag,
-      optOutAt: node,
-      prose,
-    };
+    const source = { ...tagSource(ctx, tag, macroName, args, node), prose };
     sources.push(source);
     tagOf.set(source, tag);
   }
@@ -297,7 +425,13 @@ export function tryExpandJSDocMacros(
 
   const currentNode = expansion.target as ts.Declaration;
   const results = expansion.extras;
-  if (out) out.visitExtras = expansion.visitExtras;
+  if (out) {
+    out.visitExtras = expansion.visitExtras;
+    out.appliedTagNames = sources
+      .filter((source) => !expansion.unhandled.includes(source))
+      .flatMap((source) => jsDocTagSpelledNames(tagOf.get(source)!))
+      .filter((name) => !inactiveDerives.has(name));
+  }
   const wasExpanded = currentNode !== targetDecl || results.length > 0;
   if (!wasExpanded) {
     return undefined;
@@ -320,13 +454,23 @@ export function tryExpandJSDocMacros(
 /** Does `sourceFile` import typesugar or another registered macro package? */
 function importsMacroModule(sourceFile: ts.SourceFile): boolean {
   return sourceFile.statements.some(
-    (stmt) =>
-      ts.isImportDeclaration(stmt) &&
-      ts.isStringLiteral(stmt.moduleSpecifier) &&
-      (stmt.moduleSpecifier.text === "typesugar" ||
-        stmt.moduleSpecifier.text.startsWith("typesugar/") ||
-        isMacroModuleSpecifier(stmt.moduleSpecifier.text))
+    (stmt) => ts.isImportDeclaration(stmt) && isMacroModuleImport(stmt)
   );
+}
+
+/** Does the file import something of a macro package that `@derive` could name? */
+function importsTypeclass(ctx: MacroContextImpl): boolean {
+  const { sourceFile, typeChecker, program } = ctx;
+  return sourceFile.statements.some((stmt) => {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) return false;
+    const named = stmt.importClause?.namedBindings;
+    return (
+      isMacroModuleSpecifier(stmt.moduleSpecifier.text) &&
+      !!named &&
+      ts.isNamedImports(named) &&
+      named.elements.some((e) => resolveTypeclassNameAt(typeChecker, e.name.text, stmt, program))
+    );
+  });
 }
 
 function reportInactiveJSDocDerive(
@@ -336,13 +480,26 @@ function reportInactiveJSDocDerive(
 ): void {
   const names = inactive.map((a) => (ts.isIdentifier(a) ? a.text : "?"));
   const list = names.join(", ");
-  ctx.reportWarning(
-    tag,
+  const missing = inactive.filter(ts.isIdentifier).map((a) => ({ name: a.text, typeOnly: true }));
+  const notInScope = ctx.diagnostic(TS9060).at(tag).withArgs({ name: list });
+  notInScope.note(
     `@derive ${list} was ignored: ${names.length === 1 ? `'${list}' is` : "they are"} not ` +
       `imported or declared in this file. A JSDoc @derive applies only to a derivable the ` +
       `file imports from its package (\`import type { Eq } from "typesugar"\`), so ` +
       `another tool's @derive tag is never taken for typesugar's.`
   );
+  // Import only names that are not already something else here.
+  const taken = topLevelNames(ctx.sourceFile);
+  if (missing.length === inactive.length && !missing.some((n) => taken.has(n.name))) {
+    const fixes = addImportFixes(ctx.program, ctx.sourceFile, missing);
+    // Importing the name turns the derive on. Where the file derives nothing
+    // of typesugar's yet, the tag may be another tool's.
+    const mayBeAnothers = !importsTypeclass(ctx);
+    for (const fix of fixes) {
+      notInScope.fix(mayBeAnothers ? { ...fix, safe: false } : fix);
+    }
+  }
+  notInScope.emit();
 }
 
 /**
@@ -412,6 +569,29 @@ function reportUnsupportedOnFunction(ctx: MacroContextImpl, tag: ts.JSDocTag): v
 // JSDoc argument parsing
 // ---------------------------------------------------------------------------
 
+/**
+ * The arguments a tag passes to its macro; undefined when they hold something a
+ * tag can't pass, which is reported there. The macro is then not run: it would
+ * run without what was written. Whether a tag has arguments is the macro's to
+ * say (`takesTagArguments`): `@impl Show<Point>` and `@tailrec (see below)` don't.
+ */
+function literalTagArgs(
+  ctx: MacroContextImpl,
+  tag: ts.JSDocTag,
+  macroName: string
+): ts.Expression[] | undefined {
+  const macro = tagArgumentsMacro(ctx.sourceFile, macroName);
+  if (!macro) return parseJSDocMacroArgs(ctx, tag, macroName);
+  const { args, problem } = readJSDocTagArguments(tag);
+  if (!problem) return [...args];
+  const advice = macro.tagArgumentsAdvice;
+  ctx.reportError(
+    problem.at,
+    advice && problem.reason ? `${problem.reason} ${advice}` : problem.message
+  );
+  return undefined;
+}
+
 export function parseJSDocMacroArgs(
   ctx: MacroContextImpl,
   tag: ts.JSDocTag,
@@ -474,7 +654,7 @@ export function createSyntheticDecorator(
 export function parseDecorator(decorator: ts.Decorator): {
   macroName: string;
   args: ts.Expression[];
-  identNode: ts.Node | undefined;
+  identNode: ts.Identifier | undefined;
 } {
   const expr = decorator.expression;
 
@@ -498,7 +678,12 @@ export function parseDecorator(decorator: ts.Decorator): {
 export function sortDecoratorsByDependency(decorators: readonly ts.Decorator[]): ts.Decorator[] {
   const parsed = decorators.map((decorator) => ({ decorator, ...parseDecorator(decorator) }));
   const sf = decorators.length > 0 ? sourceFileOf(decorators[0]) : undefined;
-  return sortSourcesByDependency(sf, parsed).map((p) => p.decorator);
+  // The file's imports pick among same-named macros of different modules (PEP-060 item 8).
+  const macroOf = (name: string) =>
+    lookupMacroByName(sf, name, "attribute") ?? lookupMacroByName(sf, name, "derive");
+  return sortSourcesByDependency(parsed, ({ macroName }) =>
+    macroName ? macroOf(macroName)?.expandAfter : undefined
+  ).map((p) => p.decorator);
 }
 
 // ---------------------------------------------------------------------------
@@ -625,14 +810,6 @@ export function expandDeriveDecorator(
   node: ts.Node,
   args: ts.Expression[]
 ): ts.Statement[] | undefined {
-  // Covers both forms: the JSDoc path builds a synthetic `deriving` decorator.
-  const callee = ts.isCallExpression(decorator.expression)
-    ? decorator.expression.expression
-    : decorator.expression;
-  if (ts.isIdentifier(callee) && callee.text === "deriving") {
-    ctx.reportWarning(decorator, "@deriving is deprecated: use @derive(...) (identical behaviour)");
-  }
-
   if (
     !ts.isInterfaceDeclaration(node) &&
     !ts.isClassDeclaration(node) &&
@@ -674,6 +851,9 @@ export function expandDeriveDecorator(
     }
 
     const deriveName = arg.text;
+    // A JSDoc @derive's names are identifiers made from the tag's text, with
+    // no position: report at the type's name instead of the top of the file.
+    const at = isSyntheticNode(arg) ? (node.name ?? node) : arg;
 
     // 1. Check for a registered derive macro (code-gen derives)
     // `@derive(X)` names X without an import binding we resolve: the file's
@@ -692,30 +872,33 @@ export function expandDeriveDecorator(
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
       } catch (error) {
-        ctx.reportError(arg, `Derive macro expansion failed: ${error}`);
+        ctx.reportError(at, `Derive macro expansion failed: ${error}`);
       }
       continue;
     }
 
     // Diagnostic checks for typeclass derivation (applies to both builtin and generic paths)
 
+    const typeclass = typeclassOf(arg);
+    const strategy = typeclass ? getGenericDerivation(typeclass) : undefined;
+    // Clone's checks go by the fields that a declaration writes without `get`.
+    const fields = typeInfo.fields.filter((f) => {
+      const decl = f.symbol?.declarations?.[0];
+      return !strategy?.readsType || (decl && !ts.isAccessor(decl));
+    });
+
     // Check for empty types (no fields to derive from)
-    if (typeInfo.fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
-      ctx.diagnostic(TS9104).at(arg).withArgs({ typeclass: deriveName, type: typeName }).emit();
+    if (fields.length === 0 && !ts.isTypeAliasDeclaration(node)) {
+      ctx.diagnostic(TS9104).at(at).withArgs({ typeclass: deriveName, type: typeName }).emit();
       continue;
     }
 
-    const typeclass = typeclassOf(arg);
-    const strategy = typeclass ? getGenericDerivation(typeclass) : undefined;
-
-    // Check for non-derivable field types (functions), for a strategy that
-    // can't build them (std's Eq, Ord, Hash, Clone).
-    if (strategy?.rejectsFunctionFields) {
-      for (const field of typeInfo.fields) {
+    if (strategy?.readsType) {
+      for (const field of fields) {
         if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
           ctx
             .diagnostic(TS9101)
-            .at(arg)
+            .at(at)
             .withArgs({
               typeclass: deriveName,
               type: typeName,
@@ -727,11 +910,12 @@ export function expandDeriveDecorator(
       }
     }
 
-    // Check for union without discriminant
+    // Check for a union whose members nothing tells apart
+    // (a strategy that reads only the tag takes members that share one).
     if (ts.isTypeAliasDeclaration(node)) {
-      const sumCheck = tryExtractSumType(ctx, node);
-      if (!sumCheck && ts.isUnionTypeNode(node.type)) {
-        ctx.diagnostic(TS9103).at(arg).withArgs({ typeclass: deriveName, type: typeName }).emit();
+      const problem = describeSumTypeProblem(ctx, node, strategy?.readsOnlyTag);
+      if (problem) {
+        reportUnionProblem(ctx, at, deriveName, typeName, problem);
         continue;
       }
     }
@@ -772,7 +956,7 @@ export function expandDeriveDecorator(
         continue;
       }
     } catch (error) {
-      reportGenericDeriveFailure(ctx, arg, deriveName, error);
+      reportGenericDeriveFailure(ctx, at, deriveName, error);
       continue;
     }
 
@@ -790,7 +974,7 @@ export function expandDeriveDecorator(
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
       } catch (error) {
-        ctx.reportError(arg, `Typeclass derive macro expansion failed: ${error}`);
+        ctx.reportError(at, `Typeclass derive macro expansion failed: ${error}`);
       }
       continue;
     }
@@ -809,7 +993,7 @@ export function expandDeriveDecorator(
     const message = suggestionMsg
       ? `Unknown derive: '${deriveName}'. ${why}\n\n${suggestionMsg}`
       : `Unknown derive: '${deriveName}'. ${why}`;
-    ctx.reportError(arg, message);
+    ctx.reportError(at, message);
   }
 
   return statements.length > 0 ? functionsFirst(statements) : undefined;
@@ -871,6 +1055,11 @@ export function extractTypeInfo(
     return { name, fields: [], typeParameters, type, kind: "primitive" };
   }
 
+  // A union whose members nothing tells apart: a derive macro must not take its
+  // common fields for all of them.
+  const kind = type.isUnion() ? "sum" : "product";
+  const variants = kind === "sum" ? [] : undefined;
+
   const fields: DeriveFieldInfo[] = [];
   let properties: ts.Symbol[];
   try {
@@ -881,22 +1070,23 @@ export function extractTypeInfo(
       `could not list the properties of '${name}' (${e instanceof Error ? e.message : String(e)}); ` +
         `derived code will see no fields`
     );
-    return { name, fields: [], typeParameters, type, kind: "product" };
+    return { name, fields: [], typeParameters, type, kind, variants };
   }
 
   let isRecursive = false;
   for (const prop of properties) {
-    const declarations = prop.getDeclarations();
-    if (!declarations || declarations.length === 0) continue;
+    // `Record<"n", T>`'s have none.
+    const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
 
-    const decl = declarations[0];
-
-    // Skip method declarations and accessors — only derive for data fields
+    // Skip methods, and a class's accessors, which hold nothing of their own.
+    // An interface's `get x(): T` declares a field, and so does `Pick<C, "x">`.
     if (
-      ts.isMethodDeclaration(decl) ||
-      ts.isMethodSignature(decl) ||
-      ts.isGetAccessorDeclaration(decl) ||
-      ts.isSetAccessorDeclaration(decl)
+      decl &&
+      (ts.isMethodDeclaration(decl) ||
+        ts.isMethodSignature(decl) ||
+        ((prop.flags & ts.SymbolFlags.Accessor) !== 0 &&
+          ts.isAccessor(decl) &&
+          ts.isClassLike(decl.parent)))
     ) {
       continue;
     }
@@ -904,7 +1094,9 @@ export function extractTypeInfo(
     let propType: ts.Type;
     let propTypeString: string;
     try {
-      propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
+      propType = decl
+        ? ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl)
+        : ctx.typeChecker.getTypeOfSymbol(prop);
       propTypeString = ctx.typeChecker.typeToString(propType);
     } catch {
       propType = type;
@@ -917,7 +1109,7 @@ export function extractTypeInfo(
 
     const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
     const readonly =
-      ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
+      decl && (ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl))
         ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
         : false;
 
@@ -931,7 +1123,7 @@ export function extractTypeInfo(
     });
   }
 
-  return { name, fields, typeParameters, type, kind: "product", isRecursive };
+  return { name, fields, typeParameters, type, kind, variants, isRecursive };
 }
 
 function extractSumTypeInfo(
@@ -940,102 +1132,65 @@ function extractSumTypeInfo(
   name: string,
   typeParameters: ts.TypeParameterDeclaration[],
   type: ts.Type,
-  sumInfo: { discriminant: string; variants: Array<{ tag: string; typeName: string }> }
+  sumInfo: SumType
 ): DeriveTypeInfo {
   const variants: DeriveVariantInfo[] = [];
   let isRecursive = false;
 
-  if (ts.isUnionTypeNode(node.type)) {
-    for (const member of node.type.types) {
-      let memberType: ts.Type;
-      let variantInfo: { tag: string; typeName: string } | undefined;
-      try {
-        memberType = ctx.typeChecker.getTypeFromTypeNode(member);
-      } catch (e) {
-        ctx.reportWarning(
-          member,
-          `could not resolve a variant of '${name}' (${e instanceof Error ? e.message : String(e)}); ` +
-            `derived code will not handle it`
-        );
-        continue;
-      }
-      if (ts.isTypeReferenceNode(member)) {
-        const memberTypeName = ts.isIdentifier(member.typeName)
-          ? member.typeName.text
-          : safeGetNodeText(member.typeName, ctx.sourceFile);
-        variantInfo = sumInfo.variants.find((v) => v.typeName === memberTypeName);
-      } else if (ts.isTypeLiteralNode(member)) {
-        // Inline `{ kind: "square"; ... }`: tryExtractSumType names it
-        // `${alias}_${tag}`; recover its tag from the discriminant's type.
-        const discProp = memberType.getProperty(sumInfo.discriminant);
-        const discDecl = discProp?.getDeclarations()?.[0];
-        const discType =
-          discProp && discDecl
-            ? ctx.typeChecker.getTypeOfSymbolAtLocation(discProp, discDecl)
-            : undefined;
-        if (discType?.isStringLiteral()) {
-          const tag = discType.value;
-          variantInfo = sumInfo.variants.find(
-            (v) => v.tag === tag && v.typeName === `${name}_${tag}`
-          );
+  for (const variantInfo of sumInfo.variants) {
+    const memberType = variantInfo.type;
+    const fields: DeriveFieldInfo[] = [];
+
+    try {
+      const props = ctx.typeChecker.getPropertiesOfType(memberType);
+      for (const prop of props) {
+        if (prop.name === sumInfo.discriminant) continue;
+
+        const decl: ts.Declaration | undefined = prop.getDeclarations()?.[0];
+        let propType: ts.Type;
+        let propTypeString: string;
+        try {
+          propType = decl
+            ? ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl)
+            : ctx.typeChecker.getTypeOfSymbol(prop);
+          propTypeString = ctx.typeChecker.typeToString(propType);
+        } catch {
+          propType = memberType;
+          propTypeString = "unknown";
         }
-      }
-      if (!variantInfo) continue;
 
-      const fields: DeriveFieldInfo[] = [];
-
-      try {
-        const props = ctx.typeChecker.getPropertiesOfType(memberType);
-        for (const prop of props) {
-          if (prop.name === sumInfo.discriminant) continue;
-
-          const declarations = prop.getDeclarations();
-          if (!declarations || declarations.length === 0) continue;
-
-          const decl = declarations[0];
-          let propType: ts.Type;
-          let propTypeString: string;
-          try {
-            propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, decl);
-            propTypeString = ctx.typeChecker.typeToString(propType);
-          } catch {
-            propType = memberType;
-            propTypeString = "unknown";
-          }
-
-          if (propTypeString === name || propTypeString.includes(`${name}<`)) {
-            isRecursive = true;
-          }
-
-          const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
-          const readonly =
-            ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl)
-              ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
-              : false;
-
-          fields.push({
-            name: prop.name,
-            typeString: propTypeString,
-            type: propType,
-            optional,
-            readonly,
-            symbol: prop,
-          });
+        if (propTypeString === name || propTypeString.includes(`${name}<`)) {
+          isRecursive = true;
         }
-      } catch (e) {
-        ctx.reportWarning(
-          member,
-          `could not list the fields of variant '${variantInfo.tag}' of '${name}' ` +
-            `(${e instanceof Error ? e.message : String(e)}); derived code will see no fields`
-        );
-      }
 
-      variants.push({
-        tag: variantInfo.tag,
-        typeName: variantInfo.typeName,
-        fields,
-      });
+        const optional = (prop.flags & ts.SymbolFlags.Optional) !== 0;
+        const readonly =
+          decl && (ts.isPropertyDeclaration(decl) || ts.isPropertySignature(decl))
+            ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
+            : false;
+
+        fields.push({
+          name: prop.name,
+          typeString: propTypeString,
+          type: propType,
+          optional,
+          readonly,
+          symbol: prop,
+        });
+      }
+    } catch (e) {
+      ctx.reportWarning(
+        node,
+        `could not list the fields of variant '${variantInfo.tag}' of '${name}' ` +
+          `(${e instanceof Error ? e.message : String(e)}); derived code will see no fields`
+      );
     }
+
+    variants.push({
+      tag: variantInfo.tag,
+      typeName: variantInfo.typeName,
+      fields,
+    });
   }
 
   return {

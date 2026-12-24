@@ -18,7 +18,7 @@
   "publisher": "typesugar",
   "icon": "icon.png",
   "engines": {
-    "vscode": "^1.85.0"
+    "vscode": "^1.96.0"
   },
   "categories": [
     "Programming Languages",
@@ -32,7 +32,8 @@
     }
   },
   "activationEvents": [
-    "workspaceContains:**/node_modules/typesugar/package.json"
+    "onLanguage:typescript",
+    "onLanguage:typescriptreact"
   ],
   "main": "./dist/extension.js",
   "contributes": {
@@ -48,6 +49,22 @@
       {
         "scopeName": "source.ts.typesugar.units",
         "path": "./syntaxes/typesugar-units.tmLanguage.json",
+        "injectTo": [
+          "source.ts",
+          "source.tsx"
+        ]
+      },
+      {
+        "scopeName": "source.ts.typesugar.labels",
+        "path": "./syntaxes/typesugar-labels.tmLanguage.json",
+        "injectTo": [
+          "source.ts",
+          "source.tsx"
+        ]
+      },
+      {
+        "scopeName": "source.ts.typesugar.jsdoc",
+        "path": "./syntaxes/typesugar-jsdoc.tmLanguage.json",
         "injectTo": [
           "source.ts",
           "source.tsx"
@@ -108,15 +125,14 @@
   "scripts": {
     "build": "tsup",
     "build:watch": "tsup --watch",
-    "clean": "rm -rf dist",
+    "clean": "rm -rf dist out",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run",
-    "test:integration": "vscode-test",
+    "test:integration": "rm -rf out && tsc -p test/integration && vscode-test",
     "test:watch": "vitest",
-    "prepackage": "node scripts/bundle-ts-plugin.js",
-    "package": "vsce package --no-dependencies && node scripts/inject-ts-plugin.js",
-    "publish": "vsce publish --no-dependencies"
+    "prepackage": "tsup",
+    "package": "node scripts/package.mjs"
   },
   "devDependencies": {
     "@types/mocha": "^10.0.10",
@@ -125,15 +141,12 @@
     "@vscode/test-electron": "^2.5.2",
     "@vscode/vsce": "^3.7.1",
     "tsup": "^8.5.1",
-    "typescript": "^5.8.3",
+    "typescript": "^6.0.3",
     "vitest": "^3.0.0"
   },
   "dependencies": {
     "@typesugar/core": "workspace:*",
     "@typesugar/ts-plugin": "workspace:*"
   },
-  "bundledDependencies": [
-    "@typesugar/ts-plugin"
-  ],
   "sideEffects": true
 }

@@ -18,6 +18,7 @@ import {
   type TsPatchTransformerExtras,
 } from "./pipeline.js";
 import { keepMacroReferencedImports } from "./keep-imports.js";
+import { bareWriteTargets } from "./write-targets.js";
 
 // The Node-host macro transformer factory (config/state/cache plumbing
 // around transformer-core's shared MacroTransformer) now lives in
@@ -67,11 +68,13 @@ export default function typesugarTsPatchTransformer(
   // ts-patch runs this inside tsc's JavaScript emit: keep the imports the
   // expanded code references (keep-imports.ts).
   const keep = keepMacroReferencedImports(program);
+  const bareTargets = bareWriteTargets();
   return (context) => {
     const expand = typesugarConfig.runWith(projectConfig, () => macros(context));
+    const bare = bareTargets(context);
     const keepImports = keep(context);
     return (sourceFile) =>
-      typesugarConfig.runWith(projectConfig, () => keepImports(expand(sourceFile)));
+      typesugarConfig.runWith(projectConfig, () => keepImports(bare(expand(sourceFile))));
   };
 }
 
@@ -122,10 +125,10 @@ export {
   expandProgramSources,
   captureExpandedSource,
   createExpandedHost,
-  formatDiagnosticsForConsole,
   type EmitDeclarationsOptions,
   type EmitDeclarationsResult,
 } from "./declarations.js";
+export { formatDiagnosticsForConsole } from "./tsconfig-utils.js";
 
 export {
   type PositionMapper,

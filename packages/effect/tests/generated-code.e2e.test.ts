@@ -1,7 +1,7 @@
 /**
  * @typesugar/effect — end-to-end tests through the REAL transformer.
  *
- * Each test runs `transformCode` (the same pipeline the build uses) over a
+ * Each test runs `TransformationPipeline` (the pipeline the build uses) over a
  * source file, checks the reported diagnostics, and EXECUTES the emitted code
  * against the installed `effect` package (3.x). Tests that only grep output
  * text cannot catch "the generated call does not exist / has a different
@@ -14,7 +14,7 @@ import { createRequire } from "module";
 import { Effect, Either, Exit, Layer, Context } from "effect";
 import "../src/macros.js";
 // @ts-ignore -- the transformer is not a dependency of this package; load its built pipeline directly
-import { transformCode } from "../../transformer/dist/pipeline.js";
+import { TransformationPipeline } from "../../transformer/dist/pipeline.js";
 import { effectEitherMonadError, flatMapEffect, parCombineEffect } from "../src/index.js";
 import {
   testLayer,
@@ -28,6 +28,30 @@ import {
 const FILE = path.resolve(__dirname, "../__effect_e2e_input.ts");
 const req = createRequire(import.meta.url);
 
+let source = "";
+/**
+ * One pipeline for the whole file. Each case replaces the text of the same
+ * input and gets a new Program, which reuses the parsed lib and `effect`
+ * declarations of the one before.
+ */
+const pipeline = new TransformationPipeline(
+  {
+    target: ts.ScriptTarget.Latest,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    esModuleInterop: true,
+    strict: false,
+    noImplicitAny: false,
+    skipLibCheck: true,
+    skipDefaultLibCheck: true,
+  },
+  [FILE],
+  {
+    readFile: (f: string) => (f === FILE ? source : ts.sys.readFile(f)),
+    fileExists: (f: string) => f === FILE || ts.sys.fileExists(f),
+  }
+);
+
 interface Expanded {
   code: string;
   errors: string[];
@@ -35,7 +59,9 @@ interface Expanded {
 }
 
 function expand(src: string): Expanded {
-  const r = transformCode(src, { fileName: FILE });
+  source = src;
+  pipeline.invalidate(FILE);
+  const r = pipeline.transform(FILE);
   const diags: any[] = r.diagnostics ?? [];
   const msg = (d: any) => String(d.message ?? d.messageText);
   return {
@@ -131,6 +157,129 @@ export const prog = Effect.map(B, (b) => b.n);
     expect(e.errors).toEqual([]);
     const m = run(e.code);
     expect(Effect.runSync(Effect.provide(m.prog, m.app))).toBe(2);
+  });
+});
+
+describe("layerMake<R>() tells its arguments apart by expression", () => {
+  const services = `
+import { Effect, Layer, Context } from "effect";
+import { layerMake } from "@typesugar/effect";
+export class A extends Context.Tag("A")<A, { readonly n: number }>() {}
+export class B extends Context.Tag("B")<B, { readonly n: number }>() {}
+export class C extends Context.Tag("C")<C, { readonly n: number }>() {}
+export class D extends Context.Tag("D")<D, { readonly n: number }>() {}
+export const sum = Effect.gen(function* () { return [(yield* A).n, (yield* B).n]; });
+`;
+  const runApp = (m: Record<string, any>) => Effect.runSync(Effect.provide(m.sum, m.app) as any);
+
+  it("keeps two inline layers", () => {
+    const e = expand(`${services}
+export const app = layerMake<A | B>(Layer.succeed(A, { n: 1 }), Layer.succeed(B, { n: 2 }));
+`);
+    expect(e.errors).toEqual([]);
+    expect(runApp(run(e.code))).toEqual([1, 2]);
+  });
+
+  it("keeps two layers reached through members of the same name", () => {
+    const e = expand(`${services}
+const a = { live: Layer.succeed(A, { n: 1 }) };
+const b = { live: Layer.succeed(B, { n: 2 }) };
+export const app = layerMake<A | B>(a.live, b.live);
+`);
+    expect(e.errors).toEqual([]);
+    expect(runApp(run(e.code))).toEqual([1, 2]);
+  });
+
+  it("builds an inline layer that provides two services once", () => {
+    const e = expand(`${services}
+export const built: string[] = [];
+const makeAB = () => Layer.scopedContext(Effect.sync(() => {
+  built.push("AB");
+  return Context.make(A, { n: 1 }).pipe(Context.add(B, { n: 2 }));
+}));
+export const app = layerMake<A | B>(makeAB());
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(runApp(m)).toEqual([1, 2]);
+    expect(m.built).toEqual(["AB"]);
+  });
+
+  it("wires a two-service layer after what it needs and before what needs either service", () => {
+    // One layer provides C and E and needs D. A needs C; B needs A and E.
+    const e = expand(`${services}
+export class E extends Context.Tag("E")<E, { readonly n: number }>() {}
+export const built: string[] = [];
+const makeCE = () => Layer.scopedContext(Effect.map(D, (d) => {
+  built.push("CE");
+  return Context.make(C, { n: d.n + 1 }).pipe(Context.add(E, { n: d.n + 2 }));
+}));
+export const app = layerMake<A | B | E>(
+  Layer.effect(B, Effect.gen(function* () { return { n: (yield* A).n + (yield* E).n }; })),
+  Layer.effect(A, Effect.map(C, (c) => ({ n: c.n * 10 }))),
+  makeCE(),
+  Layer.succeed(D, { n: 1 })
+);
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(runApp(m)).toEqual([20, 23]);
+    expect(m.built).toEqual(["CE"]);
+  });
+
+  it("takes a layer made by another layerMake", () => {
+    const e = expand(`${services}
+const infra = layerMake<B>(Layer.succeed(B, { n: 2 }));
+export const app = layerMake<A | B>(Layer.effect(A, Effect.map(B, (b) => ({ n: b.n - 1 }))), infra);
+`);
+    expect(e.errors).toEqual([]);
+    expect(runApp(run(e.code))).toEqual([1, 2]);
+  });
+
+  it("names an unused inline layer by its position, once", () => {
+    const e = expand(`${services}
+export const app = layerMake<A>(
+  Layer.succeed(A, { n: 1 }),
+  Layer.merge(Layer.succeed(B, { n: 2 }), Layer.succeed(C, { n: 3 }))
+);
+`);
+    expect(e.errors).toEqual([]);
+    expect(e.warnings.join("\n")).toMatch(/Unused layers [^:]*: <layer argument 2>$/m);
+  });
+});
+
+describe("layerMake<R>() and resolveLayer<R>() are typed as a Layer before expansion", () => {
+  /** The type errors of `src` as written, which is what the default check reports. */
+  function typeErrors(src: string): string[] {
+    source = src;
+    pipeline.invalidate(FILE);
+    const program: ts.Program = pipeline.getProgram();
+    return program
+      .getSemanticDiagnostics(program.getSourceFile(FILE))
+      .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
+  }
+  const program = (layer: string) => `
+import { Effect, Layer, Context } from "effect";
+import { layerMake, resolveLayer } from "./src/index.js";
+class A extends Context.Tag("A")<A, { readonly n: number }>() {}
+class B extends Context.Tag("B")<B, { readonly n: number }>() {}
+const aLive = Layer.succeed(A, { n: 1 });
+const bLive = Layer.succeed(B, { n: 2 });
+const prog = Effect.gen(function* () { return (yield* A).n + (yield* B).n; });
+export const n: number = Effect.runSync(Effect.provide(prog, ${layer}));
+`;
+
+  it.each(["layerMake<A | B>(aLive, bLive)", "resolveLayer<A | B>()"])(
+    "%s provides A and B",
+    (layer) => {
+      expect(typeErrors(program(layer))).toEqual([]);
+    }
+  );
+
+  it.each(["layerMake<A>(aLive)", "resolveLayer<A>()"])("%s leaves B required", (layer) => {
+    const errors = typeErrors(program(layer));
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(/Type 'B' is not assignable to type 'never'/);
   });
 });
 
@@ -487,6 +636,39 @@ export type Shape = { kind: "circle"; r: number } | { kind: "rect"; w: number };
     expect(() => Schema.decodeUnknownSync(m.ShapeSchema)({ kind: "rect", r: 1 })).toThrow();
   });
 
+  it("sees a field that no declaration writes, as Record<'n', number> has", () => {
+    const e = expand(`
+import { EffectEqual, EffectHash } from "@typesugar/effect";
+/** @derive(EffectEqual, EffectHash) */
+export type U = (Record<"n", number> & { kind: "a" }) | { kind: "b" };
+/** @derive(EffectEqual) */
+export type P = Record<"n" | "m", number>;
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    const a = (n: number) => ({ kind: "a", n });
+    expect([m.UEqual(a(1), a(1)), m.UEqual(a(1), a(2))]).toEqual([true, false]);
+    expect(m.UHash(a(1))).not.toBe(m.UHash(a(2)));
+    expect(m.PEqual({ n: 1, m: 1 }, { n: 1, m: 2 })).toBe(false);
+  });
+
+  it("sees a field that an interface declares with `get`, and no getter of a class", () => {
+    const e = expand(`
+import { EffectEqual } from "@typesugar/effect";
+/** @derive(EffectEqual) */
+export interface P { id: number; get x(): number }
+/** @derive(EffectEqual) */
+export class C { id = 1; get x(): number { return Math.random(); } }
+/** @derive(EffectEqual) */
+export type Picked = Pick<C, "x">;
+`);
+    expect(e.errors).toEqual([]);
+    const m = run(e.code);
+    expect(m.PEqual({ id: 1, x: 1 }, { id: 1, x: 2 })).toBe(false);
+    expect(m.CEqual(new m.C(), new m.C())).toBe(true);
+    expect(m.PickedEqual({ x: 1 }, { x: 2 })).toBe(false);
+  });
+
   it("schema, hash and equality all discriminate on the tag", () => {
     const e = expand(src);
     expect(e.errors).toEqual([]);
@@ -607,7 +789,7 @@ export const prog = Effect.flatMap(UserRepoTag, (r) => r.findById("42"));
     const e = expand(quickStart("layerMake<UserRepo | Database>(userRepoLive, databaseLive)"));
     expect(e.errors).toEqual([]);
     expect(e.warnings.join("\n")).not.toMatch(/Could not determine/);
-    expect(e.code).toMatch(/const userRepoLive = Layer\.effect\(UserRepo\.Tag/);
+    expect(e.code).toMatch(/const userRepoLive = Layer\.scoped\(UserRepo\.Tag/);
     expect(e.code).not.toMatch(/appLayer = Layer\.empty/);
     const m = run(e.code);
     expect(Effect.runSync(Effect.provide(m.prog, m.appLayer))).toBe("rows for SELECT 42");

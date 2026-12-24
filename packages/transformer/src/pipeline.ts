@@ -9,6 +9,9 @@ import * as ts from "typescript";
 import * as path from "path";
 import {
   globalExpansionTracker,
+  collectFileDependencies,
+  hashFileOnDisk,
+  settledFileStamp,
   globalRegistry,
   globalResolutionScope,
   scanImportsForScope,
@@ -18,36 +21,66 @@ import {
   type ExpansionRecord,
   type RawSourceMap,
   profiler,
+  runFileChecks,
   PROFILING_ENABLED,
   type FileTimings,
   config as typesugarConfig,
   type ConfigSnapshot,
+  assertProgramOfSupportedTypeScript,
   assertSupportedTypeScript,
-  opaqueTypesAsUnderlying,
-  opaqueTypesAsUnderlyingServed,
   forEachDescendant,
   TS9704,
   TS9705,
   TS9224,
   isInOptedOutScope,
   registerProgramHost,
+  followCrossFileFacts,
+  crossFileReadsOf,
+  parseAsWritten,
+  recordExpanded,
+  commentDirectives,
+  usedDirectivesIn,
+  acceptsError,
+  type ErasedReads,
+  withKeptForms,
 } from "@typesugar/core";
 import { setCfgConfig, clearDerivationCaches } from "@typesugar/macros";
 import {
   MacroTransformer,
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
+  labelImportFixes,
   checkExpandedProgram,
+  unerasableSyntax,
   ensureTypeRewriteProviders,
   macroOriginOf,
+  type CheckedText,
   type ExpandedCheckFile,
   type MacroOrigin,
   type OriginSpan,
 } from "@typesugar/transformer-core";
-import { loadMacroPackages, loadMacroPackagesFromFile } from "./macro-loader.js";
-import { isComprehensionSyntaxActivatedIn, mayContainComprehension } from "./comprehension-gate.js";
-import { VirtualCompilerHost, type PreprocessedFile } from "./virtual-host.js";
-import { composeSourceMaps, composeSourceMapChain } from "./source-map-utils.js";
+import {
+  isScannedFile,
+  loadMacroPackages,
+  loadMacroPackagesFromFile,
+  UnapprovedMacroPackagesError,
+} from "./macro-loader.js";
+import {
+  labelExpressionSyntaxOf,
+  mayContainLabelExpression,
+  unimportedLabelExpressionHints,
+  type LabelExpressionSyntax,
+} from "./label-expression-gate.js";
+import {
+  VirtualCompilerHost,
+  firstCandidate,
+  importKey,
+  type PreprocessedFile,
+} from "./virtual-host.js";
+import { composeSourceMapChain } from "./source-map-utils.js";
+import { inProject } from "./project-typescript.js";
+import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
+import { bareWriteTargets } from "./write-targets.js";
 import {
   createPositionMapper,
   IdentityPositionMapper,
@@ -59,12 +92,39 @@ import {
   DiskTransformCache,
   initHasher,
   computeCacheConfigKey,
+  leadToTheSame,
+  type LeadsTo,
+  type ResolvedImport,
 } from "./cache.js";
+import { declaresForOthers, filesForAll, moduleSpecifiersIn } from "./module-graph.js";
 import {
-  preprocessExpressionComprehensions,
+  preprocessLabelExpressions,
   type PreprocessResult,
   type PreprocessDiagnostic,
 } from "./arrow-comprehension-preprocess.js";
+import {
+  attachDiagnosticData,
+  diagnosticDataFromDescriptor,
+  diagnosticDataOf,
+  importEdit,
+  isProjectSource,
+  mapDiagnosticData,
+  mapUnchangedSpan,
+  resolveModuleFileName,
+  type DiagnosticData,
+} from "@typesugar/core";
+
+/**
+ * Marks the stored hash of a file a macro read (PEP-067 Wave 1). Such a file
+ * is hashed from its bytes, not decoded text: `includeBytes` reads binary
+ * files, and decoding turns every invalid UTF-8 byte into the same U+FFFD.
+ */
+const READ_FILE_HASH_PREFIX = "read:";
+
+/** A file that can be a source file of the program as well as read by a macro. */
+export function isScriptFile(fileName: string): boolean {
+  return /\.[cm]?[jt]sx?$/.test(fileName);
+}
 
 // ---------------------------------------------------------------------------
 // Node-host macro transformer factory (PEP-056 Wave 4)
@@ -337,11 +397,30 @@ function detachScratchArrowTokens(root: ts.Node): void {
 }
 
 /** TS9705 on the first line of the file's first import (or first statement). */
-function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
+function missingGuardWarning(sourceFile: ts.SourceFile, program: ts.Program): ts.Diagnostic {
   const at = sourceFile.statements.find(ts.isImportDeclaration) ?? sourceFile.statements[0];
   const start = at.getStart(sourceFile);
   const lineEnd = sourceFile.text.indexOf("\n", start);
-  return {
+  // A package `typesugar` depends on can only resolve the second.
+  const module = [REQUIRED_GUARD_MODULE, "@typesugar/core/required"].find((m) =>
+    resolveModuleFileName(program, m, sourceFile)
+  );
+  const edit = module && importEdit(sourceFile, module, [], { first: true });
+  const data = diagnosticDataFromDescriptor(TS9705, {
+    help: `Add \`import "${REQUIRED_GUARD_MODULE}";\` as the file's first import.`,
+    fixes: edit
+      ? [
+          {
+            id: "add-required-guard",
+            description: `Add import "${module}"`,
+            preferred: true,
+            safe: true,
+            edits: [edit],
+          },
+        ]
+      : [],
+  });
+  const warning: ts.Diagnostic = {
     file: sourceFile,
     start,
     length: Math.min(at.end, lineEnd === -1 ? at.end : lineEnd) - start,
@@ -352,6 +431,7 @@ function missingGuardWarning(sourceFile: ts.SourceFile): ts.Diagnostic {
     code: TS9705.code,
     source: "typesugar",
   };
+  return attachDiagnosticData(warning, data);
 }
 
 /**
@@ -375,10 +455,12 @@ export function macroTransformerFactory(
   config?: MacroTransformerConfig,
   stateOrExtras?: TransformerState | TsPatchTransformerExtras
 ): ts.TransformerFactory<ts.SourceFile> {
-  // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
   assertSupportedTypeScript(ts);
   const state = isTransformerState(stateOrExtras) ? stateOrExtras : undefined;
   const tsPatchExtras = !state && isTsPatchExtras(stateOrExtras) ? stateOrExtras : undefined;
+  // The program can come from the project's TypeScript, and our own copy reads it.
+  if (tsPatchExtras?.ts) assertSupportedTypeScript(tsPatchExtras.ts, "ts-patch");
+  assertProgramOfSupportedTypeScript(program);
   const reportDiagnostic = (diag: ts.Diagnostic): void => {
     state?.recordDiagnostic(diag);
     config?.onDiagnostic?.(diag);
@@ -386,6 +468,11 @@ export function macroTransformerFactory(
   };
   const verbose = config?.verbose ?? false;
   const trackExpansions = config?.trackExpansions ?? false;
+
+  // ts-patch runs inside `tsc`, whose `--incremental` and `--watch` decide by
+  // themselves what to emit again. Every other host here expands all files anew,
+  // or follows what they were made from (the pipeline, cross-file-emit.ts).
+  if (!tsPatchExtras) followCrossFileFacts(program);
 
   if (config?.cfgConfig) {
     setCfgConfig(config.cfgConfig);
@@ -470,6 +557,7 @@ export function macroTransformerFactory(
           code: TS9704.code,
           source: "typesugar",
         };
+        attachDiagnosticData(warning, diagnosticDataFromDescriptor(TS9704, { message: w.message }));
         (
           context as ts.TransformationContext & { addDiagnostic?: (d: ts.Diagnostic) => void }
         ).addDiagnostic?.(warning);
@@ -494,9 +582,15 @@ export function macroTransformerFactory(
       }
 
       const ctx = createMacroContext(program, sourceFile, context, hygiene);
+      profiler.start("fileChecks");
+      runFileChecks(ctx);
+      profiler.end("fileChecks");
       const transformer = new MacroTransformer(ctx, verbose, expansionTracker, expansionCache);
 
       const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));
+      if (result !== sourceFile || ctx.getDiagnostics().length > 0) {
+        recordExpanded(program, sourceFile);
+      }
 
       if (
         config?.warnMissingGuard &&
@@ -504,7 +598,7 @@ export function macroTransformerFactory(
         typesugarConfig.get("requiredGuard") !== "off" &&
         !isCoveredByRequiredGuard(sourceFile, program)
       ) {
-        const warning = missingGuardWarning(sourceFile);
+        const warning = missingGuardWarning(sourceFile, program);
         if (tsPatchExtras) {
           // tsc exits non-zero on any diagnostic, warnings included, and this
           // one is about builds that don't expand macros: print it instead.
@@ -584,6 +678,8 @@ export function macroTransformerFactory(
           tsDiag.__typesugarSuggestion = diag.suggestion;
         }
 
+        attachDiagnosticData(tsDiag, diag.data);
+
         const ctxWithDiag = context as ts.TransformationContext & {
           addDiagnostic?: (diag: ts.Diagnostic) => void;
         };
@@ -615,42 +711,6 @@ export function macroTransformerFactory(
 /**
  * Diagnostic from macro expansion
  */
-/**
- * TS9224 at each expression-position comprehension (`(x) => par: {…} yield:
- * {…}`) of a file that has not activated the comprehension label syntax, for
- * which the rewrite was therefore skipped. The block form gets the same hint
- * from the transformer's labeled-block dispatch (label-activation.ts); this
- * form never reaches it, because unrewritten it does not parse as a labeled
- * statement. Only labels a loaded macro registers, and not in a file that
- * opted out of macros. The rewrite itself is a dry run here: its text is
- * discarded.
- */
-function comprehensionNotActivatedHints(code: string, fileName: string): PreprocessDiagnostic[] {
-  if (!mayContainComprehension(code)) return [];
-  const sites = preprocessExpressionComprehensions(code, fileName).sites ?? [];
-  if (sites.length === 0) return [];
-  const scanFile = ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false);
-  if (isInOptedOutScope(scanFile, scanFile, globalResolutionScope, "macros")) return [];
-  const hints: PreprocessDiagnostic[] = [];
-  for (const site of sites) {
-    const macro = globalRegistry.getLabeledBlock(site.label);
-    if (!macro) continue;
-    const help = macro.syntaxModule
-      ? `Add \`import "${macro.syntaxModule}";\` to activate ${site.label}: blocks in this file.`
-      : `Import a module carrying a \`@syntax-labels ${macro.name}\` marker to activate ${site.label}: blocks in this file.`;
-    hints.push({
-      code: TS9224.code,
-      start: site.start,
-      length: site.length,
-      message:
-        `[typesugar] [TS9224] '${site.label}:' matches the ${macro.name} macro, but its label ` +
-        `syntax is not activated in this file\n  = help: ${help}`,
-      severity: "warning",
-    });
-  }
-  return hints;
-}
-
 export interface TransformDiagnostic {
   file: string;
   start: number;
@@ -666,6 +726,8 @@ export interface TransformDiagnostic {
     length: number;
     replacement: string;
   };
+  /** Notes, help and fixes, as the macro reported them */
+  data?: DiagnosticData;
 }
 
 /**
@@ -676,6 +738,12 @@ export interface TransformResult {
   original: string;
   /** Transformed code (valid TypeScript) */
   code: string;
+  /**
+   * The text to type-check or emit declarations from instead of `code`: with
+   * what `code` erased (`Some(x)`, `m.value`) as it was written. Undefined
+   * when nothing was erased.
+   */
+  checked?: CheckedText;
   /** Transpiled JavaScript (when emitJs is enabled) */
   js?: string;
   /** Composed source map (original → transformed TS) */
@@ -688,10 +756,37 @@ export interface TransformResult {
   changed: boolean;
   /** Macro expansion diagnostics */
   diagnostics: TransformDiagnostic[];
-  /** Dependencies (files this file imports) */
+  /**
+   * Dependencies: the project files this file imports (transitively), and
+   * the files its macros read while expanding (`ctx.addDependency`).
+   */
   dependencies?: Set<string>;
+  /**
+   * The subset of `dependencies` that macros read as files rather than
+   * import as modules. A host checks these on disk (by content or mtime)
+   * whatever their extension: tsserver never versions a file outside the
+   * program.
+   */
+  readFiles?: Set<string>;
   /** Individual expansion records (populated when trackExpansions is enabled) */
   expansions?: ExpansionRecord[];
+  /**
+   * The positions in `original` of the `// @ts-expect-error` comments that
+   * accepted a macro's error: TypeScript calls them unused, and they are not.
+   */
+  expectedErrors?: readonly number[];
+  /**
+   * With `erasableSyntaxOnly`, where `original` has syntax that it rejects
+   * (TS1294) and no directive accepts. `code` can't say: it also has what the
+   * macros generated.
+   */
+  unerasable?: readonly ts.TextSpan[];
+  /**
+   * Why the file couldn't be expanded, if it couldn't (`diagnostics` has it too). The cause can be in a
+   * file that isn't one of its `dependencies`, so ask the pipeline again before using this after any
+   * other change.
+   */
+  failed?: string;
 }
 
 /**
@@ -730,7 +825,7 @@ export interface PipelineOptions {
    *
    * - `true`: Full typecheck of all files on every build
    * - `"incremental"`: Only typecheck files whose expanded output changed
-   *   (+ their dependents). Falls back to full on first build.
+   *   (+ their dependents). All files on the first build, and when a file came or went.
    * - `false` / `undefined`: No strict typecheck
    */
   strict?: boolean | "incremental";
@@ -822,6 +917,9 @@ function stackOverflowHint(error: unknown): string {
   );
 }
 
+/** How many output leaves ahead a generated leaf is looked for (generateASTSourceMap). */
+const GENERATED_LEAF_LOOKAHEAD = 8;
+
 /**
  * Generate a source map by walking the transformed AST and reading
  * `getSourceMapRange()` from each node. Correlates AST nodes with output
@@ -912,8 +1010,13 @@ export function generateASTSourceMap(
   // Token cursor — advances as we match AST nodes to output tokens
   let tokenCursor = 0;
 
-  function findNextToken(kind: LeafKind, text: string): { pos: number } | null {
-    for (let i = tokenCursor; i < outputTokens.length; i++) {
+  function findNextToken(
+    kind: LeafKind,
+    text: string,
+    within = outputTokens.length
+  ): { pos: number } | null {
+    const end = Math.min(outputTokens.length, tokenCursor + within);
+    for (let i = tokenCursor; i < end; i++) {
       if (outputTokens[i].kind === kind && outputTokens[i].text === text) {
         tokenCursor = i + 1;
         return outputTokens[i];
@@ -976,8 +1079,15 @@ export function generateASTSourceMap(
 
     const leaf = leafOf(node);
     if (leaf) {
-      // Only map nodes that have a valid source position
-      if (range.pos < 0 || range.end < 0) return false;
+      // Only map nodes that have a valid source position. A generated leaf
+      // still takes its own output token: else the next source leaf with the
+      // same text was matched to it (the `b` of a written type `{ b?: U }`
+      // for the user's `b` after it). Looked for only nearby, so that one
+      // that prints as something else can't skip over the source's leaves.
+      if (range.pos < 0 || range.end < 0) {
+        findNextToken(leaf.kind, leaf.text, GENERATED_LEAF_LOOKAHEAD);
+        return false;
+      }
 
       // Skip leading trivia to get the actual token start in the original
       const origPos = skipTrivia(range.pos);
@@ -1187,6 +1297,7 @@ export function transpileExpanded(
   const { plugins: _plugins, ...transpileOptions } = compilerOptions;
 
   const result = ts.transpileModule(code, {
+    transformers: { before: [bareWriteTargets()] },
     compilerOptions: {
       ...transpileOptions,
       module: options?.module ?? ts.ModuleKind.ESNext,
@@ -1214,15 +1325,21 @@ export function transpileExpanded(
 interface StrictTypecheckCache {
   /** Hash of effective content (expanded or original) per file from last run */
   effectiveHashes: Map<string, string>;
+  /** The text as written of each expanded file at the last run */
+  written: ReadonlyMap<string, string>;
   /** Per-file diagnostics (syntactic + semantic) from last run */
   fileDiagnostics: Map<string, readonly ts.Diagnostic[]>;
   /** Previous expanded program for ts.createProgram structural reuse */
   expandedProgram: ts.Program | null;
+  /** The files of the program at the last run */
+  programFiles: ReadonlySet<string>;
 }
 
 export class TransformationPipeline {
   private host: VirtualCompilerHost;
   private program: ts.Program | null = null;
+  /** The program that a failed result comes from. In another one the file is tried again. */
+  private readonly failedIn = new WeakMap<TransformResult, WeakRef<ts.Program>>();
   private cache: TransformCache;
   private diskCache: DiskTransformCache | null = null;
   private verbose: boolean;
@@ -1235,13 +1352,21 @@ export class TransformationPipeline {
   private outOfProject: TransformationPipeline | undefined;
   /** True for such a side pipeline (it never spawns further ones). */
   private isOutOfProjectPipeline = false;
-  /** Cached transformer factory - reused across all file transforms */
-  private cachedTransformerFactory: ts.TransformerFactory<ts.SourceFile> | null = null;
+  /** Gives the transformer factory, reused across all file transforms, or throws what stopped it */
+  private cachedTransformerFactory: (() => ts.TransformerFactory<ts.SourceFile>) | null = null;
+  /** The {@link ambientModules} of the Program they were read from */
+  private ambient: { program: ts.Program | null; names: ReadonlySet<string> } | undefined;
+  /** What each file imports itself, for the Program it was read from */
+  private imports:
+    | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
+    | undefined;
   /** Cache for incremental strict typechecking */
   private strictCache: StrictTypecheckCache = {
     effectiveHashes: new Map(),
+    written: new Map(),
     fileDiagnostics: new Map(),
     expandedProgram: null,
+    programFiles: new Set(),
   };
 
   constructor(
@@ -1249,7 +1374,6 @@ export class TransformationPipeline {
     fileNames: string[],
     private options: PipelineOptions = {}
   ) {
-    // PEP-060 item 1: reject TypeScript 7 with one clear message (memoized).
     assertSupportedTypeScript(ts);
     this.verbose = options.verbose ?? false;
     this.transformerConfig = {
@@ -1272,6 +1396,10 @@ export class TransformationPipeline {
     if (options.diskCache) {
       const cacheDir =
         typeof options.diskCache === "string" ? options.diskCache : ".typesugar-cache/transforms";
+      const setting = (name: string): unknown =>
+        options.config
+          ? typesugarConfig.runWith(options.config, () => typesugarConfig.get(name))
+          : typesugarConfig.get(name);
       // Key on everything besides file contents that changes the output
       // (review finding #3/#15): typesugar version, compiler options, cfg
       // config. Kind "expanded-ts": this cache stores expanded TypeScript,
@@ -1284,12 +1412,11 @@ export class TransformationPipeline {
           // Entries carry their diagnostics, TS9705 among them.
           extra: {
             missingGuard:
-              !!this.transformerConfig.warnMissingGuard &&
-              (options.config
-                ? typesugarConfig.runWith(options.config, () =>
-                    typesugarConfig.get("requiredGuard")
-                  )
-                : typesugarConfig.get("requiredGuard")) !== "off",
+              !!this.transformerConfig.warnMissingGuard && setting("requiredGuard") !== "off",
+            // Which checks are emitted, removed or stripped.
+            contracts: setting("contracts"),
+            // Whose macros an entry can be from. Only an expansion reports an unapproved package.
+            macroPackages: setting("security.allowedMacroPackages"),
           },
         }),
       });
@@ -1324,10 +1451,15 @@ export class TransformationPipeline {
     return new TransformationPipeline(compilerOptions, fileNames, options);
   }
 
-  /** Run `fn` with this pipeline's project config current (see `PipelineOptions.config`). */
+  /**
+   * Run `fn` with this pipeline's project config current (see `PipelineOptions.config`),
+   * and the project's library names (see `inProject`).
+   */
   private withProjectConfig<T>(fn: () => T): T {
     const snapshot = this.options.config;
-    return snapshot ? typesugarConfig.runWith(snapshot, fn) : fn();
+    return inProject(this.compilerOptions.configFilePath, () =>
+      snapshot ? typesugarConfig.runWith(snapshot, fn) : fn()
+    );
   }
 
   /**
@@ -1337,7 +1469,7 @@ export class TransformationPipeline {
     return this.withProjectConfig(() => this.transformFile(fileName));
   }
 
-  private transformFile(fileName: string): TransformResult {
+  private transformFile(fileName: string, isRetry = false): TransformResult {
     const transformStart = PROFILING_ENABLED ? performance.now() : 0;
     profiler.start("transform");
 
@@ -1374,12 +1506,22 @@ export class TransformationPipeline {
 
     // Check disk cache if in-memory missed
     if (this.diskCache) {
-      const diskCached = this.diskCache.get(normalizedFileName, contentHash, (dep) =>
-        this.contentHashes.get(dep)
+      // Read again, as in checkCache: nobody reports an edited declaration file.
+      const diskCached = this.diskCache.get(
+        normalizedFileName,
+        contentHash,
+        (dep, stored) => this.currentDependencyHash(dep, stored),
+        this.leadsTo
       );
       if (diskCached) {
         // Restore dependencies from disk cache
         const dependencies = new Set(diskCached.dependencies);
+        const { imports } = diskCached;
+        const readHashes = new Map(
+          Object.entries(diskCached.dependencyHashes).filter(([, hash]) =>
+            hash.startsWith(READ_FILE_HASH_PREFIX)
+          )
+        );
         // Parse source map from JSON string
         const sourceMap: RawSourceMap | null = diskCached.sourceMap
           ? (JSON.parse(diskCached.sourceMap) as RawSourceMap)
@@ -1392,11 +1534,22 @@ export class TransformationPipeline {
           mapper: sourceMap
             ? createPositionMapper(sourceMap, original, diskCached.code)
             : new IdentityPositionMapper(),
+          checked: diskCached.checked && {
+            ...diskCached.checked,
+            mapper: createPositionMapper(
+              diskCached.checked.sourceMap,
+              original,
+              diskCached.checked.code
+            ),
+          },
           changed,
           // Replay the diagnostics recorded with the entry -- a cache hit
           // must not silently drop a macro error (review finding #15).
           diagnostics: (diskCached.diagnostics ?? []) as TransformDiagnostic[],
           dependencies,
+          readFiles: new Set(readHashes.keys()),
+          ...(diskCached.expectedErrors ? { expectedErrors: diskCached.expectedErrors } : {}),
+          ...(diskCached.unerasable ? { unerasable: diskCached.unerasable } : {}),
         };
 
         // Transpile cached TS to JS if requested
@@ -1405,7 +1558,15 @@ export class TransformationPipeline {
         }
 
         // Populate in-memory cache (don't write back to disk)
-        this.cacheResult(normalizedFileName, result, contentHash, dependencies, false);
+        this.cacheResult(
+          normalizedFileName,
+          result,
+          contentHash,
+          dependencies,
+          imports,
+          false,
+          readHashes
+        );
         if (this.verbose) {
           console.log(`[typesugar] Disk cache hit for ${normalizedFileName}`);
         }
@@ -1419,11 +1580,7 @@ export class TransformationPipeline {
 
     // The file changed since the Program was built (no invalidate() call):
     // rebuild, or the transformer would see the old AST and types.
-    const programText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (
-      programText !== undefined &&
-      programText !== (this.host.getPreprocessedFile(normalizedFileName)?.code ?? original)
-    ) {
+    if (this.isOldInProgram(normalizedFileName)) {
       this.resetProgram();
       this.ensureProgram();
     }
@@ -1435,27 +1592,22 @@ export class TransformationPipeline {
     const preprocessMap = preprocessed?.map ?? null;
     let codeForTransform = preprocessed?.code ?? original;
 
-    // Expression-position comprehension preprocessing: rewrite arrow-body,
-    // `return`, and `export default` uses of `let:/yield:` into shapes the
-    // `const x = let;`-merge path can handle, and emit TS9223 for `yield:`
-    // inside generator functions. See arrow-comprehension-preprocess.ts.
-    //
-    // PEP-052 gate: the text rewrite commits to do-notation before the AST
-    // gate can run — in a file that never activates the comprehension macros
-    // the gated merge would refuse to repair the rewrite, emitting mangled
-    // synthetic code instead of leaving the source untouched. Scan activation
-    // first (the scan re-runs later in the transformer; it is idempotent) and
-    // skip the rewrite when neither comprehension macro is activated.
-    const compResult: PreprocessResult = this.isComprehensionSyntaxActivated(
-      normalizedFileName,
-      codeForTransform
-    )
-      ? preprocessExpressionComprehensions(codeForTransform, normalizedFileName)
-      : {
-          source: codeForTransform,
-          changed: false,
-          diagnostics: comprehensionNotActivatedHints(codeForTransform, normalizedFileName),
-        };
+    // Labeled blocks in expression position (`const r = let: {...}`, PEP-066):
+    // move them to statement position and report TS9223 for `yield:` inside a
+    // generator (arrow-comprehension-preprocess.ts). Only for the labels the
+    // file imports whose macro returns a value: the text rewrite commits to
+    // the macro before the AST dispatch can run, so the imports are scanned
+    // first (the scan re-runs later in the transformer; it is idempotent).
+    const codeBeforeLabels = codeForTransform;
+    const labelSyntax = this.labelExpressionSyntax(normalizedFileName, codeForTransform);
+    const rewritten = preprocessLabelExpressions(codeForTransform, normalizedFileName, labelSyntax);
+    const compResult: PreprocessResult = {
+      ...rewritten,
+      diagnostics: [
+        ...rewritten.diagnostics,
+        ...unimportedLabelExpressionHints(codeForTransform, normalizedFileName, labelSyntax),
+      ],
+    };
     let compMap: RawSourceMap | null = null;
     if (compResult.changed) {
       codeForTransform = compResult.source;
@@ -1476,23 +1628,26 @@ export class TransformationPipeline {
           message: d.message,
           severity: d.severity,
           code: d.code,
+          data: d.data,
         },
-        hktMapper
+        hktMapper,
+        codeBeforeLabels,
+        original
       )
     );
 
-    // The comprehension rewrite must also be what the CHECKER sees: macros
-    // (e.g. do-notation inferring a bind's type constructor) query types of
-    // the rewritten nodes. Serve it through the host and rebuild once.
-    const currentProgramText = this.program?.getSourceFile(normalizedFileName)?.text;
-    if (compResult.changed) {
-      if (currentProgramText !== undefined && currentProgramText !== codeForTransform) {
-        this.host.setContentOverride(normalizedFileName, codeForTransform);
-        this.resetProgram();
-        this.ensureProgram();
-      }
-    } else if (this.host.getContentOverride(normalizedFileName) !== undefined) {
-      this.host.setContentOverride(normalizedFileName, undefined);
+    // The CHECKER must see the same text: macros (e.g. do-notation inferring a
+    // bind's type constructor) query types of the rewritten nodes. It does
+    // already (serveLabelRewrites), except for a block that parses as written,
+    // on the line after a bare `return`; for a file of an installed package; and
+    // when a label the file imports has changed where it is re-exported from.
+    const held = this.program?.getSourceFile(normalizedFileName);
+    if (held && held.text !== codeForTransform) {
+      this.host.setContentOverride(
+        held.fileName,
+        compResult.changed ? codeForTransform : undefined,
+        codeBeforeLabels
+      );
       this.resetProgram();
       this.ensureProgram();
     }
@@ -1547,36 +1702,81 @@ export class TransformationPipeline {
     }
 
     // Extract dependencies from source file
-    const dependencies = this.extractDependencies(sourceFile, normalizedFileName);
+    const { dependencies, imports, isMoved } = this.extractDependencies(
+      sourceFile,
+      normalizedFileName
+    );
+    if (isMoved && !isRetry) return this.transformAfresh(fileName);
 
     // Run macro transformer
     const transformerStart = PROFILING_ENABLED ? performance.now() : 0;
+    const readHashes = new Map<string, string>();
     const {
-      code: transformed,
-      map: transformMap,
-      diagnostics: rawMacroDiagnostics,
-      printMs,
-      expansions,
-    } = this.runMacroTransformer(sourceFile, codeForTransform);
+      result: {
+        code: transformed,
+        map: transformMap,
+        checked,
+        diagnostics: rawMacroDiagnostics,
+        printMs,
+        expansions,
+        failed,
+      },
+      files: macroReadFiles,
+    } = collectFileDependencies(
+      () => this.runMacroTransformer(sourceFile, codeForTransform),
+      // Hashed as the macro is about to read it: hashed any later, a save in
+      // between would store what the old contents gave as current.
+      (file) => readHashes.set(file, this.readFileHash(file, false))
+    );
+
+    // Expanded with what other files say: their types, or what a function there
+    // promises. An edit of one that nobody reported would leave a check out that
+    // is needed now, and be cached as current.
+    const reads = crossFileReadsOf(this.program, sourceFile);
+    if (reads?.isExpanded || reads?.used.size) {
+      const behind = this.declarationsBehind(reads.used, [normalizedFileName, ...dependencies]);
+      behind.files.forEach((dep) => dependencies.add(dep));
+      imports.push(...this.thatCanMove(behind.imports));
+      const isOutdated =
+        !leadToTheSame(behind.imports, this.leadsTo) ||
+        this.isProgramOld(dependencies, reads.used.size > 0);
+      if (isOutdated && !isRetry) return this.transformAfresh(fileName);
+    }
+
+    // Files the macros read (includeStr, comptime fs, schema providers) are
+    // dependencies too: editing one re-expands this file (PEP-067 Wave 1).
+    // Added after the block above, which is about files of the Program.
+    for (const file of macroReadFiles) dependencies.add(file);
 
     // Macro diagnostics are positioned in `codeForTransform` (after the HKT
     // and comprehension rewrites, which shift text: +6 chars per `F<A>`,
     // more for an injected import). Map them back to the ORIGINAL source
     // (review finding #12).
-    const preMap = compMap ? composeSourceMapChain([compMap, preprocessMap]) : preprocessMap;
+    const preMap = composeSourceMapChain([compMap, preprocessMap]);
     const preMapper =
       preMap && codeForTransform !== original
         ? createPositionMapper(preMap, original, codeForTransform)
         : null;
-    const diagnostics = rawMacroDiagnostics.map((d) => mapDiagnosticToOriginal(d, preMapper));
+    const diagnostics = rawMacroDiagnostics.map((d) =>
+      mapDiagnosticToOriginal(d, preMapper, codeForTransform, original)
+    );
+    // Of the text that was expanded, and so are the directives that accept it:
+    // a label in an expression doesn't parse as written.
+    const unerasable =
+      this.compilerOptions.erasableSyntaxOnly &&
+      unerasableSyntax(sourceFile, this.compilerOptions)
+        .filter((span) => !acceptsError(sourceFile, span.start))
+        .map((span) => mapSpanToOriginal(preMapper, span.start, span.length));
+    const expectedErrors = usedDirectivesAsWritten(sourceFile, original);
     const transformerMs = PROFILING_ENABLED ? performance.now() - transformerStart : 0;
 
     // Compose source maps
     // Chain: original → (preprocess) → (expr-comp rewrite) → transform.
     // composeSourceMapChain expects outermost first (closest to final).
-    const composedMap = compMap
-      ? composeSourceMapChain([transformMap, compMap, preprocessMap])
-      : composeSourceMaps(preprocessMap, transformMap);
+    const toWritten = (map: RawSourceMap | null): RawSourceMap | null =>
+      composeSourceMapChain([map, compMap, preprocessMap]);
+    const composedMap = toWritten(transformMap);
+    const checkedMap = checked ? toWritten(checked.map) : null;
 
     // Create position mapper
     const mapper = createPositionMapper(composedMap, original, transformed);
@@ -1588,12 +1788,22 @@ export class TransformationPipeline {
     const result: TransformResult = {
       original,
       code: transformed,
+      checked: checked && {
+        code: checked.code,
+        sourceMap: checkedMap,
+        mapper: createPositionMapper(checkedMap, original, checked.code),
+        erasedReads: checked.erasedReads,
+      },
       sourceMap: composedMap,
       mapper,
       changed,
       diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
       dependencies,
+      readFiles: macroReadFiles,
       expansions,
+      ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
+      ...(unerasable ? { unerasable } : {}),
+      ...(failed !== undefined ? { failed } : {}),
     };
 
     // Transpile to JS if requested
@@ -1601,8 +1811,18 @@ export class TransformationPipeline {
       this.applyTranspileStep(result, normalizedFileName, composedMap);
     }
 
-    // Cache the result with dependencies
-    this.cacheResult(normalizedFileName, result, contentHash, dependencies);
+    // Cache the result with dependencies. The cause of a failure can be in a file
+    // that isn't one of them: an import of an unapproved package stops every file.
+    if (failed !== undefined && this.program) this.failedIn.set(result, new WeakRef(this.program));
+    this.cacheResult(
+      normalizedFileName,
+      result,
+      contentHash,
+      dependencies,
+      imports,
+      failed === undefined,
+      readHashes
+    );
 
     const totalMs = PROFILING_ENABLED ? performance.now() - transformStart : 0;
 
@@ -1810,6 +2030,30 @@ export class TransformationPipeline {
   }
 
   /**
+   * The files the strict check expands and reports on: the ones tsconfig lists, and those that
+   * only an import reaches, in the project and in the source of linked packages. Lazy: when a
+   * file was created or deleted, expanding one that imports it makes a new Program, which can
+   * reach others.
+   */
+  private *strictFiles(): Generator<string> {
+    const done = new Set<string>();
+    for (let hasMore = true; hasMore; ) {
+      hasMore = false;
+      const program = this.getProgram();
+      const reached = program
+        .getSourceFiles()
+        .filter((file) => isProjectSource(program, file) && !file.fileName.endsWith(".json"));
+      for (const fileName of [...this.fileNames, ...reached.map((file) => file.fileName)]) {
+        const normalized = path.normalize(fileName);
+        if (done.has(normalized)) continue;
+        done.add(normalized);
+        hasMore = true;
+        yield fileName;
+      }
+    }
+  }
+
+  /**
    * The expanded files of this pipeline's current transforms, for the
    * expanded-program check, keyed by normalized path; each map goes to the
    * text as written (the pipeline composes the preprocessing layers into it).
@@ -1818,20 +2062,31 @@ export class TransformationPipeline {
     expanded: Map<string, ExpandedCheckFile>;
     written: Map<string, string>;
     effective: Map<string, string>;
+    usedDirectives: Map<string, readonly number[]>;
+    unerasable: Map<string, readonly ts.TextSpan[]>;
   } {
     const expanded = new Map<string, ExpandedCheckFile>();
     const written = new Map<string, string>();
     const effective = new Map<string, string>();
-    for (const fileName of this.fileNames) {
+    const usedDirectives = new Map<string, readonly number[]>();
+    const unerasable = new Map<string, readonly ts.TextSpan[]>();
+    for (const fileName of this.strictFiles()) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
-      effective.set(normalized, hashContent(result.changed ? result.code : result.original));
+      if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
+      if (result.unerasable) unerasable.set(normalized, result.unerasable);
+      const { code, sourceMap } = result.checked ?? result;
+      effective.set(normalized, hashContent(result.changed ? code : result.original));
       if (!result.changed) continue;
-      const map = result.sourceMap ?? null;
-      expanded.set(normalized, { text: result.code, map: () => map, mapsTo: "written" });
+      expanded.set(normalized, {
+        text: code,
+        map: () => sourceMap,
+        erasedReads: () => result.checked?.erasedReads,
+        mapsTo: "written",
+      });
       written.set(normalized, result.original);
     }
-    return { expanded, written, effective };
+    return { expanded, written, effective, usedDirectives, unerasable };
   }
 
   /**
@@ -1857,7 +2112,8 @@ export class TransformationPipeline {
         const text = input.written.get(k);
         return text === undefined ? undefined : { text, layers: [] };
       },
-      serve: opaqueTypesAsUnderlyingServed,
+      usedDirectives: (k) => input.usedDirectives.get(k),
+      unerasable: (k) => input.unerasable.get(k),
       files,
       reuse: this.strictCache.expandedProgram ?? program,
     });
@@ -1869,12 +2125,13 @@ export class TransformationPipeline {
    */
   private fullStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
-    const { diagnostics } = this.runExpandedCheck(this.expandedCheckInput());
+    const input = this.expandedCheckInput();
+    const { diagnostics } = this.runExpandedCheck(input);
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(
         `[typesugar] Strict typecheck: ${diagnostics.length} diagnostics, ` +
-          `${this.fileNames.length} files (${elapsed.toFixed(0)}ms)`
+          `${input.effective.size} files (${elapsed.toFixed(0)}ms)`
       );
     }
     return diagnostics;
@@ -1883,7 +2140,8 @@ export class TransformationPipeline {
   /**
    * Incremental strict typecheck — only re-checks files whose effective
    * content (expanded or original) changed since the last run, plus their
-   * transitive dependents. Falls back to full check on first invocation.
+   * transitive dependents. Checks every file on the first run, and when a file
+   * came into the program or left it.
    */
   private incrementalStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
@@ -1892,18 +2150,33 @@ export class TransformationPipeline {
     const input = this.expandedCheckInput();
     const currentEffectiveHashes = input.effective;
 
-    // 2. Determine which files changed since the last strict typecheck
-    const isFirstRun = this.strictCache.effectiveHashes.size === 0;
+    // Those with nothing to expand, such as a `.d.ts` or JSON: others rest on them too.
+    const program = this.getProgram();
+    const notExpanded: string[] = [];
+    for (const file of program.getSourceFiles()) {
+      const { fileName, text } = file;
+      const normalized = path.normalize(fileName);
+      if (currentEffectiveHashes.has(normalized)) continue;
+      if (isInstalled(fileName) || program.isSourceFileDefaultLibrary(file)) continue;
+      currentEffectiveHashes.set(normalized, hashContent(text));
+      notExpanded.push(normalized);
+    }
+
+    // 2. Determine which files changed since the last strict typecheck. When a
+    //    file came or went, an import may lead somewhere else, also in a file that
+    //    didn't change, and the previous expanded program would keep the old
+    //    answer: that counts as a first run.
+    const programFiles = new Set(program.getSourceFiles().map((f) => f.fileName));
+    const { programFiles: before } = this.strictCache;
+    const isFirstRun =
+      before.size !== programFiles.size || [...programFiles].some((f) => !before.has(f));
+    if (isFirstRun) this.strictCache.expandedProgram = null;
     const changedFiles = new Set<string>();
     if (!isFirstRun) {
       for (const [normalized, currentHash] of currentEffectiveHashes) {
         if (this.strictCache.effectiveHashes.get(normalized) !== currentHash) {
           changedFiles.add(normalized);
         }
-      }
-      // Files removed since last run
-      for (const prev of this.strictCache.effectiveHashes.keys()) {
-        if (!currentEffectiveHashes.has(prev)) changedFiles.add(prev);
       }
     }
 
@@ -1912,6 +2185,13 @@ export class TransformationPipeline {
     for (const changed of changedFiles) {
       for (const dep of this.cache.getTransitiveDependents(changed)) filesToCheck.add(dep);
     }
+    // An edit that leaves the expansion as it was still moves the file's own
+    // errors, and can add or fix one in code that a macro discards.
+    for (const [normalized, text] of input.written) {
+      if (this.strictCache.written.get(normalized) !== text) filesToCheck.add(normalized);
+    }
+    // What a `.d.ts` imports isn't recorded, since it is never expanded: any edit may be to that.
+    if (filesToCheck.size > 0) for (const file of notExpanded) filesToCheck.add(file);
 
     // 4. Check the changed files (every file on the first run), reusing the
     //    previous expanded program's SourceFiles; the rest keep their last
@@ -1929,8 +2209,7 @@ export class TransformationPipeline {
     }
     const allDiagnostics: ts.Diagnostic[] = [];
     const newFileDiagnostics = new Map<string, readonly ts.Diagnostic[]>();
-    for (const fileName of this.fileNames) {
-      const normalized = path.normalize(fileName);
+    for (const normalized of currentEffectiveHashes.keys()) {
       const fileDiags =
         isFirstRun || filesToCheck.has(normalized)
           ? (byFile.get(normalized) ?? [])
@@ -1945,14 +2224,19 @@ export class TransformationPipeline {
 
     // 7. Update cache
     this.strictCache.effectiveHashes = currentEffectiveHashes;
+    this.strictCache.written = input.written;
     this.strictCache.fileDiagnostics = newFileDiagnostics;
     this.strictCache.expandedProgram = expandedProgram;
+    this.strictCache.programFiles = programFiles;
 
-    const checkedCount = isFirstRun ? this.fileNames.length : filesToCheck.size;
+    const fileCount = currentEffectiveHashes.size;
+    const checkedCount = isFirstRun
+      ? fileCount
+      : [...filesToCheck].filter((f) => currentEffectiveHashes.has(f)).length;
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(
-        `[typesugar] Strict typecheck (incremental): ${checkedCount} of ${this.fileNames.length} files, ` +
+        `[typesugar] Strict typecheck (incremental): ${checkedCount} of ${fileCount} files, ` +
           `${allDiagnostics.length} diagnostics (${elapsed.toFixed(0)}ms)`
       );
     }
@@ -1961,11 +2245,14 @@ export class TransformationPipeline {
   }
 
   /**
-   * Get the current ts.Program (creates if needed)
+   * Get the current ts.Program (creates if needed). `forFile`: the one that
+   * file is expanded in, which isn't the project's for a file outside it.
    */
-  getProgram(): ts.Program {
+  getProgram(forFile?: string): ts.Program {
     this.ensureProgram();
-    return this.program!;
+    const own = this.program!;
+    if (forFile === undefined || !this.outOfProject || own.getSourceFile(forFile)) return own;
+    return this.outOfProject.getProgram();
   }
 
   /**
@@ -2015,28 +2302,34 @@ export class TransformationPipeline {
   private oldProgram: ts.Program | null = null;
 
   /**
-   * PEP-052: whether either do-notation comprehension macro (`let:`/`par:`)
-   * has its label syntax activated in the file. Used to gate the
-   * expression-comprehension TEXT preprocessor, which otherwise commits to
-   * do-notation before the AST-level activation gate can run. Scans the
-   * program's copy of the file (falling back to a detached parse when the
-   * file is not in the program — the registry `syntaxModule` text fallback
-   * still applies there). The scan re-runs later in the transformer and is
-   * idempotent.
+   * The labels the file can use in expression position (label-expression-gate.ts,
+   * shared with the CLI). Scans the program's copy of the file, or a detached
+   * parse when the file is not in the program (labels then match by exact
+   * `syntaxModule` specifier). The scan re-runs later in the transformer and
+   * is idempotent.
    */
-  private isComprehensionSyntaxActivated(fileName: string, code: string): boolean {
-    // Cheap text pre-filter: the activation scan (a full import walk, which
-    // the transformer repeats later) is only worth paying for files that can
-    // possibly contain a comprehension label. Everything else skips both the
-    // scan AND the preprocessor.
-    if (!mayContainComprehension(code)) return false;
+  private labelExpressionSyntax(fileName: string, code: string): LabelExpressionSyntax {
+    // Cheap text pre-filter: most files skip the import scan.
+    if (!mayContainLabelExpression(code)) return new Map();
     const scanFile =
       this.program?.getSourceFile(fileName) ??
       ts.createSourceFile(fileName, code, ts.ScriptTarget.Latest, false);
-    // The program-wide macro packages first (review finding #9); the gate,
-    // shared with the CLI (comprehension-gate.ts), loads the file's own.
+    // The program-wide macro packages first (review finding #9); the gate
+    // loads the file's own.
     this.ensureTransformerFactory();
-    return isComprehensionSyntaxActivatedIn(scanFile, this.program ?? undefined, this.verbose);
+    return labelExpressionSyntaxOf(scanFile, this.program ?? undefined, this.verbose, code);
+  }
+
+  /**
+   * Transform `fileName` with a Program that shares nothing with the current
+   * one, which holds a file that has changed or an import that now leads to
+   * another file. TypeScript would take over the second from an older Program.
+   */
+  private transformAfresh(fileName: string): TransformResult {
+    this.resetProgram();
+    this.oldProgram = null;
+    profiler.end("transform");
+    return this.transformFile(fileName, true);
   }
 
   /** Drop the Program (and the factory bound to it); rebuilt lazily. */
@@ -2056,11 +2349,8 @@ export class TransformationPipeline {
         );
       }
       // Pass old program for incremental compilation (reuses unchanged ASTs)
-      this.program = ts.createProgram(
-        this.fileNames,
-        this.compilerOptions,
-        this.host,
-        this.oldProgram ?? undefined
+      this.program = inProject(this.compilerOptions.configFilePath, () =>
+        this.host.createProgram(this.fileNames, this.oldProgram ?? undefined)
       );
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
@@ -2070,27 +2360,71 @@ export class TransformationPipeline {
           `[profiler] ensureProgram: ${elapsed.toFixed(1)}ms (${this.fileNames.length} files)`
         );
       }
+      if (this.withProjectConfig(() => this.serveLabelRewrites())) {
+        this.resetProgram();
+        this.ensureProgram();
+      }
     }
   }
 
   /**
+   * Have the host serve the project's files with their labeled blocks in
+   * expression position rewritten; true if it now serves one that the Program holds
+   * as written. Before anything asks for a type: a file that uses such a value can
+   * be expanded before the one that declares it, and one found in the disk cache
+   * isn't expanded at all. Only files with a syntax error are looked at, to keep an
+   * edit cheap: such a block is one, except after a bare `return` (transformFile).
+   */
+  private serveLabelRewrites(): boolean {
+    const program = this.program!;
+    let isServed = false;
+    for (const file of program.getSourceFiles()) {
+      if (!isScannedFile(file) || program.getSyntacticDiagnostics(file).length === 0) continue;
+      const { fileName, text } = file;
+      if (this.host.getContentOverride(fileName) !== undefined) continue;
+      let syntax: LabelExpressionSyntax;
+      try {
+        syntax = this.labelExpressionSyntax(fileName, text);
+      } catch (error) {
+        // Expanding a file reports it; `getProgram` and the disk cache go on without.
+        if (error instanceof UnapprovedMacroPackagesError) return false;
+        throw error;
+      }
+      const { changed, source } = preprocessLabelExpressions(text, fileName, syntax);
+      if (!changed) continue;
+      this.host.setContentOverride(fileName, source, text);
+      isServed ||= this.host.getContentOverride(fileName) !== undefined;
+    }
+    return isServed;
+  }
+
+  /**
    * The transformer factory for the current program (created once per
-   * program; creating it loads the program's macro packages).
+   * program; creating it loads the program's macro packages, and throws
+   * when one of them isn't approved).
    */
   private ensureTransformerFactory(): ts.TransformerFactory<ts.SourceFile> {
     this.ensureProgram();
     if (!this.cachedTransformerFactory) {
       profiler.start("macroTransformerFactory");
-      this.cachedTransformerFactory = macroTransformerFactory(
-        this.program!,
-        this.transformerConfig
-      );
+      try {
+        const factory = macroTransformerFactory(this.program!, this.transformerConfig);
+        this.cachedTransformerFactory = () => factory;
+      } catch (error) {
+        if (!(error instanceof UnapprovedMacroPackagesError)) throw error;
+        const { packages, message } = error;
+        // The same for every file of this program, and finding it again reads all their imports.
+        // Each file gets its own copy, since Vite writes the file's name on it.
+        this.cachedTransformerFactory = () => {
+          throw Object.assign(new UnapprovedMacroPackagesError(packages), { message });
+        };
+      }
       const factoryMs = profiler.end("macroTransformerFactory");
       if (PROFILING_ENABLED && factoryMs > 100) {
         console.log(`[profiler] macroTransformerFactory: ${factoryMs.toFixed(1)}ms`);
       }
     }
-    return this.cachedTransformerFactory;
+    return this.cachedTransformerFactory();
   }
 
   private getSourceFile(fileName: string, code: string): ts.SourceFile | undefined {
@@ -2127,9 +2461,12 @@ export class TransformationPipeline {
   ): {
     code: string;
     map: RawSourceMap | null;
+    checked?: { code: string; map: RawSourceMap | null; erasedReads: ErasedReads };
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
+    /** Why the macros didn't run, if they didn't. */
+    failed?: string;
   } {
     return this.runTypescriptTransformer(sourceFile, originalCode);
   }
@@ -2146,9 +2483,12 @@ export class TransformationPipeline {
   ): {
     code: string;
     map: RawSourceMap | null;
+    checked?: { code: string; map: RawSourceMap | null; erasedReads: ErasedReads };
     diagnostics: TransformDiagnostic[];
     printMs?: number;
     expansions?: ExpansionRecord[];
+    /** Why the macros didn't run, if they didn't. */
+    failed?: string;
   } {
     // Clear expansion tracker before transformation
     globalExpansionTracker.clear();
@@ -2197,6 +2537,7 @@ export class TransformationPipeline {
                 ? ("error" as const)
                 : ("warning" as const),
             code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
+            data: diagnosticDataOf(d),
           };
           if (suggestionText) {
             result.suggestion = {
@@ -2226,6 +2567,7 @@ export class TransformationPipeline {
           severity:
             d.category === ts.DiagnosticCategory.Error ? ("error" as const) : ("warning" as const),
           code: d.code ?? (codeMatch ? parseInt(codeMatch[1], 10) : undefined),
+          data: diagnosticDataOf(d),
         };
         if (suggestionText) {
           result.suggestion = {
@@ -2254,12 +2596,11 @@ export class TransformationPipeline {
       const transformed = printer.printFile(transformedSourceFile);
 
       // Generate source map by walking the transformed AST.
-      const map = generateASTSourceMap(
-        originalCode,
-        transformedSourceFile,
-        transformed,
-        sourceFile.fileName
-      );
+      const mapOf = (file: ts.SourceFile, text: string): RawSourceMap | null =>
+        generateASTSourceMap(originalCode, file, text, sourceFile.fileName);
+      const map = mapOf(transformedSourceFile, transformed);
+      const kept = withKeptForms(transformedSourceFile);
+      const checkedText = kept && printer.printFile(kept.file);
 
       const printMs = PROFILING_ENABLED ? performance.now() - printStart : 0;
       profiler.end("printFile");
@@ -2278,6 +2619,14 @@ export class TransformationPipeline {
       return {
         code: transformed,
         map,
+        checked:
+          kept && checkedText !== undefined
+            ? {
+                code: checkedText,
+                map: mapOf(kept.file, checkedText),
+                erasedReads: kept.erasedReads(),
+              }
+            : undefined,
         diagnostics,
         printMs,
         expansions: expansions.length > 0 ? expansions : undefined,
@@ -2287,6 +2636,7 @@ export class TransformationPipeline {
       if (this.verbose) {
         console.error(`[typesugar] Transform error for ${sourceFile.fileName}:\n${stack}`);
       }
+      const failed = `Transform failed: ${error}${stackOverflowHint(error)}`;
       return {
         code: originalCode,
         map: null,
@@ -2295,11 +2645,12 @@ export class TransformationPipeline {
             file: sourceFile.fileName,
             start: 0,
             length: 0,
-            message: `Transform failed: ${error}${stackOverflowHint(error)}`,
+            message: failed,
             severity: "error",
           },
         ],
         printMs: 0,
+        failed,
       };
     }
   }
@@ -2310,19 +2661,32 @@ export class TransformationPipeline {
     // taken from `contentHashes`: an edited dependency that nobody reported
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
-    const isValid = this.cache.isTransformedValid(fileName, contentHash, (dep) =>
-      this.getContentHash(dep, true)
+    const isValid = this.cache.isTransformedValid(
+      fileName,
+      contentHash,
+      (dep, stored) => this.currentDependencyHash(dep, stored),
+      this.leadsTo
     );
 
     if (!isValid) {
       // A stale entry means something this file's output depends on
       // changed; the Program still holds the old ASTs/types for it.
-      if (this.cache.getTransformed(fileName)) this.resetProgram();
+      const old = this.cache.getTransformed(fileName);
+      if (old) {
+        this.resetProgram();
+        // TypeScript would take over where the package's import led.
+        const isUpgraded = [...old.dependencyHashes].some(
+          ([dep, hash]) => isManifest(dep) && this.currentDependencyHash(dep, hash) !== hash
+        );
+        if (isUpgraded) this.oldProgram = null;
+      }
       return null;
     }
 
-    const entry = this.cache.getTransformed(fileName);
-    return entry?.result ?? null;
+    const result = this.cache.getTransformed(fileName)?.result;
+    if (result?.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
+      return null;
+    return result ?? null;
   }
 
   /**
@@ -2347,15 +2711,16 @@ export class TransformationPipeline {
     result: TransformResult,
     contentHash: string,
     dependencies: Set<string>,
-    writeToDisk: boolean = true
+    imports: readonly ResolvedImport[],
+    writeToDisk: boolean = true,
+    /** Of the files that macros read: their hashes, taken no later than the read. */
+    readHashes: ReadonlyMap<string, string> = new Map()
   ): void {
     // Compute dependency hashes for validation
     const dependencyHashes = new Map<string, string>();
     for (const dep of dependencies) {
-      const hash = this.getContentHash(dep);
-      if (hash) {
-        dependencyHashes.set(dep, hash);
-      }
+      // One that has gone since matches no hash, so the result isn't used again.
+      dependencyHashes.set(dep, readHashes.get(dep) ?? this.getContentHash(dep) ?? "");
     }
 
     this.cache.setTransformed(fileName, {
@@ -2363,6 +2728,7 @@ export class TransformationPipeline {
       contentHash,
       dependencies,
       dependencyHashes,
+      imports,
     });
 
     // Write to disk cache if enabled and this is a fresh transform. Not a
@@ -2381,23 +2747,75 @@ export class TransformationPipeline {
         depHashRecord,
         result.code,
         result.sourceMap,
-        result.diagnostics
+        result.diagnostics,
+        result.checked && {
+          code: result.checked.code,
+          sourceMap: result.checked.sourceMap,
+          erasedReads: result.checked.erasedReads,
+        },
+        result.expectedErrors,
+        imports,
+        result.unerasable
       );
     }
   }
 
+  /**
+   * A script can be read by a macro both ways: from disk (`includeStr`) and
+   * through the program, which an editor's unsaved text changes first. Its hash
+   * covers both. `fresh` is false for what a macro is about to read: it gets the
+   * text the program holds, whose hash is the kept one, and not a newer text.
+   */
+  private readFileHash(fileName: string, fresh: boolean): string {
+    const onDisk = READ_FILE_HASH_PREFIX + (hashFileOnDisk(fileName) ?? "<missing>");
+    if (!isScriptFile(fileName)) return onDisk;
+    return `${onDisk}:${this.getContentHash(fileName, fresh) ?? "<missing>"}`;
+  }
+
+  /**
+   * The current hash of a dependency, computed the same way as `stored` was:
+   * a file a macro read is hashed from its bytes on disk (the stored hash
+   * carries the `READ_FILE_HASH_PREFIX`), any other dependency through the
+   * reader. Checking the stored form, rather than keeping a set of read files,
+   * also works for a disk-cache entry written by an earlier process.
+   */
+  private currentDependencyHash(fileName: string, stored: string): string | undefined {
+    return stored.startsWith(READ_FILE_HASH_PREFIX)
+      ? this.readFileHash(fileName, true)
+      : this.getContentHash(fileName, true);
+  }
+
   private getContentHash(fileName: string, fresh = false): string | undefined {
     // Check cache first
-    const cached = fresh ? undefined : this.contentHashes.get(fileName);
-    if (cached) return cached;
+    const cached = this.contentHashes.get(fileName);
+    if (cached && !fresh) return cached;
+    // Many files may each depend on all the others, so one that is as it was
+    // isn't read again for every one of them.
+    const stamp = fresh ? this.stampOf(fileName) : undefined;
+    if (cached && stamp !== undefined && this.hashed.get(fileName) === `${stamp} ${cached}`) {
+      return cached;
+    }
 
     // Compute and cache
     const content = this.customReadFile(fileName);
-    if (!content) return undefined;
+    if (content === undefined) return undefined;
 
     const hash = hashContent(content);
     this.contentHashes.set(fileName, hash);
+    if (stamp === undefined) this.hashed.delete(fileName);
+    else this.hashed.set(fileName, `${stamp} ${hash}`);
     return hash;
+  }
+
+  /** The {@link stampOf} and the hash of each file as last read afresh. */
+  private readonly hashed = new Map<string, string>();
+
+  /**
+   * The {@link settledFileStamp}. A host's own `readFile` (an editor's buffers)
+   * has none: the file system doesn't say when it changes.
+   */
+  private stampOf(fileName: string): string | undefined {
+    return this.customReadFile === ts.sys.readFile ? settledFileStamp(fileName) : undefined;
   }
 
   /**
@@ -2406,49 +2824,226 @@ export class TransformationPipeline {
    * `import x = require()`s, resolved with the program's own module
    * resolution (so NodeNext `./a.js` finds `a.ts`), plus -- transitively --
    * their dependencies, since a re-exported or imported type can change the
-   * expansion. External (node_modules) and declaration files are excluded.
-   * (Review finding #7.)
+   * expansion. (Review finding #7.) Of an installed package only its
+   * `package.json`. And what is declared for every file ({@link behindAll}).
+   *
+   * `imports` are those that lead to a project file, or would if a file were
+   * added: the result stands only as long as each leads to the same one. Left
+   * out are those whose file must go before they lead to another.
+   * `isMoved`: one leads to another file already than in the Program.
    */
-  private extractDependencies(sourceFile: ts.SourceFile, containingFile: string): Set<string> {
+  private extractDependencies(
+    sourceFile: ts.SourceFile,
+    containingFile: string
+  ): { dependencies: Set<string>; imports: ResolvedImport[]; isMoved: boolean } {
     const dependencies = new Set<string>();
+    const imports: ResolvedImport[] = [];
+    let isMoved = false;
+    const resolved = new Map<string, { to: string | null; isProject: boolean }>();
     const queue: Array<{ sf: ts.SourceFile; file: string }> = [
       { sf: sourceFile, file: containingFile },
     ];
     const seen = new Set<string>([containingFile]);
     while (queue.length > 0) {
       const { sf, file } = queue.shift()!;
-      for (const spec of collectModuleSpecifiers(sf)) {
-        const resolved = this.resolveDependency(spec, file);
-        if (!resolved || seen.has(resolved)) continue;
-        seen.add(resolved);
-        dependencies.add(resolved);
-        const depSf =
-          this.program?.getSourceFile(resolved) ??
-          (() => {
-            const text = this.customReadFile(resolved);
-            return text === undefined
-              ? undefined
-              : ts.createSourceFile(resolved, text, ts.ScriptTarget.Latest, false);
-          })();
-        if (depSf) queue.push({ sf: depSf, file: resolved });
+      for (const { text: spec, mode, target } of this.specifiersIn(sf)) {
+        const given = this.host.resolutionGiven(file, spec, mode);
+        // An installed package may have hundreds of files. Another version of it is
+        // enough to look for, unless a fact came from it (declarationsBehind).
+        if (given?.module && target === undefined && !isProjectFile(given.module)) {
+          const manifest = manifestOf(pathOf(given.module));
+          if (manifest) dependencies.add(manifest);
+          continue;
+        }
+        // Node's own modules, mostly. TypeScript takes these before a file of that name.
+        if (given && !given.module && this.ambientModules().has(spec)) continue;
+        const asked = placeOf(file, spec, mode);
+        let now = resolved.get(asked);
+        if (now === undefined) {
+          const module = this.host.resolveNow(file, spec, mode);
+          resolved.set(asked, (now = { to: pathOf(module), isProject: isProjectFile(module) }));
+          if (this.canMove(target, now.to)) imports.push([file, spec, now.to, mode]);
+        }
+        if (given && pathOf(given.module) !== now.to) isMoved = true;
+        const dep = now.isProject ? now.to : null;
+        if (!dep || seen.has(dep)) continue;
+        seen.add(dep);
+        dependencies.add(dep);
+        const depSf = this.program?.getSourceFile(dep) ?? this.readSourceFile(dep);
+        if (depSf) queue.push({ sf: depSf, file: dep });
       }
     }
-    return dependencies;
+    const forAll = this.behindAll();
+    for (const file of forAll.files) if (file !== containingFile) dependencies.add(file);
+    imports.push(...forAll.imports);
+    if (!leadToTheSame(forAll.imports, this.leadsTo)) isMoved = true;
+    return { dependencies, imports, isMoved };
   }
 
-  /** Resolve a module specifier to a project source file, or undefined. */
-  private resolveDependency(spec: string, containingFile: string): string | undefined {
-    const resolved = this.host.resolveModuleNames(
-      [spec],
-      containingFile,
-      undefined,
-      undefined,
-      this.compilerOptions
-    )[0];
-    if (!resolved || resolved.isExternalLibraryImport) return undefined;
-    const file = path.normalize(resolved.resolvedFileName);
-    if (/\.d\.[cm]?ts$/.test(file) || file.includes("node_modules")) return undefined;
-    return file;
+  /**
+   * The files `facts` came from, and what can change what they say, where those
+   * are not `files`, the project's own: the ones a chain of imports from `files`
+   * goes through to get there, and everything they import themselves. With the
+   * imports between them. A package's other files have no say in the facts, and
+   * there may be hundreds.
+   */
+  private declarationsBehind(facts: ReadonlySet<string>, files: readonly string[]): Behind {
+    const own = new Set(files);
+    const behind = new Set([...facts].map((f) => path.normalize(f)).filter((f) => !own.has(f)));
+    if (behind.size === 0) return { files: behind, imports: [] };
+    const importers = new Map<string, string[]>();
+    const reached = new Set(own);
+    for (const f of reached) {
+      for (const [, , to] of this.importsOf(f)) {
+        if (to === null || own.has(to)) continue;
+        reached.add(to);
+        const from = importers.get(to);
+        if (from) from.push(f);
+        else importers.set(to, [f]);
+      }
+    }
+    const onTheWay = new Set(behind);
+    for (const f of onTheWay) {
+      for (const from of importers.get(f) ?? []) if (!own.has(from)) onTheWay.add(from);
+    }
+    for (const f of behind) for (const [, , to] of this.importsOf(f)) if (to) behind.add(to);
+    onTheWay.forEach((f) => behind.add(f));
+    const imports = [...new Set([...own, ...behind])].flatMap((f) =>
+      this.importsOf(f).filter(([, , to]) => to !== null && behind.has(to) && !own.has(to))
+    );
+    return { files: behind, imports };
+  }
+
+  /**
+   * What every file depends on, though no import of its own leads there: the
+   * project's files that declare something for all with what these import, and
+   * the packages that do. Found once per Program.
+   */
+  private behindAll(): Behind {
+    const { program } = this;
+    if (!program) return { files: new Set(), imports: [] };
+    let found = behindAllOf.get(program);
+    if (!found) {
+      const own = [...filesForAll(program)].map((f) => path.normalize(f.fileName));
+      const installed = program
+        .getSourceFiles()
+        .filter((f) => !program.isSourceFileDefaultLibrary(f) && declaresForOthers(f))
+        .flatMap((f) => manifestOf(f.fileName) ?? []);
+      const imports = own
+        .flatMap((f) => this.importsOf(f))
+        .filter(([, , to]) => to !== null && !isInstalled(to));
+      const files = new Set([...own, ...installed]);
+      behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
+    }
+    return found;
+  }
+
+  /** The modules that a file of the Program declares by name (`declare module "fs"`). Found once per Program. */
+  private ambientModules(): ReadonlySet<string> {
+    if (this.ambient?.program !== this.program) {
+      const names = new Set<string>();
+      for (const file of this.program?.getSourceFiles() ?? []) {
+        if (ts.isExternalModule(file)) continue; // There it only adds to a module.
+        for (const statement of file.statements) {
+          if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name)) {
+            names.add(statement.name.text);
+          }
+        }
+      }
+      this.ambient = { program: this.program, names };
+    }
+    return this.ambient!.names;
+  }
+
+  /** What `file` of the Program imports itself, as the Program has it; looked up once for each. */
+  private importsOf(file: string): readonly ResolvedImport[] {
+    if (this.imports?.program !== this.program) {
+      this.imports = { program: this.program, byFile: new Map() };
+    }
+    const { byFile } = this.imports!;
+    let found = byFile.get(file);
+    if (!found) {
+      const sf = this.program?.getSourceFile(file);
+      const specs = sf ? this.specifiersIn(sf) : [];
+      found = specs.map(({ text: spec, mode }) => {
+        const given = this.host.resolutionGiven(file, spec, mode);
+        const to = given ? pathOf(given.module) : this.leadsTo(file, spec, mode);
+        return [file, spec, to, mode];
+      });
+      byFile.set(file, found);
+    }
+    return found;
+  }
+
+  /**
+   * Has one of `files` changed since the Program was made? If not, the hashes kept
+   * for them are those of what it holds, not of what they were when last hashed.
+   * `lookAgain` reads each of them, not only those whose hash is of another text.
+   */
+  private isProgramOld(files: Iterable<string>, lookAgain: boolean): boolean {
+    for (const file of files) {
+      const held = this.program?.getSourceFile(file);
+      if (!lookAgain && (!held || this.getContentHash(file) === hashOfHeld(held))) continue;
+      if (this.isOldInProgram(file)) return true;
+      this.getContentHash(file, true);
+    }
+    return false;
+  }
+
+  /** Does the Program hold another text of `fileName` than its host would now give it? */
+  private isOldInProgram(fileName: string): boolean {
+    const held = this.program?.getSourceFile(fileName);
+    const now = held && this.host.readFile(held.fileName);
+    return now !== undefined && held?.text !== now;
+  }
+
+  /** The file that an import leads to with the files there are now. */
+  private readonly leadsTo: LeadsTo = (file, spec, mode) =>
+    pathOf(this.host.resolveNow(file, spec, mode));
+
+  /** A file that the Program doesn't have, as it would have it. */
+  private readSourceFile(file: string): ts.SourceFile | undefined {
+    const options = this.compilerOptions;
+    return this.host.getSourceFile(file, {
+      languageVersion: options.target ?? ts.ScriptTarget.Latest,
+      impliedNodeFormat: ts.getImpliedNodeFormatForFile(file, undefined, this.host, options),
+    });
+  }
+
+  private readonly specifiers = new WeakMap<ts.SourceFile, readonly Specifier[]>();
+
+  /** Every module specifier `sf` depends on, once for each module format. */
+  private specifiersIn(sf: ts.SourceFile): readonly Specifier[] {
+    let found = this.specifiers.get(sf);
+    if (!found) {
+      const byKey = new Map<string, Specifier>();
+      for (const literal of moduleSpecifiersIn(sf)) {
+        const { text } = literal;
+        const mode = ts.getModeForUsageLocation(sf, literal, this.compilerOptions);
+        byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
+      }
+      this.specifiers.set(sf, (found = [...byKey.values()]));
+    }
+    return found;
+  }
+
+  /**
+   * May the import of `target` lead to another file than `to` while `to` is still
+   * there? If not, looking up the hash of `to` again says all there is to know.
+   */
+  private canMove(target: string | undefined, to: string | null): boolean {
+    return target === undefined || to !== firstCandidate(target, this.compilerOptions);
+  }
+
+  /** Those of `imports` that {@link canMove}, one for each place. */
+  private thatCanMove(imports: readonly ResolvedImport[]): ResolvedImport[] {
+    const byPlace = new Map<string, ResolvedImport>();
+    for (const found of imports) {
+      const [file, spec, to, mode] = found;
+      if (this.canMove(relativeTarget(file, spec), to))
+        byPlace.set(placeOf(file, spec, mode), found);
+    }
+    return [...byPlace.values()];
   }
 
   private createEmptyResult(fileName: string): TransformResult {
@@ -2471,49 +3066,77 @@ export class TransformationPipeline {
   }
 }
 
+/** Files that a result rests on, and the imports between them. */
+interface Behind {
+  readonly files: ReadonlySet<string>;
+  readonly imports: readonly ResolvedImport[];
+}
+
+const behindAllOf = new WeakMap<ts.Program, Behind>();
+
+const heldHashes = new WeakMap<ts.SourceFile, string>();
+/** The hash of the text a Program holds: another one than the file's if it was rewritten for it. */
+function hashOfHeld(file: ts.SourceFile): string {
+  let hash = heldHashes.get(file);
+  if (hash === undefined) heldHashes.set(file, (hash = hashContent(file.text)));
+  return hash;
+}
+
+const pathOf = (module: ts.ResolvedModule | undefined): string | null =>
+  module ? path.normalize(module.resolvedFileName) : null;
+
+/** Is `file` in a folder named `node_modules`? */
+const isInstalled = (file: string): boolean => /[\\/]node_modules[\\/]/.test(file);
+
 /**
- * Every module specifier a file depends on: import/export-from declarations,
- * `import x = require("...")`, and `import("...")`/`require("...")` calls
- * anywhere in the file.
+ * Is this a file of the project, and not of an installed package? One of a
+ * workspace package is: its `node_modules` entry is a link to where it is edited.
  */
-function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
-  const specs: string[] = [];
-  const visit = (node: ts.Node): void => {
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteral(node.moduleSpecifier)
-    ) {
-      specs.push(node.moduleSpecifier.text);
-    } else if (
-      ts.isImportEqualsDeclaration(node) &&
-      ts.isExternalModuleReference(node.moduleReference) &&
-      ts.isStringLiteral(node.moduleReference.expression)
-    ) {
-      specs.push(node.moduleReference.expression.text);
-    } else if (
-      ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === "require")) &&
-      node.arguments.length > 0 &&
-      ts.isStringLiteralLike(node.arguments[0])
-    ) {
-      specs.push(node.arguments[0].text);
-    }
-  };
-  // Explicit stack, not recursion: a deeply nested expression (e.g. a
-  // 10k-term `1 + 1 + ...` chain) would overflow the call stack.
-  const stack: ts.Node[] = [sf];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    visit(node);
-    const children: ts.Node[] = [];
-    ts.forEachChild(node, (child) => {
-      children.push(child);
-    });
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
-  }
-  return specs;
+const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
+  module !== undefined && !isInstalled(pathOf(module)!);
+
+const isManifest = (file: string): boolean => path.basename(file) === "package.json";
+
+/** The `package.json` of the installed package that `file` is in, if it is in one. */
+const manifestOf = (file: string | null): string | undefined => {
+  const [, folder] =
+    /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(file ?? "") ?? [];
+  return folder && path.join(folder, "package.json");
+};
+
+/**
+ * What a relative import names, before the extension; undefined for a package or a
+ * `paths` entry. With the slash that `./floor/` ends in: it isn't `./floor.ts`.
+ */
+const relativeTarget = (file: string, spec: string): string | undefined =>
+  /^[./]/.test(spec)
+    ? path.resolve(path.dirname(file), spec) + (/(?:^|\/)\.{0,2}$/.test(spec) ? path.sep : "")
+    : undefined;
+
+/**
+ * A key for where `spec` leads: the same for any file of a folder. The module
+ * format decides which of a package's files it is, but not which relative one.
+ */
+const placeOf = (file: string, spec: string, mode: ts.ResolutionMode): string =>
+  relativeTarget(file, spec) ?? `${path.dirname(file)}\0${mode ?? ""} ${spec}`;
+
+/** A module specifier, and what it names if it is a relative one. */
+interface Specifier {
+  readonly text: string;
+  readonly mode: ts.ResolutionMode;
+  readonly target: string | undefined;
+}
+
+/** A span of preprocessed text in the original source; kept if the map can't resolve it. */
+function mapSpanToOriginal(
+  mapper: PositionMapper | null,
+  start: number,
+  length: number
+): ts.TextSpan {
+  const s = mapper ? mapper.toOriginal(start) : null;
+  if (!mapper || s === null) return { start, length };
+  const e = mapper.toOriginal(start + length);
+  return { start: s, length: e !== null && e >= s ? e - s : length };
 }
 
 /**
@@ -2522,22 +3145,40 @@ function collectModuleSpecifiers(sf: ts.SourceFile): string[] {
  */
 function mapDiagnosticToOriginal(
   d: TransformDiagnostic,
-  mapper: PositionMapper | null
+  mapper: PositionMapper | null,
+  code: string,
+  original: string
 ): TransformDiagnostic {
   if (!mapper) return d;
-  const mapSpan = (start: number, length: number): { start: number; length: number } => {
-    const s = mapper.toOriginal(start);
-    if (s === null) return { start, length };
-    const e = mapper.toOriginal(start + length);
-    return { start: s, length: e !== null && e >= s ? e - s : length };
-  };
-  const span = mapSpan(d.start, d.length);
+  const span = mapSpanToOriginal(mapper, d.start, d.length);
   const out: TransformDiagnostic = { ...d, start: span.start, length: span.length };
   if (d.suggestion) {
-    const sug = mapSpan(d.suggestion.start, d.suggestion.length);
+    const sug = mapSpanToOriginal(mapper, d.suggestion.start, d.suggestion.length);
     out.suggestion = { ...d.suggestion, start: sug.start, length: sug.length };
   }
+  if (d.data) {
+    // Only this file's map is at hand, so a fix that edits another is dropped.
+    out.data = mapDiagnosticData(d.data, (file, start, end) =>
+      file === d.file
+        ? mapUnchangedSpan(code, original, (pos) => mapper.toOriginal(pos), start, end)
+        : undefined
+    );
+  }
   return out;
+}
+
+/**
+ * The positions in `original` of the directives in `file` that accepted a
+ * macro's error. `file` may hold preprocessed text; a preprocessor adds and
+ * removes no directive, so the nth there is the nth as written.
+ */
+function usedDirectivesAsWritten(file: ts.SourceFile, original: string): number[] {
+  const used = usedDirectivesIn(file);
+  if (used.size === 0 || file.text === original) return [...used];
+  const written = commentDirectives(parseAsWritten(file, original));
+  return commentDirectives(file).flatMap((d, i) =>
+    used.has(d.range.pos) && written[i] ? [written[i].range.pos] : []
+  );
 }
 
 /**
@@ -2547,32 +3188,10 @@ export function createPipeline(
   tsconfigPath: string,
   options?: PipelineOptions
 ): TransformationPipeline {
-  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile);
-  if (configFile.error) {
-    throw new Error(
-      `Error reading ${tsconfigPath}: ${ts.flattenDiagnosticMessageText(configFile.error.messageText, "\n")}`
-    );
-  }
-
-  // Passing the config file name sets `compilerOptions.configFilePath`,
-  // which comptime's fs project root prefers (the tsconfig's directory).
-  const parsed = ts.parseJsonConfigFileContent(
-    configFile.config,
-    ts.sys,
-    path.dirname(tsconfigPath),
-    undefined,
-    path.resolve(tsconfigPath)
-  );
-
   // Surface tsconfig problems (unknown options, bad `extends`, invalid
   // values) instead of silently building with a half-parsed config.
-  const configErrors = parsed.errors.filter((d) => d.category === ts.DiagnosticCategory.Error);
-  if (configErrors.length > 0) {
-    throw new Error(
-      `Error in ${tsconfigPath}:\n` +
-        configErrors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n")).join("\n")
-    );
-  }
+  const parsed = parseTsConfig(tsconfigPath);
+  if (parsed.errors.length > 0) throw new Error(tsConfigErrorText(tsconfigPath, parsed.errors));
 
   // Load the project's typesugar config (typesugar.config.*, package.json
   // "typesugar") searching from the tsconfig's directory, not process.cwd():
@@ -2629,14 +3248,19 @@ export function transformCode(
   );
   const result = pipeline.transform(fileName);
 
-  if (options?.strictOutput && result.changed) {
-    const outputDiags = typecheckOutput(
-      result.code,
-      code,
-      fileName,
-      options.extraRootFiles,
-      callerReadFile,
-      callerFileExists
+  // Unchanged code is checked too: a member an erasure missed (TS9228) can be
+  // the only one in the file.
+  if (options?.strictOutput) {
+    // With its own options, so not a project's libraries.
+    const outputDiags = inProject(undefined, () =>
+      typecheckOutput(
+        result,
+        code,
+        fileName,
+        options.extraRootFiles,
+        callerReadFile,
+        callerFileExists
+      )
     );
     if (outputDiags.length > 0) {
       result.diagnostics = [...result.diagnostics, ...outputDiags];
@@ -2668,17 +3292,17 @@ const STRICT_OUTPUT_COMPILER_OPTIONS: ts.CompilerOptions = {
 };
 
 /**
- * Typecheck a transformed output string to verify it's valid TypeScript.
+ * Typecheck a transformed output to verify it's valid TypeScript.
  *
  * The expanded-program check (transformer-core `checkExpandedProgram`):
  * program A over the input, program B over the output (sharing A's lib
- * SourceFiles), every file served in the runtime view of `@opaque` types.
+ * SourceFiles), `@opaque` types as declared (PEP-060 item 3 Q1 (b)).
  * Reports only errors that are NEW (introduced by transformation): B's
  * messages that A doesn't also report for the input. Positions stay in the
- * expanded text, as `strictOutput` has always reported them.
+ * checked text, as `strictOutput` has always reported them.
  */
 function typecheckOutput(
-  outputCode: string,
+  output: TransformResult,
   inputCode: string,
   fileName: string,
   extraRootFiles?: string[],
@@ -2706,32 +3330,23 @@ function typecheckOutput(
     if (f.includes("lib.") && f.endsWith(".d.ts")) return origFileExists(f);
     return fileExists(f);
   };
-  // Every file in the runtime view of @opaque types, A's too, so the two
-  // programs agree on everything the transformation didn't change.
-  const serve = (f: string, text: string) => opaqueTypesAsUnderlying(f, text);
-  const servedHost: ts.CompilerHost = {
-    ...host,
-    readFile: (f) => {
-      const text = host.readFile(f);
-      return text === undefined ? undefined : serve(f, text);
-    },
-    getSourceFile: (f, languageVersion) => {
-      const text = host.readFile(f);
-      return text === undefined
-        ? undefined
-        : ts.createSourceFile(f, serve(f, text), languageVersion, true);
-    },
-  };
-
   const rootFiles = [fileName, ...(extraRootFiles ?? [])];
-  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, servedHost);
+  const programA = ts.createProgram(rootFiles, STRICT_OUTPUT_COMPILER_OPTIONS, host);
   const { diagnostics } = checkExpandedProgram({
     program: programA,
     host,
     rootNames: rootFiles,
     options: STRICT_OUTPUT_COMPILER_OPTIONS,
-    expanded: new Map([[fileName, { text: outputCode, map: () => null }]]),
-    serve,
+    expanded: new Map([
+      [
+        fileName,
+        {
+          text: (output.checked ?? output).code,
+          map: () => null,
+          erasedReads: () => output.checked?.erasedReads,
+        },
+      ],
+    ]),
     files: new Set([fileName]),
     mapPositions: false,
   });

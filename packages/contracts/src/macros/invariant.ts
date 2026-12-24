@@ -33,12 +33,17 @@ import {
   type AttributeTarget,
 } from "@typesugar/core";
 import { shouldEmitCheck } from "../config.js";
+import { recordOutcome } from "./report.js";
+import { checkConditionPurity, reportTo, selfSubject } from "../parser/purity.js";
+import { contractLabelKindIn, type ContractLabelKind } from "../parser/contract-block.js";
 
 export const invariantAttribute = defineAttributeMacro({
   name: "invariant",
+  module: "@typesugar/contracts",
   description:
     "Class invariant — checked after construction and every public method. Strippable in production.",
   validTargets: ["class"] as AttributeTarget[],
+  form: "decorator", // a tag can't pass the predicate
 
   expand(
     ctx: MacroContext,
@@ -59,8 +64,19 @@ export const invariantAttribute = defineAttributeMacro({
       return target;
     }
 
+    // Checked before stripping: a predicate with effects changes what the
+    // program does when it is stripped.
+    checkConditionPurity(
+      ctx.program,
+      args[0],
+      reportTo(ctx),
+      selfSubject(ctx.program, target, args[0])
+    );
+
     // If invariants are stripped, just remove the decorator
-    if (!shouldEmitCheck("invariant")) {
+    const emitted = shouldEmitCheck("invariant");
+    recordOutcome(ctx, "invariant", target, args[0], emitted ? "kept" : "stripped");
+    if (!emitted) {
       return stripDecorator(ctx, target, decorator);
     }
 
@@ -122,13 +138,16 @@ export const invariantAttribute = defineAttributeMacro({
     // top-level statements of the body. Wrapped inside the try they were
     // left behind, and old() in them was an error. Kept first, the method
     // checks its preconditions, runs the (invariant-checked) body, then its
-    // postconditions. A JS label is syntax, so the label name is what
-    // identifies it (as parseContractBlocks does).
+    // postconditions. What a label is comes from the file's imports
+    // (PEP-066 §6), as for parseContractBlocks.
     const wrap = (body: ts.Block): ts.Block => {
+      const kindOf = contractLabelKindIn(ctx, body);
       const threw = ctx.generateUniqueName("threw");
       const err = ctx.generateUniqueName("e");
       let lead = 0;
-      while (lead < body.statements.length && isContractBlock(body.statements[lead])) lead++;
+      while (lead < body.statements.length && isContractBlock(body.statements[lead], kindOf)) {
+        lead++;
+      }
       return ctx.factory.createBlock(
         [
           ...body.statements.slice(0, lead),
@@ -286,11 +305,10 @@ export const invariantAttribute = defineAttributeMacro({
 // Helpers
 // ============================================================================
 
-/** A `requires:` / `ensures:` labeled statement (a contract block). */
-function isContractBlock(stmt: ts.Statement): boolean {
-  return (
-    ts.isLabeledStatement(stmt) && (stmt.label.text === "requires" || stmt.label.text === "ensures")
-  );
+/** A `requires:` / `ensures:` labeled statement (a contract block), as `kindOf` names them. */
+function isContractBlock(stmt: ts.Statement, kindOf: ContractLabelKind): boolean {
+  const kind = ts.isLabeledStatement(stmt) ? kindOf(stmt.label.text) : undefined;
+  return kind === "requires" || kind === "ensures"; // an `assert:` is part of the body
 }
 
 /** Public (no private/protected modifier, no `#name`), non-static member. */

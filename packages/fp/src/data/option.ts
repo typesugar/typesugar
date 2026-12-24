@@ -17,6 +17,7 @@
  */
 
 import type { TypeFunction } from "@typesugar/type-system";
+import { type Either, Left, Right } from "./either.js";
 import type { Eq, Ord, Ordering } from "../typeclasses/eq.js";
 import type { Show } from "../typeclasses/show.js";
 import type { Semigroup, Monoid } from "../typeclasses/semigroup.js";
@@ -94,6 +95,7 @@ export interface Option<A> {
   getOrElseStrict(defaultValue: A): A;
   getOrThrow(message?: string): A;
   orElse(fallback: () => Option<A>): Option<A>;
+  filter<B extends A>(predicate: (a: A) => a is B): Option<B>;
   filter(predicate: (a: A) => boolean): Option<A>;
   filterNot(predicate: (a: A) => boolean): Option<A>;
   exists(predicate: (a: A) => boolean): boolean;
@@ -104,11 +106,15 @@ export interface Option<A> {
   toNullable(): A | null;
   toUndefined(): A | undefined;
   zip<B>(optB: Option<B>): Option<[A, B]>;
+  toEither<E>(left: () => E): Either<E, A>;
+  zipWith<B, C>(optB: Option<B>, f: (a: A, b: B) => C): Option<C>;
+  flatten<B>(this: Option<Option<B>>): Option<B>;
+  ap<B, C>(this: Option<(b: B) => C>, optB: Option<B>): Option<C>;
 }
 
 /**
  * Type-level function for `Option<A>`.
- * Kind<OptionF, number> resolves to Option<number>.
+ * Apply<OptionF, number> resolves to Option<number>.
  */
 export interface OptionF extends TypeFunction {
   readonly __kind__: unknown;
@@ -133,6 +139,8 @@ export type None = Option<never>;
 
 /**
  * Create a Some value (just returns the value as-is)
+ *
+ * @opaque-identity
  */
 export function Some<A>(value: A): Option<A> {
   return value as any;
@@ -318,6 +326,8 @@ export function orElse<A>(opt: Option<A>, fallback: () => Option<A>): Option<A> 
 /**
  * Filter the Option value
  */
+export function filter<A, B extends A>(opt: Option<A>, predicate: (a: A) => a is B): Option<B>;
+export function filter<A>(opt: Option<A>, predicate: (a: A) => boolean): Option<A>;
 export function filter<A>(opt: Option<A>, predicate: (a: A) => boolean): Option<A> {
   const o: any = opt;
   return (o !== null && predicate(o) ? o : null) as any;
@@ -365,13 +375,6 @@ export function toEither<E, A>(opt: Option<A>, left: () => E): Either<E, A> {
   const o: any = opt;
   return o !== null ? Right(o) : Left(left());
 }
-
-// Simple Either for toEither
-type Either<E, A> =
-  | { readonly _tag: "Left"; readonly left: E }
-  | { readonly _tag: "Right"; readonly right: A };
-const Left = <E, A>(left: E): Either<E, A> => ({ _tag: "Left", left });
-const Right = <E, A>(right: A): Either<E, A> => ({ _tag: "Right", right });
 
 /**
  * Convert Option to array
@@ -633,10 +636,6 @@ export function let_<N extends string, A extends object, B>(
 }
 
 // ============================================================================
-// Fluent API (Option class)
-// ============================================================================
-
-// ============================================================================
 // Option Namespace Object
 // ============================================================================
 
@@ -717,121 +716,3 @@ export const Option = {
   defined,
   unwrapDefined,
 } as const;
-
-// ============================================================================
-// Fluent API (Option class)
-// ============================================================================
-
-/**
- * Option with fluent methods
- *
- * Note: The fluent wrapper does add a small allocation overhead.
- * For zero-cost operations, use the standalone functions directly.
- */
-export class OptionImpl<A> {
-  private constructor(private readonly opt: Option<A>) {}
-
-  static some<A>(value: A): OptionImpl<A> {
-    return new OptionImpl(value as any);
-  }
-
-  static none<A>(): OptionImpl<A> {
-    return new OptionImpl(null as any);
-  }
-
-  static fromNullable<A>(value: A | null | undefined): OptionImpl<A> {
-    return new OptionImpl(fromNullable(value));
-  }
-
-  static fromPredicate<A>(value: A, predicate: (a: A) => boolean): OptionImpl<A> {
-    return new OptionImpl(fromPredicate(value, predicate));
-  }
-
-  get value(): Option<A> {
-    return this.opt;
-  }
-
-  isSome(): boolean {
-    return (this.opt as any) !== null;
-  }
-
-  isNone(): boolean {
-    return (this.opt as any) === null;
-  }
-
-  map<B>(f: (a: A) => B): OptionImpl<B> {
-    return new OptionImpl(map(this.opt, f));
-  }
-
-  flatMap<B>(f: (a: A) => Option<B>): OptionImpl<B> {
-    return new OptionImpl(flatMap(this.opt, f));
-  }
-
-  chain<B>(f: (a: A) => OptionImpl<B>): OptionImpl<B> {
-    return new OptionImpl(flatMap(this.opt, (a) => f(a).value));
-  }
-
-  ap<B>(this: OptionImpl<(a: A) => B>, optA: OptionImpl<A>): OptionImpl<B> {
-    return new OptionImpl(ap(this.opt, optA.opt));
-  }
-
-  fold<B>(onNone: () => B, onSome: (a: A) => B): B {
-    return fold(this.opt, onNone, onSome);
-  }
-
-  getOrElse(defaultValue: () => A): A {
-    return getOrElse(this.opt, defaultValue);
-  }
-
-  getOrElseValue(defaultValue: A): A {
-    return getOrElseStrict(this.opt, defaultValue);
-  }
-
-  getOrThrow(message?: string): A {
-    return getOrThrow(this.opt, message);
-  }
-
-  orElse(fallback: () => Option<A>): OptionImpl<A> {
-    return new OptionImpl(orElse(this.opt, fallback));
-  }
-
-  filter(predicate: (a: A) => boolean): OptionImpl<A> {
-    return new OptionImpl(filter(this.opt, predicate));
-  }
-
-  filterNot(predicate: (a: A) => boolean): OptionImpl<A> {
-    return new OptionImpl(filterNot(this.opt, predicate));
-  }
-
-  exists(predicate: (a: A) => boolean): boolean {
-    return exists(this.opt, predicate);
-  }
-
-  forall(predicate: (a: A) => boolean): boolean {
-    return forall(this.opt, predicate);
-  }
-
-  contains(value: A): boolean {
-    return contains(this.opt, value);
-  }
-
-  toArray(): A[] {
-    return toArray(this.opt);
-  }
-
-  toNullable(): A | null {
-    return toNullable(this.opt);
-  }
-
-  toUndefined(): A | undefined {
-    return toUndefined(this.opt);
-  }
-
-  zip<B>(other: OptionImpl<B>): OptionImpl<[A, B]> {
-    return new OptionImpl(zip(this.opt, other.opt));
-  }
-
-  tap(f: (a: A) => void): OptionImpl<A> {
-    return new OptionImpl(tap(this.opt, f));
-  }
-}

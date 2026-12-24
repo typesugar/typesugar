@@ -54,18 +54,19 @@ write anything until the file loads.
 
 ### `TypesugarConfig` keys
 
-| Key                              | Type                                   | Default  | Description                                                                                                 |
-| -------------------------------- | -------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------- |
-| `debug`                          | boolean                                | `false`  | Debug mode                                                                                                  |
-| `contracts.mode`                 | `"full"` \| `"assertions"` \| `"none"` | `"full"` | `full`: all checks; `assertions`: class invariants only; `none`: all contract checks stripped               |
-| `contracts.proveAtCompileTime`   | boolean                                | `false`  | Try to prove conditions at compile time and drop the runtime checks that are proven (experimental)          |
-| `contracts.strip.preconditions`  | boolean                                | `false`  | Strip `requires` checks                                                                                     |
-| `contracts.strip.postconditions` | boolean                                | `false`  | Strip `ensures` checks                                                                                      |
-| `contracts.strip.invariants`     | boolean                                | `false`  | Strip `@invariant` checks                                                                                   |
-| `features`                       | `Record<string, boolean>`              | `{}`     | Feature flags, readable from config conditions (e.g. `"features.experimental"`)                             |
-| `security.allowedMacroPackages`  | string[]                               | `[]`     | Non-`@typesugar/*` packages allowed to load macros (names, or `"@scope/*"`). See below                      |
-| `requiredGuard`                  | `"warn"` \| `"off"`                    | `"warn"` | Warn ([TS9705](../errors/TS9705.md)) about a file that uses typesugar with no `import "typesugar/required"` |
-| any other key                    | unknown                                | —        | Custom values, readable with `config.get("your.key")` from `@typesugar/core`                                |
+| Key                                | Type                                   | Default  | Description                                                                                                                       |
+| ---------------------------------- | -------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `debug`                            | boolean                                | `false`  | Debug mode                                                                                                                        |
+| `contracts.mode`                   | `"full"` \| `"assertions"` \| `"none"` | `"full"` | `full`: all checks; `assertions`: class invariants only; `none`: all contract checks stripped                                     |
+| `contracts.proveAtCompileTime`     | boolean                                | `false`  | Try to prove conditions at compile time and drop the runtime checks that are proven (experimental)                                |
+| `contracts.warnOnUnprovenCallSite` | `"off"` \| `"warn"`                    | `"off"`  | With `proveAtCompileTime`, warn ([TS9902](../errors/TS9902.md)) about a call that isn't proven to meet the function's `requires:` |
+| `contracts.strip.preconditions`    | boolean                                | `false`  | Strip `requires` checks                                                                                                           |
+| `contracts.strip.postconditions`   | boolean                                | `false`  | Strip `ensures` checks                                                                                                            |
+| `contracts.strip.invariants`       | boolean                                | `false`  | Strip `@invariant` checks                                                                                                         |
+| `features`                         | `Record<string, boolean>`              | `{}`     | Feature flags, readable from config conditions (e.g. `"features.experimental"`)                                                   |
+| `security.allowedMacroPackages`    | string[]                               | `[]`     | Non-`@typesugar/*` packages allowed to load macros (names, or `"@scope/*"`). See below                                            |
+| `requiredGuard`                    | `"warn"` \| `"off"`                    | `"warn"` | Warn ([TS9705](../errors/TS9705.md)) about a file that uses typesugar with no `import "typesugar/required"`                       |
+| any other key                      | unknown                                | —        | Custom values, readable with `config.get("your.key")` from `@typesugar/core`                                                      |
 
 `TypesugarConfig` also declares a `resolution` block (`mode`, `fileOverrides`,
 `prelude`, `trace`); the 1.0 macros don't read it, since instance resolution is
@@ -77,7 +78,10 @@ A package that declares a `typesugar.macros` entry in its `package.json` provide
 macros. Packages under `@typesugar/*` (and `typesugar` itself) are trusted
 automatically. Every other macro package runs code inside your build, so it is
 refused, and the build fails with "…have not been approved. Run
-`typesugar approve-macros`…", until its name is in this list.
+`typesugar approve-macros`…", until its name is in this list. A package can name
+another one's macros, and approving it runs those too. The list goes by name and
+doesn't protect you from a malicious dependency. For both, see
+[Security](../SECURITY.md#a-malicious-npm-dependency-including-a-transitive-one).
 
 The list is about dependencies: the package a bare import (or a relative path
 into `node_modules`) resolves to, as Node resolves it from the importing file. A
@@ -109,7 +113,7 @@ projects keeps each one's: `config.load({ searchFrom: projectDir })`, then
 `TransformationPipeline` does this when given `config: snapshot` (`createPipeline` passes
 it).
 
-`@typesugar/contracts` also has `setContractConfig({ mode, proveAtCompileTime, strip })`
+`@typesugar/contracts` also has `setContractConfig({ mode, proveAtCompileTime, strip, ... })`
 and `getContractConfig()`, which read and write the same `contracts` block.
 
 ## Environment Variables
@@ -204,7 +208,7 @@ devDependency so the server can find it. Its only option is `"verbose": true` (o
 ## Bundler Plugins (unplugin-typesugar)
 
 The same options apply to every bundler entry point (`unplugin-typesugar/vite`,
-`/esbuild`, `/webpack`, `/rollup`):
+`/esbuild`, `/webpack`, `/rollup`, `/rolldown`, `/tsup`):
 
 ```typescript
 // vite.config.ts
@@ -228,27 +232,36 @@ export default defineConfig({
 
 **Options:**
 
-| Option      | Type                                          | Default        | Description                                                                                                                           |
-| ----------- | --------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsconfig`  | string                                        | auto-detected  | Path to tsconfig.json (searched upward from the working directory)                                                                    |
-| `include`   | `RegExp \| string \| Array<RegExp \| string>` | `/\.[jt]sx?$/` | Files to transform (see matching rules below)                                                                                         |
-| `exclude`   | same as `include`                             | none           | Files to skip                                                                                                                         |
-| `verbose`   | boolean                                       | `false`        | Enable verbose logging                                                                                                                |
-| `diskCache` | boolean \| string                             | `false`        | Disk-backed transform cache; a string sets its directory                                                                              |
-| `strict`    | boolean \| `"incremental"`                    | `false`        | Type-check the expanded output at build end and fail the build on errors (experimental). `"incremental"` re-checks only changed files |
-| `cfgConfig` | `Record<string, unknown>`                     | `{}`           | Conditions for `cfg()` / `@cfgAttr`                                                                                                   |
+| Option      | Type                                          | Default             | Description                                                                                                                           |
+| ----------- | --------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsconfig`  | string                                        | auto-detected       | Path to tsconfig.json, relative to the project root (default: searched for upward from it)                                            |
+| `include`   | `RegExp \| string \| Array<RegExp \| string>` | `/\.[cm]?[jt]sx?$/` | Files to transform (see matching rules below)                                                                                         |
+| `exclude`   | same as `include`                             | none                | Files to skip                                                                                                                         |
+| `verbose`   | boolean                                       | `false`             | Enable verbose logging                                                                                                                |
+| `diskCache` | boolean \| string                             | `false`             | Disk-backed transform cache; a string sets its directory                                                                              |
+| `strict`    | boolean \| `"incremental"`                    | `false`             | Type-check the expanded output at build end and fail the build on errors (experimental). `"incremental"` re-checks only changed files |
+| `cfgConfig` | `Record<string, unknown>`                     | `{}`                | Conditions for `cfg()` / `@cfgAttr`                                                                                                   |
 
 **How `include` / `exclude` match:**
 
 - Strings are globs (picomatch syntax) matched against the absolute module path. A
   relative glob such as `"src/**/*.ts"` is resolved against the project root (Vite's
-  `root`, otherwise the working directory). A glob starting with `**` matches anywhere.
+  `root`, esbuild's `absWorkingDir`, webpack's or Rspack's `context`, otherwise the working
+  directory). A glob starting with `**` matches anywhere.
 - RegExps are tested against the module path.
+- Macros in JavaScript files (`.js`, `.mjs`, `.cjs`) are expanded only when the tsconfig sets
+  `allowJs`.
 - Files under `node_modules` are always skipped, even when you pass your own
   `exclude`, unless an `include` pattern names `node_modules`.
 - Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are always skipped: they hold no
   code for a macro to expand.
+- Imports that ask for a file's text, URL or worker (`./user.ts?raw`, `?url`, `?worker`) are
+  always skipped.
 - `include: []` transforms nothing.
+
+In watch mode and in dev servers, an edit to the tsconfig, a config it extends or the
+typesugar config file takes effect on the next build. Restart after creating a typesugar config
+file. With `diskCache` on, also delete the cache directory after an edit to the typesugar config.
 
 **Webpack** (CommonJS config) needs `.default`:
 
@@ -285,6 +298,11 @@ export default {
   plugins: [typesugar()],
 };
 ```
+
+The plugin gives Rollup JavaScript for every TypeScript file it transforms, so don't add
+`@rollup/plugin-typescript`: it removes the types before a macro can read them. Rollup resolves
+imports as written, so name the extension (`./user.ts`, which needs `allowImportingTsExtensions` and
+`noEmit` in the tsconfig) or add `@rollup/plugin-node-resolve` with its `extensions` option. JSX is left as it is: set Rollup's `jsx` option.
 
 **Rolldown / tsdown:**
 
@@ -349,22 +367,24 @@ Flat config only (ESLint 9 or later):
 
 ```javascript
 // eslint.config.js
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
-  // Recommended: lightweight processor
+  // The TypeScript parser, which typesugar's configs don't set
+  ...tseslint.configs.recommended,
+
+  // Recommended: lints the source as written
   typesugar.configs.recommended,
 
-  // Or: full transformer (slower, more accurate)
+  // Or: lints the expanded code (slower, and reports generated code)
   // typesugar.configs.full,
-
-  // Or: strict mode
-  // typesugar.configs.strict,
 ];
 ```
 
-Each `configs.*` entry is a single config object, so it goes in the array as is (not
-spread with `...`).
+Each typesugar `configs.*` entry is a single config object, so it goes in the array as is
+(not spread with `...`). `recommended` applies to `.ts`, `.tsx`, `.mts` and `.cts` files, `full` to
+`.ts` and `.tsx`.
 
 ## VSCode Extension
 

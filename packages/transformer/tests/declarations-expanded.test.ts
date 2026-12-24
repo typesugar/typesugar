@@ -62,6 +62,7 @@ function makeProject(compilerOptions: Record<string, unknown>, files: Record<str
         strict: true,
         skipLibCheck: true,
         types: [],
+        rootDir: "src",
         ...compilerOptions,
       },
       include: ["src"],
@@ -100,6 +101,12 @@ function expectLibraryDeclarations(dts: string): void {
   expect(dts).toContain("export declare function area(shape: Shape): number;");
   expect(dts).toContain('export declare const label: (k: "a" | "b") => "Alpha" | "Beta";');
   expect(dts).not.toMatch(/typesugar|FluentMatch|\bany\b/);
+}
+
+/** The files in which `tsc` records what it built. */
+function buildInfo(dir: string): string[] {
+  const files = [...fs.readdirSync(dir), ...fs.readdirSync(path.join(dir, "out"))];
+  return files.filter((f) => f.endsWith(".tsbuildinfo"));
 }
 
 describe.skipIf(!hasBuild)("typesugar build: declarations from the expanded program", () => {
@@ -162,6 +169,19 @@ export function size(geom: Geometry) {
     expect(js).not.toContain("typesugar");
   });
 
+  it.each([
+    [{ declaration: true, incremental: true }],
+    [{ composite: true }],
+    [{ composite: true, incremental: true }],
+    [{ incremental: true }],
+  ])("writes no build info with %j", (options) => {
+    const dir = makeProject({ ...options, outDir: "out" }, { "src/index.ts": LIBRARY });
+    expect(runCli(["check"], dir)).toEqual({ status: 0, output: "" });
+    expect(runCli(["build"], dir).status).toBe(0);
+    expect(fs.existsSync(path.join(dir, "out/index.js"))).toBe(true);
+    expect(buildInfo(dir)).toEqual([]);
+  });
+
   it("noEmitOnError: a real type error writes no declarations", () => {
     const dir = makeProject(
       { declaration: true, emitDeclarationOnly: true, outDir: "out", noEmitOnError: true },
@@ -182,6 +202,44 @@ describe("emitDeclarations() API", () => {
     expect(result.errorCount).toBe(0);
     expect(result.files).toEqual([path.join(dir, "dts", "index.d.ts")]);
     expectLibraryDeclarations(read(dir, "dts/index.d.ts"));
+  });
+
+  it("starts the layout at the sources' folder without a rootDir", () => {
+    const dir = makeProject(
+      { rootDir: undefined, outDir: "out", types: [] },
+      { "src/index.ts": LIBRARY, "src/lib/other.ts": "export const n = 1;\n" }
+    );
+    const result = emitDeclarations({ cwd: dir });
+    expect(result.diagnostics.map((d) => d.code)).toEqual([]);
+    expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
+      ["index.d.ts", "lib/other.d.ts"].map((f) => path.join("out", f))
+    );
+  });
+
+  it("includes a source from outside the tsconfig's folder without a rootDir", () => {
+    const { include, compilerOptions } = JSON.parse(read(makeProject({}, {}), "tsconfig.json"));
+    delete compilerOptions.rootDir;
+    const dir = makeProject(
+      {},
+      {
+        "app/tsconfig.json": JSON.stringify({ include, compilerOptions }),
+        "app/src/index.ts": `export { n } from "../../shared/n.js";\n`,
+        "shared/n.ts": "export const n = 1;\n",
+      }
+    );
+    const project = "app/tsconfig.json";
+    const result = emitDeclarations({ cwd: dir, project, declarationDir: "out" });
+    expect(result.diagnostics.map((d) => d.code)).toEqual([]);
+    expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
+      ["app/src/index.d.ts", "shared/n.d.ts"].map((f) => path.join("out", f))
+    );
+  });
+
+  it("leaves the build info of an incremental project alone", () => {
+    const dir = makeProject({ incremental: true, outDir: "out" }, { "src/index.ts": LIBRARY });
+    const result = emitDeclarations({ cwd: dir });
+    expect(result.files).toEqual([path.join(dir, "out", "index.d.ts")]);
+    expect(buildInfo(dir)).toEqual([]);
   });
 
   it("returns errors (and writes nothing) for a real type error", () => {

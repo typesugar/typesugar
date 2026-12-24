@@ -4,7 +4,7 @@ typesugar's editor support is a **TypeScript server plugin**, `@typesugar/transf
 It runs inside your editor's own TypeScript server (tsserver), serves macro-expanded code to
 TypeScript, and maps every position back to your source. Diagnostics (TypeScript's and
 typesugar's TS9xxx), completions, hover, go-to-definition, references, rename, signature help and
-quick fixes then work through macros in any editor whose TypeScript support is tsserver-based.
+TypeScript's quick fixes then work through macros in any editor whose TypeScript support is tsserver-based.
 
 The plugin is typesugar's only editor engine.
 
@@ -18,6 +18,10 @@ The plugin is typesugar's only editor engine.
    npm install --save-dev @typesugar/transformer
    ```
 
+   In a pnpm workspace with hoisting turned off (`hoist=false`), install it in the workspace root.
+   TypeScript looks for plugins from its own location in the root's store, so it can't see one
+   installed only in a workspace package.
+
 2. Add the plugin to `tsconfig.json`:
 
    ```json
@@ -30,7 +34,8 @@ The plugin is typesugar's only editor engine.
 
    Plugins in `tsconfig.json` only affect editors; `tsc` ignores them. Use the same `name`
    everywhere. The VS Code extension registers the same engine under the wrapper name
-   `@typesugar/ts-plugin`; you don't need to list that one.
+   `@typesugar/ts-plugin`; don't list that one. With the extension installed, it loads the
+   extension's copy, not your project's.
 
 3. Make the editor use the project's TypeScript (`node_modules/typescript`), not one bundled with
    the editor. TypeScript looks for `tsconfig.json` plugins next to the TypeScript it runs from,
@@ -39,16 +44,23 @@ The plugin is typesugar's only editor engine.
 The plugin's only option is `"verbose": true` (or `TYPESUGAR_VERBOSE=1` in the TypeScript
 server's environment), which logs what it does to the TypeScript server log.
 
-::: warning TypeScript 7
+### TypeScript 7
+
 TypeScript 7 (the native port) has no tsserver plugin API, so typesugar's editor support doesn't
-work with it yet. Use TypeScript 6 (or 5.9+) as typesugar's `typescript` devDependency. On
-TypeScript 7 the plugin refuses to load with a
-["TypeScript 7.x is not supported"](./troubleshooting.md#typescript-7) message.
-:::
+work with it yet. The editor has to run TypeScript 6: on another version, the plugin refuses to
+load, and the TypeScript server's log [says so](./troubleshooting.md#typescript-7).
+
+In a project whose `typescript` is 7, the editor has to run a TypeScript 6 of its own:
+
+- **VS Code with typesugar's extension:** choose VS Code's version with "TypeScript: Select TypeScript
+  Version". It has to be a 6. Macro packages from outside typesugar show as unapproved there
+  ([why](#vs-code-cursor)).
+- **vtsls:** [give it a TypeScript 6](#neovim).
+- **Other editors:** use TypeScript 6 in the project.
 
 ## VS Code / Cursor
 
-Install the typesugar extension:
+Install the typesugar extension. It needs VS Code 1.96 or later, or an editor built on it:
 
 1. Open Extensions (Cmd/Ctrl+Shift+X)
 2. Search for "typesugar"
@@ -62,10 +74,18 @@ code --install-extension typesugar.typesugar-vscode
 
 The extension bundles the plugin and registers it with VS Code's TypeScript server, so the
 language features work without the `tsconfig.json` entry and with either VS Code's TypeScript or
-the workspace version. If `tsconfig.json` does list the plugin (for other editors on your team),
+the workspace version, whichever is [TypeScript 6](#typescript-7). If `tsconfig.json` does list the plugin (for other editors on your team),
 the project's installed copy is used and the bundled one stands down; to use the project's copy,
 select the workspace TypeScript ("TypeScript: Select TypeScript Version" → "Use Workspace
 Version", or `"typescript.tsdk": "node_modules/typescript/lib"` in `.vscode/settings.json`).
+
+::: warning Projects with typesugar config
+The bundled plugin can't load typesugar config yet (`typesugar.config.*`, `.typesugarrc*`, or
+`"typesugar"` in `package.json`). It uses the default settings, and reports macro packages you
+approved there as unapproved. Use the project's copy instead: list the
+plugin in `tsconfig.json` and select the workspace TypeScript, as above. That needs TypeScript 6 in
+the project.
+:::
 
 The extension adds:
 
@@ -77,8 +97,8 @@ The extension adds:
   (`fieldNames<User>()  = ["id", "name"]`). VS Code only asks the TypeScript server for inlay
   hints when at least one `typescript.inlayHints.*` setting is on, for example
   `"typescript.inlayHints.variableTypes.enabled": true`.
-- Syntax highlighting for `let:`/`yield:` blocks, the `<<` bind operator, `comptime` and unit
-  literals.
+- Syntax highlighting for `let:`/`yield:` blocks, the `<<` bind operator, `match: switch`, macro
+  calls and JSDoc tags, and unit literals (`` units`42 km` ``).
 
 Both commands are in the command palette and in the editor's context menu.
 
@@ -93,12 +113,17 @@ One setting:
 ```
 
 A repository can't turn `comptimeInEditor` on from its own `tsconfig.json`; only this setting or
-`TYPESUGAR_COMPTIME_IN_EDITOR=1` in the editor's environment can. See
+`TYPESUGAR_COMPTIME_IN_EDITOR=1` in the editor's environment can. The setting can come from the
+repository's `.vscode/settings.json`, in a folder you trust. See
 [Compile-Time Evaluation](../guides/comptime.md).
+
+Leave VS Code's `js/ts.experimental.useTsgo` setting off. It replaces the TypeScript server with
+TypeScript's native one, which loads no plugins, so typesugar stops working.
 
 ### Workspace Trust
 
-The plugin runs the project's macro packages and its `typesugar.config` as you type, so the
+The plugin runs the project's macro packages as you type (the project's own copy also runs its
+`typesugar.config`), so the
 extension only runs in folders you trust. In
 [Restricted Mode](https://code.visualstudio.com/docs/editing/workspaces/workspace-trust) the
 extension is disabled and its TypeScript server plugin is not registered; trust the folder to turn
@@ -146,13 +171,23 @@ require("lspconfig").vtsls.setup({
 })
 ```
 
-or load the plugin as a global plugin, which works with the bundled TypeScript too.
-`location` is the directory whose `node_modules` contains `@typesugar/transformer`:
+In a project on TypeScript 7, give vtsls a TypeScript 6 instead (the one bundled with vtsls 0.3 is
+5.9):
+
+```bash
+npm install --prefix ~/.local/share/typescript-6 typescript@6
+```
+
+and load the plugin as a global plugin. `location` is the directory whose `node_modules` contains
+`@typesugar/transformer`:
 
 ```lua
 require("lspconfig").vtsls.setup({
   settings = {
     vtsls = {
+      typescript = {
+        globalTsdk = vim.fn.expand("~/.local/share/typescript-6/node_modules/typescript/lib"),
+      },
       tsserver = {
         globalPlugins = {
           {
@@ -186,8 +221,8 @@ uses vtsls by default. With the project setup above, tell vtsls to use the works
 }
 ```
 
-The `globalPlugins` alternative from the Neovim section works here too, under
-`lsp.vtsls.settings.vtsls.tsserver.globalPlugins`.
+For a project on TypeScript 7, put the Neovim section's `globalTsdk` and `globalPlugins` under
+`lsp.vtsls.settings.vtsls` instead.
 
 ### Sublime Text
 
@@ -243,52 +278,63 @@ way.
 ### Installation
 
 ```bash
-npm install --save-dev @typesugar/eslint-plugin
+npm install --save-dev eslint typescript-eslint @typesugar/eslint-plugin
 ```
+
+typescript-eslint needs TypeScript 6 in the project: npm refuses to install it next to 7.
 
 ### Configuration (eslint.config.js)
 
-For the modern flat config format:
-
 ```javascript
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
-  // Use the recommended config (lightweight, fast)
+  // The TypeScript parser and rules
+  ...tseslint.configs.recommended,
+
+  // Lets ESLint read macro syntax, and stops --fix from deleting it
   typesugar.configs.recommended,
 
   // Your other configs...
 ];
 ```
 
+typesugar's config doesn't set a parser. Without typescript-eslint, ESLint parses TypeScript
+as JavaScript and stops at the first type annotation.
+
 ### Full Transformer Mode
 
-For maximum accuracy, use the full processor that runs the actual transformer:
+To lint the expanded code instead, use the full processor, which runs the transformer:
 
 ```javascript
+import tseslint from "typescript-eslint";
 import typesugar from "@typesugar/eslint-plugin";
 
 export default [
+  ...tseslint.configs.recommended,
   typesugar.configs.full,
   // Your other configs...
 ];
 ```
 
-The full mode is slower but catches more edge cases.
+It is slower and also reports problems in generated code. Use it only when you need to lint
+`const r = let: { … }`, which the recommended config can't parse.
 
-Each `configs.*` entry is a single flat-config object, so put it in the array as is
-(spreading it with `...` throws "is not iterable"). The plugin needs ESLint 9 or
+Each typesugar `configs.*` entry is a single flat-config object, so put it in the array as
+is (spreading it with `...` throws "is not iterable"). The plugin needs ESLint 9 or
 later; legacy `.eslintrc` configs are not supported.
 
 ### What the Plugin Does
 
-The ESLint plugin solves a key problem: ESLint sees your source code before macro expansion. Without the plugin, you'd get false positives like:
+ESLint sees your source before macro expansion. Without the plugin:
 
-- "`Eq` is not defined" (in `@derive(Eq)`)
-- "`comptime` is not a function"
-- "Expected 0 arguments, but got 1"
+- "Decorators are not valid here" stops ESLint on `@derive(Eq)` above an interface.
+- `requires:`, `let:` and `match:` are unused labels, and `eslint --fix` deletes them.
+- Imports that only a macro uses are unused.
 
-The plugin preprocesses your code so ESLint sees the expanded output.
+[The plugin's README](https://github.com/typesugar/typesugar/tree/main/packages/eslint-plugin#readme)
+lists what each config changes.
 
 ## Prettier
 
@@ -326,11 +372,18 @@ correct signatures.
 
 ### Macros show as errors, or nothing is typesugar-aware
 
+If the VS Code extension's copy of the plugin can't start, each file that imports typesugar shows
+an error on that import: "typesugar's editor plugin failed to load", with the reason. If there is no
+such error, run `npx typesugar doctor`, which checks that an editor can find the plugin, then:
+
 1. Check that the TypeScript server loaded the plugin: its log has `[typesugar]` lines (VS Code:
    "TypeScript: Open TS Server Log"; with `"verbose": true` in the plugin entry there are more).
+   If it has `Couldn't find @typesugar/transformer/language-service`, the `Failed to load module`
+   line above says why: the plugin isn't installed where TypeScript looks, or it threw an error.
 2. Outside VS Code, check that the server uses the project's TypeScript and that
    `@typesugar/transformer` is a direct devDependency.
-3. Check the TypeScript version: TypeScript 7 is not supported yet.
+3. Check that the editor runs TypeScript 6. In VS Code, the `js/ts.experimental.useTsgo` setting
+   makes it run TypeScript 7.
 4. Restart the TypeScript server (VS Code: "TypeScript: Restart TS Server").
 
 ### "Cannot find name 'comptime'"

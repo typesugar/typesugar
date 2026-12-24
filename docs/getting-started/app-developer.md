@@ -4,6 +4,13 @@ You want to use typesugar features directly in your application or library. This
 
 ## Quick Setup
 
+You need Node.js 22.12 or later, and TypeScript 6 or 7. If you have neither, take 6:
+[most editors need it](./troubleshooting.md#typescript-7) to run typesugar.
+
+```bash
+npm install --save-dev typescript@6
+```
+
 Run the setup wizard:
 
 ```bash
@@ -29,8 +36,8 @@ npm install @typesugar/reflect       # Type reflection
 npm install @typesugar/sql           # Type-safe SQL
 ```
 
-Or install the umbrella package (core, macros, derive, reflect, typeclass,
-type-system, the transformer and the bundler plugin) plus the standard library:
+Or install the umbrella package, plus the standard library. You import `comptime`, `derive`
+and its markers (`Eq`, `Clone`, `Debug`), `summon`, `typeInfo` and `pipe` from `typesugar`:
 
 ```bash
 npm install typesugar @typesugar/std
@@ -38,7 +45,8 @@ npm install typesugar @typesugar/std
 
 ### Step 2: Configure tsconfig.json
 
-Add the transformer plugin:
+The project needs a `tsconfig.json`; without one, the bundler plugin stops with "Could not
+find tsconfig.json". Add the transformer plugin to it:
 
 ```json
 {
@@ -52,6 +60,7 @@ Add the transformer plugin:
 ```
 
 The `language-service` plugin provides IDE support (optional but recommended).
+On TypeScript 7, leave `plugins` out: [it can't run them](./troubleshooting.md#typescript-7).
 
 ### Step 3: Expand macros in your build
 
@@ -151,7 +160,7 @@ const COMPUTED = 5050;
 `@derive()` auto-generates common implementations:
 
 ```typescript
-import { derive, Eq, Clone, Debug, Json } from "@typesugar/derive";
+import { derive, Eq, Clone, Debug, Json } from "typesugar";
 // Method syntax is opt-in per file (PEP-052) — without these imports the
 // calls below are left alone and fail at runtime ("user.clone is not a function")
 import "@typesugar/std/syntax/eq"; // .equals()
@@ -210,7 +219,7 @@ console.log(query.params); // [42, "active"]
 Get type information at compile time:
 
 ```typescript
-import { typeInfo, fieldNames, validator } from "@typesugar/reflect";
+import { typeInfo, fieldNames, validator } from "typesugar";
 
 interface User {
   id: number;
@@ -260,7 +269,7 @@ npx typesugar doctor
 | `@typesugar/reflect`   | `typeInfo<T>()`, `fieldNames<T>()`, `validator<T>()`, `@reflect`                                           |
 | `@typesugar/sql`       | `sql` tagged template                                                                                      |
 | `@typesugar/typeclass` | `@typeclass`, `@impl`, `@derive`, `summon<T>()`, `derived<T>()`                                            |
-| `@typesugar/contracts` | `requires:`, `ensures:`, `invariant:`                                                                      |
+| `@typesugar/contracts` | `requires:`, `ensures:`, `assert:`, `@invariant`                                                           |
 | `@typesugar/std`       | `match()` (fluent pattern matching, `match: switch`), extension methods                                    |
 | `@typesugar/fp`        | `Option`, `Either`, `IO`, `List`                                                                           |
 

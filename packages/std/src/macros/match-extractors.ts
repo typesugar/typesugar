@@ -42,7 +42,12 @@
  */
 
 import * as ts from "typescript";
-import { isSyntheticNode, type MacroContext, type TypeclassRef } from "@typesugar/core";
+import {
+  booleanLiteralValue,
+  isSyntheticNode,
+  type MacroContext,
+  type TypeclassRef,
+} from "@typesugar/core";
 import {
   resolveTypeclassNameAt,
   sameTypeclassRef,
@@ -298,17 +303,34 @@ function instancesIn(ctx: MacroContext, file: ts.SourceFile, at: ts.Node): Destr
 // Resolution
 // ---------------------------------------------------------------------------
 
-const resolvedCache = new WeakMap<ts.Node, { def?: ExtractorDef }>();
+/**
+ * What was worked out for a node, within one program. A rebuild keeps the
+ * SourceFile of an unchanged file, so the same node comes back in a program
+ * whose types differ (an imported union gained a member).
+ */
+export function nodeCache<V>() {
+  const byProgram = new WeakMap<ts.Program, WeakMap<ts.Node, V>>();
+  return {
+    get: (program: ts.Program, node: ts.Node): V | undefined => byProgram.get(program)?.get(node),
+    set(program: ts.Program, node: ts.Node, value: V): void {
+      let nodes = byProgram.get(program);
+      if (!nodes) byProgram.set(program, (nodes = new WeakMap()));
+      nodes.set(node, value);
+    },
+  };
+}
+
+const resolvedCache = nodeCache<{ def?: ExtractorDef }>();
 
 /** Names whose instance lookup already reported an error (a bad descriptor). */
-const reportedNames = new WeakSet<ts.Node>();
+const reportedNames = nodeCache<true>();
 
 /**
  * Whether resolving `name` already reported an error, so a caller that falls
  * back on "no instance" doesn't report a second one for the same pattern.
  */
-export function extractorErrorReported(name: ts.Identifier): boolean {
-  return reportedNames.has(name);
+export function extractorErrorReported(ctx: MacroContext, name: ts.Identifier): boolean {
+  return reportedNames.get(ctx.program, name) === true;
 }
 
 /**
@@ -317,7 +339,7 @@ export function extractorErrorReported(name: ts.Identifier): boolean {
  * A descriptor error is reported once and treated as no instance.
  */
 export function resolveExtractor(ctx: MacroContext, name: ts.Identifier): ExtractorDef | undefined {
-  const cached = resolvedCache.get(name);
+  const cached = resolvedCache.get(ctx.program, name);
   if (cached) return cached.def;
   let def: ExtractorDef | undefined;
   try {
@@ -332,7 +354,7 @@ export function resolveExtractor(ctx: MacroContext, name: ts.Identifier): Extrac
     );
     def = undefined;
   }
-  resolvedCache.set(name, { def });
+  resolvedCache.set(ctx.program, name, { def });
   return def;
 }
 
@@ -382,7 +404,7 @@ function resolveUncached(ctx: MacroContext, name: ts.Identifier): ExtractorDef |
       name,
       `match: the @destructure descriptor of ${inst.exportName} is invalid: ${inst.descriptor}`
     );
-    reportedNames.add(name);
+    reportedNames.set(ctx.program, name, true);
     return undefined;
   }
   if (inst.descriptor) return withPayloadTyping(ctx, name, inst.descriptor, inst);
@@ -496,10 +518,7 @@ function narrowByTest(
 
 function literalIs(t: ts.Type, value: string | boolean): boolean {
   if (typeof value === "string") return t.isStringLiteral() && t.value === value;
-  return (
-    (t.flags & ts.TypeFlags.BooleanLiteral) !== 0 &&
-    (t as ts.Type & { intrinsicName?: string }).intrinsicName === String(value)
-  );
+  return booleanLiteralValue(t) === value;
 }
 
 /**

@@ -9,6 +9,7 @@ import {
   FileBindingCache,
   DiagnosticBuilder,
   richToLegacyDiagnostic,
+  globalResolutionScope,
 } from "@typesugar/core";
 import type { DiagnosticDescriptor } from "@typesugar/core";
 
@@ -19,6 +20,9 @@ export interface TestMacroContext extends MacroContext {
 
   /** Collected warnings during expansion */
   warnings: string[];
+
+  /** Files the macro reported reading (`ctx.addDependency`) */
+  dependencies: string[];
 
   /**
    * Import declarations that `ensureImport` / aliased `safeRef` calls have
@@ -37,6 +41,7 @@ export function createMacroTestContext(source: string): TestMacroContext {
 
   const errors: string[] = [];
   const warnings: string[] = [];
+  const dependencies: string[] = [];
   const diagnostics: MacroDiagnostic[] = [];
 
   let uniqueIdCounter = 0;
@@ -55,6 +60,7 @@ export function createMacroTestContext(source: string): TestMacroContext {
     hygiene,
     errors,
     warnings,
+    dependencies,
 
     // Node creation utilities
     createIdentifier(name: string): ts.Identifier {
@@ -160,6 +166,10 @@ export function createMacroTestContext(source: string): TestMacroContext {
       return [...diagnostics];
     },
 
+    addDependency(absolutePath: string): void {
+      dependencies.push(absolutePath);
+    },
+
     // Compile-time evaluation
     evaluate(node: ts.Node): ComptimeValue {
       if (ts.isNumericLiteral(node)) {
@@ -242,6 +252,10 @@ export function createMacroTestContext(source: string): TestMacroContext {
       return bindings.referenceModuleBinding(typeChecker, sourceFile, name, at, (node, m) =>
         ctx.reportWarning(node, m)
       );
+    },
+
+    labelBinding(label: string) {
+      return globalResolutionScope.getLabelBinding(sourceFile.fileName, label);
     },
   };
 

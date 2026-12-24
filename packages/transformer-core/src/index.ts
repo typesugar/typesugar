@@ -16,7 +16,12 @@
  */
 
 // Core types
-export { type TransformDiagnostic, type TransformResult, type TransformOptions } from "./types.js";
+export {
+  type CheckedText,
+  type TransformDiagnostic,
+  type TransformResult,
+  type TransformOptions,
+} from "./types.js";
 
 // Source map utilities
 export {
@@ -69,6 +74,7 @@ export {
 export {
   REQUIRED_GUARD_MODULE,
   isCoveredByRequiredGuard,
+  filesToGuard,
   isRequiredGuardModule,
 } from "./required-guard.js";
 
@@ -80,7 +86,13 @@ export { MacroTransformer } from "./transformer.js";
 export {
   getActivatedLabeledBlock,
   emitLabelSyntaxNotActivatedHint,
-  isLabeledBlockShaped,
+  labelImportFixes,
+  getActivatedTriggerLabel,
+  getLabelBinding,
+  statementFitsLabelMacro,
+  unimportedTriggerLabelOffers,
+  namedLabelImports,
+  reportLabelImportProblems,
 } from "./label-activation.js";
 export {
   emitOperatorSyntaxNotActivatedHint,
@@ -88,16 +100,25 @@ export {
   operatorActivationSpecifier,
 } from "./operator-activation.js";
 
+// Options that keep their tsconfig's place when copied. @internal.
+export { copyCompilerOptions } from "./compiler-options.js";
+
 // The expanded-program check (PEP-060 item 3 W1). @internal: shared by the
 // CLI, the unplugin pipeline and transformCode; not part of the public API.
 export {
   checkExpandedProgram,
+  placementInSource,
+  notErasable,
+  unerasableSyntax,
+  NOT_ERASABLE,
   type CheckExpandedProgramParams,
   type CheckExpandedProgramResult,
   type ExpandedCheckFile,
   type ExpandedDropReason,
   type WrittenText,
+  reusableSourceFile,
 } from "./expanded-check.js";
+export { survivingMemberDiagnostics } from "./surviving-members.js";
 export { tagMacroOutput, macroOriginOf, type MacroOrigin, type OriginSpan } from "./origin-tags.js";
 
 // Browser-compatible transform function
@@ -119,6 +140,8 @@ export {
   isInlinedCallSite,
   hasInlinedCallSites,
 } from "./specialization.js";
+
+export { isMacroModuleSpecifier } from "./import-resolution.js";
 
 // JSDoc macro dispatch + derive expansion — the single shared implementation
 // (PEP-052 Wave 8). The legacy @typesugar/transformer delegates here instead

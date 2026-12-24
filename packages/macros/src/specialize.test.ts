@@ -241,22 +241,26 @@ describe("instance method registry", () => {
     return { decl, init: decl.initializer! };
   };
 
-  it("registerInstanceMethodsFromAST stores methods and brand under the declaration", () => {
+  it("registerInstanceMethodsFromAST stores methods and brand under the declaration, per program", () => {
+    const [program, rebuilt] = [ts.createProgram([], {}), ts.createProgram([], {})];
     const { decl, init } = firstInit(
       `const fn = (fa: number[], f: (a: number) => number) => fa.map(f);`
     );
     const astMethods = new Map<string, { node?: ts.Expression; params: string[] }>();
     astMethods.set("map", { node: init, params: ["fa", "f"] });
-    registerInstanceMethodsFromAST(decl, "TestF", astMethods);
+    registerInstanceMethodsFromAST(program, decl, "TestF", astMethods);
 
-    const methods = getInstanceMethodsForDeclaration(decl);
+    // A watch rebuild reuses the SourceFile of an unchanged file, node for node.
+    expect(getInstanceMethodsForDeclaration(rebuilt, decl)).toBeUndefined();
+    const methods = getInstanceMethodsForDeclaration(program, decl);
     expect(methods!.brand).toBe("TestF");
     expect(methods!.methods.get("map")!.params).toEqual(["fa", "f"]);
     expect(methods!.methods.get("map")!.node).toBe(init);
   });
 
   it("an unregistered declaration has no entry", () => {
-    expect(getInstanceMethodsForDeclaration(firstInit(`const x = 1;`).decl)).toBeUndefined();
+    const { decl } = firstInit(`const x = 1;`);
+    expect(getInstanceMethodsForDeclaration(ts.createProgram([], {}), decl)).toBeUndefined();
   });
 
   it("getPrimitiveIntrinsicMethods returns undefined for an unknown name", () => {
@@ -385,8 +389,8 @@ describe("classifyInlineFailure", () => {
   /**
    * Helper to create a Block AST node from TypeScript source.
    */
-  function parseBlock(body: string): ts.Block {
-    const source = `function f() ${body}`;
+  function parseBlock(body: string, modifier = ""): ts.Block {
+    const source = `${modifier}function f() ${body}`;
     const sf = ts.createSourceFile("test.ts", source, ts.ScriptTarget.Latest, true);
     const fn = sf.statements[0] as ts.FunctionDeclaration;
     return fn.body!;
@@ -443,6 +447,14 @@ describe("classifyInlineFailure", () => {
     expect(classifyInlineFailure(block)).toBe("mutable variable");
   });
 
+  it.each(["using r = open();", "if (x) { using r = open(); }", "await using r = open();"])(
+    "allows %s",
+    (statement) => {
+      const block = parseBlock(`{ ${statement} return x; }`, "async ");
+      expect(classifyInlineFailure(block)).toBeNull();
+    }
+  );
+
   it("detects throw statement", () => {
     const block = parseBlock(`{ throw new Error("oops"); }`);
     expect(classifyInlineFailure(block)).toBe("throw statement");
@@ -458,6 +470,11 @@ describe("classifyInlineFailure", () => {
     expect(classifyInlineFailure(block)).toBeNull();
   });
 
+  it("detects statements with no return", () => {
+    const block = parseBlock(`{ log("hello"); }`);
+    expect(classifyInlineFailure(block)).toBe("no return statement");
+  });
+
   it("detects nested try/catch in if statement", () => {
     const block = parseBlock(`{ if (x) { try { } catch(e) {} } return 0; }`);
     expect(classifyInlineFailure(block)).toBe("try/catch");
@@ -466,6 +483,16 @@ describe("classifyInlineFailure", () => {
   it("detects nested loop in if statement", () => {
     const block = parseBlock(`{ if (x) { for (const a of b) {} } return 0; }`);
     expect(classifyInlineFailure(block)).toBe("loop");
+  });
+
+  it.each([
+    ["{ { while (x) f(); } return 0; }", "loop"],
+    ["{ all: for (const a of b) f(); return 0; }", "loop"],
+    ["{ if (x) { { do f(); while (x); } } return 0; }", "loop"],
+    ["{ switch (x) { default: try { f(); } finally { g(); } } return 0; }", "try/catch"],
+    ["{ const g = () => { while (x) f(); }; return g; }", null],
+  ])("looks inside every statement, not inside a function: %s", (source, reason) => {
+    expect(classifyInlineFailure(parseBlock(source))).toBe(reason);
   });
 });
 
@@ -503,22 +530,20 @@ describe("classifyInlineFailureDetailed", () => {
 // ============================================================================
 
 describe("getInlineFailureHelp", () => {
-  const reasons: InlineFailureReason[] = [
-    "early return",
-    "early return (flattenable)",
-    "try/catch",
-    "loop",
-    "mutable variable",
-    "throw statement",
-    "no return statement",
-    "expression statement",
+  const reasons: [InlineFailureReason, string][] = [
+    ["early return", "Extract early-return"],
+    ["early return (flattenable)", "ternary"],
+    ["try/catch", "error handling"],
+    ["loop", "Array methods"],
+    ["mutable variable", "const bindings"],
+    ["throw statement", "Result type"],
+    ["no return statement", "Add a return statement"],
+    ["expression statement", "side effects"],
   ];
 
-  for (const reason of reasons) {
+  for (const [reason, advice] of reasons) {
     it(`provides help text for "${reason}"`, () => {
-      const help = getInlineFailureHelp(reason);
-      expect(typeof help).toBe("string");
-      expect(help.length).toBeGreaterThan(0);
+      expect(getInlineFailureHelp(reason)).toContain(advice);
     });
   }
 

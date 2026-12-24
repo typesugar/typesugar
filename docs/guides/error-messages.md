@@ -52,17 +52,16 @@ location. A diagnostic carries:
 
 ## Error Categories
 
-| Range         | Category             | Examples                                                        |
-| ------------- | -------------------- | --------------------------------------------------------------- |
-| TS9001-TS9099 | Typeclass Resolution | No instance, ambiguous instances, coherence conflicts           |
-| TS9101-TS9199 | Derive Failures      | Missing field instance, unsupported type, circular derivation   |
-| TS9201-TS9299 | Macro Syntax         | Wrong argument count, invalid target, not compile-time constant |
-| TS9301-TS9399 | HKT                  | Invalid type-level function, kind mismatch                      |
-| TS9401-TS9499 | Extension Methods    | Method not found, ambiguous extension                           |
-| TS9501-TS9599 | Comptime             | Evaluation failed, permission denied                            |
-| TS9601-TS9699 | Specialization       | Function body not inlineable, auto-specialization skipped       |
-| TS9701-TS9799 | Import Resolution    | Missing import, ambiguous resolution                            |
-| TS9801-TS9899 | Operators            | Invalid overload, preprocessor/typeclass overlap                |
+| Range         | Category             | Examples                                                       |
+| ------------- | -------------------- | -------------------------------------------------------------- |
+| TS9001-TS9099 | Typeclass Resolution | No instance, ambiguous instances, coherence conflicts          |
+| TS9101-TS9199 | Derive Failures      | Missing field instance, unsupported type, circular derivation  |
+| TS9201-TS9299 | Macro Syntax         | Not compile-time constant, comptime evaluation failed (TS9209) |
+| TS9301-TS9399 | HKT                  | Invalid type-level function, kind mismatch                     |
+| TS9401-TS9499 | Extension Methods    | Method not found, ambiguous extension                          |
+| TS9601-TS9699 | Specialization       | Function body not inlineable, auto-specialization skipped      |
+| TS9701-TS9799 | Import Resolution    | Missing import, ambiguous resolution                           |
+| TS9801-TS9899 | Operators            | Invalid overload, preprocessor/typeclass overlap               |
 
 Full reference: [Error Code Reference](/errors/)
 
@@ -163,27 +162,25 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing a fallback: 
 > TS2339 — or, for a method `@typesugar/std` declares globally such as `(42).clamp()`, a runtime
 > `TypeError` because the call is not rewritten. Import the macro or extension function by name.
 
-### Coherence Violation (TS9050)
+### Ambiguous Instances (TS9999)
 
-> **Planned, not emitted in 1.0.** typesugar does not check coherence yet, so two
-> instances for the same (typeclass, type) pair currently compile silently. The
-> output below is the intended diagnostic.
+Two instances for the same (typeclass, type) pair in scope are an error where one is needed:
 
-Two instances for the same (typeclass, type) pair would be reported like this:
+```typescript
+/** @impl Show<number> */
+const plain: Show<number> = { show: (n) => String(n) };
+
+/** @impl Show<number> */
+const hex: Show<number> = { show: (n) => n.toString(16) };
+
+summon<Show<number>>().show(255);
+```
 
 ```
-error[TS9050]: Conflicting instance of `Show` for type `Point`
-  --> src/rendering.ts:10:1
-   |
- 4 |   const debugShow: Show<Point> = { ... }; // /** @impl Show<Point> */ above
-   |         --------- first instance defined here
-   |
-10 |   const prettyShow: Show<Point> = { ... }; // /** @impl Show<Point> */ above
-   |         ^^^^^^^^^^ conflicting instance
-   |
-   = note: Each (typeclass, type) pair must have exactly one instance
-   = help: Remove one instance, or use a newtype wrapper for different behaviors
+Ambiguous Show instance for 'number': plain, hex are all in scope. Keep exactly one in scope, or pass the instance explicitly.
 ```
+
+Two instances that nothing resolves are not an error.
 
 ### Comptime Evaluation Error (TS9209)
 
@@ -254,11 +251,13 @@ Common reasons for skipping:
 
 - **Function body not resolvable**: Can't find the function definition (for example, it comes from a compiled package). Use `const fn = ...` or named `function` in your own code.
 - **Instance only visible as a declaration**: The instance comes from a package's compiled `.d.ts` (`ordNumber` from `@typesugar/std`, a library's `Point.Eq`), whether you pass it or `= implicit()` fills it in, so there are no method bodies to inline. Declare the instance in your own source if the call is hot.
-- **Early return**: Multiple return paths prevent inlining. Extract into helpers.
+- **Early return**: Multiple returns prevent inlining, unless they form a chain of guard clauses (`if (…) return …;`), which becomes a ternary.
 - **try/catch**: Error handling blocks inlining. Handle errors at a higher level.
 - **Loops**: Iteration prevents inlining. Use Array methods or recursive helpers.
 - **Mutable variables**: `let` bindings prevent inlining. Use `const` or fold/reduce patterns.
 - **Propagated `= implicit()` call**: The body calls another `= implicit()` function without passing the instance, so the instance would be dropped from that inner call. Pass the instance through explicitly if you want the inner call inlined too.
+- **Syntax typesugar rewrites**: The body has a labeled block (`requires:`), a macro call, an extension method, a method of an `@opaque` or `@adt` type (`Option`'s `map`), or an operator that has an instance (`p === q` with `Eq`'s operators imported). They are rewritten in the function itself, not in a copy of it. If the call is hot, move that part into a function of its own and call it from the body.
+- **A parameter that would lose its type**: The call is in a labeled block such as `let:`, and the function has a parameter whose type can't be written at the call, such as `o: { v: A }`: `the copy would have no type for its parameter 'o' in this block`. If the call is hot, move it out of the block.
 - **A name not in scope at the call site**: An instance method's body uses a name the call site can't see (a helper private to the instance's module, or one that module imports and yours doesn't): `the method's body uses 'compareNumber', which is not in scope here`. The call goes through the instance. Export and import the helper, or declare the instance where the call is, if the call is hot.
 
 Opt a call out of specialization entirely with `// @no-specialize` (same line or

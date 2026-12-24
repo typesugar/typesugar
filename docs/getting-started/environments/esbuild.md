@@ -48,7 +48,7 @@ typesugar({
   strict: false,
 
   // Logging and file patterns (globs or RegExps; relative globs resolve
-  // against the working directory; node_modules is always skipped)
+  // against `absWorkingDir`; node_modules is always skipped)
   verbose: false,
   include: ["src/**/*.ts", "src/**/*.tsx"],
   exclude: ["**/*.test.ts"],
@@ -119,6 +119,13 @@ export default defineConfig(
 );
 ```
 
+For several builds, pass `withTypesugar` an array of configs. `defineConfig([withTypesugar(a),
+withTypesugar(b)])` doesn't work, because tsup calls only a function passed to `defineConfig`
+itself.
+
+If your tsconfig has `"target": "es2026"`, set `target: "es2025"` in the tsup config: tsup passes the
+tsconfig's target on, and esbuild 0.28 rejects es2026.
+
 ### Declarations (`dts`)
 
 tsup's `dts` step runs TypeScript over the **unexpanded** source. Names bound by a
@@ -133,8 +140,8 @@ them as usual (`index.d.ts`, `index.d.cts`, one file per entry, `dts.resolve`,
 tsup's own step does. In watch mode the declarations are re-emitted after each rebuild.
 `experimentalDts` is not supported; use `dts`.
 
-Without the helper, turn tsup's step off and emit the declarations with the CLI after it,
-per module rather than bundled:
+tsup's `dts` step can't run on TypeScript 7, with or without the helper. There, or without the
+helper, turn it off and emit the declarations with the CLI after tsup, per module rather than bundled:
 
 ```json
 {
@@ -146,7 +153,7 @@ per module rather than bundled:
 
 ## tsconfig.json
 
-For IDE support:
+For IDE support. On TypeScript 7, leave `plugins` out: [it can't run them](../troubleshooting.md#typescript-7).
 
 ```json
 {

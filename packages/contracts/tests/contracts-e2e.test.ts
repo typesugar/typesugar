@@ -14,14 +14,21 @@ import { transformCode } from "../../transformer/src/pipeline.js";
 import "@typesugar/contracts/macros";
 import * as contracts from "@typesugar/contracts";
 import { setContractConfig } from "@typesugar/contracts";
+import { ContractProject } from "./helpers/contract-project.js";
 
 let counter = 0;
 
-function transform(code: string) {
+function transform(code: string, compilerOptions?: ts.CompilerOptions) {
   // A repo-relative file name so `@typesugar/contracts/syntax` etc. resolve
   // through the workspace node_modules.
-  return transformCode(code, { fileName: `contracts-e2e-${counter++}.ts` });
+  return transformCode(code, { fileName: `contracts-e2e-${counter++}.ts`, compilerOptions });
 }
+
+/**
+ * For the proofs: without `strictNullChecks` (off by default in
+ * `transformCode`) a refined parameter may be null, so it gives no facts.
+ */
+const STRICT: ts.CompilerOptions = { strict: true };
 
 /** Transpile to CJS and evaluate; `@typesugar/contracts` is the real runtime. */
 function load(tsCode: string): Record<string, any> {
@@ -315,7 +322,7 @@ export class Derived extends Base {}
 describe("#7 / #34 compile-time proofs with refined types", () => {
   const SRC = `
 import "@typesugar/contracts/syntax";
-import type { Positive, Byte } from "@typesugar/type-system";
+import { unsafeRefine, type Positive, type Byte } from "@typesugar/type-system";
 export function proven(x: Positive): number {
   requires: { x > 0; }
   return x;
@@ -334,13 +341,13 @@ export function shadow(x: Positive): number {
 }
 export function reassigned(x: Positive): number {
   ensures: { x > 0; }
-  x = -5 as Positive;
+  x = unsafeRefine<Positive>(-5);
   return 0;
 }
 `;
   it("elides proven checks and keeps the rest", () => {
     setContractConfig({ proveAtCompileTime: true });
-    const r = transform(SRC);
+    const r = transform(SRC, STRICT);
     expect(errorsOf(r)).toEqual([]);
     const fn = (name: string) => {
       const start = r.code.indexOf(`function ${name}(`);
@@ -439,7 +446,7 @@ export function f(x: number): number {
 describe("docs A#19: inline requires() is proven like the block form", () => {
   const SRC = `
 import { requires } from "@typesugar/contracts";
-import type { Positive } from "@typesugar/type-system";
+import { unsafeRefine, type Positive } from "@typesugar/type-system";
 interface Account { balance: number }
 export function deposit(account: Account, amount: Positive): number {
   requires(amount > 0);
@@ -451,7 +458,7 @@ export function unproven(amount: Positive): number {
   return amount;
 }
 export function late(amount: Positive): number {
-  amount = -1 as Positive;
+  amount = unsafeRefine<Positive>(-1);
   requires(amount > 0);
   return amount;
 }
@@ -464,7 +471,7 @@ export function late(amount: Positive): number {
 
   it("elides a proven leading requires() under proveAtCompileTime", () => {
     setContractConfig({ proveAtCompileTime: true });
-    const r = transform(SRC);
+    const r = transform(SRC, STRICT);
     expect(errorsOf(r)).toEqual([]);
     expect(fn(r.code, "deposit")).not.toContain("PreconditionError");
     expect(fn(r.code, "unproven")).toContain("PreconditionError");
@@ -476,7 +483,42 @@ export function late(amount: Positive): number {
   });
 
   it("keeps the check when proveAtCompileTime is off", () => {
-    const r = transform(SRC);
+    const r = transform(SRC, STRICT);
     expect(fn(r.code, "deposit")).toContain("PreconditionError");
   });
+});
+
+describe("another module's contract and invariant", () => {
+  it("stay the decorators they are", () => {
+    const uses = `@invariant((a: A) => a.x > 0)
+export class A {
+    x = 1;
+    @contract
+    m() { }
+}`;
+    const project = new ContractProject({
+      "own.ts": `export const contract = (..._: unknown[]): void => {};
+export const invariant = (_: unknown) => contract;
+`,
+      "a.ts": `import { contract, invariant } from "./own.js";\n${uses}\n`,
+    });
+    try {
+      const { code, errors } = project.transform("a.ts");
+      expect(errors).toEqual([]);
+      expect(code).toContain(uses);
+    } finally {
+      project.dispose();
+    }
+  });
+});
+
+it("a JSDoc @invariant is documentation", () => {
+  const { diagnostics } = transform(`import { requires } from "@typesugar/contracts";
+/** @invariant the balance is never negative */
+export class Account { add(n: number) { requires(n > 0); } }
+/** @invariant sorted */
+export function sorted(xs: number[]): number[] { return xs; }
+/** @invariant lo <= hi */
+export interface Range { lo: number; hi: number }`);
+  expect(diagnostics).toEqual([]);
 });

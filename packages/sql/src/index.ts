@@ -11,7 +11,6 @@
  * ## Type Inference
  * - `sql$` macro for compile-time type derivation from SQL
  * - `@derive(Meta)` for automatic encoder/decoder generation
- * - Schema-based result type inference
  *
  * ## Pure Database Operations
  * - `ConnectionIO` free monad for composable, pure database code
@@ -168,6 +167,7 @@ export type {
   ConnectionOp,
   Either,
   DbConnection,
+  Savepoint,
   TransactorOptions,
   AnyQuery,
   AnyUpdate,
@@ -181,17 +181,17 @@ export {
   Right,
   sequence,
   traverse,
-  parZip,
-  parSequence,
   when,
   whenA,
   unfold,
 } from "./connection-io.js";
 
+export { flatMapConnectionIO } from "./do-instances.js";
+
 // ============================================================================
 // Query Builder DSL (runtime)
 // ============================================================================
-// The compile-time SQL macros (`sql`, `sql$`/`@schema`, `@derive(Meta|Read|
+// The compile-time SQL macros (`sql`, `sql$`, `@derive(Meta|Read|
 // Write|Codec)`) and `validateSqlSyntax` import `typescript`
 // and live in the `./macros` entry (PEP-050) — NOT in this runtime `.` entry.
 
@@ -209,7 +209,7 @@ export { Queryable as QueryableCompanion } from "./queryable.js";
 // ============================================================================
 
 import { Fragment, SqlParam } from "./types.js";
-import { isFragmentLike, type FragmentLike } from "./dialect.js";
+import { SegmentBuilder, isFragmentLike } from "./dialect.js";
 import { TypedFragment } from "./typed-fragment.js";
 import type { SqlRow as _SqlRow } from "./meta.js";
 
@@ -218,30 +218,14 @@ function buildSegments(
   segments: readonly string[],
   interpolations: readonly unknown[]
 ): { segments: string[]; params: SqlParam[] } {
-  const resultSegments: string[] = [segments[0] ?? ""];
-  const resultParams: SqlParam[] = [];
-
+  const out = new SegmentBuilder().text(segments[0] ?? "");
   for (let i = 1; i < segments.length; i++) {
     const interp = interpolations[i - 1];
-
-    if (isFragmentLike(interp)) {
-      // Inline the fragment (Fragment or TypedFragment)
-      const f = interp as FragmentLike;
-      resultSegments[resultSegments.length - 1] += f.segments[0];
-      for (let j = 1; j < f.segments.length; j++) {
-        resultSegments.push(f.segments[j]);
-      }
-      resultParams.push(...(f.params as SqlParam[]));
-      // Append the next segment to the last one
-      resultSegments[resultSegments.length - 1] += segments[i];
-    } else {
-      // It's a plain parameter
-      resultParams.push(interp as SqlParam);
-      resultSegments.push(segments[i]);
-    }
+    if (isFragmentLike(interp)) out.fragment(interp);
+    else out.param(interp);
+    out.text(segments[i]);
   }
-
-  return { segments: resultSegments, params: resultParams };
+  return { segments: out.segments, params: out.params as SqlParam[] };
 }
 
 /**

@@ -90,8 +90,12 @@ name the body uses as a value must be a value at your call site: a class you
 import only as a type (`import type { Pt }`, `import { isPt, type Pt }`, or
 through an `export type` re-export) emits no binding, so `isPt.make(3)` is
 not inlined as `new Pt(3)` there.
+An instance that may change is not inlined either: one declared with `let`, or
+one with a method that its own module replaces (`showUser.show = ...`).
 Inlining keeps the call's meaning: each argument is evaluated once, in order,
-even when the body uses it twice, out of order, or not at all, and a body
+even when the body uses it twice, out of order, or not at all. An argument
+like `box.v` that the body reads after something may have written to it is put
+in a `const` before the statement, or in a parameter. A body
 that needs its receiver (`this`, `arguments`) or is a generator is not
 inlined. An `async` method is applied in place as an async arrow,
 `(async (a) => body)(x)`, which is the call itself (same promise, same
@@ -102,9 +106,13 @@ two arguments becomes `a + "," + b`, `({ x, y })` over a variable `p` reads
 Otherwise the method is applied in place, `((p) => body)(arg)`: still no
 dictionary lookup, and the same evaluation as the call.
 Methods with self-contained bodies still specialize. The same goes for a
-method whose body calls a macro (say, a recursive `clone` that calls
-`summon<Clone<Tree>>()`): its source is not yet expanded, so it is called
-through the instance instead of inlined.
+method whose body uses syntax typesugar rewrites: a labeled block
+(`requires: { n > 0; }`), a macro call (say, a recursive `clone` that calls
+`summon<Clone<Tree>>()`), an extension method, a method of an `@opaque` or
+`@adt` type, an operator that has an instance (`p === q` with `Eq`'s operators
+imported), or a call that leaves its `= implicit()` argument to be filled in.
+Its source is not yet rewritten, so it is called through the instance instead
+of inlined.
 
 An inlined body's type annotations follow the same rule, so the expansion
 type-checks (`typesugar check --check=expanded`) and the `.d.ts` emitted from it has
@@ -264,10 +272,23 @@ when the function body:
 - has early/multiple returns that can't be flattened into a single expression
   (simple guard-clause chains _are_ flattened into ternaries);
 - calls an `= implicit()` function without passing its instance argument
-  (see [With `= implicit()`](#with-implicit)).
+  (see [With `= implicit()`](#with-implicit));
+- uses syntax typesugar rewrites: a labeled block (`requires:`), a macro call,
+  an extension method, a method of an `@opaque` or `@adt` type, or an operator
+  that has an instance (`p === q` with `Eq`'s operators imported). It is
+  rewritten in the function itself, not in a copy of it. To keep a hot call
+  specialized, move that part into a function of its own and call it from the
+  body.
 
 and when an instance method's body uses a name that isn't in scope at the call
 site (see [Which instances are recognized](#which-instances-are-recognized)).
+
+A call with a spread before the instance (`f(...args, showNumber)`, or `f(...args)`
+when `= implicit()` fills it in) falls back too, without a warning.
+
+Under a label (`let: { … }`, and also an ordinary one such as `outer:` on a loop), a call falls back,
+with the warning, when the function has a parameter whose type the copy can't be given, such as
+`o: { v: A }`. `a: A` and `xs: A[]` are fine.
 
 It also warns TS9602 when the instance itself is only a declaration (from a
 package's `.d.ts`; see [Which instances are recognized](#which-instances-are-recognized)).

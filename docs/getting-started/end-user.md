@@ -8,6 +8,14 @@ You're using a library that relies on typesugar macros internally. This guide sh
 
 ## Quick Setup
 
+You need Node.js 22.12 or later (22.15 in a project on TypeScript 7), and TypeScript 6 or 7. If you
+have neither TypeScript, take 6:
+[most editors need it](./troubleshooting.md#typescript-7) to run typesugar.
+
+```bash
+npm install --save-dev typescript@6
+```
+
 Run the setup wizard:
 
 ```bash
@@ -19,7 +27,7 @@ Select "I'm using a library built with typesugar" when prompted. The wizard will
 1. Install the required dev dependencies
 2. Configure your `tsconfig.json`
 3. Add typesugar's plugin to your Vite, Webpack or Rollup config, if it finds one
-4. Install ts-patch and add a `prepare` script for it (only needed if you build with a
+4. On TypeScript 6, install ts-patch and add a `prepare` script for it (only needed if you build with a
    patched `tsc`; see [Step 3](#step-3-expand-macros-in-your-build))
 
 Then approve the library's macros (see [Step 4](#step-4-approve-the-library-s-macros)):
@@ -34,18 +42,20 @@ If you prefer to set things up manually:
 
 ### Step 1: Install Dependencies
 
+If your project is on TypeScript 7, leave out `typescript@6`:
+
 ```bash
 # npm
-npm install --save-dev @typesugar/transformer
+npm install --save-dev @typesugar/transformer typescript@6
 
 # pnpm
-pnpm add -D @typesugar/transformer
+pnpm add -D @typesugar/transformer typescript@6
 
 # yarn
-yarn add --dev @typesugar/transformer
+yarn add --dev @typesugar/transformer typescript@6
 
 # bun
-bun add -d @typesugar/transformer
+bun add -d @typesugar/transformer typescript@6
 ```
 
 If you use a bundler (Vite, Webpack, esbuild, Rollup, tsup), also install the plugin:
@@ -55,6 +65,8 @@ npm install --save-dev unplugin-typesugar
 ```
 
 ### Step 2: Configure tsconfig.json
+
+On TypeScript 7, skip this step: [it can't run these plugins](./troubleshooting.md#typescript-7).
 
 Add the editor plugin (so your IDE sees the expanded code) and the transformer entry to
 your `tsconfig.json`:
@@ -124,6 +136,9 @@ export default defineConfig({
   },
 });
 ```
+
+Approval decides which macro packages run. It doesn't protect you from a malicious
+dependency: see [Security](../SECURITY.md#a-malicious-npm-dependency-including-a-transitive-one).
 
 ## Verify Setup
 

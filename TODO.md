@@ -147,7 +147,6 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
 ### Decisions for Dean
 
 - [ ] **Workspace packages imported by name.** A workspace package reached through its `node_modules` link still needs `approve-macros`. The same package reached by a relative import is project code and doesn't. Should bare imports also be judged by real path, so that workspace links count as project code? (packages/transformer/src/macro-loader.ts, `candidateOf`.)
-- [ ] **npm aliases.** `"@typesugar/x": "npm:evil"` installs any package under a trusted name. Name-based trust (PEP-055) can't see this. Should SECURITY.md call it out, or should trust also check the installed package's real name or integrity?
 - [ ] **`match: switch` on a narrowed value.** A case the narrowed value can't reach still gets TypeScript's TS2678/TS2353, as a native `switch` does. Keep that and document it, or suppress it? (The fluent form widens the scrutinee to its declared type instead.)
 - [ ] **An exhaustive `match()` with an out-of-type value.** The no-dead-code change (0079f405) means a value cast outside its type (e.g. through `any`) now falls out of the switch, and the match returns `undefined` rather than throwing `MatchError`. That's zero-cost and documented. Confirm.
 - [ ] **Optional fields in fluent `match()`.** An arm that binds an optional field matches only when the field is present (an `"extra" in v` test), so an exhaustive match needs an extra `{ k: "b" }` arm. `match: switch` destructures instead and binds `undefined`. Confirm the fluent semantics, or switch to destructuring.
@@ -180,7 +179,7 @@ These were left over from the overnight review-and-fix loop on PR #83 (`case-stu
   - Make the real-path rule shared, because `pipeline.ts:1843` `shouldTransform` and `macro-loader.ts` `isScannedFile` still test the literal path.
 
 - [ ] **Inlined `@impl` bodies lose contextual literal types.** With `make: (n) => ({ kind: "p", x: n })` for `P { kind: "p" }`, `takesP(mkP.make(1))` is TS2345 ("kind: string") in the editor and under `--strict`. Plan: in specialization.ts `tryInlineDerivedInstanceCall`, assert a literal-shaped inlined body to the call's return type via `typeToPortableTypeNode`, and don't inline when the type can't be written. Fixture: review9/c1.
-- [ ] **The editor shows 7 false errors on docs/examples/fp/option-either.ts** (e.g. `const user: Option<string> = Some("Alice")` → TS2322), while `check` and `check --strict` are clean. The likely cause is that strict-check.ts serves `opaqueTypesAsUnderlying` and the language service doesn't. Fixtures: review9/ls1, ls1b, ls1c.
+- [x] **The editor shows 7 false errors on docs/examples/fp/option-either.ts** (e.g. `const user: Option<string> = Some("Alice")` → TS2322), while `check` and `check --strict` are clean. Fixed by PEP-060 item 3 W2: only the JavaScript erases, so the text that is type-checked still has `Some("Alice")`; tsserver with the built plugin reports 0 errors there (and no TS2740 on getting-started/full-stack.ts).
 - [ ] **TS7006 on generated parameter names** (`__typesugar_v_s40_0__`, `__typesugar_x_s1_0__`) in the editor for the type-system and typesugar showcases, and under `check --strict` for docs/examples/core/pipe-compose.ts (20:17, plus TS2451 at 20:7).
 
 ### Known gaps (documented, lower priority)

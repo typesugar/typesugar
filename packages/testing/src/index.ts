@@ -42,17 +42,17 @@
  * });
  * ```
  *
- * For parameterized tests, use the @testCases decorator:
+ * For parameterized tests, use testCases():
  * ```typescript
  * import { testCases } from "@typesugar/testing";
  *
- * @testCases([
- *   { input: "", expected: true },
- *   { input: "hello", expected: false },
- * ])
  * function testIsBlank(input: string, expected: boolean) {
  *   expect(isBlank(input)).toBe(expected);
  * }
+ * testCases(testIsBlank, [
+ *   ["", true],
+ *   ["hello", false],
+ * ]);
  * ```
  *
  * For property-based testing, use @derive(Arbitrary):
@@ -253,9 +253,99 @@ export function staticAssert(_condition: boolean, _message?: string): void {
  */
 export function testCases(
   _cases: Array<Record<string, unknown>>
-): MethodDecorator & ClassDecorator & PropertyDecorator {
-  // Placeholder decorator — processed by transformer
-  return (() => {}) as any;
+): MethodDecorator & ClassDecorator & PropertyDecorator;
+/**
+ * Run `test` once per case, each as its own `it()` test.
+ *
+ * A case lists the function's arguments, so TypeScript checks every value
+ * against its parameter. The transformer adds the parameters' names to each
+ * test's title, and the `it` the file imports; without it, the titles have the
+ * values only, and `it` must be a global.
+ *
+ * A test fails by throwing, or by returning `false` or a promise of it.
+ *
+ * @param test - The test function
+ * @param cases - One list of arguments per test
+ * @param context - @internal What the transformer adds
+ *
+ * @example
+ * ```typescript
+ * function testIsBlank(input: string, expected: boolean) {
+ *   expect(isBlank(input)).toBe(expected);
+ * }
+ * testCases(testIsBlank, [
+ *   ["", true],
+ *   ["hello", false],
+ * ]);
+ * // testIsBlank (case #1: input="", expected=true)
+ * // testIsBlank (case #2: input="hello", expected=false)
+ * ```
+ */
+export function testCases<Args extends unknown[]>(
+  test: (...args: Args) => unknown,
+  cases: ReadonlyArray<NoInfer<Readonly<Args>>>,
+  context?: TestCasesContext
+): void;
+export function testCases(...params: unknown[]): unknown {
+  // The decorator's own call, which the transformer expands.
+  if (params.length < 2 && typeof params[0] !== "function") return () => {};
+  const [test, cases, context = {}] = params as [unknown, unknown, TestCasesContext?];
+  if (typeof test !== "function") {
+    throw new TypeError("testCases(): the first argument must be the test function.");
+  }
+  if (!Array.isArray(cases) || cases.length === 0) {
+    throw new TypeError(
+      "testCases(): the second argument must list at least one case, or nothing is tested."
+    );
+  }
+  // A parameter named `it` may be the function under test.
+  const it = [context.it, (globalThis as TestCasesContext).it].find(
+    (f) => typeof f === "function" && f !== test
+  );
+  if (!it) {
+    throw new Error(
+      "testCases() found no `it` to register its tests with. Turn on your test runner's globals " +
+        "(`globals: true` in vitest), or import `it` in this file and run it through typesugar."
+    );
+  }
+  // Not forEach, which skips the holes in the list.
+  for (let i = 0; i < cases.length; i++) {
+    const args: unknown = cases[i];
+    if (!Array.isArray(args)) {
+      throw new TypeError(`testCases(): case #${i + 1} must be a list of arguments.`);
+    }
+    const label = context.labels?.[i] ?? args.map((v) => formatValue(v)).join(", ");
+    it(`${context.name ?? (test.name || "anonymous")} (case #${i + 1}: ${label})`, () => {
+      const result: unknown = test(...args);
+      return typeof (result as PromiseLike<unknown> | undefined)?.then === "function"
+        ? (result as PromiseLike<unknown>).then(rejectAnswer)
+        : rejectAnswer(result);
+    });
+  }
+}
+
+/** Fail a test whose result says that it did not pass, or did not run: nothing else reads it. */
+function rejectAnswer(result: unknown): void {
+  if (result === false) {
+    throw new Error("testCases(): the test returned false. To fail with a reason, throw an error.");
+  }
+  // `function*` and `(a) => () => …`: the body that was meant to test never ran.
+  const isGenerator = /Generator\]$/.test(Object.prototype.toString.call(result));
+  if (isGenerator || typeof result === "function") {
+    throw new TypeError(
+      `testCases(): the test returned a ${isGenerator ? "generator" : "function"}, which nothing runs.`
+    );
+  }
+}
+
+/** What the transformer adds to a `testCases()` call. */
+interface TestCasesContext {
+  /** The `it` in scope at the call. */
+  it?: (name: string, test: () => any) => unknown;
+  /** The test function's name, as written. */
+  name?: string;
+  /** The arguments of each case that is written in the call, for its title. */
+  labels?: ReadonlyArray<string | undefined>;
 }
 
 // ============================================================================
@@ -361,51 +451,106 @@ export function assertType<T>(value: unknown, message?: string): asserts value i
 // ============================================================================
 
 /**
- * Run a property-based test with auto-generated values.
+ * Check that a property holds for many generated values.
  *
- * Pairs with `@derive(Arbitrary)` to generate random inputs and test
- * that a property holds for all of them.
+ * The property fails by throwing, by returning `false`, or by returning a
+ * promise that rejects or resolves to `false`. Async properties run one after
+ * another, and `forAll` then returns a promise: await it, or the test ends
+ * before the property has run. A count of 0 runs nothing and returns nothing.
  *
- * @param generator - A function that produces random values (from @derive(Arbitrary))
- * @param countOrProperty - Either the number of iterations or the property function
- * @param property - The property function (if count is provided)
+ * @param generator - Makes a value from a seed, such as the function
+ *   `@derive(Arbitrary)` generates. It is called with 0, 1, 2, …
+ * @param countOrProperty - The number of values (100 if left out), or the property
+ * @param property - The property, when a count is given
  *
  * @example
  * ```typescript
- * // Basic usage (100 iterations by default)
  * forAll(arbitraryUser, (user) => {
  *   expect(deserialize(serialize(user))).toEqual(user);
  * });
  *
- * // With custom iteration count
- * forAll(arbitraryUser, 500, (user) => {
- *   expect(user.age).toBeGreaterThanOrEqual(0);
+ * // 500 values, and a property that returns a boolean
+ * forAll(arbitraryUser, 500, (user) => isValid(normalize(user)));
+ *
+ * // An async property
+ * await forAll(arbitraryUser, async (user) => {
+ *   expect(await load(await save(user))).toEqual(user);
  * });
  * ```
  */
+export function forAll<T, R = unknown>(
+  generator: (seed: number) => T,
+  property: (value: T) => R
+): ForAllResult<R>;
+export function forAll<T, R = unknown>(
+  generator: (seed: number) => T,
+  count: number,
+  property: (value: T) => R
+): ForAllResult<R>;
+export function forAll<T, R = unknown>(
+  generator: (seed: number) => T,
+  countOrProperty: number | ((value: T) => R),
+  property?: (value: T) => R
+): ForAllResult<R>;
 export function forAll<T>(
   generator: (seed: number) => T,
-  countOrProperty: number | ((value: T) => void),
-  property?: (value: T) => void
-): void {
-  // Runtime fallback
+  countOrProperty: number | ((value: T) => unknown),
+  property?: (value: T) => unknown
+): void | Promise<void> {
   const count = typeof countOrProperty === "number" ? countOrProperty : 100;
   const prop = typeof countOrProperty === "function" ? countOrProperty : property!;
 
+  const failure = (i: number, value: T, reason: string) =>
+    new Error(
+      `Property failed after ${i + 1} tests.\n` +
+        `Failing input: ${formatValue(value, Infinity)}\n` +
+        `Error: ${reason}`
+    );
+  const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  const checkResult = (i: number, value: T, result: unknown) => {
+    if (result === false) throw failure(i, value, "the property returned false");
+  };
+  const call = (i: number, value: T): unknown => {
+    try {
+      return prop(value);
+    } catch (e) {
+      throw failure(i, value, reasonOf(e));
+    }
+  };
+
+  const continueAsync = async (i: number, value: T, pending: unknown): Promise<void> => {
+    for (;;) {
+      let result: unknown;
+      try {
+        result = await pending;
+      } catch (e) {
+        throw failure(i, value, reasonOf(e));
+      }
+      checkResult(i, value, result);
+      if (++i >= count) return;
+      value = generator(i);
+      pending = call(i, value);
+    }
+  };
+
   for (let i = 0; i < count; i++) {
     const value = generator(i);
-    try {
-      prop(value);
-    } catch (e) {
-      const err = e instanceof Error ? e.message : String(e);
-      throw new Error(
-        `Property failed after ${i + 1} tests.\n` +
-          `Failing input: ${JSON.stringify(value)}\n` +
-          `Error: ${err}`
-      );
+    const result = call(i, value);
+    if (typeof (result as PromiseLike<unknown> | undefined)?.then === "function") {
+      return continueAsync(i, value, result);
     }
+    checkResult(i, value, result);
   }
 }
+
+/** A promise when the property returns one; either when its type doesn't say. */
+export type ForAllResult<R> = [R] extends [never]
+  ? void
+  : unknown extends R
+    ? void | Promise<void>
+    : R extends PromiseLike<unknown>
+      ? Promise<void>
+      : void;
 
 // ============================================================================
 // Mock Utilities
@@ -415,11 +560,17 @@ export function forAll<T>(
  * Runtime placeholder token for `@derive(Arbitrary)`: the name a file imports
  * so a JSDoc `/** @derive Arbitrary *\/` applies (a JSDoc derive needs its
  * derivable imported), and so the decorator form's argument resolves.
+ *
+ * The derive generates primitives, literals, enums, unions, objects, arrays,
+ * tuples, records, `Date`, `Map` and `Set`, nested and recursive. Any other
+ * required member (a method, a private member, a branded primitive) is a
+ * compile error; an optional method is left out.
  */
 export const Arbitrary = "Arbitrary";
 
 export { type MockOf, type MockFn, createMockFn } from "./mock-fn.js";
 import type { MockOf } from "./mock-fn.js";
+import { formatValue } from "./runtime-helpers.js";
 
 // Runtime helpers referenced by macro output (and `createMockObject`, usable directly).
 export {
@@ -427,6 +578,7 @@ export {
   __powerAssertFail,
   __assertTypeCheck,
   __seededRandom,
+  __arbitrary,
   type __TypeSpec,
   type __FieldSpec,
   type __TypeCheck,

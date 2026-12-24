@@ -16,12 +16,12 @@ npm install @typesugar/effect effect
 import { Effect } from "effect";
 import { service, layer, layerMake } from "@typesugar/effect";
 
-@service
+/** @service */
 interface Database {
   query(sql: string): Effect.Effect<string>;
 }
 
-@service
+/** @service */
 interface UserRepo {
   findById(id: string): Effect.Effect<string>;
 }
@@ -44,8 +44,19 @@ const program = Effect.flatMap(UserRepoTag, (repo) => repo.findById("42"));
 Effect.runSync(Effect.provide(program, appLayer)); // "rows for SELECT 42"
 ```
 
+`layer` also takes the service as a type argument, which is valid TypeScript, so the compiler checks
+the implementation against the service. This is the same layer as above:
+
+```typescript
+const databaseLive = layer<Database>({
+  query: (sql) => Effect.succeed("rows for " + sql),
+});
+```
+
+A layer's requirements come second and its errors third: `layer<UserRepo, [Database], DbError>(…)`.
+
 `@service` generates a `Context.Tag` class (`DatabaseTag`) and a `Database` namespace of
-accessors. `@layer` wraps the const in `Layer.succeed` / `Layer.effect`, and `layerMake`
+accessors. `@layer` and `layer<…>(…)` make a `Layer.succeed`, `Layer.effect` or `Layer.scoped`, and `layerMake`
 composes the layers in dependency order (here
 `userRepoLive.pipe(Layer.provideMerge(databaseLive))`). A missing layer is a compile error:
 ``[EFFECT001] No layer provides `Database` ``.

@@ -15,7 +15,7 @@ import * as stdDo from "@typesugar/std/syntax/do";
 import "@typesugar/macros";
 import "@typesugar/std/macros";
 
-import { TransformationPipeline } from "@typesugar/transformer";
+import { sharedPipeline } from "./shared-pipeline.js";
 
 export interface ExecResult {
   code: string;
@@ -28,35 +28,31 @@ export interface ExecResult {
   runError?: unknown;
 }
 
-let counter = 0;
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /**
  * Transform `code` with strict type checking (so `| null` survives in
  * unions), transpile to CommonJS and run it. `@typesugar/std` and its do
- * marker resolve to the real built package.
+ * marker resolve to the real built package, other modules to `opts.modules`.
  */
 export function transformAndRun(
   code: string,
-  opts: { strict?: boolean; compilerOptions?: ts.CompilerOptions } = {}
+  opts: {
+    strict?: boolean;
+    compilerOptions?: ts.CompilerOptions;
+    modules?: Record<string, unknown>;
+  } = {}
 ): ExecResult {
-  const fileName = path.resolve(here, `__match_exec_${counter++}.ts`);
-  const pipeline = new TransformationPipeline(
-    {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler,
-      strict: opts.strict ?? true,
-      skipLibCheck: true,
-      lib: ["lib.es2023.d.ts"],
-      ...opts.compilerOptions,
-    },
-    [fileName],
-    {
-      readFile: (f) => (f === fileName ? code : ts.sys.readFile(f)),
-      fileExists: (f) => f === fileName || ts.sys.fileExists(f),
-    }
-  );
+  const fileName = path.resolve(here, "__match_exec.ts");
+  const pipeline = sharedPipeline(new Map([[fileName, code]]), fileName, {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: opts.strict ?? true,
+    skipLibCheck: true,
+    lib: ["lib.es2023.d.ts"],
+    ...opts.compilerOptions,
+  });
   const result = pipeline.transform(fileName);
   const diags = result.diagnostics ?? [];
   const msg = (d: { message?: string; messageText?: unknown }) =>
@@ -72,6 +68,7 @@ export function transformAndRun(
   const req = (spec: string) => {
     if (spec === "@typesugar/std") return std;
     if (spec === "@typesugar/std/syntax/do") return stdDo;
+    if (opts.modules && spec in opts.modules) return opts.modules[spec];
     throw new Error(`unexpected require(${spec}) in emitted code`);
   };
   let runError: unknown;

@@ -61,6 +61,7 @@
 import * as ts from "typescript";
 import { defineAttributeMacro, defineExpressionMacro, globalRegistry } from "@typesugar/core";
 import {
+  type DiagnosticFix,
   MacroContext,
   parseTypeInstantiation,
   isSyntheticNode,
@@ -72,12 +73,10 @@ import {
   extractMethodsFromObjectLiteral,
   type DictMethod,
 } from "./specialize.js";
-// Static: instance-extraction imports only specialize and instance-resolver.
-import {
-  containsMacroCall,
-  inliningFailureReporter,
-  methodInlineSymbols,
-} from "./instance-extraction.js";
+// Static: neither imports this module, directly or through others.
+import { inliningFailureReporter, methodInlineSymbols } from "./instance-extraction.js";
+import { objectCanChange } from "./can-change.js";
+import { rewrittenSyntax } from "./rewritten-syntax.js";
 import { derivedCallOf } from "./instance-scanner.js";
 import {
   warnDerivedInPlace,
@@ -92,8 +91,32 @@ import {
   type ResolutionTrace,
 } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
-import { globalResolutionScope, cloneNodeDeep, unresolvedImportRef } from "@typesugar/core";
-import { TS9001, TS9005, TS9008, TS9010, TS9011, TS9106, TS9107, TS9305 } from "@typesugar/core";
+import { declareInstanceFix, missingInstancesFix, summonToDerivedFix } from "./instance-fixes.js";
+import {
+  globalResolutionScope,
+  cloneNodeDeep,
+  cloneWithoutPositions,
+  unresolvedImportRef,
+} from "@typesugar/core";
+import {
+  TS9001,
+  TS9005,
+  TS9008,
+  TS9010,
+  TS9011,
+  TS9101,
+  TS9103,
+  TS9106,
+  TS9107,
+  TS9305,
+} from "@typesugar/core";
+import {
+  DISCRIMINANT_HELP,
+  hiddenNull,
+  unionDiscriminant,
+  writtenUnionMembers,
+  type UnionMember,
+} from "./union-members.js";
 import { getSuggestionsForTypeclass, sharedAcrossBuilds } from "@typesugar/core";
 import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-identity.js";
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
@@ -1056,13 +1079,14 @@ function generateCompanionConst(
 ): ts.Statement[] {
   const f = ctx.factory;
   const { name } = tc;
-  const members = sameFilePrimitiveInstances(ctx, target).map(({ key, local }) =>
-    // get number() { return eqNumber; }
+  const members = sameFilePrimitiveInstances(ctx, target).map(({ key, local, type }) =>
+    // get number(): Eq<number> { return eqNumber; }
+    // The instance's own annotation: `isolatedDeclarations` needs one.
     f.createGetAccessorDeclaration(
       undefined,
       f.createIdentifier(key),
       [],
-      undefined,
+      cloneWithoutPositions(type),
       f.createBlock([f.createReturnStatement(f.createIdentifier(local))], false)
     )
   );
@@ -1082,6 +1106,41 @@ function generateCompanionConst(
     )
   );
   return [companion];
+}
+
+/**
+ * A copy of an instance's annotation for its companion, in the namespace
+ * merged with `host`. Undefined (the type is inferred, as TypeScript would
+ * without it) when a copy could mean something else there: a union, which the
+ * initializer narrows, a type that an export of that namespace shadows, or
+ * `typeof x`, where `x` could be such an export or the companion itself.
+ */
+function companionAnnotation(
+  ctx: MacroContext,
+  type: ts.TypeNode,
+  host: ts.DeclarationStatement
+): ts.TypeNode | undefined {
+  if (!host.name || isSyntheticNode(host.name)) return undefined;
+  try {
+    const checker = ctx.typeChecker;
+    // An annotation the HKT expansion wrote is an object type, never a union.
+    if (!isSyntheticNode(type) && checker.getTypeFromTypeNode(type).isUnion()) return undefined;
+    const inside = checker.getSymbolAtLocation(host.name)?.exports;
+    const typeLike = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace;
+    const shadowed = (n: ts.Node): boolean => {
+      if (ts.isTypeQueryNode(n)) return true;
+      if (ts.isIdentifier(n)) return ((inside?.get(n.escapedText)?.flags ?? 0) & typeLike) !== 0;
+      return ts.forEachChild(n, (c) => shadowed(c) || undefined) === true;
+    };
+    return shadowed(type) ? undefined : cloneWithoutPositions(type);
+  } catch (e) {
+    ctx.reportWarning(
+      host,
+      `couldn't check an instance's annotation with the type checker ` +
+        `(${e instanceof Error ? e.message : String(e)}); its companion's type is inferred.`
+    );
+    return undefined;
+  }
 }
 
 /** Primitive type-argument keywords a typeclass companion carries instances for. */
@@ -1105,7 +1164,7 @@ const COMPANION_KEYWORDS: ReadonlyMap<ts.SyntaxKind, string> = new Map([
 function sameFilePrimitiveInstances(
   ctx: MacroContext,
   target: ts.InterfaceDeclaration
-): Array<{ key: string; local: string }> {
+): Array<{ key: string; local: string; type: ts.TypeNode }> {
   // The checker can't answer for a node outside the Program (CLAUDE.md).
   if (isSyntheticNode(target) || isSyntheticNode(target.name)) return [];
   const checker = ctx.typeChecker;
@@ -1121,7 +1180,7 @@ function sameFilePrimitiveInstances(
     return [];
   }
   if (!own) return [];
-  const out: Array<{ key: string; local: string }> = [];
+  const out: Array<{ key: string; local: string; type: ts.TypeNode }> = [];
   const seen = new Map<string, string>();
   // Only exported instances reach the companion: by the module's exports
   // (identity), so `export const`, `export { x }` and `export { x as y }` count
@@ -1189,7 +1248,7 @@ function sameFilePrimitiveInstances(
         continue;
       }
       seen.set(key, decl.name.text);
-      out.push({ key, local: decl.name.text });
+      out.push({ key, local: decl.name.text, type: ann });
     }
   }
   return out;
@@ -1510,6 +1569,7 @@ export const implAttribute = defineAttributeMacro({
 
     // For HKT typeclasses, try implicit resolution then generate expanded type
     let updatedTarget: ts.Node = target;
+    let annotation = decl?.type;
     if (isHKTInstance && decl) {
       // Tier 1 implicit resolution: if typeName isn't a known type function,
       // try to resolve it via TypeChecker and auto-register
@@ -1593,6 +1653,8 @@ export const implAttribute = defineAttributeMacro({
                 decl.initializer
               );
 
+        annotation = newDecl.type;
+
         if (ts.isVariableStatement(target)) {
           const newDeclList = factory.updateVariableDeclarationList(target.declarationList, [
             newDecl,
@@ -1613,15 +1675,17 @@ export const implAttribute = defineAttributeMacro({
         ? decl.initializer
         : undefined;
 
-    if (objLiteral && decl) {
+    // Not of an instance that may change later (a `let`, a method replaced).
+    if (objLiteral && decl && (isSyntheticNode(decl) || !objectCanChange(ctx, decl))) {
       const methods = inlineableMethods(
         ctx,
         extractMethodsFromObjectLiteral(objLiteral, ctx.hygiene),
         objLiteral
       );
-      if (methods.size > 0) {
-        registerInstanceMethodsFromAST(decl, typeName, methods);
-      }
+      // Also when there are none: they take the place of what a call before the
+      // declaration read, which includes methods the literal only names
+      // (`{ show: format }`).
+      registerInstanceMethodsFromAST(ctx.program, decl, typeName, methods);
     }
 
     const statements: ts.Node[] = [updatedTarget];
@@ -1683,13 +1747,13 @@ export const implAttribute = defineAttributeMacro({
         );
       } else {
         emitted.set(key, { varName, tc: tcRef });
-        // namespace Type { export const TC = varName; }
-        // No `as TC<Type>` assertion: the companion takes the instance's own
-        // (declared or inferred) type. The assertion added nothing and didn't
-        // type-check in general — `TC` is often not a type in scope here (the
-        // typeclass is only named in the JSDoc tag) and an HKT instance's
-        // `Type` is a bare type constructor (`FlatMap<Box>`: "Box requires 1
-        // type argument"). Docs review r3 #1.
+        // namespace Type { export const TC: TC<Type> = varName; }
+        // The companion's type is the instance's own: its annotation where it
+        // has one (`isolatedDeclarations` needs it), else inferred. Never
+        // `TC<Type>` built from the tag: `TC` is often not a type in scope
+        // here (the typeclass is only named in the JSDoc tag) and an HKT
+        // instance's `Type` is a bare type constructor (`FlatMap<Box>`: "Box
+        // requires 1 type argument"). Docs review r3 #1.
         const hostExported =
           (host as ts.InterfaceDeclaration).modifiers?.some(
             (m) => m.kind === ts.SyntaxKind.ExportKeyword
@@ -1701,7 +1765,7 @@ export const implAttribute = defineAttributeMacro({
               factory.createVariableDeclaration(
                 companionName,
                 undefined,
-                undefined,
+                annotation && companionAnnotation(ctx, annotation, host as ts.DeclarationStatement),
                 factory.createIdentifier(varName)
               ),
             ],
@@ -2025,101 +2089,72 @@ function expandHKTInSignatureWithPartialApp(
 // Generic Type Derivation Helpers
 // ============================================================================
 
+/** A discriminated union: the field that tells its members apart, and its members. */
+export interface SumType {
+  discriminant: string;
+  variants: Array<{
+    /** The member's value of the discriminant. */
+    tag: string;
+    /** The member's name as written; `Alias_tag` for one written as `{ … }`. */
+    typeName: string;
+    type: ts.Type;
+  }>;
+}
+
 /**
- * Try to extract sum type information from a type alias declaration.
- * Looks for discriminated unions like:
- *   type Shape = Circle | Rectangle
- * where each variant has a common discriminant field (e.g., "kind" or "_tag").
+ * The discriminated union that a type alias declares (`type Shape = Circle |
+ * Rectangle`), by the rule every derivation uses ({@link unionDiscriminant}).
+ * Undefined for any other type; {@link describeSumTypeProblem} says why a
+ * union isn't one.
  */
 export function tryExtractSumType(
   ctx: MacroContext,
   target: ts.TypeAliasDeclaration
-): { discriminant: string; variants: Array<{ tag: string; typeName: string }> } | undefined {
-  if (!ts.isUnionTypeNode(target.type)) {
-    return undefined;
-  }
+): SumType | undefined {
+  const members = aliasedUnionMembers(ctx, target);
+  if (!members || hiddenNull(ctx, target)) return undefined;
+  const types = members.map((m) => m.type);
+  const found = unionDiscriminant(ctx.typeChecker, types);
+  if ("problem" in found) return undefined;
+  return {
+    discriminant: found.name,
+    variants: members.map(({ type, name }, i) => ({
+      tag: found.tags[i],
+      typeName: name ?? `${target.name.text}_${found.tags[i]}`,
+      type,
+    })),
+  };
+}
 
-  /** Well-known discriminant field names — see JSDoc at the other call site above. */
-  const KNOWN_DISCRIMINANTS = ["kind", "_tag", "type", "tag", "__typename"];
-  const variants: Array<{ tag: string; typeName: string }> = [];
-  let discriminant: string | undefined;
+/**
+ * Why the union that `target` declares isn't a discriminated one, or undefined
+ * when it is. For a derive that `readsOnlyTag`, only a member that it can't see.
+ */
+export function describeSumTypeProblem(
+  ctx: MacroContext,
+  target: ts.TypeAliasDeclaration,
+  readsOnlyTag = false
+): string | undefined {
+  const hidden = hiddenNull(ctx, target);
+  if (hidden || readsOnlyTag) return hidden;
+  const members = aliasedUnionMembers(ctx, target);
+  const found =
+    members &&
+    unionDiscriminant(
+      ctx.typeChecker,
+      members.map((m) => m.type)
+    );
+  return found && "problem" in found ? found.problem : undefined;
+}
 
-  for (const member of target.type.types) {
-    let props: ts.Symbol[];
-
-    if (ts.isTypeReferenceNode(member)) {
-      const memberTypeName = member.typeName.getText();
-      try {
-        const type = ctx.typeChecker.getTypeFromTypeNode(member);
-        props = ctx.typeChecker.getPropertiesOfType(type) as ts.Symbol[];
-      } catch {
-        return undefined;
-      }
-
-      for (const prop of props) {
-        if (!prop) continue;
-        if (!KNOWN_DISCRIMINANTS.includes(prop.name)) continue;
-        if (!discriminant) {
-          discriminant = prop.name;
-        } else if (discriminant !== prop.name) {
-          continue;
-        }
-
-        const declarations = prop.getDeclarations();
-        if (declarations && declarations.length > 0) {
-          try {
-            const propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, declarations[0]);
-            if (propType.isStringLiteral()) {
-              variants.push({ tag: propType.value, typeName: memberTypeName });
-            }
-          } catch {
-            continue;
-          }
-        }
-      }
-    } else if (ts.isTypeLiteralNode(member)) {
-      try {
-        const type = ctx.typeChecker.getTypeFromTypeNode(member);
-        props = ctx.typeChecker.getPropertiesOfType(type) as ts.Symbol[];
-      } catch {
-        return undefined;
-      }
-
-      for (const prop of props) {
-        if (!prop) continue;
-        if (!KNOWN_DISCRIMINANTS.includes(prop.name)) continue;
-        if (!discriminant) {
-          discriminant = prop.name;
-        } else if (discriminant !== prop.name) {
-          continue;
-        }
-
-        const declarations = prop.getDeclarations();
-        if (declarations && declarations.length > 0) {
-          try {
-            const propType = ctx.typeChecker.getTypeOfSymbolAtLocation(prop, declarations[0]);
-            if (propType.isStringLiteral()) {
-              const tag = propType.value;
-              variants.push({ tag, typeName: `${target.name.text}_${tag}` });
-            }
-          } catch {
-            continue;
-          }
-        }
-      }
-    } else {
-      return undefined;
-    }
-  }
-
-  // Every union member must contribute exactly one variant with a string-literal
-  // discriminant — a member without one (e.g. `kind: string`) would otherwise
-  // be silently dropped and the derived instance would mishandle its values.
-  if (discriminant && variants.length > 0 && variants.length === target.type.types.length) {
-    return { discriminant, variants };
-  }
-
-  return undefined;
+function aliasedUnionMembers(
+  ctx: MacroContext,
+  target: ts.TypeAliasDeclaration
+): UnionMember[] | undefined {
+  // The checker knows a declaration that another macro rebuilt as it was written.
+  const written = ts.getParseTreeNode(target, ts.isTypeAliasDeclaration);
+  if (!written || !ctx.typeChecker.getTypeAtLocation(written).isUnion()) return undefined;
+  return writtenUnionMembers(ctx.typeChecker, written.type);
 }
 
 // ============================================================================
@@ -2193,10 +2228,9 @@ function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
 /**
  * `methods` as the specialization registry may inline them at call sites:
  *
- * - Without those whose body calls a macro (`summon<Clone<Tree>>()` in a
- *   recursive instance). A method's source still holds the macro call that
- *   the transformer expands only in the instance's own file, so inlining it
- *   would copy an unexpanded call that throws at run time.
+ * - Without those whose body the transformer rewrites where it is written
+ *   (`summon<Clone<Tree>>()` in a recursive instance): see
+ *   {@link rewrittenSyntax}.
  * - Each with the symbols its free value and type names resolve to here
  *   (`methodInlineSymbols`, the instance's own file's module scope allowed),
  *   and without those that can't be inlined anywhere (a `this`-dependent
@@ -2221,7 +2255,7 @@ function inlineableMethods(
         : undefined;
     const method = name ? methods.get(name) : undefined;
     if (!name || !method) continue;
-    if (containsMacroCall(ctx.typeChecker, prop, inliningFailureReporter(ctx))) {
+    if (rewrittenSyntax(ctx, prop, inliningFailureReporter(ctx))) {
       methods.delete(name);
       continue;
     }
@@ -2232,7 +2266,7 @@ function inlineableMethods(
     // bound inside the body, by lib/ambient declarations, or by its own module.
     if (isSyntheticNode(fnNode) || !fnNode.parent) continue;
     const symbols = methodInlineSymbols(
-      ctx.typeChecker,
+      ctx,
       fnNode,
       fnNode.getSourceFile(),
       inliningFailureReporter(ctx)
@@ -2532,14 +2566,27 @@ export function summonInstanceExpression(
   if (derivationResult.expression) {
     // Deprecated (TS9009): summon will find instances only. The instance
     // belongs in a declaration, `derived<TC<T>>()`, which other files find.
-    warnDerivedInPlace(
-      ctx,
-      errorNode,
-      tcName,
-      typeName,
-      ts.isCallExpression(errorNode) && topLevelConstInitialized(errorNode) !== undefined
+    const derived = derivationResult.expression;
+    const isCall = ts.isCallExpression(errorNode);
+    const isInitializer = isCall && topLevelConstInitialized(errorNode) !== undefined;
+    const instanceType = (): ts.Type | undefined =>
+      isSyntheticNode(innerType) ? undefined : ctx.typeChecker.getTypeFromTypeNode(innerType);
+    warnDerivedInPlace(ctx, errorNode, tcName, typeName, isInitializer, () =>
+      isInitializer && isCall
+        ? summonToDerivedFix(ctx, errorNode, typeclass, instanceType())
+        : isSyntheticNode(typeArg)
+          ? undefined
+          : declareInstanceFix(
+              ctx,
+              errorNode,
+              typeArg,
+              typeclass,
+              instanceType(),
+              typeName,
+              derived
+            )
     );
-    return derivationResult.expression;
+    return derived;
   }
 
   // 3. No instance found — compile error with resolution trace
@@ -2550,7 +2597,8 @@ export function summonInstanceExpression(
   };
 
   const traceNotes = formatResolutionTrace(trace);
-  const helpMessage = generateHelpFromTrace(trace, tcName, typeName);
+  const remedy = missingInstancesRemedy(ctx, typeclass, derivationResult);
+  const helpMessage = remedy.help ?? generateHelpFromTrace(trace, tcName, typeName);
 
   const builder = ctx
     .diagnostic(TS9001)
@@ -2606,8 +2654,24 @@ export function summonInstanceExpression(
     builder.help(helpText);
   }
 
-  builder.emit();
+  builder.fix(remedy.fix).emit();
   return undefined;
+}
+
+/** How to supply the field instances a failed derivation lacked. */
+function missingInstancesRemedy(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  result: DerivationResult
+): { help?: string; fix?: DiagnosticFix } {
+  if (!result.failedFieldTypes?.length) return {};
+  const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
+  return missingInstancesFix(
+    ctx,
+    typeclass,
+    result.failedFieldTypes,
+    tryDeriveForFix(ctx, typeclass)
+  );
 }
 
 // ============================================================================
@@ -3085,6 +3149,11 @@ function derivedInstanceExpression(
     return expr;
   }
 
+  if (result.functionFields) {
+    reportFunctionFields(ctx, callExpr, tcName, typeText, result.functionFields);
+    return undefined;
+  }
+
   if (result.failedField) {
     const f = result.failedField;
     const builder = ctx
@@ -3102,9 +3171,11 @@ function derivedInstanceExpression(
     })) {
       builder.note(n);
     }
+    const remedy = missingInstancesRemedy(ctx, typeclass, result);
     builder
+      .fix(remedy.fix)
       .help(
-        `Put a ${tcName}<${f.type}> instance in scope here (declare one, or derived<${tcName}<${f.type}>>() ` +
+        `${remedy.help ? `${remedy.help}\n    Or: ` : ""}Put a ${tcName}<${f.type}> instance in scope here (declare one, or derived<${tcName}<${f.type}>>() ` +
           `when it can be derived), or write ${tcName}<${typeText}> by hand with /** @impl ${tcName}<${typeText}> */.`
       )
       .emit();
@@ -3430,6 +3501,40 @@ registerTypeclassMacros();
 // GenericDerivation expansion for @derive (shared by both transformers)
 // ============================================================================
 
+/** TS9101 for each field that holds a function, which `typeclass` can't work with. */
+function reportFunctionFields(
+  ctx: MacroContext,
+  at: ts.Node,
+  typeclass: string,
+  type: string,
+  fields: NonNullable<DerivationResult["functionFields"]>
+): void {
+  for (const f of fields) {
+    const field = f.variant ? `${f.variant}.${f.name}` : f.name;
+    const builder = ctx.diagnostic(TS9101).at(at);
+    builder.withArgs({ typeclass, type, field, fieldType: f.type });
+    for (const reason of new Set(f.passedOver)) builder.note(reason);
+    builder.emit();
+  }
+}
+
+/** TS9103 for a union whose members nothing tells apart. */
+export function reportUnionProblem(
+  ctx: MacroContext,
+  at: ts.Node,
+  typeclass: string,
+  type: string,
+  problem: string
+): void {
+  ctx
+    .diagnostic(TS9103)
+    .at(at)
+    .withArgs({ typeclass, type })
+    .note(problem)
+    .help(DISCRIMINANT_HELP)
+    .emit();
+}
+
 /**
  * Thrown by {@link tryExpandGenericDerive} when a GenericDerivation strategy
  * exists for the typeclass but could not build an instance. The message keeps
@@ -3440,7 +3545,13 @@ export class GenericDeriveError extends Error {
   constructor(
     readonly typeclass: string,
     readonly typeName: string,
-    readonly traceNotes: string[]
+    readonly traceNotes: string[],
+    /** How to supply the instances its fields lack, when that is known. */
+    readonly remedy: { help?: string; fix?: DiagnosticFix } = {},
+    /** The fields that hold a function, when they are why (TS9101). */
+    readonly functionFields?: DerivationResult["functionFields"],
+    /** Why nothing tells the union's members apart, when that is why (TS9103). */
+    readonly unionProblem?: string
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3462,12 +3573,21 @@ export function reportGenericDeriveFailure(
   error: unknown
 ): void {
   if (error instanceof GenericDeriveError) {
-    ctx
+    if (error.functionFields) {
+      reportFunctionFields(ctx, node, error.typeclass, error.typeName, error.functionFields);
+      return;
+    }
+    if (error.unionProblem) {
+      reportUnionProblem(ctx, node, error.typeclass, error.typeName, error.unionProblem);
+      return;
+    }
+    const builder = ctx
       .diagnostic(TS9106)
       .at(node)
       .withArgs({ typeclass: error.typeclass, type: error.typeName })
-      .note(error.traceNotes.join("\n"))
-      .emit();
+      .note(error.traceNotes.join("\n"));
+    if (error.remedy.help) builder.help(error.remedy.help);
+    builder.fix(error.remedy.fix).emit();
     return;
   }
   ctx.reportError(node, `GenericDerivation failed for ${deriveName}: ${error}`);
@@ -3526,7 +3646,15 @@ export function tryExpandGenericDerive(
       attempts: result.trace,
       finalResult: "failed",
     });
-    throw new GenericDeriveError(deriveName, typeName, notes);
+    const remedy = missingInstancesRemedy(ctx, typeclass, result);
+    throw new GenericDeriveError(
+      deriveName,
+      typeName,
+      notes,
+      remedy,
+      result.functionFields,
+      result.unionProblem
+    );
   }
 
   const uncap = deriveName.charAt(0).toLowerCase() + deriveName.slice(1);

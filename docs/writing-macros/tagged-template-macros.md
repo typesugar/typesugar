@@ -18,6 +18,7 @@ import * as ts from "typescript";
 globalRegistry.register(
   defineTaggedTemplateMacro({
     name: "myTag",
+    module: "my-macro-package", // only expand myTag imported from this package
     expand(ctx, node) {
       const template = node.template;
       // Handle the template...
@@ -34,8 +35,11 @@ export function myTag(strings: TemplateStringsArray, ...values: unknown[]): stri
 }
 ```
 
-Tag names are global: typesugar's own packages register `sql`, `regex`, `html`, `fmt`,
-`raw` and others, so pick a name that doesn't clash.
+Set `module` to your package name. Without it, the macro expands every tag with that name,
+whatever it was imported from. See
+[Macro identity](./index.md#macro-identity-module-and-export-name).
+
+To handle a member of the tag as well, such as `` myTag.member`...` `` or `` myTag["member"]`...` ``, set `memberTags: true` and read the member with `tagParts(node.tag)` from `@typesugar/core`. Without it, those are left as written.
 
 ## Template Structure
 

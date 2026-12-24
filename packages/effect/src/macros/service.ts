@@ -17,10 +17,11 @@
  * interface HttpClient {
  *   get(url: string): Effect.Effect<Response, HttpError>
  *   post(url: string, body: unknown): Effect.Effect<Response, HttpError>
+ *   readonly [HttpClient.ServiceKey]?: { readonly "my-app/src/http/HttpClient": true }
  * }
  *
- * export class HttpClientTag extends Context.Tag("HttpClient")<
- *   HttpClientTag,
+ * export class HttpClientTag extends Context.Tag("my-app/src/http/HttpClient")<
+ *   HttpClient,
  *   {
  *     readonly get: (url: string) => Effect.Effect<Response, HttpError>
  *     readonly post: (url: string, body: unknown) => Effect.Effect<Response, HttpError>
@@ -28,6 +29,7 @@
  * >() {}
  *
  * export namespace HttpClient {
+ *   export declare const ServiceKey: Context.TagTypeId
  *   export const Tag = HttpClientTag
  *   export const get = Effect.serviceFunctionEffect(HttpClientTag, (_) => _.get)
  *   export const post = Effect.serviceFunctionEffect(HttpClientTag, (_) => _.post)
@@ -38,7 +40,13 @@
  */
 
 import * as ts from "typescript";
-import { type AttributeMacro, type MacroContext, defineAttributeMacro } from "@typesugar/core";
+import {
+  type AttributeMacro,
+  type MacroContext,
+  cloneNodeDeep,
+  defineAttributeMacro,
+  isSyntheticNode,
+} from "@typesugar/core";
 import { registerSynthesizedTypeConstructor } from "@typesugar/std/macros";
 
 /**
@@ -146,8 +154,90 @@ function buildShapeType(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.T
 }
 
 /**
+ * The key Effect stores a service under: `<package>/<path in it>/<Name>`, such
+ * as `my-app/src/db/Database`. Effect tells services apart by this string
+ * alone, so it names the declaring module as well as the interface.
+ *
+ * It ends up in the emitted code, so it must not depend on where the project is
+ * checked out. The path starts at the nearest package.json with a name, or,
+ * when there is none, at the directory all of the program's own source files
+ * share.
+ */
+export function serviceTagKey(
+  fileName: string,
+  serviceName: string,
+  program: Pick<
+    ts.Program,
+    "getCurrentDirectory" | "getSourceFiles" | "isSourceFileFromExternalLibrary"
+  >
+): string {
+  const absolute = (f: string): string => {
+    const slashed = f.replace(/\\/g, "/");
+    if (/^([A-Za-z]:)?\//.test(slashed)) return slashed;
+    return `${program.getCurrentDirectory().replace(/\\/g, "/").replace(/\/$/, "")}/${slashed}`;
+  };
+  const file = absolute(fileName);
+  const pkg = nearestNamedPackage(file);
+  const root = pkg?.root ?? commonDirectory([file, ...ownSourceFiles(program).map(absolute)]);
+  const module = file
+    .slice(root.length)
+    .replace(/^([A-Za-z]:)?\//, "")
+    .replace(/\.[cm]?[jt]sx?$/, "");
+  return [...(pkg ? [pkg.name] : []), module, serviceName].join("/");
+}
+
+function ownSourceFiles(
+  program: Pick<ts.Program, "getSourceFiles" | "isSourceFileFromExternalLibrary">
+): string[] {
+  return program
+    .getSourceFiles()
+    .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf))
+    .map((sf) => sf.fileName);
+}
+
+const directoryOf = (file: string): string => file.slice(0, Math.max(file.lastIndexOf("/"), 0));
+
+/** The nearest package.json above `file` that has a name. */
+function nearestNamedPackage(file: string): { name: string; root: string } | undefined {
+  // `ts.sys` is undefined in a browser build of TypeScript (the playground).
+  const sys = ts.sys as ts.System | undefined;
+  if (typeof sys?.fileExists !== "function") return undefined;
+  for (let root = directoryOf(file); ; root = directoryOf(root)) {
+    const packageJson = `${root}/package.json`;
+    if (sys.fileExists(packageJson)) {
+      try {
+        const { name } = JSON.parse(sys.readFile(packageJson) ?? "{}") as { name?: unknown };
+        if (typeof name === "string" && name !== "") return { name, root };
+      } catch {
+        // An unreadable package.json names nothing; keep looking above it.
+      }
+    }
+    if (root === "") return undefined;
+  }
+}
+
+/**
+ * The deepest directory that contains every one of `files` (absolute, with
+ * `/`); empty when there is none, as with files on two drives.
+ */
+function commonDirectory(files: readonly string[]): string {
+  return files.map(directoryOf).reduce((common, dir) => {
+    while (common !== "" && dir !== common && !dir.startsWith(`${common}/`)) {
+      common = directoryOf(common);
+    }
+    return common;
+  });
+}
+
+/**
  * Generate the Context.Tag class declaration:
- * `export class XTag extends Context.Tag("X")<XTag, Shape>() {}`.
+ * `export class XTag extends Context.Tag("<key>")<X, Shape>() {}`, with the
+ * key from {@link serviceTagKey}. It identifies as the interface, not as
+ * itself, so an Effect that uses the service requires `X`, the name the source
+ * can write: `layer<X>(impl)` and `resolveLayer<X>()` are typed to provide it.
+ *
+ * A generic interface has one tag, whatever its type arguments: the tag class
+ * has no type parameters, so they are `any` in both places.
  * `Context` is referenced through `ctx.ensureImport`, so the file needn't
  * import it.
  */
@@ -162,14 +252,23 @@ function generateTagClass(
   const tagCall = factory.createCallExpression(
     factory.createPropertyAccessExpression(ctx.ensureImport("Context", "effect"), "Tag"),
     undefined,
-    [factory.createStringLiteral(serviceName)]
+    [factory.createStringLiteral(serviceTagKey(ctx.sourceFile.fileName, serviceName, ctx.program))]
   );
 
-  // Context.Tag("X")<XTag, Shape>()
+  const identifier = (): ts.TypeNode =>
+    factory.createTypeReferenceNode(
+      serviceName,
+      iface.typeParameters?.map(() => factory.createKeywordTypeNode(ts.SyntaxKind.AnyKeyword))
+    );
+
+  // Context.Tag("<key>")<X, Shape>()
   const extendsExpression = factory.createCallExpression(
     factory.createExpressionWithTypeArguments(tagCall, [
-      factory.createTypeReferenceNode(tagClassName),
-      buildShapeType(ctx, iface),
+      identifier(),
+      // The literal has only this declaration's members, and can't use its type parameters.
+      iface.typeParameters || iface.heritageClauses || isMerged(ctx, iface)
+        ? identifier()
+        : buildShapeType(ctx, iface),
     ]),
     undefined,
     []
@@ -188,6 +287,101 @@ function generateTagClass(
   );
 }
 
+/** Is the interface declared in more than one place? */
+function isMerged(ctx: MacroContext, iface: ts.InterfaceDeclaration): boolean {
+  if (isSyntheticNode(iface.name)) return false;
+  const symbol = ctx.typeChecker.getSymbolAtLocation(iface.name);
+  return (symbol?.declarations ?? []).filter(ts.isInterfaceDeclaration).length > 1;
+}
+
+/** The name, in a service's namespace, of the key of its marker member. */
+const SERVICE_KEY = "ServiceKey";
+
+/**
+ * The interface with an optional member that names the service:
+ * `readonly [X.ServiceKey]?: { readonly "<key>": true }`.
+ *
+ * An Effect that uses the service requires the interface, and TypeScript
+ * compares interfaces by their members. Without the marker, a layer for
+ * `Reader { read() }` would satisfy a program that also needs
+ * `Store { read(); write() }`. No value has the member, and an object without it
+ * still implements the interface.
+ *
+ * The key is effect's own unique symbol for tags, so that it is one key in all
+ * packages. It is in `keyof X`, and not in `keyof X & string`. An interface
+ * that extends another service has the markers of both, or it couldn't extend it.
+ */
+function markInterface(ctx: MacroContext, iface: ts.InterfaceDeclaration): ts.InterfaceDeclaration {
+  const factory = ctx.factory;
+  const readonly = () => [factory.createModifier(ts.SyntaxKind.ReadonlyKeyword)];
+  const key = () =>
+    factory.createComputedPropertyName(
+      factory.createPropertyAccessExpression(factory.createIdentifier(iface.name.text), SERVICE_KEY)
+    );
+  const own = factory.createTypeLiteralNode([
+    factory.createPropertySignature(
+      readonly(),
+      factory.createStringLiteral(
+        serviceTagKey(ctx.sourceFile.fileName, iface.name.text, ctx.program)
+      ),
+      undefined,
+      factory.createLiteralTypeNode(factory.createTrue())
+    ),
+  ]);
+  const bases = (iface.heritageClauses ?? []).flatMap((clause) => clause.types);
+  const marker = factory.createPropertySignature(
+    readonly(),
+    key(),
+    factory.createToken(ts.SyntaxKind.QuestionToken),
+    bases.length === 0
+      ? own
+      : factory.createIntersectionTypeNode([
+          own,
+          ...bases.map((base) => markerOf(factory, key, base)),
+        ])
+  );
+  return factory.updateInterfaceDeclaration(
+    iface,
+    iface.modifiers,
+    iface.name,
+    iface.typeParameters,
+    iface.heritageClauses,
+    [...iface.members, marker]
+  );
+}
+
+/**
+ * The marker of `base`, which the interface extends, whatever `base` is made of
+ * (a service, `Omit<Database, "close">`, an interface that extends one); `unknown`
+ * when it has none: `Base extends { readonly [X.ServiceKey]?: infer Key } ? Key & {} : unknown`.
+ * Left to the checker of the expanded code, where the services have their
+ * markers.
+ */
+function markerOf(
+  factory: ts.NodeFactory,
+  key: () => ts.ComputedPropertyName,
+  base: ts.ExpressionWithTypeArguments
+): ts.TypeNode {
+  return factory.createParenthesizedType(
+    factory.createConditionalTypeNode(
+      cloneNodeDeep(base),
+      factory.createTypeLiteralNode([
+        factory.createPropertySignature(
+          [factory.createModifier(ts.SyntaxKind.ReadonlyKeyword)],
+          key(),
+          factory.createToken(ts.SyntaxKind.QuestionToken),
+          factory.createInferTypeNode(factory.createTypeParameterDeclaration(undefined, "Key"))
+        ),
+      ]),
+      factory.createIntersectionTypeNode([
+        factory.createTypeReferenceNode("Key"),
+        factory.createTypeLiteralNode([]),
+      ]),
+      factory.createKeywordTypeNode(ts.SyntaxKind.UnknownKeyword)
+    )
+  );
+}
+
 /**
  * Generate accessor functions namespace.
  */
@@ -198,6 +392,28 @@ function generateAccessorNamespace(
 ): ts.ModuleDeclaration {
   const factory = ctx.factory;
   const statements: ts.Statement[] = [];
+
+  // The key of the interface's marker member (markInterface): a type only.
+  statements.push(
+    factory.createVariableStatement(
+      [
+        factory.createModifier(ts.SyntaxKind.ExportKeyword),
+        factory.createModifier(ts.SyntaxKind.DeclareKeyword),
+      ],
+      factory.createVariableDeclarationList(
+        [
+          factory.createVariableDeclaration(
+            SERVICE_KEY,
+            undefined,
+            factory.createTypeReferenceNode(
+              factory.createQualifiedName(ctx.ensureImport("Context", "effect"), "TagTypeId")
+            )
+          ),
+        ],
+        ts.NodeFlags.Const
+      )
+    )
+  );
 
   // Generate const accessor for the Tag
   statements.push(
@@ -323,8 +539,8 @@ export const serviceAttribute: AttributeMacro = defineAttributeMacro({
     // Generate outputs
     const outputs: ts.Node[] = [];
 
-    // 1. Keep the original interface (unchanged)
-    outputs.push(target);
+    // 1. Keep the original interface, with a member that names the service
+    outputs.push(markInterface(ctx, target));
 
     // 2. Generate the Context.Tag class
     outputs.push(generateTagClass(ctx, target, serviceName));

@@ -204,3 +204,29 @@ describe("binary codec error handling", () => {
     expect(() => codec.decode("not bytes" as any)).toThrow("Uint8Array");
   });
 });
+
+describe("lossy and boundary values", () => {
+  const single = (type: FieldLayout["type"], size: number) =>
+    createBinaryCodec<{ v: any }>(
+      defineSchema("One", { version: 1, format: "binary", fields: [{ name: "v", type: "x" }] }),
+      [{ name: "v", offset: 0, size, type }]
+    );
+
+  it("rounds to float32 precision", () => {
+    const codec = single("float32", 4);
+    expect(codec.decode(codec.encode({ v: 1.0000001 })).v).toBe(Math.fround(1.0000001));
+  });
+
+  it("keeps a leading byte-order mark in a string", () => {
+    const codec = single("string", 12);
+    expect(codec.decode(codec.encode({ v: "\ufeffab" })).v).toBe("\ufeffab");
+  });
+
+  it("rejects every truncation of a record", () => {
+    const codec = single("float64", 8);
+    const bytes = codec.encode({ v: 1 }) as Uint8Array;
+    for (let length = 0; length < bytes.length; length++) {
+      expect(() => codec.decode(bytes.subarray(0, length))).toThrow(/truncated|bad magic bytes/);
+    }
+  });
+});

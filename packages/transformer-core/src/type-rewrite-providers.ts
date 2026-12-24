@@ -27,29 +27,33 @@
 import * as ts from "typescript";
 import * as path from "path";
 import {
+  OPAQUE_IDENTITY_TAG,
   ResolutionScopeTracker,
   getModuleExportSymbols,
   isInOptedOutScope,
   isJSDocTagAtLineStart,
+  onlyValueOf,
   registerTypeRewriteProvider,
   scanImportsForScope,
+  typeInTag,
+  valueAccessorOf,
   type ConstructorRewrite,
   type TypeRewriteDeclaration,
   type TypeRewriteEntry,
   type TypeRewriteProvider,
+  isProjectSource,
 } from "@typesugar/core";
-import { deriveAdtTypeRewrite, deriveOpaqueInterfaceRewrite } from "@typesugar/macros";
+import {
+  deriveAdtTypeRewrite,
+  deriveOpaqueInterfaceRewrite,
+  opaqueTagType,
+} from "@typesugar/macros";
 import { jsDocTagMacroName } from "./macro-helpers.js";
 import { packageOf, packageSpecifierResolvingTo } from "./module-specifier.js";
 
 // ---------------------------------------------------------------------------
 // Project sources: @opaque interfaces and @adt type aliases
 // ---------------------------------------------------------------------------
-
-/** A source file the macros would run on: not a `.d.ts`, not an external library. */
-function isProjectSource(sourceFile: ts.SourceFile, program: ts.Program): boolean {
-  return !sourceFile.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sourceFile);
-}
 
 /** Opt-out scopes per file, built once per program. */
 const scopesByProgram = new WeakMap<ts.Program, WeakMap<ts.SourceFile, ResolutionScopeTracker>>();
@@ -96,23 +100,21 @@ const sourceOpaqueProvider: TypeRewriteProvider = {
   name: "@opaque (source)",
   fallback: true,
   mayDeclareIn: (sourceFile, program) =>
-    isProjectSource(sourceFile, program) && sourceFile.text.includes("@opaque"),
+    isProjectSource(program, sourceFile) && sourceFile.text.includes("@opaque"),
   derive(declaration, program) {
     if (!ts.isInterfaceDeclaration(declaration)) return undefined;
     if (!macroWouldRun(declaration, "opaque", program)) return undefined;
-    return deriveOpaqueInterfaceRewrite(
-      declaration,
-      declaration.getSourceFile(),
-      program.getTypeChecker()
-    );
+    return deriveOpaqueInterfaceRewrite(declaration, declaration.getSourceFile(), program);
   },
+  representation: (declaration, program) =>
+    macroWouldRun(declaration, "opaque", program) ? opaqueTagType(declaration) : undefined,
 };
 
 const adtProvider: TypeRewriteProvider = {
   name: "@adt",
   fallback: true,
   mayDeclareIn: (sourceFile, program) =>
-    isProjectSource(sourceFile, program) && sourceFile.text.includes("@adt"),
+    isProjectSource(program, sourceFile) && sourceFile.text.includes("@adt"),
   derive(declaration, program) {
     if (!ts.isTypeAliasDeclaration(declaration)) return undefined;
     if (!macroWouldRun(declaration, "adt", program)) return undefined;
@@ -130,13 +132,13 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
   mayDeclareIn: (sourceFile) => sourceFile.isDeclarationFile && sourceFile.text.includes("@opaque"),
   derive(declaration, program) {
     const dtsFile = declaration.getSourceFile();
-    const underlying = extractOpaqueTagFromNode(declaration, dtsFile.getFullText());
+    const underlying = dtsOpaqueTagType(declaration);
     if (!underlying) return undefined;
     // Where the consumer imports the companion functions from. A .d.ts no
-    // project file reaches through a package specifier (a local `types.d.ts`)
-    // has no such module, so it makes no rewrite.
+    // project file reaches through a package specifier (one its package's
+    // `exports` leaves out, a local `types.d.ts`) has no such module: its
+    // methods can't be rewritten, so uses of them are reported (TS9228).
     const sourceModule = packageSpecifierFor(program, dtsFile);
-    if (!sourceModule) return undefined;
     const checker = program.getTypeChecker();
     const typeSymbol = checker.getSymbolAtLocation(declaration.name);
     if (!typeSymbol) return undefined;
@@ -146,25 +148,34 @@ const dtsOpaqueProvider: TypeRewriteProvider = {
       typeSymbol,
       dtsFile,
       sourceModule,
-      checker
+      program
     );
   },
+  representation: dtsOpaqueTagType,
 };
+
+/** The type the `@opaque` tag of a declaration in a `.d.ts` names. */
+function dtsOpaqueTagType(declaration: TypeRewriteDeclaration): string | undefined {
+  const comment = leadingTag(declaration, "opaque");
+  return comment && (typeInTag(comment)?.text ?? comment);
+}
 
 /**
  * The entry for an `@opaque` type in a `.d.ts`: methods are the exported
  * functions whose first parameter is the type, constructors the PascalCase
- * functions returning it, constants the PascalCase constants of type
- * `T<never>` (`None: Option<never>`). "Is the type" is symbol identity.
+ * functions that return it and are marked `@opaque-identity`, and constants the
+ * PascalCase ones whose type allows one value (`None:
+ * Option<never>`). "Is the type" is symbol identity.
  */
 function deriveDtsOpaqueRewrite(
   declaration: TypeRewriteDeclaration,
   underlying: string,
   typeSymbol: ts.Symbol,
   dtsFile: ts.SourceFile,
-  sourceModule: string,
-  checker: ts.TypeChecker
+  sourceModule: string | undefined,
+  program: ts.Program
 ): TypeRewriteEntry {
+  const checker = program.getTypeChecker();
   // "Is the type" by symbol identity: a type reference is resolved through
   // the checker to its declaration (`Option<never>` for a `type Option<A> =
   // A | null` collapses to `null`, so the reference, not the type, is what
@@ -193,34 +204,58 @@ function deriveDtsOpaqueRewrite(
   // EXPORTED names, which is what a consumer imports.
   const methods = new Map<string, string>();
   const constructors = new Map<string, ConstructorRewrite>();
-  for (const [name, symbol] of getModuleExportSymbols(checker, dtsFile)) {
+  const exported = sourceModule === undefined ? [] : getModuleExportSymbols(checker, dtsFile);
+  for (const [name, symbol] of exported) {
     const declarations = symbol.declarations ?? [];
     const fn = declarations.find(ts.isFunctionDeclaration);
     if (fn) {
       if (isOpaque(fn.parameters[0]?.type)) {
         methods.set(name, name);
-      } else if (isPascalCase(name) && isOpaque(fn.type) && fn.parameters.length > 0) {
+      } else if (
+        isPascalCase(name) &&
+        isOpaque(fn.type) &&
+        // No body to read, and no signature says what a function does: its
+        // author has to, on every overload. Without it the call stays.
+        declarations
+          .filter(ts.isFunctionDeclaration)
+          .every((d) => leadingTag(d, OPAQUE_IDENTITY_TAG) !== undefined)
+      ) {
         constructors.set(name, { kind: "identity" });
       }
       continue;
     }
     const variable = declarations.find(ts.isVariableDeclaration);
     if (variable && isPascalCase(name)) {
-      if (!variable.type || !isOpaque(variable.type) || !isPayloadFree(variable.type)) continue;
-      constructors.set(name, {
-        kind: "constant",
-        value: inferConstantValue(underlying) ?? "null",
-      });
+      // Its value isn't in the .d.ts: erased only when its type allows one
+      // (`None: Option<never>`). `Marathon: Km` stays a reference.
+      const value = onlyValueOf(variable, declaration, underlying, program);
+      if (value !== undefined) constructors.set(name, { kind: "constant", value });
     }
+  }
+
+  // `value`, where it reads the representation (`m.value` → `m`), as in the source.
+  const value = ts.isInterfaceDeclaration(declaration)
+    ? valueAccessorOf(declaration, underlying, program)
+    : undefined;
+  if (value?.problem === "unknown") {
+    // The library's author would see an error; a consumer can only be told.
+    console.warn(
+      `[typesugar] can't tell what 'value' of the @opaque type '${declaration.name.text}' ` +
+        `(${dtsFile.fileName}) reads: TypeScript finds no type for its tag, '${underlying}'. ` +
+        `Reads of it give the representation.`
+    );
   }
 
   return {
     typeName: declaration.name.text,
     underlyingTypeText: underlying,
-    sourceModule,
+    // With no module to import from, there is nothing that would be imported.
+    sourceModule: sourceModule ?? dtsFile.fileName,
     declarationFile: dtsFile.fileName,
     methods: methods.size > 0 ? methods : undefined,
     constructors: constructors.size > 0 ? constructors : undefined,
+    accessors:
+      value?.reads === "representation" ? new Map([["value", { kind: "identity" }]]) : undefined,
     // Consumers rewrite; the library's own compiled code is not ours to touch.
     transparent: false,
   };
@@ -232,18 +267,6 @@ function typeIsOpaqueType(type: ts.Type, typeSymbol: ts.Symbol): boolean {
   return type.isUnion() && type.types.some((t) => typeIsOpaqueType(t, typeSymbol));
 }
 
-/**
- * A genuine nullary/zero-cost constructor (`None: Option<never>`) carries no
- * payload: its type arguments are all `never` (or it has none). A constant
- * that names a real payload type (`Do: Option<{}>`) is a regular value and
- * must NOT be erased to `null`.
- */
-function isPayloadFree(typeNode: ts.TypeNode): boolean {
-  if (!ts.isTypeReferenceNode(typeNode)) return false;
-  const args = typeNode.typeArguments;
-  return !args || args.every((arg) => arg.kind === ts.SyntaxKind.NeverKeyword);
-}
-
 function isPascalCase(name: string): boolean {
   if (name.length === 0) return false;
   if (name[0] !== name[0].toUpperCase() || name[0] === name[0].toLowerCase()) return false;
@@ -251,29 +274,27 @@ function isPascalCase(name: string): boolean {
   return !/^[A-Z][A-Z0-9_]*$/.test(name);
 }
 
-/** What a nullary constructor erases to: `null` for `T | null`, `undefined` for `T | undefined`. */
-function inferConstantValue(underlying: string): string | undefined {
-  if (underlying.includes("| null")) return "null";
-  if (underlying.includes("| undefined")) return "undefined";
-  return undefined;
-}
-
-/** The `@opaque` tag's value from a node's leading JSDoc (a `.d.ts` keeps it as a comment). */
-function extractOpaqueTagFromNode(node: ts.Node, fullText: string): string | undefined {
-  const commentRanges = ts.getLeadingCommentRanges(fullText, node.getFullStart());
-  if (!commentRanges) return undefined;
-
-  for (const range of commentRanges) {
-    if (range.kind !== ts.SyntaxKind.MultiLineCommentTrivia) continue;
-    const comment = fullText.slice(range.pos, range.end);
-    // Only a tag that starts a comment line: "an @opaque type" in prose is not one.
-    const match =
-      /^[ \t]*(?:\/\*\*)?[ \t]*\*?[ \t]*@opaque\s+(.+?)(?:\s*\*\/|\s*\n\s*\*\s*@|\s*$)/m.exec(
-        comment
-      );
-    if (match) {
-      return match[1].trim().replace(/\s*\*\s*$/, "");
-    }
+/**
+ * The text of the tag `@name` in the JSDoc before `node`, a declaration in a
+ * `.d.ts`; undefined without one. TypeScript may not parse the JSDoc of a
+ * program's files (`jsDocParsingMode`), so the comment is parsed here, by the
+ * same parser the source's tags are read with.
+ */
+function leadingTag(node: ts.Node, name: string): string | undefined {
+  const { text } = node.getSourceFile();
+  for (const range of ts.getLeadingCommentRanges(text, node.getFullStart()) ?? []) {
+    const comment = text.slice(range.pos, range.end);
+    if (!comment.startsWith("/**") || !comment.includes(`@${name}`)) continue;
+    const parsed = ts.createSourceFile(
+      "tag.ts",
+      `${comment}\nlet x;`,
+      ts.ScriptTarget.Latest,
+      true
+    );
+    const tag = ts
+      .getJSDocTags(parsed.statements[0]!)
+      .find((t) => t.tagName.text === name && isJSDocTagAtLineStart(t));
+    if (tag) return ts.getTextOfJSDocComment(tag.comment)?.trim() ?? "";
   }
   return undefined;
 }
@@ -386,7 +407,7 @@ function collectPackageImports(program: ts.Program): PackageImport[] {
   const out: PackageImport[] = [];
   const checker = program.getTypeChecker();
   for (const sourceFile of program.getSourceFiles()) {
-    if (!isProjectSource(sourceFile, program)) continue;
+    if (!isProjectSource(program, sourceFile)) continue;
     for (const stmt of sourceFile.statements) {
       if (!ts.isImportDeclaration(stmt) && !ts.isExportDeclaration(stmt)) continue;
       const spec = stmt.moduleSpecifier;

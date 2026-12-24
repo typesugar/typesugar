@@ -29,7 +29,12 @@
 
 import * as ts from "typescript";
 import { defineExpressionMacro, defineAttributeMacro, globalRegistry } from "@typesugar/core";
-import { MacroContext, AttributeTarget, isSyntheticNode } from "@typesugar/core";
+import {
+  MacroContext,
+  AttributeTarget,
+  isComputedReadonly,
+  isSyntheticNode,
+} from "@typesugar/core";
 
 const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
 const dummySource = ts.createSourceFile("__dummy__.ts", "", ts.ScriptTarget.Latest);
@@ -121,83 +126,96 @@ export const reflectAttribute = defineAttributeMacro({
     target: ts.Declaration,
     _args: readonly ts.Expression[]
   ): ts.Node | ts.Node[] {
-    // Extract type information directly from the type checker. What a
-    // checker failure left out is said in one warning (CLAUDE.md: a caught
-    // checker failure that degrades leaves a visible trace).
-    const failures: string[] = [];
-    let firstError: unknown;
-    const typeInfo = extractTypeInfo(ctx, target, (what, error) => {
-      if (failures.length === 0) firstError = error;
-      failures.push(what);
-    });
-    if (failures.length > 0) {
-      const name = (target as { name?: ts.Node }).name;
-      ctx.reportWarning(
-        target,
-        `@reflect on '${name && ts.isIdentifier(name) ? name.text : "<anonymous>"}' left out ` +
-          `${failures.join(", ")}: the type checker failed (${firstError}).`
-      );
+    if (
+      !ts.isInterfaceDeclaration(target) &&
+      !ts.isClassDeclaration(target) &&
+      !ts.isTypeAliasDeclaration(target)
+    ) {
+      return target;
     }
+    const name = target.name?.text ?? "Anonymous";
+    const failures = new ReflectFailures();
+    const type = failures.attempt("every field and method", () =>
+      ctx.typeChecker.getTypeAtLocation(target)
+    );
+    const info: TypeInfo = {
+      ...(type
+        ? buildTypeInfo(ctx.typeChecker, type, name, target, failures)
+        : { name, kind: declaredKind(target), fields: [], methods: [] }),
+      typeParameters: target.typeParameters?.map((tp) => tp.name.text) ?? [],
+    };
+    failures.report(ctx, target, `@reflect on '${name}'`);
 
-    if (typeInfo) {
-      // Generate metadata as an exported const alongside the original declaration.
-      // INTENTIONALLY UNHYGIENIC: The meta variable name is part of the public reflect API.
-      // Users may reference this name directly (e.g., `__User_meta__`).
-      const metaName = `__${typeInfo.name}_meta__`;
-      const metaDecl = generateTypeInfoDeclaration(ctx, metaName, typeInfo);
-
-      return [target, metaDecl];
-    }
-
-    return target;
+    // INTENTIONALLY UNHYGIENIC: The meta variable name is part of the public reflect API.
+    // Users may reference this name directly (e.g., `__User_meta__`).
+    const factory = ctx.factory;
+    const metaDecl = factory.createVariableStatement(
+      [factory.createModifier(ts.SyntaxKind.ExportKeyword)],
+      factory.createVariableDeclarationList(
+        [
+          factory.createVariableDeclaration(
+            `__${name}_meta__`,
+            undefined,
+            undefined,
+            typeInfoLiteral(factory, info)
+          ),
+        ],
+        ts.NodeFlags.Const
+      )
+    );
+    return [target, metaDecl];
   },
 });
 
 /**
- * Extract type information from a declaration
- */
-/**
- * The display type of a field: the checker's type of the property, except
- * that an optional property of a non-generic declaration shows its DECLARED
- * type (`age?: number` is "number", with `optional: true` beside it), not
- * the `number | undefined` the checker gives it under strictNullChecks. Taken
- * from the checker either way (the declared type is `getTypeFromTypeNode` on
- * the annotation), never from the annotation's text. In a generic
- * declaration (`value?: T`) the declared type is the type parameter, so the
- * instantiated type is shown, undefined included.
+ * The display type of a field: the checker's type of the property. An optional
+ * one is shown without the `undefined` its `?` adds (`age?: number` is
+ * "number", with `optional: true` beside it), but with one its annotation has.
  */
 function fieldTypeString(checker: ts.TypeChecker, prop: ts.Symbol, location: ts.Node): string {
   const decl = prop.getDeclarations()?.[0];
-  const optionalAnnotation =
-    prop.flags & ts.SymbolFlags.Optional &&
+  const type = checker.getTypeOfSymbolAtLocation(prop, decl ?? location);
+  if (!(prop.flags & ts.SymbolFlags.Optional)) return typeText(checker, type);
+  const annotation =
     decl &&
     (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) &&
-    decl.type &&
     !isSyntheticNode(decl)
       ? decl.type
       : undefined;
-  if (optionalAnnotation && !insideGenericDeclaration(optionalAnnotation)) {
-    return checker.typeToString(checker.getTypeFromTypeNode(optionalAnnotation));
+  if (annotation) {
+    const declared = checker.getTypeFromTypeNode(annotation);
+    // A mapped or combined type's field keeps the declaration of the type it
+    // comes from, whose annotation then has another type.
+    if (sameApartFromUndefined(declared, type)) return typeText(checker, declared);
   }
-  return optionalTypeString(
-    checker,
-    checker.getTypeOfSymbolAtLocation(prop, decl ?? location),
-    optionalAnnotation
-  );
+  // Without a value declaration the field is computed, and the annotation isn't its own.
+  const own = prop.valueDeclaration ? annotation : undefined;
+  return optionalTypeString(checker, type, !!own && declaresUndefined(checker, own));
+}
+
+function isUndefined(type: ts.Type): boolean {
+  return (type.flags & ts.TypeFlags.Undefined) !== 0;
+}
+
+function definedMembers(type: ts.Type): ts.Type[] {
+  return (type.isUnion() ? type.types : [type]).filter((t) => !isUndefined(t));
+}
+
+function sameApartFromUndefined(a: ts.Type, b: ts.Type): boolean {
+  const members = new Set(definedMembers(a));
+  const others = definedMembers(b);
+  return others.length === members.size && others.every((t) => members.has(t));
+}
+
+function declaresUndefined(checker: ts.TypeChecker, annotation: ts.TypeNode): boolean {
+  const declared = checker.getTypeFromTypeNode(annotation);
+  return isUndefined(declared) || (declared.isUnion() && declared.types.some(isUndefined));
 }
 
 /**
- * The type of an optional member (a field, a method's parameter) as the
- * checker has it where it is instantiated (`label?: T` of `Box<number>`:
- * `number | undefined` under strict), without the `undefined` its
- * optionality adds: removed from the union whatever else is in it
- * (`Box<boolean>`'s is `undefined | false | true`, review 9), unless the
- * annotation has an `undefined` of its own (`maybe?: T | undefined`). For a
- * member that isn't optional (`annotation` undefined), the type as the checker
- * prints it. An annotation outside a generic declaration is read directly
- * instead (see {@link fieldTypeString}); this is for one written in terms of
- * type parameters, which `getTypeFromTypeNode` would not instantiate (review
- * 8: `set(v?: T)` reported "T").
+ * The type of an optional member (a field, a method's parameter) as the checker
+ * has it where it is instantiated (`label?: T` of `Box<number>`: `number |
+ * undefined` under strict), without the `undefined` unless `keepUndefined`.
  *
  * The rest of the union is printed from the checker's own type node for it
  * (`typeToTypeNode`, its `undefined` member left out), so it reads as
@@ -206,16 +224,12 @@ function fieldTypeString(checker: ts.TypeChecker, prop: ts.Symbol, location: ts.
 function optionalTypeString(
   checker: ts.TypeChecker,
   instantiated: ts.Type,
-  annotation: ts.TypeNode | undefined
+  keepUndefined: boolean
 ): string {
-  if (annotation && instantiated.isUnion()) {
-    const isUndefined = (t: ts.Type) => (t.flags & ts.TypeFlags.Undefined) !== 0;
-    const declared = checker.getTypeFromTypeNode(annotation);
-    const declaresUndefined =
-      isUndefined(declared) || (declared.isUnion() && declared.types.some(isUndefined));
-    const rest = instantiated.types.filter((t) => !isUndefined(t));
-    if (!declaresUndefined && rest.length === 1) return checker.typeToString(rest[0]);
-    if (!declaresUndefined && rest.length > 1) {
+  if (!keepUndefined && instantiated.isUnion()) {
+    const rest = definedMembers(instantiated);
+    if (rest.length === 1) return typeText(checker, rest[0]);
+    if (rest.length > 1) {
       const node = checker.typeToTypeNode(instantiated, undefined, TYPE_STRING_FLAGS);
       if (node && ts.isUnionTypeNode(node)) {
         const kept = node.types.filter((t) => t.kind !== ts.SyntaxKind.UndefinedKeyword);
@@ -226,12 +240,23 @@ function optionalTypeString(
       }
     }
   }
-  return checker.typeToString(instantiated);
+  return typeText(checker, instantiated);
 }
 
-/** The node builder flags `typeToString` uses by default (it prints on one line, untruncated here). */
+/** `type` as the checker prints it, however long: metadata with "... 28 more ..." in it is no use. */
+function typeText(checker: ts.TypeChecker, type: ts.Type): string {
+  return checker.typeToString(type, undefined, TYPE_TEXT_FLAGS);
+}
+
+const TYPE_TEXT_FLAGS =
+  ts.TypeFormatFlags.AllowUniqueESSymbolType |
+  ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope |
+  ts.TypeFormatFlags.NoTruncation;
+
+/** The node builder flags that make `typeToTypeNode` agree with {@link typeText}. */
 const TYPE_STRING_FLAGS =
   ts.NodeBuilderFlags.IgnoreErrors |
+  ts.NodeBuilderFlags.NoTruncation |
   ts.NodeBuilderFlags.AllowUniqueESSymbolType |
   ts.NodeBuilderFlags.UseAliasDefinedOutsideCurrentScope;
 const typePrinter = ts.createPrinter({ removeComments: true });
@@ -247,339 +272,281 @@ function insideGenericDeclaration(node: ts.Node): boolean {
   return false;
 }
 
-/** Told what a checker failure left out of a `@reflect` type's metadata (`what`). */
-type ReflectFailure = (what: string, error: unknown) => void;
+/**
+ * What checker failures left out of a type's metadata. A checker failure that
+ * degrades the result must leave a visible trace: one warning per expansion,
+ * naming everything left out.
+ */
+class ReflectFailures {
+  private readonly omitted: string[] = [];
+  private firstError: unknown;
 
-function extractTypeInfo(
-  ctx: MacroContext,
-  node: ts.Declaration,
-  onFailure: ReflectFailure
-): TypeInfo | null {
-  if (ts.isInterfaceDeclaration(node)) {
-    return extractInterfaceInfo(ctx, node, onFailure);
-  }
-
-  if (ts.isClassDeclaration(node)) {
-    return extractClassInfo(ctx, node, onFailure);
-  }
-
-  if (ts.isTypeAliasDeclaration(node)) {
-    return extractTypeAliasInfo(ctx, node, onFailure);
-  }
-
-  return null;
-}
-
-function extractInterfaceInfo(
-  ctx: MacroContext,
-  node: ts.InterfaceDeclaration,
-  onFailure: ReflectFailure
-): TypeInfo {
-  let type: ts.Type;
-  let properties: ts.Symbol[];
-  try {
-    type = ctx.typeChecker.getTypeAtLocation(node);
-    properties = ctx.typeChecker.getPropertiesOfType(type);
-  } catch (error) {
-    onFailure("every field", error);
-    return {
-      name: node.name.text,
-      kind: "interface",
-      fields: [],
-      typeParameters: [],
-      extends: [],
-    };
-  }
-
-  const fields: FieldInfo[] = properties.map((prop) => {
-    const decls = prop.getDeclarations();
-    const decl = decls?.[0];
-    let propTypeStr = "unknown";
+  /** `run()`, or undefined with `what` recorded as left out when it throws. */
+  attempt<T>(what: string, run: () => T): T | undefined {
     try {
-      propTypeStr = fieldTypeString(ctx.typeChecker, prop, node);
+      return run();
     } catch (error) {
-      onFailure(`the type of '${prop.name}' (shown as "unknown")`, error);
-    }
-
-    return {
-      name: prop.name,
-      type: propTypeStr,
-      optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
-      readonly:
-        decl && (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl))
-          ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
-          : false,
-    };
-  });
-
-  const typeParameters = node.typeParameters?.map((tp) => tp.name.text) ?? [];
-  const extendsTypes =
-    node.heritageClauses
-      ?.filter((hc) => hc.token === ts.SyntaxKind.ExtendsKeyword)
-      .flatMap((hc) =>
-        hc.types.map((t) =>
-          ts.isIdentifier(t.expression) ? t.expression.text : safeGetText(t.expression)
-        )
-      ) ?? [];
-
-  return {
-    name: node.name.text,
-    kind: "interface",
-    fields,
-    typeParameters,
-    extends: extendsTypes,
-  };
-}
-
-function extractClassInfo(
-  ctx: MacroContext,
-  node: ts.ClassDeclaration,
-  onFailure: ReflectFailure
-): TypeInfo {
-  let type: ts.Type;
-  let properties: ts.Symbol[];
-  try {
-    type = ctx.typeChecker.getTypeAtLocation(node);
-    properties = ctx.typeChecker.getPropertiesOfType(type);
-  } catch (error) {
-    onFailure("every field and method", error);
-    return {
-      name: node.name?.text ?? "Anonymous",
-      kind: "class",
-      fields: [],
-      methods: [],
-      typeParameters: [],
-    };
-  }
-
-  const fields: FieldInfo[] = [];
-  const methods: MethodInfo[] = [];
-
-  for (const prop of properties) {
-    const decls = prop.getDeclarations();
-    const decl = decls?.[0];
-    let typeStr = "unknown";
-    // A method's metadata is read from its declaration, not this type.
-    const isMethodDecl = decl !== undefined && ts.isMethodDeclaration(decl);
-    try {
-      typeStr = fieldTypeString(ctx.typeChecker, prop, node);
-    } catch (error) {
-      if (!isMethodDecl) onFailure(`the type of '${prop.name}' (shown as "unknown")`, error);
-    }
-
-    // Check if it's a method
-    if (decl && ts.isMethodDeclaration(decl)) {
-      const params: ParameterInfo[] = decl.parameters.map((p) => ({
-        name: ts.isIdentifier(p.name) ? p.name.text : "param",
-        type: p.type ? safeGetText(p.type) : "unknown",
-        optional: !!p.questionToken,
-        defaultValue: p.initializer ? safeGetText(p.initializer) : undefined,
-      }));
-
-      methods.push({
-        name: prop.name,
-        parameters: params,
-        returnType: decl.type ? safeGetText(decl.type) : "void",
-        isAsync: !!decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword),
-        isStatic: !!decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword),
-      });
-    } else {
-      fields.push({
-        name: prop.name,
-        type: typeStr,
-        optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
-        readonly:
-          decl && ts.isPropertyDeclaration(decl)
-            ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
-            : false,
-      });
+      if (this.omitted.length === 0) this.firstError = error;
+      this.omitted.push(what);
+      return undefined;
     }
   }
 
-  const typeParameters = node.typeParameters?.map((tp) => tp.name.text) ?? [];
-
-  return {
-    name: node.name?.text ?? "Anonymous",
-    kind: "class",
-    fields,
-    methods,
-    typeParameters,
-  };
-}
-
-function extractTypeAliasInfo(
-  ctx: MacroContext,
-  node: ts.TypeAliasDeclaration,
-  onFailure: ReflectFailure
-): TypeInfo {
-  let type: ts.Type;
-  let typeString: string;
-  try {
-    type = ctx.typeChecker.getTypeAtLocation(node);
-    typeString = ctx.typeChecker.typeToString(type);
-  } catch (error) {
-    onFailure("every field", error);
-    return {
-      name: node.name.text,
-      kind: "type",
-      fields: [],
-      typeParameters: node.typeParameters?.map((tp) => tp.name.text) ?? [],
-    };
+  report(ctx: MacroContext, node: ts.Node, subject: string): void {
+    if (this.omitted.length === 0) return;
+    ctx.reportWarning(
+      node,
+      `${subject} left out ${this.omitted.join(", ")}: the type checker failed (${this.firstError}).`
+    );
   }
-
-  // For object types, extract fields
-  if (type.isClassOrInterface() || type.flags & ts.TypeFlags.Object) {
-    let properties: ts.Symbol[];
-    try {
-      properties = ctx.typeChecker.getPropertiesOfType(type);
-    } catch (error) {
-      onFailure("every field", error);
-      properties = [];
-    }
-    const fields: FieldInfo[] = properties.map((prop) => {
-      let propTypeStr = "unknown";
-      try {
-        propTypeStr = fieldTypeString(ctx.typeChecker, prop, node);
-      } catch (error) {
-        onFailure(`the type of '${prop.name}' (shown as "unknown")`, error);
-      }
-      return {
-        name: prop.name,
-        type: propTypeStr,
-        optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
-        readonly: false,
-      };
-    });
-
-    return {
-      name: node.name.text,
-      kind: "type",
-      fields,
-      typeParameters: node.typeParameters?.map((tp) => tp.name.text) ?? [],
-    };
-  }
-
-  // Union type
-  if (type.isUnion()) {
-    const variants = (type as ts.UnionType).types.map((t) => ctx.typeChecker.typeToString(t));
-    return {
-      name: node.name.text,
-      kind: "union",
-      variants,
-      typeParameters: node.typeParameters?.map((tp) => tp.name.text) ?? [],
-    };
-  }
-
-  // Intersection type
-  if (type.isIntersection()) {
-    return {
-      name: node.name.text,
-      kind: "intersection",
-      typeParameters: node.typeParameters?.map((tp) => tp.name.text) ?? [],
-    };
-  }
-
-  return {
-    name: node.name.text,
-    kind: "type",
-  };
 }
 
 /**
- * Generate a TypeInfo declaration
+ * The metadata of `type` that `typeInfo<T>()` and `@reflect` emit. Every type
+ * in it is the checker's, seen from `location`.
  */
-function generateTypeInfoDeclaration(
-  ctx: MacroContext,
+function buildTypeInfo(
+  checker: ts.TypeChecker,
+  type: ts.Type,
   name: string,
-  info: TypeInfo
-): ts.Statement {
-  const factory = ctx.factory;
-
-  const fieldsArray =
-    info.fields?.map((f) =>
-      factory.createObjectLiteralExpression(
-        [
-          factory.createPropertyAssignment("name", factory.createStringLiteral(f.name)),
-          factory.createPropertyAssignment("type", factory.createStringLiteral(f.type)),
-          factory.createPropertyAssignment(
-            "optional",
-            f.optional ? factory.createTrue() : factory.createFalse()
-          ),
-          factory.createPropertyAssignment(
-            "readonly",
-            f.readonly ? factory.createTrue() : factory.createFalse()
-          ),
-        ],
-        true
-      )
-    ) ?? [];
-
-  const methodsArray =
-    info.methods?.map((m) =>
-      factory.createObjectLiteralExpression(
-        [
-          factory.createPropertyAssignment("name", factory.createStringLiteral(m.name)),
-          factory.createPropertyAssignment("returnType", factory.createStringLiteral(m.returnType)),
-          factory.createPropertyAssignment(
-            "isAsync",
-            m.isAsync ? factory.createTrue() : factory.createFalse()
-          ),
-          factory.createPropertyAssignment(
-            "isStatic",
-            m.isStatic ? factory.createTrue() : factory.createFalse()
-          ),
-          factory.createPropertyAssignment(
-            "parameters",
-            factory.createArrayLiteralExpression(
-              m.parameters.map((p) =>
-                factory.createObjectLiteralExpression(
-                  [
-                    factory.createPropertyAssignment("name", factory.createStringLiteral(p.name)),
-                    factory.createPropertyAssignment("type", factory.createStringLiteral(p.type)),
-                    factory.createPropertyAssignment(
-                      "optional",
-                      p.optional ? factory.createTrue() : factory.createFalse()
-                    ),
-                  ],
-                  true
-                )
-              )
-            )
-          ),
-        ],
-        true
-      )
-    ) ?? [];
-
-  const infoObj = factory.createObjectLiteralExpression(
-    [
-      factory.createPropertyAssignment("name", factory.createStringLiteral(info.name)),
-      factory.createPropertyAssignment("kind", factory.createStringLiteral(info.kind)),
-      factory.createPropertyAssignment(
-        "fields",
-        factory.createArrayLiteralExpression(fieldsArray, true)
-      ),
-      factory.createPropertyAssignment(
-        "methods",
-        factory.createArrayLiteralExpression(methodsArray, true)
-      ),
-      factory.createPropertyAssignment(
-        "typeParameters",
-        factory.createArrayLiteralExpression(
-          (info.typeParameters ?? []).map((tp) => factory.createStringLiteral(tp))
-        )
+  location: ts.Node,
+  failures: ReflectFailures
+): TypeInfo {
+  const kind =
+    failures.attempt('its kind (shown as "type")', () => kindOf(checker, type)) ?? "type";
+  const { fields, methods } = splitMembers(checker, type, location, failures);
+  const extended = kind === "interface" || kind === "class" ? heritageNames(type) : [];
+  const statics =
+    kind === "class"
+      ? (failures.attempt("every static method", () => staticMethods(checker, type)) ?? [])
+      : [];
+  const variants = type.isUnion()
+    ? (failures.attempt("every variant", () => variantNames(checker, type)) ?? [])
+    : [];
+  return {
+    name,
+    kind,
+    fields: fields.map((prop) => ({
+      name: prop.name,
+      type:
+        failures.attempt(`the type of '${prop.name}' (shown as "unknown")`, () =>
+          fieldTypeString(checker, prop, location)
+        ) ?? "unknown",
+      optional: (prop.flags & ts.SymbolFlags.Optional) !== 0,
+      readonly: isReadonly(prop),
+    })),
+    methods: [
+      ...methods,
+      ...statics.flatMap(
+        (prop) =>
+          failures.attempt(`method '${prop.name}'`, () => methodInfo(checker, prop, location)) ?? []
       ),
     ],
-    true
-  );
+    ...(extended.length > 0 ? { extends: extended } : {}),
+    ...(kind === "union" ? { variants } : {}),
+  };
+}
 
-  return factory.createVariableStatement(
-    [factory.createModifier(ts.SyntaxKind.ExportKeyword)],
-    factory.createVariableDeclarationList(
-      [factory.createVariableDeclaration(name, undefined, undefined, infoObj)],
-      ts.NodeFlags.Const
-    )
+/** The fields of `type`, and its methods with the signatures they have from `location`. */
+function splitMembers(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  location: ts.Node,
+  failures: ReflectFailures
+): { fields: ts.Symbol[]; methods: MethodInfo[] } {
+  const fields: ts.Symbol[] = [];
+  const methods: MethodInfo[] = [];
+  const members =
+    failures.attempt("every field and method", () => publicMembers(checker, type)) ?? [];
+  for (const prop of members) {
+    if (!isDeclaredAsMethod(prop)) {
+      fields.push(prop);
+      continue;
+    }
+    failures.attempt(`method '${prop.name}'`, () => {
+      // `{ [K in keyof Repo]: boolean }` keeps the declaration of Repo's
+      // methods for members that can't be called.
+      const method = methodInfo(checker, prop, location);
+      if (method) methods.push(method);
+      else fields.push(prop);
+    });
+  }
+  return { fields, methods };
+}
+
+const PRIMITIVE_FLAGS =
+  ts.TypeFlags.StringLike |
+  ts.TypeFlags.NumberLike |
+  ts.TypeFlags.BooleanLike |
+  ts.TypeFlags.BigIntLike |
+  ts.TypeFlags.ESSymbolLike |
+  ts.TypeFlags.EnumLike |
+  ts.TypeFlags.Null |
+  ts.TypeFlags.Undefined |
+  ts.TypeFlags.Void;
+
+/** The kind the syntax of a declaration gives it, when its type can't be read. */
+function declaredKind(target: ts.Declaration): TypeInfo["kind"] {
+  if (ts.isInterfaceDeclaration(target)) return "interface";
+  return ts.isClassDeclaration(target) ? "class" : "type";
+}
+
+function kindOf(checker: ts.TypeChecker, type: ts.Type): TypeInfo["kind"] {
+  // Before unions: `boolean` and an enum are unions of their values.
+  if (type.flags & ts.TypeFlags.EnumLike) return "enum";
+  if (type.flags & PRIMITIVE_FLAGS) return "primitive";
+  if (type.isUnion()) return "union";
+  if (type.isIntersection()) return "intersection";
+  if (checker.isTupleType(type)) return "tuple";
+  if (checker.isArrayType(type)) return "array";
+  // An instantiated generic (`Box<number>`) refers to its declared type. A
+  // class's constructor (`typeof Box`) has the same symbol but is neither.
+  const declared = (type as ts.TypeReference).target ?? type;
+  if (declared.isClassOrInterface()) return declared.isClass() ? "class" : "interface";
+  if (type.getCallSignatures().length > 0 && checker.getPropertiesOfType(type).length === 0) {
+    return "function";
+  }
+  return "type";
+}
+
+/**
+ * The members `value.name` can read on any value of `type`. A primitive's,
+ * array's or tuple's own (`length`, `map`) are the standard library's, so it
+ * counts as having none.
+ */
+function publicMembers(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] {
+  const own = ownMemberNames(checker, type);
+  return checker
+    .getPropertiesOfType(type)
+    .filter((prop) => own.has(prop.escapedName) && isPublicNamed(prop));
+}
+
+function ownMemberNames(checker: ts.TypeChecker, type: ts.Type): Set<ts.__String> {
+  if (type.isIntersection()) {
+    return new Set(type.types.flatMap((t) => [...ownMemberNames(checker, t)]));
+  }
+  if (type.isUnion()) {
+    const members = type.types.map((t) => ({
+      names: ownMemberNames(checker, t),
+      // `{ [key: string]: X }` has every name.
+      keys: checker.getIndexInfosOfType(t).map((info) => info.keyType),
+    }));
+    const named = members.flatMap(({ names }) => [...names]);
+    return new Set(
+      named.filter((name) =>
+        members.every(
+          ({ names, keys }) => names.has(name) || keys.some((key) => isKey(checker, name, key))
+        )
+      )
+    );
+  }
+  if (type.flags & PRIMITIVE_FLAGS || checker.isArrayType(type) || checker.isTupleType(type)) {
+    return new Set();
+  }
+  // A type parameter, `keyof T` or `T[K]` has the members of what it extends.
+  if (type.flags & ts.TypeFlags.Instantiable) {
+    const constraint = checker.getBaseConstraintOfType(type);
+    return constraint && constraint !== type ? ownMemberNames(checker, constraint) : new Set();
+  }
+  return new Set(checker.getPropertiesOfType(type).map((prop) => prop.escapedName));
+}
+
+/**
+ * Is the field readonly, as the checker has it? Its declaration alone doesn't
+ * say: a mapped, intersected, spread or `as const` type's field has the
+ * modifiers the checker computed.
+ */
+function isReadonly(prop: ts.Symbol): boolean {
+  if (isComputedReadonly(prop)) return true;
+  if (prop.flags & ts.SymbolFlags.EnumMember) return true;
+  if (prop.flags & ts.SymbolFlags.Accessor) return !(prop.flags & ts.SymbolFlags.SetAccessor);
+  // Without a value declaration the field is computed, and the flag has said no.
+  const declaration = prop.valueDeclaration;
+  if (!declaration) return false;
+  // An exported `const` of a namespace.
+  if (prop.flags & ts.SymbolFlags.Variable) {
+    return !!(ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Constant);
+  }
+  return !!(ts.getCombinedModifierFlags(declaration) & ts.ModifierFlags.Readonly);
+}
+
+/** Is the property name one of an index signature's keys? */
+function isKey(checker: ts.TypeChecker, escaped: ts.__String, key: ts.Type): boolean {
+  const name = ts.unescapeLeadingUnderscores(escaped);
+  // A number signature covers the names numbers have.
+  if (key.flags & ts.TypeFlags.Number) return String(Number(name)) === name;
+  return checker.isTypeAssignableTo(checker.getStringLiteralType(name), key);
+}
+
+/** Can code outside the type name this member with a string? */
+function isPublicNamed(prop: ts.Symbol): boolean {
+  // The checker names a member keyed by a symbol `__@...` and a `#name` member
+  // `__#...`. A string key that starts with `__` is escaped with a third `_`.
+  const key = prop.escapedName as string;
+  if (key.startsWith("__@") || key.startsWith("__#")) return false;
+  return !hasModifier(prop, ts.ModifierFlags.Private | ts.ModifierFlags.Protected);
+}
+
+/** Does a declaration of `prop` have one of the modifiers in `flags`? */
+function hasModifier(prop: ts.Symbol, flags: ts.ModifierFlags): boolean {
+  return (prop.getDeclarations() ?? []).some((d) => (ts.getCombinedModifierFlags(d) & flags) !== 0);
+}
+
+/** The static methods written in `type`'s class or the classes it extends. */
+function staticMethods(checker: ts.TypeChecker, type: ts.Type): ts.Symbol[] {
+  const constructorSymbol = type.getSymbol();
+  if (!constructorSymbol) return [];
+  return checker
+    .getPropertiesOfType(checker.getTypeOfSymbol(constructorSymbol))
+    .filter((prop) => prop.getDeclarations()?.some(ts.isMethodDeclaration) && isPublicNamed(prop));
+}
+
+/** The types an interface or class declares it extends, as written, without type arguments. */
+function heritageNames(type: ts.Type): string[] {
+  const names = (type.getSymbol()?.getDeclarations() ?? []).flatMap((decl) =>
+    ts.isInterfaceDeclaration(decl) || ts.isClassLike(decl)
+      ? (decl.heritageClauses ?? [])
+          .filter((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)
+          .flatMap((clause) => clause.types.map((t) => safeGetText(t.expression)))
+      : []
   );
+  return [...new Set(names)];
+}
+
+/** The members of a union as the checker prints them: a whole enum, or `boolean`, as one. */
+function variantNames(checker: ts.TypeChecker, type: ts.UnionType): string[] {
+  const members = new Set(type.types);
+  const variants = new Set<ts.Type>();
+  for (const member of type.types) {
+    const base = checker.getBaseTypeOfLiteralType(member);
+    const isWhole =
+      variants.has(base) || (base.isUnion() && base.types.every((t) => members.has(t)));
+    variants.add(isWhole ? base : member);
+  }
+  return [...variants].map((variant) => typeText(checker, variant));
+}
+
+/** The object literal both macros emit. */
+function typeInfoLiteral(factory: ts.NodeFactory, info: TypeInfo): ts.ObjectLiteralExpression {
+  const value = (v: unknown): ts.Expression => {
+    if (typeof v === "string") return factory.createStringLiteral(v);
+    if (typeof v === "boolean") return v ? factory.createTrue() : factory.createFalse();
+    if (Array.isArray(v)) {
+      return factory.createArrayLiteralExpression(
+        v.map(value),
+        v.some((e) => typeof e === "object")
+      );
+    }
+    return object(v as object);
+  };
+  const object = (v: object): ts.ObjectLiteralExpression =>
+    factory.createObjectLiteralExpression(
+      Object.entries(v).map(([key, member]) =>
+        factory.createPropertyAssignment(key, value(member))
+      ),
+      true
+    );
+  return object(info);
 }
 
 // ============================================================================
@@ -597,8 +564,6 @@ export const typeInfoMacro = defineExpressionMacro({
     callExpr: ts.CallExpression,
     _args: readonly ts.Expression[]
   ): ts.Expression {
-    const factory = ctx.factory;
-
     // Get the type argument
     const typeArgs = callExpr.typeArguments;
     if (!typeArgs || typeArgs.length !== 1) {
@@ -608,94 +573,14 @@ export const typeInfoMacro = defineExpressionMacro({
 
     const typeArg = typeArgs[0];
     const type = ctx.typeChecker.getTypeFromTypeNode(typeArg);
-    const typeName = ctx.typeChecker.typeToString(type);
+    const typeName = typeText(ctx.typeChecker, type);
 
-    // Always extract type info directly from the type checker.
-    // This avoids cross-file mutable state and works reliably
-    // regardless of file processing order or incremental builds.
-    const properties = ctx.typeChecker.getPropertiesOfType(type);
-
-    // Determine the kind
-    let kind = "type";
-    const symbol = type.getSymbol();
-    if (symbol) {
-      const decls = symbol.getDeclarations();
-      if (decls && decls.length > 0) {
-        const decl = decls[0];
-        if (ts.isInterfaceDeclaration(decl)) kind = "interface";
-        else if (ts.isClassDeclaration(decl)) kind = "class";
-        else if (ts.isEnumDeclaration(decl)) kind = "enum";
-      }
-    }
-
-    // A method (a class's method declaration, an interface's method
-    // signature) is reported in `methods`, with the signature the checker
-    // gives it, not as a field — as the `@reflect` class metadata does. A
-    // function-valued property (`onDone: () => void`) stays a field.
-    const isMethod = isMethodSymbol;
-    const unreadable: string[] = [];
-    const methodsArray = properties.filter(isMethod).flatMap((prop) => {
-      const info = methodInfoFromChecker(ctx.typeChecker, prop, callExpr, unreadable);
-      return info ? [methodInfoLiteral(factory, info)] : [];
-    });
-    // CLAUDE.md: a caught checker failure that degrades leaves a visible
-    // trace — one line per expansion, naming every method left out.
-    if (unreadable.length > 0) {
-      ctx.reportWarning(
-        callExpr,
-        `typeInfo<${typeName}>() left out ${unreadable.length === 1 ? "method" : "methods"} ` +
-          `${unreadable.map((n) => `'${n}'`).join(", ")}: the type checker failed on ` +
-          `${unreadable.length === 1 ? "its signature" : "their signatures"}.`
-      );
-    }
-
-    const fieldsArray = properties
-      .filter((prop) => !isMethod(prop))
-      .map((prop) => {
-        const decls = prop.getDeclarations();
-        const decl = decls?.[0];
-        const isReadonly =
-          decl && (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl))
-            ? (decl.modifiers?.some((m) => m.kind === ts.SyntaxKind.ReadonlyKeyword) ?? false)
-            : false;
-
-        return factory.createObjectLiteralExpression(
-          [
-            factory.createPropertyAssignment("name", factory.createStringLiteral(prop.name)),
-            factory.createPropertyAssignment(
-              "type",
-              factory.createStringLiteral(fieldTypeString(ctx.typeChecker, prop, callExpr))
-            ),
-            factory.createPropertyAssignment(
-              "optional",
-              (prop.flags & ts.SymbolFlags.Optional) !== 0
-                ? factory.createTrue()
-                : factory.createFalse()
-            ),
-            factory.createPropertyAssignment(
-              "readonly",
-              isReadonly ? factory.createTrue() : factory.createFalse()
-            ),
-          ],
-          true
-        );
-      });
-
-    return factory.createObjectLiteralExpression(
-      [
-        factory.createPropertyAssignment("name", factory.createStringLiteral(typeName)),
-        factory.createPropertyAssignment("kind", factory.createStringLiteral(kind)),
-        factory.createPropertyAssignment(
-          "fields",
-          factory.createArrayLiteralExpression(fieldsArray, true)
-        ),
-        factory.createPropertyAssignment(
-          "methods",
-          factory.createArrayLiteralExpression(methodsArray, true)
-        ),
-      ],
-      true
-    );
+    // Read from the type checker on every expansion: no state shared between
+    // files, so the order they are transformed in doesn't matter.
+    const failures = new ReflectFailures();
+    const info = buildTypeInfo(ctx.typeChecker, type, typeName, callExpr, failures);
+    failures.report(ctx, callExpr, `typeInfo<${typeName}>()`);
+    return typeInfoLiteral(ctx.factory, info);
   },
 });
 
@@ -703,108 +588,61 @@ export const typeInfoMacro = defineExpressionMacro({
  * A method's `MethodInfo` from the checker: its (first) call signature as
  * seen from `location` — parameter and return types as the checker prints
  * them, a parameter optional when the checker says so (`?` or a default).
- * Undefined when the checker can't give a signature (reported as nothing,
- * as `fieldTypeString` reports "unknown").
+ * Undefined for a member that can't be called.
  */
-function methodInfoFromChecker(
+function methodInfo(
   checker: ts.TypeChecker,
   prop: ts.Symbol,
-  location: ts.Node,
-  /** Collects the name of a method the checker failed on (the caller warns). */
-  failed: string[]
+  location: ts.Node
 ): MethodInfo | undefined {
-  try {
-    const signature = checker
-      .getTypeOfSymbolAtLocation(prop, location)
-      .getNonNullableType()
-      .getCallSignatures()[0];
-    if (!signature) return undefined;
-    const decl = (prop.getDeclarations() ?? []).find(
-      (d): d is ts.MethodDeclaration | ts.MethodSignature =>
-        ts.isMethodDeclaration(d) || ts.isMethodSignature(d)
-    );
-    return {
-      name: prop.name,
-      parameters: signature.getParameters().map((param) => {
-        const paramDecl = param.valueDeclaration;
-        const optional =
-          !!paramDecl && ts.isParameter(paramDecl) && checker.isOptionalParameter(paramDecl);
-        // Like a field's (`fieldTypeString`): an optional parameter shows its
-        // declared type (`retries?: number` is "number", optional beside it),
-        // through the checker, not the annotation's text; one written in a
-        // generic declaration is read from the instantiated signature
-        // (`set(v?: T)` of `Box<number>` is "number", not "T" — review 8).
-        const annotation =
-          optional && paramDecl && ts.isParameter(paramDecl) && !isSyntheticNode(paramDecl)
-            ? paramDecl.type
-            : undefined;
-        const type =
-          annotation && !insideGenericDeclaration(annotation)
-            ? checker.typeToString(checker.getTypeFromTypeNode(annotation))
-            : optionalTypeString(
-                checker,
-                checker.getTypeOfSymbolAtLocation(param, location),
-                annotation
-              );
-        return { name: param.name, type, optional };
-      }),
-      returnType: checker.typeToString(signature.getReturnType()),
-      isAsync: !!decl?.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword),
-      isStatic: false, // a property of the instance type
-    };
-  } catch {
-    failed.push(prop.name);
-    return undefined;
-  }
+  const signature = checker
+    .getTypeOfSymbolAtLocation(prop, location)
+    .getNonNullableType()
+    .getCallSignatures()[0];
+  if (!signature) return undefined;
+  const predicate = checker.getTypePredicateOfSignature(signature);
+  return {
+    name: prop.name,
+    parameters: signature.getParameters().map((param) => {
+      const paramDecl = param.valueDeclaration;
+      const optional =
+        !!paramDecl && ts.isParameter(paramDecl) && checker.isOptionalParameter(paramDecl);
+      // Like a field's (`fieldTypeString`): an optional parameter shows its
+      // declared type (`retries?: number` is "number", optional beside it),
+      // through the checker, not the annotation's text; one written in a
+      // generic declaration is read from the instantiated signature
+      // (`set(v?: T)` of `Box<number>` is "number", not "T").
+      const annotation =
+        optional && paramDecl && ts.isParameter(paramDecl) && !isSyntheticNode(paramDecl)
+          ? paramDecl.type
+          : undefined;
+      const instantiated = checker.getTypeOfSymbolAtLocation(param, location);
+      const type =
+        annotation && !insideGenericDeclaration(annotation)
+          ? typeText(checker, checker.getTypeFromTypeNode(annotation))
+          : optionalTypeString(
+              checker,
+              instantiated,
+              !annotation || declaresUndefined(checker, annotation)
+            );
+      return { name: param.name, type, optional };
+    }),
+    returnType: predicate
+      ? checker.typePredicateToString(predicate, undefined, TYPE_TEXT_FLAGS)
+      : typeText(checker, signature.getReturnType()),
+    isAsync: hasModifier(prop, ts.ModifierFlags.Async),
+    isStatic: hasModifier(prop, ts.ModifierFlags.Static),
+  };
 }
 
 /**
- * Is `prop` a method — a class's method declaration or an interface's method
+ * Is `prop` written as a method — a class's method declaration or an interface's method
  * signature — rather than a field? (A function-valued property, `onDone: ()
- * => void`, is a field.) Shared by `typeInfo<T>()` (its `methods` vs
- * `fields`) and `fieldNames<T>()`, so the two list the same fields.
+ * => void`, is a field.)
  */
-function isMethodSymbol(prop: ts.Symbol): boolean {
+function isDeclaredAsMethod(prop: ts.Symbol): boolean {
   return (prop.getDeclarations() ?? []).some(
     (d) => ts.isMethodDeclaration(d) || ts.isMethodSignature(d)
-  );
-}
-
-/** The object literal `typeInfo<T>()` emits for one method. */
-function methodInfoLiteral(factory: ts.NodeFactory, m: MethodInfo): ts.ObjectLiteralExpression {
-  return factory.createObjectLiteralExpression(
-    [
-      factory.createPropertyAssignment("name", factory.createStringLiteral(m.name)),
-      factory.createPropertyAssignment(
-        "parameters",
-        factory.createArrayLiteralExpression(
-          m.parameters.map((p) =>
-            factory.createObjectLiteralExpression(
-              [
-                factory.createPropertyAssignment("name", factory.createStringLiteral(p.name)),
-                factory.createPropertyAssignment("type", factory.createStringLiteral(p.type)),
-                factory.createPropertyAssignment(
-                  "optional",
-                  p.optional ? factory.createTrue() : factory.createFalse()
-                ),
-              ],
-              false
-            )
-          ),
-          true
-        )
-      ),
-      factory.createPropertyAssignment("returnType", factory.createStringLiteral(m.returnType)),
-      factory.createPropertyAssignment(
-        "isAsync",
-        m.isAsync ? factory.createTrue() : factory.createFalse()
-      ),
-      factory.createPropertyAssignment(
-        "isStatic",
-        m.isStatic ? factory.createTrue() : factory.createFalse()
-      ),
-    ],
-    true
   );
 }
 
@@ -832,14 +670,13 @@ export const fieldNamesMacro = defineExpressionMacro({
     }
 
     const type = ctx.typeChecker.getTypeFromTypeNode(typeArgs[0]);
-    // The fields `typeInfo<T>().fields` lists: methods are left out (review
-    // 8: `fieldNames<Box<number>>()` listed `set` and `get` too).
-    const properties = ctx.typeChecker
-      .getPropertiesOfType(type)
-      .filter((prop) => !isMethodSymbol(prop));
+    // The fields `typeInfo<T>().fields` lists.
+    const failures = new ReflectFailures();
+    const { fields } = splitMembers(ctx.typeChecker, type, callExpr, failures);
+    failures.report(ctx, callExpr, "fieldNames<T>()");
 
     return factory.createArrayLiteralExpression(
-      properties.map((prop) => factory.createStringLiteral(prop.name))
+      fields.map((prop) => factory.createStringLiteral(prop.name))
     );
   },
 });
@@ -890,16 +727,6 @@ export const validatorMacro = defineExpressionMacro({
     // undefined`) is checked as a whole, below. The object path would demand
     // `typeof value === "object"` and then check T's apparent members
     // (toString, valueOf, ...), so it rejected every value T allows.
-    const PRIMITIVE_FLAGS =
-      ts.TypeFlags.StringLike |
-      ts.TypeFlags.NumberLike |
-      ts.TypeFlags.BooleanLike |
-      ts.TypeFlags.BigIntLike |
-      ts.TypeFlags.ESSymbolLike |
-      ts.TypeFlags.EnumLike |
-      ts.TypeFlags.Null |
-      ts.TypeFlags.Undefined |
-      ts.TypeFlags.Void;
     const topIsPrimitive = (type.isUnion() ? type.types : [type]).every(
       (m) => (m.flags & PRIMITIVE_FLAGS) !== 0
     );

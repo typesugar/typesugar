@@ -60,18 +60,11 @@
     "dimensional-analysis"
   ],
   "dependencies": {
-    "@typesugar/core": "workspace:*"
+    "@typesugar/core": "workspace:*",
+    "typescript": "workspace:@typesugar/typescript@*"
   },
   "devDependencies": {
     "vitest": "^3.0.0"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.9.0 <7.0.0"
-  },
-  "peerDependenciesMeta": {
-    "typescript": {
-      "optional": true
-    }
   },
   "files": [
     "dist",
