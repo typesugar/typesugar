@@ -21,7 +21,7 @@ import {
   parseTypeInstantiation,
   splitTopLevelTypeArgs,
   getOrCreateWeak,
-  globalRegistry,
+  deriveMacroAt,
   isJSDocTagAtLineStart,
   deriveNamesOf,
   isSyntheticNode,
@@ -1070,7 +1070,11 @@ function deriveCompanionInstances(
     if (inDeclarationFile) {
       const member = typeSymbol.exports?.get(ts.escapeLeadingUnderscores(tc));
       if (!member || !(member.flags & ts.SymbolFlags.Value)) continue;
-    } else if (!typeclass || !hasGenericDerivation(typeclass) || globalRegistry.getDerive(tc)) {
+    } else if (
+      !typeclass ||
+      !hasGenericDerivation(typeclass) ||
+      deriveMacroAt(typeChecker, tc, decl)
+    ) {
       // Only a derivation strategy for that declaration (not for a name)
       // builds the `Type.TC` companion; a derive macro of the name runs first.
       continue;

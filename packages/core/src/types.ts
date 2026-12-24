@@ -223,10 +223,10 @@ export interface MacroContext {
 
   /**
    * What `label` means in this file: the label macro the file's imports bind
-   * it to, and the label's own name (`let` for `doLet:` after
-   * `import { let as doLet }`); undefined when the file does not import that
+   * it to, and the label's own name (`seq` for `doSeq:` after
+   * `import { seq as doSeq }`); undefined when the file does not import that
    * label (PEP-066 §6). A macro that tells labels apart (a nested `par:`
-   * inside `let:`, `requires:` vs `ensures:`) asks this instead of comparing
+   * inside `seq:`, `requires:` vs `ensures:`) asks this instead of comparing
    * label text, so renamed imports work.
    */
   labelBinding(label: string): import("./label-scope.js").LabelBinding | undefined;
@@ -285,28 +285,34 @@ export interface MacroDefinitionBase {
   description?: string;
 
   /**
-   * The module specifier that exports this macro's placeholder function.
-   * When set, the macro is only activated when the user imports the
-   * placeholder from this module (or from a barrel that re-exports it).
+   * The module specifier that exports this macro's placeholder function. The
+   * macro is only activated when the user imports the placeholder from this
+   * module (or from a barrel that re-exports it).
    *
    * Examples: "typesugar", "typesugar/units"
    *
-   * When undefined, the macro is activated by name alone (legacy behavior).
-   *
    * Together with {@link exportName} this is the macro's registry identity:
    * macros from different modules may share a `name` and coexist, and the
-   * module the user's import resolves to picks which one expands. Without a
-   * `module`, the bare name is the identity, so only one module-less macro
-   * per name and kind can be registered.
+   * module the user's import resolves to picks which one expands. The
+   * registry refuses a macro without one (TS9707).
    */
-  module?: string;
+  module: string;
 
   /**
    * The exported name of the placeholder in the source module.
    * Defaults to `name` if not specified.
-   * Useful when the macro name differs from the export name.
+   * Useful when the macro name differs from the export name. On a derive macro
+   * it also says that there is such an export: a `@derive(Name)` tag then needs
+   * `Name` or that export imported, and not only something from the package.
    */
   exportName?: string;
+
+  /**
+   * This macro is a retired name of another one, which its package exports
+   * under the name given here (`includeText` is `includeStr`). Using it is a
+   * warning (TS9232), and its fix renames it throughout the file.
+   */
+  renamedTo?: string;
 
   /**
    * The `"use no typesugar <feature>"` opt-out that also turns this macro off,
@@ -461,12 +467,6 @@ export interface AttributeMacro extends MacroDefinitionBase {
   checkMember?(ctx: MacroContext, member: ts.Node): void;
 
   /**
-   * `"decorator"`: the macro has no JSDoc tag. A tag of its name is then
-   * documentation, such as `/** @invariant the balance is never negative *\/`.
-   */
-  form?: "decorator";
-
-  /**
    * Run `expand` for a JSDoc tag on a class member, a constructor too. Off by
    * default: a macro that takes a `const` or a function may not know what to
    * do with a member.
@@ -487,6 +487,20 @@ export interface AttributeMacro extends MacroDefinitionBase {
    * macro that takes no other expression in its decorator either.
    */
   tagArgumentsAdvice?: string;
+
+  /**
+   * How the macro is written:
+   *
+   * - `"tag"`: as a JSDoc tag. Its decorator still works, with a warning
+   *   (TS9232) whose fix writes the tag.
+   * - `"decorator"`: as a decorator only. A tag of its name is documentation,
+   *   such as `/** @invariant the balance is never negative *\/`.
+   * - `"retired"`: as neither. `expand` says what to write instead.
+   *
+   * By default as either. A decorator then gets the warning only where
+   * TypeScript allows none, such as an interface or a function.
+   */
+  form?: "tag" | "decorator" | "retired";
 }
 
 export type AttributeTarget =
@@ -629,15 +643,25 @@ export interface TaggedTemplateMacroDef extends MacroDefinitionBase {
   validate?(ctx: MacroContext, node: ts.TaggedTemplateExpression): boolean;
 }
 
-/** Labeled block macro - transforms labeled statement blocks (e.g., `let: { ... } yield: { ... }`) */
-export interface LabeledBlockMacro extends MacroDefinitionBase {
+/** Labeled block macro - transforms labeled statement blocks (e.g., `seq: { ... } yield: { ... }`) */
+export interface LabeledBlockMacro extends Omit<MacroDefinitionBase, "module"> {
   kind: "labeled-block";
 
+  /** Stands in for {@link syntaxModule}: a label is imported, and not the macro. */
+  module?: string;
+
   /**
-   * The label(s) that start this macro block (e.g., "let" for `let: { ... }`).
+   * The label(s) that start this macro block (e.g., "seq" for `seq: { ... }`).
    * Can be a single string or an array of aliases (e.g., ["let", "seq"]).
    */
   label: string | string[];
+
+  /**
+   * Labels of this macro that are retired, each with the one to write in its
+   * place (`{ let: "seq" }`). Using one is a warning (TS9232), and its fix
+   * renames it throughout the file.
+   */
+  retiredLabels?: Readonly<Record<string, string>>;
 
   /**
    * Optional continuation labels that follow the main block.
@@ -648,7 +672,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
 
   /**
    * The statement the label must be attached to for the macro to apply:
-   * `"block"` (the default, `let: { ... }`) or `"switch"` (`match: switch
+   * `"block"` (the default, `seq: { ... }`) or `"switch"` (`match: switch
    * (x) { ... }`). A label on any other statement is an ordinary JavaScript
    * label and is never a dispatch candidate (`all: for (...)` must not be
    * hijacked).
@@ -658,7 +682,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
   /**
    * Whether the expansion produces a value (vs. a side-effecting block).
    *
-   * Comprehensions like `let:/yield:`, `par:/yield:` evaluate to a value
+   * Comprehensions like `seq:/yield:`, `par:/yield:` evaluate to a value
    * (a monadic container). When true and the macro is used at statement
    * position (not assigned, not returned), the transformer emits a
    * discarded-value warning — analogous to TypeScript's `no-unused-expressions`
@@ -675,7 +699,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * The syntax module that exports this macro's labels (PEP-066 §6): a module
    * carrying a `@syntax-labels` marker that exports each label under its own
    * name (`export { marker as let }`). A file brings a label into scope by
-   * importing it from there, by name (renameable: `import { let as doLet }`)
+   * importing it from there, by name (renameable: `import { seq as doSeq }`)
    * or all at once with a side-effect import (`import "<syntaxModule>"`). A
    * label's identity is (this module's package, the label), so two packages
    * may offer the same label. Continuation labels are not exported: they
@@ -704,7 +728,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
    * Expand the labeled block to statements. A macro defines this,
    * {@link expandExpression}, or both.
    * @param ctx - The macro context
-   * @param mainBlock - The main labeled statement (e.g., `let: { ... }`, or
+   * @param mainBlock - The main labeled statement (e.g., `seq: { ... }`, or
    *   `match: switch (...) { ... }` for a `statement: "switch"` macro)
    * @param continuation - The optional continuation labeled statement (e.g., `yield: { ... }`)
    * @returns The expansion. On failure, report the error and return `mainBlock`
@@ -740,7 +764,7 @@ export interface LabeledBlockMacro extends MacroDefinitionBase {
 
 /**
  * A macro a file uses through a label (PEP-066 §6): a labeled-block macro
- * (`let:`), or an attribute macro applied by its trigger labels
+ * (`seq:`), or an attribute macro applied by its trigger labels
  * (`requires:`).
  */
 export type LabelMacro = LabeledBlockMacro | AttributeMacro;
@@ -767,14 +791,13 @@ export type MacroDefinition =
 // ============================================================================
 
 export interface MacroRegistry {
-  /** Register a new macro */
+  /** Register a new macro. Throws for one without a `module` ({@link MissingMacroModuleError}). */
   register(macro: MacroDefinition): void;
 
   /**
    * Get an expression macro by bare name. The bare-name getters return the
-   * legacy (module-less) macro of that name if any, else the only
-   * module-qualified one, else `undefined` when several modules provide the
-   * name (see {@link getCandidates}).
+   * only macro of that name, or `undefined` when several modules provide it
+   * (see {@link getCandidates}).
    */
   getExpression(name: string): ExpressionMacro | undefined;
 
@@ -830,9 +853,6 @@ export interface MacroRegistry {
    * name; disambiguate by the file's imports.
    */
   getCandidates(name: string, kind: MacroDefinition["kind"]): readonly MacroDefinition[];
-
-  /** Check whether a macro requires import-scoping */
-  isImportScoped(name: string, kind: MacroDefinition["kind"]): boolean;
 
   /** Get all registered macros */
   getAll(): MacroDefinition[];

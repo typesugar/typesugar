@@ -57,8 +57,16 @@ import {
   isSyntheticNode,
   receiverMatchesFirstParam,
   rewrittenArgumentCount,
+  type MacroContext,
   type StandaloneExtensionInfo,
 } from "@typesugar/core";
+import { isDefaultLibMember } from "./default-lib-member.js";
+import {
+  functionTarget,
+  memberTarget,
+  sameExtensionTarget,
+  type ExtensionTarget,
+} from "./extension-target.js";
 import { instanceScanner, type ScannedInstance } from "./instance-scanner.js";
 import { isHktTypeclass, isTypeclassDeclared } from "./typeclass-index.js";
 import { instanceTypeclassRef } from "./typeclass-identity.js";
@@ -82,8 +90,8 @@ export interface ImportedExtensionMatch {
   ext: StandaloneExtensionInfo;
   importSource: string;
   ident: ts.Identifier;
-  /** The declaration called (aliases resolved), for de-duplication. */
-  target: ts.Symbol | undefined;
+  /** What the call runs, for de-duplication ({@link extensionTarget}). */
+  target: ExtensionTarget | undefined;
 }
 
 /**
@@ -106,7 +114,8 @@ export function findImportedExtensionMatches(
 
   const consider = (ident: ts.Identifier, importSource: string, optedIn: boolean) => {
     let ext: StandaloneExtensionInfo | undefined;
-    let target: ts.Symbol | undefined;
+    let target: ExtensionTarget | undefined;
+    let isInstance = false;
     try {
       ext = checkImportedSymbolForExtension(
         checker,
@@ -132,8 +141,9 @@ export function findImportedExtensionMatches(
         // (isTypeclassDeclared), and without a program not at all.
         if (!optedIn && !instances?.some(isDeclarationVisibleInstance)) return;
         if (instances && !instancesServeReceiver(env, instances, receiverType)) return;
+        isInstance = instances !== undefined && instances.length > 0;
       }
-      target = extensionTarget(checker, ident, ext);
+      target = extensionTarget(env, ident, ext, isInstance);
     } catch (error) {
       env.warn(
         ident,
@@ -236,24 +246,24 @@ function receiverOwnMember(
 }
 
 /**
- * The match the rewrite uses among `matches` (all the providers of one call,
- * in import order): the only one; the first when they share a qualifier; the
- * bare function when every match is the same export reached two ways
+ * The match the rewrite uses among `matches` (all the imports that provide one
+ * call, or all the file's own `@extension` declarations that do, in source
+ * order): the only one; the first when they share a qualifier; the
+ * bare function when every match is the same function reached two ways
  * (`import { head }` and `import * as std`). Otherwise the call is ambiguous:
  * the rewrite reports an error and uses the first. The one rule for this,
- * shared by the rewrite (`scanImportsForExtension`) and
- * {@link extensionImportUses}.
+ * shared by the rewrite (`scanImportsForExtension`, `resolveLocalExtension`)
+ * and {@link extensionImportUses}.
  */
-export function chooseExtensionMatch(matches: readonly ImportedExtensionMatch[]): {
-  match: ImportedExtensionMatch | undefined;
-  ambiguous: boolean;
-} {
+export function chooseExtensionMatch<M extends Pick<ImportedExtensionMatch, "ext" | "target">>(
+  matches: readonly M[]
+): { match: M | undefined; ambiguous: boolean } {
   if (matches.length <= 1) return { match: matches[0], ambiguous: false };
   if (new Set(matches.map((m) => m.ext.qualifier ?? "")).size === 1) {
     return { match: matches[0], ambiguous: false };
   }
   const first = matches[0].target;
-  if (first && matches.every((m) => m.target === first)) {
+  if (first && matches.every((m) => m.target && sameExtensionTarget(m.target, first))) {
     return {
       match: matches.find((m) => m.ext.qualifier === undefined) ?? matches[0],
       ambiguous: false,
@@ -286,8 +296,8 @@ export interface ExtensionImportUses {
  * provider's return type, as the rewrite recovers it; a receiver still
  * `any` or `never` is skipped, as the rewrite skips it. Calls in a scope opted
  * out of extensions (`isOptedOut`) are skipped: the rewrite leaves them.
- * For an own declaration the decision is {@link findLocalExtensionMatches}'s
- * first match, as in the rewrite.
+ * An own declaration is decided by {@link findLocalExtensionMatches} and the
+ * same {@link chooseExtensionMatch}.
  * Not modelled: a same-file `@extension` function the rewrite prefers over
  * an import (the live registry is the transformer's), so an import that
  * loses to one still counts as used.
@@ -468,7 +478,10 @@ export function extensionImportUses(
     if (!known && !unrecoveredCall) return;
     const name = callee.name.text;
     const matches = findLocalExtensionMatches(env, call, name, type, rewrittenArgumentCount(call));
-    for (const { declaration } of known ? matches.slice(0, 1) : matches) {
+    // As for the imports: every candidate counts when the call is ambiguous,
+    // which is an error of its own.
+    const { match, ambiguous } = chooseExtensionMatch(matches);
+    for (const { declaration } of match && !ambiguous ? [match] : matches) {
       const symbol = checker.getSymbolAtLocation(declaration.name);
       // A call inside the declaration doesn't keep it alive. TypeScript says
       // the same of `f()` in `f`, but counts `Ops.f()` in a `const Ops`.
@@ -708,12 +721,11 @@ export interface LocalExtensionDeclaration {
 
 const localExtensionCache = new WeakMap<ts.SourceFile, readonly LocalExtensionDeclaration[]>();
 
-/** Is `node` marked `@extension`: a decorator, or a JSDoc tag at a real tag position? */
-function hasExtensionMarker(node: ts.Node): boolean {
-  return (
-    hasExtensionDecorator(node) ||
-    ts.getJSDocTags(node).some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t))
-  );
+/** Is `node` marked `@extension`, with a JSDoc tag at a real tag position? */
+export function hasExtensionMarker(node: ts.Node): boolean {
+  return ts
+    .getJSDocTags(node)
+    .some((t) => t.tagName.text === "extension" && isJSDocTagAtLineStart(t));
 }
 
 /**
@@ -773,6 +785,42 @@ export function localExtensionDeclarations(
   scan(sf.statements);
   localExtensionCache.set(sf, found);
   return found;
+}
+
+/**
+ * What is wrong with an `@extension` variable that is not a function, or
+ * undefined for a `const` object with at least one function that takes a
+ * receiver. The rewrite reads the same declaration (`variableShape`).
+ */
+export function extensionObjectProblem(
+  ctx: Pick<MacroContext, "typeChecker" | "program">,
+  target: ts.VariableDeclaration,
+  type: ts.Type
+): string | undefined {
+  const name = (target.name as ts.Identifier).text;
+  const functions = type
+    .getProperties()
+    // An array's or a Date's own methods are not extensions, as at the call.
+    .filter((p) => !isDefaultLibMember(p, ctx.program))
+    .flatMap((p) => ctx.typeChecker.getTypeOfSymbolAtLocation(p, target).getCallSignatures());
+  if (functions.length === 0) {
+    const what = "@extension variable must be a function or an object of functions";
+    // `const Ops: Record<string, F> = { ... }`: the type hides the names.
+    return type.getStringIndexType()
+      ? `${what}. The type annotation of '${name}' hides the names of its functions: ` +
+          `write \`{ ... } satisfies T\` instead of \`${name}: T\``
+      : what;
+  }
+  if (!functions.some((sig) => sig.getParameters().length > 0)) {
+    return `No function of the @extension object '${name}' has a parameter (the receiver type)`;
+  }
+  if ((ts.getCombinedNodeFlags(target) & ts.NodeFlags.Const) === 0) {
+    return (
+      `An @extension object must be declared with const: '${name}' could hold another ` +
+      `object when an extension method is called. Write \`const ${name} = ...\``
+    );
+  }
+  return undefined;
 }
 
 /**
@@ -983,6 +1031,8 @@ export interface LocalExtensionMatch {
   ext: StandaloneExtensionInfo;
   /** The `@extension` declaration supplying it. */
   declaration: LocalExtensionDeclaration;
+  /** What the call runs, for de-duplication ({@link extensionTarget}). */
+  target: ExtensionTarget | undefined;
 }
 
 /**
@@ -1054,7 +1104,7 @@ export function findLocalExtensionMatches(
       inScope ??= checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
       const bound = inScope.find((s) => s.getName() === d.name.text);
       if (!bound?.declarations?.includes(declaration)) continue;
-      matches.push({ ext, declaration: d });
+      matches.push({ ext, declaration: d, target: extensionTarget(env, d.name, ext) });
     } catch (error) {
       env.warn(
         d.name,
@@ -1150,40 +1200,6 @@ export function checkImportedSymbolForExtension(
   return undefined;
 }
 
-/** Check if a declaration has the @extension decorator. */
-export function hasExtensionDecorator(node: ts.Node): boolean {
-  if (!ts.canHaveDecorators(node)) return false;
-  const decorators = ts.getDecorators(node);
-  if (!decorators) return false;
-  for (const decorator of decorators) {
-    const expr = decorator.expression;
-    if (ts.isIdentifier(expr) && expr.text === "extension") return true;
-    if (
-      ts.isCallExpression(expr) &&
-      ts.isIdentifier(expr.expression) &&
-      expr.expression.text === "extension"
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Is every declaration of `prop` in a default lib file (`lib.*.d.ts`)? Asked
- * of the program when there is one: a lib file's `/// <reference
- * no-default-lib="true"/>` (`hasNoDefaultLib`) is not something every
- * TypeScript version's lib files carry.
- */
-export function isDefaultLibMember(prop: ts.Symbol, program?: ts.Program): boolean {
-  const decls = prop.getDeclarations();
-  if (!decls || decls.length === 0) return false;
-  return decls.every((d) => {
-    const sf = d.getSourceFile();
-    return program?.isSourceFileDefaultLibrary(sf) || sf.hasNoDefaultLib;
-  });
-}
-
 /**
  * Is every declaration of `prop` inside a `declare global { ... }` block?
  *
@@ -1204,18 +1220,26 @@ export function isGlobalAugmentationStub(prop: ts.Symbol): boolean {
   });
 }
 
-/** The declaration symbol an extension match calls (aliases resolved), for de-duplication. */
+/**
+ * What an extension match runs, for de-duplication ({@link ExtensionTarget}):
+ * the function that `ident` names, or the member of its value.
+ *
+ * For a typeclass instance (`isInstance`) it is the typeclass's member:
+ * `eqNumber.equals` and `ordNumber.equals` are both `Eq`'s.
+ */
 function extensionTarget(
-  checker: ts.TypeChecker,
+  env: ExtensionImportEnv,
   ident: ts.Identifier,
-  ext: StandaloneExtensionInfo
-): ts.Symbol | undefined {
-  const resolve = (s: ts.Symbol | undefined) =>
-    s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
-  const sym = checker.getSymbolAtLocation(ident);
-  if (!sym) return undefined;
-  if (ext.qualifier === undefined) return resolve(sym);
-  return resolve(checker.getTypeOfSymbolAtLocation(sym, ident).getProperty(ext.methodName));
+  ext: StandaloneExtensionInfo,
+  isInstance = false
+): ExtensionTarget | undefined {
+  const { checker } = env;
+  const symbol = checker.getSymbolAtLocation(ident);
+  if (!symbol) return undefined;
+  if (ext.qualifier === undefined) return functionTarget(env, symbol, ident);
+  if (!isInstance) return memberTarget(env, symbol, ident, ext.methodName);
+  const member = checker.getTypeOfSymbolAtLocation(symbol, ident).getProperty(ext.methodName);
+  return member && functionTarget(env, member, ident);
 }
 
 /**

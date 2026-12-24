@@ -315,12 +315,11 @@ export {
   inactiveExtensionImportTags,
   type ExtensionImportUses,
   checkImportedSymbolForExtension,
-  hasExtensionDecorator,
-  isDefaultLibMember,
   isGlobalAugmentationStub,
   type ExtensionImportEnv,
   type ImportedExtensionMatch,
 } from "./extension-imports.js";
+export { isDefaultLibMember } from "./default-lib-member.js";
 export {
   getOpMapForTypeclass,
   getOperatorCandidates,

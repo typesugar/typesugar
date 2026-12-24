@@ -538,7 +538,7 @@ export function eitherSemigroupK<E>(): EitherSemigroupK<E> {
 // @typesugar/std FlatMap Typeclass Bridge
 // ============================================================================
 // FlatMap instances for @typesugar/fp types, compatible with @typesugar/std's FlatMap typeclass.
-// These can be registered with @typesugar/std when needed for let:/yield: macro support.
+// These can be registered with @typesugar/std when needed for seq:/yield: macro support.
 
 import type { List } from "./data/list.js";
 import { of as listOf, map as listMap, flatMap as listFlatMap } from "./data/list.js";
@@ -576,7 +576,7 @@ export const flatMapOption = {
   /** FlatMap extends Apply: `fab`'s function applied to `fa`'s value, when both are Some. */
   ap: <A, B>(fab: Option<(a: A) => B>, fa: Option<A>): Option<B> =>
     (fab as any) !== null && (fa as any) !== null ? ((fab as any)(fa) as any) : (null as any),
-  /** `x << fa || alt` / `?? alt` in `let:`: `fa` if it is Some, else `f()`. */
+  /** `x << fa || alt` / `?? alt` in `seq:`: `fa` if it is Some, else `f()`. */
   orElse: <A>(fa: Option<A>, f: (none: null) => Option<A>): Option<A> =>
     (fa as any) !== null ? fa : f(null),
 };
@@ -612,7 +612,7 @@ export function flatMapEither<E>() {
  */
 export const flatMapEitherInstance = {
   ...flatMapEither<unknown>(),
-  /** `x << fa || alt` / `?? alt` in `let:`: `fa` if it is Right, else `f(left)`. */
+  /** `x << fa || alt` / `?? alt` in `seq:`: `fa` if it is Right, else `f(left)`. */
   orElse: <E, A, E2>(fa: Either<E, A>, f: (e: E) => Either<E2, A>): Either<E2, A> =>
     isRight(fa) ? (fa as unknown as Either<E2, A>) : f((fa as Left<E, A>).left),
 };
@@ -656,7 +656,7 @@ export const flatMapList = {
  * Use the Applicative instance for error accumulation.
  *
  * Deliberately NOT tagged `@impl FlatMap<ValidatedF>`, so do-notation's scope
- * resolution never finds it: a scope-found FlatMap would make `let:` over
+ * resolution never finds it: a scope-found FlatMap would make `seq:` over
  * Validated silently short-circuit, contradicting the accumulating
  * Applicative (the reason Cats gives Validated no Monad). Pass it explicitly
  * when sequencing is what you want, or convert to Either.

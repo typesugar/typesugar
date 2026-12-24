@@ -1,6 +1,6 @@
 /**
  * Activation marker (PEP-052) — import this module to activate do-notation
- * LABEL syntax (`let:`/`seq:`/`par:`/`all:`) in the importing file AND bring
+ * LABEL syntax (`seq:`/`par:`) in the importing file AND bring
  * the Effect `FlatMap`/`ParCombine` instances into scope for it:
  *
  * ```ts
@@ -21,7 +21,7 @@
 export const __typesugar_syntax_labels_effect_do = true;
 
 export { flatMapEffect, parCombineEffect } from "../index.js";
-// std's do-notation labels, so `import { let as doLet } from
+// std's do-notation labels, so `import { seq as doSeq } from
 // "@typesugar/effect/syntax/do"` is the same label as std's (PEP-066 §6:
 // a label is identified by the export it resolves to, re-exports followed).
 export { let, seq, par, all } from "@typesugar/std/syntax/do";

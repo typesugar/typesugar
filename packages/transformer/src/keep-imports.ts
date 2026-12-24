@@ -92,7 +92,7 @@ function expandedValueReferences(
  * ExpressionWithTypeArguments has (a class's `implements`, an interface's
  * `extends`). A class's `extends Base` is a value.
  */
-function isTypePosition(node: ts.Node): boolean {
+export function isTypePosition(node: ts.Node): boolean {
   if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return true;
   if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) return true;
   return ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword;
@@ -119,7 +119,7 @@ function resolvesToImport(id: ts.Identifier, checker: ts.TypeChecker | undefined
   );
 }
 
-function isNameNotReference(id: ts.Identifier, parent: ts.Node): boolean {
+export function isNameNotReference(id: ts.Identifier, parent: ts.Node): boolean {
   if (ts.isPropertyAccessExpression(parent)) return parent.name === id;
   if (ts.isQualifiedName(parent)) return parent.right === id;
   if (
@@ -141,9 +141,21 @@ function isNameNotReference(id: ts.Identifier, parent: ts.Node): boolean {
     ts.isFunctionExpression(parent) ||
     ts.isClassDeclaration(parent) ||
     ts.isClassExpression(parent) ||
-    ts.isModuleDeclaration(parent)
+    ts.isModuleDeclaration(parent) ||
+    ts.isEnumDeclaration(parent) ||
+    ts.isJsxAttribute(parent)
   ) {
     return parent.name === id;
+  }
+  // `new.target`, `import.meta`.
+  if (ts.isMetaProperty(parent)) return true;
+  // `<table>` is an element of the page, not a variable.
+  if (
+    ts.isJsxOpeningElement(parent) ||
+    ts.isJsxClosingElement(parent) ||
+    ts.isJsxSelfClosingElement(parent)
+  ) {
+    return parent.tagName === id && /^[a-z]/.test(id.text);
   }
   if (ts.isLabeledStatement(parent) || ts.isBreakOrContinueStatement(parent)) {
     return parent.label === id;

@@ -250,6 +250,7 @@ import { quote } from "@typesugar/macros";
 globalRegistry.register(
   defineExpressionMacro({
     name: "memoize",
+    module: "my-macros",
     expand(ctx, callExpr, args) {
       const fn = args[0];
       if (!fn) {

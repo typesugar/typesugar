@@ -1,7 +1,8 @@
 /**
- * The do-notation labels (PEP-066 §6): `let:`/`seq:` comprehensions (with
- * `yield:`/`pure:`/`return:` continuations) and the parallel `par:`/`all:`
- * form (with `yield:`/`pure:` continuations). A file brings them into scope
+ * The do-notation labels (PEP-066 §6): `seq:` comprehensions (with
+ * `yield:`/`pure:`/`return:` continuations) and the parallel `par:` form (with
+ * `yield:`/`pure:` continuations), and their retired spellings `let:` and
+ * `all:`. A file brings them into scope
  * by importing them: all at once, under their own names,
  *
  * ```ts
@@ -11,8 +12,8 @@
  * or one by name, under a name of the file's choosing:
  *
  * ```ts
- * import { let as doLet } from "@typesugar/std/syntax/do";
- * doLet: { x << fetchX(); } yield: { x }
+ * import { seq as steps } from "@typesugar/std/syntax/do";
+ * steps: { x << fetchX(); } yield: { x }
  * ```
  *
  * Without an import the labels are left as ordinary JavaScript labeled
@@ -36,15 +37,18 @@ const label = <Name extends string>(name: Name): SyntaxLabel<Name> =>
   Object.freeze({ __typesugarLabel: name });
 
 // `let` is a reserved word in a module, so it is exported under that name
-// from a local binding (`import { let as doLet }` is how a file renames it).
+// from a local binding (`import { seq as doSeq }` is how a file renames it).
+/** @deprecated Write `seq:`, which does the same. */
 const letLabel = label("let");
-/** `let: { x << fx; } yield: { ... }`: a sequential comprehension (the letYield macro). */
-export { letLabel as let };
-/** `seq:`: the same as `let:` (the letYield macro). */
+export {
+  /** @deprecated Write `seq:`, which does the same. */
+  letLabel as let,
+};
+/** `seq: { x << fx; } yield: { ... }`: a sequential comprehension (the letYield macro). */
 export const seq = label("seq");
 /** `par: { a << fa; b << fb; } yield: { ... }`: a parallel comprehension (the parYield macro). */
 export const par = label("par");
-/** `all:`: the same as `par:` (the parYield macro). */
+/** @deprecated Write `par:`, which does the same. */
 export const all = label("all");
 
 // PEP-052 Wave 3: this marker doubles as the INSTANCE PROVIDER for the std
