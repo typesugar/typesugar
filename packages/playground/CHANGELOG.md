@@ -1,5 +1,139 @@
 # @typesugar/playground
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [212dc86]
+- Updated dependencies [910025f]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [60feef5]
+- Updated dependencies [194b964]
+- Updated dependencies [cbf9846]
+- Updated dependencies [f9925a4]
+- Updated dependencies [1c0158b]
+- Updated dependencies [8637346]
+- Updated dependencies [efab3ab]
+- Updated dependencies [3800063]
+- Updated dependencies [e256d1b]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [208aedf]
+- Updated dependencies [c2a5970]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [2e2b524]
+- Updated dependencies [3607681]
+- Updated dependencies [729d36a]
+- Updated dependencies [5d22aad]
+- Updated dependencies [ef8c941]
+- Updated dependencies [d790736]
+- Updated dependencies [ec95ba9]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [4809b5a]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [37a72c3]
+- Updated dependencies [6012746]
+- Updated dependencies [60ea5cd]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [0b60edb]
+- Updated dependencies [4578399]
+- Updated dependencies [92a915d]
+- Updated dependencies [f22cee9]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [652f376]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [863cb2b]
+- Updated dependencies [95c6292]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [97fdf11]
+- Updated dependencies [62c43e6]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [eab2a5f]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [70cfccf]
+- Updated dependencies [c36effa]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [1734476]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [e9ed367]
+- Updated dependencies [a7afab2]
+- Updated dependencies [23e2753]
+- Updated dependencies [6687055]
+- Updated dependencies [6711327]
+- Updated dependencies [bccf1db]
+- Updated dependencies [a60e58a]
+- Updated dependencies [a81c5b8]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/transformer-core@0.5.0
+  - @typesugar/std@0.5.0
+  - @typesugar/contracts@0.4.0
+  - @typesugar/core@0.5.0
+  - @typesugar/fp@0.5.0
+  - @typesugar/testing@0.3.0
+  - @typesugar/mapper@0.3.0
+  - @typesugar/type-system@0.3.0
+  - @typesugar/validate@0.4.0
+  - @typesugar/codec@0.3.0
+  - @typesugar/collections@0.3.0
+  - @typesugar/effect@0.4.0
+  - @typesugar/typeclass@0.4.0
+  - @typesugar/graph@0.3.0
+  - @typesugar/math@0.3.0
+  - @typesugar/parser@0.3.0
+  - @typesugar/units@0.3.0
+
 ## 0.2.2
 
 ### Patch Changes

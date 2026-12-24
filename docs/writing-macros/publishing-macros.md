@@ -71,9 +71,9 @@ my-macro-package/
     "typescript": { "optional": true }
   },
   "devDependencies": {
-    "@typesugar/core": "^0.4.0",
-    "@typesugar/testing": "^0.2.1",
-    "@typesugar/transformer": "^0.4.0",
+    "@typesugar/core": "^0.5.0",
+    "@typesugar/testing": "^0.3.0",
+    "@typesugar/transformer": "^0.5.0",
     "tsup": "^8.0.0",
     "typescript": "^6.0.0",
     "vitest": "^2.0.0"
@@ -450,7 +450,7 @@ placeholders throw at runtime.
 ```json
 // Bad: a regular dependency (duplicate copies, version conflicts)
 "dependencies": {
-  "@typesugar/core": "^0.4.0"
+  "@typesugar/core": "^0.5.0"
 }
 
 // Good: peerDependency (the user's install provides it)

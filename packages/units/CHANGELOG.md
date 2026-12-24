@@ -1,5 +1,70 @@
 # @typesugar/units
 
+## 0.3.0
+
+### Minor Changes
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 6687055: `<`, `>`, `<=` and `>=` on two units now compare their SI values. They compared the printed text, so `meters(10) < meters(9)` was true. `Number(unit)` and `+unit`, which were `NaN`, also give the SI value. The new `.in(unit)` returns a quantity as a number: `meters(1500).in(kilometers)` is `1.5`. `pounds` uses the exact 0.45359237 kg (it was 0.453592), and a temperature made with `celsius` or `fahrenheit` prints without float noise. `.to(fahrenheit)` is slightly more exact. A unit of your own with an offset prints its digits exactly too. The `units` macro no longer reports an error when a local variable has a unit constructor's name. `@typesugar/math` re-exports these units, so the changes apply there too.
+- 6711327: **Breaking:** `.to(unit)` no longer changes `.value`. It returns the same quantity, printed in the new unit, so `meters(1000).to(kilometers).add(meters(1))` is `1.001 km` (it was `2 km`). Replace `.to(kilometers).value` with `.in(kilometers)`. A quantity converted to a unit other than the SI one prints at most 15 significant digits. `@typesugar/math` re-exports `Unit`, `units` and the constructors, so this applies there too; import `dimensionless` from `@typesugar/units`.
+
+  `equals` ignores one part in 10¹² by default instead of a fixed `1e-10` SI units, and its tolerance is a quantity: `a.equals(b, millimeters(1))`, not `a.equals(b, 0.001)`. Only zero equals zero by default, so pass a tolerance when you compare a difference with zero. Two infinities of the same sign are equal. ``units`42` `` expands to the new `dimensionless(42)`, a `Unit`, instead of the number `42`. `assertSameDimensions` is removed; it returned `true` for any two units.
+
+### Patch Changes
+
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [ac73e75]
+  - @typesugar/core@0.5.0
+
 ## 0.2.1
 
 ### Patch Changes

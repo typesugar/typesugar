@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/graph",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Graph algorithms and compile-time state machine verification — Boost.Graph for TypeScript",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {

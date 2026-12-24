@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/typescript",
-  "version": "1.0.0",
+  "version": "0.5.0",
   "description": "The TypeScript 6 compiler API that typesugar's packages share. Not for use on its own.",
   "author": "Dean Povey <dean.povey@gmail.com>",
   "repository": {

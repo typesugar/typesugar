@@ -1,6 +1,6 @@
 {
   "name": "@typesugar/graphql",
-  "version": "0.0.0",
+  "version": "0.0.1",
   "private": true,
   "description": "GraphQL queries typed at compile time from a checked-in schema (experimental)",
   "author": "Dean Povey <dean.povey@gmail.com>",

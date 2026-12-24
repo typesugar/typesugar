@@ -1,5 +1,95 @@
 # @typesugar/graph
 
+## 0.3.0
+
+### Minor Changes
+
+- 4578399: `topoSort`, `topoSortG` and `hasCyclesG` no longer report a cycle when an edge names a node that `nodes()` leaves out, as an adjacency map does for a sink. `detectCycles`, `adjacencyList`, `stronglyConnectedComponents` and `transitiveClosure` count such nodes too.
+
+  `stateMachine` verifies a template that interpolates a `const` with a literal type, so a fault in such a machine is now a build error. When it can't read an interpolation it warns that the machine isn't verified, and it keeps the tag's type arguments. The code it emits accepts `create<S, E>()` under `strictOutput` and holds the transition table once, and a bundler can drop a machine nothing uses.
+
+  `bfs`, `dfs`, `hasPath`, `shortestPath`, `topoSort`, `hasCycles` and `stronglyConnectedComponents` take O(V + E) time, where they took O(V \* E), and `dijkstra` reads each edge list once.
+
+  `toMermaid(machine)` draws a state machine as a Mermaid diagram.
+
+- 92a915d: **Breaking:** input that gave a wrong answer is now rejected or counted correctly.
+  - `dijkstra` throws a `RangeError` if any edge has a negative or `NaN` weight. `dijkstraWith` and `dijkstraWithG` throw when the search reaches a weight that lowers a path's cost. A negative cycle used to exhaust memory.
+  - `verify` and the `stateMachine` macro reject `@initial` or `@terminal` names that no transition uses (`undeclaredStates`). States that loop without reaching a terminal state are listed in `trappedStates` and give a build warning. Both are new required fields of `VerificationResult`.
+  - Undirected graphs: `removeEdge` takes the two nodes in either order, `transitiveClosure` has one edge per connected pair, and a self-loop adds 2 to `degree`, `inDegree` and `outDegree`.
+  - `detectCycles` and `verify().cycles` list a cycle once when edges are parallel.
+  - `digraph` and `graph` reject other arrows (`a -- b`, `a --> b`, `a <- b`, `a => b`), a comment after a rule, a label on the source node and a rule with no target. A node name can therefore no longer contain `--`, `<-`, `=>` or a space followed by `#`, or start or end with a separate `-`, `<` or `>`.
+  - `stateMachine` rejects a second `@initial`, an empty `@initial` or `@terminal`, and a comma or a comment in a state name. Repeated `@terminal` lines add up.
+  - `isNondeterministic` is now `nondeterministicTransitions`, because it returns a list. `numberOrd` is gone: use `ordNumber` from `@typesugar/std`. The `stateMachine` macro no longer adds `__verified`, `__stateCount` and `__eventCount` to the machine.
+  - Rebuild code compiled with an earlier version: it imports a helper this version removes.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+### Patch Changes
+
+- Updated dependencies [910025f]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [1c0158b]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [ac73e75]
+  - @typesugar/std@0.5.0
+  - @typesugar/core@0.5.0
+  - @typesugar/collections@0.3.0
+
 ## 0.2.1
 
 ### Patch Changes

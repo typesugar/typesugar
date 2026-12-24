@@ -1,5 +1,224 @@
 # @typesugar/effect
 
+## 0.4.0
+
+### Minor Changes
+
+- 3800063: `/** @compiled */` and `/** @fused */` work on a class's methods, getters and properties, as the decorators do. The tag used to do nothing there, so one you already have may now report what the decorator reports, such as a method `@compiled` can't compile.
+- e3736dc: Macros go by what the file imports, not by the written name.
+
+  `compileGen`, `@compiled`, `fusePipeline`, `@fused` and `specializeSchema` find effect's `Effect` and `Schema` under another name
+  (`import { Effect as Fx } from "effect"`), as a module (`import * as Effect from "effect/Effect"`) and through a file that passes them on. A module
+  of your own named `Effect` or `Schema` is left alone, and `compileGen` says so.
+
+  So do the macros that read the decorators of a declaration:
+  - **Codec's `@since`, `@removed`, `@renamed` and `@defaultValue`.** A project's own `@since(2)` no longer reaches the schema.
+  - **`@codec`.** Two of them under another name (`import { codec as c }`) are reported. Before, the schema was declared twice.
+  - **`@pure`, `@effect` and `@transition`** of `@typesugar/type-system` are found under another name, and a function of the project with one
+    of these names is left alone.
+
+  So does a name in `@derive(...)`. `@derive(Read)` and `@derive(Codec)` ran `@typesugar/sql`'s derive even where the file imports another
+  package's `Read` or `Codec`, or declares one. Now the import decides, and it may rename the derive:
+  `import type { Read as Row } from "@typesugar/sql"`, then `/** @derive(Row) */`. A derive of a package must be imported from that package, or
+  from a file or package that passes it on. If it isn't, the "Unknown derive" error gives the import and the `@derive(...)` to write.
+
+  A name that the file neither declares nor imports still means typesugar's.
+
+  `typesugarDecoratorName(checker, decorator)` and `deriveMacroAt(checker, name, declaration)` in `@typesugar/core` answer this for a macro of
+  your own. `hasExtensionDecorator` is gone from `@typesugar/macros` and `@typesugar/transformer-core`: it was true only for a class, which can't be
+  an extension.
+
+- 6aab7a2: Breaking: a derive that would ignore part of a value is now an error, and some derived `Ord`, `Hash` and `TypeGuard` results change. `Clone` changes only in how the union it is derived for is told apart.
+
+  **New errors.** These derives compiled, and their instances gave wrong answers or threw:
+  - A union whose members share a tag, such as `{ kind: "held"; from: "paid" } | { kind: "held"; from: "packed" } | { kind: "open" }`, also when another field tells them apart. The instance treated both as one member. The error (TS9103 for `@derive`, TS9106 for `derived<…>()`) names the field, the value and the two members. Give every member a required string-literal field with a value of its own. `Json`, `TypeGuard` and `Show` read only the tag, and still accept such a union.
+  - Two more unions in a project without `strictNullChecks` (TS9103). One has a member whose tag is optional (`{ kind?: "a"; n: number } | { kind: "b" }`): the copy of a value without the tag was `undefined`. The other gets `null` or `undefined` from another alias (`type In = A | null; type U = In | B`): its instance threw on `null`. `A | B | null` was an error already.
+  - `derived<…>()` for a union of tuples, such as `["mv", number] | ["ls", string]`, which `@derive` refused already. The `Clone` it gave made an object of the tuple. A tuple's elements don't tell members apart.
+  - `Eq`, `Semigroup` and `Monoid` for a type with a field, or an array's element, whose only instance in scope is for another type. With an `Eq` for `Note` (`{ n: number }`), a field of type `Memo` (`{ n: number; by?: string }`) was compared without `by`. An instance now serves only the type it was written for, or a type with exactly the same fields, methods and index signatures, all the way down, such as `Readonly<Note>` or `{ n: number }`. A class is served only by an instance for that class, and a type made from one only by an instance for a type with every member from the same classes. The error (TS9106, TS9107 or TS9001) names the instance and the field it doesn't read. Derive the typeclass for the field's type, or write an instance for it.
+  - That rule also refuses some instances that did read everything. One for a class doesn't serve another class with the same fields, or a class that extends it and adds nothing. One for a type with an optional field doesn't serve a type that lacks the field. A generic or overloaded method that is written twice counts as two, and so do two functions with other parameters.
+  - A type with a `#private` field, a field keyed by a `unique symbol`, or an index signature. The instance ignored it, so `Eq` could call two different values equal. `Eq`, `Ord`, `Hash`, `Show`, `Debug` and `TypeGuard` now read a symbol-keyed field when the file can name its key; a key with a name that the generated code uses itself, such as `a` or `value`, is an error that says to rename it. `Default` accepts an index signature, and a union's `TypeGuard` checks only the tag. A brand that holds nothing is accepted.
+  - `Eq`, `Ord`, `Hash`, `TypeGuard`, `Default`, `Semigroup` and `Monoid` for a type whose values are functions (`{ (e: string): void; id: number }`).
+  - `Eq`, `Ord`, `Hash`, `Default`, `Semigroup` and `Monoid` for a type with a field that holds a function (TS9101), also behind an alias or in an array (for which `Default` gives `[]`). `Eq` still derives when the function's type has an `Eq` instance, and now compares the field with it.
+  - `Ord` for a union whose order no declaration gives. It used the type checker's order, whatever the program said: `derived<Ord<Readonly<Low | High>>>()` and `derived<Ord<Readonly<High | Low>>>()` sorted alike. For a union written inside `derived<…>()`, give the type a name (`type Level = Readonly<Low | High>`) and derive `Ord` for that. For a computed one, such as `Exclude<Level, High>`, write the members out (`type Lower = Low | Mid`).
+  - `Ord` for a union member with a field that mixes kinds of primitive, such as `string | number`. `"a"` and `1` compared as equal. `Ord` already refused such a field of a class or interface.
+  - The Effect derives and `@typesugar/sql`'s derives for a union that nothing tells apart, `"red" | "green"` included. They read only the fields that all members have.
+  - `@typesugar/sql`'s derives for a union told apart by a field with a name other than `kind`, `_tag`, `type`, `tag` or `__typename`. They take product types only, and took such a union for one.
+
+  **Changed results:**
+  - `Ord` compares a union's members in the order the union is written, also through a generic alias, `Readonly<…>` or an intersection. `Hash` seeds each member by the same order. Both used the type checker's order, which depended on the rest of the program. `Hash` still does for a union such as `Exclude<Level, High>`, so its hashes can differ from one build to the next.
+  - `Ord` puts `undefined` (or an absent field) first, then `null`, then the values. `null` compared as equal to `0` and to every string, so a sort could leave the rest out of order.
+  - `Ord` compares an array field element by element, and then by length. It compared the arrays as strings, so `[10]` came before `[9]`.
+  - `TypeGuard` checks that a field declared as a function, or as `Function`, holds one. It accepted any value there, and refused a function for `Function`.
+  - `Default` gives `[]` or `undefined` for a field whose type is an alias of an array or of a type with `null`. It gave `{}`.
+  - `Eq`, `Ord` and `Hash` read a union's member by its own fields when the only instance in scope is for another type. They used that instance.
+  - `Eq`, `Semigroup` and `Monoid` use the own derive of a field's type when the file declares or imports that type, also one that comes later. They could use another type's instance instead. Two cases are left. The derive of `type RM = Readonly<Memo>` counts only when it stands above. And for a generic declared as `type Page<T> = { … }`, a field written `Page<User>` uses `Page`'s derive, not your instance for `type UserPage = Page<User>`; name the field's type `UserPage`, or declare `Page` as an interface. A type whose instance is used by a top-level call must now be declared above that call.
+  - The discriminant is the first field that qualifies, whatever its name. A union with two such fields may switch on the other one.
+  - A custom derive macro, and so the Effect derives, sees the fields of `Record<"n", number>`, others that no declaration writes, and those that an interface declares with `get` or `Pick` takes from a class's getters.
+  - A custom derive macro gets `kind: "sum"`, with no `variants` and no `discriminant`, for a union that nothing tells apart. For a union told apart by a field of any name, it gets the `variants` and an empty `fields`, as it did for `kind`, `_tag`, `type`, `tag` and `__typename`. The callbacks of `defineCustomDerive` and `defineFieldDerive` see only `fields`.
+
+  **Now accepted:** a union told apart by a field of any name (`status`, `level`), a union with a union as a member, and a member written in place in parentheses or as an intersection, such as `({ n: number } & { kind: "a" }) | { kind: "b" }`.
+
+  **Not changed:** `Clone` still copies a field through the instance of a similar type, so its copy of a `Memo` through a `Clone` for `Note` can lose `by`. Nor does it check a union inside a field: when members share a tag, it copies each of them as if it were the first. Its copy of a union's member that is also a function, an array or a built-in, such as `Map<string, number> & { status: "f" }`, is a plain object. That was so for a tag called `kind`, and is now for a tag of any name. In a project without `strictNullChecks`, `derived<Eq<U>>()` for `type U = A | null` still gives an instance that throws on `null`. So does `@derive` for a union whose `null` comes from `Exclude`, `Api["item"]` or `typeof x`; a member written in one of the last two forms was an error before. With `exactOptionalPropertyTypes`, an absent optional field still goes wrong. `Eq` throws when the other value has an object or an array there, `Show` throws for an array field, and `TypeGuard` rejects the value. `Semigroup` gives `NaN` for a number and loses a boolean, and `Default` gives a number the value 0.
+
+- 2e2b524: `layer<UserRepo, [Database]>(impl)` makes the same layer as `@layer(UserRepo, { requires: [Database] })` on a `const`, in valid TypeScript. The compiler checks that the names exist, that `impl` has the service's members, and that no required service or error is left out. An implementation that can fail names its error third: `layer<UserRepo, [Database], DbError>(impl)`. A `Context.Tag` you wrote is `layer<typeof Clock>(…)`. `resolveLayer` and `layerMake` accept both spellings in one graph, and `@layer` still works; a part of its options that may name a service in a way it can't read, such as `Tags["Pool"]` or a spread, now gives a warning instead of being dropped silently. For an implementation that uses a tag `@service` generates, `typesugar check --strict` checks the lists.
+
+  `resolveLayer<R>()` and `layerMake<R>()` read more in `R`: `typeof Clock`, an alias of a union (`type App = UserRepo | HttpClient`), and the type a `Context.GenericTag` identifies as. A part of `R` that names no service is now an error; it used to be dropped.
+
+  **Breaking:**
+  - The tag class `@service` generates identifies as the interface, not as itself, so the type of an Effect that uses `UserRepo` changes from `Effect<A, E, UserRepoTag>` to `Effect<A, E, UserRepo>`. Replace the generated class with the interface where you wrote it as a requirement or as what a layer provides: `Layer.Layer<UserRepoTag>` becomes `Layer.Layer<UserRepo>`. Code that uses `UserRepoTag` as a value needs no change.
+  - A library has to be rebuilt if its published types mention a generated tag, its own or another library's. Its users then get the change too, so release it as breaking.
+  - In the expanded code an `@service` interface has an optional member, `[UserRepo.ServiceKey]`, that names the service. It keeps two services with the same members apart in types. Nothing sets it, and objects and mocks without it still fit. `UserRepo.ServiceKey` exists only as a type. Some type-level code on a service sees the member:
+    - `keyof UserRepo` includes its key, which is a symbol. Where you need the names, as in `Record<keyof UserRepo, …>`, `Required<UserRepo>` or `K extends keyof UserRepo` used as a string, write `keyof UserRepo & string` (and `Required<Pick<UserRepo, keyof UserRepo & string>>`).
+    - `interface Both extends Database, Logger {}` is an error. Write `type Both = Database & Logger`, or put `@service` on `Both`.
+    - Spreading one service into an object for another (`const audited: Audited = { ...db, audit }`) is an error. Name the members (`query: db.query`), or spread `db as Pick<Database, keyof Database & string>`.
+    - A service can't extend `Required<Database>`, or another type that makes optional members required. Extend `Required<Pick<Database, keyof Database & string>>`.
+    - A service can't have a method named `ServiceKey`, or a `[key: symbol]` index signature.
+  - With `interface ReadOnly extends Database {}`, both services, TypeScript accepts a program that uses `ReadOnly` with only the layer of `Database` provided by hand (`Effect.provide(program, databaseLive)`). It fails when it runs. Wire such programs with `resolveLayer` or `layerMake`, which report the missing layer.
+  - A layer built from an Effect that needs a `Scope`, or whose requirements typesugar can't tell, such as one that uses a generated tag, is a `Layer.scoped`. A resource it acquires is released with the layer. It used to be a `Layer.effect`: that failed for want of a `Scope`, or, inside your own `Effect.scoped`, kept the resource open until that ended. If you relied on the second, provide the layer around all the code that uses the service.
+  - Layers for one generic service with other type arguments than the ones required, such as a `layer<Store<number>>(…)` for `Store<string>`, are an error.
+
+  A layer whose implementation is a value from elsewhere (`@layer(Database) const live = plainObject;`) is now a `Layer.succeed`. It used to be a `Layer.effect`, which failed when it ran.
+
+- 729d36a: **Breaking:** `layerMake<R>()` and `resolveLayer<R>()` are declared to return `Layer.Layer<R>` instead of `never`, so TypeScript now checks how the layer is used. For `typeof Clock` in `R`, the layer provides what the tag identifies as. If you use a service that isn't in `R`, add it: `const app: Layer.Layer<A | Dep> = layerMake<A>(aLive, depLive)` becomes `layerMake<A | Dep>(aLive, depLive)`. Emitted code is unchanged, except that a layer made this way can now be passed to another `layerMake`.
+
+  With services declared as `Context.Tag` classes, `Effect.provide(program, layerMake<A>(aLive))` now satisfies `A` in the editor and in the default `typesugar check`, and a service the layer doesn't provide is still reported. For `@service` interfaces, keep using `typesugar check --strict`: the program uses the generated `UserRepoTag`, which exists only in the expanded code. Strict also shows the errors a layer can fail with; the declared type has none.
+
+- ef8c941: **Breaking:** the key `@service` gives a service changes from the interface's name (`"Database"`) to `<package>/<path in the package>/<name>` (`"my-app/src/db/Database"`). Effect looks services up by this string alone, so two `Database` services in different modules used to share one implementation. Code that uses the generated tag (`DatabaseTag`, `Database.Tag`) needs no change. Code that repeats the key by hand, such as `Context.GenericTag("Database")`, no longer finds the service: use the generated tag. The new key also appears in Effect's "Service not found" message. If you use the disk cache (the bundler plugins' `diskCache`, `typesugar run --cache`), delete its directory once (`.typesugar-cache` by default), because cached output keeps the old keys.
+- d790736: Importing `@typesugar/effect` no longer loads the TypeScript compiler when your program runs.
+
+  **Breaking:** the `EFFECT0xx` diagnostics are for macros, so they are now exported from `@typesugar/effect/macros`: `EFFECT001` to `EFFECT040`, `effectDiagnostics`, `getEffectDiagnostic`, `EffectDiagnosticCategory`, `EffectDiagnosticDescriptor` and `reportEffectDiagnostic`.
+
+  **Breaking:** removed `EffectDiagnosticBuilder`, `formatEffectDiagnosticCLI`, `toTsDiagnostic` and their types `EffectRichDiagnostic`, `EffectLabeledSpan` and `EffectCodeSuggestion`. No macro used them. To report one of these diagnostics from a macro of your own, use the `DiagnosticBuilder` that `reportEffectDiagnostic(ctx, EFFECT001)` returns.
+
+- dcba9d5: Labels are imported names (PEP-066 Wave 0). A label such as `let:` or `requires:` means a macro only in a file that imports it, and a named import can rename it: `import { let as doLet } from "@typesugar/std/syntax/do"`, then `doLet: { ... }`. Side-effect imports of a syntax module work as before and bring in all its labels. A renamed label works in statement position only for now. Two packages may offer the same label; importing both under one name is an error in that file (TS9227).
+
+  For macro authors: a label macro must declare `syntaxModule`, and that module must export each label under its own name. Removed from `@typesugar/core`: `getLabeledBlock`, `getAttributeByTriggerLabel`, `activateLabelSyntax`, `isLabelSyntaxActivated`, and the `labels` tier of the syntax-marker fallback.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 733ea6b: Decorators are retired (TS9232, a warning). They work as before, and `typesugar fix --code TS9232` rewrites them:
+
+  | Retired                                                                                                 | Write                                                                        |
+  | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+  | `@derive(Eq)`, `@impl("Eq<P>")`, `@typeclass`, `@opaque`, `@service` and every other one that has a tag | `/** @derive(Eq) */`                                                         |
+  | `@since(2)`, `@renamed(…)`, `@removed(…)` and `@defaultValue(…)` on a field of a codec                  | `/** @since(2) */`                                                           |
+  | `@mock`                                                                                                 | `const mockUsers = mock<Users>()`                                            |
+  | `@testCases([{ a: 1 }])`                                                                                | `testCases(test, [[1]])` after the function                                  |
+  | `@layer(Repo, { requires: [Db] })`                                                                      | `const live = layer<Repo, [Db]>(impl)`                                       |
+  | `@laws(…)`, `@verifyLaws(…)`                                                                            | `laws(instance, myLaws, { arbitrary })` in a test file; no automatic rewrite |
+
+  Most of these decorators were never valid TypeScript: `tsc` allows none on an interface, a type, a function or a `const`. A tag is valid everywhere. The old fix for TS1206 is gone, since TS9232 has the same one.
+
+  A macro of your own says how it is written with `form`: `"tag"`, `"decorator"` or `"retired"`. Without it, its decorator gets the warning only where TypeScript allows none.
+
+  Also fixed:
+  - An import that only a JSDoc tag uses under another name (`import { derive as d }`) is no longer reported as unused.
+  - `@typesugar/macros` and `@typesugar/transformer-core` no longer export `hasExtensionDecorator`. `decoratorMacro` of `@typesugar/core` tells what a decorator's name means.
+  - `@phantom` and the effect annotations of `@typesugar/type-system` find a decorator by the file's imports, not by its name.
+  - `@layer(Cache)` and `requires: [Cache]` find the file's own `interface Cache`. The browser's global `Cache` was taken for the service.
+
+### Patch Changes
+
+- 3607681: `layerMake<R>()` no longer mixes up its arguments. Two inline layers, or two members with the same name (`a.live, b.live`), were treated as one layer, so the program failed at runtime with "Service not found". An inline layer that provides several services was built once for each of them; it is now built once. Messages name a member by its full path (`a.live`) and an inline layer by its position (`<layer argument 2>`).
+- 5d22aad: When `resolveLayer<R>()` finds no layer for a service, the EFFECT001 message names the service alone ("No layer provides `Database`"). It could add the declaring file's absolute path when another module of the program, even one the file doesn't import, had a layer for a service with the same name. It still does when the file can see two services of that name.
+- b52438e: A name that the same file exports is now found where a macro looks a name up:
+  - `/** @impl Eq<Pt> */` on `derived<Eq<Pt>>()` no longer reports that the tag doesn't match when the
+    file exports `Pt`. The same goes for an exported alias of it and for a type in an exported namespace.
+  - An `@impl Eq<Pt>` instance in an exported namespace, beside its `Pt`, is now used. Until now `summon<Eq<geo.Pt>>()`
+    derived another one, and `===` on two of them stayed as it was. Code that relied on that changes, and a second
+    instance for the type is now an "Ambiguous" error.
+  - `@layer(Out, { requires: [Clock] })` finds the layer of an exported `Clock` whose tag is a `GenericTag<Clock>`.
+  - An inherited field's `@defaultValue(NONE)` with `export const NONE` in the same file is no longer
+    refused with "can't be copied here".
+
+- 0b60edb: `typesugar check --strict` no longer reports TS7006 ("Parameter 'n' implicitly has an 'any' type") in code that `@fused` or `fusePipeline()` made from callbacks without parameter types, such as `Effect.map(Effect.map(user, (u) => u.name), (name) => name.length)`. The fused code has the types of the pipeline it was made from.
+
+  A call with type arguments (`Effect.map<A, E, R, B>(fa, f)`) is no longer fused: the fused call has no place for them. Nor is a pipeline in a JavaScript file that is checked with `checkJs`, where the types can't be written.
+
+- c31f745: What a decorator means is decided by the file's imports. One that a file declares, or imports from its own project or from another package, is left as written when it has the name of a typesugar macro, such as `@opaque`, `@derive` or `@invariant`: it was taken for typesugar's by its name, removed, and often reported as an error. `@derive` can be renamed on import (`import { derive as d } from "typesugar"`), as other macros can. Functions of a project named `resolveLayer` and `layerMake` are no longer taken for typesugar's either.
+
+  For macro authors: `form: "decorator"` on an attribute macro says that it has no JSDoc tag. `deriveNamesOf` moved from `@typesugar/macros` to `@typesugar/core`, and takes the type checker first.
+
+- fbebeac: `check`, `build` and `watch` expand the macros in the source of a workspace package that the project imports (a folder linked into `node_modules`, whose `exports` name a `.ts` file). TypeScript checks that source with the project, but its macros weren't expanded, so `--strict` reported correct code there, and a labeled block used as a value was a syntax error with or without it.
+
+  What a macro reports in such a package is now part of the project's result, and `build` fails on its errors. Declarations that rest on it, also those of `emitDeclarations` and `withTypesugar`, now have the type that the macro makes instead of `any`. The method syntax of an `@opaque` type in a linked package works: the function behind a method is imported from a module that the file loads already or from an entry of the package, and it is an error when neither exports it. `resolveLayer` finds the layers of a linked package, and an `import "typesugar/required"` there covers the files that load it, in the bundler plugins too. The plugins' `strict` option checks such source as they expand it. `strict: "incremental"` left it out before, so it can now report type errors there.
+
+- 7d66167: Error messages and `typesugar explain` show the forms that stay: JSDoc tags, `seq:` and `par:` blocks, and `layer<…>()` calls.
+
+  `/** @impl Show<Point> */` on a class says that the tag goes on a const. It has never registered a class.
+
+- Updated dependencies [910025f]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [208aedf]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [37a72c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [4578399]
+- Updated dependencies [92a915d]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [e9ed367]
+- Updated dependencies [a7afab2]
+- Updated dependencies [ac73e75]
+  - @typesugar/std@0.5.0
+  - @typesugar/core@0.5.0
+  - @typesugar/testing@0.3.0
+  - @typesugar/type-system@0.3.0
+  - @typesugar/graph@0.3.0
+
 ## 0.3.1
 
 ### Patch Changes

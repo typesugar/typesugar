@@ -32,7 +32,7 @@ my-monorepo/
     "typecheck": "pnpm -r typecheck"
   },
   "devDependencies": {
-    "@typesugar/transformer": "^0.4.0",
+    "@typesugar/transformer": "^0.5.0",
     "typescript": "^6.0.0"
   }
 }
@@ -195,7 +195,7 @@ macros (PEP-055). Its value is a subpath of the package (`"./macros"` is loaded 
     "macros": "./macros"
   },
   "dependencies": {
-    "@typesugar/core": "^0.4.0"
+    "@typesugar/core": "^0.5.0"
   },
   "peerDependencies": {
     "@typesugar/transformer": ">=0.4.0"
@@ -356,8 +356,8 @@ Give every workspace package the same version of each typesugar package:
 {
   "pnpm": {
     "overrides": {
-      "@typesugar/core": "^0.4.0",
-      "@typesugar/transformer": "^0.4.0"
+      "@typesugar/core": "^0.5.0",
+      "@typesugar/transformer": "^0.5.0"
     }
   }
 }

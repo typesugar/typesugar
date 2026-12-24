@@ -1,5 +1,193 @@
 # @typesugar/math
 
+## 0.3.0
+
+### Minor Changes
+
+- 97fdf11: **Breaking:** mixing two scales of `FixedDecimal` or two moduli of `Mod` no longer compiles, and several money and
+  fixed-decimal results change. Each number argument is now read as the decimal it prints as, and the exact result is
+  rounded once. `numberToFixed` and `numberToMoney` change with them.
+
+  Now a type error:
+  - `fixedAdd(fixed(1, 2), fixed(1, 4))`, which returned 101.00. The same applies to every function that takes two
+    `FixedDecimal` values, or one with its scale.
+  - `modAdd(mod(1, 7), mod(1, 11))`, which threw at run time. So is a second operand typed `Mod<number>` when the first is
+    `Mod<7>`.
+
+  The check needs scales known at compile time: two values of type `FixedDecimal<number>` still mix. A `FixedDecimal<2>` with
+  a scale typed `number` is an error too, so give both the same type.
+
+  Changed results:
+
+  | Call                                                                                                                   | Before                     | After                                                                            |
+  | ---------------------------------------------------------------------------------------------------------------------- | -------------------------- | -------------------------------------------------------------------------------- |
+  | `moneyFromMajor(0.29, USD, "FLOOR")`                                                                                   | 0.28                       | 0.29                                                                             |
+  | `moneyFromMajor(617.795, USD)`                                                                                         | 617.79                     | 617.80                                                                           |
+  | `fixed(34.495, 2)`                                                                                                     | 34.49                      | 34.50                                                                            |
+  | `fixed(1.1, 18)`                                                                                                       | 1.100000000000000152       | 1.100000000000000000                                                             |
+  | `roundNumber(0.07, 2, "CEIL")`                                                                                         | 0.08                       | 0.07                                                                             |
+  | `roundNumber(8.425, 2)`                                                                                                | 8.43                       | 8.42                                                                             |
+  | `roundNumber(66.115, 2, "HALF_UP")`                                                                                    | 66.11                      | 66.12                                                                            |
+  | `roundNumber(-0.001, 2)`                                                                                               | -0                         | 0                                                                                |
+  | `moneyScale(money(703310n, USD), 9.45, USD)`                                                                           | 66462.79                   | 66462.80                                                                         |
+  | `moneyScale(money(300n, USD), 1 / 3, USD, "FLOOR")`                                                                    | 1.00                       | 0.99; use `moneyDivide(m, 3, USD, "FLOOR")`                                      |
+  | `moneyPercentage(money(748900n, USD), 17.5, USD)`, and `moneyAddPercentage`                                            | 1310.57                    | 1310.58                                                                          |
+  | `moneyConvert(money(604500n, USD), 69.035, USD, EUR)`                                                                  | 417316.57                  | 417316.58                                                                        |
+  | `moneyDivide(money(2n ** 60n + 1n, USD), 1, USD)`                                                                      | one cent less              | unchanged amount                                                                 |
+  | `moneyDivide(money(323n, USD), 1.36, USD)`                                                                             | 2.37                       | 2.38                                                                             |
+  | `moneyDivide(money(85n, USD), 0.34, USD, "FLOOR")`                                                                     | 2.49                       | 2.50                                                                             |
+  | `fixedScale(fixed(100, 2), 0.0825, 2)`                                                                                 | 8.00                       | 8.25                                                                             |
+  | `fixedIntegral(2).div` of 10.00 and 4.00                                                                               | 2.50                       | 2.00; for true division use `fixedDiv`                                           |
+  | `fixedIntegral(2).quot` of 10.00 and 3.00                                                                              | 0.03                       | 3.00                                                                             |
+  | `fixedIntegral(2).mod` of -10.00 and 3.00                                                                              | -1.00                      | 2.00; `rem` still gives -1.00                                                    |
+  | `fixedIntegral(2).divMod` of -10.00 and 3.00                                                                           | -0.03 and -1.00            | -4.00 and 2.00                                                                   |
+  | `fixedIntegral(2).toInteger` of 12.34                                                                                  | 1234                       | 12                                                                               |
+  | `fixedNumeric(2).pow` of 0.30 to the -3                                                                                | 36.93                      | 37.04                                                                            |
+  | `fixedNumeric(4).pow` of 1.0001 to the 100000                                                                          | 20380.2552                 | 22015.4560                                                                       |
+  | `moneyNumeric(USD).mul` of 0.15 and 0.99                                                                               | 0.14                       | 0.15                                                                             |
+  | `moneyNumeric(USD).div` of 2.00 by 3.00                                                                                | 0.66                       | 0.67                                                                             |
+  | `moneyNumeric(USD).signum` of -5.00                                                                                    | -0.01                      | -1.00                                                                            |
+  | `moneyFormat` and `fixedFormat` of 90071992547409.93                                                                   | 90,071,992,547,409.92      | 90,071,992,547,409.93                                                            |
+  | `numericInterval.pow` of [-1, 2] squared                                                                               | [-2, 4]                    | [0, 4]                                                                           |
+  | `numericInterval.pow` of [-1, 2] cubed                                                                                 | [-4, 8]                    | [-1, 8]                                                                          |
+  | `numericInterval.pow` of 4 to the 0.5                                                                                  | 4                          | an interval around 2                                                             |
+  | `numericInterval.pow` with an empty exponent                                                                           | the base                   | empty                                                                            |
+  | `numericRational.fromNumber(1e-7)`, and `unitToRational`                                                               | 0                          | 1/10000000                                                                       |
+  | `numericRational.fromNumber(0.1 + 0.2)`, and `unitToRational`                                                          | 3/10                       | 675539944105573/2251799813685243; use `rationalFromNumber` to drop float noise   |
+  | `intervalPow(interval(-1, 4), 0.5)`                                                                                    | from `NaN` to just above 2 | from 0 to just above 2                                                           |
+  | `numericComplex.pow` of 0 to the 0                                                                                     | 0                          | 1                                                                                |
+  | `polyToString` of 1/3 x                                                                                                | `0.3333x`                  | `0.3333333333333333x`, or `(1/3)x` with `rationalToString` as the third argument |
+  | `polyToString` of -2.5x + 1.5                                                                                          | `-2.5000x + 1.5000`        | `-2.5x + 1.5`                                                                    |
+  | `polyToString` of 1e-12x + 1                                                                                           | `1`                        | `1e-12x + 1`                                                                     |
+  | `polyEquals` over `Rational`, `BigDecimal`, `Complex` or `Interval`                                                    | equal within 1e-10         | equal only if exactly equal; `Complex` coefficients 0.1 + 0.2 and 0.3 differ     |
+  | `polyEquals` of polynomials that differ in trailing zeros                                                              | `false`                    | `true`                                                                           |
+  | `degree(constant(c, N))` for a zero that is not a `number` or `bigint`, and `fromNumber(0)` of its polynomial instance | 0                          | -1                                                                               |
+  | `polynomial([bigDecimal("1"), bigDecimal("0.00")], numericBigDecimal)`                                                 | 2 coefficients             | 1 coefficient                                                                    |
+  | `rationalRoots` of x² + x, and of x²                                                                                   | `[0, -1]`, `[0, 0]`        | `[-1, 0]`, `[0]`                                                                 |
+
+  Now a `RangeError`:
+  - `money(12.5, USD)`, which gave 13 cents, while -12.5 gave -12
+  - `pow` with an exponent the type can't represent: a fraction for `FixedDecimal`, a range for `Interval`, a negative,
+    fractional or non-constant exponent for a polynomial, and zero to a negative or imaginary power for
+    `Complex`
+  - `moneyDivide(m, Infinity, USD)`, which gave 0
+  - `roundNumber` with a fractional number of places
+  - `integralMod(n)` for a modulus that isn't prime, and its `mod` and `rem` with a zero divisor
+  - `rationalRoots` with a coefficient that isn't a safe integer, and `monomial` with a negative or fractional degree
+
+  Changed signatures: `fixedQuot(a, b, scale)`, `fixedIntegral(scale)`, `constant(c, N)` and `monomial(c, degree, N)`.
+  Removed: `fixedRescale` (use `fixedRound`) and the unused `FixedDecimalConfig` type.
+
+  `fixedNumeric(n).pow` now builds the exact power before rounding, so an exponent in the millions is slow and can throw.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- 6687055: `<`, `>`, `<=` and `>=` on two units now compare their SI values. They compared the printed text, so `meters(10) < meters(9)` was true. `Number(unit)` and `+unit`, which were `NaN`, also give the SI value. The new `.in(unit)` returns a quantity as a number: `meters(1500).in(kilometers)` is `1.5`. `pounds` uses the exact 0.45359237 kg (it was 0.453592), and a temperature made with `celsius` or `fahrenheit` prints without float noise. `.to(fahrenheit)` is slightly more exact. A unit of your own with an offset prints its digits exactly too. The `units` macro no longer reports an error when a local variable has a unit constructor's name. `@typesugar/math` re-exports these units, so the changes apply there too.
+- 6711327: **Breaking:** `.to(unit)` no longer changes `.value`. It returns the same quantity, printed in the new unit, so `meters(1000).to(kilometers).add(meters(1))` is `1.001 km` (it was `2 km`). Replace `.to(kilometers).value` with `.in(kilometers)`. A quantity converted to a unit other than the SI one prints at most 15 significant digits. `@typesugar/math` re-exports `Unit`, `units` and the constructors, so this applies there too; import `dimensionless` from `@typesugar/units`.
+
+  `equals` ignores one part in 10¹² by default instead of a fixed `1e-10` SI units, and its tolerance is a quantity: `a.equals(b, millimeters(1))`, not `a.equals(b, 0.001)`. Only zero equals zero by default, so pass a tolerance when you compare a difference with zero. Two infinities of the same sign are equal. ``units`42` `` expands to the new `dimensionless(42)`, a `Unit`, instead of the number `42`. `assertSameDimensions` is removed; it returned `true` for any two units.
+
+### Patch Changes
+
+- 62c43e6: Conversions between the exact types and `number` no longer lose values:
+  - `rationalFromNumber(x, max)` returns the closest fraction within the bound when none converts back to `x`.
+    `rationalFromNumber(1e-16, 10n ** 20n)` gave 0; it now gives 1/10000000000000000. With a bound of about 10^16 or more,
+    float noise is kept: `0.1 + 0.2` gives 675539944105573/2251799813685243, not 3/10. The default bound still gives 3/10.
+  - `rationalToNumber` and `bigDecimalToNumber` return the nearest number. Values with more than 308 digits gave `NaN`, and
+    `bigDecimalToNumber(bigDecimal(0.026352211086942662))` was off by one unit in the last place.
+
+  Smaller fixes:
+  - `isPrime` is false for `NaN`, `Infinity` and fractions.
+  - `totient(Infinity)`, and `gcd` of a non-finite and a non-zero number, throw; they never returned.
+  - `modOne(1)` is 0 and `modUnits(1)` is `[0]`.
+  - Dividing an empty interval gives an empty interval, two empty intervals are equal, and `ordInterval` sorts them first.
+  - `signum` of an interval covers only the signs it contains.
+  - `intervalMidpoint` of the entire line is 0 instead of `NaN`, and it no longer overflows for large bounds.
+
+- Updated dependencies [212dc86]
+- Updated dependencies [910025f]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [cbf9846]
+- Updated dependencies [efab3ab]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [f19f2bb]
+- Updated dependencies [8083918]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [708df1f]
+- Updated dependencies [d9e3ab6]
+- Updated dependencies [8c915c3]
+- Updated dependencies [8144ed6]
+- Updated dependencies [2ce1845]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [6687055]
+- Updated dependencies [6711327]
+- Updated dependencies [bccf1db]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/std@0.5.0
+  - @typesugar/core@0.5.0
+  - @typesugar/units@0.3.0
+
 ## 0.2.1
 
 ### Patch Changes

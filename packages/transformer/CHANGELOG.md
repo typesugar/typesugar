@@ -1,5 +1,391 @@
 # @typesugar/transformer
 
+## 0.5.0
+
+### Minor Changes
+
+- 1bac2a0: A call that breaks a function's `requires:` is a compile error (PEP-069 Wave 6).
+  - With `proveAtCompileTime`, `clamp(level, 100, 0)` is TS9901 when `clamp` requires `lo <= hi`. The message gives the condition, the arguments and the facts that show it is false. Nothing is said of a call that may be right.
+  - `// @ts-expect-error` on the line above accepts a call that is meant to fail. `typesugar build`, `check` and `watch` and the editor don't report that comment as unused; plain `tsc` does.
+  - `contracts.warnOnUnprovenCallSite: "warn"` also warns about each call that is not proven to meet a `requires:` (TS9902).
+  - An exported function with a `requires:` gets `@contractRequires` tags in its `.d.ts`, so this works across packages too.
+  - `typesugar check --contracts-report` counts, for each `requires:`, the calls proven to meet it, those not known, and those that break it.
+
+- d4037ca: `--check=expanded` now checks `@opaque` and `@adt` types as declared, and their erasure happens only in the JavaScript (PEP-060 item 3 W2). The text that is type-checked still has `Some(x)`, `None` and `m.value` where the JavaScript has `x`, `null` and `m`, so TypeScript infers, narrows and contextually types them itself, also on names that `match` and `let:` bind and on a rewritten operator's result (`Box(half * half)` is a `Box<Rational>`). `check`, `build`, the bundler plugins' `strict`, `strictOutput`, the ESLint processor and the editor check that text and report the same errors. The editor no longer shows false errors on `Some(...)` and `None` (seven on `docs/examples/fp/option-either.ts`).
+
+  What you may notice:
+  - Some real errors that were hidden now appear, with `--check=expanded` and in the editor.
+  - The `.d.ts` of a declaration with no type annotation has the type TypeScript infers from the expanded code, which can differ from before. Annotate an exported declaration whose type matters.
+  - `build --emit-expanded` and `check --emit-expanded` write the type-checked text, with the calls still in it. `typesugar expand` shows the code that runs. Plain `tsc --noEmit` over that text gives the same errors, except TS9228 below, which only typesugar reports.
+  - `TransformResult` has a new `checked` field (`{ code, sourceMap, mapper, erasedReads }`), set when the file erases something: use `result.checked ?? result` to type-check a transform's output.
+  - A consumer's `m.value` on a library's `@opaque` type is erased to the value; it used to read `undefined` at run time.
+  - An `@opaque` constructor or constant is erased only where nothing else can be meant. The rest stays as written, where it used to be erased:
+    - A constructor whose body does anything but return its parameter is called: one that validates (`if (n < 0) throw …`), rounds, parses or has a default. `Percent(200)` used to be `200`, with the check skipped.
+    - From a library's `.d.ts`, only a constructor marked with the new `/** @opaque-identity */` tag is replaced by its argument. Any other is called, since a `.d.ts` doesn't show what it does. Mark your library's constructors that only return their argument, as `@typesugar/fp` now does with `Some`, to keep them free for consumers. Building the library with typesugar checks the mark against the body; plain `tsc` doesn't.
+    - A constant is replaced only by a literal. `const Marathon = Meters(42195)` is imported; from a `.d.ts` it used to become `null`.
+  - `m.value` is erased unless the type in the tag has a `value` of its own: on `@opaque { value: number; currency: string }`, it reads the field. A `value` declared with another type than the tag's (`value: number` on `@opaque string`) is an error at the declaration, and `m.value` is still `m`. A description may follow the type in the tag (`@opaque number The distance in metres`), and JSDoc's braces are accepted (`@opaque {number}`); a tag that doesn't start with a type is an error. `typesugar-dts-transform` leaves the description out of the alias it writes.
+  - `typesugar watch` emits a file again when the body of a constructor it uses changes.
+  - A power assertion (`assert` from `@typesugar/testing`) shows the value of an erased expression instead of failing on it.
+
+  New error TS9228, under `--check=expanded`: a member of an `@opaque` or `@adt` type that the expansion left in the code and that its run-time value doesn't have (`const { value } = box`, `box["value"]`, `.value` on a name `match` or `let:` binds, or any member used inside the type's own module). It used to read `undefined` or throw with nothing reported. To fix it, read the member directly (`box.value`), or convert explicitly inside the type's own module.
+
+  More accessors are erased: after an optional link (`o?.b.value.k`), called directly (`b.value(42)`), and on a union or constrained type parameter. An instance method that reads an erased member (`twice: (a) => Box(a.value * 2)`) is called rather than inlined, and a function with such a body is not specialised; the copy gave `NaN` or `undefined`. `Box(~1).value ** 2`, `Box(await p).value ** 2` and `Box(...args)` no longer emit invalid code, and an exported `Box(class { … })` keeps its type in the `.d.ts`.
+
+  **Breaking:** under `--check=expanded` (and `--strict`, the unplugin's `strict`), an implicit conversion between an `@opaque` type and its representation is an error: `const o: Option<number> = numberOrNull` and `const n: number = meters` report TS2322, and a representation passed where the type is expected reports TS2345. Today's default check still hides them, except inside `match`, `let:` and contracts: there it reads the expanded code, so it can report an implicit conversion that it used to miss, and a project that builds today can fail. To migrate, convert explicitly: for fp's `Option`, `fromNullable(x)` (or `Some`/`None`) to make one and `toNullable(o)` (or `getOrElse`, `fold`) to read one, both from `@typesugar/fp/data/option`; for your own type, its constructor, its identity accessor (`m.value`), or `x as unknown as Meters` where you mean to change the view. Inside the module that declares an `@opaque` type nothing is rewritten, so convert explicitly there too: `m.value` and method calls on the type itself are not erased in that file, and the expanded check reports them (TS9228).
+
+  **Breaking:** `@typesugar/core` removes `opaqueTypesAsUnderlying`, `opaqueTypesAsUnderlyingServed` and `ServedText` (the runtime view the expanded check used to read `@opaque` types through). It adds `eraseTo`, `eraseTagName`, `isErased`, `erasedValueOf`, `skipErasures`, `parenthesizedErasure`, `exponentBase`, `withKeptForms`, `findErasedReads`, `isTypeNodeNameableAt`, `canonicalSymbol`, `typeInTag`, `writtenFormOf`, `OPAQUE_IDENTITY_TAG`, `returnsItsParameter`, `valueAccessorOf`, `askMember`, `hasMember`, `withoutCasts`, `onlyValueOf`, `getTypeRewriteDeclarations`, `getTypeRewritesWithin` and `forEachTypeWithin`; `@typesugar/transformer-core` adds `CheckedText`, `placementInSource` and `survivingMemberDiagnostics`; `@typesugar/macros` exports `opaqueTagType`, `opaqueIdentityAttribute` and `readsOpaqueMember`. A macro that replaces an `@opaque` constructor call or accessor itself should wrap the value with `eraseTo`, so the check still sees the original.
+
+- 937e307: `typesugar check --json` and `build --json` print one JSON document with each diagnostic's
+  position in the source as written, notes, help, explanation and fixes, described by a JSON
+  Schema in `@typesugar/transformer`. `typesugar fix` applies the fixes that should leave
+  the rest of the program as it is, checks again and takes back any that add an error,
+  `typesugar explain TS9001` prints an error's explanation offline, and the
+  editor offers the same fixes.
+
+  `check` and `build` warn when a `tsconfig.json` lists only `references`, because nothing is
+  checked; the exit code stays 0. An unknown `--check` value is an error; it was ignored. A
+  file's TS9224 warnings come before its errors.
+
+  TS9106 on a JSDoc `@derive` is reported at the type instead of the top of the file, and names
+  the instance to import when a package has one (`eqDate` for a `Date` field). A JSDoc
+  `@derive` of a name that isn't imported is now a TS9060 warning instead of TS9999.
+
+  `build` with `noEmitOnError` reports an output it can't write (TS5033) and exits 1; it
+  reported success. `--project=<path>` works like `--project <path>`, and `types` in a
+  tsconfig are found from its directory when a command runs in another one.
+
+  With TypeScript 6, `typesugar build` now matches `tsc` for a project that sets `outDir`, has
+  all its files in a subdirectory such as `src`, and sets no `rootDir`: it reports TS5011, exits
+  1, and writes to `dist/src`. It used to pass and write to `dist`. To keep that output, add
+  `"rootDir": "./src"` to `compilerOptions`. TypeScript 5.9 is unaffected.
+
+- 96ae2ca: `Frozen<T>`: objects and arrays that can't change after they were checked (PEP-069).
+  - New `Frozen<T>` in `@typesugar/type-system`: `Readonly<T>`, and a `T` or a `Readonly<T>` is not assignable to it. `Map`, `Set`, `Date` and typed arrays are refused, because freezing doesn't reach what they hold, and so are functions.
+  - New `frozen(refinement)`: `.refine`, `.from` and `.safe` test a value and then freeze it, and `.is` is true only for a value that is frozen already. Its values are `Frozen<Refined<Base, Brand>>`. It freezes the object it is given; pass a copy to go on changing the original.
+  - New `freeze(value)`: `Object.freeze`, with the type `Frozen<T>`. It refuses a refined value, which may have changed since it was tested. In a generic function, bound the type parameter by `Freezable`.
+  - With `proveAtCompileTime`, a `@refinement` tag on a `Frozen` type gives facts about properties that hold primitives, and `Frozen<Positive[]>` says that each element is positive.
+  - A `forall` proven from the type of a frozen array is guarded, not removed: `if (!Object.isFrozen(xs) && !forall(xs, ...)) throw ...`. A frozen array skips the loop, and one that plain JavaScript passes unfrozen gets the full check. `typesugar check --contracts-report` counts and lists these apart, as `guarded`.
+  - New `unsafeFrozenRefine<T>(value)`, which freezes and tests nothing. `typesugar check --contracts-report` lists its uses.
+  - **Breaking:** `Vec<T, N>` is `Frozen`. A value typed `Refined<readonly T[], "Vec<…>">` by hand is no longer a `Vec`: make it with `Vec.from`.
+  - **Breaking:** a copy with a frozen type is an error, because it is not frozen: `structuredClone(v)`, `Object.assign({}, v)`, and `{ ...x }` where `x` is of a type parameter bound to a frozen type. Refine or `freeze` the copy, or give it a type that isn't frozen.
+  - `@typesugar/core` exports `isFrozenType(type)` and `excludesRefined(type)`.
+
+- 13a3309: `typesugar init` and `typesugar doctor` know projects on TypeScript 7.
+  - `init` no longer adds ts-patch, its `prepare` script and the tsconfig plugins to a project on another TypeScript than 6. ts-patch crashes on 7, so every `npm install` failed there. If an earlier `init` added the script to a project that is now on 7, run `init` again: it takes ts-patch out of it.
+  - `init` goes by the version that its installs bring, whatever the range says (`latest`, `catalog:`, `>=5 <8`). A TypeScript that only another package brought in doesn't count as the project's: `init` then installs version 6.
+  - `doctor` passes TypeScript 7 unless something in the project needs 6 (the editor plugin in `tsconfig.json`, ts-patch or ts-loader), and says which. It fails if a script runs ts-patch on 7, also one in the root of the workspace. It warns if this Node.js can't run your macro packages next to TypeScript 7.
+  - The `macro-plugin` template declares `typescript` as an optional peer dependency, `"*"`. With `<7.0.0`, npm refuses to install the package in a project on 7. Change yours the same way.
+
+- 79b923d: Any labeled-block macro can return a value (PEP-066 Wave 1). Define `expandExpression` instead of `expand` and the label works as a `const`/`let` initializer, after `return`, as an arrow body and after `export default`, as `let:` and `par:` already did: `const r = sum: { a; b; }`. Renamed labels now work in those positions too.
+
+  Fixes: `later(() => let: { ... } yield: f(x), 1000)` no longer loses the argument `1000`; a comprehension on a second declarator (`const a = f(), r = let: { ... }`), or on several, works; so does one in the arrow a `yield:` returns; `c ? () => par : { a: 1 }` is left alone; TS9223 also covers `yield: <expr>`; TS9223 no longer fires on `yield:` in a comment, string, property or nested function, and no longer suggests `return:`, which never parses.
+
+  For macro authors: `LabeledBlockMacro.expand` is optional, so code that calls it must check for it. Removed from `@typesugar/std/macros`: `findValueSlot` and `emitComprehensionResult`, which macros no longer need.
+
+- 1170b92: A labeled block works inside an expression (PEP-066 Wave 2): as an argument, an array element, an operand, a property value, in parentheses, in a template or JSX expression, and after `await`: `render(page, let: { x << load(); } yield: { x })`. The order of evaluation is kept and nothing is left around the value in the output. A `return`, `break`, `continue` or `yield` that would leave such a block is TS9229.
+
+  For macro authors: `enclosingFunction(node)` in `@typesugar/core` finds the function a block is in as the user wrote it.
+
+- dcba9d5: Labels are imported names (PEP-066 Wave 0). A label such as `let:` or `requires:` means a macro only in a file that imports it, and a named import can rename it: `import { let as doLet } from "@typesugar/std/syntax/do"`, then `doLet: { ... }`. Side-effect imports of a syntax module work as before and bring in all its labels. A renamed label works in statement position only for now. Two packages may offer the same label; importing both under one name is an error in that file (TS9227).
+
+  For macro authors: a label macro must declare `syntaxModule`, and that module must export each label under its own name. Removed from `@typesugar/core`: `getLabeledBlock`, `getAttributeByTriggerLabel`, `activateLabelSyntax`, `isLabelSyntaxActivated`, and the `labels` tier of the syntax-marker fallback.
+
+- 4a5ca7f: A macro package from outside typesugar runs on typesugar's TypeScript 6, also in a project on TypeScript 7. Before, its
+  `import ts from "typescript"` found the project's, which has no compiler API from version 7. A library that the macro
+  package loads still gets the project's, so bundle one that uses `typescript`. Before Node.js 22.15, and in the VS Code
+  extension, nothing changes yet: there a macro package needs TypeScript 6 in the project.
+- 981455c: **Breaking, for macro authors:** a macro definition must say its `module`, the package that exports the macro. Without one, a macro was known only by its name, so it also ran for a function of that name imported from another package. `globalRegistry.register` now throws for it, and a file that imports the macro package gets an error (TS9707) that names the macro. If the source already says it, the built macros file is from before that: delete it and build again.
+
+  The fix is in the macro's definition:
+
+  ```ts
+  defineExpressionMacro({
+    name: "myMacro",
+    module: "my-macros", // the package that exports myMacro
+    expand(ctx, call, args) { ... },
+  });
+  ```
+
+  For a project's own macros, the module is the `name` in the project's `package.json`. A labeled-block macro still has a `syntaxModule` instead.
+
+  The types ask for it too: `module` is required in every `define…Macro` call, in the options of `defineCustomDerive`, `defineCustomDeriveAst`, `defineFieldDerive` and `defineTypeFunctionDerive`, and as the last argument of `defineSyntaxMacro`, `defineRewrite` and `pipeline`. `registry.isImportScoped` is gone, since every macro now is.
+
+  The derives `Generic`, `Arbitrary`, `Read`, `Write`, `Codec` and `Meta` had no `module` and now do. They also say their `exportName`. On a derive this now means that a `/** @derive(Name) */` tag needs `Name`, or that export, imported by its name: an import of something else from the package, or `import * as`, doesn't turn the tag on. A derive that says no `exportName` works as before.
+
+  A package that defines one macro twice now gets the warning TS9704, which `tspc` counts as a failure. Until now the second definition was dropped without a word.
+
+  With `--cache`, a warning or error about a macro package that couldn't be used came back from the cache after the package had been fixed. It is no longer cached.
+
+- ac08e38: New error TS9230, under `--check=expanded`: an `@opaque` value used as a structural type. Its interface has a `value` or a method that the run-time value lacks, so TypeScript accepts it for `{ value: number }`, for a constraint such as `T extends { value: string }`, or in a spread (`{ ...meters }`), and the code that receives it reads `undefined` or throws. Earlier versions reported some of these as TS2322, TS2344 or TS2698, and the default check did so inside `match` and `let:`; now `--check=expanded` (and `--strict`, the bundler plugins' `strict` and the editor) reports them, and the default check doesn't. Pass what the other type needs instead (`total([{ value: m.value }])`), or write a function that takes `Meters`.
+
+  **Breaking:** a `value` accessor that only some of the underlying type's values have is an error where it is declared, in every build. That is `value: string` on `@opaque { value: string } | string`, `value: T` on `@opaque { ok: true; value: T } | { ok: false }`, and `value: A` on `@opaque { value: A } | null`. Code that tests first (`r.ok ? r.value : -1`) worked in the default build and stops building too; `--check=expanded` already rejected that read. To migrate, do one of these:
+  - declare the whole type, `value: { ok: true; value: T } | { ok: false }`, and read through it: `r.value.ok ? r.value.value : -1`;
+  - declare what the read gives where every value is an object, `value: T | undefined`, which `--check=expanded` now accepts;
+  - replace the property with a method and export its function: `item(): T | undefined`, and `export function item<T>(r: Res<T>) { … }`.
+
+  A member that typesugar doesn't rewrite, such as a brand (`readonly __currency: "USD"`), isn't part of TS9230: a type that requires it accepts the value.
+
+  TS9228 no longer reports a member of a mapped type (`Readonly<Point>`) that the run-time value does have.
+
+  An `@ts-expect-error` over a TS9228 or TS9230 counts as used in the editor, and in a file that the macros don't change.
+
+  `@typesugar/core` adds `programWithInsertions`, and `askMember` and `hasMember` take `copied`, to ask about a copy of the value. `survivingMemberDiagnostics` of `@typesugar/transformer-core` takes a set for the `@ts-expect-error`s it answers.
+
+- 5734077: **Breaking:** typesugar brings its own TypeScript 6, and no longer supports TypeScript 5.9.
+  - **No package has a `typescript` peer dependency.** `@typesugar/core` depends on TypeScript 6, and the other packages get core's through the new `@typesugar/typescript`. So your project's `typescript` no longer decides what typesugar checks and expands with.
+  - **The editor, `tspc` and ts-loader must run TypeScript 6.** typesugar works inside the TypeScript they run. On another version it stops, with a message that says to run `npm install --save-dev typescript@6`. 5.9 would have been read wrongly: 6.0 renumbered the compiler's type flags.
+  - **A project on 5.9 is now checked as TypeScript 6 checks it.** 6.0 changed some defaults: `strict` is on, and `types` is empty, so list the `@types` packages you need (`"types": ["node"]`).
+  - `typesugar doctor` warns when the project's TypeScript isn't 6, and no longer fails when there is none.
+  - `assertSupportedTypeScript` and `getUnsupportedTypeScriptReason` take a second argument, the name of the program whose TypeScript they are given.
+  - `typesugar create` makes a macro package that builds with TypeScript 6, and a library without a `typescript` peer.
+
+- ad6f75f: In a project whose `typescript` is version 7, `typesugar check`, `build` and `watch`, the bundler plugin and `emitDeclarations()` use that version's library files. So code and macros see the built-in types that the project's `tsc` sees, such as `Math.sumPrecise` in 7.1's `es2026`. They also accept its targets, library names and options: `"target": "es2026"` and `deduplicatePackages` were errors in the tsconfig.
+
+  `typesugar watch` now reports the errors in the tsconfig, as `check` and `build` do. It left them out.
+
+- 2d8a801: A refined value comes from a check, and a removed contract check names what it trusts (PEP-069 Wave 2).
+  - **Breaking:** a cast to a refined type (`5 as Positive`, `JSON.parse(s) as Config` where `Config` has a refined property) is a compile error, unless the value's own type already says that the part is refined. So is `any` where a refined type is expected (`const rows: Row[] = JSON.parse(s)` too, up to three levels deep), `++`/`--` on a refined variable, and a write through a cast (`(p as number) = -5`). Use the refinement's `.refine()`, `.from()`, `.safe()` or `.is()`.
+  - New `unsafeRefine<T>(value)` in `@typesugar/type-system`, for a value you know is right. It compiles to the value.
+  - **Breaking:** `widen` and `widenTo` are errors unless the source type's `@widens` tags reach the target. `widen<Positive>(Negative.refine(-5))` used to compile, and the prover then removed a check that failed. Passing `widen` as a value is an error.
+  - `typesugar check --contracts-report` (`=json` for CI) lists every contract check the prover removed, with the facts, custom rules and plugins its proof used, and every place that makes a refined value unchecked.
+  - `ProofResult` has `trusts`, and `TypeFact` has `source`.
+  - `@typesugar/core` exports `registerFileCheck`, for a package's check over whole files, and `refinedBrandOf`, `ImportedUses` and the report's record functions.
+
+- 733ea6b: Decorators are retired (TS9232, a warning). They work as before, and `typesugar fix --code TS9232` rewrites them:
+
+  | Retired                                                                                                 | Write                                                                        |
+  | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+  | `@derive(Eq)`, `@impl("Eq<P>")`, `@typeclass`, `@opaque`, `@service` and every other one that has a tag | `/** @derive(Eq) */`                                                         |
+  | `@since(2)`, `@renamed(…)`, `@removed(…)` and `@defaultValue(…)` on a field of a codec                  | `/** @since(2) */`                                                           |
+  | `@mock`                                                                                                 | `const mockUsers = mock<Users>()`                                            |
+  | `@testCases([{ a: 1 }])`                                                                                | `testCases(test, [[1]])` after the function                                  |
+  | `@layer(Repo, { requires: [Db] })`                                                                      | `const live = layer<Repo, [Db]>(impl)`                                       |
+  | `@laws(…)`, `@verifyLaws(…)`                                                                            | `laws(instance, myLaws, { arbitrary })` in a test file; no automatic rewrite |
+
+  Most of these decorators were never valid TypeScript: `tsc` allows none on an interface, a type, a function or a `const`. A tag is valid everywhere. The old fix for TS1206 is gone, since TS9232 has the same one.
+
+  A macro of your own says how it is written with `form`: `"tag"`, `"decorator"` or `"retired"`. Without it, its decorator gets the warning only where TypeScript allows none.
+
+  Also fixed:
+  - An import that only a JSDoc tag uses under another name (`import { derive as d }`) is no longer reported as unused.
+  - `@typesugar/macros` and `@typesugar/transformer-core` no longer export `hasExtensionDecorator`. `decoratorMacro` of `@typesugar/core` tells what a decorator's name means.
+  - `@phantom` and the effect annotations of `@typesugar/type-system` find a decorator by the file's imports, not by its name.
+  - `@layer(Cache)` and `requires: [Cache]` find the file's own `interface Cache`. The browser's global `Cache` was taken for the service.
+
+- 9a56cad: Names that have a newer one are retired (TS9232, a warning). They work as before, and `typesugar fix --code TS9232` rewrites them, imports included:
+
+  | Retired                                         | Write                                                                                                          |
+  | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+  | `let:` and `all:` blocks                        | `seq:` and `par:`                                                                                              |
+  | `includeText(…)`                                | `includeStr(…)`                                                                                                |
+  | `@instance`                                     | `/** @impl … */`                                                                                               |
+  | `@deriving`                                     | `/** @derive(…) */`                                                                                            |
+  | `registerExtension(…)`, `registerExtensions(…)` | `/** @extension */` on the declaration                                                                         |
+  | `"use extension"`                               | nothing: it has no effect                                                                                      |
+  | `@contract`                                     | nothing: the `requires:` and `ensures:` blocks are enough in a file that imports `@typesugar/contracts/syntax` |
+
+  An import from a file that doesn't export the new name of a label is left for you.
+
+  `typesugar check` and `build` end with the number of retired forms. A build that fails on warnings needs the rewrite first.
+
+  A macro of your own can retire a name: set `renamedTo` on it, or `retiredLabels` on a labeled block macro. `@typesugar/typeclass` now exports `impl`.
+
+- f4740f7: `typesugar schema pull <provider>` saves a server's schema to a file for a compile-time schema provider to read. It runs the command in the provider's own package, `@typesugar/<provider>/pull`. Experimental: the first provider, `@typesugar/graphql`, isn't on npm yet.
+- ac73e75: A function's `ensures:` proves checks in the functions that call it (PEP-069 Wave 4).
+  - With `proveAtCompileTime`, after `const v = clamp(x, 0, 100)` the prover knows what `clamp` promises about its result. It uses the promises of functions and static methods, never of one whose check was stripped.
+  - An exported function with an `ensures:` gets `@contractEnsures` and `@contractStatus` tags in its `.d.ts`, so this works across packages too.
+  - `typesugar check --contracts-report` lists these as `callee-ensures`, with the function and whether its condition was proven or is checked.
+  - `typesugar watch`, the bundler plugins and the editor rebuild a file when a promise it relied on changes. A ts-patched `tsc` with `--incremental`, `composite`, `--watch` or `--build` can't, so there only functions in the same file are used.
+  - The disk cache is no longer reused after a change to the `contracts` settings.
+
+### Patch Changes
+
+- 31771c6: `typesugar approve-macros` keeps the comments in your approval list, and no longer overrides approvals that come from a spread or a variable: it prints what to add instead.
+- 7f0d81f: When a package's `typesugar.macros` names another package's macros, approving the first runs the second's macros. `typesugar approve-macros` and the error for an unapproved package now say so: `acme-ui (runs the macros of acme-engine)`.
+- 4e23e7d: The disk cache (the `diskCache` option of the bundler plugins, `typesugar run --cache`) isn't used across a change of `security.allowedMacroPackages`. After an approval was removed, a build with a warm cache still used what that package's macros had generated and didn't name the package. After one was added, the build still reported the package.
+
+  An error that stops the expansion of every file, such as an import of a package that isn't approved, no longer stays on the other files after the import is removed: in the disk cache, in the editor, or in a Vite dev server. The search for unapproved packages now runs once for a program instead of once for each file, so the error shows sooner on the other files of a large project.
+
+- 3e35deb: `typesugar build --cache` no longer writes a cache. It never read what it wrote, so it only cost time. The option still works for `typesugar run`, where a second run skips the transform, and the bundler plugins have `diskCache`. On `build`, `check` and `watch` it does nothing and says so.
+
+  With `strict: "incremental"`, the bundler plugins now check every file again after an installed package was updated, also one that only another package imports. Until now, files that weren't edited kept their last result, so a build could pass over errors from the new types.
+
+- 60feef5: `typesugar build` and `check` now handle these files as `watch` and the bundler plugins do, instead of reporting errors in correct code:
+  - A file with `F<A>` on a type parameter that only an import reaches (`tsconfig.json` often lists the entry alone).
+  - A file with an import below a labeled block in a template (`${seq: { … } yield: { … }}`). The import of the label itself still has to come first.
+
+  `F<A>` below such a block is now rewritten too, also by `watch` and the bundler plugins, and so is `F<A>` in `.mts` and `.cts` files, by `typesugar preprocess` too. In a file without imports, `#!` and `// @ts-nocheck` stay above the import of `Kind` that typesugar adds.
+
+  `build`, `check` and `watch` report errors in a file with `F<A>` at the right line. Until now each was one line too low when typesugar added an import of `Kind` to the file. `--json` was right, and so was `--strict` except about declaration files.
+
+  `build` and `check` name a label that a file uses in expression position but doesn't import (TS9224), as the bundler plugins do. The fix that `--json` offers, and `typesugar fix` applies, adds the import after the file's last one.
+
+  `typesugar run` can load `.mts` and `.cts` files with macros, and `typesugar expand --ast` shows a labeled block in expression position as it is compiled.
+
+- e256d1b: A file that uses a type parameter as `F<A>` gets a source map to the text you wrote. With a macro in the same file, the map led to the rewritten text, so errors from the bundler plugins' strict check and breakpoints were one line too low, and hover and go-to-definition in the editor didn't work. With a labeled block in an expression as well, the map was empty and every error was at the first character. The maps that `typesugar preprocess` writes now name their source file.
+- a2d56e4: `typesugar create` writes projects that install, type-check, build and run: its versions are those of the release that wrote them, every file uses the project's name (a macro plugin that kept the template's name in its macros expanded nothing), each project gets its `.gitignore`, the app has an `index.html` and reads the environment with permission, and the macro plugin uses the current macro API and has an example you can run.
+- a2919d8: `check --strict`, `build --strict` and the bundler plugins' strict check honour a `// @ts-expect-error` or `// @ts-ignore` below a labeled block in a template (`${let: { … } yield: { … }}`), and report one that nothing needs. They no longer call a used one unused inside a nested labeled block or a callback in one, and report none as unused in a `// @ts-nocheck` file. The editor no longer calls one below such a template unused when it accepts a broken `requires`.
+
+  A directive between `const x =`, `return` or `export default` and a labeled block, or between two declarators, stays where it is, so it applies to the line below it.
+
+- c3d6fd4: `typesugar doctor` finds packages that a workspace installs or declares at its root, no longer asks for the tsconfig transform plugin in a project that expands macros with a bundler plugin, and no longer warns that typesugar's packages have different versions, which they always do. It warns when no bundler config loads the plugin, even if the plugin is installed, and also looks for it in tsup and Vitest configs and in the build scripts that package.json runs.
+- 890e508: The editor plugin no longer damages a file that macros expand. Organize Imports, file renames, formatting, comment toggling, folding, the outline, call hierarchy, semantic colours and completions now use positions in your source; some of them used positions in the expanded code. In such a file, or one whose macros failed, Organize Imports sorts and combines imports but removes none, because a macro may need one that looks unused. Completing a macro you already import no longer imports it again. Renaming no longer changes unrelated words or the symbol beside the cursor. In a file that uses macros, a name is renamed only where TypeScript finds the same uses with and without the macros expanded. Otherwise, as for the operands of `p + q`, a field of a class with `@derive` or a name that a `let:` block binds, the editor says that the name can't be renamed. A type or class with `@derive` can be renamed when expanding the renamed source gives the same code under the new name. Links in hovers, the related locations of an error and references across projects point at your source.
+
+  In every file, renaming an imported name no longer renames the original in other projects when your editor is set to add aliases, and "Move to file" and expandable hovers work. The plugin also works in projects under directories such as `packages/core`, which it used to skip.
+
+- 6d15cb8: When the editor plugin that the VS Code extension bundles can't load, every file that imports typesugar now shows an error on that import, with the real reason. Before, the editor showed nothing, and the TypeScript server log named a missing file instead of the cause. Nothing is reported when the project's own copy of the plugin is working.
+
+  `typesugar doctor` now warns when `tsconfig.json` lists the editor plugin but an editor running the project's TypeScript can't find it: when it isn't installed, or when a pnpm workspace without hoisting has it only in a workspace package. It says which directory to install it in.
+
+- ec95ba9: With `"erasableSyntaxOnly": true`, `typesugar check`, the bundler plugins' strict check and the editor report TS1294 for the enums, namespaces, parameter properties and casts that you write, and no longer at `@derive` and `@impl`. The namespaces that these macros generate are compiled to JavaScript.
+
+  `strict: "incremental"` now checks a file again whenever you edit it. When the macros' output stayed the same, the file's errors kept their old lines.
+
+- 9160714: With pnpm or Yarn Plug'n'Play, a file that imports `typesugar` no longer gets the warning "macro package 'typesugar' declares macros at '@typesugar/macros' but loading it failed". The macros of a package that names another one for them are now looked up from that package. They were looked up from the project, which can't see the other one there. Where the project has another version of it, the wrong one loaded.
+- 46cb2c3: Fix output that stayed out of date after a change in another file (PEP-069).
+  - The bundler plugins, the editor and the disk cache expand a file again when one of its imports leads to another file: a new `x.ts` beside `x/index.ts`, another `paths` target, another copy of a package whose promises it used. The disk cache starts empty after the upgrade.
+  - All of them, and `typesugar watch`, expand a file again when a type it can reach changes: behind a re-export, in a global declaration or a module augmentation, in a workspace package, or in another version of an installed one. Until now a contract check that had been proven unnecessary could stay out.
+  - The disk cache also serves a file that is asked for before the files it imports.
+  - `typesugar watch` emits a file again when a `@refinement`, `@widens`, `@decidable` or `@pure` tag it relied on changes, also in a file it imports indirectly.
+  - `typesugar watch` reports calls that a new or changed `requires:` in another file breaks.
+  - `typesugar watch` no longer emits every caller after an edit inside a function's body, only those that use a promise from that file.
+  - Declaration files of the project (`src/*.d.ts`) count as dependencies.
+
+- 5e8f935: `typesugar build`, `typesugar watch` and ts-patch: names that a macro writes now work in CommonJS output. An imported or exported instance that `summon`, `implicit()` or `===` uses stayed a bare name (`eqPoint.equals(...)`), a ReferenceError when the program ran, and `exports` lacked the companion of an exported derived type (`Point.Eq`). In every module format, generated code can now also use what its own `namespace` exports.
+- 84396d3: `typesugar init` adds its plugin to your bundler config's own `plugins`, not to the first array of that name in the file, and also finds configs that a function returns or a variable holds. It finds every config file name the bundler does, so it no longer writes a second config beside a `vite.config.mts` or over your `build.js`. If a package fails to install, it stops with an error and configures nothing. It installs every package its example imports (`@typesugar/std`, no longer `@typesugar/derive` and `@typesugar/reflect`), which pnpm needs, and recognises `bun.lock`.
+- 07bae76: The import that JSX compiles to (`React`, or the root of your `jsxFactory`, `jsxFragmentFactory` or `@jsx` pragma) is kept when a macro removed every other use of it.
+- 3ca6158: A `const` whose value is a labeled block (`export const r = let: {…} yield: {…}`) has its type in other files, whichever file is expanded first. A bundler starts at the entry, so a file that used such a value from an import failed with "Could not infer type constructor". From the second build on, `strict: true` with the disk cache reported syntax errors in every file with a labeled block in an expression; it no longer does.
+- 7baf1dc: An error in a declaration whose value is a labeled block (`const names: string[] = seq: { … }`), or in `if (…) return seq: { … }`, is reported where it is. With a block of more than one line it was reported below: `check --strict` and the bundler plugins' `strict` put it on the next statement and called a `// @ts-expect-error` above it unused, and `check` and `build` put an unknown name in the type annotation there.
+- fbebeac: `check`, `build` and `watch` expand the macros in the source of a workspace package that the project imports (a folder linked into `node_modules`, whose `exports` name a `.ts` file). TypeScript checks that source with the project, but its macros weren't expanded, so `--strict` reported correct code there, and a labeled block used as a value was a syntax error with or without it.
+
+  What a macro reports in such a package is now part of the project's result, and `build` fails on its errors. Declarations that rest on it, also those of `emitDeclarations` and `withTypesugar`, now have the type that the macro makes instead of `any`. The method syntax of an `@opaque` type in a linked package works: the function behind a method is imported from a module that the file loads already or from an entry of the package, and it is an error when neither exports it. `resolveLayer` finds the layers of a linked package, and an `import "typesugar/required"` there covers the files that load it, in the bundler plugins too. The plugins' `strict` option checks such source as they expand it. `strict: "incremental"` left it out before, so it can now report type errors there.
+
+- ff6697f: Files a macro reads are dependencies of the file that calls it. Editing a file read by `includeStr`, `includeBytes`, `includeJson`, `includeText` or comptime's `fs.readFileSync` now re-expands the call. This works in the transform cache (including the disk cache), the bundler plugin's watch list, `typesugar watch` and the editor (once the file is saved), and also when a missing file is created. Before, the old contents stayed until the calling file itself changed. Macro authors record a read with the new `ctx.addDependency(absolutePath)`.
+- ed512e9: The bundler plugins, the Node loader and the editor resolve modules as TypeScript does for your `moduleResolution`: `./x.mjs` finds `x.mts`, a package's `exports` conditions apply, a source file wins over output emitted next to it, and importing a stylesheet or an image no longer stops the build. An import that only a bundler resolves, such as `./user` for `./user.ts` under `nodenext`, is found too. With `strict: true`, an import that ends in `.ts` is now an error (TS5097), as with `tsc`: set `allowImportingTsExtensions` in your tsconfig, or write `.js`.
+- 3a72f2b: In a project without `strictNullChecks`, a method call on a variable that starts as `null` or `undefined` (`let worker = null; worker.postMessage(m)`) is no longer an error. typesugar took the variable to be `null` for good and said the call would fail at run time.
+- 5a81048: An incremental check no longer reads and hashes a file that macros read once per source that uses it. It checks the file's size and times, and reads it again only when they changed.
+
+  In the editor, a script that a macro read now counts as changed when its unsaved text changes too, not only once it is saved. In webpack and Rspack, a file that a macro looked for and didn't find is watched as a missing dependency.
+
+- 9410050: Pipelines in one process share the parsed `.d.ts` files of TypeScript's library and `@types` packages, so a second project, or a second transform in a test run, starts faster.
+- d058060: In a project that installs only `typesugar`, with a package manager that hides its dependencies (pnpm without hoisting, Yarn Plug'n'Play), typesugar now finds the macros of `@typesugar/std`. A file that uses `let:` without its import gets the warning that names it, and `typesugar doctor` checks the registered macros instead of skipping that check. The check also says when `@typesugar/macros` doesn't load.
+- 890c909: A comprehension stored in a `const` can be bound in another comprehension and given callbacks (PEP-066). `got << all`, where `all` is itself a `let:` or `par:` comprehension, no longer fails with "Could not infer type constructor" and TS1214. `typesugar check` and `build` no longer report an implicit `any` (TS7031, TS7006) on the parameters of a callback passed to one, such as `all.then(({ a }) => a + 1)`; they check the callback in the expanded code, where the parameters have types.
+- 90ae0bb: The bundler plugins' `strict` check now covers the files of your project that only an import reaches. When `tsconfig.json` listed the entry alone, `strict: true` checked the imported files without expanding their macros, so correct code failed the build, and `strict: "incremental"` didn't report their errors at all. An error that `strict: "incremental"` missed this way can now fail your build.
+
+  `strict: "incremental"` also sees an edit to an imported `.d.ts` or JSON file, and a file that is deleted or created. Until now, creating a file after importing it left a false "Cannot find module" error. When the import goes through `paths`, a rebuild in watch mode or from the disk cache now sees such a file too, also without `strict`.
+
+- 9053698: A macro's JSDoc tag now runs where it was silently ignored:
+  - beside a decorator that is a macro: `/** @derive(Eq) */` above `@invariant(...)`
+  - on a function with a contract block (`requires:` or `ensures:`): `@tailrec`, `@pure`, `@effect`, `@compiled`, `@cfgAttr` and `@extension`
+
+  Look for such tags before you upgrade: one that did nothing until now takes effect. `/** @cfgAttr("debug") */` above `@derive(Eq)` removes the class from a build without `debug`, for example. A tag of a macro that the declaration also has as a decorator stays documentation (`@codec` still allows only one).
+
+  `@tailrec` works on a function with `requires:`, as a decorator too: the condition is checked in each step of the loop. With `ensures:` it is an error, because that block is checked after each recursive call returns.
+
+  `@cfgAttr` removes what other macros make of the declaration, such as the instances of its `@derive`. They stayed in the output.
+
+  A function inside the body of `@testCases` has the check of its `requires:` in each test. Only the first test had it.
+
+- 2329b8f: The files `typesugar init` and `typesugar create` write, and the bundled agent guide and skill, show one form of each feature: JSDoc tags for attribute macros, the `match` chain, and `seq:`/`par:` blocks.
+- 8c8a3b6: `testCases(test, [[…], […]])` and `laws(instance, lawGenerator, options)` are call forms of `@testCases` and `@laws` that plain `tsc` accepts. They register the tests themselves, so they also run without the transformer. `tsc` checks each case against the test function's parameters, and the instance and `eq` against the law generator's.
+
+  A call that would test nothing is an error: no cases, a hole in the list, no laws, or no `describe` and `it`. The transformer also reports `testCases(cases)` and `laws(lawGenerator)`, which leave out what to test. A `testCases` test that returns `false`, a generator or a function fails.
+
+- 23e2753: `typesugar check`, `build` and `watch`, the bundler plugin's `strict` check and `emitDeclarations()` know where the
+  `tsconfig.json` is, as `tsc` does. A package that imports itself by name gets the errors `tsc` reports when the
+  tsconfig is outside the package's folder; typesugar reported none. A wrong compiler option is reported at its line in
+  the tsconfig. A tsconfig that isn't valid JSON gets every syntax error, not the first, each with its file and line.
+  An error that has no file is printed as `error TS…: …`, with its code.
+
+  `emitDeclarations()` finds `types` from the tsconfig's folder, not the current one. For a `composite` project without
+  a `rootDir`, it lays out the files as `tsc` does, starting at the tsconfig's folder.
+
+  `typesugar build` and `emitDeclarations()` leave the `.tsbuildinfo` of an `incremental` project alone. They replaced it
+  with an empty one, so the next `tsc` checked everything again.
+
+- d1efc98: `typesugar watch` reports in every rebuild what `typesugar check` would.
+  - An error or a warning of a macro stays in the report, and in the count of `Found N errors`, until it is fixed. It used to be printed only by the rebuild that expanded its file, so the next one could say `Found 0 errors`.
+  - A file is expanded again when a file it imports, directly or not, may have fixed its error, or changed a type that a check there found nothing wrong with.
+  - With `noEmit` or `emitDeclarationOnly`, macro errors are reported. The macros didn't run before.
+  - With `noEmitOnError`, nothing is written while a rebuild reports an error, a macro's error included. The first rebuild without errors writes the output. An error that only the expansion resolves, or that a `// @ts-expect-error` accepts, no longer stops it.
+  - With `incremental` or `composite`, the first rebuild of a new `watch` expands every file, so it doesn't miss errors that an earlier process reported.
+
+- Updated dependencies [212dc86]
+- Updated dependencies [38e7db0]
+- Updated dependencies [a5e2ce7]
+- Updated dependencies [1bac2a0]
+- Updated dependencies [7a13f4a]
+- Updated dependencies [d4037ca]
+- Updated dependencies [937e307]
+- Updated dependencies [7d789bb]
+- Updated dependencies [60feef5]
+- Updated dependencies [cbf9846]
+- Updated dependencies [8637346]
+- Updated dependencies [efab3ab]
+- Updated dependencies [e256d1b]
+- Updated dependencies [4d317ae]
+- Updated dependencies [c27d39e]
+- Updated dependencies [8d098ba]
+- Updated dependencies [50b73b0]
+- Updated dependencies [7112bd6]
+- Updated dependencies [e3736dc]
+- Updated dependencies [1da235f]
+- Updated dependencies [72b0ff3]
+- Updated dependencies [0376a39]
+- Updated dependencies [6aab7a2]
+- Updated dependencies [a2919d8]
+- Updated dependencies [ec95ba9]
+- Updated dependencies [4c79686]
+- Updated dependencies [b52438e]
+- Updated dependencies [d4200c6]
+- Updated dependencies [d6a7b0b]
+- Updated dependencies [46cb2c3]
+- Updated dependencies [96ae2ca]
+- Updated dependencies [f22cee9]
+- Updated dependencies [d79ab1c]
+- Updated dependencies [c31f745]
+- Updated dependencies [8392a4d]
+- Updated dependencies [5b7624b]
+- Updated dependencies [f558a03]
+- Updated dependencies [9259ad5]
+- Updated dependencies [0881a6e]
+- Updated dependencies [79b923d]
+- Updated dependencies [1170b92]
+- Updated dependencies [dcba9d5]
+- Updated dependencies [95f305d]
+- Updated dependencies [fbebeac]
+- Updated dependencies [652f376]
+- Updated dependencies [ff6697f]
+- Updated dependencies [786af6e]
+- Updated dependencies [981455c]
+- Updated dependencies [67f2aa3]
+- Updated dependencies [c79e079]
+- Updated dependencies [b3bc52c]
+- Updated dependencies [7d66167]
+- Updated dependencies [832ce5c]
+- Updated dependencies [fa0552e]
+- Updated dependencies [ac08e38]
+- Updated dependencies [5734077]
+- Updated dependencies [dce3090]
+- Updated dependencies [607bec7]
+- Updated dependencies [1734476]
+- Updated dependencies [2d8a801]
+- Updated dependencies [0286567]
+- Updated dependencies [733ea6b]
+- Updated dependencies [734151c]
+- Updated dependencies [9a56cad]
+- Updated dependencies [5a81048]
+- Updated dependencies [890c909]
+- Updated dependencies [9053698]
+- Updated dependencies [8c8a3b6]
+- Updated dependencies [23e2753]
+- Updated dependencies [bccf1db]
+- Updated dependencies [ac73e75]
+  - @typesugar/macros@0.5.0
+  - @typesugar/transformer-core@0.5.0
+  - @typesugar/core@0.5.0
+  - @typesugar/lsp-common@0.3.0
+
 ## 0.4.0
 
 ### Minor Changes
