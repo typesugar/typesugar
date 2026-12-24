@@ -80,6 +80,9 @@ with the constant, use a guard, `.case(v).if(v === ADMIN)`, or `.case({ role: v 
 Where the type lists its values (`"admin" | "user"`), write the literal, `.case("admin")`: a guarded arm doesn't count
 towards covering them.
 
+A `match: switch` compares a name on its own, `case ADMIN:`, as every `switch` does. Inside a pattern the name binds there too:
+write `case { role: v } && v === ADMIN:`, not `case { role: ADMIN }:`.
+
 **Compiles to:**
 
 ```typescript
