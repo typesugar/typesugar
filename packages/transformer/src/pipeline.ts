@@ -106,7 +106,7 @@ import {
   diagnosticDataFromDescriptor,
   diagnosticDataOf,
   importEdit,
-  isLinkedSource,
+  isProjectSource,
   mapDiagnosticData,
   mapUnchangedSpan,
   resolveModuleFileName,
@@ -825,7 +825,7 @@ export interface PipelineOptions {
    *
    * - `true`: Full typecheck of all files on every build
    * - `"incremental"`: Only typecheck files whose expanded output changed
-   *   (+ their dependents). Falls back to full on first build.
+   *   (+ their dependents). All files on the first build, and when a file came or went.
    * - `false` / `undefined`: No strict typecheck
    */
   strict?: boolean | "incremental";
@@ -1331,6 +1331,8 @@ interface StrictTypecheckCache {
   fileDiagnostics: Map<string, readonly ts.Diagnostic[]>;
   /** Previous expanded program for ts.createProgram structural reuse */
   expandedProgram: ts.Program | null;
+  /** The files of the program at the last run */
+  programFiles: ReadonlySet<string>;
 }
 
 export class TransformationPipeline {
@@ -1352,6 +1354,8 @@ export class TransformationPipeline {
   private isOutOfProjectPipeline = false;
   /** Gives the transformer factory, reused across all file transforms, or throws what stopped it */
   private cachedTransformerFactory: (() => ts.TransformerFactory<ts.SourceFile>) | null = null;
+  /** The {@link ambientModules} of the Program they were read from */
+  private ambient: { program: ts.Program | null; names: ReadonlySet<string> } | undefined;
   /** What each file imports itself, for the Program it was read from */
   private imports:
     | { program: ts.Program | null; byFile: Map<string, readonly ResolvedImport[]> }
@@ -1362,6 +1366,7 @@ export class TransformationPipeline {
     written: new Map(),
     fileDiagnostics: new Map(),
     expandedProgram: null,
+    programFiles: new Set(),
   };
 
   constructor(
@@ -2025,14 +2030,27 @@ export class TransformationPipeline {
   }
 
   /**
-   * The files whose expansion the strict check looks at: the project's, and the source of
-   * linked packages, which TypeScript checks with them.
+   * The files the strict check expands and reports on: the ones tsconfig lists, and those that
+   * only an import reaches, in the project and in the source of linked packages. Lazy: when a
+   * file was created or deleted, expanding one that imports it makes a new Program, which can
+   * reach others.
    */
-  private checkedFiles(): string[] {
-    this.ensureProgram();
-    const program = this.program!;
-    const linked = program.getSourceFiles().filter((file) => isLinkedSource(program, file));
-    return [...new Set([...this.fileNames, ...linked.map((file) => file.fileName)])];
+  private *strictFiles(): Generator<string> {
+    const done = new Set<string>();
+    for (let hasMore = true; hasMore; ) {
+      hasMore = false;
+      const program = this.getProgram();
+      const reached = program
+        .getSourceFiles()
+        .filter((file) => isProjectSource(program, file) && !file.fileName.endsWith(".json"));
+      for (const fileName of [...this.fileNames, ...reached.map((file) => file.fileName)]) {
+        const normalized = path.normalize(fileName);
+        if (done.has(normalized)) continue;
+        done.add(normalized);
+        hasMore = true;
+        yield fileName;
+      }
+    }
   }
 
   /**
@@ -2052,7 +2070,7 @@ export class TransformationPipeline {
     const effective = new Map<string, string>();
     const usedDirectives = new Map<string, readonly number[]>();
     const unerasable = new Map<string, readonly ts.TextSpan[]>();
-    for (const fileName of this.checkedFiles()) {
+    for (const fileName of this.strictFiles()) {
       const result = this.transform(fileName);
       const normalized = path.normalize(fileName);
       if (result.expectedErrors) usedDirectives.set(normalized, result.expectedErrors);
@@ -2107,12 +2125,13 @@ export class TransformationPipeline {
    */
   private fullStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
-    const { diagnostics } = this.runExpandedCheck(this.expandedCheckInput());
+    const input = this.expandedCheckInput();
+    const { diagnostics } = this.runExpandedCheck(input);
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(
         `[typesugar] Strict typecheck: ${diagnostics.length} diagnostics, ` +
-          `${this.fileNames.length} files (${elapsed.toFixed(0)}ms)`
+          `${input.effective.size} files (${elapsed.toFixed(0)}ms)`
       );
     }
     return diagnostics;
@@ -2121,7 +2140,8 @@ export class TransformationPipeline {
   /**
    * Incremental strict typecheck — only re-checks files whose effective
    * content (expanded or original) changed since the last run, plus their
-   * transitive dependents. Falls back to full check on first invocation.
+   * transitive dependents. Checks every file on the first run, and when a file
+   * came into the program or left it.
    */
   private incrementalStrictTypecheck(): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
@@ -2130,18 +2150,33 @@ export class TransformationPipeline {
     const input = this.expandedCheckInput();
     const currentEffectiveHashes = input.effective;
 
-    // 2. Determine which files changed since the last strict typecheck
-    const isFirstRun = this.strictCache.effectiveHashes.size === 0;
+    // Those with nothing to expand, such as a `.d.ts` or JSON: others rest on them too.
+    const program = this.getProgram();
+    const notExpanded: string[] = [];
+    for (const file of program.getSourceFiles()) {
+      const { fileName, text } = file;
+      const normalized = path.normalize(fileName);
+      if (currentEffectiveHashes.has(normalized)) continue;
+      if (isInstalled(fileName) || program.isSourceFileDefaultLibrary(file)) continue;
+      currentEffectiveHashes.set(normalized, hashContent(text));
+      notExpanded.push(normalized);
+    }
+
+    // 2. Determine which files changed since the last strict typecheck. When a
+    //    file came or went, an import may lead somewhere else, also in a file that
+    //    didn't change, and the previous expanded program would keep the old
+    //    answer: that counts as a first run.
+    const programFiles = new Set(program.getSourceFiles().map((f) => f.fileName));
+    const { programFiles: before } = this.strictCache;
+    const isFirstRun =
+      before.size !== programFiles.size || [...programFiles].some((f) => !before.has(f));
+    if (isFirstRun) this.strictCache.expandedProgram = null;
     const changedFiles = new Set<string>();
     if (!isFirstRun) {
       for (const [normalized, currentHash] of currentEffectiveHashes) {
         if (this.strictCache.effectiveHashes.get(normalized) !== currentHash) {
           changedFiles.add(normalized);
         }
-      }
-      // Files removed since last run
-      for (const prev of this.strictCache.effectiveHashes.keys()) {
-        if (!currentEffectiveHashes.has(prev)) changedFiles.add(prev);
       }
     }
 
@@ -2155,6 +2190,8 @@ export class TransformationPipeline {
     for (const [normalized, text] of input.written) {
       if (this.strictCache.written.get(normalized) !== text) filesToCheck.add(normalized);
     }
+    // What a `.d.ts` imports isn't recorded, since it is never expanded: any edit may be to that.
+    if (filesToCheck.size > 0) for (const file of notExpanded) filesToCheck.add(file);
 
     // 4. Check the changed files (every file on the first run), reusing the
     //    previous expanded program's SourceFiles; the rest keep their last
@@ -2190,12 +2227,16 @@ export class TransformationPipeline {
     this.strictCache.written = input.written;
     this.strictCache.fileDiagnostics = newFileDiagnostics;
     this.strictCache.expandedProgram = expandedProgram;
+    this.strictCache.programFiles = programFiles;
 
-    const checkedCount = isFirstRun ? this.fileNames.length : filesToCheck.size;
+    const fileCount = currentEffectiveHashes.size;
+    const checkedCount = isFirstRun
+      ? fileCount
+      : [...filesToCheck].filter((f) => currentEffectiveHashes.has(f)).length;
     const elapsed = profiler.end("strictTypecheck");
     if (this.verbose) {
       console.log(
-        `[typesugar] Strict typecheck (incremental): ${checkedCount} of ${this.fileNames.length} files, ` +
+        `[typesugar] Strict typecheck (incremental): ${checkedCount} of ${fileCount} files, ` +
           `${allDiagnostics.length} diagnostics (${elapsed.toFixed(0)}ms)`
       );
     }
@@ -2809,11 +2850,13 @@ export class TransformationPipeline {
         const given = this.host.resolutionGiven(file, spec, mode);
         // An installed package may have hundreds of files. Another version of it is
         // enough to look for, unless a fact came from it (declarationsBehind).
-        if (given && target === undefined && !isProjectFile(given.module)) {
+        if (given?.module && target === undefined && !isProjectFile(given.module)) {
           const manifest = manifestOf(pathOf(given.module));
           if (manifest) dependencies.add(manifest);
           continue;
         }
+        // Node's own modules, mostly. TypeScript takes these before a file of that name.
+        if (given && !given.module && this.ambientModules().has(spec)) continue;
         const asked = placeOf(file, spec, mode);
         let now = resolved.get(asked);
         if (now === undefined) {
@@ -2888,11 +2931,28 @@ export class TransformationPipeline {
         .flatMap((f) => manifestOf(f.fileName) ?? []);
       const imports = own
         .flatMap((f) => this.importsOf(f))
-        .filter(([, , to]) => to !== null && !to.includes("node_modules"));
+        .filter(([, , to]) => to !== null && !isInstalled(to));
       const files = new Set([...own, ...installed]);
       behindAllOf.set(program, (found = { files, imports: this.thatCanMove(imports) }));
     }
     return found;
+  }
+
+  /** The modules that a file of the Program declares by name (`declare module "fs"`). Found once per Program. */
+  private ambientModules(): ReadonlySet<string> {
+    if (this.ambient?.program !== this.program) {
+      const names = new Set<string>();
+      for (const file of this.program?.getSourceFiles() ?? []) {
+        if (ts.isExternalModule(file)) continue; // There it only adds to a module.
+        for (const statement of file.statements) {
+          if (ts.isModuleDeclaration(statement) && ts.isStringLiteral(statement.name)) {
+            names.add(statement.name.text);
+          }
+        }
+      }
+      this.ambient = { program: this.program, names };
+    }
+    return this.ambient!.names;
   }
 
   /** What `file` of the Program imports itself, as the Program has it; looked up once for each. */
@@ -3025,12 +3085,15 @@ function hashOfHeld(file: ts.SourceFile): string {
 const pathOf = (module: ts.ResolvedModule | undefined): string | null =>
   module ? path.normalize(module.resolvedFileName) : null;
 
+/** Is `file` in a folder named `node_modules`? */
+const isInstalled = (file: string): boolean => /[\\/]node_modules[\\/]/.test(file);
+
 /**
  * Is this a file of the project, and not of an installed package? One of a
  * workspace package is: its `node_modules` entry is a link to where it is edited.
  */
 const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
-  module !== undefined && !pathOf(module)!.includes("node_modules");
+  module !== undefined && !isInstalled(pathOf(module)!);
 
 const isManifest = (file: string): boolean => path.basename(file) === "package.json";
 
