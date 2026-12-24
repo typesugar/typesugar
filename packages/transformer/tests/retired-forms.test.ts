@@ -3,6 +3,7 @@
  * file that has none of them and compiles to the same code.
  */
 import { describe, expect, it } from "vitest";
+import { transformCode } from "../src/pipeline.js";
 import { check, fixed, transform, unfixed } from "./retired-form-harness.js";
 
 const DO = `import "@typesugar/std/syntax/do";\n`;

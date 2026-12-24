@@ -214,6 +214,7 @@ class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
 
   it.each([
     ["a property that the service doesn't have", `Database`, `{ url: "x", close() {} }`],
+    ["an object without what the service needs", `Database`, `{}`],
     ["a layer", `Clock`, `Layer.succeed(Clock, { now: () => 1 })`],
     ["a value of another type", `Database`, `Object.freeze({ port: 1 })`],
   ])("of %s is one to look at", (_, service, impl) => {
@@ -229,6 +230,16 @@ class Clock extends Context.Tag("Clock")<Clock, { now(): number }>() {}
       at("@layer(Database)\n", "(db)"),
       [report("layer<Database>")],
       at("", "layer<Database>((db))")
+    );
+  });
+
+  it("may leave out what the service makes optional", () => {
+    const cache = `/** @service */\ninterface Cache { get(): string; size?: number }\n`;
+    const live = `{ get: () => "x" }`;
+    check(
+      `${LAYER}${cache}@layer(Cache)\nexport const live = ${live};\n`,
+      [report("layer<Cache>")],
+      `${LAYER}${cache}export const live = layer<Cache>(${live});\n`
     );
   });
 

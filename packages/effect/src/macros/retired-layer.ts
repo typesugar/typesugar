@@ -86,7 +86,8 @@ function entityName(e: ts.Expression): ts.EntityName | undefined {
 
 /**
  * Does the call take `impl`, which the decorator doesn't check? An object literal
- * is compared by its names: the call gives a type to its values.
+ * is compared by its names, all that the service needs and no others: the call
+ * gives a type to its values.
  */
 function fits(checker: ts.TypeChecker, service: ts.Expression, impl: ts.Expression): boolean {
   const symbol = resolveServiceExpression(checker, service);
@@ -97,10 +98,10 @@ function fits(checker: ts.TypeChecker, service: ts.Expression, impl: ts.Expressi
   if (!ts.isObjectLiteralExpression(value)) {
     return checker.isTypeAssignableTo(checker.getTypeAtLocation(value), shape);
   }
-  const known = new Set(checker.getPropertiesOfType(shape).map((p) => p.name));
-  return checker
-    .getPropertiesOfType(checker.getTypeAtLocation(value))
-    .every((p) => known.has(p.name));
+  const members = new Map(checker.getPropertiesOfType(shape).map((p) => [p.name, p]));
+  const given = checker.getPropertiesOfType(checker.getTypeAtLocation(value));
+  for (const { name } of given) if (!members.delete(name)) return false;
+  return [...members.values()].every((p) => (p.flags & ts.SymbolFlags.Optional) !== 0);
 }
 
 function layerFix(
