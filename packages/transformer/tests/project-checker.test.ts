@@ -396,7 +396,7 @@ export interface User { id: Id; name: string }
       const host = createProjectHost(parsed.options);
       const program = ts.createProgram(parsed.fileNames, parsed.options, host);
       const typescript = runnableTypeScript(configFile);
-      const api = typeof typescript === "string" ? typescript : startApi(typescript);
+      const api = typeof typescript === "string" ? typescript : startApi(typescript, dir);
       if (typeof api === "string") throw new Error(api);
       const program7 = openProgram(program, configFile, api);
       if (typeof program7 === "string") throw new Error(program7);
@@ -524,6 +524,50 @@ export const eqLater = derived<Eq<Later>>();
       "a.id === b.id && a.added === b.added && a.deep === b.deep && a.far === b.far";
     expect(code).toContain(`=> ${inherited},`);
     expect(code).toContain(`=> a.own === b.own && ${inherited},`);
+  });
+
+  /** A project whose tsconfig names the package `globals` in `types`, and derives for what that declares. */
+  function withGlobals(versions: string, seven: string): string {
+    const main = `import "typesugar/required";
+import { derived, type Eq } from "typesugar";
+type Row = Shared extends { extra: string } ? { id: number; seven: string } : { id: number };
+export const eqRow = derived<Eq<Row>>();
+`;
+    const dir = makeProject({ "main.ts": main }, { types: ["globals"] });
+    const files = {
+      "package.json": `{ "name": "globals", "types": "index.d.ts"${versions} }`,
+      "index.d.ts": `interface Shared { id: number }\n`,
+      "seven/index.d.ts": seven,
+    };
+    const globals = path.join(dir, "node_modules/globals");
+    fs.mkdirSync(path.join(globals, "seven"), { recursive: true });
+    for (const [name, text] of Object.entries(files)) {
+      fs.writeFileSync(path.join(globals, name), text);
+    }
+    return path.join(dir, "src/main.ts");
+  }
+
+  it("finds the packages of `types` from another folder", () => {
+    const main = withGlobals("", "");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { code } = pipelineOf(path.resolve(main, "../..")).transform(main);
+    expect(warn).not.toHaveBeenCalled();
+    expect(code).toContain("=> a.id === b.id,");
+  });
+
+  it("asks TypeScript 6 where TypeScript 7 loads a file more", () => {
+    const main = withGlobals(
+      `, "typesVersions": { ">=7": { "*": ["seven/*"] } }`,
+      `/// <reference path="../index.d.ts" />\ninterface Shared { extra: string }\n`
+    );
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { code } = pipelineOf(path.resolve(main, "../..")).transform(main);
+    expect(code).toContain("=> a.id === b.id,");
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /can't be used: with TypeScript 7\S+, it also loads .*seven\/index\.d\.ts/
+      )
+    );
   });
 
   it("reports an answer that was missing before a label's rewrite replaced the program", () => {

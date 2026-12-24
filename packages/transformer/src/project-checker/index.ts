@@ -5,6 +5,7 @@
  * TypeScript 6's own diagnostics and emit keep the checker they had.
  */
 
+import * as path from "node:path";
 import * as ts from "typescript";
 import { config } from "@typesugar/core";
 import { runnableTypeScript } from "../project-typescript.js";
@@ -81,7 +82,7 @@ function open(program: ts.Program): ts.TypeChecker | string {
   if (typeof typescript === "string") {
     return `it needs TypeScript 7.1 or later, and the project has ${typescript}`;
   }
-  const api = startApi(typescript);
+  const api = startApi(typescript, path.dirname(path.resolve(configFilePath)));
   if (typeof api === "string") return `the project has ${api}`;
   try {
     const program7 = openProgram(program, configFilePath, api);

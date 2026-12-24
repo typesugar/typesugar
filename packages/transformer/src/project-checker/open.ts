@@ -46,16 +46,21 @@ export function openProgram(
   }
   const [missing] = notLoaded;
   if (missing) return `it doesn't load ${missing.fileName}`;
+  // A `types` entry or `/// <reference types>` can lead it elsewhere. What such a file
+  // declares globally can change an answer that doesn't name it.
+  const names = new Set(program.getSourceFiles().map((file) => canonical(file.fileName)));
+  const added = program7.getSourceFileNames().find((name) => !names.has(canonical(name)));
+  if (added) return `it also loads ${added}`;
   const [left] = entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
   return left
     ? `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`
     : program7;
 }
 
+const canonical = (name: string): string =>
+  ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase();
+
 function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.SourceFile> {
-  const canonical = ts.sys.useCaseSensitiveFileNames
-    ? (name: string) => name
-    : (name: string) => name.toLowerCase();
   const names = new Set<string>(program7.getSourceFileNames().map(canonical));
   return new Set(program.getSourceFiles().filter((file) => !names.has(canonical(file.fileName))));
 }

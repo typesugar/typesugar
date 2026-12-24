@@ -21,19 +21,23 @@ export interface Api {
   readonly sync: typeof Sync;
   readonly ast: typeof Ast;
   readonly fs: typeof Fs;
-  /** The connection to the process, one for each TypeScript and typesugar process. */
+  /** The connection to the process, one for each TypeScript and folder of a project. */
   readonly process: Sync.API;
   /** `7.1.2` */
   readonly version: string;
 }
 
-/** By the path of the manifest. */
+/** By the path of the manifest and the folder. */
 const running = new Map<string, Api>();
 
-/** The API of `typescript`, with its process running; the reason in words if it can't be used. */
-export function startApi(typescript: RunnableTypeScript): Api | string {
+/**
+ * The API of `typescript`, with its process running; the reason in words if it can't be used.
+ * `folder` is the tsconfig's: 7.1 looks for the packages of `types` from where its process runs.
+ */
+export function startApi(typescript: RunnableTypeScript, folder: string): Api | string {
   const { manifest, name, version, tsc } = typescript;
-  const known = running.get(manifest);
+  const key = JSON.stringify([manifest, folder]);
+  const known = running.get(key);
   if (known) return known;
   const [major, minor] = version.split(".").map(Number);
   if (major === 7 && minor < 1) return `TypeScript ${version}, which can't be asked about types`;
@@ -52,16 +56,16 @@ export function startApi(typescript: RunnableTypeScript): Api | string {
   if (other) return `TypeScript ${version}, whose ${other} isn't the one typesugar knows`;
   const api = {
     ...modules,
-    process: withLessCollection(() => new modules.sync.API({ tsserverPath: tsc })),
+    process: withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder })),
     version,
   };
-  running.set(manifest, api);
+  running.set(key, api);
   return api;
 }
 
 /** Ends the process of `api`: the next program gets another. */
 export function stopApi(api: Api): void {
-  for (const [manifest, known] of running) if (known === api) running.delete(manifest);
+  for (const [key, known] of running) if (known === api) running.delete(key);
   try {
     api.process.close();
   } catch {
