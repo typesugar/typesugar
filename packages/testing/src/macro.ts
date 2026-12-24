@@ -613,7 +613,7 @@ export const testCasesMacro = defineExpressionMacro({
     if (isStrayDecoratorCall(ctx, callExpr)) {
       ctx.reportError(
         callExpr,
-        "testCases needs the test function: testCases(test, [[…], […]]). " +
+        "testCases takes the test function and its cases: testCases(test, [[…], […]]). " +
           "This call only makes a decorator, so it runs no test."
       );
       return callExpr;

@@ -222,10 +222,10 @@ isResult({ status: "nope" }); // false
 const user = UserSchema.parse(JSON.parse(jsonString));
 
 // typesugar
-import { derive, Json } from "typesugar";
+import { Json } from "typesugar";
 import "@typesugar/std/syntax/json"; // activates User.fromJson / user.toJson()
 
-@derive(Json)
+/** @derive(Json) */
 class User {
   constructor(
     public name: string,

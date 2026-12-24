@@ -1,32 +1,35 @@
-# JSDoc vs Decorator Syntax
+# JSDoc Tags and Decorators
 
-The TypeSugar attribute macros — `@derive`, `@typeclass`, `@impl`, `@reflect`,
-`@adt`, `@hkt`, `@extension`, `@tailrec`, and friends — can be written two ways:
+Write TypeSugar's attribute macros (`@derive`, `@typeclass`, `@impl`, `@reflect`,
+`@adt`, `@hkt`, `@extension`, `@tailrec`, and friends) as JSDoc tags, on every
+declaration:
 
 ```typescript
-import { derive, Eq, Clone } from "typesugar";
+import type { Eq, Clone } from "typesugar";
 
-// Decorator form
-@derive(Eq, Clone)
+/** @derive(Eq, Clone) */
 class Point {
   constructor(
     public x: number,
     public y: number
   ) {}
 }
+```
 
-// JSDoc form
-/** @derive(Eq, Clone) */
-interface Point {
-  x: number;
-  y: number;
+A tag is a comment, so plain `tsc` never complains about one. Use a decorator only
+for an argument that isn't a literal, on a class or a class member:
+
+```typescript
+import { invariant } from "@typesugar/contracts";
+
+@invariant((self) => self.balance >= 0)
+class Account {
+  balance = 0;
 }
 ```
 
-Both forms are read by the transformer, through the same dispatcher, and produce
-identical output: the same `expandAfter` order, opt-outs, error reporting and
-expansion view. The difference is **what plain `tsc` thinks of your source before
-TypeSugar runs**.
+The transformer reads both through the same dispatcher, with the same
+`expandAfter` order, opt-outs, error reporting and expansion view.
 
 A declaration can have both, `/** @derive(Eq) */` above `@invariant(...)`. Its
 macros run once each, the tags' first unless `expandAfter` says otherwise. A tag
@@ -35,8 +38,7 @@ of a macro that the declaration also has as a decorator is documentation:
 exception is `@codec`: a type has one, as a tag or as a decorator, and a second
 is an error.
 
-Both forms also need what they derive imported. In the decorator form `Eq` is
-an argument, so TypeScript needs it anyway. In the JSDoc form the import is what
+A `@derive` tag needs what it derives imported. The import is what
 marks the tag as TypeSugar's: a `/** @derive(Eq) */` in a file that neither
 imports nor declares `Eq` is ignored (with a warning, if the file imports
 anything else from TypeSugar), so another tool's `@derive` tag is never taken
@@ -46,18 +48,14 @@ for TypeSugar's. An import only a tag uses
 
 ## Quick answer
 
-| Target                 | Decorator `@macro` | JSDoc `/** @macro */` | Recommended                    |
-| ---------------------- | ------------------ | --------------------- | ------------------------------ |
-| `class`                | ✅ tsc-clean       | ✅ tsc-clean          | Either — decorator reads nicer |
-| `interface`            | ⚠️ TS1206\*        | ✅ tsc-clean          | **JSDoc**                      |
-| `function` declaration | ⚠️ TS1206\*        | ✅ tsc-clean†         | **JSDoc**                      |
-| `type` alias           | ⚠️ TS1206\*        | ✅ tsc-clean          | **JSDoc**                      |
+| Target                 | JSDoc `/** @macro */` | Decorator `@macro(expr)`                |
+| ---------------------- | --------------------- | --------------------------------------- |
+| `class` and members    | ✅                    | Only for an argument that isn't literal |
+| `interface`            | ✅                    | ❌ TS1206 under plain `tsc`             |
+| `function` declaration | ✅\*                  | ❌ TS1206 under plain `tsc`             |
+| `type` alias           | ✅                    | ❌ TS1206 under plain `tsc`             |
 
-\* The transformer still understands the decorator and strips it from the
-output; the warning only appears in tooling that runs **without** TypeSugar's
-diagnostic filter (see below).
-
-† On a function declaration, JSDoc dispatches only the attribute macros that
+\* On a function declaration, JSDoc dispatches only the attribute macros that
 target functions, such as `/** @tailrec */`, `/** @extension */`,
 `/** @cfgAttr("debug") */` and `/** @effect("io") */`. Any other
 macro tag on a function (`/** @typeclass */`, …) is ignored with the warning
@@ -65,10 +63,13 @@ macro tag on a function (`/** @typeclass */`, …) is ignored with the warning
 ignored." `@derive` on a function, a `const` or an `enum` is an error,
 [TS9102](/errors/TS9102): it only goes on an interface, class or type alias.
 
+On a class member, the tags that run a macro are `@cfgAttr`, `@effect`, `@pure`, `@compiled`, `@fused`
+and those of macros that [say so](/writing-macros/attribute-macros#arguments-in-a-jsdoc-tag).
+Any other tag on a method or property runs none (`@op`, which `@typeclass` reads, is not a macro).
+
 `/** @extension */` on an `import` declaration is not this macro: it lets the
 imported objects supply extension methods
-([Extension Objects](./extension-methods.md#extension-objects)), and has no
-decorator form.
+([Extension Objects](./extension-methods.md#extension-objects)).
 
 ### A JSDoc tag must start its own comment line
 
@@ -115,11 +116,6 @@ function sum(n: number, acc = 0): number {
 }
 ```
 
-**Rule of thumb:** use the decorator form on classes and their members, and the
-JSDoc form on everything else (interfaces, functions, type aliases). On a class
-member, `@cfgAttr`, `@effect` and `@pure` also work as tags. Any other tag on a
-method or property runs no macro (`@op`, which `@typeclass` reads, is not one).
-
 ### Arguments in a tag
 
 Some macros take arguments in their tag: `@cfgAttr`, `@effect`, `@decidable`, `@codec`, and any macro that
@@ -149,20 +145,16 @@ For any other macro, the text after the tag is documentation: `/** @tailrec(see 
 
 ## Why TS1206 happens
 
-TypeScript only allows decorators on classes and their members. Writing
-`@derive(...)` on an `interface` or `function` produces:
+TypeScript only allows decorators on classes and their members. Anywhere else it reports:
 
 ```
 error TS1206: Decorators are not valid here.
 ```
 
 This is a **semantic** check, not a parse error: the decorator still attaches to
-the declaration and the transformer can read and act on it. TypeSugar suppresses
-TS1206 for its known macros via a diagnostic suppression rule, so:
-
-- `typesugar check` reports **0** errors.
-- The TypeSugar language-service plugin keeps your editor clean.
-- `typesugar build` emits correct output (the decorator is stripped).
+the declaration, and the transformer reads it, acts on it and strips it from the
+output. TypeSugar suppresses TS1206 for its known macros via a diagnostic
+suppression rule, so `typesugar check` and the editor plugin don't show it.
 
 But any consumer of your code that runs **plain `tsc`** — a CI step without the
 plugin, a teammate's editor that hasn't installed it, or a downstream library
@@ -171,63 +163,10 @@ build — will still surface TS1206, because they don't run TypeSugar's filter.
 [Type Safety](./type-safety.md) and the `check`/`build` split in the
 [CLI reference](../reference/cli.md#check).)
 
-The JSDoc form sidesteps all of this: `/** @derive(...) */` is a comment, so
-plain `tsc` never complains, on any declaration.
-
-## Guidance
-
-- **Writing an application?** Either form is fine — your own pipeline runs
-  TypeSugar everywhere. Use decorators on classes for readability and JSDoc on
-  interfaces/functions to keep `tsc` quiet.
-- **Publishing a library?** Prefer **JSDoc** for all macros so consumers who
-  type-check your sources (or inline them) never hit TS1206. See
-  [Authoring Libraries](./authoring-libraries.md).
-- **Running `tsc` in CI without the plugin?** Use **JSDoc**, or add the
-  TypeSugar language-service/transformer to that step.
-
-## Examples
-
-```typescript
-import { derive, Eq, Clone, Debug } from "typesugar";
-
-// ✅ Class — decorator is clean and idiomatic
-@derive(Eq, Clone, Debug)
-class User {
-  constructor(
-    public id: number,
-    public name: string
-  ) {}
-}
-
-// ✅ Interface — use JSDoc (decorator would be TS1206 under plain tsc)
-/** @derive(Eq, Clone, Debug) */
-interface Config {
-  host: string;
-  port: number;
-}
-
-// ✅ Typeclass on an interface — JSDoc
-/** @typeclass */
-interface Show<A> {
-  show(a: A): string;
-}
-
-// ✅ Contract on a function — no tag needed: the requires:/ensures:/assert: blocks
-//    are auto-detected in files that import "@typesugar/contracts/syntax"
-//    (see the Design by Contract guide)
-import "@typesugar/contracts/syntax";
-
-function withdraw(account: { balance: number }, amount: number): number {
-  requires: {
-    amount <= account.balance;
-  }
-  account.balance -= amount;
-  return account.balance;
-}
-```
+Write the macro as a tag instead. [`typesugar fix --code TS1206`](../reference/cli.md#fix) does it for you.
 
 ## See also
 
 - [Type Safety](./type-safety.md) — the build / IDE / CI three-layer model
-- [Authoring Libraries](./authoring-libraries.md) — why libraries should prefer JSDoc
+- [Authoring Libraries](./authoring-libraries.md) — publishing code that uses macros
 - [Derive Macros](./derive.md) · [Typeclasses](./typeclasses.md) · [Design by Contract](./contracts.md)

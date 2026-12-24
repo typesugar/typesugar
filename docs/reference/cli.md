@@ -212,7 +212,7 @@ the expanded check needs no rules, so what it reports is what the emitted code g
   a use of an opaque type's hidden members is an error, and so is an implicit conversion in your own code
   (`const o: Option<number> = maybeNull`): write `fromNullable(maybeNull)` or an
   assertion. The default check still accepts most implicit conversions; inside `match`,
-  `let:` and contracts it reads the expanded code and can report one.
+  `seq:` and contracts it reads the expanded code and can report one.
 - **What an erased value lacks at run time** is reported too, since the declared types accept it:
   a member that wasn't erased (`const { value } = m`, [TS9228](../errors/TS9228.md)), and an
   `@opaque` value given to a type that requires a member of it (`total([m])` for
@@ -386,7 +386,7 @@ typesugar fix --code TS9705
 - **An operator already used natively.** `value + "text"` and `value += "text"` change
   meaning when `+` becomes a typeclass operator. An operand of type `any` or `unknown`, or
   of an unconstrained type parameter, may be such a value. That includes the names bound in
-  a `let:` block that has not been activated yet.
+  a `seq:` block that has not been activated yet.
 
 ### explain
 

@@ -47,11 +47,9 @@ here` on a `@derive`d interface). `typesugar check` filters those.
 
 ### Macro forms you will see
 
-Every attribute macro has **two spellings**. Prefer **JSDoc** — it is portable
-and never upsets a plain `tsc`. The decorator form is nicer to read but relies
-on typesugar's diagnostic filtering. Either way, import what you derive: a JSDoc
-`@derive(Eq)` in a file that doesn't import `Eq` is ignored (with a warning).
-A JSDoc tag passes only literals, directly after its name and at the start of a
+Write an attribute macro as a **JSDoc tag**, on classes too. Import what you
+derive: `@derive(Eq)` in a file that doesn't import `Eq` is ignored (with a warning).
+A tag passes only literals, directly after its name and at the start of a
 comment line: `/** @cfgAttr("debug") */`. For any other
 argument, use a decorator on a class or class member, or a function call.
 
@@ -62,15 +60,6 @@ import type { Eq, Clone, Debug } from "typesugar";
 interface Point {
   x: number;
   y: number;
-}
-
-// equivalent, class-only:
-@derive(Eq, Clone, Debug)
-class Point {
-  constructor(
-    public x: number,
-    public y: number
-  ) {}
 }
 ```
 
@@ -117,15 +106,6 @@ form: a `match:` label on a `switch`, activated by
 `import "@typesugar/std/syntax/match"`. Extractor patterns such as
 `.case(Some(v))` work through `Destructure` instances (fp ships them for its
 constructors; `@derive(Destructure)` makes them for your types).
-
-An object-literal form also exists for tagged unions:
-
-```ts
-const msg = match(result, {
-  Ok: ({ value }) => `Got ${value}`,
-  Err: ({ error }) => `Failed: ${error}`,
-});
-```
 
 **Instance resolution is scope-based** (imports), not a global registry. If an
 instance lives in another module, it must be imported to be found. For a type

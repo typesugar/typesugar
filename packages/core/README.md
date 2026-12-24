@@ -61,11 +61,11 @@ typesugar supports six kinds of macros:
 | Kind                | Interface                | Trigger         | Example                        |
 | ------------------- | ------------------------ | --------------- | ------------------------------ |
 | **Expression**      | `ExpressionMacro`        | Function call   | `comptime(() => 1 + 1)`        |
-| **Attribute**       | `AttributeMacro`         | Decorator       | `@typeclass`, `@derive`        |
-| **Derive**          | `DeriveMacro`            | `@derive(Name)` | `@derive(Eq, Clone)`           |
+| **Attribute**       | `AttributeMacro`         | JSDoc tag       | `/** @typeclass */`            |
+| **Derive**          | `DeriveMacro`            | JSDoc tag       | `/** @derive(Eq, Clone) */`    |
 | **Tagged Template** | `TaggedTemplateMacroDef` | Tagged template | `` sql`SELECT * FROM users` `` |
 | **Type**            | `TypeMacro`              | Type reference  | `type X = Add<1, 2>`           |
-| **Labeled Block**   | `LabeledBlockMacro`      | Labeled block   | `let: { x << expr }`           |
+| **Labeled Block**   | `LabeledBlockMacro`      | Labeled block   | `seq: { x << expr }`           |
 
 ## Defining a Custom Macro
 
@@ -172,7 +172,7 @@ already taken throws.
 - `MacroKind` — `"expression" | "attribute" | "derive" | "tagged-template" | "type" | "labeled-block"`
 - `MacroDefinition` — Union of all macro definition types
 - `ExpressionMacro` — Expression macro definition
-- `AttributeMacro` — Attribute (decorator) macro definition
+- `AttributeMacro` — Attribute (JSDoc tag or decorator) macro definition
 - `DeriveMacro` — Derive macro definition
 - `TaggedTemplateMacroDef` — Tagged template macro definition
 - `TypeMacro` — Type-level macro definition

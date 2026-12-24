@@ -74,7 +74,7 @@ instructions — is preserved exactly.
   entry; use `typesugar check` rather than bare `tsc --noEmit` (which sees
   pre-expansion code and reports artifacts that aren't real errors); never
   delete a macro import that looks unused.
-- **The macro forms:** `comptime`, `@derive` (JSDoc _and_ decorator spellings),
+- **The macro forms:** `comptime`, `/** @derive(...) */`,
   `@impl`/`summon`, companion access (`Point.Eq.equals(a, b)`), and that
   `match` is expression-based (`.then(value)`, not `.then(callback)`).
 - **The debugging loop:** `typesugar doctor` → `typesugar expand --diff` →
