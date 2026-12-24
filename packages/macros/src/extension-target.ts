@@ -3,11 +3,14 @@
  * two names counts as one extension, and two functions count as two.
  *
  * Followed through the code as written: names, imports, `const a = b`, `a.b`,
- * `Object.freeze(a)`, and an object literal with its spreads. Whatever can't be
- * followed (a call, a condition, a class instance, a `const` of a declaration
- * file) is a value of its own, and its member is known only as "the member
- * `tag` of that value". So two functions are never taken for one. One function
- * may be taken for two, which is an error that the user sees.
+ * `const { b } = a`, `Object.freeze(a)`, and an object literal with its
+ * spreads. Whatever can't be followed (a call, a condition, a getter, a class
+ * instance, a `const` of a declaration file) is a value of its own, and its
+ * member is known only as "the member `tag` of that value".
+ *
+ * So one function may be taken for two, which is an error that the user sees.
+ * Two are taken for one, without a word, where a member is assigned after the
+ * object was copied, or where the type of a spread leaves the member out.
  *
  * Not read from the types: a mapped type and `Object.assign` give a new
  * function the original's declaration, and `const Hex: Format` and
@@ -99,8 +102,28 @@ function namedValue(
     ) {
       return copiedValue(env, declaration.initializer, steps + 1);
     }
+    if (ts.isBindingElement(declaration) && !canChange(declaration)) {
+      return unpackedValue(env, declaration, steps + 1);
+    }
   }
   return valueAt(declaration);
+}
+
+/** The value that `const { a, b: c } = object` gives to one of its names. */
+function unpackedValue(env: TargetEnv, element: ts.BindingElement, steps: number): ExtensionTarget {
+  const from = element.parent.parent;
+  const name = element.propertyName ?? element.name;
+  if (
+    ts.isObjectBindingPattern(element.parent) &&
+    ts.isVariableDeclaration(from) &&
+    from.initializer &&
+    !element.dotDotDotToken &&
+    !element.initializer &&
+    ts.isIdentifier(name)
+  ) {
+    return copiedMember(env, from.initializer, name.text, element, steps);
+  }
+  return valueAt(element);
 }
 
 /**
@@ -114,18 +137,28 @@ function exportEqualsOf(
 ): { value: ts.Symbol; name: string } | undefined {
   let symbol: ts.Symbol | undefined = alias;
   for (let step = 0; symbol && step < MAX_STEPS; step++) {
-    const specifier: ts.ImportSpecifier | ts.ExportSpecifier | undefined =
-      symbol.declarations?.find((d) => ts.isImportSpecifier(d) || ts.isExportSpecifier(d));
+    const specifier: ts.ImportSpecifier | ts.ExportSpecifier | ts.ImportClause | undefined =
+      symbol.declarations?.find(
+        (d) => ts.isImportSpecifier(d) || ts.isExportSpecifier(d) || ts.isImportClause(d)
+      );
     if (!specifier) return undefined;
-    const name: string = (specifier.propertyName ?? specifier.name).text;
-    const from = ts.isImportSpecifier(specifier)
-      ? specifier.parent.parent.parent.moduleSpecifier
-      : specifier.parent.parent.moduleSpecifier;
+    const name: string = ts.isImportClause(specifier)
+      ? "default"
+      : (specifier.propertyName ?? specifier.name).text;
+    const from = ts.isImportClause(specifier)
+      ? specifier.parent.moduleSpecifier
+      : ts.isImportSpecifier(specifier)
+        ? specifier.parent.parent.parent.moduleSpecifier
+        : specifier.parent.parent.moduleSpecifier;
     if (from) {
       const module: ts.Symbol | undefined = env.checker.getSymbolAtLocation(from);
       const value = module?.exports?.get(ts.InternalSymbolName.ExportEquals as ts.__String);
-      if (value) return { value, name };
-      symbol = module && env.checker.tryGetMemberInModuleExports(name, module);
+      if (value && name !== "default") return { value, name };
+      // The default import is the value itself, which `export = head` can import.
+      const whole = value?.declarations?.find(ts.isExportAssignment)?.expression;
+      symbol = whole
+        ? env.checker.getSymbolAtLocation(whole)
+        : module && env.checker.tryGetMemberInModuleExports(name, module);
     } else {
       symbol = env.checker.getExportSpecifierLocalTargetSymbol(specifier as ts.ExportSpecifier);
     }
@@ -141,13 +174,31 @@ function copiedValue(env: TargetEnv, expression: ts.Expression, steps: number): 
       const symbol = env.checker.getSymbolAtLocation(value);
       if (symbol) return snapshot(namedValue(env, symbol, value, steps + 1), value);
     } else if (ts.isPropertyAccessExpression(value)) {
-      const object = copiedValue(env, value.expression, steps + 1);
-      return snapshot(memberOf(env, object, value.name.text, steps + 1), value);
+      return copiedMember(env, value.expression, value.name.text, value, steps + 1);
+    } else if (
+      ts.isElementAccessExpression(value) &&
+      ts.isStringLiteralLike(value.argumentExpression)
+    ) {
+      return copiedMember(env, value.expression, value.argumentExpression.text, value, steps + 1);
     } else if (ts.isCallExpression(value) && isObjectFreeze(env, value)) {
       return copiedValue(env, value.arguments[0], steps + 1);
     }
   }
   return valueAt(value);
+}
+
+/** What `copy` holds: the member `name` of the value of `object`. */
+function copiedMember(
+  env: TargetEnv,
+  object: ts.Expression,
+  name: string,
+  copy: ts.Node,
+  steps: number
+): ExtensionTarget {
+  const member = env.checker.getTypeAtLocation(object).getProperty(name);
+  if (member && member.flags & ts.SymbolFlags.GetAccessor) return valueAt(copy);
+  const value = copiedValue(env, object, steps + 1);
+  return snapshot(memberOf(env, value, name, steps + 1), copy);
 }
 
 function shorthandValue(
@@ -166,9 +217,9 @@ function snapshot(value: ExtensionTarget, copy: ts.Node): ExtensionTarget {
   return canChange(value.node) ? valueAt(copy) : value;
 }
 
-/** A `let`, a `var` or a parameter: assigned again, it is another value. */
+/** A `let`, a `var`, a parameter or a getter: read again, it can be another value. */
 function canChange(declaration: ts.Node): boolean {
-  if (ts.isParameter(declaration)) return true;
+  if (ts.isParameter(declaration) || ts.isGetAccessor(declaration)) return true;
   return (
     (ts.isVariableDeclaration(declaration) || ts.isBindingElement(declaration)) &&
     (ts.getCombinedNodeFlags(declaration) & ts.NodeFlags.Const) === 0
@@ -222,8 +273,7 @@ function literalMember(
       const has = hasMember(env, env.checker.getTypeAtLocation(property.expression), name);
       if (has === "no") continue;
       if (has === "maybe") return undefined;
-      const spread = copiedValue(env, property.expression, steps + 1);
-      return snapshot(memberOf(env, spread, name, steps + 1), property);
+      return copiedMember(env, property.expression, name, property, steps + 1);
     }
     const written = writtenName(env, property.name);
     if (written === undefined) return undefined;
@@ -239,16 +289,23 @@ function literalMember(
   return undefined;
 }
 
-/** Does a value of `type` have the member `name`? "maybe": only some of its values do. */
+/** Does a value of `type` have the member `name`? "maybe": some of its values can. */
 function hasMember(env: TargetEnv, type: ts.Type, name: string): "yes" | "no" | "maybe" {
   const answers = (type.isUnion() ? type.types : [type]).map((t): "yes" | "no" | "maybe" => {
     if (t.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Instantiable))
       return "maybe";
     const member = t.getProperty(name);
     if (member) return member.flags & ts.SymbolFlags.Optional ? "maybe" : "yes";
-    return env.checker.getIndexInfosOfType(t).length > 0 ? "maybe" : "no";
+    return env.checker.getIndexInfosOfType(t).length > 0 || saysNothing(t) ? "maybe" : "no";
   });
   return answers.every((a) => a === answers[0]) ? answers[0] : "maybe";
+}
+
+/** `object`, `{}` and an empty interface take any object. The type of a literal `{}` is exact. */
+function saysNothing(type: ts.Type): boolean {
+  if (type.flags & ts.TypeFlags.NonPrimitive) return true;
+  if (!(type.flags & ts.TypeFlags.Object) || type.getProperties().length > 0) return false;
+  return ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.ObjectLiteral) === 0;
 }
 
 /** A property's name; "" for a symbol, undefined for a computed name that isn't known. */

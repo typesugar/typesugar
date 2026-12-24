@@ -209,6 +209,7 @@ export const out = (1).tag();`,
       ["a member that is the tagged function", `function tag`, `{ tag }`, "tag"],
       ["the same with a colon", `function tag`, `{ tag: tag }`, "tag"],
       ["another object's member", `const First =`, `{ tag: First.tag }`, "First.tag"],
+      ["the same with its name in quotes", `const First =`, `{ tag: First["tag"] }`, "First.tag"],
       ["another name for the object", `const First =`, `First`, "First.tag"],
       ["a spread", `const First =`, `{ ...First, other: 1 }`, "First.tag"],
       ["frozen", `const First =`, `Object.freeze(First)`, "First.tag"],
@@ -227,6 +228,22 @@ export const out = (1).tag();`,
       });
       expect(errors).toEqual([]);
       expect(code).toContain(`out = ${used}((1))`);
+    });
+
+    it.each([
+      ["a name of its own", `const { tag } = First;`, `{ tag }`],
+      ["another name", `const { tag: other } = First;`, `{ tag: other }`],
+    ])("nor for a member taken out of the object: %s", (_name, taken, second) => {
+      const { code, errors } = transform({
+        "/main.ts": `/** @extension */
+const First = { tag: (n: number) => "f" + n };
+${taken}
+/** @extension */
+export const Second = ${second};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([]);
+      expect(code).toContain("out = First.tag((1))");
     });
 
     it.each([
@@ -266,6 +283,10 @@ export const out = (1).tag();`,
       ["a member that is wrapped", `{ tag: same(First.tag) }`],
       ["another member of it", `{ tag: First.other }`],
       ["a member that reads another `this`", `{ ...First, tag: First.prefixed }`],
+      ["a spread of an `object`", `{ ...First, ...(First as object) }`],
+      ["a spread of a `{}`", `{ ...First, ...(First as {}) }`],
+      ["a name that can be assigned again", `{ tag: assignable }`],
+      ["a name with a default", `{ tag: orElse }`],
     ])("two functions that look like one, %s: an error", (_name, second) => {
       const { errors } = transform({
         "/main.ts": `type Fn = (n: number) => string;
@@ -276,6 +297,8 @@ interface Ops extends Record<string, Fn> { tag: Fn; other: Fn; prefixed: Fn }
 declare const made: Ops;
 /** @extension */
 const First = made;
+let { tag: assignable } = First;
+const { tag: orElse = First.other } = First;
 /** @extension */
 export const Second = ${second};
 export const out = (1).tag();`,
@@ -318,6 +341,11 @@ export const out = (1).tag();`,
         "passed on by a file of the project",
         `import { head } from "./own";\nimport * as _ from "lodash";`,
       ],
+      ["and a file for it alone", `import head from "lodash/head";\nimport * as _ from "lodash";`],
+      [
+        "and the default of a file of the project",
+        `import head from "./default";\nimport * as _ from "lodash";`,
+      ],
     ])("a function of a package that exports one value, %s: one function", (_name, imports) => {
       const { code, errors, errorsLeft } = transform({
         "/node_modules/lodash/package.json": `{ "name": "lodash", "types": "index.d.ts" }`,
@@ -326,7 +354,9 @@ declare const _: _.LoDashStatic;
 declare namespace _ {
   interface LoDashStatic { head<T>(a: T[]): T | undefined }
 }`,
+        "/node_modules/lodash/head.d.ts": `import { head } from "./index";\nexport = head;`,
         "/own.ts": `export { head } from "lodash";`,
+        "/default.ts": `export { head as default } from "lodash";`,
         "/main.ts": `${imports}\nexport const out = [[1].head(), _.head([2])];`,
       });
       expect({ errors, errorsLeft }).toEqual({ errors: [], errorsLeft: [] });
@@ -365,6 +395,37 @@ export const out = [(1).same(2), (1).order(2)];`,
       });
       expect(errors).toEqual([]);
       expect(code).toContain("[orderNumber.same((1), 2), orderNumber.order((1), 2)]");
+    });
+
+    it.each([
+      ["an object's", `const h = { get next() { return made(); } };`, `h.next`, `h.next`],
+      [
+        "a class's",
+        `const h = new (class { get next() { return made(); } })();`,
+        `h.next`,
+        `h.next`,
+      ],
+      ["taken out", `const h = { get next() { return made(); } };`, `out1`, `out2`],
+      [
+        "copied by a spread",
+        `const h: Format = { get tag() { return made().tag; } };`,
+        `{ ...h }`,
+        `{ ...h }`,
+      ],
+    ])("two reads of a getter are two functions: %s", (_name, holder, a, b) => {
+      const { errors } = transform({
+        "/main.ts": `interface Format { tag(n: number): string }
+let calls = 0;
+const made = (): Format => { const c = calls++; return { tag: (n) => c + ":" + n }; };
+${holder}
+${a === "out1" ? "const { next: out1 } = h, { next: out2 } = h;" : ""}
+/** @extension */
+const A = ${a};
+/** @extension */
+const B = ${b};
+export const out = (1).tag();`,
+      });
+      expect(errors).toEqual([ambiguous("number", "A.tag", "B.tag")]);
     });
 
     it("a copy of a variable that changes is a function of its own", () => {
