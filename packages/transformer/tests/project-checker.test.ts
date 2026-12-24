@@ -491,6 +491,69 @@ export const later = async <T,>(x: T) => ({ x, tuple, ...box }); [...tuple].map(
     expect(code).toContain("a.id === b.id");
   });
 
+  it("does the same for the imports and augmentations of a declaration file", () => {
+    const files = {
+      "base.d.ts": `import type { Deep } from "../lib/deep";
+export interface Base extends Deep { id: number }
+`,
+      // Not among the root files, so TypeScript 7 loads neither until it is told of them.
+      "../lib/deep.d.ts": `import type { Far } from "./far";
+export interface Deep extends Far { deep: number }
+`,
+      "../lib/far.d.ts": `export interface Far { far: number }\n`,
+      "more.d.ts": `import type { Base } from "./base";
+declare module "./base" { interface Base { added: number } }
+export interface Later extends Base { own: number }
+`,
+      // It loads base.d.ts, so no file is missing from TypeScript 7's program.
+      "main.ts": `import "typesugar/required";
+import { derived, type Eq } from "typesugar";
+import type { Base } from "./base.js";
+import type { Later } from "./more.js";
+export const eqBase = derived<Eq<Base>>();
+export const eqLater = derived<Eq<Later>>();
+`,
+    };
+    const dir = makeProject(files, { module: "Node16", moduleResolution: "Node16" });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const main = path.join(dir, "src/main.ts");
+    const { code, diagnostics } = pipelineOf(dir).transform(main);
+    expect(warn).not.toHaveBeenCalled();
+    expect(diagnostics).toEqual([]);
+    const inherited =
+      "a.id === b.id && a.added === b.added && a.deep === b.deep && a.far === b.far";
+    expect(code).toContain(`=> ${inherited},`);
+    expect(code).toContain(`=> a.own === b.own && ${inherited},`);
+  });
+
+  it("reports an answer that was missing before a label's rewrite replaced the program", () => {
+    const block = (name: string) => `import "typesugar/required";
+import { seq } from "@typesugar/std/syntax/do";
+export const ${name} = (xs: number[]) => seq: { x << xs } yield: { x };
+`;
+    const dir = makeProject({ "a.ts": block("a"), "b.ts": block("b") });
+    const { ask } = Failures.prototype;
+    let left = 0;
+    // The scan of a file's labels catches it, and takes the label for one that isn't imported.
+    vi.spyOn(Failures.prototype, "ask").mockImplementation(function (
+      this: Failures,
+      what,
+      question
+    ) {
+      if (what.includes("getImmediateAliasedSymbol") && --left === 0) throw this.record(what);
+      return ask.call(this, what, question);
+    });
+    const messagesFailingAt = (nth: number) => {
+      left = nth;
+      const { diagnostics } = pipelineOf(dir).transform(path.join(dir, "src/b.ts"));
+      return diagnostics.map((d) => d.message);
+    };
+    expect(messagesFailingAt(0)).toEqual([]);
+    for (const nth of [1, 2, 3]) {
+      expect(messagesFailingAt(nth)).toEqual([expect.stringContaining(FAILED)]);
+    }
+  });
+
   it("has `Ord` refuse a mapped type where it can't tell whose fields it has", () => {
     const dir = makeProject({
       "main.ts": `import "typesugar/required";

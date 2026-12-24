@@ -1704,8 +1704,7 @@ export class TransformationPipeline {
         compResult.changed ? codeForTransform : undefined,
         codeBeforeLabels
       );
-      this.resetProgram();
-      this.ensureProgram();
+      this.replaceProgram();
     }
 
     // A file outside the Program (not in tsconfig's file list and not
@@ -2434,6 +2433,17 @@ export class TransformationPipeline {
     this.cachedTransformerFactory = null;
   }
 
+  /**
+   * Make the Program again with a text that rests on what the current one said, which an
+   * answer missing there (TS9706) makes wrong: the next one wouldn't know of it.
+   */
+  private replaceProgram(): void {
+    const unanswered = unansweredByProject(this.program);
+    if (unanswered) throw unanswered;
+    this.resetProgram();
+    this.ensureProgram();
+  }
+
   private ensureProgram(): void {
     if (!this.program) {
       profiler.start("ensureProgram");
@@ -2459,8 +2469,7 @@ export class TransformationPipeline {
         );
       }
       if (this.withProjectConfig(() => this.serveLabelRewrites())) {
-        this.resetProgram();
-        this.ensureProgram();
+        this.replaceProgram();
       }
     }
   }

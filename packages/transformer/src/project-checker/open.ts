@@ -35,23 +35,29 @@ export function openProgram(
   };
 
   let program7 = open();
-  const entries = otherResolutions(program, program7, api);
+  let notLoaded = notLoadedBy(program7, program);
+  const entries = otherResolutions(program, program7, notLoaded, api);
   if (entries.length > 0) {
     // Under node16, typesugar also finds an import without its extension, as a bundler
     // would. 7 is told where those lead, and finds the others itself.
     const moduleResolutions = { fallback: "resolve" as const, entries };
     program7 = open(server.createModuleResolver(options, { moduleResolutions }));
-    const [left] = otherResolutions(program, program7, api);
-    if (left)
-      return `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`;
+    notLoaded = notLoadedBy(program7, program);
   }
+  const [missing] = notLoaded;
+  if (missing) return `it doesn't load ${missing.fileName}`;
+  const [left] = entries.length > 0 ? otherResolutions(program, program7, notLoaded, api) : [];
+  return left
+    ? `it finds another module for \`${left.moduleName}\` in ${left.containingDirectory}`
+    : program7;
+}
 
+function notLoadedBy(program7: Sync.Program, program: ts.Program): Set<ts.SourceFile> {
   const canonical = ts.sys.useCaseSensitiveFileNames
     ? (name: string) => name
     : (name: string) => name.toLowerCase();
   const names = new Set<string>(program7.getSourceFileNames().map(canonical));
-  const missing = program.getSourceFiles().find((file) => !names.has(canonical(file.fileName)));
-  return missing ? `it doesn't load ${missing.fileName}` : program7;
+  return new Set(program.getSourceFiles().filter((file) => !names.has(canonical(file.fileName))));
 }
 
 /** The files whose macros are expanded, and declarations outside `node_modules`: `F<A>` is rewritten there too. */
@@ -60,14 +66,15 @@ const mayBeRewritten = (program: ts.Program): ts.SourceFile[] =>
     .getSourceFiles()
     .filter((f) => isProjectSource(program, f) || !f.fileName.includes("node_modules"));
 
-/** The files whose macros are expanded. */
-const ownFiles = (program: ts.Program): ts.SourceFile[] =>
-  program.getSourceFiles().filter((file) => isProjectSource(program, file));
-
-/** The imports that lead 7 to another file than typesugar, with where they lead typesugar. */
+/**
+ * The imports that lead 7 to another file than typesugar, with where they lead typesugar.
+ * Those of declaration files too: a type there can have its fields from what it imports.
+ * 7 can't be asked about a file it has not loaded, so it is told where all of its imports lead.
+ */
 function otherResolutions(
   program: ts.Program,
   program7: Sync.Program,
+  notLoaded: ReadonlySet<ts.SourceFile>,
   api: Api
 ): ResolutionEntry[] {
   const internal = program as unknown as {
@@ -77,22 +84,25 @@ function otherResolutions(
       mode: ts.ResolutionMode
     ): { resolvedModule?: ts.ResolvedModule } | undefined;
   };
-  const imports = ownFiles(program).flatMap((file) =>
-    (file as unknown as { imports: readonly ts.StringLiteralLike[] }).imports.map((specifier) => {
+  const imports = program.getSourceFiles().flatMap((file) =>
+    moduleNamesOf(file).map((specifier) => {
       const mode = program.getModeForUsageLocation(file, specifier);
       const found = internal.getResolvedModule(file, specifier.text, mode)?.resolvedModule;
       return { file, name: specifier.text, mode, target: found?.resolvedFileName };
     })
   );
-  const found = api.process.batch(
-    ...imports.map(({ file, name, mode }) =>
+  const asked = imports.filter(({ file }) => !notLoaded.has(file));
+  const answers = api.process.batch(
+    ...asked.map(({ file, name, mode }) =>
       program7.getResolvedModule.gen(file.fileName, name, (mode ?? ts.ModuleKind.None) as number)
     )
   ) as readonly (Sync.ResolvedModule | undefined)[];
+  const same = new Set(asked.filter(({ target }, i) => answers[i]?.resolvedFileName === target));
   // Files of one directory share where a name leads.
   const others = new Map<string, ResolutionEntry>();
-  imports.forEach(({ file, name, mode, target }, i) => {
-    if (found[i]?.resolvedFileName === target) return;
+  for (const found of imports) {
+    if (same.has(found)) continue;
+    const { file, name, mode, target } = found;
     const containingDirectory = path.posix.dirname(file.fileName);
     others.set(JSON.stringify([containingDirectory, name, mode]), {
       moduleName: name,
@@ -100,6 +110,15 @@ function otherResolutions(
       resolutionMode: mode as number as ResolutionEntry["resolutionMode"],
       result: { resolvedFileName: target },
     });
-  });
+  }
   return [...others.values()];
+}
+
+/** The modules a file imports, or adds declarations to (`declare module "./other"`). */
+function moduleNamesOf(file: ts.SourceFile): ts.StringLiteralLike[] {
+  const { imports, moduleAugmentations } = file as unknown as {
+    imports: readonly ts.StringLiteralLike[];
+    moduleAugmentations: readonly (ts.StringLiteral | ts.Identifier)[];
+  };
+  return [...imports, ...moduleAugmentations.filter(ts.isStringLiteral)];
 }
