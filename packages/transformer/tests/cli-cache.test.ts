@@ -1,4 +1,4 @@
-/** `--cache` keeps transformed files for the next `run`. The commands that check the program don't use it. */
+/** `--cache` keeps transformed files for the next `run`. No other command uses it. */
 
 import { describe, expect, it } from "vitest";
 import * as fs from "node:fs";

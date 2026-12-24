@@ -169,8 +169,9 @@ Macros generate code, but don't optimize it. Standard JavaScript minifiers (Ters
 ### Can I cache macro results?
 
 Yes. The bundler plugin's `diskCache` option and `typesugar run --cache` keep a disk cache of
-transformed files, and the transformer keeps a macro-expansion cache in `.typesugar-cache` (the
-`cacheDir` plugin option). See [Performance](./PERFORMANCE.md).
+transformed files. If you write an expression macro whose result depends only on the text of its
+call, register it with `cacheable: true` and its results are kept too. See
+[Performance](./PERFORMANCE.md).
 
 ## Troubleshooting
 

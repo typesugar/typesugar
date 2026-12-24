@@ -166,26 +166,72 @@ export const n: number = data.n + twice(1);
   });
 });
 
-it.each([true, "incremental"] as const)("strict: %j sees an update of a package", (strict) => {
-  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-strict-pkg-")));
-  try {
-    const write = (name: string, text: string) => fs.writeFileSync(path.join(project, name), text);
-    const compilerOptions = { target: "ES2022", module: "NodeNext", strict: true, types: [] };
-    write("tsconfig.json", JSON.stringify({ compilerOptions }));
-    write("other.ts", "export const other = 1;\n");
-    write("user.ts", `import { value } from "lib";\nexport const count: number = value;\n`);
-    fs.mkdirSync(path.join(project, "node_modules/lib"), { recursive: true });
-    write("node_modules/lib/package.json", `{ "name": "lib", "types": "index.d.ts" }`);
-    write("node_modules/lib/index.d.ts", "export declare const value: number;\n");
-    const pipeline = createPipeline(path.join(project, "tsconfig.json"), { strict });
-    const codes = () => pipeline.strictTypecheck().map((d) => d.code);
-    expect(codes()).toEqual([]);
-    write("node_modules/lib/index.d.ts", "export declare const value: string;\n");
-    pipeline.invalidate(path.join(project, "other.ts"));
-    expect(codes()).toEqual([2322]);
-  } finally {
-    fs.rmSync(project, { recursive: true, force: true });
-  }
+describe("an update of an installed package, which nobody reports", () => {
+  const manifest = (name: string, rest: object = {}) =>
+    JSON.stringify({ name, version: "1.0.0", types: "index.d.ts", ...rest });
+  const LIB = {
+    "node_modules/lib/package.json": manifest("lib"),
+    "node_modules/lib/index.d.ts": "export declare const value: number;\n",
+  };
+  const BY_DEP = {
+    ...LIB,
+    "node_modules/lib/index.d.ts": `export { value } from "dep";\n`,
+    "node_modules/dep/package.json": manifest("dep"),
+    "node_modules/dep/index.d.ts": "export declare const value: number;\n",
+  };
+  const asString = "export declare const value: string;\n";
+  const UPDATES: Array<[string, Record<string, string>, Record<string, string>, number]> = [
+    ["to its types", LIB, { "node_modules/lib/index.d.ts": asString }, 2322],
+    ["of what it imports", BY_DEP, { "node_modules/dep/index.d.ts": asString }, 2322],
+    // A CommonJS file can't import an ES module.
+    [
+      "to its package.json only",
+      LIB,
+      { "node_modules/lib/package.json": manifest("lib", { type: "module" }) },
+      1479,
+    ],
+  ];
+  const cases = UPDATES.flatMap(([name, ...update]) =>
+    ([true, "incremental"] as const).flatMap((strict) =>
+      [false, true].map((isEdited) => [name, strict, isEdited, ...update] as const)
+    )
+  );
+
+  it.each(cases)(
+    "%s (strict: %j, another file edited: %j)",
+    (_, strict, isEdited, before, update, code) => {
+      const project = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-strict-pkg-"))
+      );
+      try {
+        const write = (texts: Record<string, string>) => {
+          for (const [name, text] of Object.entries(texts)) {
+            const file = path.join(project, name);
+            fs.mkdirSync(path.dirname(file), { recursive: true });
+            fs.writeFileSync(file, text);
+          }
+        };
+        const compilerOptions = { target: "ES2022", module: "Node16", strict: true, types: [] };
+        write({
+          "package.json": `{ "type": "commonjs" }`,
+          "tsconfig.json": JSON.stringify({ compilerOptions }),
+          "other.ts": "export const other = 1;\n",
+          "user.ts": `import { value } from "lib";\nexport const count: number = value;\n`,
+          ...before,
+        });
+        const pipeline = createPipeline(path.join(project, "tsconfig.json"), { strict });
+        const codes = () => pipeline.strictTypecheck().map((d) => d.code);
+        expect(codes()).toEqual([]);
+        write(update);
+        if (isEdited) pipeline.invalidate(path.join(project, "other.ts"));
+        expect(codes()).toEqual([code]);
+        write(before);
+        expect(codes()).toEqual([]);
+      } finally {
+        fs.rmSync(project, { recursive: true, force: true });
+      }
+    }
+  );
 });
 
 it('strict: "incremental" checks only the file that was edited, when nothing imports it', () => {

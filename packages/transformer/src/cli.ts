@@ -128,7 +128,7 @@ interface CliOptions {
   preprocessSources?: string[];
   outDir?: string;
   inPlace?: boolean;
-  /** Enable disk-backed transform cache for faster incremental builds */
+  /** `run`: keep the transformed files on disk for the next run */
   cache?: boolean | string;
   /**
    * `"expanded"`: check the expanded program, through the shared policy
@@ -344,7 +344,7 @@ function parseArgs(args: string[]): CliOptions {
 
   if (cache && command !== "run") {
     console.error(
-      `🧊 --cache has no effect on \`typesugar ${command}\`, which checks the whole program each time. It is for \`typesugar run\`.`
+      `🧊 --cache has no effect on \`typesugar ${command}\`. It is for \`typesugar run\`.`
     );
   }
 

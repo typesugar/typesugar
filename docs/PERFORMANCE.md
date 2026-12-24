@@ -41,10 +41,12 @@ All paths share core infrastructure for caching and transformation.
 └─────────────────────────────────────────────────────────────────┘
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
-│ L4: Macro Expansion Cache (.typesugar-cache/expansions/)        │
-│     • Caches individual macro expansion results                 │
-│     • Key: SHA256(macro name + source + args)                   │
-│     • Reused across files and builds                            │
+│ L4: Macro Expansion Cache (.typesugar-cache/expansions-<key>/)  │
+│     • Caches the result of an expression macro that is          │
+│       registered with `cacheable: true`. None of typesugar's    │
+│       own macros is                                             │
+│     • Key: SHA256(macro name + file path + text of the call)    │
+│     • Reused across builds                                      │
 └─────────────────────────────────────────────────────────────────┘
 ```
 
@@ -129,24 +131,7 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 });
 ```
 
-**ts-patch (tsconfig.json):**
-
-```json
-{
-  "compilerOptions": {
-    "plugins": [
-      {
-        "transform": "@typesugar/transformer",
-        "cacheDir": ".typesugar-cache"
-      }
-    ]
-  }
-}
-```
-
-> **ts-patch limitations:** ts-patch supports `cacheDir` for macro expansion caching. However, full transform caching (`diskCache`) requires unplugin, and strict mode the CLI or unplugin.
->
-> This is because `tsc` type-checks the _original_ source before transformation. To type-check _expanded_ output, use:
+> **ts-patch limitations:** there is no disk cache under ts-patch, and no strict mode. `tsc` type-checks the _original_ source before transformation. To type-check _expanded_ output, use:
 >
 > - `typesugar build --check=expanded` instead of `tsc`, or
 > - `typesugar check --check=expanded` as a validation step after `tsc`
@@ -158,8 +143,8 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 ├── transforms/
 │   ├── manifest.json          # File → cache key mapping
 │   └── <hash>.json            # Transform result entries
-└── expansions/
-    └── <hash>.json            # Macro expansion results
+└── expansions-<key>/          # One per typesugar version and configuration
+    └── expansions.json        # Results of macros registered with `cacheable: true`
 ```
 
 ### Gitignore Configuration
@@ -387,8 +372,7 @@ The watch mode:
 
 1. **Large projects**: Enable `diskCache` in the bundler plugin to avoid cold start penalty
 2. **Many small files**: Factory reuse gives biggest wins
-3. **Complex macros**: Expansion cache amortizes macro cost
-4. **CI pipelines**: Cache `.typesugar-cache/` between runs, if the bundler plugin has `diskCache` on
+3. **CI pipelines**: Cache `.typesugar-cache/` between runs, if the bundler plugin has `diskCache` on
 
 ## Troubleshooting
 
