@@ -97,6 +97,9 @@ function optionalNumber(value: ComptimeValue | undefined): number | undefined | 
 export class MacroContextImpl implements MacroContext {
   private diagnostics: MacroDiagnostic[] = [];
   private scope: Map<string, ComptimeValue> = new Map();
+
+  /** The scope of code in no function. Nothing is added to it. */
+  private readonly outsideFunctions = this.scope;
   private _emittedShortNames: Set<string> = new Set();
 
   /**
@@ -654,11 +657,6 @@ export class MacroContextImpl implements MacroContext {
       };
     }
 
-    // Parenthesized expressions
-    if (ts.isParenthesizedExpression(node)) {
-      return this.evaluateNode(node.expression);
-    }
-
     // Binary expressions
     if (ts.isBinaryExpression(node)) {
       return this.evaluateBinaryExpression(node);
@@ -785,8 +783,8 @@ export class MacroContextImpl implements MacroContext {
           prop.name,
           real && this.typeChecker.getShorthandAssignmentValueSymbol(real)
         );
-      } else if (ts.isAccessor(prop) && this.scope.size > 0) {
-        // Reading it may change the function's locals, which the other members can hold.
+      } else if (ts.isAccessor(prop) && this.scope !== this.outsideFunctions) {
+        // Reading it may change what the other members hold, through `this` or a local.
         return cannotEvaluate("an accessor of an object made in a function");
       } else {
         value = cannotEvaluate("a method or accessor");
@@ -830,10 +828,10 @@ export class MacroContextImpl implements MacroContext {
     if (!isConstant || !declaration.initializer) {
       return cannotResolve(name.text, "it isn't a constant with a value in this file");
     }
-    const value =
-      this.constValues.get(symbol) ?? this.evaluateInitializer(symbol, declaration.initializer);
+    const known = this.constValues.get(symbol);
+    if (known) return known;
+    const value = this.evaluateInitializer(symbol, declaration.initializer);
     if (value.kind === "error") return value;
-    this.constValues.set(symbol, value);
 
     if (value.kind === "array" || value.kind === "object") {
       const why = this.constReads.whyUnknown(
@@ -843,6 +841,7 @@ export class MacroContextImpl implements MacroContext {
       );
       if (why) return cannotResolve(name.text, why);
     }
+    this.constValues.set(symbol, value);
     return value;
   }
 
@@ -852,7 +851,7 @@ export class MacroContextImpl implements MacroContext {
     }
     // It sees its own scope, not the running function's parameters.
     const savedScope = this.scope;
-    this.scope = new Map();
+    this.scope = this.outsideFunctions;
     this.evaluatingConsts.add(symbol);
     try {
       return this.evaluateNode(initializer);

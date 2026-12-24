@@ -248,16 +248,31 @@ function, declare the constant `as const`. A write through its name (`c.port = 9
 A callback that takes the array itself, as in `map((x, i, all) => …)`, counts as "any other use".
 `this` in a method or getter of the object counts as the constant's name.
 
+TypeScript takes `as const` only after a literal, and before `satisfies`:
+
+| The constant                                  | What to write                                      |
+| --------------------------------------------- | -------------------------------------------------- |
+| `const c = makeConfig(1)`                     | `const c = { ...makeConfig(1) } as const`          |
+| `const c = { port: 80 } satisfies Config`     | `const c = { port: 80 } as const satisfies Config` |
+| `const xs = ["a"]`, passed on as a `string[]` | `const xs: string[] = ["a"] as const`              |
+
 `as const` is your word that the value stays the same, and typesugar doesn't check it further. The
 result is wrong if the value changes in one of these ways:
 
 - a function you pass the constant to changes it, or one that it holds does;
 - it is changed through another name: `const d: { port: number } = c; d.port = 9`, a loop variable or
   a callback's parameter;
+- it is changed through what a call or an expression returns, with no name in between:
+  `rows.find((r) => r.n === 1)!.n = 9`, `getConfig().port = 9`;
 - it is changed by a method whose name is worked out at run time, or by one borrowed from
   elsewhere, such as `Array.prototype.push.call(c.tags, "b")`.
 
-Another file that changes an exported constant isn't noticed either, with or without `as const`.
+Two changes aren't noticed with or without `as const`: another file that changes an exported
+constant, and one that goes through a namespace in another way than `Limits.sizes.max = 9`, such as
+`Limits["sizes"].max = 9` or `tune(Limits)`.
+
+A helper that calls itself more than 200 deep, or takes more than a million steps, is an error too.
+Move it into `comptime(() => …)`, which has a time limit instead.
 
 ### Type Inference
 

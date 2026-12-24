@@ -165,9 +165,15 @@ export class ConstReads {
       if (use === "writes") return `${lineOf(node)} changes it`;
       if (use === "other") other ??= node;
     }
-    return other && !this.isAsConst(initializer)
-      ? `${lineOf(other)} may change it; 'as const' marks it as fixed`
-      : undefined;
+    if (!other || this.isAsConst(initializer)) return undefined;
+    // TypeScript takes `as const` only after a literal.
+    const literal = skipWrappers(initializer);
+    const isLiteral = ts.isObjectLiteralExpression(literal) || ts.isArrayLiteralExpression(literal);
+    const copy = value.kind === "array" ? "[...x]" : "{ ...x }";
+    const wayOut = isLiteral
+      ? "'as const' marks it as fixed"
+      : `'${copy} as const' makes a copy that is fixed`;
+    return `${lineOf(other)} may change it; ${wayOut}`;
   }
 
   /** `x as const`, also inside `comptime(...)`: TypeScript doesn't allow it around a call. */
@@ -268,6 +274,8 @@ export class ConstReads {
         return this.isHarmlessCall(key, call, holders) ? "reads" : "other";
       }
       values = values.flatMap((v) => membersOf(v, key));
+      // A method the value doesn't have is an extension's, which is given the object.
+      if (isCall && values.some((v) => v.kind === "undefined")) return "other";
       node = access;
     }
 

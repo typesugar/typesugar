@@ -3,9 +3,10 @@
  * must be the one the program computes. Anything it can't work out must be an
  * error, because `staticAssert` and `comptime` trust a value.
  */
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as ts from "typescript";
 import type { ComptimeValue } from "../src/types.js";
+import { ConstReads } from "../src/const-reads.js";
 import { HygieneContext } from "../src/hygiene.js";
 import { MacroContextImpl } from "../src/context.js";
 
@@ -178,7 +179,20 @@ const CASES: Record<string, Case[]> = {
       "o.b.n",
       "function up(this: any) { this.n = 9; } const o: any = { a: ['a'], b: { n: 1, includes: up } }; const f = (k: string) => o[k].includes('a'); f('b');",
     ],
+    // A method the value doesn't have: an extension's, which is given the object.
+    ["unknown", "o.n", "const o: any = { n: 1 }; o.bump();"],
+    ["unknown", "os[0].n", "const os: any = [{ n: 1 }]; os[0].bump();"],
     // An object that a function makes can hold the function's locals.
+    [
+      "unknown",
+      "o.n",
+      "const mk = () => ({ n: 0, get next() { return ++this.n; } }); const o = mk(); o.next;",
+    ],
+    [
+      "known",
+      "f(1)",
+      "const o = { n: 1, get two() { return 2; } }; const f = (x: number) => o.n + x;",
+    ],
     [
       "unknown",
       "o.l.length",
@@ -611,6 +625,11 @@ it("the error names the line, and as const only where it helps", () => {
     "line 2 may change it; 'as const' marks it as fixed"
   );
   expect(why(`${use} const c = { n: 1 };\nuse(c);\nc.n = 2;`)).toBe("line 3 changes it");
+  const make = `${use} const make = () => ({ n: 1 });`;
+  expect(why(`${make} const c = make();\nuse(c);`)).toBe(
+    "line 2 may change it; '{ ...x } as const' makes a copy that is fixed"
+  );
+  expect(why(`${make} const c = { ...make() } as const;\nuse(c);`)).toBe("");
   expect(why("const c = {\n n: 1, up() { this.n++; } } as const;")).toBe(
     "line 2 changes it through 'this'; move the value into a constant of its own"
   );
@@ -645,6 +664,17 @@ it("only typesugar's own comptime is the macro", () => {
 });
 
 describe("large input", () => {
+  it("the uses of a constant are checked once, however often it is read", () => {
+    const check = vi.spyOn(ConstReads.prototype, "whyUnknown");
+    const ctx = contextFor(
+      `const T = [0, 1]; const f = (n: number): number => (n < 2 ? T[n] : f(n - 1) + f(n - 2));
+       function g() { return f(10); }`
+    );
+    expect(ctx.evaluate(returned(ctx, "g"))).toEqual({ kind: "number", value: 55 });
+    expect(check).toHaveBeenCalledTimes(1);
+    check.mockRestore();
+  });
+
   it("a helper that takes too many steps is an error, and the next expression isn't", () => {
     const ctx = contextFor(
       `const fib = (n: number): number => (n < 2 ? n : fib(n - 1) + fib(n - 2));
