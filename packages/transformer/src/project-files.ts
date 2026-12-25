@@ -80,6 +80,12 @@ export class ProjectFiles {
     if (known !== undefined && known !== hash) this.forget();
   }
 
+  /** Is `file` one of them: listed, or imported by one that is? */
+  has(file: string): boolean {
+    this.state();
+    return this.hashes.has(file);
+  }
+
   state(): ProjectState {
     return (this.current ??= this.look());
   }

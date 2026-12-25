@@ -172,6 +172,7 @@ export function getTypesugarVersion(): string {
  */
 export function stableStringify(value: unknown): string {
   const seen = new Map<object, number>();
+  let getterDepth = 0;
   const write = (v: unknown): string => {
     if (typeof v === "bigint") return `${v}n`;
     if (typeof v === "function" || typeof v === "symbol") return JSON.stringify(String(v));
@@ -184,12 +185,38 @@ export function stableStringify(value: unknown): string {
     if (v instanceof Date) return `Date(${v.getTime()})`;
     if (v instanceof Map) return `Map(${[...v].map(write).join(",")})`;
     if (v instanceof Set) return `Set(${[...v].map(write).join(",")})`;
-    const entries = Object.keys(v)
-      .sort()
-      .map((k) => `${JSON.stringify(k)}:${write((v as Record<string, unknown>)[k])}`);
+    const names = Object.keys(v).sort();
+    // What an object of a class has, such as a `URL`. A getter may make a new one each time.
+    const own = getterDepth < 3 ? gettersOf(v) : [];
+    const entry = (k: string): string => `${JSON.stringify(k)}:${write(valueOf(v, k))}`;
+    const entries = names.map(entry);
+    getterDepth++;
+    entries.push(...own.map(entry));
+    getterDepth--;
     return `{${entries.join(",")}}`;
   };
   return write(value);
+}
+
+/** The getters that `value` has from its classes. */
+function gettersOf(value: object): string[] {
+  const found = new Set<string>();
+  let from: object | null = Object.getPrototypeOf(value);
+  // The last one is `Object.prototype`, also of an object from another realm.
+  for (; from && Object.getPrototypeOf(from) !== null; from = Object.getPrototypeOf(from)) {
+    for (const [name, { get }] of Object.entries(Object.getOwnPropertyDescriptors(from))) {
+      if (get) found.add(name);
+    }
+  }
+  return [...found].sort();
+}
+
+function valueOf(value: object, name: string): unknown {
+  try {
+    return (value as Record<string, unknown>)[name];
+  } catch (error) {
+    return String(error);
+  }
 }
 
 export function shortHash(text: string): string {
@@ -258,6 +285,25 @@ const INSTALLED_LISTS = [
   ".pnp.cjs",
 ];
 
+export const isInstallList = (file: string): boolean =>
+  INSTALLED_LISTS.some((list) => file.endsWith(path.sep + path.normalize(list)));
+
+/** `folders` and all the folders above them. */
+function* withThoseAbove(folders: Iterable<string>): Iterable<string> {
+  const seen = new Set<string>();
+  for (const folder of folders) {
+    for (let dir = path.resolve(folder); !seen.has(dir); dir = path.dirname(dir)) {
+      seen.add(dir);
+      yield dir;
+    }
+  }
+}
+
+/** The lists of what is installed for `folders`. */
+export function installListsFor(folders: Iterable<string>): string[] {
+  return [...withThoseAbove(folders)].flatMap(installListsIn);
+}
+
 /** The lists in `folder` of what is installed in its `node_modules`. */
 function installListsIn(folder: string): string[] {
   return INSTALLED_LISTS.map((list) => path.join(folder, list)).filter((f) => fs.existsSync(f));
@@ -280,14 +326,10 @@ export function installListsOf(file: string): string[] {
  */
 export function installedFor(folders: Iterable<string>): string[] {
   const found: string[] = [];
-  const seen = new Set<string>();
-  for (const folder of folders) {
-    for (let dir = path.resolve(folder); !seen.has(dir); dir = path.dirname(dir)) {
-      seen.add(dir);
-      for (const list of installListsIn(dir)) found.push(`${list} ${hashFileOnDisk(list)}`);
-      const said = packageIn(dir);
-      if (said !== undefined) found.push(`${dir} ${stableStringify(said)}`);
-    }
+  for (const dir of withThoseAbove(folders)) {
+    for (const list of installListsIn(dir)) found.push(`${list} ${hashFileOnDisk(list)}`);
+    const said = packageIn(dir);
+    if (said !== undefined) found.push(`${dir} ${stableStringify(said)}`);
   }
   return found;
 }

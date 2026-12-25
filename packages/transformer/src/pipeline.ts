@@ -101,8 +101,10 @@ import {
 import { TransformCache, hashContent, DiskTransformCache, initHasher } from "./cache.js";
 import {
   computeCacheConfigKey,
+  installListsFor,
   installListsOf,
   isInstalled,
+  isInstallList,
   leadToTheSame,
   manifestOf,
   apartFromDependencies,
@@ -1729,6 +1731,7 @@ export class TransformationPipeline {
     for (const file of macroReadFiles) dependencies.add(file);
     // Where no package manager's list says what is installed.
     for (const manifest of this.unlistedPackages()) dependencies.add(manifest);
+    for (const file of this.linkedBehindInstalled()) dependencies.add(file);
 
     const record: ResultRecord = {
       contentHash,
@@ -2720,7 +2723,9 @@ export class TransformationPipeline {
         old.record.key !== now.key ||
         old.record.installed !== now.project().installed ||
         Object.entries(old.record.dependencies).some(
-          ([dep, hash]) => isManifest(dep) && this.currentDependencyHash(dep, hash) !== hash
+          ([dep, hash]) =>
+            (isManifest(dep) || isInstallList(dep)) &&
+            this.currentDependencyHash(dep, hash) !== hash
         );
       if (isUpgraded) this.oldProgram = null;
       return null;
@@ -2733,6 +2738,7 @@ export class TransformationPipeline {
 
   /** How things are now, for a record to be compared with. Its key is taken once. */
   private now(): CurrentState {
+    let loaded: ReadonlyMap<string, string> | undefined;
     return this.withProjectConfig(() => ({
       key: this.currentKey(),
       hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
@@ -2740,7 +2746,9 @@ export class TransformationPipeline {
       project: () => this.project(),
       answer: (question, name) => {
         if (question !== "bytes") return answerNow(question, name);
-        let hash = this.bytes.get(name);
+        // A macro stays as it was loaded, whatever is in its file now.
+        loaded ??= linkedMacroFiles();
+        let hash = loaded.get(name) ?? this.bytes.get(name);
         if (hash === undefined) this.bytes.set(name, (hash = answerNow(question, name)));
         return hash;
       },
@@ -2833,6 +2841,28 @@ export class TransformationPipeline {
       manifestsIn.set(program, inProgram);
     }
     return new Set([...inProgram, ...manifestsOf(installedMacroFiles())]);
+  }
+
+  /**
+   * The files of a linked package that only an installed one imports, and the lists of what
+   * is installed for it: no import of the project's files leads there.
+   */
+  private linkedBehindInstalled(): ReadonlySet<string> {
+    const { program } = this;
+    if (!program) return new Set();
+    let found = linkedIn.get(program);
+    if (!found) {
+      this.project();
+      const files = program
+        .getSourceFiles()
+        .filter((f) => !program.isSourceFileDefaultLibrary(f))
+        .map((f) => path.normalize(f.fileName))
+        .filter((f) => !isInstalled(f) && !this.projectFiles!.has(f) && this.currentHash(f));
+      const folders = new Set(files.map((f) => path.dirname(f)));
+      found = new Set([...files, ...installListsFor(folders)]);
+      linkedIn.set(program, found);
+    }
+    return found;
   }
 
   private projectFolder(): string {
@@ -3231,6 +3261,8 @@ interface Behind {
 
 const behindAllOf = new WeakMap<ts.Program, Behind>();
 
+/** {@link TransformationPipeline.linkedBehindInstalled} */
+const linkedIn = new WeakMap<ts.Program, ReadonlySet<string>>();
 const manifestsIn = new WeakMap<ts.Program, ReadonlySet<string>>();
 
 /** How a Program with these options tells a module from a script (`moduleDetection`). */

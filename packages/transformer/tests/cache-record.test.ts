@@ -148,7 +148,7 @@ describe("the project's files", () => {
     expectNoticed(p, () => p.write("src/inner/package.json", { type: "commonjs" }));
   });
 
-  it("the types of JSX, which no import names", () => {
+  it.each(["react-jsx", "preserve"])("the types of JSX with %s, which no import names", (mode) => {
     const jsx = (props: string): string =>
       `export namespace JSX { interface IntrinsicElements { box: { ${props} } } }\n` +
       `export declare const jsx: any, jsxs: any, Fragment: any;\n`;
@@ -162,7 +162,7 @@ describe("the project's files", () => {
           `import type { JSX } from "#ui/jsx-runtime";\nexport type { Runtime };\n`,
         "ui/jsx-runtime.d.ts": jsx("a: number"),
       },
-      { jsx: "react-jsx", jsxImportSource: "#ui" }
+      { jsx: mode, jsxImportSource: "#ui" }
     );
     const imports = { "#ui/jsx-runtime": { types: "./ui/jsx-runtime.d.ts", default: "./x.js" } };
     p.write("package.json", { name: "app", type: "module", imports });
@@ -345,6 +345,16 @@ describe("settings", () => {
     expect(own(1n, map(1))).not.toBe(own(1n, map(2)));
     expect(own(1n, new Set([1]))).not.toBe(own(1n, new Set([2])));
     expect(own(1n, /a/)).not.toBe(own(1n, /b/));
+    // What an object has from its class: a config can ask for it.
+    const url = (href: string) => stableStringify(new URL(href));
+    expect(url("http://a/")).toBe(url("http://a/"));
+    expect(url("http://a/")).not.toBe(url("http://b/"));
+    class Endless {
+      get next(): Endless {
+        return new Endless();
+      }
+    }
+    expect(stableStringify(new Endless())).toBe(stableStringify(new Endless()));
   });
 
   it("a TYPESUGAR_* variable", () => {
@@ -441,6 +451,71 @@ describe("installed packages", () => {
     fs.symlinkSync(path.join(p.dir, "../lib"), path.join(p.dir, "node_modules/lib"));
     expectNoticed(p, () => install("1.0.1", TWO));
   });
+});
+
+describe("a linked package that only an installed one imports", () => {
+  const linked = () => {
+    const p = project(eqOfDep());
+    p.write("node_modules/dep/package.json", { name: "dep", version: "1.0.0", types: "i.d.ts" });
+    p.write("node_modules/dep/i.d.ts", `export * from "mid";\n`);
+    p.write("node_modules/.package-lock.json", { packages: { "node_modules/dep": {} } });
+    p.write("../mid/package.json", { name: "mid", version: "1.0.0", types: "i.d.ts" });
+    fs.symlinkSync(path.join(p.dir, "../mid"), path.join(p.dir, "node_modules/mid"));
+    return p;
+  };
+  const eqOfDep = () => ({ "src/main.ts": eqOf("Base", `import type { Base } from "dep";\n`) });
+
+  it("is edited", () => {
+    const p = linked();
+    p.write("../mid/i.d.ts", ONE);
+    expectNoticed(p, () => p.write("../mid/i.d.ts", TWO));
+  });
+
+  it("gets another version of its own dependency", () => {
+    const p = linked();
+    const install = (version: string, dts: string): void => {
+      p.write("../mid/node_modules/deep/package.json", { name: "deep", version, types: "i.d.ts" });
+      p.write("../mid/node_modules/deep/i.d.ts", dts);
+      p.write("../mid/node_modules/.package-lock.json", { packages: { deep: { version } } });
+    };
+    p.write("../mid/i.d.ts", `export * from "deep";\n`);
+    install("1.0.0", ONE);
+    expectNoticed(p, () => install("1.0.1", TWO));
+  });
+});
+
+it("an install while a process runs makes one new Program, not one for each file", () => {
+  const p = project({
+    "src/main.ts": comptimeOf("{}", "Math.random()"),
+    "src/user.ts": `import "typesugar/required";\nimport { seven } from "seven-macros";\nexport const n = seven();\n`,
+  });
+  p.write(".typesugarrc.json", { security: { allowedMacroPackages: ["seven-macros"] } });
+  const folder = "node_modules/seven-macros";
+  p.write(`${folder}/package.json`, {
+    name: "seven-macros",
+    version: "1.0.0",
+    types: "i.d.ts",
+    exports: { ".": { types: "./i.d.ts", default: "./i.cjs" }, "./macros": "./macros.cjs" },
+    typesugar: { macros: "./macros" },
+  });
+  p.write(`${folder}/i.cjs`, "");
+  p.write(`${folder}/i.d.ts`, "export declare function seven(): number;\n");
+  p.write(
+    `${folder}/macros.cjs`,
+    `exports.__typesugar_macros__ = [{ kind: "expression", name: "seven", module: "seven-macros", ` +
+      `description: "", expand: (ctx) => ctx.factory.createNumericLiteral(7) }];\n`
+  );
+  const list = (version: string) => p.write("node_modules/.package-lock.json", { version });
+  list("1");
+  const pipeline = createPipeline(path.join(p.dir, "tsconfig.json"));
+  const both = () =>
+    ["main.ts", "user.ts"].map((f) => pipeline.transform(path.join(p.dir, "src", f)).code);
+  expect(both()[1]).toContain("n = 7");
+  list("2");
+  pipeline.invalidateAll();
+  both();
+  const after = both();
+  expect([both(), both()]).toEqual([after, after]);
 });
 
 /** What a process reads once needs another process to be read again. */
