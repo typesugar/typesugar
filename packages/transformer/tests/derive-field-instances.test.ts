@@ -278,17 +278,21 @@ export const copy = summon<Clone<T>>().clone(t);`)
 ${CENTS}
 /** @impl */ const debugCents: Debug<Cents> = { debug: (a) => a + "c" };
 /** @derive(Debug) */ interface T { price: Cents; all: Cents[]; more?: Cents; mixed: [Cents, string, Set<number>]; s: Set<string> }
+/** @derive(Debug) */ interface Gaps { all: Cents[] }
 /** @derive(Debug) */ type U = { kind: "priced"; price: Cents; note?: string; more?: Cents } | { kind: "free"; reason: string };
 export const texts = [
   summon<Debug<T>>().debug({ price: 1 as Cents, all: [2 as Cents], mixed: [3 as Cents, "x", new Set([4])], s: new Set(["y"]) }),
   summon<Debug<U>>().debug({ kind: "priced", price: 5 as Cents }),
   summon<Debug<U>>().debug({ kind: "free", reason: "z" }),
+  summon<Debug<Gaps>>().debug({ all: [, 1] as Cents[] }),
 ];`)
     );
     expect(exports.texts).toEqual([
       `T { price: 1c, all: [2c], more: undefined, mixed: [3c,"x",[4]], s: ["y"] }`,
       `U_priced({"kind":"priced","price":5c})`,
       `U_free({"kind":"free","reason":"z"})`,
+      // A hole is `null` in the text of an array without an instance too.
+      `Gaps { all: [null,1c] }`,
     ]);
   });
 
@@ -398,7 +402,7 @@ export const answers = [
 ];
 export const guards = [
   is(g), is({ ...g, name: "abc" }), is({ ...g, tags: ["abc"] }), is({ ...g, tags: "cd" }), is({ ...g, more: "abc" }),
-  is({ ...g, pair: ["abc", 1] }), is({ ...g, pair: ["ab", "1"] }),
+  is({ ...g, pair: ["abc", 1] }), is({ ...g, pair: ["ab", "1"] }), is({ ...g, tags: [, "cd"] }), is({ ...g, tags: [undefined] }),
 ];`)
     );
     expect(exports.answers).toEqual([
@@ -407,7 +411,7 @@ export const guards = [
       { n: 8, tags: ["a"], more: 15 },
       { n: 3, s: "x" },
     ]);
-    expect(exports.guards).toEqual([true, false, false, false, false, false, false]);
+    expect(exports.guards).toEqual([true, ...Array(8).fill(false)]);
   });
 
   // `a.equals(a.name, b.name)`, where `a` is the value, threw when it ran.
@@ -429,5 +433,66 @@ ${code}/** @derive(Eq) */ export interface T { field: ${field} }`)
     expect(errors("string", own("a", "string"))).toContain(says("a"));
     expect(errors("Coin", own("b", "Coin"))).toContain(says("b"));
     expect(errors("string[]", own("c", "string"))).toBe("{}");
+  });
+
+  it("the message for an imported one gives an import under another name", () => {
+    const error = (imports: string, taken = "") =>
+      JSON.stringify(
+        transformErrors(
+          transformAll({
+            "own.ts": `import type { Eq } from "@typesugar/std";
+export const helper = 1;
+/** @impl */ export const a: Eq<string> = { equals: () => true, notEquals: () => false };
+/** @impl */ const b: Eq<number> = { equals: () => true, notEquals: () => false };
+export default b;`,
+            ...main(`import type { Eq } from "@typesugar/std";
+${imports}
+${taken}/** @derive(Eq) */ export interface T { field: ${imports.includes("b") ? "number" : "string"} }`),
+          })
+        )
+      ).replaceAll('\\"', '"');
+    expect(error(`import { a } from "./own.js";`)).toContain(
+      `Import it under another name: import { a as eqString } from "./own.js"`
+    );
+    expect(error(`import { helper } from "./own.js";`)).toContain(
+      `import { a as eqString } from "./own.js"`
+    );
+    expect(error(`import { a } from "./own.js";`, "const eqString = 1;\n")).toContain(
+      `import { a as myEqString } from "./own.js"`
+    );
+    expect(error(`import b from "./own.js";`)).toContain(`import eqNumber from "./own.js"`);
+  });
+});
+
+describe("a union whose kinds nothing tells apart at run time", () => {
+  const eqOf = (type: string, name: string): string =>
+    `/** @impl */ const ${name}: Eq<${type}> = { equals: () => true, notEquals: () => false };\n`;
+  const errors = (field: string, instances: string): string[] =>
+    transformErrors(
+      transformAll(
+        main(`import type { Eq } from "@typesugar/std";
+type Sku = string & { readonly __brand: "Sku" };
+type Id = string & { readonly __brand: "Id" };
+${instances}/** @derive(Eq) */ export interface T { field: ${field} }`)
+      )
+    )["main.ts"] ?? [];
+
+  it.each([
+    ["Sku | Id", "Sku or Id", "Id"],
+    ['Sku | "none"', 'Sku or "none"', '"none"'],
+  ])("is refused with an instance for only one part: %s", (field, parts, other) => {
+    const found = errors(field, eqOf("Sku", "eqSku"));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain(
+      `\`field\` can be ${parts}, and nothing tells these values apart at run time: ` +
+        `eqSku is for Sku, and no instance of your own is for ${other}. Declare an instance`
+    );
+  });
+
+  it("and not with one for the whole type, or for every part", () => {
+    expect(errors("Sku | Id", eqOf("Sku", "eqSku") + eqOf("Sku | Id", "eqBoth"))).toEqual([]);
+    expect(errors("Sku | Id", eqOf("string", "caseless"))).toEqual([]);
+    // `typeof` tells these apart.
+    expect(errors("Sku | number", eqOf("Sku", "eqSku"))).toEqual([]);
   });
 });

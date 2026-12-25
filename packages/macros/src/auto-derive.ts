@@ -133,6 +133,7 @@ import {
 import { fieldsAsWritten } from "./field-order.js";
 import {
   builtinUnder,
+  freeInstanceName,
   isBuiltinObjectSymbol,
   isBuiltinObjectType,
   suggestedInstanceName,
@@ -403,8 +404,8 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   use an instance that the resolver found for a type.
  * - `lacking`: the type the last failed field lookup was for (`Date` for a field
  *   `at?: Date[]`). Optional: a store made by an older build lacks it.
- * - `instanceNames`: what the code of the derivation in progress calls the
- *   instances that it uses. Optional for the same reason.
+ * - `instanceNames`: the instances that the code of the derivation in progress
+ *   uses, by what it calls them. Optional for the same reason.
  */
 const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   strategies: new Map<string, GenericDerivation>(),
@@ -414,7 +415,7 @@ const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   lambdaDepth: 0,
   passedOver: [] as string[],
   lacking: undefined as ts.Type | undefined,
-  instanceNames: undefined as Set<string> | undefined,
+  instanceNames: undefined as Map<string, ResolvedInstance> | undefined,
 }));
 const genericDerivations = derivationStore.strategies;
 
@@ -1121,7 +1122,7 @@ function deriveViaGeneric(
   const before = deriveState.scopeDependence;
   const beforeStructure = deriveState.structureDependence;
   const outerInstances = deriveState.instanceNames;
-  const instances = (deriveState.instanceNames = new Set<string>());
+  const instances = (deriveState.instanceNames = new Map<string, ResolvedInstance>());
   let code: string | null;
   try {
     code = generateDerivationCode(strategy, ctx, typeName, meta);
@@ -1162,7 +1163,7 @@ function deriveViaGeneric(
       result: "rejected",
       reason:
         `derived code can't use the instance '${hiddenInstance}': it uses the name ` +
-        `'${hiddenInstance}' itself. Rename the constant.`,
+        `'${hiddenInstance}' itself. ${otherName(ctx, typeclass, instances.get(hiddenInstance)!)}`,
     });
     return { expression: null, trace };
   }
@@ -1221,8 +1222,20 @@ function hiddenSymbolKey(code: ts.Expression): string | undefined {
   return visit(code, new Set());
 }
 
+/** How to give an instance another name in this file. */
+function otherName(ctx: MacroContext, { name }: TypeclassRef, resolved: ResolvedInstance): string {
+  const { source, importSpecifier, exportName, declaredFor, forType } = resolved;
+  if (source === "local-scope" || !importSpecifier) return "Rename the constant.";
+  const [exported, member] = exportName.split(".");
+  const type = ctx.typeChecker.typeToString(declaredFor ?? forType);
+  // `Money.Eq` comes with `Money`, which is a type too.
+  const other = member ? `${exported}Type` : freeInstanceName(ctx, name, type);
+  const named = exported === "default" ? other : `{ ${exported} as ${other} }`;
+  return `Import it under another name: import ${named} from "${importSpecifier}"`;
+}
+
 /** One of `names` that `code` declares, as a parameter or a variable. */
-function hiddenName(code: ts.Node, names: ReadonlySet<string>): string | undefined {
+function hiddenName(code: ts.Node, names: ReadonlyMap<string, unknown>): string | undefined {
   const isDeclared =
     (ts.isParameter(code) || ts.isVariableDeclaration(code)) &&
     ts.isIdentifier(code.name) &&
@@ -2002,7 +2015,7 @@ function refText(ctx: MacroContext, resolved: ResolvedInstance, probe = false): 
   if (probe) return resolved.localName ?? resolved.exportName;
   deriveState.scopeDependence++;
   const text = printRef(buildInstanceReference(ctx, resolved));
-  deriveState.instanceNames?.add(text.split(".")[0]);
+  deriveState.instanceNames?.set(text.split(".")[0], resolved);
   return text;
 }
 
@@ -4319,15 +4332,11 @@ function debugForm(g: DebugGen): OwnForm {
     handlesAll: true,
     call: (ref, x) => `${ref}.debug(${x})`,
     nothing: (x) => `String(${x})`,
-    list: (x, each) => `"[" + ${x}.map(${each}).join(",") + "]"`,
+    // `JSON.stringify` prints a hole, and an element that it has no text for, as `null`.
+    list: (x, each) => `"[" + [...${x}.map(${each})].map((s) => s ?? "null").join(",") + "]"`,
     inPlace: (t, x) => debugInPlace(g, t, x),
   };
-  // In an array, `JSON.stringify` prints `undefined` as `null`.
-  const element: OwnForm = {
-    ...form,
-    nothing: () => `"null"`,
-    inPlace: (t, x) => `(${debugInPlace(g, t, x)} ?? "null")`,
-  };
+  const element: OwnForm = { ...form, nothing: () => `"null"` };
   return { ...form, element: { ...element, element } };
 }
 
@@ -4839,7 +4848,8 @@ function guardExpr(
     handlesAll: true,
     call: (ref, x) => `${ref}.is(${x})`,
     nothing: () => "true",
-    list: (x, each) => `(Array.isArray(${x}) && ${x}.every(${each}))`,
+    // The copy has `undefined` for a hole, which `every` would skip.
+    list: (x, each) => `(Array.isArray(${x}) && [...${x}].every(${each}))`,
     inPlace: (u, x) => checkExpr(ctx, u, u === t ? text : ctx.typeChecker.typeToString(u), x),
   };
   return ownExpr(ctx, form, t, v, { optional })!;
