@@ -80,4 +80,4 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [070](PEP-070-one-form-per-feature.md)                  | One Form per Feature                                          | Implemented                                                                  |
 | [071](PEP-071-typescript-7.md)                          | TypeScript 7 and Newer Language Features                      | Accepted; Wave 1 and most of Wave 4 built; Wave 5 is now PEP-072             |
 | [072](PEP-072-macros-on-typescript-7.md)                | Macros on TypeScript 7.1's Type Checker                       | Accepted (D1–D3); Waves 1 and 2 built                                        |
-| [073](PEP-073-generic-instances.md)                     | Generic Instances                                             | Draft (all eight questions decided)                                          |
+| [073](PEP-073-generic-instances.md)                     | Generic Instances                                             | Accepted; Waves 0 and 1 built                                                |
