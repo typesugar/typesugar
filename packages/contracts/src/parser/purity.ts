@@ -518,8 +518,9 @@ export function checkConditionPurity(
       isSyntheticNode(node) ? condition : node,
       severity === "error"
         ? `A contract condition must be pure: this one ${what}. Its check disappears when it is ` +
-            `proven or stripped, and its effect would go with it. Compute the value before the ` +
-            `contract, or mark a function that has no effects @pure (from "@typesugar/type-system").`
+            `proven or stripped, and its effect would go with it. Compute the value in a ` +
+            `statement and check it with \`assert:\`, or mark a function that has no effects ` +
+            `@pure (from "@typesugar/type-system").`
         : `This contract condition ${what}. A getter can run any code; mark it @pure if it has ` +
             `no effects.`,
       severity
