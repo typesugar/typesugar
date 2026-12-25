@@ -1846,9 +1846,11 @@ export function findInstanceForArguments(
     return exported === false ? undefined : hit;
   };
   // A literal argument infers a literal type, which instances rarely name. An
-  // open type is not widened: an instance for "b" doesn't give an "a".
+  // open type is not widened: an instance for "b" doesn't give an "a". Nor is a
+  // written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
   const widened = wanted.map(({ type, by }) => ({
-    type: type && by !== "nothing" ? checker.getBaseTypeOfLiteralType(type) : type,
+    type:
+      type && by !== "nothing" && by !== "written" ? checker.getBaseTypeOfLiteralType(type) : type,
     by,
   }));
   const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);

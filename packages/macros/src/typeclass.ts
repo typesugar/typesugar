@@ -2623,16 +2623,24 @@ export function summonInstanceExpression(
     );
   } else {
     try {
-      const forType = summonTargetType(ctx, innerType);
+      const checker = ctx.typeChecker;
+      const target = checker.getTypeFromTypeNode(typeArg);
+      const written = summonTargetType(ctx, innerType);
+      // What the typeclass is applied to, defaults included, and through an
+      // alias: `type EqOfSet<A> = Eq<Set<A>>`. Not for `Functor<Option>`, whose
+      // `Option` is no type to the checker.
+      const isBare = written !== checker.getTypeFromTypeNode(innerType);
+      const applied = isBare ? [] : typeclassArguments(checker, target, typeclass);
+      const forType = applied[0] ?? written;
       // The typeclass by identity: an instance of another module's
       // same-named typeclass is not one of this one (PEP-060 item 13).
-      const wanted = innerTypeArgs.map((node, n): WantedArgument => {
-        const type = n === 0 ? forType : ctx.typeChecker.getTypeFromTypeNode(node);
-        return { type, by: "call" };
-      });
+      const [, ...others] = innerTypeArgs;
+      const rest =
+        applied.length > 0 ? applied.slice(1) : others.map((n) => checker.getTypeFromTypeNode(n));
+      const wanted = [forType, ...rest].map((type): WantedArgument => ({ type, by: "written" }));
       const result = findForArguments(ctx, typeclass, wanted, [forType], errorNode, {
         exclude: initializedDeclarationName(errorNode),
-        target: ctx.typeChecker.getTypeFromTypeNode(typeArg),
+        target,
       });
       const { found, failure } = result;
       if (result.ambiguous) return undefined;
@@ -2642,10 +2650,12 @@ export function summonInstanceExpression(
         return buildFound(ctx, found, errorNode);
       }
       const asked = { typeclass, type: forType };
-      if (failure && !isOnlyMissing(failure)) {
+      // What follows derives for the type that is written, which an alias can change.
+      if (forType !== written || (failure && !isOnlyMissing(failure))) {
         const { tryDeriveForFix } =
           require("./auto-derive.js") as typeof import("./auto-derive.js");
-        reportFailure(ctx, errorNode, asked, failure, (tc) => tryDeriveForFix(ctx, tc));
+        const why = failure ?? { why: "missing", sought: asked, steps: [] };
+        reportFailure(ctx, errorNode, asked, why, (tc) => tryDeriveForFix(ctx, tc));
         return undefined;
       }
       untagged = () => untaggedText(ctx, failure?.sought ?? asked);

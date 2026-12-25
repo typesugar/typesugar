@@ -36,6 +36,47 @@ export const sizes = summon<Samples<"s" | "m">>();
   });
 
   it.each([
+    ["an alias of an array", "sinks: Sinks<A>"],
+    ["an import type", 'sink: import("./sink.js").Sink<A>'],
+    ["the type of a generic function", "sink: typeof take<A>"],
+    ["a conditional type", "a: A extends string ? (value: A) => void : never"],
+    ["a mapped type", "a: { [K in keyof A]: (value: A) => void }"],
+    ["an indexed-access type", 'a: { sink(value: A): void }["sink"]'],
+    ["an intersection", "a: A & { sink(value: A): void }"],
+    ["the instance itself", "a: A, other: Samples<A>"],
+    ["this", "a: A, other: this"],
+  ])("isn't served by a wider primitive: %s", (_, param) => {
+    const { said } = mainOf({
+      "sink.ts": "export type Sink<T> = (value: T) => void;\n",
+      "main.ts": `import { summon } from "typesugar";
+type Sinks<T> = ((value: T) => void)[];
+declare function take<T>(value: T): void;
+/** @typeclass */ interface Samples<A> { each(${param}): void }
+/** @impl */ const words: Samples<string> = null!;
+export const sizes = summon<Samples<"s" | "m">>();
+export { type Sinks, take };
+`,
+    });
+    expect(said).toContain("[TS9001]");
+  });
+
+  it("is served by one if it only takes it, in any of the usual forms", () => {
+    const { said, code } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+/** @typeclass */ interface Samples<A> {
+  one(a: A, more?: readonly A[], ...rest: ReadonlyArray<A>[]): boolean;
+  all: (of: { list: [first: A, ...rest: A[]] | null; each(give: (a: A) => void): void }) => string;
+  by<K>(key: K, get: (key: K) => A): K;
+}
+/** @impl */ const words: Samples<string> = null!;
+export const sizes = summon<Samples<"s" | "m">>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toContain("sizes = words");
+  });
+
+  it.each([
     ["its base gives it", "interface Source<A> { get(): A }", "Source<A>"],
     [
       "its base takes a function of it",
@@ -136,6 +177,49 @@ ${CONV}/** @impl */ export const sizes: Conv<string, number> = summon<Conv<strin
 `,
     });
     expect(said).toContain("[TS9001]");
+  });
+});
+
+describe("what summon is asked for", () => {
+  const asked = (declarations: string, type: string) =>
+    mainOf({
+      "main.ts": `${HEAD}/** @typeclass */ interface Conv<A, B> { conv(a: A): B }
+/** @typeclass */ interface Num<A, R = A> { run(a: A): R }
+${declarations}
+export const it = summon<${type}>();
+`,
+    });
+
+  it("is what an alias stands for", () => {
+    const { code, said } = asked("type EqOfSet<A> = Eq<Set<A>>;", "EqOfSet<string>");
+    expect(said).toBe("");
+    expect(code).toMatch(/it = \w*eqSet\w*\(\w*eqString\w*\)/);
+  });
+
+  it("isn't derived for the argument of an alias", () => {
+    const { code, said } = asked(
+      "interface Point { x: number }\ntype EqOfSet<A> = Eq<Set<A>>;",
+      "EqOfSet<Point>"
+    );
+    expect(said).toContain("[TS9001]");
+    expect(code).toContain("summon<EqOfSet<Point>>()");
+  });
+
+  it("is each argument where an alias puts it", () => {
+    const { code } = asked(
+      `type Flip<B, A> = Conv<A, B>;
+/** @impl */ const toBool: Conv<string, boolean> = { conv: (a) => a !== "" };
+/** @impl */ const toText: Conv<boolean, string> = { conv: String };`,
+      "Flip<string, boolean>"
+    );
+    expect(code).toContain("it = toText");
+  });
+
+  it.each([
+    ["the default of an argument", "Num<number, string>", "Num<number>"],
+    ["a literal", "Conv<Date, string>", 'Conv<Date, "a">'],
+  ])("counts %s", (_, own, type) => {
+    expect(asked(`/** @impl */ const other: ${own} = null!;`, type).said).toContain("[TS9001]");
   });
 });
 
@@ -242,4 +326,26 @@ export const eq = summon<Eq<Box<T25, Missing>>>();
 `,
   });
   expect(said).toContain("Eq<Missing> — no instance in scope");
+});
+
+it("one type is looked up for each typeclass that needs it", () => {
+  const { code } = mainOf({
+    "main.ts": `import { summon } from "typesugar";
+import type { Eq, Show } from "@typesugar/std";
+interface Box<A> { a: A }
+/** @impl */ function eqBox<A>(E: Eq<A>, S: Show<A>): Eq<Box<A>> { return ${SAME}; }
+export const eq = summon<Eq<Box<string>>>();
+`,
+  });
+  expect(code).toMatch(/eq = eqBox\(\w*eqString\w*, \w*showString\w*\)/);
+});
+
+it("a later requirement that is derived further down isn't used before", () => {
+  const { said } = mainOf({
+    "main.ts": `import { derive } from "typesugar";
+${HEAD}export const eq = summon<Eq<Map<string, Late>>>();
+/** @derive(Eq) */ export interface Late { cents: number }
+`,
+  });
+  expect(said).toContain("Late.Eq is made at");
 });

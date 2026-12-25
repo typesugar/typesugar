@@ -354,8 +354,9 @@ export interface WantedArgument {
    * What fixes the type. `"nothing"`: neither a written type argument nor an
    * argument of the call, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
+   * `"written"`: exactly this type, as `summon` has it.
    */
-  readonly by: "call" | "any" | "nothing";
+  readonly by: "call" | "any" | "nothing" | "written";
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */
   readonly empty?: boolean;
 }
