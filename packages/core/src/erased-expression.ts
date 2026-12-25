@@ -23,12 +23,13 @@ import { cloneNodeDeep, isSyntheticNode } from "./ast-utils.js";
 import {
   type Erasure,
   erasureOf,
+  isJavaScriptOnly,
   type KeptImport,
   ownErasureOf,
   recordErasure,
 } from "./erasure-table.js";
 
-export type { KeptImport } from "./erasure-table.js";
+export { recordJavaScriptOnly, type KeptImport } from "./erasure-table.js";
 
 /**
  * `value`, which is what an expression is at run time once erased. `keep`
@@ -152,6 +153,8 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
   // deep, too many for a function that calls itself.
   const made = new Map<ts.Node, ts.Node>();
   const madeOf = (node: ts.Node): ts.Node => made.get(node) ?? node;
+  const partOf = (node: ts.Node): ts.Node | undefined =>
+    isJavaScriptOnly(node) ? undefined : madeOf(node);
   const stack: Array<{ node: ts.Node; entered: boolean }> = [{ node: file, entered: false }];
   while (stack.length > 0) {
     const top = stack[stack.length - 1]!;
@@ -171,7 +174,7 @@ export function withKeptForms(file: ts.SourceFile): CheckedTree | undefined {
     stack.pop();
     if (made.has(node)) continue;
     if (!found) {
-      made.set(node, ts.visitEachChild(node, madeOf, undefined));
+      made.set(node, ts.visitEachChild(node, partOf, undefined));
       continue;
     }
     const form = madeOf(found.form) as ts.Expression;

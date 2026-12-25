@@ -481,10 +481,12 @@ export { typeInTag, type TagType } from "./tag-type.js";
 // members, what `value` reads, which constructors return their argument
 export {
   OPAQUE_IDENTITY_TAG,
+  nullishOf,
   onlyValueOf,
   returnsItsParameter,
   valueAccessorOf,
   withoutCasts,
+  type Nullish,
 } from "./representation.js";
 export {
   askMember,
@@ -495,6 +497,17 @@ export {
   type Insertions,
   type ValueAccessor,
 } from "./representation-probe.js";
+
+// Optional chains: their links, and the type each reads from
+export {
+  isLink,
+  isOptionalLink,
+  linkedType,
+  nextLink,
+  questionOf,
+  skipNonNull,
+  type ChainLink,
+} from "./optional-chain.js";
 
 // Erased expressions: `Some(x)` as `x` in the JavaScript and as written in the
 // text the type check and the declarations are made from (PEP-060 item 3 W2)
@@ -508,6 +521,7 @@ export {
   exponentBase,
   withKeptForms,
   writtenFormOf,
+  recordJavaScriptOnly,
   findErasedReads,
   type CheckedTree,
   type ErasedReads,

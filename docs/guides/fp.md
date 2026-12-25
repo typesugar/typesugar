@@ -66,6 +66,11 @@ Some(5)
 // Emitted JS: getOrElse(filter(map(5, n => n * 2), n => n > 5), () => 0)
 ```
 
+An `Option` that may be missing altogether takes a `?.`, as any other value: with
+`boss: Option<User> | undefined`, `boss?.map((u) => u.name)` is `undefined` when `boss` is. Write the type
+with `undefined`, not `null`: `None` is `null` at runtime, so a `?.` on an `Option<User> | null` is an
+error ([TS9233](../errors/TS9233.md)).
+
 ## Either
 
 Represents success (`Right`) or failure (`Left`). At runtime it is `{ right: value }` or `{ left: error }` — not `@opaque`, so there is no dot syntax: use the functions from `@typesugar/fp/data/either`.

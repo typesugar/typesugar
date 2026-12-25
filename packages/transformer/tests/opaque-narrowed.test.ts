@@ -190,6 +190,13 @@ export const r = [a, n];`,
       [10, 1],
     ],
     [
+      "a call after a ?.",
+      `const f = (o?: Opt<number> & Brand) => o?.map((x) => x + 1).toArray();
+const g = <T extends Opt<number> & Brand>(o?: T) => o?.toArray();
+export const r = [f(some(1) as any), f(none() as any), f(), g(some(1) as any), g()];`,
+      [[2], [], undefined, [1], undefined],
+    ],
+    [
       "an accessor",
       `const f = (b: Box<number> & Brand) => b.value + 1;
 const g = <T extends Box<number> & Brand>(b: T) => b.value + 2;
@@ -260,11 +267,6 @@ export const r = [f({ k: "l" }), f({ k: "m" })];`,
       "a union with a type that has the method at run time",
       `export const f = (o: Opt<string> | string[]) => o.toString();`,
       "o.toString()",
-    ],
-    [
-      "a call after a ?.",
-      `export const f = (o?: Opt<number> & Brand) => o?.map((x) => x);`,
-      "o?.map(",
     ],
   ])("leaves and reports %s", (_name, body, left) => {
     const { code, source, expanded } = compile(body);

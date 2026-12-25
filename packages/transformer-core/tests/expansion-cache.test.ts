@@ -193,6 +193,37 @@ describe("expansion cache: opt-in `cacheable: true`", () => {
     expect(expandCount).toBe(2);
   });
 
+  it("an expansion around a rewritten call after a ?. is never cached: it needs a variable", () => {
+    const cache = new MacroExpansionCache(cacheDir);
+    const f = (name: string): string =>
+      `export function ${name}() { return ${NAME}(find(1)?.label()); }`;
+    const program = createProgram({
+      "/a/z.ts": `import { ${NAME} } from "test-macros";
+interface User { name: string }
+declare function find(n: number): User | undefined;
+/** @extension */ function label(self: User): string { return self.name; }
+${f("one")}
+${f("two")}`,
+    });
+    const { code, errors } = transformFile(program, "/a/z.ts", cache);
+    expect(errors).toEqual([]);
+    expect(expandCount).toBe(2);
+    const body = (name: string): string =>
+      code
+        .slice(code.indexOf(`function ${name}`))
+        .split("\n}")[0]
+        .replace(/\s+/g, " ");
+    for (const name of ["one", "two"]) {
+      const [, first, second] = /\{ var (\w+), (\w+); return \[/.exec(body(name)) ?? [];
+      expect(first).not.toBe(second);
+      for (const variable of [first, second]) {
+        expect(body(name)).toContain(
+          `(${variable} = find(1)) == null ? undefined : label(${variable})`
+        );
+      }
+    }
+  });
+
   it("an expression macro without `cacheable` is not cached", () => {
     const cache = new MacroExpansionCache(cacheDir);
     const program = createProgram({ "/a/main.ts": src("id: number;") });

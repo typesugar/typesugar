@@ -136,6 +136,29 @@ export function askMember(
   });
 }
 
+/** `null` or `undefined`, or the index of a type parameter that says whether it can be either. */
+export type NullishPart = "null" | "undefined" | number;
+
+/** Which of `null` and `undefined` a value of `opaque` can be at run time. Undefined when that can't be told. */
+export function askNullish(
+  program: ts.Program,
+  opaque: ts.InterfaceDeclaration,
+  tag: string
+): readonly NullishPart[] | undefined {
+  return ask(program, opaque, tag, (probe) => {
+    const type = probe.declaredType(opaque);
+    const whole = type && probe.representationOf(type);
+    if (!whole || isErrorType(whole)) return undefined;
+    const parameters = (type as ts.InterfaceType).typeParameters ?? [];
+    return probe.partsOf(whole, parameters).flatMap((t): NullishPart[] => {
+      const parameter = parameters.indexOf(t as ts.TypeParameter);
+      if (parameter >= 0) return [parameter];
+      if (t.flags & ts.TypeFlags.Null) return ["null"];
+      return t.flags & ts.TypeFlags.Undefined ? ["undefined"] : [];
+    });
+  });
+}
+
 /** The one value the declared type of a constant allows, if it is `null` or `undefined`. */
 export function askOnlyValue(
   program: ts.Program,

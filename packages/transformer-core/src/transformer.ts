@@ -128,10 +128,10 @@ import {
 } from "./rewriting.js";
 import {
   tryEraseOpaqueAccessor as tryEraseOpaqueAccessorFn,
-  enterLink,
   finishErasure,
   finishExponent,
 } from "./opaque-accessor.js";
+import { chainsOf } from "./optional-chain.js";
 
 import { tryResolveTypeclassMethod as tryResolveTypeclassMethodFn } from "./method-sugar.js";
 import { generatedScopesOf } from "./generated-scope.js";
@@ -628,6 +628,14 @@ class MacroTransformer {
       return preVisited;
     }
 
+    // Without a stack frame of its own for every node: expressions nest deeply.
+    const chains = chainsOf(this.ctx);
+    return chains.concern(node)
+      ? chains.visit(node, (part) => this.visitNode(part))
+      : this.visitNode(node);
+  }
+
+  private visitNode(node: ts.Node): ts.Node | ts.Node[] {
     if (ts.isCaseOrDefaultClause(node) && node.statements.some(ts.isLabeledStatement)) {
       return this.visitClause(node);
     }
@@ -720,9 +728,12 @@ class MacroTransformer {
     for (let i = spine.length - 1; i >= 0; i--) {
       const level = spine[i];
       const right = ts.visitNode(level.right, visitor, ts.isExpression)!;
-      result = finishExponent(
-        this.ctx.factory,
-        this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
+      result = chainsOf(this.ctx).finishComparison(
+        level,
+        finishExponent(
+          this.ctx.factory,
+          this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
+        )
       );
     }
     return result;
@@ -753,10 +764,9 @@ class MacroTransformer {
       return transformed;
     }
 
-    enterLink(this.ctx, node);
     const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
     if (ts.isVariableStatement(node)) this.tagDerivedInstance(node, visited);
-    return finishErasure(this.ctx, node, visited);
+    return chainsOf(this.ctx).finish(node, finishErasure(this.ctx, node, visited));
   }
 
   /** Tags of labeled blocks whose expansion failed, and reported it. */
@@ -908,6 +918,12 @@ class MacroTransformer {
     T extends ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause,
   >(node: T): T;
   private visitStatementContainer(
+    node: ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause
+  ): ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause {
+    return chainsOf(this.ctx).withVariables(() => this.visitStatements(node));
+  }
+
+  private visitStatements(
     node: ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause
   ): ts.SourceFile | ts.Block | ts.ModuleBlock | ts.CaseOrDefaultClause {
     const statements = Array.from(node.statements);

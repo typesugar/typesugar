@@ -1453,3 +1453,68 @@ export const size = (c: Circled) => c.z;
     });
   }
 );
+
+// What a `?.` before a call that is rewritten means is tested in transformer-core
+// (optional-chain.test.ts). Here: the commands agree, also where TypeScript
+// writes `?.` itself for an older target.
+describe.skipIf(!hasBuild).each(["ES2022", "ES2019", "ES2015"])(
+  "a rewritten call after a ?., for %s",
+  (target) => {
+    let dir: string;
+    beforeAll(() => {
+      dir = makeProject(
+        {
+          "src/people.ts": `export interface User { readonly name: string; readonly boss?: User }
+export const calls: string[] = [];
+export function find(name: string): User | undefined {
+  calls.push("find " + name);
+  return name ? { name, boss: { name: "Bo" } } : undefined;
+}
+export function label(self: User, mark = "!"): string { return self.name + mark; }
+export function chief(self: User): User | undefined { return self.boss; }
+export function marks(): string { calls.push("marks"); return "?"; }
+`,
+          "src/main.ts": `import { calls, find, marks, type User } from "./people.js";
+/** @extension */
+import { label, chief } from "./people.js";
+/** @extension */
+import * as People from "./people.js";
+import { Some, None, type Option } from "@typesugar/fp";
+export const found = find("Ann")?.label(marks()).length;
+export const missing = find("")?.label(marks()).length;
+export const up = (u?: User) => u?.chief()?.chief()?.label() ?? u?.boss?.label().trim();
+export class Named { first = find("Cy")?.boss?.label(); }
+export const upper = (o?: Option<string>) => o?.map((s) => s.toUpperCase()).getOrElse(() => "none");
+const seen = [found, missing, up(find("Di")), up(), new Named().first, upper(Some("a")), upper(None), upper()];
+console.log(JSON.stringify([seen.map(String), calls]));
+`,
+        },
+        { target, declaration: true, noUnusedLocals: true }
+      );
+      dirs.push(dir);
+    });
+
+    it("check and check --strict pass, and the build runs", () => {
+      for (const args of [[], ["--strict"]]) {
+        const { status, output } = cli(dir, "check", ...args);
+        expect(output).toContain("People");
+        expect(output.match(/error TS\d+/g), output).toHaveLength(1);
+        expect(status).toBe(1);
+      }
+      cli(dir, "build");
+      const { output } = run(dir, "main.js");
+      expect(JSON.parse(output)).toEqual([
+        ["4", "undefined", "Bo!", "undefined", "Bo!", "A", "none", "undefined"],
+        ["find Ann", "marks", "find ", "find Di", "find Cy"],
+      ]);
+    });
+
+    it("the declarations say that the result may be missing", () => {
+      const dts = fs.readFileSync(path.join(dir, "out", "main.d.ts"), "utf-8");
+      expect(dts).toContain("found: number | undefined");
+      expect(dts).toContain("(u?: User) => string | undefined");
+      expect(dts).toContain("first: string | undefined");
+      expect(dts).toContain("(o?: Option<string>) => string | undefined");
+    });
+  }
+);
