@@ -237,6 +237,12 @@ function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
   return read;
 }
 
+/** Has the file no instance of `tc` that is nearer than `instance`, for whatever type? */
+export function isNearest(ctx: MacroContext, tc: TypeclassRef, instance: PlacedInstance): boolean {
+  const { all } = poolsOf(ctx, tc).near;
+  return !all.some((i) => i.place < instance.place && !i.resolved.generic);
+}
+
 /** The companions that the file's `@derive` tags will make, and haven't yet. */
 function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
   const { typeChecker, sourceFile, program } = ctx;

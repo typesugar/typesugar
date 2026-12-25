@@ -928,7 +928,14 @@ export function transformImplicitsCall(
       const { found } = result;
       const known = found ? reportBroughtInParts(ctx, callExpr, found, result.without) : [];
       // remove-in 0.7.0: this call, with TS9054
-      reportOtherInstance(ctx, callExpr, { typeclass, wanted, result, known, target });
+      reportOtherInstance(ctx, callExpr, {
+        typeclass,
+        wanted,
+        result,
+        known,
+        target,
+        isWidened: true,
+      });
       ({ failure, unread = [] } = result);
       // Hygienic at the call: a parameter or local named like the instance
       // must not capture the fill-in (PR #119 review).

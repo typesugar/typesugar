@@ -106,6 +106,47 @@ describe("summon and implicit()", () => {
     `);
   });
 
+  it("a value imported by name gave way to a tagged default import, which 0.5 didn't count as by name", () => {
+    const head = `import type { Eq } from "@typesugar/std";\nimport type { Money } from "./money.js";\n`;
+    const files = {
+      "a.ts": `${head}export const eqByName: Eq<Money> = ${EQ};`,
+      "b.ts": `${head}/** @impl */ const eqDefault: Eq<Money> = ${EQ};\nexport { eqDefault as default };`,
+      "money.ts": "export interface Money { cents: number }",
+      "main.ts": `import { summon } from "typesugar";
+${head}import { eqByName } from "./a.js";
+import eqDefault from "./b.js";
+export { eqByName, eqDefault };
+export const eq = summon<Eq<Money>>();`,
+    };
+    const [warning] = transformAll(files, ["main.ts"]).diagnostics["main.ts"];
+    expect(warning.split("\n")[0]).toBe(
+      "warning: [TS9054] This Eq<Money> is now eqDefault. typesugar 0.5 used eqByName"
+    );
+  });
+
+  it("a nearer value for a similar type gave way to one for the type itself", () => {
+    const files = {
+      "colors.ts": `import type { Eq } from "@typesugar/std";
+export enum Color { Red, Green }
+/** @impl */ export const eqColors: Eq<Color[]> = ${EQ};`,
+      "main.ts": `import { summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+import type { Color } from "./colors.js";
+/** @impl */ const eqNums: Eq<number[]> = ${EQ};
+export const eq = summon<Eq<Color[]>>();`,
+    };
+    const said = transformAll(files, ["main.ts"]).diagnostics["main.ts"].join("\n");
+    expect(said).toContain("[TS9054] This Eq<Color[]> is now eqColors. typesugar 0.5 used eqNums");
+  });
+
+  it("implicit() looked for a string where nothing was for the literal type", () => {
+    const code = `${CASELESS}function same(E: Eq<"s" | "m"> = implicit()): boolean { return E.equals("s", "m"); }
+export const no = same();`;
+    expect(said(code)[0].split("\n")[0]).toBe(
+      `warning: [TS9054] This Eq<"s" | "m"> is now eqString. typesugar 0.5 used caseless`
+    );
+  });
+
   it.each(["/** @impl */ ", ""])(
     "%sone that only covers the type, more specific as it is",
     (tag) => {

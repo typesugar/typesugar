@@ -306,12 +306,20 @@ function isSameTypeIdentity(
 ): boolean {
   if (!candidateType) return false;
   if (isSameReference(checker, fieldType, candidateType)) return true;
-  const a = typeSymbol(checker, fieldType);
   return (
-    a !== undefined &&
-    a === typeSymbol(checker, candidateType) &&
+    isOfOneDeclaration(checker, fieldType, candidateType) &&
     !isOtherUse(checker, fieldType, candidateType)
   );
+}
+
+/** `Box<string>` and `Box<number>`. */
+function isOfOneDeclaration(
+  checker: ts.TypeChecker,
+  a: ts.Type,
+  b: ts.Type | undefined
+): b is ts.Type {
+  const symbol = typeSymbol(checker, a);
+  return symbol !== undefined && !!b && symbol === typeSymbol(checker, b);
 }
 
 function typeSymbol(checker: ts.TypeChecker, t: ts.Type): ts.Symbol | undefined {
@@ -373,8 +381,8 @@ export function isDefaultInstantiation(
 let isTagNeeded = true;
 
 /**
- * Runs `ask` as if a type annotation were enough for an instance, as it was in
- * typesugar 0.5: to say what lacks a tag, and for TS9054.
+ * Runs `ask` as typesugar 0.5 looked instances up: a type annotation is enough
+ * for one. To say what lacks a tag, and for TS9054.
  */
 export function withoutTags<T>(ask: () => T): T {
   const outer = isTagNeeded;
@@ -1368,6 +1376,11 @@ function isStaticModifier(m: ts.ModifierLike): boolean {
   return m.kind === ts.SyntaxKind.StaticKeyword;
 }
 
+/** The default import counts as one by name. It didn't in typesugar 0.5 ({@link withoutTags}). */
+function defaultImportOf(entry: ImportMapEntry): NamedImportBinding | undefined {
+  return isTagNeeded ? entry.defaultImport : undefined;
+}
+
 function resolveFromImports(
   ctx: MacroContext,
   ref: TypeclassRef,
@@ -1423,7 +1436,7 @@ function resolveFromImports(
       const importedName = dot === -1 ? match.exportName : match.exportName.slice(0, dot);
       const binding =
         entry.namedImports.find((b) => b.exportName === importedName) ??
-        (importedName === "default" ? entry.defaultImport : undefined);
+        (importedName === "default" ? defaultImportOf(entry) : undefined);
       if (binding) {
         explicitMatches.push({
           ...match,
@@ -1733,7 +1746,10 @@ function filterMatches(
 
     // `identityOnly`: only an instance declared for this very type (by
     // symbol), not one that serves it as well.
-    const sameTypeIdentity = isSameTypeIdentity(typeChecker, forType, inst.forType);
+    const sameTypeIdentity =
+      isSameTypeIdentity(typeChecker, forType, inst.forType) ||
+      // 0.5 didn't compare the type arguments: an `Eq<number[]>` was for a `Color[]` itself.
+      (!isTagNeeded && isOfOneDeclaration(typeChecker, forType, inst.forType));
     if (identityOnly && !sameTypeIdentity) continue;
     if (!isTypeMatch(typeChecker, forType, inst.forType, onFailure, match)) continue;
 

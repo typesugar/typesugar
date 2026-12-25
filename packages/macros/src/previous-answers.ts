@@ -19,6 +19,7 @@ import { addTagFix } from "./instance-fixes.js";
 import {
   choose,
   fitOf,
+  isNearest,
   foundText,
   nameOf,
   placed,
@@ -63,8 +64,16 @@ function asPlaced(ctx: MacroContext, tc: TypeclassRef, resolved: ResolvedInstanc
 /** Is `now` what 0.5 used, for sure? Asked first, because it needs no question to the type checker. */
 function isSettled(ctx: MacroContext, { typeclass }: InstanceType, now: Found | undefined) {
   if (hasUntagged(ctx, typeclass)) return false;
-  // 0.5 also took one for the type itself first, wherever the file has it from.
-  return !!now && now.fit === 3 && now.instance.place < 4 && !now.instance.resolved.generic;
+  // 0.5 also took one for the type itself, but not before a nearer `Eq<number[]>` for a `Color[]`.
+  const isOwn = !!now && now.fit === 3 && now.instance.place < 4 && !now.instance.resolved.generic;
+  return isOwn && isNearest(ctx, typeclass, now.instance);
+}
+
+interface PreviousOptions {
+  readonly exclude?: string;
+  readonly useSite?: ts.Node;
+  /** 0.5 looked for a `string` too, if nothing was for the literal type: `implicit()` did. */
+  readonly isWidened?: boolean;
 }
 
 /**
@@ -75,15 +84,15 @@ export function previousInstance(
   ctx: MacroContext,
   sought: InstanceType,
   now: Found | undefined,
-  { exclude, useSite }: { readonly exclude?: string; readonly useSite?: ts.Node } = {}
+  { exclude, useSite, isWidened = false }: PreviousOptions = {}
 ): PlacedInstance | undefined {
   if (isSettled(ctx, sought, now)) return undefined;
   const { typeclass: tc, type } = sought;
-  const answer = withoutTags(
-    () =>
-      resolveInstance(ctx, tc, type, undefined, exclude, useSite) ??
-      (tc.symbol && resolveFromTypeclassHome(ctx, tc.symbol, tc, type).result)
-  );
+  const look = (t: ts.Type): ResolutionResult =>
+    resolveInstance(ctx, tc, t, undefined, exclude, useSite) ??
+    (tc.symbol && resolveFromTypeclassHome(ctx, tc.symbol, tc, t).result);
+  const base = isWidened ? ctx.typeChecker.getBaseTypeOfLiteralType(type) : type;
+  const answer = withoutTags(() => look(type) ?? (base === type ? undefined : look(base)));
   if (answer?.kind !== "resolved") return undefined;
   const previous = asPlaced(ctx, tc, answer);
   return previous.identity === now?.instance.identity ? undefined : previous;
@@ -195,13 +204,14 @@ export interface Asked {
   readonly known: readonly PlacedInstance["identity"][];
   readonly exclude?: string;
   readonly target?: ts.Type;
+  readonly isWidened?: boolean;
 }
 
 /** TS9054 for a `summon` or an `implicit()` at `at`. */
 export function reportOtherInstance(
   ctx: MacroContext,
   at: ts.Node,
-  { typeclass, wanted, result, known, exclude, target }: Asked
+  { typeclass, wanted, result, known, exclude, target, isWidened }: Asked
 ): void {
   const { found, whole } = result;
   const type = found?.sought.type ?? wanted[0].type;
@@ -210,7 +220,7 @@ export function reportOtherInstance(
   const previous =
     wanted.length > 1 || whole
       ? previousForAll(ctx, at, { typeclass, wanted, result, known, exclude, target })
-      : previousInstance(ctx, sought, found, { exclude, useSite: at });
+      : previousInstance(ctx, sought, found, { exclude, useSite: at, isWidened });
   if (!previous || known.includes(previous.identity)) return;
   const now: Found = found ?? {
     sought,
