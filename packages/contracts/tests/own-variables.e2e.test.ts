@@ -22,6 +22,8 @@ export function pattern(xs: number[]): number { const { length: size } = xs; req
 export function hoisted(n: number): number { requires: n !== last; var last = n; return n; }
 export function made(n: unknown): number { class Own {} requires: !(n instanceof Own); return 1; }
 export function shorthand(n: number): number { const least = 0; requires: Object.values({ least, n }).every((x) => x >= 0); return n; }
+const depth = Number("5");
+export function shadowed(k: number): number { requires: depth > 0; ensures: result > 0; var depth = k; return depth; }
 export class Account {
   balance = 5;
   /** @pure */ has(n: number): boolean { return this.balance >= n; }
@@ -90,6 +92,7 @@ describe("a contract that reads a variable of its function", () => {
       "requires last",
       "requires Own",
       "requires least",
+      "requires depth",
       "requires least",
     ]);
   });
@@ -111,8 +114,10 @@ describe("a contract that reads a variable of its function", () => {
   });
 
   it("leaves that condition out and checks the others", () => {
-    const { above, Account } = project.load("requires.ts");
+    const { above, shadowed, Account } = project.load("requires.ts");
     expect(above(4)).toBe(2);
+    // It isn't a fact about the body either: `depth` may be negative there.
+    expect(() => shadowed(-1)).toThrow(PostconditionError);
     expect(() => new Account().take(9)).toThrow(PreconditionError);
   });
 });
