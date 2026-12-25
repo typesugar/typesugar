@@ -53,6 +53,23 @@ function makeProject(files: Record<string, string>, options: object = {}): strin
   return dir;
 }
 
+/** Installs a package in the project, beside those of the repository. */
+function addPackage(dir: string, name: string, files: Record<string, string>): void {
+  const [installed, own] = [repoRoot, dir].map((root) => path.join(root, "node_modules"));
+  fs.unlinkSync(own);
+  const scope = path.dirname(name);
+  for (const at of [".", scope]) {
+    fs.mkdirSync(path.join(own, at), { recursive: true });
+    for (const entry of fs.readdirSync(path.join(installed, at))) {
+      if (entry === scope || entry.startsWith(".")) continue;
+      fs.symlinkSync(fs.realpathSync(path.join(installed, at, entry)), path.join(own, at, entry));
+    }
+  }
+  const main = { name, version: "1.0.0", type: "module", main: "index.js", types: "index.d.ts" };
+  write(own, `${name}/package.json`, JSON.stringify(main));
+  for (const [rel, text] of Object.entries(files)) write(own, `${name}/${rel}`, text);
+}
+
 function write(dir: string, rel: string, text: string): void {
   const file = path.join(dir, rel);
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -351,24 +368,33 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
   );
 
   it(
-    "imports an instance that a package ships, where the file doesn't import the package (TS9001)",
+    "imports an instance that a package ships, where the file doesn't import the package (TS9106)",
     async () => {
       const dir = makeProject({
         "src/main.ts":
-          `${GUARD}import { summon } from "typesugar";\nimport type { Numeric } from "@typesugar/std";\n` +
-          `import { z } from "./z.js";\n\n` +
-          `console.log(JSON.stringify(summon<Numeric<typeof z>>().add(z, z)));\n`,
-        "src/z.ts": `${GUARD}import { complex } from "@typesugar/math";\nexport const z = complex(1, 2);\n`,
+          `${GUARD}import { summon, type Eq } from "typesugar";\nimport { Tick } from "./tick.js";\n\n` +
+          `/** @derive(Eq) */\nexport interface Event { name: string; at: Tick }\n\n` +
+          `const at = (n: number): Event => ({ name: "a", at: new Tick(n) });\n` +
+          `console.log(summon<Eq<Event>>().equals(at(1), at(1)), summon<Eq<Event>>().equals(at(1), at(2)));\n`,
+        "src/tick.ts": `export { Tick } from "@typesugar/clock";\n`,
+      });
+      addPackage(dir, "@typesugar/clock", {
+        "index.d.ts":
+          `import type { Eq } from "@typesugar/std";\n` +
+          `export declare class Tick { constructor(at: number); get at(): number; }\n` +
+          `/** @impl */\nexport declare const eqTick: Eq<Tick>;\n`,
+        "index.js":
+          `export class Tick { #at; constructor(at) { this.#at = at; } get at() { return this.#at; } }\n` +
+          `export const eqTick = { equals: (a, b) => a.at === b.at, notEquals: (a, b) => a.at !== b.at };\n`,
       });
       const failed = (await cliJson(dir, "check")).document.diagnostics.find(
-        (d) => d.code === "TS9001"
+        (d) => d.code === "TS9106"
       )!;
-      expect(failed.help).toContain(`import { numericComplex } from "@typesugar/math"`);
+      expect(spanText(dir, failed)).toBe("Event");
+      expect(failed.help).toContain(`import { eqTick } from "@typesugar/clock"`);
       const { output } = await fixAndRun(dir, "src/main.ts");
-      expect(output).toBe(`{"re":2,"im":4}\n`);
-      expect(read(dir, "src/main.ts")).toContain(
-        `import { numericComplex } from "@typesugar/math";`
-      );
+      expect(output).toBe("true false\n");
+      expect(read(dir, "src/main.ts")).toContain(`import { eqTick } from "@typesugar/clock";`);
     },
     TIMEOUT
   );
