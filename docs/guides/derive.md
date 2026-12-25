@@ -288,13 +288,14 @@ summon<Json<Post>>().fromJson({ id: 1, tags: {}, votes: [] });
 // throws: Field tags must be Set<string>, written as an array
 ```
 
-Of the other values inside a field, `fromJson` checks only what it has to convert: an array's elements and a nested object's fields are taken as they are. The other built-ins that JSON can't hold, such as a `RegExp`, an `Error` or a `Uint8Array`, aren't converted.
+Of the other values inside a field, `fromJson` checks only what it has to convert: an array's elements and a nested object's fields are taken as they are. The other built-ins that JSON can't hold, such as a `RegExp`, an `Error` or a `Uint8Array`, aren't converted. Nor is a `Date` in a union with `string`: `string | Date` is read back as the string. In an array, tuple, `Set` or `Map` that is converted, JSON's `null` is read as `undefined` if the type has `undefined` and not `null`.
 
 `fromJson` has to know what to read back, so `@derive(Json)` is an error ([TS9106](/errors/TS9106)) where the JSON doesn't say:
 
 - a `Set`, `Map` or `Date` in a union of object types, such as `Set<string> | string[]`, unless a required field has a literal of its own in each member (`{ ok: true; tags: Set<string> } | { ok: false; error: string }` is fine)
-- a class or interface that extends `Set`, `Map` or `Date`
-- a tuple of varying length that has one in it
+- a class or interface that extends `Set`, `Map` or `Date`, and a class that extends `Array` with one of them in it; one with a `toJSON` of its own is left alone
+- one of these, or an array with one in it, that has other fields: `Set<string> & { label: string }` (a brand is fine)
+- a tuple of varying length, or index signatures of different types, with one of them in it
 
 ### Show — User-Facing Display
 

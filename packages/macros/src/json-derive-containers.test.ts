@@ -252,7 +252,7 @@ describe("Json of a type with a Set, Map or Date", () => {
     const value = { tags: new Set(["a"]), next: leaf, kids: [leaf, leaf], group };
     expect(sent(json, value)).toEqual(value);
     const wrong = { tags: [], kids: [{ tags: 1, kids: [] }], group: null };
-    expect(() => json.instance.fromJson(wrong)).toThrow("Field T.tags must be Set<string>");
+    expect(() => json.instance.fromJson(wrong)).toThrow("Field kids[].tags must be Set<string>");
     const nested = derive(`export interface T { m: Nested } type Nested = Map<string, Nested>;`);
     const deep = { m: new Map([["a", new Map([["b", new Map()]])]]) };
     expect(sent(nested, deep)).toEqual(deep);
@@ -285,15 +285,137 @@ describe("Json of a type with a Set, Map or Date", () => {
   it("leaves a value that writes itself alone", () => {
     const json = derive(`
       declare class Money { cents: Set<number>; toJSON(): string }
-      export interface T { price: Money }`);
-    const price = { toJSON: () => "5.00" };
-    expect(json.instance.toJson({ price })).toEqual({ price });
+      declare class Tags extends Set<string> { toJSON(): string }
+      export interface T { price: Money; tags: Tags }`);
+    const value = { price: { toJSON: () => "5.00" }, tags: { toJSON: () => "a b" } };
+    expect(json.instance.toJson(value)).toEqual(value);
+  });
+
+  it("keeps an array an array when its type is another form of one", () => {
+    const json = derive(`
+      interface Dates extends Array<Date> {}
+      interface NonEmpty<A> extends ReadonlyArray<A> { readonly 0: A }
+      type Brand = { readonly __brand: "Days" };
+      export interface T {
+        a: Dates; b: Date[] & { 0: Date }; c: NonEmpty<{ at: Date }>; d: Date[] & Brand;
+        e: [Date, number] & { __brand?: "Pair" }; f: Set<string>[] & Brand; g?: Dates;
+      }`);
+    const day = new Date(3);
+    const value = {
+      a: [day],
+      b: [day, day],
+      c: [{ at: day }],
+      d: [],
+      e: [day, 1],
+      f: [new Set(["a"])],
+    };
+    expect(sent(json, value)).toEqual(value);
+    expect(() => json.instance.fromJson({ ...value, a: { 0: "x" } })).toThrow(
+      "Field a must be Dates"
+    );
+  });
+
+  it("sees through a mapped type, also when a library adds to the built-in", () => {
+    const json = derive(`
+      declare global {
+        interface Map<K, V> { own(): void }
+        interface Date { own(): void }
+      }
+      type DeepPartial<X> = X extends object ? { [K in keyof X]?: DeepPartial<X[K]> } : X;
+      export interface T {
+        conf: DeepPartial<{ limits: Map<string, number>; at: Date; tags: Set<string>; days: Date[] }>;
+      }`);
+    const conf = {
+      limits: new Map([["a", 1]]),
+      at: new Date(1),
+      tags: new Set(["b"]),
+      days: [new Date(2)],
+    };
+    expect(sent(json, { conf })).toEqual({ conf });
+    expect(sent(json, { conf: {} })).toEqual({ conf: {} });
+    const field = derive(`
+      type Frozen<X> = { readonly [K in keyof X]: Frozen<X[K]> };
+      export interface T { s: Frozen<Set<string>> }`);
+    expect(sent(field, { s: new Set(["a"]) })).toEqual({ s: new Set(["a"]) });
+  });
+
+  it("leaves out what a nested class computes, and takes its private fields", () => {
+    const json = derive(`
+      declare class Span {
+        start: number;
+        get end(): Date;
+        get all(): Set<string>;
+        private seen: Set<number>;
+      }
+      export interface T { span: Span }`);
+    const span = { start: 1, seen: new Set([1]) };
+    expect(json.instance.toJson({ span })).toEqual({ span: { start: 1, seen: [1] } });
+    expect(sent(json, { span })).toEqual({ span });
+  });
+
+  it("reads the null that JSON writes for an undefined element as undefined", () => {
+    const json = derive(`
+      export interface T {
+        a: (Date | undefined)[]; b: [number | undefined, Date | undefined];
+        c: Map<string, Set<string> | undefined>; d: Map<string, number | undefined>;
+        e: Set<string | undefined>; f: ({ at: Date } | undefined)[]; g: (Date | null | undefined)[];
+      }`);
+    const value = {
+      a: [undefined, new Date(1)],
+      b: [undefined, undefined],
+      c: new Map([["x", undefined]]),
+      d: new Map([["x", undefined]]),
+      e: new Set([undefined, "a"]),
+      f: [undefined, { at: new Date(2) }],
+      g: [null],
+    };
+    expect(sent(json, value)).toStrictEqual(value);
+  });
+
+  it("takes a derived union whose members all have something to convert", () => {
+    const json = derive(
+      `export type T = { kind: "tags"; tags: Set<string> } | { kind: "votes"; votes: Map<string, number> }`
+    );
+    for (const value of [
+      { kind: "tags", tags: new Set(["a"]) },
+      { kind: "votes", votes: new Map([["a", 1]]) },
+    ]) {
+      expect(sent(json, value)).toEqual(value);
+    }
+  });
+
+  it("makes the built-in in a file that uses its name for something else", () => {
+    const json = derive(`
+      declare const Map: { of(): string };
+      declare const Array: { make(): string };
+      type Votes = ReadonlyMap<string, Date>;
+      export interface T { m: Votes; s: Set<string> }
+      export {};`);
+    expect(json.code).toContain("new globalThis.Map(");
+    expect(json.code).toContain("globalThis.Array.from(");
+    expect(json.code).toContain("new Set(");
+    const value = { m: new Map([["a", new Date(1)]]), s: new Set(["a"]) };
+    expect(sent(json, value)).toEqual(value);
+  });
+
+  it("has code as long as the types, however often they are used", () => {
+    const levels = (n: number): string =>
+      Array.from({ length: n }, (_, i) =>
+        i === 0
+          ? "interface L0 { s: Set<string> }"
+          : `interface L${i} { a: L${i - 1}; b: L${i - 1}[] }`
+      ).join("\n");
+    const size = (n: number): number =>
+      derive(`${levels(n)}\nexport interface T { x: L${n - 1} }`).code!.length;
+    expect(size(20)).toBeLessThan(size(10) * 2.5);
   });
 
   it("refuses a type whose JSON doesn't say what to read back", () => {
     const why = (type: string): string => {
       const { code, refused } = derive(`
         class Tags extends Set<string> { extra = 1 }
+        class Stack extends Array<Date> { top(): Date { return this[0]; } }
+        interface Page extends Array<Date> { total: number }
         export interface T { f: ${type} }`);
       expect(code).toBeUndefined();
       return refused;
@@ -303,7 +425,13 @@ describe("Json of a type with a Set, Map or Date", () => {
     );
     expect(why("{ a: Set<string> } | { b: string }")).toContain("tells its members apart");
     expect(why("Tags")).toContain("it extends the built-in Set, which JSON can't read back as one");
+    expect(why("Stack")).toContain("it extends the built-in Array");
+    expect(why("Page")).toContain("the JSON of its elements has no place for its field `total`");
+    expect(why("Set<string> & { label: string }")).toContain("no place for its field `label`");
     expect(why("[number, ...Set<string>[]]")).toContain("a tuple of varying length");
+    expect(why("{ [k: string]: unknown; [k: `x-${string}`]: Set<string> }")).toContain(
+      "index signatures that have different types"
+    );
     expect(why("Set<string> | string[]")).toContain("/** @impl Json<T> */");
   });
 
@@ -343,6 +471,18 @@ describe("Debug of a type with a Set or Map", () => {
     );
     const value = { id: 1, s: new Set(["a"]), in: [{ m: new Map([["k", new Set([1, 2])]]) }] };
     expect(instance.debug(value)).toBe(`T { id: 1, s: ["a"], in: [{"m":[["k",[1,2]]]}] }`);
+  });
+
+  it("knows the built-ins in a file that uses their names for something else", () => {
+    const { instance } = derive(
+      `declare class Set { readonly own: 1 }
+       export interface T { s: Set; m: Map<string, number> }
+       export {};`,
+      "Debug"
+    );
+    expect(instance.debug({ s: { own: 1 }, m: new Map([["a", 1]]) })).toBe(
+      `T { s: {"own":1}, m: [["a",1]] }`
+    );
   });
 
   it("prints it in the member of a union that has one", () => {
