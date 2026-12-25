@@ -36,12 +36,16 @@ const caseFiles = fs.readdirSync(casesDir).filter((f) => f.endsWith(".ts"));
 type Model = "source" | "expanded";
 const MARKER = /\/\*!TS(\d+)(?:@(source|expanded))?\*\//g;
 
+/** Markers in a row are about the one token after them. */
+const REST_OF_ROW = /^(?:\/\*!TS\d+(?:@(?:source|expanded))?\*\/)*/;
+
 /** `TS<code>@<line>:<column>`, 1-based, for each marker that applies to `model`. */
 function marked(text: string, model: Model): string[] {
   return [...text.matchAll(MARKER)]
     .filter((m) => m[2] === undefined || m[2] === model)
     .map((m) => {
-      const before = text.slice(0, m.index + m[0].length);
+      const end = m.index + m[0].length;
+      const before = text.slice(0, end + REST_OF_ROW.exec(text.slice(end))![0].length);
       return `TS${m[1]}@${before.split("\n").length}:${before.length - before.lastIndexOf("\n")}`;
     })
     .sort();

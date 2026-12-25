@@ -9,11 +9,12 @@ import "@typesugar/contracts/syntax";
 
 const MAX_BALANCE = comptime(() => 1_000_000);
 
-// requires: is checked on entry, ensures: on return
+// requires: is checked on entry, ensures: on return. Amounts are whole cents:
+// with fractions, rounding could make the sums differ.
 // 👀 Check JS Output: label blocks become if-throw statements
 function transfer(from: number, to: number, amount: number): [number, number] {
   requires: { amount > 0; amount <= from; }
-  ensures: { from - amount >= 0; }
+  ensures: { result[0] + result[1] === from + to; }
   return [from - amount, to + amount];
 }
 
