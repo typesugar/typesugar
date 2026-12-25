@@ -234,6 +234,7 @@ function filesMatching(
 ): readonly string[] {
   // Before searching, so that `../../**` doesn't walk the disk to be refused.
   site.resolve(directory, picomatch.scan(glob).base);
+  site.ctx.doNotCache(`the files that match "${glob}"`);
 
   let globs = expandedGlobs.get(site.ctx.program);
   if (!globs) expandedGlobs.set(site.ctx.program, (globs = new Map()));
