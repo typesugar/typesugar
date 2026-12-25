@@ -10,8 +10,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart } from "@typesugar/core";
-import { InstanceScanner } from "@typesugar/macros";
+import { isJSDocTagAtLineStart, parseTypeInstantiation } from "@typesugar/core";
+import {
+  InstanceScanner,
+  resolveTypeclassNameAt,
+  tagAgreement,
+  type TagAgreement,
+} from "@typesugar/macros";
 import { TransformationPipeline } from "@typesugar/transformer";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -90,10 +95,10 @@ export const ofALibraryType: ReadonlySet<P> = null!;
 export function inside() { const local: Same<P> = null!; return local; }
 `;
 
-function sources(dir: string): string[] {
+function sourcesIn(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const at = path.join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sources(at);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourcesIn(at);
     return /\.tsx?$/.test(entry.name) && !/\.(test|d)\.tsx?$/.test(entry.name) ? [at] : [];
   });
 }
@@ -130,7 +135,13 @@ interface Found {
   importedAs: string;
 }
 
-function instanceConstants(): Found[] {
+interface Sources {
+  program: ts.Program;
+  /** The packages' source files, and {@link PROBE}. */
+  files: string[];
+}
+
+function sourceProgram(): Sources {
   const packages = fs
     .readdirSync(path.join(root, "packages"))
     .map((name) => path.join(root, "packages", name))
@@ -138,7 +149,7 @@ function instanceConstants(): Found[] {
   const files = packages
     .map((dir) => path.join(dir, "src"))
     .filter((dir) => fs.existsSync(dir))
-    .flatMap(sources);
+    .flatMap(sourcesIn);
   const probe = path.join(root, PROBE);
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
@@ -158,9 +169,37 @@ function instanceConstants(): Found[] {
     f === probe
       ? ts.createSourceFile(f, PROBE_TEXT, target, true)
       : getSourceFile(f, target, ...rest);
-  const program = ts.createProgram([...files, probe], options, host);
+  return {
+    program: ts.createProgram([...files, probe], options, host),
+    files: [...files, probe],
+  };
+}
+
+const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
+
+/** Every tag that names its instance (`@impl Eq<Point>`), and whether that is the type beside it. */
+function longTags({ program, files }: Sources): { id: string; answer: TagAgreement }[] {
   const checker = program.getTypeChecker();
-  const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
+  return files.flatMap((file) =>
+    program.getSourceFile(file)!.statements.flatMap((statement) => {
+      const tag = ts
+        .getJSDocTags(statement)
+        .find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
+      const text = tag && ts.getTextOfJSDocComment(tag.comment)?.trim();
+      const said = text && parseTypeInstantiation(text);
+      if (!said || !ts.isVariableStatement(statement)) return [];
+      const [declaration] = statement.declarationList.declarations;
+      const typeclass = resolveTypeclassNameAt(checker, said.base, statement, program);
+      if (!typeclass) return [];
+      const type = checker.getTypeAtLocation(declaration);
+      const answer = tagAgreement(program, text, typeclass, type, declaration);
+      return [{ id: `${relative(file)}#${declaration.name.getText()}: ${text}`, answer }];
+    })
+  );
+}
+
+function instanceConstants({ program, files }: Sources): Found[] {
+  const checker = program.getTypeChecker();
   const scanner = new InstanceScanner();
   /** The name that the package `dir` exports `is` under. */
   const exportedName = (dir: string, is: (symbol: ts.Symbol) => boolean): string | undefined => {
@@ -171,7 +210,7 @@ function instanceConstants(): Found[] {
     )?.name;
   };
 
-  return [...files, probe].flatMap((file) =>
+  return files.flatMap((file) =>
     scanner
       .scanLocalFile(checker, program.getSourceFile(file)!, program)
       .flatMap(({ typeclass, typeclassName, forTypeString, exportName, origin }) => {
@@ -327,8 +366,10 @@ function instancesInBuilds(entries: readonly Entry[]): BuiltInstance[] {
 describe("the instances that typesugar's packages declare", () => {
   let all: Found[];
   let ours: Found[];
+  let sources: Sources;
   beforeAll(() => {
-    all = instanceConstants();
+    sources = sourceProgram();
+    all = instanceConstants(sources);
     ours = all.filter(
       ({ id, declared }) => !id.startsWith(`${PROBE}#`) && !Object.hasOwn(NOT_TYPECLASSES, declared)
     );
@@ -347,6 +388,13 @@ describe("the instances that typesugar's packages declare", () => {
     expect(stale, "Tagged by now, renamed or gone: take it out of PASSED_ONLY").toEqual([]);
     const types = new Set(all.map(({ declared }) => declared));
     expect(Object.keys(NOT_TYPECLASSES).filter((type) => !types.has(type))).toEqual([]);
+  });
+
+  it("are what the tag says, where it names one (TS9012)", () => {
+    const tags = longTags(sources);
+    expect(tags.length).toBeGreaterThan(50);
+    const wrong = tags.filter(({ answer }) => answer === "differs" || answer === "unknown");
+    expect(wrong).toEqual([]);
   });
 
   it("have it in the packages as they are built, too", () => {

@@ -268,6 +268,7 @@ export {
   type DoNotationMeta,
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
+export { tagAgreement, type TagAgreement } from "./tag-agreement.js";
 export {
   resolveInstance,
   reportNearInstance,

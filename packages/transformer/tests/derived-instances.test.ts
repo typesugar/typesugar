@@ -168,7 +168,7 @@ describe("derived<TC<T>>() in an instances file, used from another file", () => 
       ),
     });
     expect(transformErrors(wrong)["geo-instances.ts"]?.[0]).toMatch(
-      /@impl Clone<Point>.*derived<Clone<Feature>>\(\)/
+      /TS9012.*it says Clone<Point>, but the type of cloneFeature is Clone<Feature>/
     );
   });
 
@@ -733,7 +733,9 @@ export interface Qt { y: number }
 export const eqPt = derived<Eq<Pt>>();
 `,
     });
-    expect(transformErrors(differ)["bad.ts"]?.[0]).toMatch(/@impl Eq<Qt>.*derived<Eq<Pt>>\(\)/s);
+    expect(transformErrors(differ)["bad.ts"]?.[0]).toMatch(
+      /TS9012.*it says Eq<Qt>, but the type of eqPt is Eq<Pt>/
+    );
   });
 
   // The scope lists a stand-in for an exported declaration of the same file,
@@ -767,7 +769,7 @@ export const eqPt = derived<Eq<Pt>>();
     expect(transformErrors(transformAll({ "ok.ts": instance(tag) }))).toEqual({});
     const differ = transformErrors(transformAll({ "bad.ts": instance("Other") }))["bad.ts"];
     expect(differ).toHaveLength(1);
-    expect(differ?.[0]).toMatch(/@impl Eq<Other> doesn't match derived/);
+    expect(differ?.[0]).toMatch(/TS9012.*it says Eq<Other>, but the type of eq is Eq</);
   });
 
   it("a hand-written instance in an exported namespace serves the type beside it", () => {
@@ -832,7 +834,9 @@ import * as geo from "./geo";
 export const eqGeo = derived<Eq<geo.Point>>();
 `,
     });
-    expect(transformErrors(differ)["bad.ts"]?.[0]).toMatch(/@impl Eq<geo\.Other>/);
+    expect(transformErrors(differ)["bad.ts"]?.[0]).toMatch(
+      /TS9012.*it says Eq<geo\.Other>, but the type of eqGeo is Eq<geo\.Point>/
+    );
   });
 });
 

@@ -25,6 +25,7 @@ compiler.
 | [TS9009](./TS9009.md) | Warning | ``No instance for `{typeclass}<{type}>` in scope; derived one here`` |
 | [TS9010](./TS9010.md) | Error | `derived<{typeclass}<{type}>>() must initialize a top-level const` |
 | [TS9011](./TS9011.md) | Error | `derived<{typeclass}<{type}>>(): instances for generic types are not supported yet` |
+| [TS9012](./TS9012.md) | Error | `This @impl tag can't work: {reason}` |
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
 | [TS9052](./TS9052.md) | Error | `{count} instances fit {typeclass}<{type}> equally well` |

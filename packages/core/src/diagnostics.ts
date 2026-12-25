@@ -502,6 +502,25 @@ function by hand and pass its instances explicitly.`,
   seeAlso: "https://typesugar.org/errors/TS9011",
 };
 
+export const TS9012: DiagnosticDescriptor = {
+  code: 9012,
+  severity: "error",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "This @impl tag can't work: {reason}",
+  explanation: `An \`@impl\` tag makes a constant an instance. Which instance it is comes from the
+type beside it:
+
+  /** @impl */ export const eqMoney: Eq<Money> = { ... };
+
+The tag may name the instance as well, and must then name the same one. Without a
+type beside it, a bare tag says nothing, so either write the type, or name the
+instance in the tag: \`/** @impl Eq<Money> */\`.
+
+The two are compared as types. Another spelling of one type agrees with it:
+\`Eq<Array<number>>\` and \`Eq<number[]>\`, or an alias and what it stands for.`,
+  seeAlso: "https://typesugar.org/errors/TS9012",
+};
+
 // Coherence Checking (9050-9059)
 
 export const TS9050: DiagnosticDescriptor = {
@@ -2032,6 +2051,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9009, TS9009],
   [9010, TS9010],
   [9011, TS9011],
+  [9012, TS9012],
 
   // Coherence Checking (9050-9059)
   [9050, TS9050],
