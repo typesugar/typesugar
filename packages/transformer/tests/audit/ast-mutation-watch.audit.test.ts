@@ -93,7 +93,7 @@ describe("audit F20: the transformer must not mutate the program's SourceFile", 
     const sf = program.getSourceFile(roots[0])!;
     expect(countNegativePositions(sf)).toBe(0);
     program.emit(sf, () => {}, undefined, false, {
-      before: [macroTransformerFactory(program, { cacheDir: false })],
+      before: [macroTransformerFactory(program)],
     });
     expect(countNegativePositions(sf)).toBe(0);
   });
@@ -102,14 +102,14 @@ describe("audit F20: the transformer must not mutate the program's SourceFile", 
   it("watch build #2 (dep edited, main unchanged) must still be able to report diagnostics", () => {
     const { host, files } = createReusingHost({ "main.ts": MAIN, "dep.ts": DEP_V1 });
     const roots = [path.resolve("main.ts"), path.resolve("dep.ts")];
-    const state = new TransformerState({ cacheDir: false });
+    const state = new TransformerState();
 
     const build = (oldProgram?: ts.Program) => {
       const program = ts.createProgram(roots, OPTS, host, oldProgram);
       const sf = program.getSourceFile(roots[0])!;
       const diags = program.getSemanticDiagnostics(sf);
       program.emit(sf, () => {}, undefined, false, {
-        before: [macroTransformerFactory(program, { cacheDir: false }, state)],
+        before: [macroTransformerFactory(program, undefined, state)],
       });
       return { program, sf, diags };
     };
@@ -148,7 +148,7 @@ export const r = (n + 1).show();
     const program = ts.createProgram([root], OPTS, host);
     const sf = program.getSourceFile(root)!;
     program.emit(sf, () => {}, undefined, false, {
-      before: [macroTransformerFactory(program, { cacheDir: false })],
+      before: [macroTransformerFactory(program)],
     });
     expect(countNegativePositions(sf)).toBe(0);
   });

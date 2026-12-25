@@ -59,7 +59,7 @@ function transformInNode(): RunResult {
     `const warnings = [];\n` +
       `console.warn = (...a) => warnings.push(a.map(String).join(" "));\n` +
       `const { createPipeline } = await import(${JSON.stringify(PIPELINE_SRC)});\n` +
-      `const p = createPipeline(${JSON.stringify(path.join(dir, "tsconfig.json"))}, { cacheDir: false });\n` +
+      `const p = createPipeline(${JSON.stringify(path.join(dir, "tsconfig.json"))});\n` +
       `const r = p.transform(${JSON.stringify(path.join(dir, "src/a.ts"))});\n` +
       `process.stdout.write("@@RESULT@@" + JSON.stringify({ code: r.code, diagnostics: r.diagnostics, warnings }));\n`
   );

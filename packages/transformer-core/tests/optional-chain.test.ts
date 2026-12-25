@@ -11,7 +11,7 @@ import { describe, it, expect } from "vitest";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import * as ts from "typescript";
-import { filterDiagnostics } from "@typesugar/core";
+import { defineExpressionMacro, filterDiagnostics, globalRegistry } from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { transformCode } from "../src/transform.js";
 
@@ -554,6 +554,29 @@ function label(self: { n: string }, mark: string): string { return self.n + mark
     expect(results[1].checked?.code).toBe(results[0].checked?.code);
     expect(results[0].code).toContain("_it");
     expect(errorsOf(program, MAIN)).toEqual(errorsOf(programOf({ [MAIN]: text }, base), MAIN));
+  });
+
+  it("has a variable for each time that a macro writes the chain", async () => {
+    globalRegistry.register(
+      defineExpressionMacro({
+        name: "__testTwice",
+        module: "test-macros",
+        description: "[x, x]",
+        expand: (ctx, _call, [x]) => ctx.factory.createArrayLiteralExpression([x, x]),
+      })
+    );
+    const { code, errors } = expand({
+      [MAIN]: `import { __testTwice } from "test-macros";
+${EXTENSIONS}const users = [user("Ann"), undefined];
+export const out = [0, 1].map((i) => __testTwice(users[i]?.label(__testTwice(users[0]?.kind()).join())));`,
+    });
+    expect(errors).toEqual([]);
+    expect(new Set(code.match(/_it\d* = users\[/g)).size).toBe(6);
+    const label = "Annguest,guest";
+    expect(await outOf(code)).toEqual([
+      [label, label],
+      [undefined, undefined],
+    ]);
   });
 
   it("leaves a chain without a rewritten call as it is", () => {

@@ -17,7 +17,6 @@ import {
   scanImportsForScope,
   createMacroContext,
   HygieneContext,
-  MacroExpansionCache,
   type ExpansionRecord,
   type RawSourceMap,
   profiler,
@@ -162,13 +161,6 @@ export interface MacroTransformerConfig {
   trackExpansions?: boolean;
 
   /**
-   * Directory for the disk-backed macro expansion cache.
-   * Set to `false` to disable caching entirely.
-   * Defaults to `.typesugar-cache`.
-   */
-  cacheDir?: string | false;
-
-  /**
    * Called with every macro error and warning the transformer reports, as a
    * fully-formed `ts.Diagnostic`. Information (a macro diagnostic of severity
    * `info`, a `ts.DiagnosticCategory.Suggestion` here) asks for no change, so a
@@ -232,60 +224,16 @@ function isTsPatchExtras(value: unknown): value is TsPatchTransformerExtras {
 }
 
 /**
- * Where the macro expansion cache for this configuration lives: a
- * subdirectory of `cacheDir` keyed on typesugar version, compiler options and
- * cfg config (review finding #3), so a cache written under one configuration
- * is never read under another.
- */
-function expansionCacheDir(
-  cacheDir: string | undefined,
-  compilerOptions: ts.CompilerOptions | undefined,
-  cfgConfig: Record<string, unknown> | undefined,
-  checker?: string
-): string {
-  const kind = "macro-expansions";
-  const key = computeCacheConfigKey({ compilerOptions, cfgConfig, kind, extra: checker });
-  return path.join(cacheDir ?? ".typesugar-cache", `expansions-${key}`);
-}
-
-/**
- * The most recently created expansion cache.
- * Used by saveExpansionCache() to persist cache at cleanup time.
- */
-let activeExpansionCache: MacroExpansionCache | undefined;
-
-/**
- * Save the macro expansion cache to disk.
- * Call this at cleanup time (buildEnd, CLI exit, etc.) to persist
- * expansion results for future builds.
- */
-export function saveExpansionCache(): void {
-  if (activeExpansionCache) {
-    activeExpansionCache.save();
-  }
-}
-
-/**
- * Get statistics about the expansion cache for diagnostics.
- */
-export function getExpansionCacheStats(): string | undefined {
-  return activeExpansionCache?.getStatsString();
-}
-
-/**
  * Holds state that can be reused across multiple factory invocations.
  *
  * In watch mode, creating a new factory on each rebuild discards all caches.
  * By passing a TransformerState to subsequent factory calls, expensive setup
- * work is preserved: hygiene context (alias generation), expansion cache
- * (disk-backed), and macro packages already loaded per program.
+ * work is preserved: hygiene context (alias generation) and macro packages
+ * already loaded per program.
  */
 export class TransformerState {
   /** Shared hygiene context for alias management */
   readonly hygiene: HygieneContext;
-
-  /** Disk-backed expansion cache */
-  readonly expansionCache: MacroExpansionCache | undefined;
 
   /** Track which programs have had macro packages loaded */
   private loadedPrograms = new WeakSet<ts.Program>();
@@ -297,29 +245,9 @@ export class TransformerState {
    */
   private collectedDiagnostics: ts.Diagnostic[] = [];
 
-  constructor(
-    options: {
-      cacheDir?: string | false;
-      verbose?: boolean;
-      /** Compiler options / cfg config the cache entries depend on (part of the key). */
-      compilerOptions?: ts.CompilerOptions;
-      cfgConfig?: Record<string, unknown>;
-    } = {}
-  ) {
+  constructor(options: { verbose?: boolean } = {}) {
     this.hygiene = new HygieneContext();
-    this.expansionCache =
-      options.cacheDir !== false
-        ? new MacroExpansionCache(
-            expansionCacheDir(options.cacheDir, options.compilerOptions, options.cfgConfig)
-          )
-        : undefined;
-
-    if (options.verbose) {
-      console.log("[typesugar] Created TransformerState");
-      if (this.expansionCache) {
-        console.log("[typesugar] Expansion cache loaded: " + this.expansionCache.size + " entries");
-      }
-    }
+    if (options.verbose) console.log("[typesugar] Created TransformerState");
   }
 
   /** Check if macro packages have been loaded for this program. */
@@ -342,16 +270,6 @@ export class TransformerState {
     const out = this.collectedDiagnostics;
     this.collectedDiagnostics = [];
     return out;
-  }
-
-  /** Save the expansion cache to disk. */
-  save(): void {
-    this.expansionCache?.save();
-  }
-
-  /** Get cache statistics. */
-  getStats(): { expansionCacheSize: number } {
-    return { expansionCacheSize: this.expansionCache?.size ?? 0 };
   }
 }
 
@@ -491,12 +409,9 @@ export function macroTransformerFactory(
   }
 
   let hygiene: HygieneContext;
-  let expansionCache: MacroExpansionCache | undefined;
 
   if (state) {
     hygiene = state.hygiene;
-    expansionCache = state.expansionCache;
-    activeExpansionCache = expansionCache;
 
     if (!state.hasLoadedMacroPackages(program)) {
       // A new program (e.g. a watch rebuild reusing this state): derivation
@@ -515,20 +430,6 @@ export function macroTransformerFactory(
     clearDerivationCaches();
 
     hygiene = new HygieneContext();
-
-    const cacheDir = config?.cacheDir;
-    expansionCache =
-      cacheDir !== false
-        ? new MacroExpansionCache(
-            expansionCacheDir(
-              cacheDir,
-              program.getCompilerOptions(),
-              config?.cfgConfig,
-              checkerKeyOf(program)
-            )
-          )
-        : undefined;
-    activeExpansionCache = expansionCache;
 
     loadMacroPackages(program, verbose);
   }
@@ -606,7 +507,7 @@ export function macroTransformerFactory(
       profiler.start("fileChecks");
       runFileChecks(ctx);
       profiler.end("fileChecks");
-      const transformer = new MacroTransformer(ctx, verbose, expansionTracker, expansionCache);
+      const transformer = new MacroTransformer(ctx, verbose, expansionTracker);
 
       const result = ts.visitNode(sourceFile, transformer.visit.bind(transformer));
       if (result !== sourceFile || ctx.getDiagnostics().length > 0) {
@@ -849,11 +750,6 @@ export interface PipelineOptions {
   maxCacheSize?: number;
   /** Enable disk-backed transform cache (defaults to false) */
   diskCache?: boolean | string;
-  /**
-   * Directory for the macro EXPANSION cache, forwarded to the transformer
-   * factory (overrides `transformerConfig.cacheDir`). `false` disables it.
-   */
-  cacheDir?: string | false;
   /**
    * Enable strict mode — typecheck expanded output for macro bugs.
    *
@@ -1440,11 +1336,6 @@ export class TransformationPipeline {
       trackExpansions: true, // Always track — needed for CodeLens, inlay hints, expand preview
       ...options.transformerConfig,
     };
-    // `cacheDir` (top-level) wins over transformerConfig.cacheDir; `false`
-    // disables the macro expansion cache entirely.
-    if (options.cacheDir !== undefined) {
-      this.transformerConfig.cacheDir = options.cacheDir;
-    }
     this.customReadFile = options.readFile ?? ts.sys.readFile;
     this.fileNames = fileNames;
 
@@ -2029,7 +1920,6 @@ export class TransformationPipeline {
    * Get cache statistics for debugging
    */
   getCacheStats(): {
-    preprocessedCount: number;
     transformedCount: number;
     accessOrderLength: number;
   } {
@@ -2062,9 +1952,6 @@ export class TransformationPipeline {
    * Call this when the pipeline is done (e.g., in unplugin's buildEnd hook).
    */
   cleanup(): void {
-    // Save expansion cache to disk for future builds
-    if (!unansweredByProject(this.program)) saveExpansionCache();
-
     // Save disk transform cache if enabled
     if (this.diskCache) {
       this.diskCache.save();
@@ -2075,14 +1962,6 @@ export class TransformationPipeline {
 
     // Print profiling report if enabled
     this.printProfilingReport();
-
-    // Log cache stats if verbose
-    if (this.verbose) {
-      const stats = getExpansionCacheStats();
-      if (stats) {
-        console.log(`[typesugar] ${stats}`);
-      }
-    }
   }
 
   /**

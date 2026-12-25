@@ -55,10 +55,7 @@ function emitJs(program: ts.Program, file: string): string {
     undefined,
     false,
     {
-      before: [
-        macroTransformerFactory(program, { cacheDir: false }),
-        keepMacroReferencedImports(program),
-      ],
+      before: [macroTransformerFactory(program), keepMacroReferencedImports(program)],
     }
   );
   return js;
@@ -76,10 +73,7 @@ describe("a rebuilt import's type-only syntax in the JavaScript emit", () => {
       undefined,
       false,
       {
-        before: [
-          macroTransformerFactory(program, { cacheDir: false }),
-          keepMacroReferencedImports(program),
-        ],
+        before: [macroTransformerFactory(program), keepMacroReferencedImports(program)],
       }
     );
     expect(js).not.toMatch(/\btype (Destructure|Eq)\b/);
@@ -98,7 +92,7 @@ describe("a rebuilt import's type-only syntax in the JavaScript emit", () => {
   it("is kept when the expansion is printed as TypeScript", () => {
     const { program, file } = programFor(SRC);
     const result = ts.transform(program.getSourceFile(file)!, [
-      macroTransformerFactory(program, { cacheDir: false }),
+      macroTransformerFactory(program),
       keepMacroReferencedImports(program),
     ]);
     const printed = ts.createPrinter().printFile(result.transformed[0]);

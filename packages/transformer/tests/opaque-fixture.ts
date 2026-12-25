@@ -93,7 +93,6 @@ export function transformWithDecls(
     extraRootFiles: [declsFile],
     readFile: (f) => (f === declsFile ? declsCode : ts.sys.readFile(f)),
     fileExists: (f) => f === declsFile || ts.sys.fileExists(f),
-    transformerConfig: { cacheDir: false },
     strictOutput: options.strictOutput,
   });
   return Object.assign(result, { consumerCode, declsCode });
