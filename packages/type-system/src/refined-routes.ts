@@ -79,20 +79,26 @@ function filesReachingBrand(program: ts.Program): ReadonlySet<ts.SourceFile> | "
     if (list) list.push(from);
     else importers.set(to, [from]);
   };
-  const declaringModules = all.filter((f) => collected(f).ambientModuleNames?.length);
+  // Scripts, by the modules they declare. One with a `*` can be any.
+  const declaring = new Map<string, ts.SourceFile[]>();
+  for (const file of all) {
+    for (const name of modulesDeclaredIn(file)) {
+      const key = name.includes("*") ? "*" : name;
+      declaring.set(key, [...(declaring.get(key) ?? []), file]);
+    }
+  }
   for (const file of all) {
     const { imports = [], moduleAugmentations = [] } = collected(file);
-    for (const specifier of imports) {
-      const target = moduleFile(program, file, specifier);
-      if (target) reaches(file, target);
-      // A `declare module "x"` that its name can mean.
-      else
-        for (const f of declaringModules) if (declaresModule(f, specifier.text)) reaches(file, f);
-    }
+    // The file that a name leads to, and a `declare module "x"` that it can mean: TypeScript takes
+    // that one if there are both.
+    const named = (name: ts.StringLiteralLike): ts.SourceFile[] =>
+      [moduleFile(program, file, name), declaring.get(name.text), declaring.get("*")]
+        .flat()
+        .filter((f) => f !== undefined);
+    for (const specifier of imports) for (const target of named(specifier)) reaches(file, target);
     // What a file adds to a module, all who import that have.
     for (const name of moduleAugmentations) {
-      const target = ts.isStringLiteral(name) && moduleFile(program, file, name);
-      if (target) reaches(target, file);
+      if (ts.isStringLiteral(name)) for (const target of named(name)) reaches(target, file);
     }
   }
   const queue = [...found];
@@ -120,6 +126,15 @@ const collected = (file: ts.SourceFile) =>
     readonly ambientModuleNames?: readonly string[];
   };
 
+/** The names of the modules that a script declares. TypeScript only collects a declaration file's. */
+function modulesDeclaredIn(file: ts.SourceFile): readonly string[] {
+  if (file.isDeclarationFile) return collected(file).ambientModuleNames ?? [];
+  if (ts.isExternalModule(file)) return []; // There it adds to a module.
+  return file.statements.flatMap((s) =>
+    ts.isModuleDeclaration(s) && ts.isStringLiteral(s.name) ? s.name.text : []
+  );
+}
+
 /** The file that the program resolved `specifier` to. */
 function moduleFile(
   program: ts.Program,
@@ -140,10 +155,6 @@ function moduleFile(
   const { redirectInfo } = (target ?? {}) as { redirectInfo?: { redirectTarget: ts.SourceFile } };
   return redirectInfo?.redirectTarget ?? target;
 }
-
-/** Does a script declare a module `name`, or one with a `*` in it that can be that? */
-const declaresModule = (file: ts.SourceFile, name: string): boolean =>
-  (collected(file).ambientModuleNames ?? []).some((m) => m === name || m.includes("*"));
 
 /**
  * Is `file` the module that declares the brand? It defines `unsafeRefine` and

@@ -478,6 +478,45 @@ describe("the programs with no error", () => {
   });
 });
 
+it("is found where another file gives a module the refined type", () => {
+  const legacy = `declare module "legacy" {
+  export interface Row { name: string }
+  export function put(r: Row): void;
+}
+`;
+  const adds = `import type { Positive } from "@typesugar/type-system";
+declare module "legacy" { interface Row { port: Positive } }
+export {};
+`;
+  const use = `import { put } from "legacy"; put({ name: "b", port: JSON.parse("1") });`;
+  const errorsIn = (texts: Record<string, string>) => {
+    const project = new ContractProject({ "app/adds.ts": adds, ...texts });
+    const files = Object.keys(texts).filter((f) => f.startsWith("app/use"));
+    const errors = files.map((file) => project.transform(file).errors);
+    project.dispose();
+    return errors;
+  };
+  const found = [expect.stringMatching(ANY)];
+  const routes = {
+    "app/shims.d.ts": legacy,
+    "app/more.d.ts": `declare module "more" { export * from "legacy"; }`,
+    "app/again.ts": `export * from "legacy";`,
+    "app/use.ts": use,
+    "app/use-more.ts": use.replace("legacy", "more"),
+    "app/use-again.ts": use.replace("legacy", "./again.js"),
+    "app/use-type.ts": `export const r: import("legacy").Row = { name: "a", port: JSON.parse("1") };`,
+  };
+  expect(errorsIn(routes)).toEqual([found, found, found, found]);
+  expect(errorsIn({ "app/shims.ts": legacy, "app/use.ts": use })).toEqual([found]);
+  // The declared module counts, not the package of that name.
+  const manifest = `{ "name": "legacy", "version": "1.0.0", "types": "index.d.ts" }`;
+  const installed = {
+    "app/node_modules/legacy/package.json": manifest,
+    "app/node_modules/legacy/index.d.ts": "export {};",
+  };
+  expect(errorsIn({ ...installed, "app/shims.d.ts": legacy, "app/use.ts": use })).toEqual([found]);
+});
+
 it("is found through a package that is installed twice, of which TypeScript reads one copy", () => {
   const manifest = (name: string) =>
     `{ "name": "${name}", "version": "1.0.0", "types": "index.d.ts" }`;
