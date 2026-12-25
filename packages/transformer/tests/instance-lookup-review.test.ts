@@ -97,3 +97,50 @@ export const eq = summon<Eq<{ [sku: string]: number }>>();
   });
   expect(code).toMatch(/eq = \w*eqRecord\w*\(\w*eqNumber\w*\)/);
 });
+
+describe("a tagged function", () => {
+  it.each([
+    ["Eq<Pair<A, A | null>>", "A | null"],
+    ["Eq<Pair<A, { v: A }>>", "{ v: A }"],
+    ["Eq<Pair<A, readonly ((a: A) => void)[]>>", "(a: A) => void"],
+  ])("that nothing could ask for is refused: %s", (made, part) => {
+    const { said } = mainOf({
+      "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
+/** @impl */ export function eqPair<A>(E: Eq<A>): ${made} { return ${SAME}; }
+`,
+    });
+    expect(said).toContain(
+      `[TS9012] This @impl tag can't work: ${part} has no name to find the instance by`
+    );
+  });
+
+  it("can give such a part a name", () => {
+    const { code, said } = mainOf({
+      "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
+type Maybe<A> = A | null;
+/** @impl */ function eqPair<A>(E: Eq<A>): Eq<Pair<A, Maybe<A>>> { return ${SAME}; }
+export const eq = summon<Eq<Pair<string, Maybe<string>>>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toMatch(/eq = eqPair\(\w*eqString\w*\)/);
+  });
+
+  // The function's own tag says that `Same` is a typeclass, as a constant's does.
+  it("can be of a typeclass without a @typeclass tag, and take no other such", () => {
+    const { code, said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+interface Same<A> { same(a: A, b: A): boolean }
+interface Near<A> { near(a: A, b: A): boolean }
+/** @impl */ const sameNumber: Same<number> = null!;
+/** @impl */ function sameSet<A>(S: Same<A>): Same<Set<A>> { return null!; }
+/** @impl */ function sameList<A>(N: Near<A>): Same<A[]> { return null!; }
+export const same = summon<Same<Set<number>>>();
+`,
+    });
+    expect(code).toContain("same = sameSet(sameNumber)");
+    expect(said).toContain(
+      "[TS9012] This @impl tag can't work: the parameter N takes Near<A>, and Near has no @typeclass tag"
+    );
+  });
+});
