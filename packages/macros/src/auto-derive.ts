@@ -3264,16 +3264,13 @@ function jsonContainer(ctx: MacroContext, t: ts.Type): JsonContainer | undefined
     // `interface Rows extends Array<Row> {}` is an array to `Array.isArray`, unlike a class of one.
     const extended = found.extended || own.isClass();
     // The types in `found` have the type parameters of `own` in them, those of `t`'s members don't.
-    if (found.kind === "tuple") {
-      const items = found.parts.map((_, i) => t.getProperty(String(i)));
-      return {
-        ...found,
-        parts: items.flatMap((p) => (p ? checker.getTypeOfSymbol(p) : [])),
-        extended,
-      };
-    }
     const element = checker.getIndexTypeOfType(t, ts.IndexKind.Number);
-    return { ...found, parts: element ? [element] : [], extended };
+    const parts = found.parts.flatMap((_, i) => {
+      const item = found.kind === "tuple" ? t.getProperty(String(i)) : undefined;
+      // `...T[]` in a tuple has no item of its own.
+      return (item ? checker.getTypeOfSymbol(item) : element) ?? [];
+    });
+    return { ...found, parts, extended };
   }
   return undefined;
 }
@@ -3326,6 +3323,7 @@ function jsonConverts(g: JsonGen, t: ts.Type): boolean {
   // Breadth first: a type that grows without end can't hide what is beside the part that grows.
   const left = [t];
   let found = false;
+  let isWhole = true;
   for (const next of left) {
     if (found) break;
     if (seen.has(next) || g.converts.get(next) === false) continue;
@@ -3336,6 +3334,7 @@ function jsonConverts(g: JsonGen, t: ts.Type): boolean {
         `derive: '${ctx.typeChecker.typeToString(t)}' has more than ${MAX_JSON_TYPES} types ` +
           `in it, so not all were searched for a Set, Map or Date, which JSON has no form for.`
       );
+      isWhole = false;
       break;
     }
     // An output that depends on more than the text of the field's type isn't cached on disk.
@@ -3350,7 +3349,7 @@ function jsonConverts(g: JsonGen, t: ts.Type): boolean {
     else left.push(...(container ? container.parts : jsonParts(ctx, next)));
   }
   g.converts.set(t, found);
-  if (!found) for (const s of seen) g.converts.set(s, false);
+  if (!found && isWhole) for (const s of seen) g.converts.set(s, false);
   return found;
 }
 
@@ -3363,8 +3362,12 @@ interface JsonPlace {
 }
 
 function jsonRefuse(g: JsonGen, t: ts.Type, at: JsonPath, why: string): never {
+  const steps = at.shown.split(/(?=[.[])/);
+  // A type that grows without end is refused a long way down.
+  const path =
+    steps.length > 12 ? `${steps.slice(0, 4).join("")} … ${steps.slice(-4).join("")}` : at.shown;
   throw new DerivationRefused(
-    `\`${at.shown}\` has the type ${g.ctx.typeChecker.typeToString(t)}, and ${why}. ` +
+    `\`${path}\` has the type ${g.ctx.typeChecker.typeToString(t)}, and ${why}. ` +
       `Write the instance by hand with /** @impl Json<${g.ctx.typeChecker.typeToString(g.root)}> */.`
   );
 }
@@ -3461,7 +3464,9 @@ function jsonPart(
   const asFunction = (): string =>
     jsonCall(g, t, x, at, (within) => jsonContained(g, t, container, "v", within, typeText(g, t)));
   // In a function if it has several parts, or (`type Tree = Map<string, Tree>`) contains itself.
-  if (container.kind === "tuple" || g.helperNames.has(t) || g.open.includes(t)) return asFunction();
+  const hasSeveral =
+    container.kind === "tuple" || container.parts.filter((p) => jsonConverts(g, p)).length > 1;
+  if (hasSeveral || g.helperNames.has(t) || g.open.includes(t)) return asFunction();
   if (g.open.length >= MAX_CLONE_DEPTH) {
     jsonRefuse(g, t, at, `it is inside more than ${MAX_CLONE_DEPTH} other containers`);
   }
@@ -3727,6 +3732,9 @@ function jsonObject(g: JsonGen, t: ts.Type, at: JsonPath): string {
   const indexes = ctx.typeChecker.getIndexInfosOfType(t);
   if (indexes.some((i) => jsonConverts(g, i.type))) {
     const [{ type }] = indexes;
+    if (t.getProperty("length") && indexes.some((i) => i.keyType.flags & ts.TypeFlags.NumberLike)) {
+      jsonRefuse(g, t, at, "its value may be an array, which the type doesn't say");
+    }
     if (indexes.some((i) => i.type !== type)) {
       jsonRefuse(
         g,

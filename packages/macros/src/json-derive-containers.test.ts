@@ -408,6 +408,22 @@ describe("Json of a type with a Set, Map or Date", () => {
     const size = (n: number): number =>
       derive(`${levels(n)}\nexport interface T { x: L${n - 1} }`).code!.length;
     expect(size(20)).toBeLessThan(size(10) * 2.5);
+
+    const maps = (n: number): number => {
+      const types = Array.from({ length: n }, (_, i) => `type D${i} = Map<D${i + 1}, D${i + 1}>;`);
+      const source = `${types.join("\n")}\ntype D${n} = Set<Date>;\nexport interface T { x: D0 }`;
+      return derive(source).code!.length;
+    };
+    expect(maps(14)).toBeLessThan(maps(7) * 2.5);
+  });
+
+  it("finds a Set beside a part with more types than are searched", () => {
+    const big = Array.from({ length: 1100 }, (_, i) => `f${i}?: { n${i}: number };`).join(" ");
+    const json = derive(`interface X { inner: { deep: { tags: Set<string> } } }
+      interface Big { x?: X; ${big} }
+      export interface T { big?: Big; x: X }`);
+    const value = { x: { inner: { deep: { tags: new Set(["a"]) } } } };
+    expect(sent(json, value)).toEqual(value);
   });
 
   it("takes a part of a built-in for the object that it is", () => {
@@ -469,6 +485,10 @@ describe("Json of a type with a Set, Map or Date", () => {
     expect(refused(`type G<A> = Map<string, G<A[]>>;\nexport interface T { g: G<1> }`)).toContain(
       "it is inside more than 32 other containers"
     );
+    // The path to it is shortened.
+    expect(
+      refused(`interface G<A> { tags: Set<string>; next?: G<A[]> }\nexport interface T { g: G<1> }`)
+    ).toMatch(/`g\.next\.next\.next … (\.next){3,4}(\.tags)?` has the type/);
   });
 
   it("refuses a type whose JSON doesn't say what to read back", () => {
@@ -477,6 +497,9 @@ describe("Json of a type with a Set, Map or Date", () => {
         class Tags extends Set<string> { extra = 1 }
         class Stack extends Array<Date> { top(): Date { return this[0]; } }
         interface Page extends Array<Date> { total: number }
+        type Row = [string, ...Set<string>[]];
+        interface Rows extends Row {}
+        interface List { [i: number]: Date; length: number }
         export interface T { f: ${type} }`);
       expect(code).toBeUndefined();
       return refused;
@@ -490,6 +513,8 @@ describe("Json of a type with a Set, Map or Date", () => {
     expect(why("Page")).toContain("the JSON of its elements has no place for its field `total`");
     expect(why("Set<string> & { label: string }")).toContain("no place for its field `label`");
     expect(why("[number, ...Set<string>[]]")).toContain("a tuple of varying length");
+    expect(why("Rows")).toContain("a tuple of varying length");
+    expect(why("List")).toContain("its value may be an array, which the type doesn't say");
     expect(why("{ [k: string]: unknown; [k: `x-${string}`]: Set<string> }")).toContain(
       "index signatures that have different types"
     );
