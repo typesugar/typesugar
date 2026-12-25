@@ -25,12 +25,18 @@ import * as ts from "typescript";
  * every generic extension (`arr.head()`, `arr.chunk(2)`) was silently left
  * un-rewritten. For a generic signature, fall back to matching against the
  * parameter type with its type parameters erased to their constraints.
+ *
+ * With `standsFor`, `receiverType` is a type that was recovered with the type
+ * parameters of a call left in it (`B[]`), and the question is whether it could
+ * be passed if they were known: `B[]` could be a `number[]`, unless `B` is known
+ * to stand for something else.
  */
 export function receiverMatchesFirstParam(
   checker: ts.TypeChecker,
   receiverType: ts.Type,
   sig: ts.Signature,
-  location: ts.Node
+  location: ts.Node,
+  standsFor?: TypeArguments
 ): boolean {
   const params = sig.getParameters();
   if (params.length === 0) return false;
@@ -41,9 +47,21 @@ export function receiverMatchesFirstParam(
   if (decl && ts.isParameter(decl) && decl.dotDotDotToken) return false;
   const paramType = checker.getTypeOfSymbolAtLocation(params[0], location);
   if (checker.isTypeAssignableTo(receiverType, paramType)) return true;
-  const typeParams = sig.getTypeParameters();
-  if (!typeParams || typeParams.length === 0) return false;
-  return matchesErased(checker, receiverType, paramType, new Set<ts.Type>(typeParams), 0);
+  const typeParams = sig.getTypeParameters() ?? [];
+  if (typeParams.length === 0 && !standsFor) return false;
+  return matchesErased(
+    checker,
+    receiverType,
+    paramType,
+    new Set<ts.Type>(typeParams),
+    standsFor,
+    0
+  );
+}
+
+/** What type parameters stand for; one that isn't in it can be anything. */
+export interface TypeArguments {
+  get(parameter: ts.Type): readonly ts.Type[] | undefined;
 }
 
 /**
@@ -95,16 +113,87 @@ export function eraseGenericReturnType(
   type: ts.Type
 ): ts.Type | undefined {
   if (type.flags & ts.TypeFlags.TypeParameter) return type;
-  if (type.flags & ts.TypeFlags.Instantiable) {
-    return checker.getBaseConstraintOfType(type) ?? undefined;
+  const isMapped =
+    type.flags & ts.TypeFlags.Object && (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped;
+  if (!isMapped && !(type.flags & ts.TypeFlags.Instantiable)) return type;
+  const erased = isMapped ? checker.getApparentType(type) : checker.getBaseConstraintOfType(type);
+  if (!erased?.isUnion()) return erased;
+  // `unknown[] | []` is an `unknown[]`. As a union, it has no method that takes a type parameter (`map`).
+  const { types } = erased;
+  return types.find((all) => types.every((t) => checker.isTypeAssignableTo(t, all))) ?? erased;
+}
+
+/**
+ * What the type parameters of a signature stand for in a call that passes a
+ * value of `arg` for a parameter of the type `param`, as far as the form of
+ * `param` shows it: `[A, User]` for `readonly A[]`, given a `User[]`. The
+ * public checker API can't be asked for that.
+ */
+export function inferredFrom(
+  checker: ts.TypeChecker,
+  param: ts.Type,
+  arg: ts.Type,
+  depth = 0
+): Array<[parameter: ts.Type, type: ts.Type]> {
+  if (depth > 8 || param === arg) return [];
+  if (param.flags & ts.TypeFlags.TypeParameter) return [[param, arg]];
+  const next = (p: ts.Type | undefined, a: ts.Type | undefined) =>
+    p && a ? inferredFrom(checker, p, a, depth + 1) : [];
+  if (param.isUnion() && arg.isUnion()) {
+    // `A | undefined`, given `User | undefined`: the `A` is a `User`.
+    const others = arg.types.filter((part) => !param.types.includes(part));
+    if (others.length < arg.types.length) return others.flatMap((part) => next(param, part));
   }
-  if (
-    type.flags & ts.TypeFlags.Object &&
-    (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped
-  ) {
-    return checker.getApparentType(type);
+  // `T | ((before: T) => T)`: what a function takes can show another `T` than the rest does, and isn't read.
+  const some = checker.getNonNullableType(param);
+  const takes = ({ parameters }: ts.Signature): boolean => parameters.length > 0;
+  if (some.isUnion() && some.types.some((part) => part.getCallSignatures().some(takes))) return [];
+  if (param.isUnionOrIntersection()) return param.types.flatMap((part) => next(part, arg));
+  // `readonly A[]`, given `User[] | Money[]`: each of them shows an `A`.
+  if (arg.isUnion()) return arg.types.flatMap((part) => next(param, part));
+  if (isReferenceType(param) && isReferenceType(arg) && param.target === arg.target) {
+    const args = checker.getTypeArguments(arg);
+    return checker.getTypeArguments(param).flatMap((p, i) => next(p, args[i]));
   }
-  return type;
+  if (checker.isArrayType(param) || checker.isTupleType(param)) {
+    return next(
+      checker.getIndexTypeOfType(param, ts.IndexKind.Number),
+      checker.getIndexTypeOfType(arg, ts.IndexKind.Number)
+    );
+  }
+  if (!(param.flags & ts.TypeFlags.Object)) return [];
+  // An overloaded function can return what any of its signatures says.
+  const nextReturned = ([sig]: readonly ts.Signature[], given: readonly ts.Signature[]) =>
+    given.flatMap((other) =>
+      next(sig && checker.getReturnTypeOfSignature(sig), checker.getReturnTypeOfSignature(other))
+    );
+  // `Record<string, T>` or `ArrayLike<T>`: what `arg` has by such a key shows a `T`. The fields of an object
+  // literal count, as they do for TypeScript.
+  const literal = ts.SymbolFlags.TypeLiteral | ts.SymbolFlags.ObjectLiteral;
+  const fields = (arg.symbol?.flags ?? 0) & literal ? arg.getProperties() : [];
+  const held = [
+    ...checker.getIndexInfosOfType(arg).map(({ keyType, type }) => ({ keyType, type })),
+    ...fields.map((field) => ({
+      keyType: checker.getStringLiteralType(field.name),
+      type: checker.getTypeOfSymbol(field),
+    })),
+  ];
+  const isKeyOf = (key: ts.Type, all: ts.Type): boolean =>
+    checker.isTypeAssignableTo(key, all) || (all.flags & ts.TypeFlags.String) !== 0;
+  return [
+    ...checker
+      .getIndexInfosOfType(param)
+      .flatMap(({ keyType, type }) =>
+        held.flatMap((own) => (isKeyOf(own.keyType, keyType) ? next(type, own.type) : []))
+      ),
+    ...nextReturned(param.getCallSignatures(), arg.getCallSignatures()),
+    // `make: new (n: number) => T`, given a class.
+    ...nextReturned(param.getConstructSignatures(), arg.getConstructSignatures()),
+    ...param.getProperties().flatMap((property) => {
+      const own = checker.getPropertyOfType(arg, property.name);
+      return own ? next(checker.getTypeOfSymbol(property), checker.getTypeOfSymbol(own)) : [];
+    }),
+  ];
 }
 
 function isReferenceType(type: ts.Type): type is ts.TypeReference {
@@ -119,12 +208,20 @@ function matchesErased(
   checker: ts.TypeChecker,
   recv: ts.Type,
   param: ts.Type,
-  typeParams: ReadonlySet<ts.Type>,
+  typeParams: Pick<ReadonlySet<ts.Type>, "has">,
+  /** For the ones left in `recv`; without it, they are only what they extend. */
+  standsFor: TypeArguments | undefined,
   depth: number
 ): boolean {
   if (depth > 8) return false;
   if (checker.isTypeAssignableTo(recv, param)) return true;
-  const next = (r: ts.Type, p: ts.Type) => matchesErased(checker, r, p, typeParams, depth + 1);
+  // `unknown` is also what a deferred type is erased to (`eraseGenericReturnType`).
+  const open = ts.TypeFlags.InstantiableNonPrimitive | ts.TypeFlags.Unknown;
+  const next = (r: ts.Type, p: ts.Type) =>
+    matchesErased(checker, r, p, typeParams, standsFor, depth + 1);
+  if (standsFor && recv.flags & open) {
+    return standsFor.get(recv)?.some((type) => next(type, param)) ?? true;
+  }
 
   if (param.flags & ts.TypeFlags.TypeParameter) {
     if (!typeParams.has(param)) return false;
@@ -137,6 +234,7 @@ function matchesErased(
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
   if (param.isUnion()) return param.types.some((t) => next(recv, t));
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
+  if (recv.isIntersection()) return recv.types.some((t) => next(t, param));
 
   if (checker.isArrayType(param)) {
     const recvIsArray = checker.isArrayType(recv);
