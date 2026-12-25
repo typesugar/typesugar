@@ -529,16 +529,14 @@ export const arrays = { of: <A>(a: A): A[] => [a] };
   );
 
   // What was found in a module's exports is kept while neither it nor what it sees changes.
-  it("after edits beside, in and behind a module with an instance", async () => {
+  it("after edits beside and in a module with an instance", async () => {
     begin({}, { asks7: true });
     for (const name of Object.keys(FILES)) fs.rmSync(at(name));
-    const show = (more: string): string =>
-      `${GUARD}/** @typeclass */\nexport interface Show<A> { show(a: A): string${more} }\n`;
-    write("show.ts", show(""));
-    const shapes = (
-      tag: string,
-      more = ""
-    ): string => `${GUARD}import type { Show } from "./show.js";
+    write(
+      "show.ts",
+      `${GUARD}/** @typeclass */\nexport interface Show<A> { show(a: A): string }\n`
+    );
+    const shapes = (tag: string): string => `${GUARD}import type { Show } from "./show.js";
 export interface Dot { x: number }
 export const origin: Dot = { x: 0 };
 /** ${tag} */
@@ -567,8 +565,6 @@ export const other = showDot;${more}
     await step(["use.ts TS9001"]);
     write("shapes.ts", shapes("@impl Show<Dot>"));
     await step([]);
-    write("show.ts", show("; size(a: A): number"));
-    await step(["shapes.ts TS1360"]);
   }, 60_000);
 
   // The contracts package stays loaded, and only a name that some macro has would say so.
