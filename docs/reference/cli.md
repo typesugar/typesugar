@@ -287,6 +287,9 @@ export type Sortable<A> = Ord<A> & Eq<A>;
   directory. `start` and `end` are `null` where the error has no place in your source.
 - **Order** is by position, except that a file's [TS9224](/errors/TS9224) warnings come
   first: inactive label syntax causes most of the errors after it.
+- **`severity`** is `error` or `warning`. What typesugar reports as information is only in
+  [`expand`](#expand) and the editor, such as a call that isn't specialized
+  ([TS9602](/errors/TS9602)).
 - **`source`** tells typesugar's codes from TypeScript's, which has a few of its own above
   TS9000. `category` and `explanation` are filled in for typesugar's.
 - **`fixes`** are alternatives. All `edits` of one fix apply together. `safe` means the fix
@@ -414,7 +417,9 @@ export namespace Point {
 // The rest is as written. For the whole file: --full
 ```
 
-An import the macros removed isn't listed; one they added is.
+An import the macros removed isn't listed; one they added is. Errors, warnings and information go to
+standard error. No other command prints the information, such as why a call isn't specialized
+([TS9602](/errors/TS9602)), because it asks for no change.
 
 ```bash
 typesugar expand <file> [options]

@@ -1922,7 +1922,7 @@ class MacroTransformer {
       // Memoise UNCHANGED arguments too: visiting one already ran its
       // rewrites (and reported their diagnostics), so the normal descent must
       // reuse the result rather than visit it again — `log(f(xs, ordX))`
-      // reported f's TS9602 skip warning twice (docs review C#27).
+      // reported f's TS9602 twice (docs review C#27).
       this.preVisitedArgs.set(a, v);
       if (v !== a) changed = true;
       return v;
