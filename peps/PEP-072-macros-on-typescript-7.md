@@ -143,6 +143,8 @@ Each wave is one or more draft pull requests into `main`, each with an independe
 - **One `tsc`, one snapshot.** The expanded text is an update of the snapshot that answered the macros. `watch` updates the same one at each edit.
 - **What an edit can't change is kept.** `watch` compares each file's text and where its imports lead. An answer about a file is kept when neither that file nor any it can see, by import or as a global, has changed. When a file is added, removed or resolves elsewhere, everything is asked again. What is kept is text, numbers and places in files, never an object of a checker.
 - **Questions are asked together.** The layer learns which kinds of question a run of macros asks about a file, a list of types or a union's members, and then asks for a whole list in one message. A question whose answer can't matter isn't asked: whether a refined type can be the target is decided from the declared type first, and a name that a file's own scopes explain needs no checker.
+- **After an edit, what was asked before is asked again in one message.** A file that is expanded again gets the same questions as last time, but for the statements that changed. `std`'s edits took 1.09 times the CPU without it.
+- **A name is asked about once.** A local name is asked about at its declaration. An imported one is asked about where it is first used as a value and where it is first used as a type, because the file doesn't say which the import is.
 - **Names are looked up one at a time.** Listing every name in scope sent each DOM global.
 
 The questions that macros no longer ask are saved with TypeScript 6's checker too, so the baseline below has them.
