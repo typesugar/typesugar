@@ -501,7 +501,7 @@ The instance can also be a non-exported local const — it's then in scope for t
 
 The instance is of std's `FlatMap`: import it (`import type { FlatMap } from "@typesugar/std"`) where the instance is declared, because the tag means the `FlatMap` in scope there. A tag whose `FlatMap` is not in scope is reported and the value is not an instance, and an instance of a different typeclass that is also called `FlatMap`, such as one declared in your own module, does not serve do-notation.
 
-The `@impl` type name is matched by brand: for a comprehension over `Task<T>`, the resolver accepts `@impl FlatMap<Task>`, the HKT-tag spelling `@impl FlatMap<TaskF>`, or a phantom-tag type annotation `FlatMap<_TaskTag>`.
+The `@impl` type name is matched by brand: for a comprehension over `Task<T>`, the resolver accepts `@impl FlatMap<Task>`, the HKT-tag spelling `@impl FlatMap<TaskF>`, or a bare `/** @impl */` beside the phantom-tag type annotation `FlatMap<_TaskTag>`. If the constant has an annotation, a tag that names an instance [has to agree with it](../errors/TS9012.md): `@impl FlatMap<Task>` does with `FlatMap<TaskF>` and `FlatMap<Task<unknown>>`, and doesn't with `FlatMap<_TaskTag>`.
 
 #### Custom Method Names: @do-methods
 

@@ -10,8 +10,11 @@ import * as ts from "typescript";
 
 import {
   tryExpandGenericDerive,
+  type DeriveMember,
   tryExtractSumType,
   describeSumTypeProblem,
+  builtinUnder,
+  reportFieldUses,
   reportUnionProblem,
   type SumType,
   instanceScanner,
@@ -969,12 +972,18 @@ function setSourceMapRangeDeep<T extends ts.Node>(node: T, original: ts.Node): T
   return node;
 }
 
+/**
+ * Expand `@derive(...args)` on `node`: the statements to put after it. The
+ * instances derived for a type in a function go to `members` instead, which the
+ * caller writes with `withDeriveMembers`, once for all the type's derives.
+ */
 export function expandDeriveDecorator(
   ctx: MacroContextImpl,
   verbose: boolean,
   decorator: ts.Decorator,
   node: ts.Node,
-  args: ts.Expression[]
+  args: ts.Expression[],
+  members: DeriveMember[]
 ): ts.Statement[] | undefined {
   if (
     !ts.isInterfaceDeclaration(node) &&
@@ -1065,7 +1074,9 @@ export function expandDeriveDecorator(
       continue;
     }
 
-    if (strategy?.readsType) {
+    // The methods of a built-in underneath aren't fields: the derive says why it is refused.
+    const isBuiltin = !!typeInfo.type && !!builtinUnder(ctx.program, typeInfo.type);
+    if (strategy?.readsType && !isBuiltin) {
       for (const field of fields) {
         if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
           ctx
@@ -1106,6 +1117,10 @@ export function expandDeriveDecorator(
         for (const stmt of genericExpansion.statements) {
           statements.push(setSourceMapRangeDeep(stmt, decorator));
         }
+        const { member } = genericExpansion;
+        if (member) {
+          members.push({ ...member, value: setSourceMapRangeDeep(member.value, decorator) });
+        }
         // Same-pass fix (PEP-052/task #30): the companion is
         // `${typeName}.${deriveName}` (see tryExpandGenericDerive), spliced
         // only into the transformer's OUTPUT tree, never into
@@ -1114,6 +1129,7 @@ export function expandDeriveDecorator(
         // Registering it here makes it visible to a LATER use site in the same
         // file (e.g. `p1 === p2` after `@derive(Eq) class Point`).
         if (typeInfo.type) {
+          reportFieldUses(ctx, at, typeclass, typeInfo.type, genericExpansion.fieldUses);
           instanceScanner.registerSynthesized(ctx.program, ctx.sourceFile.fileName, {
             typeclassName: typeclass.name,
             typeclass: typeclass.symbol,

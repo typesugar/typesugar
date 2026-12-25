@@ -25,6 +25,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { createFilter } from "@rollup/pluginutils";
 import type { Options } from "tsup";
+import { TS9013 } from "@typesugar/core";
 import { emitDeclarations, formatDiagnosticsForConsole } from "@typesugar/transformer";
 import { unplugin, type TypesugarPluginOptions } from "./unplugin.js";
 
@@ -44,6 +45,9 @@ export const DTS_CACHE_DIR = path.join(".tsup", "typesugar-dts");
 
 /** tsup's CLI options object → the `dts` it carried when withTypesugar first saw it. */
 const cliDts = new WeakMap<Options, { dts: Options["dts"] }>();
+
+/** The same object → the projects whose dropped `@impl` tags (TS9013) this build has reported. */
+const tagWarnings = new WeakMap<Options, Set<string>>();
 
 /**
  * Add typesugar to a tsup config: its esbuild plugin for the JavaScript, and,
@@ -74,6 +78,8 @@ export function withTypesugar(
     // shared options object once declarations are computed).
     if (!cliDts.has(overrides)) cliDts.set(overrides, { dts: overrides.dts });
     const fromCli = cliDts.get(overrides)!;
+    const warned = tagWarnings.get(overrides) ?? new Set();
+    tagWarnings.set(overrides, warned);
     const merged: Options = {
       ...options,
       ...overrides,
@@ -117,6 +123,12 @@ export function withTypesugar(
         throw new Error(
           `typesugar: declarations not emitted\n${formatDiagnosticsForConsole(result.diagnostics)}`
         );
+      }
+      // About the declarations alone, so the JavaScript build doesn't report it.
+      const dropped = result.diagnostics.filter((d) => d.code === TS9013.code);
+      if (dropped.length > 0 && !warned.has(project)) {
+        warned.add(project);
+        console.warn(formatDiagnosticsForConsole(dropped));
       }
       const entry: Record<string, string> = {};
       for (const [name, source] of Object.entries(sourceEntries)) {

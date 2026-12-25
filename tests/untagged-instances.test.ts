@@ -10,8 +10,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart } from "@typesugar/core";
-import { InstanceScanner } from "@typesugar/macros";
+import { isJSDocTagAtLineStart, parseTypeInstantiation } from "@typesugar/core";
+import {
+  InstanceScanner,
+  resolveTypeclassNameAt,
+  tagAgreement,
+  type TagAgreement,
+} from "@typesugar/macros";
 import { TransformationPipeline } from "@typesugar/transformer";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -57,6 +62,15 @@ const NOT_TYPECLASSES: Reasons = {
   "packages/parser/src/types.ts#Parser": "a parser",
 };
 
+/** The same, for those that only the built packages have constants of. */
+const NOT_TYPECLASSES_IN_BUILDS: Reasons = {
+  "math#CurrencyDef": "a currency",
+  "std#SyntaxLabel": "a label: `let:`",
+};
+
+/** `packages/std/src/typeclasses/index.ts#Eq` as `std#Eq`. */
+const inBuild = (id: string): string => id.replace(/^packages\/([^/]+)\/.*#/, "$1#");
+
 const HOW =
   "An instance needs a tag to be used. Write /** @impl */ above the constant. In " +
   "tests/untagged-instances.test.ts, give the reason in PASSED_ONLY if it is only ever passed by " +
@@ -81,10 +95,10 @@ export const ofALibraryType: ReadonlySet<P> = null!;
 export function inside() { const local: Same<P> = null!; return local; }
 `;
 
-function sources(dir: string): string[] {
+function sourcesIn(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const at = path.join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sources(at);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourcesIn(at);
     return /\.tsx?$/.test(entry.name) && !/\.(test|d)\.tsx?$/.test(entry.name) ? [at] : [];
   });
 }
@@ -121,7 +135,13 @@ interface Found {
   importedAs: string;
 }
 
-function instanceConstants(): Found[] {
+interface Sources {
+  program: ts.Program;
+  /** The packages' source files, and {@link PROBE}. */
+  files: string[];
+}
+
+function sourceProgram(): Sources {
   const packages = fs
     .readdirSync(path.join(root, "packages"))
     .map((name) => path.join(root, "packages", name))
@@ -129,7 +149,7 @@ function instanceConstants(): Found[] {
   const files = packages
     .map((dir) => path.join(dir, "src"))
     .filter((dir) => fs.existsSync(dir))
-    .flatMap(sources);
+    .flatMap(sourcesIn);
   const probe = path.join(root, PROBE);
   const options: ts.CompilerOptions = {
     target: ts.ScriptTarget.ES2022,
@@ -149,9 +169,37 @@ function instanceConstants(): Found[] {
     f === probe
       ? ts.createSourceFile(f, PROBE_TEXT, target, true)
       : getSourceFile(f, target, ...rest);
-  const program = ts.createProgram([...files, probe], options, host);
+  return {
+    program: ts.createProgram([...files, probe], options, host),
+    files: [...files, probe],
+  };
+}
+
+const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
+
+/** Every tag that names its instance (`@impl Eq<Point>`), and whether that is the type beside it. */
+function longTags({ program, files }: Sources): { id: string; answer: TagAgreement }[] {
   const checker = program.getTypeChecker();
-  const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
+  return files.flatMap((file) =>
+    program.getSourceFile(file)!.statements.flatMap((statement) => {
+      const tag = ts
+        .getJSDocTags(statement)
+        .find((t) => t.tagName.text === "impl" && isJSDocTagAtLineStart(t));
+      const text = tag && ts.getTextOfJSDocComment(tag.comment)?.trim();
+      const said = text && parseTypeInstantiation(text);
+      if (!said || !ts.isVariableStatement(statement)) return [];
+      const [declaration] = statement.declarationList.declarations;
+      const typeclass = resolveTypeclassNameAt(checker, said.base, statement, program);
+      if (!typeclass) return [];
+      const type = checker.getTypeAtLocation(declaration);
+      const answer = tagAgreement(program, text, typeclass, type, declaration);
+      return [{ id: `${relative(file)}#${declaration.name.getText()}: ${text}`, answer }];
+    })
+  );
+}
+
+function instanceConstants({ program, files }: Sources): Found[] {
+  const checker = program.getTypeChecker();
   const scanner = new InstanceScanner();
   /** The name that the package `dir` exports `is` under. */
   const exportedName = (dir: string, is: (symbol: ts.Symbol) => boolean): string | undefined => {
@@ -162,7 +210,7 @@ function instanceConstants(): Found[] {
     )?.name;
   };
 
-  return [...files, probe].flatMap((file) =>
+  return files.flatMap((file) =>
     scanner
       .scanLocalFile(checker, program.getSourceFile(file)!, program)
       .flatMap(({ typeclass, typeclassName, forTypeString, exportName, origin }) => {
@@ -177,7 +225,11 @@ function instanceConstants(): Found[] {
         }
         const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
         const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
-        const ownArgument = exportedName(from, (symbol) => symbol.name === forTypeString);
+        const [argument] = forTypeString.split("<");
+        // fp has instances for type-system's `ArrayF`.
+        const owner = [from, "type-system"].find((dir) =>
+          exportedName(dir, ({ name }) => name === argument)
+        );
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
@@ -190,7 +242,7 @@ function instanceConstants(): Found[] {
           importedAs,
           imports: [
             `import type { ${importedAs} } from "@typesugar/${home}";`,
-            ...(ownArgument ? [`import type { ${ownArgument} } from "@typesugar/${from}";`] : []),
+            ...(owner ? [`import type { ${argument} } from "@typesugar/${owner}";`] : []),
           ],
         };
       })
@@ -234,11 +286,90 @@ function summoned(pkg: string, constants: readonly Found[]) {
   };
 }
 
+/** An entry point of a package as it is built: what a project that installs it reads. */
+interface Entry {
+  /** `@typesugar/std/syntax/do`. */
+  module: string;
+  file: string;
+}
+
+function builtEntries(): Entry[] {
+  return fs.readdirSync(path.join(root, "packages")).flatMap((dir) => {
+    const json = path.join(root, "packages", dir, "package.json");
+    if (!fs.existsSync(json)) return [];
+    const { name, exports = {} } = JSON.parse(fs.readFileSync(json, "utf-8"));
+    type Conditions = { types?: string; import?: { types?: string } };
+    return Object.entries<Conditions>(exports).flatMap(([key, entry]) => {
+      const types = entry.types ?? entry.import?.types;
+      return types?.endsWith("ts")
+        ? [{ module: path.posix.join(name, key), file: path.join(path.dirname(json), types) }]
+        : [];
+    });
+  });
+}
+
+interface BuiltInstance {
+  /** `std#eqString`: a bundled `.d.ts` doesn't say which source file it comes from. */
+  id: string;
+  argument: string;
+  /** `std#Eq`. */
+  typeclass: string;
+  tagged: boolean;
+}
+
+/**
+ * The instances that the built packages export. Their `.d.ts` has a type for
+ * the constants that no source annotates as well, and the members of exported
+ * namespaces, neither of which {@link instanceConstants} sees.
+ */
+function instancesInBuilds(entries: readonly Entry[]): BuiltInstance[] {
+  const program = ts.createProgram(
+    entries.map(({ file }) => file),
+    {
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      types: ["node"],
+    }
+  );
+  const checker = program.getTypeChecker();
+  const scanner = new InstanceScanner();
+  const ownPackage = (file: string): string | undefined =>
+    /^packages\/([^/]+)\/dist\//.exec(path.relative(root, file).split(path.sep).join("/"))?.[1];
+  const found: BuiltInstance[] = [];
+  for (const { file } of entries) {
+    const module = checker.getSymbolAtLocation(program.getSourceFile(file)!);
+    if (!module) continue; // a module that exports nothing
+    for (const instance of scanner.scanModule(checker, module, file, program)) {
+      const { typeclass, typeclassName, exportName, origin } = instance;
+      const declared = typeclass?.declarations?.[0]?.getSourceFile().fileName;
+      const [home, from] = [declared, origin?.getSourceFile().fileName].map((f) =>
+        f === undefined ? undefined : ownPackage(f)
+      );
+      if (!origin || !home || !from) continue;
+      found.push({
+        id: `${from}#${exportName}`,
+        argument: instance.forTypeString,
+        typeclass: `${home}#${typeclassName}`,
+        tagged: ts
+          .getJSDocTags(origin)
+          .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
+      });
+    }
+  }
+  return found;
+}
+
 describe("the instances that typesugar's packages declare", () => {
   let all: Found[];
   let ours: Found[];
+  let sources: Sources;
   beforeAll(() => {
-    all = instanceConstants();
+    sources = sourceProgram();
+    all = instanceConstants(sources);
     ours = all.filter(
       ({ id, declared }) => !id.startsWith(`${PROBE}#`) && !Object.hasOwn(NOT_TYPECLASSES, declared)
     );
@@ -259,6 +390,30 @@ describe("the instances that typesugar's packages declare", () => {
     expect(Object.keys(NOT_TYPECLASSES).filter((type) => !types.has(type))).toEqual([]);
   });
 
+  it("are what the tag says, where it names one (TS9012)", () => {
+    const tags = longTags(sources);
+    expect(tags.length).toBeGreaterThan(50);
+    const wrong = tags.filter(({ answer }) => answer === "differs" || answer === "unknown");
+    expect(wrong).toEqual([]);
+  });
+
+  it("have it in the packages as they are built, too", () => {
+    const built = instancesInBuilds(builtEntries());
+    const passedOnly = new Set(Object.keys(PASSED_ONLY).map(inBuild));
+    const notTypeclasses = new Set([
+      ...Object.keys(NOT_TYPECLASSES).map(inBuild),
+      ...Object.keys(NOT_TYPECLASSES_IN_BUILDS),
+    ]);
+    const typeclasses = built.filter(({ typeclass }) => !notTypeclasses.has(typeclass));
+    expect(typeclasses.length).toBeGreaterThan(100);
+    const missing = typeclasses.filter(({ id, tagged }) => !tagged && !passedOnly.has(id));
+    expect(new Set(missing.map(({ id, argument }) => `${id}: ${argument}`)), HOW).toEqual(
+      new Set()
+    );
+    const types = new Set(built.map(({ typeclass }) => typeclass));
+    expect(Object.keys(NOT_TYPECLASSES_IN_BUILDS).filter((type) => !types.has(type))).toEqual([]);
+  });
+
   it("are found by the engine's rule", () => {
     const probed = all.filter(({ id }) => id.startsWith(`${PROBE}#`));
     const names = (tagged: boolean) =>
@@ -276,26 +431,48 @@ describe("the instances that typesugar's packages declare", () => {
     ],
   };
 
-  it.each([
+  /** Each package that exports tagged constants, and how many there are at least. */
+  const SUMMONED: [pkg: string, atLeast: number][] = [
     ["std", 71],
     ["sql", 10],
     ["effect", 6],
-  ])("are what summon gives for their type, from %s as it is built", (pkg, atLeast) => {
-    const tagged = ours.filter((f) => f.tagged && f.id.startsWith(`packages/${pkg}/src/`));
-    expect(tagged.length).toBeGreaterThanOrEqual(atLeast);
-    const { errors, found } = summoned(`@typesugar/${pkg}`, tagged);
-    const twice = TWO_FOR_ONE_TYPE[pkg] ?? [];
-    expect(errors).toEqual(
-      twice.map((two) => {
-        const [type, names] = two.split(": ");
-        return expect.stringContaining(`instance for '${type}': ${names} are all in scope`);
-      })
-    );
-    const ambiguous = twice.flatMap((two) => two.split(": ")[1].split(", "));
-    expect(found).toEqual(
-      Object.fromEntries(
-        tagged.map(({ name }) => [name, ambiguous.includes(name) ? undefined : name])
-      )
-    );
+    ["fp", 5],
+    ["math", 6],
+    ["validate", 1],
+  ];
+
+  it("are checked against summon for each package that exports some", () => {
+    const exported = new Set(instancesInBuilds(builtEntries()).map(({ id }) => id));
+    const packages = ours
+      .filter(({ id, tagged }) => tagged && exported.has(inBuild(id)))
+      .map(({ id }) => id.split("/")[1]);
+    expect([...new Set(packages)].sort()).toEqual(SUMMONED.map(([pkg]) => pkg).sort());
   });
+
+  it.each(SUMMONED)(
+    "are what summon gives for their type, from %s as it is built",
+    (pkg, atLeast) => {
+      // Some of fp's aren't exported (`arrayMonad`), so no project can have them.
+      const entry = builtEntries().filter(({ module }) => module === `@typesugar/${pkg}`);
+      const exported = new Set(instancesInBuilds(entry).map(({ id }) => id));
+      const tagged = ours.filter(
+        (f) => f.tagged && f.id.startsWith(`packages/${pkg}/src/`) && exported.has(inBuild(f.id))
+      );
+      expect(tagged.length).toBeGreaterThanOrEqual(atLeast);
+      const { errors, found } = summoned(`@typesugar/${pkg}`, tagged);
+      const twice = TWO_FOR_ONE_TYPE[pkg] ?? [];
+      expect(errors).toEqual(
+        twice.map((two) => {
+          const [type, names] = two.split(": ");
+          return expect.stringContaining(`instance for '${type}': ${names} are all in scope`);
+        })
+      );
+      const ambiguous = twice.flatMap((two) => two.split(": ")[1].split(", "));
+      expect(found).toEqual(
+        Object.fromEntries(
+          tagged.map(({ name }) => [name, ambiguous.includes(name) ? undefined : name])
+        )
+      );
+    }
+  );
 });

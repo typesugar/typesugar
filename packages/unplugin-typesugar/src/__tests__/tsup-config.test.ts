@@ -3,7 +3,7 @@
  * directory it picks. Calls the config function the way tsup does.
  */
 
-import { describe, it, expect, afterEach, beforeEach } from "vitest";
+import { describe, it, expect, afterEach, beforeEach, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -86,6 +86,23 @@ describe("withTypesugar declarations", () => {
     // Emitting the second set of declarations left the first in place.
     for (const entry of entries) {
       for (const file of Object.values(entry)) expect(fs.existsSync(file)).toBe(true);
+    }
+  });
+
+  it("warn once about tags that removeComments drops", async () => {
+    const compilerOptions = { ...TSCONFIG.compilerOptions, removeComments: true };
+    write("tsconfig.json", JSON.stringify({ ...TSCONFIG, compilerOptions }));
+    write("src/index.ts", `/** @impl */\nexport const setOfOne: ReadonlySet<1> = new Set();\n`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const config = withTypesugar([
+        { entry: ["src/index.ts"], dts: true },
+        { entry: ["src/other.ts"], dts: true },
+      ]);
+      await config({});
+      expect(warn.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining("TS9013")]);
+    } finally {
+      warn.mockRestore();
     }
   });
 });
