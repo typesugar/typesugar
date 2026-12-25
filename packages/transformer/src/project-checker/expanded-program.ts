@@ -192,10 +192,15 @@ export class ProgramOf7 implements ExpandedProgram {
     return file;
   }
 
+  // Not in `facade`: what one of its functions uses, all of them keep, and the program with them.
+  private filesAfter(last: ProgramOf7 | undefined): readonly ts.SourceFile[] {
+    return this.names.map((name) => this.file(name, last)!);
+  }
+
   private facade(last?: ProgramOf7): ts.Program {
     const { request, seven } = this;
     const { program: A } = request;
-    const files = this.names.map((name) => this.file(name, last)!);
+    const files = this.filesAfter(last);
     const library = A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName;
     const isLibrary = (file: ts.SourceFile) =>
       path.dirname(file.fileName) === path.dirname(library ?? "");

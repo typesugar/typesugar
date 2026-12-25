@@ -13,12 +13,15 @@ import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import * as ts from "typescript";
 import { isTypeNodeNameableAt } from "@typesugar/core";
 import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
 import { type Api, startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
 import { Failures } from "../src/project-checker/failure.js";
+import { projectProgramMaker } from "../src/project-checker/index.js";
 import { openProgram } from "../src/project-checker/open.js";
 import { createProjectHost, inProject, runnableTypeScript } from "../src/project-typescript.js";
 import { readTsConfig } from "../src/tsconfig-utils.js";
@@ -417,6 +420,38 @@ export interface User { id: Id; name: string }
       return { program, checker, failures, file };
     });
   }
+
+  it("doesn't keep the expanded programs from before an edit", async () => {
+    const text = (n: number) => `export const n = [${n}];\n`;
+    const dir = makeProject({ "main.ts": text(0) });
+    const configFile = path.join(dir, "tsconfig.json");
+    const { options, fileNames } = readTsConfig(configFile);
+    const makeExpanded = projectProgramMaker(configFile)!;
+    const before: WeakRef<ts.Program>[] = [];
+    let last: ts.Program | undefined;
+    const edit = (n: number) =>
+      inProject(configFile, () => {
+        fs.writeFileSync(path.join(dir, "src/main.ts"), text(n));
+        const host = createProjectHost(options);
+        const program = ts.createProgram(fileNames, options, host, last);
+        const { program: expanded } = makeExpanded({
+          ...{ program, options, host, rootNames: fileNames, reuse: undefined },
+          expandedText: () => undefined,
+          withoutDirectives: () => false,
+        });
+        expect(expanded.getSemanticDiagnostics()).toEqual([]);
+        before.push(new WeakRef(expanded));
+        last = program;
+      });
+    for (let n = 1; n <= 5; n++) {
+      edit(n);
+      await new Promise((resolve) => setImmediate(resolve)); // what a WeakRef gave is kept until then
+    }
+    setFlagsFromString("--expose-gc");
+    runInNewContext("gc")();
+    // Those of the last two edits can still be needed.
+    expect(before.slice(0, 3).filter((ref) => ref.deref())).toHaveLength(0);
+  });
 
   it("describes types, symbols and signatures as TypeScript 6's does", () => {
     const { program, checker, file } = open({
