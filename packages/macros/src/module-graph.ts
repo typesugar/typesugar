@@ -24,7 +24,12 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { defineExpressionMacro, globalRegistry, hasExportModifier } from "@typesugar/core";
+import {
+  defineExpressionMacro,
+  globalRegistry,
+  hasExportModifier,
+  recordProjectRead,
+} from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
 
 // =============================================================================
@@ -105,6 +110,7 @@ export const collectTypesMacro = defineExpressionMacro({
 function collectTypesFromProgram(ctx: MacroContext, pattern: string): CollectedType[] {
   const results: CollectedType[] = [];
   const program = ctx.program;
+  recordProjectRead();
   const sourceDir = path.dirname(ctx.sourceFile.fileName);
 
   for (const sourceFile of program.getSourceFiles()) {
@@ -303,6 +309,7 @@ export const moduleIndexMacro = defineExpressionMacro({
     _args: readonly ts.Expression[]
   ): ts.Expression {
     const program = ctx.program;
+    recordProjectRead();
     const index: Array<{
       module: string;
       exports: Array<{ name: string; kind: string }>;

@@ -170,6 +170,9 @@ export function createMacroTestContext(source: string): TestMacroContext {
       dependencies.push(absolutePath);
     },
 
+    // Nothing is kept here.
+    doNotCache(): void {},
+
     // Compile-time evaluation
     evaluate(node: ts.Node): ComptimeValue {
       if (ts.isNumericLiteral(node)) {
