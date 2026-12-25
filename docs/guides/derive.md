@@ -204,6 +204,8 @@ summon<Debug<User>>().debug(new User(1, "Alice"));
 // "User { id: 1, name: \"Alice\" }"
 ```
 
+Fields are printed as JSON. A `Set` is printed as an array of its elements and a `Map` as an array of its `[key, value]` pairs.
+
 ### Hash — Hash Code Generation
 
 Produces a consistent integer hash from all fields. Enables use in `HashSet` and `HashMap`. Don't store the hashes: they can change between versions of typesugar.
@@ -259,6 +261,40 @@ const user = summon<Json<User>>().fromJson({ id: 1, name: "Alice" });
 
 summon<Json<User>>().fromJson({}); // throws: Missing required field id
 ```
+
+JSON has no form for a `Set`, a `Map` or a `Date`, so the derive converts them, wherever in the type they are:
+
+| Type        | `toJson` gives                                             | `fromJson` takes                                |
+| ----------- | ---------------------------------------------------------- | ----------------------------------------------- |
+| `Set<T>`    | an array of its elements                                   | that array                                      |
+| `Map<K, V>` | an array of `[key, value]` pairs                           | those pairs                                     |
+| `Date`      | the `Date`, which `JSON.stringify` writes as an ISO string | a string that `Date.parse` accepts, or a `Date` |
+
+```typescript
+/** @derive(Json) */
+interface Post {
+  id: number;
+  tags: Set<string>;
+  votes: Map<string, number>;
+}
+
+const text = JSON.stringify(
+  summon<Json<Post>>().toJson({ id: 1, tags: new Set(["a"]), votes: new Map([["x", 2]]) })
+);
+// {"id":1,"tags":["a"],"votes":[["x",2]]}
+
+summon<Json<Post>>().fromJson(JSON.parse(text)).tags.has("a"); // true
+summon<Json<Post>>().fromJson({ id: 1, tags: {}, votes: [] });
+// throws: Field tags must be Set<string>, written as an array
+```
+
+Of the other values inside a field, `fromJson` checks only what it has to convert: an array's elements and a nested object's fields are taken as they are. The other built-ins that JSON can't hold, such as a `RegExp`, an `Error` or a `Uint8Array`, aren't converted.
+
+`fromJson` has to know what to read back, so `@derive(Json)` is an error ([TS9106](/errors/TS9106)) where the JSON doesn't say:
+
+- a `Set`, `Map` or `Date` in a union of object types, such as `Set<string> | string[]`, unless a required field has a literal of its own in each member (`{ ok: true; tags: Set<string> } | { ok: false; error: string }` is fine)
+- a class or interface that extends `Set`, `Map` or `Date`
+- a tuple of varying length that has one in it
 
 ### Show — User-Facing Display
 

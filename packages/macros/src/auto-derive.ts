@@ -79,7 +79,7 @@
 
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
-import { isSyntheticNode, typeclassModuleOf } from "@typesugar/core";
+import { isSyntheticNode, mappedTypeSource, typeclassModuleOf } from "@typesugar/core";
 import { sharedAcrossBuilds } from "@typesugar/core";
 import { type GenericMeta } from "./generic.js";
 import type { ResolutionAttempt } from "@typesugar/core";
@@ -478,7 +478,7 @@ export function hasGenericDerivation(typeclass: TypeclassRef | TypeclassKey): bo
  * shape changes, so persisted derivations from an older version (e.g. an
  * `Ord` instance with only `compare`) are never served again.
  */
-const DERIVATION_OUTPUT_FORMAT = 7;
+const DERIVATION_OUTPUT_FORMAT = 8;
 
 interface DerivationCaches {
   /** Keyed by the type's symbol, or by the concrete type when one was given. */
@@ -3136,6 +3136,471 @@ registerBuiltinDerivation("Clone", {
   },
 });
 
+// ---------------------------------------------------------------------------
+// What JSON has no form for (Json and Debug)
+// ---------------------------------------------------------------------------
+//
+// `JSON.stringify` writes a `Set` or a `Map` as `{}`. Json writes a Set as an
+// array of its elements and a Map as an array of its [key, value] pairs, which
+// keeps their order and any type of key, wherever the field's type has one; and
+// reads them back, and a `Date` from its ISO string. Debug prints the same
+// forms. The code is by type: a part that needs none of this is copied as is.
+// Where the type of a value can't be told from its JSON, the derive is refused.
+
+/** State for generating one direction of a Json instance (or finding out what Debug prints). */
+interface JsonGen {
+  readonly ctx: MacroContext;
+  readonly dir: "write" | "read";
+  /** The type the instance is for. */
+  readonly root: ts.Type;
+  /** Functions for the types that contain themselves, and the name of each. */
+  readonly helpers: Array<{ name: string; fn: string }>;
+  readonly helperNames: Map<ts.Type, string>;
+  /** The types whose code is being generated. */
+  readonly open: ts.Type[];
+  /** Whether a type has a part that needs converting. */
+  readonly converts: Map<ts.Type, boolean>;
+  /** Lambda nesting depth: parameters are `e`, `e1`, `e2`, ... */
+  depth: number;
+  /** The value being converted is an `any`, which gives a lambda's parameter no type. */
+  untyped: boolean;
+}
+
+/** Types looked through for a Set, Map or Date before giving up (a type that grows without end). */
+const MAX_JSON_TYPES = 1000;
+
+function jsonGen(
+  ctx: MacroContext,
+  dir: JsonGen["dir"],
+  root: ts.Type,
+  helpers: JsonGen["helpers"] = []
+): JsonGen {
+  return {
+    ctx,
+    dir,
+    root,
+    helpers,
+    helperNames: new Map(),
+    open: [],
+    converts: new Map(),
+    depth: 0,
+    untyped: dir === "read",
+  };
+}
+
+/** The lib's Set, Map or Date that `t` is, also when mapped or branded, by its declaration. */
+function jsonBuiltin(
+  ctx: MacroContext,
+  t: ts.Type
+): { kind: "set" | "map" | "date"; type: ts.Type } | undefined {
+  if (t.isIntersection()) {
+    for (const part of t.types) {
+      const found = jsonBuiltin(ctx, part);
+      if (found) return found;
+    }
+    return undefined;
+  }
+  if (!isLibType(ctx, t)) return undefined;
+  const source = mappedTypeSource(t);
+  if (source) return jsonBuiltin(ctx, source);
+  const name = t.symbol.name;
+  if (name === "Set" || name === "ReadonlySet") return { kind: "set", type: t };
+  if (name === "Map" || name === "ReadonlyMap") return { kind: "map", type: t };
+  return name === "Date" ? { kind: "date", type: t } : undefined;
+}
+
+/** The Set, Map or Date that a class or interface of the user's extends. */
+function jsonBuiltinBase(ctx: MacroContext, t: ts.Type): string | undefined {
+  const own = (t as Partial<ts.TypeReference>).target ?? t;
+  if (!own.isClassOrInterface() || isLibType(ctx, own)) return undefined;
+  for (const base of ctx.typeChecker.getBaseTypes(own)) {
+    const found = jsonBuiltin(ctx, base) ? base.symbol.name : jsonBuiltinBase(ctx, base);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/** The types of the values that JSON writes for a value of type `t`. */
+function jsonParts(g: JsonGen, t: ts.Type): readonly ts.Type[] {
+  const { ctx } = g;
+  // An output that depends on more than the text of the field's type isn't cached on disk.
+  if (t !== g.root && (t.aliasSymbol || !isPrimitiveLike(t))) deriveState.structureDependence++;
+  if (t.isUnion()) return t.types;
+  const opaque =
+    ts.TypeFlags.Any |
+    ts.TypeFlags.Unknown |
+    ts.TypeFlags.TypeParameter |
+    ts.TypeFlags.NonPrimitive |
+    ts.TypeFlags.Never;
+  if (isPrimitiveLike(t) || t.flags & opaque) return [];
+  const elements = arrayLikeElementTypes(ctx, t);
+  if (elements) return elements;
+  // A value with a `toJSON` writes itself.
+  if (isLibType(ctx, t) || isFunctionType(t) || t.getProperty("toJSON")) return [];
+  return [
+    ...dataProperties(ctx, t, false).map((p) => p.type),
+    ...ctx.typeChecker.getIndexInfosOfType(t).map((i) => i.type),
+  ];
+}
+
+/** Does `t` have a part anywhere that JSON has no form for? */
+function jsonConverts(g: JsonGen, t: ts.Type): boolean {
+  const known = g.converts.get(t);
+  if (known !== undefined) return known;
+  const seen = new Set<ts.Type>();
+  const left = [t];
+  let found = false;
+  for (let next = left.pop(); next && !found; next = left.pop()) {
+    if (seen.has(next) || g.converts.get(next) === false) continue;
+    seen.add(next);
+    if (seen.size > MAX_JSON_TYPES) {
+      g.ctx.reportWarning(
+        g.ctx.sourceFile,
+        `derive: '${g.ctx.typeChecker.typeToString(t)}' has more than ${MAX_JSON_TYPES} types ` +
+          `in it, so not all were searched for a Set, Map or Date, which JSON has no form for.`
+      );
+      break;
+    }
+    const builtin = jsonBuiltin(g.ctx, next);
+    if (builtin) found = builtin.kind !== "date" || g.dir === "read";
+    else found = g.converts.get(next) === true || jsonBuiltinBase(g.ctx, next) !== undefined;
+    if (!found && !builtin) left.push(...jsonParts(g, next));
+  }
+  g.converts.set(t, found);
+  if (!found) for (const s of seen) g.converts.set(s, false);
+  return found;
+}
+
+/** What to convert `x` for, beside its type. */
+interface JsonPlace {
+  /** The value's path, for messages: `rows[].tags`. */
+  readonly at: string;
+  /** An optional field: it can be `undefined` ("also"), or has been checked for it ("never"). */
+  readonly undef?: "also" | "never";
+  /** A field that `fromJson` checks for `null` without `strictNullChecks` as well. */
+  readonly checked?: boolean;
+}
+
+function jsonRefuse(g: JsonGen, t: ts.Type, at: string, why: string): never {
+  throw new DerivationRefused(
+    `\`${at}\` has the type ${g.ctx.typeChecker.typeToString(t)}, and ${why}. ` +
+      `Write the instance by hand with /** @impl Json<${g.ctx.typeChecker.typeToString(g.root)}> */.`
+  );
+}
+
+/** The expression that converts `x` of type `t`, or undefined when it is copied as is. */
+function jsonValue(g: JsonGen, t: ts.Type, x: string, place: JsonPlace): string | undefined {
+  if (!jsonConverts(g, t)) return undefined;
+  const members = t.isUnion() ? t.types : [t];
+  const hidden = !place.checked && nullsHidden(g.ctx);
+  const isNull = hidden || members.some((m) => m.flags & ts.TypeFlags.Null);
+  const isUndefined =
+    place.undef !== "never" &&
+    (hidden ||
+      place.undef === "also" ||
+      members.some((m) => m.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Void)));
+  const primitives = members.filter((m) => !isNullish(m) && isPrimitiveLike(m));
+  const objects = members.filter((m) => !isPrimitiveLike(m));
+  const { typeChecker } = g.ctx;
+  const present = place.undef === "never" ? typeChecker.getNonNullableType(t) : t;
+  const what = typeChecker.typeToString(present);
+  const converted =
+    objects.length === 1
+      ? jsonPart(g, objects[0], x, place.at, what)
+      : jsonUnion(g, present, objects, x, place.at);
+  const asIs: string[] = [];
+  if (isNull || isUndefined) {
+    asIs.push(isNull && isUndefined ? `${x} == null` : `${x} === ${isNull ? "null" : "undefined"}`);
+  }
+  if (primitives.length > 0) {
+    if (g.dir === "read") asIs.push(...jsonPrimitiveTests(primitives, x));
+    else asIs.splice(0, 1, ...(isNull ? [`${x} === null`] : []), `typeof ${x} !== "object"`);
+  }
+  return asIs.length > 0 ? `${asIs.join(" || ")} ? ${x} : ${converted}` : converted;
+}
+
+/** Tests that `x` is one of the primitive types `ts`, of those that JSON can hold. */
+function jsonPrimitiveTests(primitives: readonly ts.Type[], x: string): string[] {
+  const kinds = [
+    [ts.TypeFlags.StringLike, "string"],
+    [ts.TypeFlags.NumberLike, "number"],
+    [ts.TypeFlags.BooleanLike, "boolean"],
+  ] as const;
+  const testOf = (t: ts.Type): string | undefined => {
+    if (t.isStringLiteral() || t.isNumberLiteral()) return `${x} === ${JSON.stringify(t.value)}`;
+    const parts = t.isIntersection() ? t.types : [t];
+    const kind = kinds.find(([flag]) => parts.some((p) => p.flags & flag));
+    return kind && `typeof ${x} === "${kind[1]}"`;
+  };
+  return [...new Set(primitives.map(testOf).filter((test) => test !== undefined))];
+}
+
+/**
+ * {@link jsonValue} for a union of several object types: by the field that has
+ * a literal of its own in each. `rest`: what a member copied as is becomes.
+ */
+function jsonUnion(
+  g: JsonGen,
+  t: ts.Type,
+  members: readonly ts.Type[],
+  x: string,
+  at: string,
+  rest = x
+): string {
+  const what = g.ctx.typeChecker.typeToString(t);
+  const codes = members.map((m) => jsonPart(g, m, x, at, what) ?? rest);
+  const distinct = [...new Set(codes)];
+  if (distinct.length === 1) {
+    if (g.untyped) return distinct[0];
+    // The checker takes `Array.from(x)` for a Set of strings or one of numbers, but not for either.
+    return jsonPart({ ...g, untyped: true }, members[0], `(${x} as any)`, at, what)!;
+  }
+  const tag = jsonTag(g.ctx, members);
+  if (!tag) {
+    jsonRefuse(
+      g,
+      t,
+      at,
+      "no field with a literal type tells its members apart, so a Set, Map or Date in one of them couldn't be read back"
+    );
+  }
+  const read = IDENT_RE.test(tag.name)
+    ? `${x}?.${tag.name}`
+    : `${x}?.[${JSON.stringify(tag.name)}]`;
+  const field = g.dir === "read" ? read : access(x, tag.name);
+  const cases = distinct
+    .filter((code) => g.dir === "read" || code !== rest)
+    .map((code) => {
+      const values = members.flatMap((_, i) => (codes[i] === code ? tag.values[i] : []));
+      return `${values.map((v) => `${field} === ${v}`).join(" || ")} ? ${code} : `;
+    });
+  return `${cases.join("")}${g.dir === "read" ? jsonFail(at, what) : rest}`;
+}
+
+/** A required field whose literal types differ in every member, with those of each, as code. */
+function jsonTag(
+  ctx: MacroContext,
+  members: readonly ts.Type[]
+): { name: string; values: string[][] } | undefined {
+  const checker = ctx.typeChecker;
+  const literal = (t: ts.Type): string | undefined => {
+    if (t.isStringLiteral() || t.isNumberLiteral()) return JSON.stringify(t.value);
+    return t.flags & ts.TypeFlags.BooleanLiteral ? checker.typeToString(t) : undefined;
+  };
+  if (members.some((m) => arrayLikeElementTypes(ctx, m) || isLibType(ctx, m))) return undefined;
+  for (const { name } of dataProperties(ctx, members[0], false)) {
+    const values = members.map((m) => {
+      const field = m.getProperty(name);
+      if (!field || field.flags & ts.SymbolFlags.Optional) return [undefined];
+      const type = checker.getTypeOfSymbol(field);
+      return (type.isUnion() ? type.types : [type]).map(literal);
+    });
+    const all = values.flat();
+    if (!all.includes(undefined) && new Set(all).size === all.length) {
+      return { name, values: values as string[][] };
+    }
+  }
+  return undefined;
+}
+
+/** {@link jsonValue} for one type, not a union: inline, or a call when the type contains itself. */
+function jsonPart(g: JsonGen, t: ts.Type, x: string, at: string, what: string): string | undefined {
+  if (!jsonConverts(g, t)) return undefined;
+  const called = g.helperNames.get(t);
+  if (called) return `${called}(${x})`;
+  const own = (t.aliasSymbol ?? t.symbol)?.name;
+  const named = own && IDENT_RE.test(own) && !own.startsWith("__") ? own : "Value";
+  if (g.open.includes(t)) {
+    const used = new Set(g.helpers.map((h) => h.name).concat(...g.helperNames.values()));
+    let name = `${g.dir}${named}`;
+    for (let n = 2; used.has(name); n++) name = `${g.dir}${named}${n}`;
+    g.helperNames.set(t, name);
+    return `${name}(${x})`;
+  }
+  if (g.open.length >= MAX_CLONE_DEPTH) {
+    jsonRefuse(g, t, at, `it is inside more than ${MAX_CLONE_DEPTH} other types`);
+  }
+  g.open.push(t);
+  const { depth, untyped } = g;
+  try {
+    const inline = jsonForm(g, t, x, at, what);
+    const name = g.helperNames.get(t);
+    if (!name) return inline;
+    // It contains itself, so its code becomes a function, which the code of `t` calls.
+    g.depth = 0;
+    g.untyped = true;
+    const body = jsonForm(g, t, "v", named, named);
+    g.helpers.push({ name, fn: `(v: any): any => ${lambdaBody(body)}` });
+    return `${name}(${x})`;
+  } finally {
+    g.depth = depth;
+    g.untyped = untyped;
+    g.open.pop();
+  }
+}
+
+function lambdaBody(code: string): string {
+  return code.startsWith("{") ? `(${code})` : code;
+}
+
+function jsonFail(at: string, what: string): string {
+  return `fail(${JSON.stringify(at)}, ${JSON.stringify(what)})`;
+}
+
+/** `(e) => <e converted>`, or undefined when `e` is copied as is. */
+function jsonLambda(g: JsonGen, t: ts.Type, at: string): string | undefined {
+  const e = g.depth === 0 ? "e" : `e${g.depth}`;
+  g.depth++;
+  try {
+    const code = jsonValue(g, t, e, { at });
+    return code && `(${e}${g.untyped ? ": any" : ""}) => ${lambdaBody(code)}`;
+  } finally {
+    g.depth--;
+  }
+}
+
+/** `([k, v]) => [<k converted>, <v converted>]`, or undefined when both are copied as is. */
+function jsonEntryLambda(
+  g: JsonGen,
+  key: ts.Type | undefined,
+  value: ts.Type,
+  at: string
+): string | undefined {
+  const [k, v] = g.depth === 0 ? ["k", "v"] : [`k${g.depth}`, `v${g.depth}`];
+  g.depth++;
+  try {
+    const newKey = key && jsonValue(g, key, k, { at: `${at}[key]` });
+    const newValue = jsonValue(g, value, v, { at: `${at}[]` });
+    if (!newKey && !newValue) return undefined;
+    const type = g.untyped ? ": any" : "";
+    return `([${k}, ${v}]${type}) => [${newKey ?? k}, ${newValue ?? v}] as const`;
+  } finally {
+    g.depth--;
+  }
+}
+
+function jsonForm(g: JsonGen, t: ts.Type, x: string, at: string, what: string): string {
+  const { ctx } = g;
+  const checker = ctx.typeChecker;
+  const write = g.dir === "write";
+  const base = jsonBuiltinBase(ctx, t);
+  if (base) {
+    jsonRefuse(g, t, at, `it extends the built-in ${base}, which JSON can't read back as one`);
+  }
+
+  const builtin = jsonBuiltin(ctx, t);
+  if (builtin?.kind === "date") {
+    const isText = `typeof ${x} === "string" && !Number.isNaN(Date.parse(${x}))`;
+    const fail = jsonFail(at, `${what}, written as an ISO string`);
+    return `${x} instanceof Date ? ${x} : ${isText} ? new Date(${x}) : ${fail}`;
+  }
+  if (builtin) {
+    const args = checker.getTypeArguments(builtin.type as ts.TypeReference);
+    const isSet = builtin.kind === "set";
+    const each = isSet
+      ? jsonLambda(g, args[0], `${at}[]`)
+      : jsonEntryLambda(g, args[0], args[1], at);
+    if (write) return `Array.from(${x}${each ? `, ${each}` : ""})`;
+    const items = each ? `${x}.map(${each})` : x;
+    if (isSet) {
+      const fail = jsonFail(at, `${what}, written as an array`);
+      return `Array.isArray(${x}) ? new Set(${items}) : ${fail}`;
+    }
+    const isPairs = `Array.isArray(${x}) && ${x}.every((p: any) => Array.isArray(p) && p.length === 2)`;
+    const fail = jsonFail(at, `${what}, written as an array of [key, value] pairs`);
+    return `${isPairs} ? new Map(${items}) : ${fail}`;
+  }
+
+  const checkedArray = (code: string): string =>
+    write ? code : `Array.isArray(${x}) ? ${code} : ${jsonFail(at, what)}`;
+  const element = arrayElementType(ctx, t);
+  if (element) return checkedArray(`${x}.map(${jsonLambda(g, element, `${at}[]`)})`);
+  if (checker.isTupleType(t)) {
+    const { target } = t as ts.TupleTypeReference;
+    if (!target.elementFlags.every((f) => f & ts.ElementFlags.Required)) {
+      jsonRefuse(
+        g,
+        t,
+        at,
+        "a derive doesn't convert a Set, Map or Date in a tuple of varying length"
+      );
+    }
+    const items = checker
+      .getTypeArguments(t as ts.TypeReference)
+      .map((e, i) => jsonValue(g, e, `${x}[${i}]`, { at: `${at}[${i}]` }) ?? `${x}[${i}]`);
+    return checkedArray(`[${items.join(", ")}]`);
+  }
+
+  // An object: its own fields, with those converted that need it.
+  const parts = [`...${x}`];
+  const indexes = checker.getIndexInfosOfType(t).filter((i) => jsonConverts(g, i.type));
+  if (indexes.length > 0) {
+    const [{ type }] = indexes;
+    if (checker.getIndexInfosOfType(t).some((i) => i.type !== type)) {
+      jsonRefuse(
+        g,
+        t,
+        at,
+        "a derive doesn't convert the values of index signatures that have different types"
+      );
+    }
+    const each = jsonEntryLambda(g, undefined, type, at)!;
+    const declared = t.getProperties().map((p) => p.name);
+    const entries =
+      declared.length > 0
+        ? `Object.entries(${x}).filter(([k]) => !${JSON.stringify(declared)}.includes(k))`
+        : `Object.entries(${x})`;
+    const converted = `Object.fromEntries(${entries}.map(${each}))`;
+    if (declared.length > 0) parts.push(`...${converted}`);
+    else return write ? converted : jsonChecked(x, converted, at, what);
+  }
+  parts.push(...jsonFields(g, t, x, (name) => `${at}.${name}`));
+  const object = `{ ${parts.join(", ")} }`;
+  return write ? object : jsonChecked(x, object, at, what);
+}
+
+function jsonChecked(x: string, code: string, at: string, what: string): string {
+  return `typeof ${x} === "object" && ${x} !== null ? ${code} : ${jsonFail(at, what)}`;
+}
+
+/** The fields of `x` that need converting, for an object literal that has the others already. */
+function jsonFields(
+  g: JsonGen,
+  t: ts.Type,
+  x: string,
+  at: (name: string) => string,
+  checked = false
+): string[] {
+  return dataProperties(g.ctx, t, false).flatMap((p) => {
+    const field = access(x, p.name);
+    const place = { at: at(p.name), undef: p.optional ? ("never" as const) : undefined, checked };
+    const code = jsonValue(g, p.type, field, place);
+    if (!code) return [];
+    const entry = `${objKey(p.name)}: ${code}`;
+    // An absent field stays absent.
+    return [p.optional ? `...(${field} !== undefined && { ${entry} })` : entry];
+  });
+}
+
+/** `instance`, with the functions that its code calls declared around it. */
+function withJsonHelpers(instance: string, reads: boolean, helpers: JsonGen["helpers"]): string {
+  const called = helpers.map((h) => `const ${h.name} = ${h.fn};`);
+  if (reads) {
+    called.unshift(
+      "const fail = (at: string, type: string): never => { throw new Error(`Field ${at} must be ${type}`); };"
+    );
+  }
+  return called.length > 0 ? `(() => { ${called.join(" ")} return ${instance}; })()` : instance;
+}
+
+/** A Debug instance whose code gives `JSON.stringify` the function `contents`. */
+function withContents(instance: string): string {
+  const contents =
+    "(_key: string, value: unknown): unknown => " +
+    "value instanceof Set || value instanceof Map ? Array.from<unknown>(value) : value";
+  return `(() => { const contents = ${contents}; return ${instance}; })()`;
+}
+
 // Debug derivation via Generic
 registerBuiltinDerivation("Debug", {
   typeclassName: "Debug",
@@ -3150,19 +3615,33 @@ registerBuiltinDerivation("Debug", {
       ...meta.fieldNames.map((name) => ({ name, key: undefined })),
       ...unlistedSymbols(ctx, meta).filter((f) => !isFunctionType(f.type)),
     ];
+    const types = mirrorTypes.get(meta);
+    const g = types && jsonGen(ctx, "write", types.self);
+    const contents = fields.map((f, i) => {
+      const type = "type" in f ? f.type : types?.fieldTypes[i];
+      return g && type && jsonConverts(g, type) ? ", contents" : "";
+    });
     const pairs = fields
-      .map((f) => `${f.name}: \${JSON.stringify(${accessField("a", f)})}`)
+      .map((f, i) => `${f.name}: \${JSON.stringify(${accessField("a", f)}${contents[i]})}`)
       .join(", ");
-    return `({ debug: (a: ${typeName}): string => \`${typeName} { ${pairs} }\` })`;
+    const instance = `({ debug: (a: ${typeName}): string => \`${typeName} { ${pairs} }\` })`;
+    return contents.some(Boolean) ? withContents(instance) : instance;
   },
 
   deriveSum(ctx, typeName, meta) {
     if (!meta.variants || !meta.discriminant) return null;
     const disc = meta.discriminant;
+    const types = mirrorTypes.get(meta);
+    const g = types && jsonGen(ctx, "write", types.self);
     const cases = meta.variants
-      .map((v) => `case ${JSON.stringify(v.tag)}: return \`${v.typeName}(\${JSON.stringify(a)})\`;`)
+      .map((v, i) => {
+        const type = types?.variantTypes?.[i];
+        const contents = g && type && jsonConverts(g, type) ? ", contents" : "";
+        return `case ${JSON.stringify(v.tag)}: return \`${v.typeName}(\${JSON.stringify(a${contents})})\`;`;
+      })
       .join(" ");
-    return `({ debug: (a: ${typeName}): string => { switch (${access("(a as any)", disc)}) { ${cases} default: return String(a) } } })`;
+    const instance = `({ debug: (a: ${typeName}): string => { switch (${access("(a as any)", disc)}) { ${cases} default: return String(a) } } })`;
+    return cases.includes("(a, contents)") ? withContents(instance) : instance;
   },
 });
 
@@ -3214,30 +3693,64 @@ registerBuiltinDerivation("Json", {
 
   deriveProduct(ctx, typeName, meta) {
     if (!meta.fieldNames || !meta.fieldTypes) return null;
+    const types = mirrorTypes.get(meta);
+    const helpers: JsonGen["helpers"] = [];
+    const convert = (
+      dir: JsonGen["dir"],
+      from: string,
+      place: (optional: boolean) => Omit<JsonPlace, "at">
+    ): Array<string | undefined> => {
+      const g = types && jsonGen(ctx, dir, types.self, helpers);
+      return meta.fieldNames!.map(
+        (name, i) =>
+          g &&
+          jsonValue(g, types.fieldTypes[i], access(from, name), {
+            at: name,
+            ...place(types.optional[i]),
+          })
+      );
+    };
+    const written = convert("write", "a", (optional) => ({ undef: optional ? "also" : undefined }));
+    const read = convert("read", "obj", () => ({ undef: "never", checked: true }));
     const toFields = meta.fieldNames
-      .map((name) => `${objKey(name)}: ${access("a", name)}`)
+      .map((name, i) => `${objKey(name)}: ${written[i] ?? access("a", name)}`)
       .join(", ");
     // Optionality comes from the checker mirror (`x?: T`); a pre-registered
     // meta without one falls back to the type text (a field whose type
     // admits `undefined` is treated as optional, anything else as required).
-    const optional = mirrorTypes.get(meta)?.optional;
+    const isOptional = meta.fieldTypes.map(
+      (ft, i) =>
+        types?.optional[i] ??
+        splitTopLevelUnion(ft).some((p) => p.trim() === "undefined" || p.trim() === "void")
+    );
     const validations = meta.fieldNames
       .map((name, i) => {
         const v = access("obj", name);
         const ft = meta.fieldTypes![i];
-        const check = runtimeTypeCheck(ft, v);
+        // What converts a field checks its type too.
+        const check = read[i] ? undefined : runtimeTypeCheck(ft, v);
         if (check === "true") return "";
-        const isOptional =
-          optional?.[i] ??
-          splitTopLevelUnion(ft).some((p) => p.trim() === "undefined" || p.trim() === "void");
         const typeError = `throw new Error(${JSON.stringify(`Field ${name} must be ${ft}`)});`;
-        if (isOptional) return `if (${v} !== undefined && !(${check})) ${typeError}`;
+        const checked = check ? `if (!(${check})) ${typeError}` : "";
+        if (isOptional[i])
+          return check ? `if (${v} !== undefined && !(${check})) ${typeError}` : "";
         // Required: a missing field is an error, not a silently-accepted hole.
-        return `if (${v} === undefined) throw new Error(${JSON.stringify(`Missing required field ${name}`)}); if (!(${check})) ${typeError}`;
+        return `if (${v} === undefined) throw new Error(${JSON.stringify(`Missing required field ${name}`)}); ${checked}`;
       })
       .filter((x) => x)
       .join(" ");
-    return `({ toJson: (a: ${typeName}): unknown => ({ ${toFields} }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, unknown>; ${validations} return obj as unknown as ${typeName}; } })`;
+    const converted = meta.fieldNames.flatMap((name, i) => {
+      if (!read[i]) return [];
+      const entry = `${objKey(name)}: ${read[i]}`;
+      return isOptional[i] ? `...(${access("obj", name)} !== undefined && { ${entry} })` : entry;
+    });
+    const reads = converted.length > 0;
+    const value = reads ? `{ ...obj, ${converted.join(", ")} }` : "obj";
+    return withJsonHelpers(
+      `({ toJson: (a: ${typeName}): unknown => ({ ${toFields} }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${reads ? "any" : "unknown"}>; ${validations} return ${value} as unknown as ${typeName}; } })`,
+      reads,
+      helpers
+    );
   },
 
   deriveSum(ctx, typeName, meta) {
@@ -3246,7 +3759,21 @@ registerBuiltinDerivation("Json", {
     const validTags = tagsOf(meta)
       .map((tag) => JSON.stringify(tag))
       .join(", ");
-    return `({ toJson: (a: ${typeName}): unknown => ({ ...a }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, unknown>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return obj as unknown as ${typeName}; } })`;
+    const types = mirrorTypes.get(meta);
+    const helpers: JsonGen["helpers"] = [];
+    const convert = (dir: JsonGen["dir"], from: string, asIs: string): string | undefined => {
+      if (!types?.variantTypes) return undefined;
+      const g = jsonGen(ctx, dir, types.self, helpers);
+      if (!jsonConverts(g, types.self)) return undefined;
+      return jsonUnion(g, types.self, types.variantTypes, from, typeName, asIs);
+    };
+    const written = convert("write", "a", "{ ...a }") ?? "{ ...a }";
+    const read = convert("read", "obj", "obj");
+    return withJsonHelpers(
+      `({ toJson: (a: ${typeName}): unknown => (${written}), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${read ? "any" : "unknown"}>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return ${read ? `(${read})` : "obj"} as unknown as ${typeName}; } })`,
+      read !== undefined,
+      helpers
+    );
   },
 });
 
