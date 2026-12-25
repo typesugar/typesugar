@@ -132,7 +132,6 @@ export {
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,
   classifyInlineFailureDetailed,
-  getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
   collectMethodFreeNames,

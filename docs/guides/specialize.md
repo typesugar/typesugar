@@ -283,15 +283,15 @@ look for the hint that the editor shows at the call. Both give the reason as
 [TS9602](/errors/TS9602). They report a call whose parameter takes an instance
 (`ord: Ord<A>`), not `console.log(ordNumber)`.
 
-A call falls back when the function body:
+The function itself may have loops, `try`, `throw`, `let` and any number of
+`return`s. A call falls back when the function body:
 
 - can't be resolved (e.g. the function comes from an untyped/dynamic source —
   declare it as a `const` arrow function or a named `function`);
-- contains a loop, `try/catch`, a `throw`, or mutable `let` bindings (an
-  instance method may: see
+- needs the instance itself: it passes the instance to another function or stores
+  it, or it calls a method whose code can't take the call's place, such as one
+  with a loop or `try`/`catch` (it can in a `return`: see
   [Around-advice](#around-advice-wrapping-a-call-in-an-instance-method));
-- has early/multiple returns that can't be flattened into a single expression
-  (simple guard-clause chains _are_ flattened into ternaries);
 - calls an `= implicit()` function without passing its instance argument
   (see [With `= implicit()`](#with-implicit));
 - uses syntax typesugar rewrites: a labeled block (`requires:`), a macro call,
