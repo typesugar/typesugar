@@ -11,13 +11,17 @@ import type { MacroContext } from "@typesugar/core";
 import { TS9053, TS9109, topLevelNames } from "@typesugar/core";
 import { reportFieldChanges } from "./field-changes.js";
 import type { AmbiguousField, FieldUse } from "./field-instances.js";
-import { nameOf, type PlacedInstance } from "./instance-lookup.js";
+import { foundText, nameOf, type PlacedInstance } from "./instance-lookup.js";
 import {
+  betterMatchNote,
   declarationOf,
+  isBetterMatch,
   keepBroughtIn,
   listed,
   placeOf,
   reportAmbiguous,
+  reportBroughtInPart,
+  stepNotes,
 } from "./instance-messages.js";
 import { findShippedInstance } from "./instance-resolver.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
@@ -71,6 +75,8 @@ export function declareShipped(
   return `${isImported ? "" : `import { ${shipped.name} } from "${shipped.module}" and `}declare: ${line}`;
 }
 
+const fieldIs = (field: string): string => `The field is \`${field}\``;
+
 /** TS9052, for a derive that stopped at `e`. */
 export function reportAmbiguousField(
   ctx: MacroContext,
@@ -78,8 +84,9 @@ export function reportAmbiguousField(
   typeclass: Pick<TypeclassRef, "name">,
   e: AmbiguousField
 ): void {
-  reportAmbiguous(ctx, at, typeclass, fieldTypeText(ctx, e), e.candidates, [
-    `The field is \`${e.field}\``,
+  reportAmbiguous(ctx, at, typeclass, e.type, e.candidates, [
+    fieldIs(e.field),
+    ...stepNotes(ctx, e.steps),
   ]);
 }
 
@@ -132,8 +139,15 @@ export function reportFieldUses(
   uses: readonly FieldUse[]
 ): void {
   if (!isFirstReport(ctx, typeclass, type)) return;
-  for (const group of byInstance(uses.filter((u) => u.instead))) {
-    reportBroughtIn(ctx, at, typeclass, group);
+  const broughtIn = uses.filter((u) => u.instead);
+  for (const group of byInstance(broughtIn)) reportBroughtIn(ctx, at, typeclass, group);
+  const parts = new Set(broughtIn.map((u) => u.instance.identity));
+  for (const { field, parts: all } of uses) {
+    for (const part of all) {
+      const { identity } = part.found.instance;
+      if (!parts.has(identity)) reportBroughtInPart(ctx, at, part, [fieldIs(field)]);
+      parts.add(identity);
+    }
   }
   // remove-in 0.7.0: this call, with TS9054 for derived fields
   reportFieldChanges(ctx, at, typeclass, uses);
@@ -146,7 +160,7 @@ function insteadOf(
   typeclass: TypeclassRef,
   use: FieldUse
 ): { not: string; help?: string } {
-  const { instance, instead, isExact } = use;
+  const { found, instance, instead } = use;
   const isEq = typeclass.name === "Eq";
   if (instead === undefined || instead === "in place") {
     const isWhole = isComparedWhole(ctx, use.type);
@@ -157,12 +171,12 @@ function insteadOf(
     };
   }
   const other = nameOf(instead.instance);
-  const isFarther = instead.isExact === isExact && instead.instance.place > 2;
+  const isFarther = !isBetterMatch(found, instead.found) && instead.instance.place > 2;
   return {
     not: `${isEq ? "with" : "by"} ${other}`,
     help: isFarther
       ? `To use ${other}, import it by name`
-      : `To use ${other}, declare: ${declarationOf(ctx, typeclass, fieldTypeText(ctx, use), other)}`,
+      : `To use ${other}, declare: ${declarationOf(ctx, typeclass, fieldTypeText(ctx, use), foundText(instead.found))}`,
   };
 }
 
@@ -173,7 +187,7 @@ function reportBroughtIn(
   typeclass: TypeclassRef,
   uses: readonly FieldUse[]
 ): void {
-  const [{ instance, instead, isExact }] = uses;
+  const [{ found, instance, instead }] = uses;
   const { help, fix } = keepBroughtIn(ctx, instance, nameOf(instance));
   const { names, isOne } = fieldNames(uses);
   const verb =
@@ -196,11 +210,11 @@ function reportBroughtIn(
     const same = all.filter((a) => a.not === other).map((a) => a.use);
     if (other !== not) builder.note(`For ${fieldNames(same).names}, it is not ${other}`);
   }
-  const isBetter = isExact && typeof instead === "object" && !instead.isExact;
+  const isBetter = typeof instead === "object" && isBetterMatch(found, instead.found);
   builder
     .note(
       isBetter
-        ? `${nameOf(instance)} is for exactly ${fieldTypeText(ctx, uses[0])}. The best match wins, however it was imported`
+        ? betterMatchNote(ctx, found)
         : `A derive uses the instance in scope for a field, however it was imported`
     )
     .help(help, ...new Set(all.flatMap((a) => a.help ?? [])))

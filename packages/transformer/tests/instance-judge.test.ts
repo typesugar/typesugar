@@ -1,7 +1,7 @@
 /**
- * The instance that `summon` and `implicit()` find, against a judge that has
- * none of the engine's code (see `instance-judge.ts`). The seed is fixed, so
- * each run has the same programs.
+ * The instances that `summon`, `implicit()` and a derive find, against a judge
+ * that has none of the engine's code (see `instance-judge.ts`). The seed is
+ * fixed, so each run has the same programs.
  */
 import { describe, expect, it } from "vitest";
 import { casesFor, disagreements, Judge, kindsOf } from "./instance-judge.js";

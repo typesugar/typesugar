@@ -1074,25 +1074,6 @@ export function expandDeriveDecorator(
       continue;
     }
 
-    // The methods of a built-in underneath aren't fields: the derive says why it is refused.
-    const isBuiltin = !!typeInfo.type && !!builtinUnder(ctx.program, typeInfo.type);
-    if (strategy?.readsType && !isBuiltin) {
-      for (const field of fields) {
-        if (field.typeString.includes("=>") || field.typeString.startsWith("(")) {
-          ctx
-            .diagnostic(TS9101)
-            .at(at)
-            .withArgs({
-              typeclass: deriveName,
-              type: typeName,
-              field: field.name,
-              fieldType: field.typeString,
-            })
-            .emit();
-        }
-      }
-    }
-
     // Check for a union whose members nothing tells apart
     // (a strategy that reads only the tag takes members that share one).
     if (ts.isTypeAliasDeclaration(node)) {

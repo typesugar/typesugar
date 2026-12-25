@@ -351,10 +351,11 @@ export interface WantedArgument {
   /** Undefined when the call doesn't say, and the checker has no signature for it. */
   readonly type?: ts.Type;
   /**
-   * What fixes the type. `"nothing"`: neither a written type argument nor an
-   * argument of the call, so it comes from where the result goes, or is empty
+   * What fixes the type. `"call"`: an argument of the call. `"nothing"`: neither
+   * that nor a written type argument, so it comes from where the result goes, or is empty
    * (`never` for `f([])`) or `unknown`. `"any"`: only arguments of that type.
-   * `"written"`: exactly this type, as `summon` has it.
+   * `"written"`: it is exactly this type, as in `summon<Conv<Date, "a">>()`, or in the type of
+   * the parameter to fill.
    */
   readonly by: "call" | "any" | "nothing" | "written";
   /** The call has an argument for it, with no value of the type in it: `f([])`, `f(none)`. */

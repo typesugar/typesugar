@@ -85,6 +85,15 @@ function callsFor(text: string, use: Use): { goals: Goal[]; code: string } {
   return { goals, code: head + code };
 }
 
+/** `eqSet(eqString)` of `(eqSet_eqString ??= eqSet(eqString))`: the variable only keeps it. */
+function madeBy(value: ts.Expression): ts.Expression {
+  return ts.isParenthesizedExpression(value) &&
+    ts.isBinaryExpression(value.expression) &&
+    value.expression.operatorToken.kind === ts.SyntaxKind.QuestionQuestionEqualsToken
+    ? value.expression.right
+    : value;
+}
+
 /** `eqSet(eqString)`: what the call became, on one line. */
 export function outputOf(code: string): Map<string, string> {
   const file = ts.createSourceFile("out.ts", code, ts.ScriptTarget.Latest, true);
@@ -94,9 +103,10 @@ export function outputOf(code: string): Map<string, string> {
       const value = node.initializer;
       const asked =
         ts.isCallExpression(value) && value.expression.getText().startsWith("asked")
-          ? (value.arguments[0]?.getText() ?? "nothing")
-          : value.getText();
-      found.set(node.name.getText(), asked.replace(/\s+/g, " ").replace(/__(\w+)_ts0__/g, "$1"));
+          ? value.arguments[0]
+          : value;
+      const text = asked ? madeBy(asked).getText() : "nothing";
+      found.set(node.name.getText(), text.replace(/\s+/g, " ").replace(/__(\w+)_ts0__/g, "$1"));
     }
     ts.forEachChild(node, visit);
   };
@@ -105,9 +115,13 @@ export function outputOf(code: string): Map<string, string> {
 }
 
 /** The diagnostics of one call, in the words of the comments. */
-export function saidOf(t: Said, name: string): { failed?: string; more: string[]; raw: string[] } {
+export function saidOf(
+  t: Said,
+  name: string,
+  of = "const"
+): { failed?: string; more: string[]; raw: string[] } {
   const line = (d: { line: number }): string => t.source[d.line - 1] ?? "";
-  const own = t.located.filter((d) => line(d).includes(`const ${name} =`));
+  const own = t.located.filter((d) => new RegExp(`${of} ${name}\\b`).test(line(d)));
   const more: string[] = [];
   let failed: string | undefined;
   const untagged = (message: string): void => {
@@ -123,14 +137,21 @@ export function saidOf(t: Said, name: string): { failed?: string; more: string[]
       failed = `TS9052 ${all.replace(/ \([^)]*\)/g, "")} both fit: ${tied[1]}`;
       continue;
     }
-    const brought = /(?:is|uses?) (\S+), which \S+ also exports, not (.*?)(?:\n|$)/.exec(message);
+    const brought =
+      /(?:(?:is|are)(?: copied by)?|uses?|compares? with) (\S+), which \S+ also exports, not (?:with |by )?(.*?)(?:\n|$)/.exec(
+        message
+      );
     if (brought) {
       more.push(`TS9053 ${brought[1]} is used, not ${brought[2].replace(/\(.*/, "")}`);
       continue;
     }
-    const missing = /No instance found for `(.*)`$/m.exec(message);
+    const copied = /'([^']+)' is .* so it is copied by reference/.exec(message);
+    if (copied) more.push(`${copied[1]} is copied by reference`);
+    const missing =
+      /No instance found for `(.*)`$/m.exec(message) ??
+      /note: field `.*?`: (.*?)(?: uses \S+, which needs | needs | — no instance|$)/m.exec(message);
     if (missing) {
-      const steps = [...message.matchAll(/uses \S+, which needs (.*)/g)].map(
+      const steps = [...message.matchAll(/ (?:uses \S+, which )?needs (?!itself)(.*)/g)].map(
         (m) => ` needs ${m[1]}`
       );
       // Of a type without an end, the first step says it.
@@ -166,4 +187,133 @@ export function answersOf(name: string, use: Use): (GoalAnswer & { raw: string[]
     );
     return { goal: type, expected, actual, raw };
   });
+}
+
+// ============================================================================
+// Derived types
+// ============================================================================
+
+/** The typeclasses whose derives use generic instances so far: the others' answers come in Wave 2. */
+const DERIVES = ["Eq", "Clone"];
+
+/** What each field of a derived type in a goal file uses, and what the comment after the type says. */
+export function derivedAnswersOf(file: string): readonly GoalAnswer[] {
+  const text = read(`${file}.ts`);
+  const types = [
+    ...text.matchAll(/@derive\(([^)]*)\) \*\/ interface (\w+) [^{]*\{(.*)\} \/\/ => (.*)$/gm),
+  ];
+  if (types.length === 0) return [];
+  const main = `import { derive } from "typesugar";\n${text.replace(/^interface Goals \{[^]*?^\}$/m, "")}`;
+  const t = transformAll({ ...scope, "main.ts": main });
+  const said: Said = { located: t.located["main.ts"], source: main.split("\n") };
+  const usesOf = usesIn(t.code["main.ts"]);
+  return types.flatMap(([, derives, name, body, comment]) => {
+    const fields = [...body.replace(/<.*?>|\{.*?\}/g, "").matchAll(/(\w+)\??:/g)].map((m) => m[1]);
+    const all = derives.split(", ");
+    const answers = comment.split("; ").filter((_, i) => DERIVES.includes(all[i] ?? all[0]));
+    return answers.map((answer, i) => {
+      const typeclass = all.filter((tc) => DERIVES.includes(tc))[i];
+      const { failed, more } = saidOf(said, name, "interface");
+      const actual = [failed ?? usesOf(name, typeclass, fields), ...new Set(more)].join(" | ");
+      const goal = `${typeclass}<${name}>`;
+      return { goal, expected: answer.replace(new RegExp(`^${typeclass} `), ""), actual };
+    });
+  });
+}
+
+/** `tags: eqSet(eqString), n: in place`: what the companion `name.typeclass` in `code` does with each field. */
+export function usesIn(
+  code: string
+): (name: string, typeclass: string, fields: readonly string[]) => string {
+  const file = ts.createSourceFile("out.ts", code, ts.ScriptTarget.Latest, true);
+  /** The functions for the types that nothing fits: `eq_string_or_null`. */
+  const apart = new Map<string, ts.Node>();
+  const companions = new Map<string, ts.Node>();
+  const visit = (node: ts.Node, namespace?: string): void => {
+    if (ts.isFunctionDeclaration(node) && node.name && /^(eq|clone)_/.test(node.name.text)) {
+      apart.set(node.name.text, node);
+    }
+    if (namespace && ts.isVariableDeclaration(node)) {
+      companions.set(`${namespace}.${node.name.getText()}`, node);
+    }
+    const within = ts.isModuleDeclaration(node) ? node.name.text : namespace;
+    ts.forEachChild(node, (child) => visit(child, within));
+  };
+  visit(file);
+
+  const inPlace = "in place";
+  const instanceText = (value: ts.Expression): string => {
+    const made = madeBy(value);
+    if (!ts.isCallExpression(made)) return made.getText().replace(/__(\w+)_ts0__/g, "$1");
+    const part = apart.get(made.expression.getText());
+    if (!part)
+      return `${made.expression.getText()}(${made.arguments.map(instanceText).join(", ")})`;
+    const fields = [...fieldsOf(part)].filter(([, use]) => use !== inPlace);
+    if (fields.length > 0) return `{ ${fields.map((f) => f.join(": ")).join(", ")} }`;
+    const whole = useOf(methodOf(part)!);
+    return whole === inPlace ? inPlace : `{ ${whole} }`;
+  };
+  /** What compares or copies a value: the instance, or those of its elements. */
+  const useOf = (node: ts.Node): string => {
+    if (ts.isParenthesizedExpression(node)) return useOf(node.expression);
+    if (ts.isConditionalExpression(node)) {
+      if (/ == null$/.test(node.condition.getText())) return useOf(node.whenFalse);
+      return `[${[node.whenTrue, node.whenFalse]
+        .map(useOf)
+        .join(", ")
+        .replace(/, \[(.*)\]$/, ", $1")}]`;
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const { expression: on, name } = node.expression;
+      if (/^(equals|clone)$/.test(name.text)) return instanceText(on);
+      if (name.text === "findIndex") {
+        const [each] = node.arguments as unknown as [ts.ArrowFunction];
+        const use = useOf((each.body as ts.PrefixUnaryExpression).operand);
+        return use === inPlace || use.startsWith("[") ? use : `eqArray(${use})`;
+      }
+    }
+    let found = inPlace;
+    ts.forEachChild(node, (child) => {
+      if (found === inPlace && !ts.isTypeNode(child)) found = useOf(child);
+    });
+    return found;
+  };
+  /** The uses in the first method of an instance: `a.x === b.x && …`, or `{ ...a, x: … }`. */
+  const fieldsOf = (instance: ts.Node): Map<string, string> => {
+    const uses = new Map<string, string>();
+    const read = (node: ts.Node): void => {
+      const field =
+        ts.isPropertyAccessExpression(node) && node.expression.getText() === "a" && node.name.text;
+      if (field) {
+        let whole: ts.Node = node;
+        while (!ts.isArrowFunction(whole.parent) && !isFieldEnd(whole)) whole = whole.parent;
+        if (!uses.has(field)) uses.set(field, useOf(whole));
+        return;
+      }
+      ts.forEachChild(node, read);
+    };
+    const isFieldEnd = (node: ts.Node): boolean => {
+      const { parent } = node;
+      const isAnd =
+        ts.isBinaryExpression(parent) &&
+        parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken;
+      let top: ts.Node = node;
+      while (ts.isBinaryExpression(top.parent)) top = top.parent;
+      return (isAnd && ts.isArrowFunction(top.parent)) || ts.isPropertyAssignment(parent);
+    };
+    const method = methodOf(instance);
+    if (method) read(method);
+    return uses;
+  };
+  const methodOf = (instance: ts.Node): ts.Node | undefined =>
+    ts.isPropertyAssignment(instance) && /^(equals|clone)$/.test(instance.name.getText())
+      ? instance.initializer
+      : ts.forEachChild(instance, methodOf);
+  return (name, typeclass, fields) => {
+    const companion = companions.get(`${name}.${typeclass}`);
+    if (!companion) return "nothing";
+    // `{ ...a }` copies those that it doesn't name.
+    const uses = new Map([...fields.map((f) => [f, inPlace] as const), ...fieldsOf(companion)]);
+    return [...uses].map((f) => f.join(": ")).join(", ");
+  };
 }

@@ -591,11 +591,11 @@ ${lines.join("\n")}
       const t = transformAll({
         "inner.ts": `import type { Eq } from "@typesugar/std";
 import { derived, implicit } from "typesugar";
-export interface Inner { m: Map<string, number> }
+export interface Inner { m: WeakMap<object, number> }
 function same<A>(a: A, b: A, E: Eq<A> = implicit()): boolean {
   return E.equals(a, b);
 }
-const x: Inner = { m: new Map() };
+const x: Inner = { m: new WeakMap() };
 ${lines.join("\n")}
 `,
       });

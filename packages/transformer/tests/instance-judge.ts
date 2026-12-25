@@ -16,7 +16,7 @@ import * as path from "node:path";
 import * as ts from "typescript";
 import { createSharedSourceFile } from "../src/virtual-host.js";
 import { ROOT, transformAll, type Files } from "./external-types-harness.js";
-import { outputOf, saidOf } from "./instance-goals.js";
+import { outputOf, saidOf, usesIn } from "./instance-goals.js";
 
 // ============================================================================
 // The types, and the instances for them
@@ -42,6 +42,16 @@ export type Outcome = Either<string, number>;
 export type Swap<A, B> = Either<B, A>;
 export type Tags = Set<string>;
 export type Stock = Record<string, number>;
+export type Rates = { [day: string]: number };
+`;
+/** Typeclasses that say what they do with their `A` in another type: the name of a function, or a base. */
+const CLASSES = `type Sink<T> = (value: T) => void;
+interface Source<A> { get(): A }
+interface Taker<A> { take(a: A): void }
+/** @typeclass */ export interface Feed<A> { each(sink: Sink<A>): void }
+/** @typeclass */ export interface Both<A> extends Source<A> { put(a: A): void }
+/** @typeclass */ export interface Near<A> extends Taker<A> { near(a: A, b: A): boolean }
+/** @typeclass */ export interface Conv<A, B = number> { to(a: A): B; from(b: B): A }
 `;
 /** Modules that declare a type and the instance for it, side by side. */
 const BESIDE: Record<string, string> = {
@@ -84,6 +94,7 @@ export const GOALS = [
   "any",
   "string | number",
   "string | null",
+  "Money | null",
   "Tags",
   "Set<number>",
   "Set<Sku>",
@@ -100,6 +111,8 @@ export const GOALS = [
   "[key: string, count: number]",
   "readonly [string, number]",
   "Stock",
+  "Rates",
+  "Set<Rates>",
   "{ [key: string]: number }",
   `Record<"x" | "y", number>`,
   "Box<number>",
@@ -151,6 +164,7 @@ const SHAPES: Record<string, Shape> = {
   forAny: { head: "any" },
   forMoney: { head: "Money" },
   forCoin: { head: "Coin" },
+  forTextOrNull: { head: "string | null" },
   forMemo: { head: "Memo" },
   forTill: { head: "Till" },
   forTills: { head: "Set<Till>" },
@@ -177,15 +191,30 @@ const SHAPES: Record<string, Shape> = {
   makeTextPair: { head: "Pair<A, string>", params: ["A"] },
   makePairOfText: { head: "Pair<string, B>", params: ["B"] },
   makeTwin: { head: "Pair<A, A>", params: ["A"] },
-  makeNarrowPair: { head: "Pair<A, B>", params: ["A", "B extends A"], needs: ["A"] },
+  makeNarrowPair: {
+    head: "Pair<A, B>",
+    params: ["A", "B extends A"],
+    needs: ["A"],
+  },
   makeEither: { head: "Either<E, A>", params: ["E", "A"] },
   makeRecord: { head: "Record<string, V>", params: ["V"] },
-  makeKeyedRecord: { head: "Record<K, V>", params: ["K extends string", "V"], needs: ["V"] },
+  makeKeyedRecord: {
+    head: "Record<K, V>",
+    params: ["K extends string", "V"],
+    needs: ["V"],
+  },
   makeTuple: { head: "[A, B]", params: ["A", "B"] },
 };
 
 const container = { params: ["A"] };
-const record = { head: "Record<K, V>", params: ["V", "K extends string | number"], needs: ["V"] };
+const record = {
+  head: "Record<K, V>",
+  params: ["V", "K extends string | number"],
+  needs: ["V"],
+};
+/** Has the program a call that infers the goal? */
+const isInferred = ({ goal, isDeclared }: Case): boolean => goal in LITERALS && !isDeclared;
+
 /** What std declares beside `Eq` and `Clone`, of what fits a goal. */
 const home = (tc: string): Record<string, Shape> => ({
   [`${tc}String`]: { head: "string" },
@@ -211,11 +240,23 @@ const home = (tc: string): Record<string, Shape> => ({
     : {}),
 });
 
-export const TYPECLASSES = ["Eq", "Clone"] as const;
+export const TYPECLASSES = ["Eq", "Clone", "Feed", "Both", "Near", "Conv"] as const;
 export type Typeclass = (typeof TYPECLASSES)[number];
+/** The typeclasses that a type can derive here. */
+const DERIVES: readonly string[] = ["Eq", "Clone"];
+/** `Eq<Money>`. The programs ask for a `Conv` to a number. */
+const applied = (tc: Typeclass, type: string, to = "number"): string =>
+  tc === "Conv" ? `Conv<${type}, ${to}>` : `${tc}<${type}>`;
 /** Whose methods take an `A` and never give one back, so that `Eq<string>` serves an enum of strings too. */
-const ONLY_TAKES: ReadonlySet<Typeclass> = new Set(["Eq"]);
-const HOME: Record<Typeclass, Record<string, Shape>> = { Eq: home("eq"), Clone: home("clone") };
+const ONLY_TAKES: ReadonlySet<Typeclass> = new Set(["Eq", "Near"]);
+const HOME: Record<Typeclass, Record<string, Shape>> = {
+  Eq: home("eq"),
+  Clone: home("clone"),
+  Feed: {},
+  Both: {},
+  Near: {},
+  Conv: {},
+};
 
 // ============================================================================
 // Which shapes fit a type: TypeScript's answer
@@ -286,7 +327,7 @@ class TypeScriptsAnswers {
         const params = names(shape);
         // The keys of an index signature are `string | number`: PEP rule 4 makes that a `Record<string, V>`.
         const isRecord = shape.head === "Record<K, V>";
-        const fits = isRecord && !/^(Record<|Stock$|\{ \[)/.test(goal) ? "never" : `G${g}`;
+        const fits = isRecord && !/^(Record<|(Stock|Rates)$|\{ \[)/.test(goal) ? "never" : `G${g}`;
         // What each parameter is, and then whether the head with those is the goal. In two steps: TypeScript would
         // compare a head that still has the `infer` in it.
         const by = params.map((p, i) => {
@@ -318,11 +359,13 @@ class TypeScriptsAnswers {
         );
         fields.push(
           `type F${g}_${s} = true extends IsAny<G${g}> | IsAny<${shape.head}> ? 0 : ` +
+            // `Clone<number>` serves an enum of numbers, and `Clone<Color>` no other number.
+            `Same<G${g}, number> extends true ? 0 : ` +
             `[G${g}] extends [${shape.head}] ? [${shape.head}] extends [G${g}] ? ` +
             `Same<keyof G${g}, keyof ${shape.head.includes(" ") ? `(${shape.head})` : shape.head}> ` +
             `extends true ? 1 : 0 : 0 : 0;`,
           `type K${g}_${s} = IsAny<G${g}> extends true ? 0 : ` +
-            `${is("Color")} ? [G${g}] extends [Color] ? "enum" : 0 : ` +
+            `${is("Color")} ? Same<G${g}, number> extends true ? 0 : [G${g}] extends [Color] ? "enum" : 0 : ` +
             `${isKind.join(" ? 1 : 0 : ")} ? 1 : 0 : 0;`
         );
       });
@@ -360,7 +403,11 @@ class TypeScriptsAnswers {
 
 /** The types that aliases of these files stand for, as text. */
 function typesIn(given: ts.CompilerOptions, files: Files) {
-  const options: ts.CompilerOptions = { ...given, noEmit: true, target: ts.ScriptTarget.ES2022 };
+  const options: ts.CompilerOptions = {
+    ...given,
+    noEmit: true,
+    target: ts.ScriptTarget.ES2022,
+  };
   const byName = new Map(
     Object.entries(files).map(([f, text]) => [path.join(ROOT, "judge", f), text])
   );
@@ -413,6 +460,45 @@ interface Part {
 }
 type Verdict = Part | { readonly failed: string };
 
+/** What a derive does itself with a type that nothing fits. */
+const APART: Placed = { id: "in place", shape: "apart", place: 4 };
+const PRIMITIVE = /^(string|number|boolean|Sku|Color(\.\w+)?|"\w+"( \| "\w+")*|`.*`)$/;
+const isList = (goal: string): boolean => /\[\]$|^(readonly )?\[.*\]$/.test(goal);
+/** A type that the judge has no answer for in a derive: a union that isn't of one kind. */
+const NOT_JUDGED = /\bany\b|string \| number|\b(Outcome|Either|Swap)\b/;
+
+/** `Money, Set<string>` as `["Money", "Set<string>"]`. */
+function splitTypes(list: string): string[] {
+  const out = [""];
+  let depth = 0;
+  for (const c of list) {
+    if (/[<[{]/.test(c)) depth++;
+    if (/[>\]}]/.test(c)) depth--;
+    if (c === "," && depth === 0) out.push("");
+    else out[out.length - 1] += c;
+  }
+  return out.map((t) => t.trim());
+}
+
+/** The parts of `goal` that a derive of `tc` handles by themselves, with the names of the fields. */
+function partsOf(goal: string, tc: Typeclass): (readonly [string, string])[] | undefined {
+  if (PRIMITIVE.test(goal)) return [];
+  if (goal.endsWith(" | null")) return [["", goal.slice(0, -" | null".length)]];
+  const [, tuple] = /^(?:readonly )?\[(.*)\]$/.exec(goal) ?? [];
+  if (tuple) return splitTypes(tuple).map((e) => ["", e.replace(/^\w+: /, "")]);
+  if (tc !== "Clone") return undefined;
+  const [, name, args = ""] = /^(\w+)(?:<(.*)>)?$/.exec(goal) ?? [];
+  const declared = Object.entries(INTERFACES).find(([n]) => n.replace(/<.*/, "") === name);
+  const fields = declared?.[1] ?? /^\{ (n: number) \}$/.exec(goal)?.[1];
+  if (!fields) return undefined;
+  const by = splitTypes(args);
+  const params = /<(.*)>/.exec(declared?.[0] ?? "")?.[1].split(", ") ?? [];
+  return fields.split("; ").map((f) => {
+    const [field, type] = f.split(/\??: /);
+    return [field, params.includes(type) ? by[params.indexOf(type)] : type];
+  });
+}
+
 const ALL_SHAPES: Record<string, Shape> = {
   ...SHAPES,
   ...HOME.Eq,
@@ -464,22 +550,36 @@ export class Judge {
     return isFor(a, b) && !isFor(b, a);
   }
 
-  find(goal: string, tc: Typeclass, all: readonly Placed[]): Verdict {
-    const fitting = all.map((by) => ({ by, how: this.fits(goal, by.shape, tc) }));
+  /** The instance for `goal`. In a derive, what nothing fits is taken apart. */
+  find(goal: string, tc: Typeclass, all: readonly Placed[], inDerive = false): Verdict {
+    const fitting = all.map((by) => ({
+      by,
+      how: this.fits(goal, by.shape, tc),
+    }));
     const own = fitting.filter((f) => f.how === "own");
     const candidates = (own.length > 0 ? own : fitting.filter((f) => f.how)).map((f) => f.by);
-    if (candidates.length === 0) return { failed: `no ${tc}<${goal}>` };
+    if (candidates.length === 0) {
+      const parts = inDerive ? partsOf(goal, tc) : undefined;
+      if (!parts) return { failed: `no ${applied(tc, goal)}` };
+      const needs: Part[] = [];
+      for (const [, part] of parts) {
+        const need = this.find(part, tc, all, true);
+        if ("failed" in need) return need;
+        needs.push(need);
+      }
+      return { goal, by: APART, isOwn: false, needs };
+    }
     const best = candidates.filter(
       (a) => !candidates.some((b) => this.beats(b.shape, a.shape, goal, tc))
     );
     const nearest = best.filter((a) => a.place === Math.min(...best.map((b) => b.place)));
     const ids = [...new Set(nearest.map((n) => n.id))].sort();
-    if (ids.length > 1) return { failed: `${ids.join(" and ")} both fit ${tc}<${goal}>` };
+    if (ids.length > 1) return { failed: `${ids.join(" and ")} both fit ${applied(tc, goal)}` };
     const [by] = nearest;
     const bound = this.answers.of(goal, by.shape).own;
     const needs: Part[] = [];
     for (const p of this.needsOf(by.shape)) {
-      const need = this.find(bound![p], tc, all);
+      const need = this.find(bound![p], tc, all, inDerive);
       if ("failed" in need) return need;
       needs.push(need);
     }
@@ -491,17 +591,68 @@ export class Judge {
   }
 
   /** TS9053: the parts that would be others without what came with an import made for something else. */
-  surprises(part: Part, tc: Typeclass, all: readonly Placed[]): string[] {
-    const rest = part.needs.flatMap((n) => this.surprises(n, tc, all));
+  surprises(part: Part, tc: Typeclass, all: readonly Placed[], inDerive = false): string[] {
+    // What is found by two types says nothing of how it came.
+    if (tc === "Conv") return [];
+    const rest = part.needs.flatMap((n) => this.surprises(n, tc, all, inDerive));
     if (part.by.place !== 3) return rest;
     // One that comes with its type is expected. It only surprises if it beats another for that very type.
     const isExpected = part.by.isBesideItsType;
     const without = all.filter((i) => i.place !== 3 || (i.isBesideItsType && i !== part.by));
-    const other = this.find(part.goal, tc, without);
-    if ("failed" in other || other.by.id === part.by.id) return rest;
+    const other = this.find(part.goal, tc, without, inDerive);
+    // A copy of an object is always made, though a part of it may need a choice first.
+    const isCopied = inDerive && tc === "Clone" && !!partsOf(part.goal, tc)?.length;
+    if ("failed" in other) {
+      const fits = without.some((i) => this.fits(part.goal, i.shape, tc));
+      return isCopied && !fits && !isExpected ? [`${part.by.id} not ${APART.id}`, ...rest] : rest;
+    }
+    if (other.by.id === part.by.id) return rest;
+    // Without one for `Money | null`, the one for `Money` is used beside a test for null.
+    const [present] = part.goal.endsWith(" | null") && other.by === APART ? other.needs : [];
+    if (present && !(present.by.id in HOME[tc]))
+      return [`${part.by.id} not ${present.by.id}`, ...rest];
     if (isExpected && !other.isOwn) return rest;
     return [`${part.by.id} not ${other.by.id}`, ...rest];
   }
+}
+
+/** What the derived code does with a value of a field, in the words of `usesIn` (instance-goals.ts). */
+function fieldText(part: Part, tc: Typeclass): string {
+  const { by, needs } = part;
+  // Std's `Eq<string>` takes a `string | null` only where the project doesn't check for null.
+  const goal = part.goal.replace(/^(\w+) \| null$/, "$1");
+  const isStd = by.id in HOME[tc];
+  const elements = (): string[] => needs.map((n) => fieldText(n, tc));
+  const inPlace = APART.id;
+  // The first instance in the code that makes the copy.
+  if (tc === "Clone") {
+    return by === APART || isStd
+      ? (elements().find((e) => e !== inPlace) ?? inPlace)
+      : instanceText(part, tc);
+  }
+  if (by === APART || (isStd && (PRIMITIVE.test(goal) || isList(goal)))) {
+    const each = elements();
+    if (each.every((e) => e === inPlace)) return inPlace;
+    if (goal.endsWith("[]")) return each[0].startsWith("[") ? each[0] : `eqArray(${each[0]})`;
+    if (!isList(goal)) return each[0];
+    return new Set(each).size === 1 ? `eqArray(${each[0]})` : `[${each.join(", ")}]`;
+  }
+  return instanceText(part, tc);
+}
+
+/** An instance in the derived code, with those that it is made of. */
+function instanceText(part: Part, tc: Typeclass): string {
+  const { by, goal, needs } = part;
+  if (by === APART) {
+    const names = partsOf(goal, tc)!.map(([name]) => name);
+    const uses = needs.map((n) => fieldText(n, tc));
+    if (uses.every((u) => u === APART.id)) return APART.id;
+    if (!names[0]) return `{ ${fieldText(part, tc)} }`;
+    const own = uses.flatMap((u, i) => (u === APART.id ? [] : [`${names[i]}: ${u}`]));
+    return `{ ${own.join(", ")} }`;
+  }
+  const isGeneric = !!ALL_SHAPES[by.shape].params;
+  return isGeneric ? `${by.id}(${needs.map((n) => instanceText(n, tc)).join(", ")})` : by.id;
 }
 
 const textOf = ({ by, needs }: Part, isGeneric: (shape: string) => boolean): string =>
@@ -532,7 +683,8 @@ const TYPES = [
   ...Object.keys(INTERFACES).map((n) => n.replace(/<.*/, "")),
   ...[...OTHERS.matchAll(/export (?:type|enum) (\w+)/g)].map((m) => m[1]),
 ];
-const HEAD = `import type { Eq, Clone } from "@typesugar/std";\nimport { ${TYPES.join(", ")} } from "./types.js";\n`;
+const CLASS_NAMES = TYPECLASSES.filter((tc) => !DERIVES.includes(tc)).join(", ");
+const HEAD = `import type { Eq, Clone } from "@typesugar/std";\nimport type { ${CLASS_NAMES} } from "./classes.js";\nimport { ${TYPES.join(", ")} } from "./types.js";\n`;
 const exported = (text: string): string => text.replace(/(\*\/ )?(declare )/, "$1export $2");
 /** What a module needs to name the types of an instance. */
 const headFor = (text: string): string =>
@@ -547,7 +699,10 @@ export const PLACEMENTS: Record<string, Placement> = {
   below: { place: 1, write: (i) => ({ below: i.tagged }) },
   named: {
     place: 2,
-    write: (i) => ({ modules: held(i), imports: `import { ${i.id} } from "./${i.id}.js";` }),
+    write: (i) => ({
+      modules: held(i),
+      imports: `import { ${i.id} } from "./${i.id}.js";`,
+    }),
   },
   renamed: {
     place: 2,
@@ -567,12 +722,18 @@ export const PLACEMENTS: Record<string, Placement> = {
   },
   typeOnly: {
     place: 2,
-    write: (i) => ({ modules: held(i), imports: `import type { ${i.id} } from "./${i.id}.js";` }),
+    write: (i) => ({
+      modules: held(i),
+      imports: `import type { ${i.id} } from "./${i.id}.js";`,
+    }),
   },
   reexportedByName: {
     place: 2,
     write: (i) => ({
-      modules: { ...held(i), [`barrel_${i.id}.ts`]: `export * from "./${i.id}.js";\n` },
+      modules: {
+        ...held(i),
+        [`barrel_${i.id}.ts`]: `export * from "./${i.id}.js";\n`,
+      },
       imports: `import { ${i.id} } from "./barrel_${i.id}.js";`,
     }),
   },
@@ -590,7 +751,10 @@ export const PLACEMENTS: Record<string, Placement> = {
   },
   beside: {
     place: 3,
-    write: (i) => ({ modules: held(i), imports: `import { helper_${i.id} } from "./${i.id}.js";` }),
+    write: (i) => ({
+      modules: held(i),
+      imports: `import { helper_${i.id} } from "./${i.id}.js";`,
+    }),
   },
   besideType: {
     place: 3,
@@ -601,9 +765,15 @@ export const PLACEMENTS: Record<string, Placement> = {
   },
   namespace: {
     place: 3,
-    write: (i) => ({ modules: held(i), imports: `import * as ns_${i.id} from "./${i.id}.js";` }),
+    write: (i) => ({
+      modules: held(i),
+      imports: `import * as ns_${i.id} from "./${i.id}.js";`,
+    }),
   },
-  sideEffect: { place: 3, write: (i) => ({ modules: held(i), imports: `import "./${i.id}.js";` }) },
+  sideEffect: {
+    place: 3,
+    write: (i) => ({ modules: held(i), imports: `import "./${i.id}.js";` }),
+  },
   reexported: {
     place: 3,
     write: (i) => ({
@@ -639,7 +809,9 @@ export const PLACEMENTS: Record<string, Placement> = {
   untagged: { write: (i) => ({ above: i.untagged }) },
   untaggedByName: {
     write: (i) => ({
-      modules: { [`${i.id}.ts`]: `${headFor(i.untagged)}${exported(i.untagged)}\n` },
+      modules: {
+        [`${i.id}.ts`]: `${headFor(i.untagged)}${exported(i.untagged)}\n`,
+      },
       imports: `import { ${i.id} } from "./${i.id}.js";`,
     }),
   },
@@ -648,9 +820,18 @@ export const PLACEMENTS: Record<string, Placement> = {
 export interface Case {
   readonly goal: string;
   readonly typeclass: Typeclass;
-  readonly instances: readonly { readonly shape: string; readonly placement: string }[];
+  readonly instances: readonly {
+    readonly shape: string;
+    readonly placement: string;
+    /** For a `Conv` to something else than what is asked for. */
+    readonly toOther?: boolean;
+  }[];
   /** An instance of the typeclass's package that the file imports by name. */
   readonly named?: string;
+  /** The type is asked for by an alias of the typeclass, or without what is the default. */
+  readonly isAliased?: boolean;
+  /** The file has only a constant for the goal, which asks for the instance itself. */
+  readonly isDeclared?: boolean;
 }
 
 /** A generator of numbers that gives the same ones for the same seed (mulberry32). */
@@ -671,22 +852,27 @@ export function casesFor(judge: Judge, count: number, seed: number): Case[] {
   const concerned = new Map<string, readonly string[]>();
   return Array.from({ length: count }, () => {
     const goal = pick(GOALS);
-    const typeclass = pick(TYPECLASSES);
+    const typeclass = pick(next(4) > 0 ? TYPECLASSES.slice(0, 2) : TYPECLASSES.slice(2));
     const key = `${typeclass}<${goal}>`;
-    const shapes =
-      concerned.get(key) ?? Object.keys(SHAPES).filter((s) => judge.concerns(goal, s, typeclass));
+    const isWhole = (shape: string): boolean => typeclass !== "Conv" || !SHAPES[shape].params;
+    const all = Object.keys(SHAPES).filter(isWhole);
+    const shapes = concerned.get(key) ?? all.filter((s) => judge.concerns(goal, s, typeclass));
     concerned.set(key, shapes);
     const own = Object.keys(HOME[typeclass]).filter((s) => judge.concerns(goal, s, typeclass));
     // One in four may have nothing to do with the goal, to see that it isn't used.
-    const instances = Array.from({ length: 1 + next(3) }, () => ({
-      shape: pick(shapes.length > 0 && next(4) > 0 ? shapes : Object.keys(SHAPES)),
+    const instances = Array.from({ length: 1 + next(3) }, (_, i) => ({
+      shape: pick(shapes.length > 0 && next(4) > 0 ? shapes : all),
       placement: pick(Object.keys(PLACEMENTS)),
+      // No order is said for those of two types, so there is at most one to find.
+      toOther: typeclass === "Conv" && (i > 0 || next(3) === 0),
     }));
     return {
       goal,
       typeclass,
       instances,
       named: own.length > 0 && next(8) === 0 ? pick(own) : undefined,
+      isDeclared: next(4) === 0,
+      isAliased: next(4) === 0,
     };
   });
 }
@@ -704,17 +890,19 @@ export interface Disagreement {
 export function disagreements(judge: Judge, cases: readonly Case[]): Disagreement[] {
   const files: Files = {
     "types.ts": typeModule(false),
+    "classes.ts": CLASSES,
     "till.ts": `import type { Eq, Clone } from "@typesugar/std";\n${DERIVED}\n`,
     "purse.ts": PURSE,
   };
   for (const tc of TYPECLASSES) {
     for (const [name, declared] of Object.entries(BESIDE)) {
       files[`${name}.ts`] =
-        (files[`${name}.ts`] ?? `import type { Eq, Clone } from "@typesugar/std";\n${declared}\n`) +
-        `/** @impl */ export declare const ${name}_${tc}: ${tc}<${HEAD_OF[name]}>;\n`;
+        (files[`${name}.ts`] ?? `${HEAD}${declared}\n`) +
+        `/** @impl */ export declare const ${name}_${tc}: ${applied(tc, HEAD_OF[name])};\n`;
     }
   }
-  const expected = new Map<string, Record<"summoned" | "implied", string>>();
+  type Use = "summoned" | "implied" | "inferred" | "Derived" | "Optional";
+  const expected = new Map<string, Partial<Record<Use, string>>>();
   cases.forEach((c, n) => {
     const main = `case${n}.ts`;
     const { text, modules, placed } = programOf(c, n);
@@ -723,11 +911,25 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
     const summoned = verdictOf(judge, c, placed);
     // A call infers `"a"` for `show("a")`, so `implicit()` asks again for `string` if nothing is for `"a"`.
     const base = LITERALS[c.goal];
-    const implied =
-      base && summoned === `no ${c.typeclass}<${c.goal}>`
-        ? verdictOf(judge, { ...c, goal: base }, placed).replace(`<${base}>`, `<${c.goal}>`)
+    const inferred =
+      base && summoned === `no ${applied(c.typeclass, c.goal)}`
+        ? verdictOf(judge, { ...c, goal: base }, placed).replace(
+            applied(c.typeclass, base),
+            applied(c.typeclass, c.goal)
+          )
         : summoned;
-    expected.set(main, { summoned, implied });
+    const derived = DERIVES.includes(c.typeclass)
+      ? {
+          Derived: derivedVerdictOf(judge, c, placed),
+          Optional: derivedVerdictOf(judge, c, placed),
+        }
+      : {};
+    expected.set(main, {
+      summoned,
+      ...(c.isDeclared
+        ? {}
+        : { implied: summoned, ...(isInferred(c) ? { inferred } : {}), ...derived }),
+    });
   });
   const mains = [...expected.keys()];
   // The file that derives `Till` comes first for half of the cases, and last for the others.
@@ -737,43 +939,67 @@ export function disagreements(judge: Judge, cases: readonly Case[]): Disagreemen
   return mains.flatMap((main, n) => {
     const verdicts = expected.get(main)!;
     const output = outputOf(t.code[main]);
+    const usesOf = usesIn(t.code[main]);
     const one = { located: t.located[main], source: files[main].split("\n") };
-    return (["summoned", "implied"] as const).flatMap((use) => {
-      const { failed, more, raw } = saidOf(one, use);
+    return (Object.keys(verdicts) as Use[]).flatMap((use) => {
+      const isDerived = use === "Derived" || use === "Optional";
+      const { failed, more, raw } = saidOf(one, use, isDerived ? "interface" : "const");
       const { goal, typeclass } = cases[n];
-      const made = output.get(use) ?? "nothing";
-      // Deriving a copy, with TS9009, is what a use does when it finds no instance.
-      const found = failed ?? (made.startsWith("({") ? `no ${typeclass}<${goal}>` : made);
-      const said = plain([found, ...more.sort()].join(" | "));
+      if (isDerived && NOT_JUDGED.test(goal)) return [];
+      const made = isDerived
+        ? usesOf(use, typeclass, ["f"]).replace(/^f: /, "")
+        : (output.get(use) ?? "nothing");
+      // Deriving a copy, with TS9009, is what a use does when it finds no instance. What it says is of the copy.
+      const isCopy = made.startsWith("({");
+      const found = failed ?? (isCopy ? `no ${applied(typeclass, goal)}` : made);
+      const said = plain([found, ...(isCopy ? [] : more.sort())].join(" | "));
       // Without `strictNullChecks` TypeScript prints `string` for `string | null`.
-      const engine = judge.options.strict
-        ? said
-        : said.replace(`<${goal.replace(" | null", "")}>`, `<${goal}>`);
-      return engine === verdicts[use]
+      const text = (t: string): string =>
+        judge.options.strict ? t : t.replace(/<(.*) \| null(?=[>,])/, "<$1");
+      const engine = text(said);
+      const judged = text(verdicts[use]!);
+      return engine === judged
         ? []
-        : [{ case: cases[n], use, judge: verdicts[use], engine, file: files[main], said: raw }];
+        : [
+            {
+              case: cases[n],
+              use,
+              judge: judged,
+              engine,
+              file: files[main],
+              said: raw,
+            },
+          ];
     });
   });
 }
 
 /** The engine's words, in the judge's. */
 function plain(answer: string): string {
-  return answer
-    .replace(/ns_\w+?\.(?=\w)/g, "")
-    .replace(/(\w)_as\b/g, "$1")
-    .replace(/__(\w+?)_ts\d+__/g, "$1")
-    .replace(/; }/g, " }")
-    .replace(
-      /^TS9052 (.*?) (?:both|all) fit: /,
-      (_, all: string) =>
-        `${all
-          .split(/, | and /)
-          .sort()
-          .join(" and ")} both fit `
-    )
-    .replace(/TS9053 (\S+) is used, not (\S+)/g, "$1 not $2")
-    .replace(/^no instance: .*?(?:needs )?(\w+<(?:(?! needs ).)*>)(?= \||$)/, "no $1")
-    .replace(/ \| no @impl on \S+/g, "");
+  return (
+    answer
+      .replace(/ns_\w+?\.(?=\w)/g, "")
+      // What a call was given: `take(null! as Money, forMoney)`.
+      .replace(/^take\(null! as .*, ([\w.]+)\)/, "$1")
+      .replace(/(\w)_as\b/g, "$1")
+      .replace(/__(\w+?)_ts\d+__/g, "$1")
+      .replace(/; }/g, " }")
+      .replace(
+        /^TS9052 (.*?) (?:both|all) fit: /,
+        (_, all: string) =>
+          `${all
+            .split(/, | and /)
+            .sort()
+            .join(" and ")} both fit `
+      )
+      .replace(
+        /not (?:element by element|===|the derive itself|one that the derive writes)/g,
+        "not in place"
+      )
+      .replace(/TS9053 (\S+) is used, not (in place|\S+)/g, "$1 not $2")
+      .replace(/^no instance: .*?(?:needs )?(\w+<(?:(?! needs ).)*>)(?= \||$)/, "no $1")
+      .replace(/ \| no @impl on \S+/g, "")
+  );
 }
 
 function verdictOf(judge: Judge, { goal, typeclass: tc }: Case, placed: readonly Placed[]): string {
@@ -787,9 +1013,21 @@ function verdictOf(judge: Judge, { goal, typeclass: tc }: Case, placed: readonly
   ].join(" | ");
 }
 
+function derivedVerdictOf(
+  judge: Judge,
+  { goal, typeclass: tc }: Case,
+  placed: readonly Placed[]
+): string {
+  const found = judge.find(goal, tc, placed, true);
+  if ("failed" in found) return found.failed;
+  const surprises = new Set(judge.surprises(found, tc, placed, true));
+  return [fieldText(found, tc), ...[...surprises].sort()].join(" | ");
+}
+
 /** The files of a case, and where its instances are. */
 function programOf(c: Case, n: number) {
   const { goal, typeclass: tc, named } = c;
+  const derives = DERIVES.includes(tc) && !c.isDeclared;
   const modules: Files = {};
   const imports: string[] = [];
   const [above, below]: string[][] = [[], []];
@@ -802,15 +1040,23 @@ function programOf(c: Case, n: number) {
   for (const [name, type] of Object.entries(HEAD_OF)) {
     if (!goal.includes(type)) continue;
     imports.push(`import type { ${type} } from "./${name}.js";`);
-    placed.push({ id: `${name}_${tc}`, shape: name, place: 3, isBesideItsType: true });
+    placed.push({
+      id: `${name}_${tc}`,
+      shape: name,
+      place: 3,
+      isBesideItsType: true,
+    });
   }
   if (/\bTill\b/.test(goal)) imports.push(`import type { Till } from "./till.js";`);
   if (goal === "Purse") imports.push(`import type { Purse } from "./purse.js";`);
   // Another `Purse` file also names `Till`, if an instance is written for it.
-  const namesTill = c.instances.some((i) => /\bTill\b/.test(SHAPES[i.shape].head));
+  const namesTill = c.instances.some(
+    (i) =>
+      /\bTill\b/.test(SHAPES[i.shape].head) && ["above", "below", "untagged"].includes(i.placement)
+  );
   if (goal === "Purse" && namesTill) imports.push(`import type { Till } from "./till.js";`);
   for (const [name, place] of Object.entries(COMPANIONS)) {
-    if (!goal.includes(name)) continue;
+    if (!goal.includes(name) || !DERIVES.includes(tc)) continue;
     const type = name === "Purse" ? "Till" : name;
     placed.push({
       id: `${type}.${tc}`,
@@ -818,39 +1064,61 @@ function programOf(c: Case, n: number) {
       place: name === "Purse" && namesTill ? 2 : place,
     });
   }
-  c.instances.forEach(({ shape, placement }, i) => {
+  c.instances.forEach(({ shape, placement, toOther }, i) => {
     const id = `${shape}_${n}_${i}`;
-    const { place, write } = PLACEMENTS[placement];
-    const untagged = declarationOf(SHAPES[shape], tc, id);
-    const isLong = (n + i) % 3 === 0;
     const of = SHAPES[shape].head;
-    const tag = isLong && !of.includes("any") ? `/** @impl ${tc}<${of}> */ ` : "/** @impl */ ";
+    const to = toOther ? "boolean" : "number";
+    const { place, write } = PLACEMENTS[placement];
+    const untagged = declarationOf(SHAPES[shape], tc, id, to);
+    const isLong = (n + i) % 3 === 0;
+    const tag =
+      isLong && !of.includes("any") ? `/** @impl ${applied(tc, of, to)} */ ` : "/** @impl */ ";
     const made = write({ id, tagged: tag + untagged, untagged });
     Object.assign(modules, made.modules);
     if (made.imports) imports.push(made.imports);
     if (made.above) above.push(made.above);
     if (made.below) below.push(made.below);
-    if (place) placed.push({ id, shape, place });
+    if (place && !toOther) placed.push({ id, shape, place });
   });
-  const asked = `function asked(instance: ${tc}<${goal}> = implicit()): ${tc}<${goal}> { return instance; }`;
+  // `Flipped<number, Money>` and `Conv<Money>` for a `Conv<Money, number>`.
+  const type = !c.isAliased
+    ? applied(tc, goal)
+    : tc !== "Conv"
+      ? "Applied<boolean>"
+      : n % 2 > 0
+        ? `Flipped<number, ${goal}>`
+        : `Conv<${goal}>`;
+  const alias = type.startsWith("Flipped")
+    ? "type Flipped<B, A> = Conv<A, B>;"
+    : `type Applied<A> = ${applied(tc, goal)};`;
+  const asked = `function asked(instance: ${type} = implicit()): ${type} { return instance; }`;
+  const take = `function take<A>(value: A, instance: ${applied(tc, "A")} = implicit()) { return instance; }`;
   const text = [
-    `import { implicit, summon } from "typesugar";`,
+    `import { derive, implicit, summon } from "typesugar";`,
     HEAD.trimEnd(),
+    ...(c.isAliased ? [alias] : []),
     ...imports,
     ...(goal.includes("Shelf") ? [SHELF] : []),
     ...above,
-    asked,
-    `export const summoned = summon<${tc}<${goal}>>();`,
-    `export const implied = asked();`,
+    ...(c.isDeclared
+      ? [`/** @impl */ export const summoned: ${type} = summon<${type}>();`]
+      : [asked, `export const summoned = summon<${type}>();`, `export const implied = asked();`]),
+    ...(isInferred(c) ? [take, `export const inferred = take(null! as ${goal});`] : []),
+    ...(derives
+      ? [
+          `/** @derive(${tc}) */ interface Derived { f: ${goal} }`,
+          `/** @derive(${tc}) */ interface Optional { f?: ${goal} }`,
+        ]
+      : []),
     ...below,
   ].join("\n");
   return { text, modules, placed };
 }
 
 /** `declare function makeSet_1_0<A>(a0: Eq<A>): Eq<Set<A>>;` */
-function declarationOf(shape: Shape, tc: Typeclass, id: string): string {
+function declarationOf(shape: Shape, tc: Typeclass, id: string, to: string): string {
   const { head, params } = shape;
-  if (!params) return `declare const ${id}: ${tc}<${head}>;`;
+  if (!params) return `declare const ${id}: ${applied(tc, head, to)};`;
   const takes = (shape.needs ?? names(shape)).map((p, i) => `a${i}: ${tc}<${p}>`);
   return `declare function ${id}<${params.join(", ")}>(${takes.join(", ")}): ${tc}<${head}>;`;
 }

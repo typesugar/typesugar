@@ -351,24 +351,24 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
   );
 
   it(
-    "imports an instance a package ships, for a Date under @derive(Eq) (TS9106)",
+    "imports an instance that a package ships, where the file doesn't import the package (TS9001)",
     async () => {
       const dir = makeProject({
         "src/main.ts":
-          `${GUARD}import type { Eq } from "typesugar";\nimport { summon } from "typesugar";\n\n` +
-          `/** @derive(Eq) */\nexport interface Event { name: string; at: Date; seen?: Date[] }\n\n` +
-          `const a: Event = { name: "a", at: new Date(5), seen: [new Date(6)] };\n` +
-          `const b: Event = { name: "a", at: new Date(5), seen: [new Date(6)] };\n` +
-          `console.log(summon<Eq<Event>>().equals(a, b));\n`,
+          `${GUARD}import { summon } from "typesugar";\nimport type { Numeric } from "@typesugar/std";\n` +
+          `import { z } from "./z.js";\n\n` +
+          `console.log(JSON.stringify(summon<Numeric<typeof z>>().add(z, z)));\n`,
+        "src/z.ts": `${GUARD}import { complex } from "@typesugar/math";\nexport const z = complex(1, 2);\n`,
       });
       const failed = (await cliJson(dir, "check")).document.diagnostics.find(
-        (d) => d.code === "TS9106"
+        (d) => d.code === "TS9001"
       )!;
-      expect(spanText(dir, failed)).toBe("Event");
-      expect(failed.help).toContain(`import { eqDate } from "@typesugar/std"`);
+      expect(failed.help).toContain(`import { numericComplex } from "@typesugar/math"`);
       const { output } = await fixAndRun(dir, "src/main.ts");
-      expect(output).toBe("true\n");
-      expect(read(dir, "src/main.ts")).toContain(`import { eqDate } from "@typesugar/std";`);
+      expect(output).toBe(`{"re":2,"im":4}\n`);
+      expect(read(dir, "src/main.ts")).toContain(
+        `import { numericComplex } from "@typesugar/math";`
+      );
     },
     TIMEOUT
   );

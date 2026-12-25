@@ -894,19 +894,18 @@ describe("built-in Clone derivation", () => {
     expect(g.geometries[0].coordinates).toEqual([1, 2]);
   });
 
-  it("any, unknown and function fields are copied by reference", () => {
+  it("any and unknown fields are copied by reference", () => {
     const { clone, text, warnings } = deriveClone(
-      `export interface Bag { data: any; meta: unknown; fn: () => number; list: any[] }`,
+      `export interface Bag { data: any; meta: unknown; list: any[] }`,
       "Bag"
     );
     expect(text).toBe("({ clone: (a: Bag): Bag => ({ ...a, list: a.list.slice() }) })");
     expect(warnings.filter((w) => w.includes("derived Clone"))).toEqual([]);
     const data = { deep: [1] };
-    const bag = { data, meta: data, fn: () => 1, list: [data] };
+    const bag = { data, meta: data, list: [data] };
     const c = clone(bag);
     expect(c.data).toBe(data);
     expect(c.meta).toBe(data);
-    expect(c.fn).toBe(bag.fn);
     expect(c.list).not.toBe(bag.list);
     expect(c.list[0]).toBe(data);
   });

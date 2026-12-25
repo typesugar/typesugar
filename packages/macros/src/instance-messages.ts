@@ -5,8 +5,9 @@
  */
 
 import * as ts from "typescript";
-import type { DiagnosticFix, FixEdit, MacroContext } from "@typesugar/core";
+import type { DiagnosticFix, FixEdit, MacroContext, ResolutionAttempt } from "@typesugar/core";
 import {
+  formatResolutionTrace,
   importEdit,
   packageNameOfSourceFile,
   packageVersionOfSourceFile,
@@ -17,25 +18,26 @@ import {
 } from "@typesugar/core";
 import { freeInstanceName } from "./derived-in-place.js";
 import type { InstanceType } from "./generic-instance.js";
+import { missingInstancesFix, ownedDeclaration, type TryDerive } from "./instance-fixes.js";
 import {
-  missingInstancesFix,
-  ownedDeclaration,
-  type DeriveForFix,
-  type TryDerive,
-} from "./instance-fixes.js";
-import {
+  isTakenApart,
   broughtIn,
+  eitherOf,
   foundText,
   isDefaultExport,
   nameOf,
+  newSearch,
   untaggedInstances,
   type BroughtIn,
   type Failure,
+  type Without,
   type Found,
   type PlacedInstance,
   type Step,
 } from "./instance-lookup.js";
-import type { TypeclassRef } from "./typeclass-identity.js";
+import type { DerivationResult } from "./auto-derive.js";
+import type { FieldFailure } from "./field-instances.js";
+import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 /** `Eq<Set<Money>>`. */
 export function soughtText(ctx: MacroContext, { typeclass, type }: InstanceType): string {
@@ -79,11 +81,11 @@ export function listed(all: readonly string[]): string {
 }
 
 /** `eqSet, which needs Eq<Money>`: the way to what is missing. */
-function stepNotes(ctx: MacroContext, steps: readonly Step[]): string[] {
-  return steps.map(
-    ({ sought, by, needs }) =>
-      `${soughtText(ctx, sought)} uses ${nameOf(by)}, which needs ${soughtText(ctx, needs)}`
-  );
+export function stepNotes(ctx: MacroContext, steps: readonly Step[]): string[] {
+  return steps.map(({ sought, by, needs }) => {
+    const how = by ? `uses ${nameOf(by)}, which needs` : "needs";
+    return `${soughtText(ctx, sought)} ${how} ${soughtText(ctx, needs)}`;
+  });
 }
 
 // ============================================================================
@@ -178,30 +180,45 @@ function importByName(
   };
 }
 
-/** TS9053, for `summon` and `implicit()`: once for each instance that `found` is made of. */
-export function reportBroughtInParts(ctx: MacroContext, at: ts.Node, found: Found): void {
+/**
+ * TS9053, for `summon` and `implicit()`: once for each instance that `found` is made of. `left`
+ * is what the lookup left out.
+ */
+export function reportBroughtInParts(
+  ctx: MacroContext,
+  at: ts.Node,
+  found: Found,
+  left?: Without
+): void {
   const reported = new Set<PlacedInstance["identity"]>();
-  for (const part of broughtIn(ctx, found)) {
+  const searchWithout = (without: Without) => newSearch({ without: eitherOf(left, without) });
+  for (const part of broughtIn(ctx, found, searchWithout)) {
     const { identity } = part.found.instance;
     if (!reported.has(identity)) reportBroughtInPart(ctx, at, part);
     reported.add(identity);
   }
 }
 
-function reportBroughtInPart(
+export function reportBroughtInPart(
   ctx: MacroContext,
   at: ts.Node,
-  { found, instead, parent }: BroughtIn
+  { found, instead, parent }: BroughtIn,
+  notes: readonly string[] = []
 ): void {
-  const { instance, sought, fit } = found;
+  const { instance, sought } = found;
   const what = soughtText(ctx, sought);
   const type = ctx.typeChecker.typeToString(sought.type);
-  const other = foundText(instead);
-  const isBetter = isBetterMatch(found, instead);
+  const isApart = isTakenApart(instead);
+  const other = isApart ? "one that the derive writes" : foundText(instead);
+  const isBetter = isApart || isBetterMatch(found, instead);
   const { help, fix } = keepBroughtIn(ctx, instance, nameOf(instance));
   // As near as it can be by an import, and no better a match: then its name is enough.
-  const isEnough = !isBetter && instead.instance.place > 2 && !instead.instance.resolved.generic;
-  ctx
+  const isEnough =
+    !isBetter && !isApart && instead.instance.place > 2 && !instead.instance.resolved.generic;
+  const toUseOther = isEnough
+    ? `To use ${other}, import it by name`
+    : `To use ${other}, declare: ${declarationOf(ctx, sought.typeclass, type, other)}`;
+  const builder = ctx
     .diagnostic(TS9053)
     .at(at)
     .withArgs({
@@ -210,25 +227,30 @@ function reportBroughtInPart(
       instance: nameOf(instance),
       module: placeOf(instance),
       instead: other,
-    })
+    });
+  for (const note of notes) builder.note(note);
+  builder
     .note(
       isBetter
-        ? `${nameOf(instance)} is for ${fit === 3 && !instance.resolved.generic ? "exactly " : ""}` +
-            `${ctx.typeChecker.typeToString(instance.resolved.forType)}. The best match wins, however it was imported`
-        : `It is as good a match as ${nameOf(instead.instance)}, and nearer`
+        ? betterMatchNote(ctx, found)
+        : `It is as good a match as ${isApart ? other : nameOf(instead.instance)}, and nearer`
     )
-    .help(
-      help,
-      isEnough
-        ? `To use ${other}, import it by name`
-        : `To use ${other}, declare: ${declarationOf(ctx, sought.typeclass, type, other)}`
-    )
+    .help(help, ...(isApart ? [] : [toUseOther]))
     .fix(fix)
     .emit();
 }
 
+/** Why `found` won, where the match decided. */
+export function betterMatchNote({ typeChecker }: MacroContext, { instance, fit }: Found): string {
+  const { generic, forType } = instance.resolved;
+  return (
+    `${nameOf(instance)} is for ${fit === 3 && !generic ? "exactly " : ""}` +
+    `${typeChecker.typeToString(forType)}. The best match wins, however it was imported`
+  );
+}
+
 /** Did the match decide between them, and not the distance? */
-function isBetterMatch(found: Found, instead: Found): boolean {
+export function isBetterMatch(found: Found, instead: Found): boolean {
   const { instance: a } = found;
   const { instance: b } = instead;
   return found.fit > instead.fit || (a.place >= b.place && a.place !== 4) || !!b.resolved.generic;
@@ -246,13 +268,18 @@ export interface FailureText {
 }
 
 /** Why there is no instance, for TS9001: the way to what failed, and that. */
-export function failureText(ctx: MacroContext, failure: Failure): FailureText {
+export function failureText(
+  ctx: MacroContext,
+  failure: Failure,
+  /** The instance is for a field: what lacks only a tag is said once, for all fields. */
+  isField = false
+): FailureText {
   const { sought, steps } = failure;
   const what = soughtText(ctx, sought);
   const notes = stepNotes(ctx, steps);
   switch (failure.why) {
     case "missing":
-      if (steps.length > 0) notes.push(`${what} — no instance in scope`);
+      if (steps.length > 0 || isField) notes.push(`${what} — no instance in scope`);
       break;
     case "loop":
       return {
@@ -292,6 +319,7 @@ export function failureText(ctx: MacroContext, failure: Failure): FailureText {
     case "ambiguous":
       break;
   }
+  if (isField) return { notes };
   const untagged = untaggedText(ctx, sought);
   return { notes: [...notes, ...untagged.notes], help: untagged.help };
 }
@@ -332,15 +360,80 @@ export function fieldsRemedy(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
-  derive: DeriveForFix | undefined
+  derive: (typeclass: TypeclassRef) => TryDerive | undefined,
+  failures: readonly FieldFailure[] = []
 ): FailureText & { readonly fix?: DiagnosticFix } {
+  // A generic instance can need one of another typeclass.
+  const other = failures.find(({ failure: f }) => !sameTypeclassRef(f.sought.typeclass, typeclass));
+  if (other) {
+    const { sought } = other.failure;
+    return fieldsRemedy(ctx, sought.typeclass, [sought.type], derive);
+  }
+  const ends = fieldFailuresText(
+    ctx,
+    failures.filter(({ failure }) => failure.why !== "missing")
+  );
+  if (ends.help) return { notes: [], help: ends.help };
   const texts = types.map((type) => (type ? untaggedText(ctx, { typeclass, type }) : undefined));
   const notes = [...new Set(texts.flatMap((t) => t?.notes ?? []))];
   const helps = [...new Set(texts.flatMap((t) => t?.help ?? []))];
   const rest = types.filter((_, i) => !texts[i]?.help);
-  const { help, fix } = missingInstancesFix(ctx, typeclass, rest, derive);
+  const tryDerive = derive(typeclass);
+  const { help = declareHelp(ctx, typeclass, rest, tryDerive), fix } = missingInstancesFix(
+    ctx,
+    typeclass,
+    rest,
+    tryDerive
+  );
   if (helps.length === 0) return { notes, help, fix };
   return { notes, help: [...helps, ...(help ? [help] : [])].join("\n    ") };
+}
+
+/** What a derivation says of the fields that have no instance: for each, the way to what is missing. */
+export function fieldFailuresText(
+  ctx: MacroContext,
+  failures: readonly FieldFailure[]
+): FailureText {
+  const texts = failures.map(({ field, failure }) => {
+    const { notes, help } = failureText(ctx, failure, true);
+    const [first, ...rest] = notes;
+    return { notes: [`field \`${field}\`: ${first}`, ...rest.map((n) => `  ${n}`)], help };
+  });
+  const helps = [...new Set(texts.flatMap((t) => t.help ?? []))];
+  return { notes: texts.flatMap((t) => t.notes), help: helps.join("\n    ") || undefined };
+}
+
+/**
+ * Why a derivation failed: for each field without an instance, the way to what
+ * is missing, or else the whole trace.
+ */
+export function derivationNotes(
+  ctx: MacroContext,
+  { failures = [], failedFieldTypes = [], trace }: DerivationResult,
+  sought: string,
+  attempts: ResolutionAttempt[] = trace
+): string[] {
+  if (failures.length === 0 || failures.length < failedFieldTypes.length) {
+    return formatResolutionTrace({ sought, attempts, finalResult: "failed" });
+  }
+  // Those that were found for a type that is only close to a field's.
+  const near = trace.filter((a) => a.step === "explicit-instance").flatMap((a) => a.reason ?? []);
+  return [...fieldFailuresText(ctx, failures).notes, ...near];
+}
+
+/** What to add for each of `types`. */
+function declareHelp(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  types: readonly (ts.Type | undefined)[],
+  tryDerive: TryDerive | undefined
+): string | undefined {
+  const lines = types.flatMap((type) =>
+    type && !(type.flags & ts.TypeFlags.TypeParameter)
+      ? deriveHelp(ctx, { typeclass, type }, tryDerive)
+      : []
+  );
+  return lines.length > 0 ? [...new Set(lines)].join("\n    ") : undefined;
 }
 
 const article = (word: string): string => (/^[AEIOU]/.test(word) ? "an" : "a");
@@ -375,9 +468,9 @@ function oldPackageOf(
 export function reportFailure(
   ctx: MacroContext,
   at: ts.Node,
-  asked: InstanceType,
+  asked: InstanceType & { readonly rest?: readonly (ts.Type | undefined)[] },
   failure: Failure,
-  derive: (typeclass: TypeclassRef) => DeriveForFix | undefined,
+  derive: (typeclass: TypeclassRef) => TryDerive | undefined,
   notes: readonly string[] = []
 ): void {
   const { sought, steps } = failure;
@@ -398,11 +491,13 @@ export function reportFailure(
     .at(at)
     .withArgs({
       typeclass: asked.typeclass.name,
-      type: ctx.typeChecker.typeToString(asked.type),
+      type: [asked.type, ...(asked.rest ?? [])]
+        .map((t) => (t ? ctx.typeChecker.typeToString(t) : "unknown"))
+        .join(", "),
     });
   for (const note of [...text.notes, ...notes]) builder.note(note);
   builder
-    .help(text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass)?.tryDerive))
+    .help(text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass)))
     .fix(remedy.fix)
     .emit();
 }
@@ -418,7 +513,7 @@ function deriveHelp(
   const declaration = ownedDeclaration(ctx, type);
   // An empty list: nothing is missing, and it still can't be derived.
   if (declaration?.name && tryDerive && tryDerive(type, declaration)?.length !== 0) {
-    return `Add /** @derive(${typeclass.name}) */ to ${text} (${lineOf(declaration.name)})`;
+    return `Add \`/** @derive(${typeclass.name}) */\` to ${text} (${lineOf(declaration.name)})`;
   }
   const what = soughtText(ctx, sought);
   const name = freeInstanceName(ctx, typeclass.name, text);

@@ -205,12 +205,12 @@ function factorial(n: number): number {
     ]);
     expect(messages).toHaveLength(1);
     expect(messages[0]).toContain("[TS9106] Cannot derive Eq for 'UserProfile'");
-    expect(messages[0]).toContain("unknown lacks Eq");
+    expect(messages[0]).toContain("field `metadata`: Eq<unknown> — no instance in scope");
   });
 
   // Needs transformer-core's @derive loop (macro-helpers.ts) to call
   // reportGenericDeriveFailure instead of ctx.reportError.
-  it("a failed generic derivation reports TS9106 with the resolution trace", () => {
+  it("a failed generic derivation reports TS9106 with the way to what is missing", () => {
     const r = transformAndRun(`import type { Eq } from "typesugar";
 /** @derive(Eq) */
 interface UserProfile {
@@ -221,7 +221,7 @@ interface UserProfile {
     const msg = r.errors.join("\n");
     expect(msg).toContain("TS9106");
     expect(msg).toContain("Cannot derive Eq for 'UserProfile'");
-    expect(msg).toContain("unknown lacks Eq");
+    expect(msg).toContain("field `metadata`: Eq<unknown> — no instance in scope");
     expect(msg).not.toContain("TS9999");
   });
 });

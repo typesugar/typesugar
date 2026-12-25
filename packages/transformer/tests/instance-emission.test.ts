@@ -1,0 +1,277 @@
+/**
+ * What is written for a generic instance (PEP-073, "What is emitted"): a variable that the first
+ * use fills, where it is declared, and that files which import each other can load from each end.
+ * The programs run as ES modules in Node: a value that isn't ready throws there, as in CommonJS
+ * it doesn't.
+ */
+import { afterAll, describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import * as ts from "typescript";
+import { transformAll, typecheck, type Files } from "./external-types-harness.js";
+
+const nodeModules = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../../../node_modules"
+);
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-emission-")));
+fs.symlinkSync(nodeModules, path.join(root, "node_modules"));
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+/** Transforms `files`, which have to be right, and still type-check after it. */
+function expand(files: Files): Files {
+  const t = transformAll(files);
+  for (const file of Object.keys(files)) expect(t.diagnostics[file], file).toEqual([]);
+  expect(typecheck(t.code)).toEqual([]);
+  return t.code;
+}
+
+let runs = 0;
+/** What Node prints for `code`, started at each of `entries`. */
+function printed(code: Files, entries: string[], module = ts.ModuleKind.ES2022): string[] {
+  const dir = path.join(root, String(runs++));
+  fs.mkdirSync(dir);
+  const type = module === ts.ModuleKind.CommonJS ? "commonjs" : "module";
+  fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ type }));
+  for (const [file, text] of Object.entries(code)) {
+    const { outputText } = ts.transpileModule(text, {
+      compilerOptions: { module, target: ts.ScriptTarget.ES2022 },
+    });
+    fs.writeFileSync(path.join(dir, file.replace(/\.ts$/, ".js")), outputText);
+  }
+  return entries.map((entry) =>
+    execFileSync(process.execPath, [entry], { cwd: dir, encoding: "utf8" }).trim()
+  );
+}
+
+/** The lines of `code` that declare what an instance needs. */
+const declared = (code: string): string[] =>
+  code
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^(var|let|function) eq/.test(line));
+
+describe("the variable of a generic instance", () => {
+  it("is filled by its first use, and shared by the uses in a file", () => {
+    const code = expand({
+      "main.ts": `import { summon, type Eq } from "typesugar";
+/** @derive(Eq) */
+export interface Product {
+  name: string;
+  tags: Set<string>;
+  old: Set<string>;
+  stock: Map<string, number>;
+}
+export const tags = summon<Eq<Set<string>>>();
+const a: Product = { name: "a", tags: new Set(["x", "y"]), old: new Set(), stock: new Map([["s", 1]]) };
+const b: Product = { ...a, tags: new Set(["y", "x"]) };
+console.log(Product.Eq.equals(a, b), Product.Eq.equals(a, { ...b, stock: new Map([["s", 2]]) }));
+`,
+    });
+    expect(declared(code["main.ts"])).toEqual([
+      "var eqSet_eqString: Eq<Set<string>> | undefined;",
+      "var eqMap_eqString_eqNumber: Eq<Map<string, number>> | undefined;",
+    ]);
+    expect(code["main.ts"]).toContain(
+      "(eqSet_eqString ??= eqSet(eqString)).equals(a.tags, b.tags)"
+    );
+    expect(code["main.ts"]).toContain("tags = (eqSet_eqString ??= eqSet(eqString))");
+    expect(printed(code, ["main.js"])).toEqual(["true false"]);
+  });
+
+  it("isn't exported, and has another name if the file uses that one", () => {
+    const code = expand({
+      "main.ts": `import type { Eq } from "typesugar";
+export const eqSet_eqString = 1;
+/** @derive(Eq) */
+export interface P { tags: Set<string> }
+console.log(P.Eq.equals({ tags: new Set("a") }, { tags: new Set("a") }), eqSet_eqString);
+`,
+    });
+    const [line, ...others] = declared(code["main.ts"]);
+    expect(others).toEqual([]);
+    expect(line).toMatch(/^var eqSet_eqString\w+: Eq<Set<string>> \| undefined;$/);
+    expect(printed(code, ["main.js"])).toEqual(["true 1"]);
+  });
+
+  it("goes after a directive", () => {
+    const code = expand({
+      "main.ts": `"use client";
+import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface P { tags: Set<string> }
+`,
+    });
+    expect(code["main.ts"].trimStart().startsWith('"use client"')).toBe(true);
+  });
+
+  it("is a let in the block that declares the type", () => {
+    const code = expand({
+      "main.ts": `import { summon, type Eq } from "typesugar";
+function outer(n: number): boolean {
+  if (n > 0) {
+    /** @derive(Eq) */
+    interface Local { n: number }
+    const eq = summon<Eq<Set<Local>>>();
+    return eq.equals(new Set([{ n }]), new Set([{ n: 1 }]));
+  }
+  return summon<Eq<Set<number>>>().equals(new Set([n]), new Set([0]));
+}
+console.log(outer(1), outer(2), outer(0));
+`,
+    });
+    const [first, second, ...others] = declared(code["main.ts"]);
+    expect(others).toEqual([]);
+    expect([first, second].sort()).toEqual([
+      expect.stringMatching(/^let eqSet_\w+: Eq<Set<Local>> \| undefined;$/),
+      "var eqSet_eqNumber: Eq<Set<number>> | undefined;",
+    ]);
+    expect(printed(code, ["main.js"])).toEqual(["true false true"]);
+  });
+
+  it("isn't there for a type of a switch clause without braces", () => {
+    const code = expand({
+      "main.ts": `import { summon, type Eq } from "typesugar";
+function pick(n: number): boolean {
+  switch (n) {
+    case 0:
+      return false;
+    default:
+      /** @derive(Eq) */
+      interface Local { n: number }
+      return summon<Eq<Set<Local>>>().equals(new Set([{ n }]), new Set([{ n: 1 }]));
+  }
+}
+console.log(pick(0), pick(1), pick(2));
+`,
+    });
+    expect(declared(code["main.ts"])).toEqual([]);
+    expect(printed(code, ["main.js"])).toEqual(["false true false"]);
+  });
+});
+
+describe("a type that a derive takes apart in a container", () => {
+  it("gets a function, which the containers of that type share", () => {
+    const code = expand({
+      "main.ts": `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface P {
+  a: Set<string | null>;
+  b: Map<string, string | null>;
+  c: Set<[string, number]>;
+}
+const p = (a: string | null, n: number): P => ({ a: new Set([a]), b: new Map([["k", a]]), c: new Set([["c", n]]) });
+console.log(P.Eq.equals(p(null, 1), p(null, 1)), P.Eq.equals(p(null, 1), p("null", 1)), P.Eq.equals(p("x", 1), p("x", 2)));
+`,
+    });
+    const functions = declared(code["main.ts"]).filter((line) => line.startsWith("function"));
+    expect(functions).toEqual(["function eq_string_or_null(): Eq<string | null> {"]);
+    expect(printed(code, ["main.js"])).toEqual(["true false false"]);
+  });
+});
+
+describe("files that import each other", () => {
+  const PAIR = {
+    "a.ts": `import type { Eq } from "typesugar";
+import { B } from "./b.js";
+/** @derive(Eq) */
+export interface A { n: number; bs: Set<B> }
+`,
+    "b.ts": `import type { Eq } from "typesugar";
+import { A } from "./a.js";
+/** @derive(Eq) */
+export interface B { n: number; as: Set<A> }
+`,
+    ...Object.fromEntries(
+      [
+        ["a", "b"],
+        ["b", "a"],
+      ].map(([first, second]) => [
+        `from-${first}.ts`,
+        `import "./${first}.js";
+import "./${second}.js";
+import { A } from "./a.js";
+import type { B } from "./b.js";
+const a = (n: number, ...bs: B[]): A => ({ n, bs: new Set(bs) });
+const b = (n: number, ...as: A[]): B => ({ n, as: new Set(as) });
+const x = a(1, b(1), b(2, a(3)));
+console.log(A.Eq.equals(x, a(1, b(2, a(3)), b(1))), A.Eq.equals(x, a(1, b(1), b(2, a(4)))));
+`,
+      ])
+    ),
+  };
+
+  it("load from each end", () => {
+    const code = expand(PAIR);
+    const entries = ["from-a.js", "from-b.js"];
+    expect(printed(code, entries)).toEqual(["true false", "true false"]);
+    expect(printed(code, entries, ts.ModuleKind.CommonJS)).toEqual(["true false", "true false"]);
+  });
+
+  it("can get the instance through a file that also exports them", () => {
+    const code = expand({
+      "barrel.ts": `export * from "./model.js";
+export { eqSet, eqString } from "@typesugar/std";
+export type { Eq } from "@typesugar/std";
+`,
+      "model.ts": `import { eqSet, eqString, type Eq } from "./barrel.js";
+/** @derive(Eq) */
+export interface P { tags: Set<string> }
+`,
+      "main.ts": `import { P } from "./barrel.js";
+const p = (...tags: string[]): P => ({ tags: new Set(tags) });
+console.log(P.Eq.equals(p("a", "b"), p("b", "a")), P.Eq.equals(p("a"), p("b")));
+`,
+    });
+    expect(printed(code, ["main.js", "model.js"])).toEqual(["true false", ""]);
+  });
+
+  it("can call a function before its file has run", () => {
+    const code = expand({
+      "tags.ts": `import { summon } from "typesugar";
+import { eqSet, eqString, type Eq } from "@typesugar/std";
+import { isSame } from "./check.js";
+export function sameTags(a: Set<string>, b: Set<string>): boolean {
+  return summon<Eq<Set<string>>>().equals(a, b);
+}
+console.log(isSame, sameTags(new Set(["a"]), new Set(["b"])), !!eqSet(eqString));
+`,
+      "check.ts": `import { sameTags } from "./tags.js";
+export const isSame = sameTags(new Set(["a", "b"]), new Set(["b", "a"]));
+`,
+    });
+    expect(printed(code, ["tags.js"])).toEqual(["true false true"]);
+  });
+
+  // PEP-073, "What is emitted": the one limit. If this changes, so does the text there.
+  it("keep a part that isn't ready, but only in CommonJS", () => {
+    const code = expand({
+      "tags.ts": `import { summon } from "typesugar";
+import { eqSet, type Eq } from "@typesugar/std";
+import { eqCi } from "./parts.js";
+export function sameTags(a: string, b: string): string {
+  try {
+    return String(summon<Eq<Set<string>>>().equals(new Set([a]), new Set([b])));
+  } catch {
+    return "throws";
+  }
+}
+console.log(sameTags("a", "A"));
+export { eqCi, eqSet };
+`,
+      "parts.ts": `import type { Eq } from "@typesugar/std";
+import { sameTags } from "./tags.js";
+/** @impl */ export const eqCi: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};
+console.log(sameTags("a", "A"));
+`,
+    });
+    expect(printed(code, ["parts.js"])).toEqual(["throws\ntrue"]);
+    expect(printed(code, ["parts.js"], ts.ModuleKind.CommonJS)).toEqual(["throws\nthrows"]);
+  });
+});

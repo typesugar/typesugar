@@ -175,6 +175,38 @@ export const wrong = summon<Conv<string, number>>();
     expect(said).toContain("[TS9001]");
   });
 
+  it.each([
+    ["a bare tag", "/** @impl */"],
+    ["a long tag", "/** @impl Conv<number, number> */"],
+  ])("is served by one for a wider first type, with %s", (_, tag) => {
+    const { code, said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+${CONV}${tag} const half: Conv<number, number> = { conv: (a) => a / 2 };
+/** @impl */ const shown: Conv<number, string> = { conv: String };
+enum Level { Low, High }
+export const it = summon<Conv<Level, number>>();
+`,
+    });
+    // Both are for `number`, and only one of them gives a number.
+    expect(said).toBe("");
+    expect(code).toContain("it = half");
+  });
+
+  it("isn't offered the constant that is being declared", () => {
+    const { said } = mainOf({
+      "words.ts": `import type { Eq } from "@typesugar/std";
+/** @impl */ export const eqLoose: Eq<Set<string>> = ${SAME};
+export const other = 1;
+`,
+      "main.ts": `${HEAD}import { other } from "./words.js";
+/** @impl */ export const eqWords: Eq<Set<string>> = summon<Eq<Set<string>>>();
+export { other };
+`,
+    });
+    // Without the import it would be std's, and not `eqWords` itself.
+    expect(said).toMatch(/is eqLoose, which "\.\/words\.js" also exports, not eqSet\(eqString\)/);
+  });
+
   it("isn't the constant that is being declared", () => {
     const { said } = mainOf({
       "main.ts": `import { summon } from "typesugar";
@@ -198,7 +230,7 @@ export const it = summon<${type}>();
   it("is what an alias stands for", () => {
     const { code, said } = asked("type EqOfSet<A> = Eq<Set<A>>;", "EqOfSet<string>");
     expect(said).toBe("");
-    expect(code).toMatch(/it = \w*eqSet\w*\(\w*eqString\w*\)/);
+    expect(code).toMatch(/it = \(eqSet_eqString \?\?= eqSet\(eqString\)\)/);
   });
 
   it("isn't derived for the argument of an alias", () => {
@@ -238,6 +270,56 @@ const [one, two] = [make<string>(null!), make<{ by: string }>(null!)];
   });
 });
 
+describe("a type that is written, and not inferred from the call", () => {
+  const called = (param: string, call: string) =>
+    mainOf({
+      "main.ts": `import { implicit } from "typesugar";
+/** @typeclass */ interface Name<A> { all: A[] }
+/** @impl */ const words: Name<string> = { all: [] };
+function first<A>(a: A, of: ${param} = implicit()) { return of; }
+export const it = ${call};
+`,
+    });
+
+  it.each([
+    ["in the parameter", 'Name<"a">', "first(1)"],
+    ["in the call", "Name<A>", 'first<"a">("a")'],
+  ])("is asked for as it is: %s", (_, param, call) => {
+    expect(called(param, call).said).toContain('Name<"a">');
+  });
+
+  it("is widened when it is inferred", () => {
+    const { code, said } = called("Name<A>", 'first("a")');
+    expect(said).not.toContain("[TS9001]");
+    expect(code).toContain('first("a", words)');
+  });
+});
+
+describe("derived() for an alias of an applied typeclass", () => {
+  const WRAPPED = `import { derived, summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+interface Point { x: number }
+type EqOfBox<A> = Eq<{ v: A; w: number }>;
+`;
+  it("is for what the alias says", () => {
+    const { code, said } = mainOf({
+      "main.ts": `${WRAPPED}export const eqNumbers = derived<EqOfBox<number>>();
+export const again = summon<Eq<{ v: number; w: number }>>();
+`,
+    });
+    expect(said).toBe("");
+    expect(code).toMatch(/a\.v === b\.v && a\.w === b\.w/);
+    expect(code).toContain("again = eqNumbers");
+  });
+
+  it("isn't an instance for the alias's argument", () => {
+    const { said } = mainOf({
+      "main.ts": `${WRAPPED}export const eqPoints = derived<EqOfBox<Point>>();\n`,
+    });
+    expect(said).toContain("field `v`: Eq<Point> — no instance in scope");
+  });
+});
+
 it("a name for a plain index signature is served by eqRecord", () => {
   const { code, said } = mainOf({
     "main.ts": `${HEAD}type Stock = { [sku: string]: number };
@@ -245,7 +327,7 @@ export const eq = summon<Eq<Stock>>();
 `,
   });
   expect(said).toBe("");
-  expect(code).toMatch(/eq = \w*eqRecord\w*\(\w*eqNumber\w*\)/);
+  expect(code).toMatch(/eq = .*\beqRecord\(eqNumber\)/);
 });
 
 it.each([
@@ -267,7 +349,7 @@ it("a record whose fields can be absent isn't one of a plain index signature", (
 export const eq = summon<Eq<{ [sku: string]: number }>>();
 `,
   });
-  expect(code).toMatch(/eq = \w*eqRecord\w*\(\w*eqNumber\w*\)/);
+  expect(code).toMatch(/eq = .*\beqRecord\(eqNumber\)/);
 });
 
 it("an instance that is derived further down isn't used before", () => {
@@ -306,7 +388,7 @@ export const eq = summon<Eq<Pair<string, Maybe<string>>>>();
 `,
     });
     expect(said).toBe("");
-    expect(code).toMatch(/eq = eqPair\(\w*eqString\w*\)/);
+    expect(code).toMatch(/eq = .*\beqPair\(eqString\)/);
   });
 
   // The function's own tag says that `Same` is a typeclass, as a constant's does.
@@ -321,11 +403,24 @@ interface Near<A> { near(a: A, b: A): boolean }
 export const same = summon<Same<Set<number>>>();
 `,
     });
-    expect(code).toContain("same = sameSet(sameNumber)");
+    expect(code).toMatch(/same = .*\bsameSet\(sameNumber\)/);
     expect(said).toContain(
       "[TS9012] This @impl tag can't work: the parameter N takes Near<A>, and Near has no @typeclass tag"
     );
   });
+});
+
+it("a type parameter that comes up twice is one type", () => {
+  const { code } = mainOf({
+    "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
+/** @impl */ function eqSame<A>(E: Eq<A>): Eq<Pair<A, A>> { return ${SAME}; }
+/** @impl */ function eqBoth<A, B>(E: Eq<A>, F: Eq<B>): Eq<Pair<A, B>> { return ${SAME}; }
+export const one = summon<Eq<Pair<string, string>>>();
+export const two = summon<Eq<Pair<string, number>>>();
+`,
+  });
+  expect(code).toMatch(/one = .*\beqSame\(eqString\)/);
+  expect(code).toMatch(/two = .*\beqBoth\(eqString, eqNumber\)/);
 });
 
 it("a type that comes up more than once is looked up once", () => {
@@ -352,7 +447,7 @@ interface Box<A> { a: A }
 export const eq = summon<Eq<Box<string>>>();
 `,
   });
-  expect(code).toMatch(/eq = eqBox\(\w*eqString\w*, \w*showString\w*\)/);
+  expect(code).toMatch(/ \?\?= eqBox\(eqString, showString\)/);
 });
 
 it("a later requirement that is derived further down isn't used before", () => {
@@ -365,17 +460,45 @@ ${HEAD}export const eq = summon<Eq<Map<string, Late>>>();
   expect(said).toContain("Late.Eq is made at");
 });
 
-it("a type parameter that comes up twice is one type", () => {
-  const { code } = mainOf({
-    "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
-/** @impl */ function eqSame<A>(E: Eq<A>): Eq<Pair<A, A>> { return ${SAME}; }
-/** @impl */ function eqBoth<A, B>(E: Eq<A>, F: Eq<B>): Eq<Pair<A, B>> { return ${SAME}; }
-export const one = summon<Eq<Pair<string, string>>>();
-export const two = summon<Eq<Pair<string, number>>>();
+it("a field that can be absent is copied by the instance for its type with null", () => {
+  const { code, said } = mainOf({
+    "main.ts": `import { derive } from "typesugar";
+import type { Clone } from "@typesugar/std";
+class Coin { constructor(readonly n: number) {} }
+/** @impl */ const cloneCoin: Clone<Coin> = { clone: (c) => c };
+/** @impl */ const cloneMaybe: Clone<Coin | null> = { clone: (c) => c };
+/** @derive(Clone) */ export interface Purse { one: Coin | null; two?: Coin | null; three?: Coin }
 `,
   });
-  expect(code).toMatch(/one = .*\beqSame\(eqString\)/);
-  expect(code).toMatch(/two = .*\beqBoth\(eqString, eqNumber\)/);
+  expect(said).toBe("");
+  expect(code).toContain("one: cloneMaybe.clone(a.one)");
+  expect(code).toContain("two: cloneMaybe.clone(");
+  expect(code).toContain("three: cloneCoin.clone(");
+});
+
+describe("a derive in the typeclass's own package", () => {
+  const code = (instances: string): string => {
+    // A file of @typesugar/std, as one of its examples is.
+    const file = "../../../std/examples/of-std.ts";
+    const files = {
+      [file]: `import { eqNumber, type Eq } from "@typesugar/std";
+${instances}
+/** @derive(Eq) */ export interface Version { major: number }
+export const one = eqNumber.equals(1, 1);
+`,
+    };
+    return transformAll(files).code[file];
+  };
+
+  it("compares what it can in place, as anywhere", () => {
+    expect(code("")).toContain("a.major === b.major");
+  });
+
+  it("uses an instance of the file's own", () => {
+    expect(code(`/** @impl */ const same: Eq<number> = ${SAME};`)).toContain(
+      "same.equals(a.major, b.major)"
+    );
+  });
 });
 
 describe("what a module exports, read without a question to the checker for each name", () => {
@@ -424,5 +547,20 @@ export const asked = summon<Eq<string>>();
 `,
     });
     expect(said).toBe("");
+  });
+});
+
+describe("the help for a field that a derive refuses", () => {
+  it.each(["Ord", "Hash", "Show"])("%s doesn't ask for an instance that it wouldn't use", (tc) => {
+    const derive = (type: string): string =>
+      mainOf({
+        "main.ts": `import type { ${tc} } from "typesugar";
+class Money { constructor(readonly cents: number) {} }
+/** @derive(${tc}) */ export interface Order { at: ${type} }
+`,
+      }).said;
+    expect(derive("Money")).toContain("[TS9106]");
+    expect(derive("Money")).not.toContain("Declare one");
+    expect(derive("Money[]")).toContain(`: ${tc}<Money[]> = …`);
   });
 });

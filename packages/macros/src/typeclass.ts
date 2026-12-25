@@ -69,7 +69,6 @@ import {
   type DiagnosticFix,
   MacroContext,
   parseTypeInstantiation,
-  isJSDocTagAtLineStart,
   isSyntheticNode,
   packageNameOfSourceFile,
   resolveModuleInProgram,
@@ -86,9 +85,11 @@ import { rewrittenSyntax } from "./rewritten-syntax.js";
 import { derivedCallOf, implTagOf } from "./instance-scanner.js";
 import { readGenericInstance } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
-import { buildFound, findForArguments, isOnlyMissing } from "./instance-lookup.js";
+import { buildFound, writtenType } from "./instance-emission.js";
+import { findForArguments, isOnlyMissing } from "./instance-lookup.js";
 import {
   reportBroughtInParts,
+  derivationNotes,
   fieldsRemedy,
   reportFailure,
   untaggedText,
@@ -142,7 +143,6 @@ import { firstUnresolvedTagReport, unresolvedTagMessage } from "./typeclass-iden
 import { resolveTypeConstructorViaTypeChecker, parseTypeConstructor } from "./hkt.js";
 import {
   resolveInstance,
-  resolveFromTypeclassHome,
   findNearInstances,
   nearInstanceAdvice,
   followTypeclassSymbol,
@@ -2372,6 +2372,28 @@ function summonTargetType(ctx: MacroContext, innerType: ts.TypeNode): ts.Type {
 }
 
 /**
+ * What `applied`, a use of `typeclass` or of an alias of one, is applied to:
+ * `Set<string>` for `EqOfSet<string>`, with `type EqOfSet<A> = Eq<Set<A>>`. A
+ * default counts too. `isAliased`: `type` isn't the first argument written.
+ */
+function appliedTo(
+  ctx: MacroContext,
+  applied: ts.TypeReferenceNode,
+  typeclass: TypeclassRef
+): { type: ts.Type; rest: readonly ts.Type[]; isAliased: boolean } {
+  const checker = ctx.typeChecker;
+  const [first, ...others] = applied.typeArguments!;
+  const written = summonTargetType(ctx, first);
+  // `Option` in `Functor<Option>` is no type to the checker.
+  const isBare = written !== checker.getTypeFromTypeNode(first);
+  const whole = checker.getTypeFromTypeNode(applied);
+  const [type, ...rest] = isBare ? [] : typeclassArguments(checker, whole, typeclass);
+  return type
+    ? { type, rest, isAliased: type !== written }
+    : { type: written, rest: others.map((n) => checker.getTypeFromTypeNode(n)), isAliased: false };
+}
+
+/**
  * `methods` as the specialization registry may inline them at call sites:
  *
  * - Without those whose body the transformer rewrites where it is written
@@ -2603,6 +2625,9 @@ export function summonInstanceExpression(
     typeName = getNodeText(innerType);
   }
 
+  /** `Conv<number, string>`: all that the typeclass is applied to, for messages. */
+  let allTypes = [typeName, ...innerTypeArgs.slice(1).map(getNodeText)].join(", ");
+
   // Build resolution trace for detailed error messages
   const attempts: ResolutionAttempt[] = [];
   /** What to say of the values that lack only a tag. */
@@ -2623,35 +2648,24 @@ export function summonInstanceExpression(
     );
   } else {
     try {
-      const checker = ctx.typeChecker;
-      const target = checker.getTypeFromTypeNode(typeArg);
-      const written = summonTargetType(ctx, innerType);
-      // What the typeclass is applied to, defaults included, and through an
-      // alias: `type EqOfSet<A> = Eq<Set<A>>`. Not for `Functor<Option>`, whose
-      // `Option` is no type to the checker.
-      const isBare = written !== checker.getTypeFromTypeNode(innerType);
-      const applied = isBare ? [] : typeclassArguments(checker, target, typeclass);
-      const forType = applied[0] ?? written;
-      // The typeclass by identity: an instance of another module's
-      // same-named typeclass is not one of this one (PEP-060 item 13).
-      const [, ...others] = innerTypeArgs;
-      const rest =
-        applied.length > 0 ? applied.slice(1) : others.map((n) => checker.getTypeFromTypeNode(n));
+      const { type: forType, rest, isAliased } = appliedTo(ctx, typeArg, typeclass);
+      if (!isAliased)
+        allTypes = [typeName, ...rest.map((t) => ctx.typeChecker.typeToString(t))].join(", ");
       const wanted = [forType, ...rest].map((type): WantedArgument => ({ type, by: "written" }));
       const result = findForArguments(ctx, typeclass, wanted, [forType], errorNode, {
         exclude: initializedDeclarationName(errorNode),
-        target,
+        target: ctx.typeChecker.getTypeFromTypeNode(typeArg),
       });
       const { found, failure } = result;
       if (result.ambiguous) return undefined;
       if (result.reference) return result.reference();
       if (found) {
-        reportBroughtInParts(ctx, errorNode, found);
+        reportBroughtInParts(ctx, errorNode, found, result.without);
         return buildFound(ctx, found, errorNode);
       }
-      const asked = { typeclass, type: forType };
+      const asked = { typeclass, type: forType, rest };
       // What follows derives for the type that is written, which an alias can change.
-      if (forType !== written || (failure && !isOnlyMissing(failure))) {
+      if (isAliased || (failure && !isOnlyMissing(failure))) {
         const { tryDeriveForFix } =
           require("./auto-derive.js") as typeof import("./auto-derive.js");
         const why = failure ?? { why: "missing", sought: asked, steps: [] };
@@ -2669,7 +2683,7 @@ export function summonInstanceExpression(
   }
   attempts.push({
     step: "explicit-instance",
-    target: `${tcName}<${typeName}>`,
+    target: `${tcName}<${allTypes}>`,
     result: "not-found",
     reason: "no @impl value for this type in scope",
   });
@@ -2755,19 +2769,19 @@ export function summonInstanceExpression(
 
   // 3. No instance found — compile error with resolution trace
   const trace: ResolutionTrace = {
-    sought: `${tcName}<${typeName}>`,
+    sought: `${tcName}<${allTypes}>`,
     attempts,
     finalResult: "failed",
   };
 
-  const traceNotes = formatResolutionTrace(trace);
+  const traceNotes = derivationNotes(ctx, derivationResult, trace.sought, attempts);
   const remedy = missingInstancesRemedy(ctx, typeclass, derivationResult);
   const helpMessage = remedy.help ?? generateHelpFromTrace(trace, tcName, typeName);
 
   const builder = ctx
     .diagnostic(TS9001)
     .at(errorNode)
-    .withArgs({ typeclass: tcName, type: typeName });
+    .withArgs({ typeclass: tcName, type: allTypes });
 
   const lacksTag = untagged();
   for (const note of [...traceNotes, ...lacksTag.notes, ...remedy.notes]) {
@@ -2837,9 +2851,11 @@ function missingInstancesRemedy(
   typeclass: TypeclassRef,
   result: DerivationResult
 ): ReturnType<typeof fieldsRemedy> {
-  if (!result.failedFieldTypes?.length) return { notes: [] };
+  const { failedFieldTypes = [], failures } = result;
+  if (failedFieldTypes.length === 0) return { notes: [] };
   const { tryDeriveForFix } = require("./auto-derive.js") as typeof import("./auto-derive.js");
-  return fieldsRemedy(ctx, typeclass, result.failedFieldTypes, tryDeriveForFix(ctx, typeclass));
+  const derive = (tc: TypeclassRef) => tryDeriveForFix(ctx, tc);
+  return fieldsRemedy(ctx, typeclass, failedFieldTypes, derive, failures);
 }
 
 // ============================================================================
@@ -2932,12 +2948,14 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
   try {
     const { tryDeriveViaGeneric } =
       require("./auto-derive.js") as typeof import("./auto-derive.js");
-    const subject = derivedSubject(ctx, typeArg.typeArguments[0]);
+    const typeclass = typeclassOf(ctx, typeArg.typeName);
+    const subject =
+      aliasedSubject(ctx, typeArg, typeclass) ?? derivedSubject(ctx, typeArg.typeArguments[0]);
     ok =
       !subject ||
       tryDeriveViaGeneric(
         ctx,
-        typeclassOf(ctx, typeArg.typeName),
+        typeclass,
         subject.typeName,
         undefined,
         subject.concrete,
@@ -3022,6 +3040,21 @@ function derivedSubject(
   }
 }
 
+/** {@link derivedSubject} for `EqOfBox<Point>`, an alias of `Eq<Box<Point>>`: `Box<Point>`. */
+function aliasedSubject(
+  ctx: MacroContext,
+  applied: ts.TypeReferenceNode,
+  typeclass: TypeclassRef
+): { typeName: string; concrete: ts.Type; symbol?: ts.Symbol } | undefined {
+  const { type, isAliased } = appliedTo(ctx, applied, typeclass);
+  if (!isAliased) return undefined;
+  const node = writtenType(ctx, type, ctx.sourceFile);
+  const typeName = node
+    ? printer.printNode(ts.EmitHint.Unspecified, node, dummySourceFile)
+    : ctx.typeChecker.typeToString(type);
+  return { typeName, concrete: type, symbol: type.aliasSymbol ?? type.symbol };
+}
+
 /** The names of type parameters `typeNode` refers to (`G` in `Feature<G>`). */
 function freeTypeParameters(ctx: MacroContext, typeNode: ts.TypeNode): string[] {
   const names: string[] = [];
@@ -3073,7 +3106,8 @@ function derivedInstanceExpression(
   const typeclass = typeclassOf(ctx, typeArg.typeName);
   const tcName = typeclass.name;
   const innerType = typeArg.typeArguments[0];
-  const typeText = getNodeText(innerType).replace(/\s+/g, " ").trim();
+  const aliased = isSyntheticNode(typeArg) ? undefined : aliasedSubject(ctx, typeArg, typeclass);
+  const typeText = aliased?.typeName ?? onOneLine(getNodeText(innerType));
   const withArgs = { typeclass: tcName, type: typeText };
 
   // A synthetic type argument is outside the checker's contract (CLAUDE.md).
@@ -3117,7 +3151,7 @@ function derivedInstanceExpression(
 
   const { tryDeriveViaGeneric, hasGenericDerivation } =
     require("./auto-derive.js") as typeof import("./auto-derive.js");
-  const subject = derivedSubject(ctx, innerType, { at: callExpr, tcName });
+  const subject = aliased ?? derivedSubject(ctx, innerType, { at: callExpr, tcName });
   if (!subject) return undefined;
 
   // The type by identity, not by name (CLAUDE.md): `subject.symbol` is what
@@ -3135,7 +3169,7 @@ function derivedInstanceExpression(
     return undefined;
   }
   if (result.expression) {
-    const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
+    const type = aliased?.concrete ?? ctx.typeChecker.getTypeFromTypeNode(innerType);
     reportFieldUses(ctx, callExpr, typeclass, type, result.fieldUses ?? []);
     // As @derive's companion const: the initializer needs no parentheses.
     let expr = result.expression;
@@ -3148,8 +3182,18 @@ function derivedInstanceExpression(
     return undefined;
   }
 
-  if (result.failedField) {
-    const f = result.failedField;
+  const [failure] = result.failures ?? [];
+  const failedField =
+    result.failedField ??
+    (failure && {
+      name: failure.field,
+      type: ctx.typeChecker.typeToString(
+        (failure.failure.steps[0]?.sought ?? failure.failure.sought).type
+      ),
+      variant: undefined,
+    });
+  if (failedField) {
+    const f = failedField;
     const builder = ctx
       .diagnostic(TS9107)
       .at(callExpr)
@@ -3158,13 +3202,7 @@ function derivedInstanceExpression(
         field: f.variant ? `${f.variant}.${f.name}` : f.name,
         fieldType: f.type,
       });
-    for (const n of formatResolutionTrace({
-      sought: `${tcName}<${typeText}>`,
-      attempts: result.trace,
-      finalResult: "failed",
-    })) {
-      builder.note(n);
-    }
+    for (const n of derivationNotes(ctx, result, `${tcName}<${typeText}>`)) builder.note(n);
     const remedy = missingInstancesRemedy(ctx, typeclass, result);
     for (const note of remedy.notes) builder.note(note);
     builder
@@ -3586,9 +3624,8 @@ export function reportGenericDeriveFailure(
     const builder = ctx
       .diagnostic(TS9106)
       .at(node)
-      .withArgs({ typeclass: error.typeclass, type: error.typeName })
-      .note(error.traceNotes.join("\n"));
-    for (const note of error.remedy.notes) builder.note(note);
+      .withArgs({ typeclass: error.typeclass, type: error.typeName });
+    for (const note of [...error.traceNotes, ...error.remedy.notes]) builder.note(note);
     if (error.remedy.help) builder.help(error.remedy.help);
     builder.fix(error.remedy.fix).emit();
     return;
@@ -3729,11 +3766,7 @@ export function tryExpandGenericDerive(
     // trace) instead of returning null, which the caller would report as the
     // misleading "Unknown derive: 'Eq'". The caller reports a thrown error as
     // "GenericDerivation failed for <TC>: ..." and stops trying other paths.
-    const notes = formatResolutionTrace({
-      sought: `${deriveName}<${typeName}>`,
-      attempts: result.trace,
-      finalResult: "failed",
-    });
+    const notes = derivationNotes(ctx, result, `${deriveName}<${typeName}>`);
     const remedy = missingInstancesRemedy(ctx, typeclass, result);
     throw new GenericDeriveError(
       deriveName,

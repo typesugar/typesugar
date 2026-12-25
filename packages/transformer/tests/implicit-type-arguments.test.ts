@@ -222,12 +222,23 @@ export const point: Conv<Point, string> = { conv: (a) => "point" + a.x };
     expect(r).toBe("point1");
   });
 
-  it.each([
-    ["a type of the same shape", "interface Wanted { x: number } interface Given { x: number }"],
-    ["a subtype", "interface Wanted { x: number } interface Given extends Wanted { y: number }"],
-  ])("two type parameters: an instance for %s isn't used", (_what, types) => {
+  it("two type parameters: an instance for a type with the same fields is used, as for one", () => {
     const t = transform({
-      "main.ts": `${CONV}${types}
+      "main.ts": `${CONV}interface Wanted { x: number }
+interface Given { x: number }
+/** @impl Conv<Given, string> */
+export const given: Conv<Given, string> = { conv: (a) => "given" + a.x };
+const w: Wanted = { x: 1 };
+export const r = conv<Wanted, string>(w);
+`,
+    });
+    expect(t.errors).toEqual([]);
+  });
+
+  it("two type parameters: an instance for a subtype isn't used", () => {
+    const t = transform({
+      "main.ts": `${CONV}interface Wanted { x: number }
+interface Given extends Wanted { y: number }
 /** @impl Conv<Given, string> */
 export const given: Conv<Given, string> = { conv: (a) => "given" + a.x };
 const w: Wanted = { x: 1 };

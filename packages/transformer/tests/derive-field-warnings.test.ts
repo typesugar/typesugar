@@ -168,7 +168,7 @@ export const helper = 1;
 /** @impl */ export const loose: Eq<string> = ${EQ};`,
   };
 
-  it("where the derive would compare in place without it", () => {
+  it("where std's own, which the derive writes in place, would be used without it", () => {
     expect(
       said(
         `${STD}
@@ -178,9 +178,10 @@ export { helper };`,
         BAG
       )
     ).toEqual([
-      `warning: [TS9053] \`pair\` compares with eqPair, which "./bag.js" also exports, not element by element
-  = note: A derive uses the instance in scope for a field, however it was imported
-  = help: To keep it, import eqPair by name`,
+      `warning: [TS9053] \`pair\` compares with eqPair, which "./bag.js" also exports, not with eqTuple
+  = note: eqPair is for exactly [string, number]. The best match wins, however it was imported
+  = help: To keep it, import eqPair by name
+  = help: To use eqTuple, declare: /** @impl */ const eqStringNumber: Eq<[string, number]> = eqTuple(eqString, eqNumber);`,
       `warning: [TS9053] \`name\` compares with loose, which "./bag.js" also exports, not with eqString
   = note: A derive uses the instance in scope for a field, however it was imported
   = help: To keep it, import loose by name
@@ -202,7 +203,7 @@ export { helper };`,
       ).map((d) => d.split("\n")[0])
     ).toEqual([
       'warning: [TS9053] `name`, `tags` and `note` compare with loose, which "./bag.js" also exports, not with eqString',
-      'warning: [TS9053] `pair` compares with eqPair, which "./bag.js" also exports, not element by element',
+      'warning: [TS9053] `pair` compares with eqPair, which "./bag.js" also exports, not with eqTuple',
       'warning: [TS9053] `name` compares with loose, which "./bag.js" also exports, not with eqString',
     ]);
   });
@@ -360,6 +361,7 @@ interface Coin { cents: number }
       "warning: @impl Eq<Coin>: 'Coin.Eq' is already provided by 'eqA' in this file; no second companion generated for 'eqB'. Two instances of Eq<Coin> in one scope are ambiguous.",
       `error: [TS9052] Two instances fit Eq<Coin> equally well
   = note: The field is \`coins\`
+  = note: Eq<Coin[]> needs Eq<Coin>
   = note: eqA (main.ts:4) and eqB (main.ts:5) are both for Coin, and both are in this file
   = help: Remove the @impl tag from all but the one to use`,
     ]);

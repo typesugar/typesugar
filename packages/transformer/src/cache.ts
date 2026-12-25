@@ -482,9 +482,10 @@ interface ManifestEntry {
  * carry the imports that led to their dependencies. "6": the dependencies
  * include the files that macros read. "7": entries say what `erasableSyntaxOnly`
  * rejects in the source. "8": a diagnostic can be information (TS9602), which was
- * a warning.
+ * a warning. "9": generic instances are used, and built once per block or file
+ * (PEP-073).
  */
-const DISK_CACHE_VERSION = "8";
+const DISK_CACHE_VERSION = "9";
 
 let cachedTypesugarVersion: string | undefined;
 

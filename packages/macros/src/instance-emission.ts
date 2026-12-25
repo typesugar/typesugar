@@ -1,0 +1,271 @@
+/**
+ * The code for an instance that a lookup found (PEP-073, "What is emitted").
+ *
+ * A concrete one is a reference: `eqString`. One that a function makes is kept
+ * in a variable that its first use fills, one for each distinct instance:
+ * `(eqSet_Money ??= eqSet(Money.Eq))`. So the order of declarations doesn't
+ * matter in a function, and files that import each other can load from each end.
+ *
+ * The variable is declared at the start of the file, or of the innermost block
+ * that declares something it uses.
+ */
+
+import * as ts from "typescript";
+import type { MacroContext } from "@typesugar/core";
+import {
+  getOrCreateWeak,
+  importOf,
+  isSyntheticNode,
+  isTypeNodeNameableAt,
+  typeToPortableTypeNode,
+} from "@typesugar/core";
+import type { InstanceType } from "./generic-instance.js";
+import { isTakenApart, nameOf, type Found, type Part } from "./instance-lookup.js";
+import { buildInstanceReference, buildInstanceReferenceAt } from "./instance-resolver.js";
+import {
+  resolveTypeclassNameAt,
+  sameTypeclassRef,
+  typeclassCacheKey,
+} from "./typeclass-identity.js";
+import { isSameType } from "./type-matching.js";
+
+/** Starts a scope for names, and has statements that always run in order. */
+type Container = ts.SourceFile | ts.Block | ts.ModuleBlock;
+
+/**
+ * The expression for `found`, to emit at `at`: a call site, or undefined for
+ * the code of a derive.
+ */
+export function buildFound(ctx: MacroContext, found: Found, at?: ts.Node): ts.Expression {
+  const { resolved } = found.instance;
+  if (!resolved.generic) return reference(ctx, found, at);
+  const made = makerCall(ctx, found, at);
+  const container = containerOf(ctx, found);
+  const annotation = container && instanceTypeNode(ctx, found.sought, container);
+  // In a `switch` clause without braces nothing always runs first, and a type that the file can't
+  // name can't be written: built at each use.
+  if (!annotation) return made;
+  const f = ctx.factory;
+  const isModule = ts.isSourceFile(container);
+  const variable = ctx.declareOnce(container, keyOf(ctx, found), labelOf(ctx, found), (name) =>
+    f.createVariableStatement(
+      undefined,
+      f.createVariableDeclarationList(
+        [
+          f.createVariableDeclaration(
+            name,
+            undefined,
+            f.createUnionTypeNode([
+              annotation,
+              f.createKeywordTypeNode(ts.SyntaxKind.UndefinedKeyword),
+            ])
+          ),
+        ],
+        // `var`: a function of the file can run before the file does, called by one that it
+        // imports. Nothing can call into a block before it starts.
+        isModule ? ts.NodeFlags.None : ts.NodeFlags.Let
+      )
+    )
+  );
+  return f.createParenthesizedExpression(
+    f.createBinaryExpression(variable, ts.SyntaxKind.QuestionQuestionEqualsToken, made)
+  );
+}
+
+function reference(ctx: MacroContext, { instance }: Found, at: ts.Node | undefined): ts.Expression {
+  return at
+    ? buildInstanceReferenceAt(ctx, instance.resolved, at)
+    : buildInstanceReference(ctx, instance.resolved);
+}
+
+/** `eqSet(Money.Eq)`. */
+function makerCall(ctx: MacroContext, found: Found, at: ts.Node | undefined): ts.Expression {
+  const parts = found.needs.map((need) => {
+    if (isTakenApart(need)) return apartCall(ctx, need);
+    return need.instance.resolved.generic ? makerCall(ctx, need, at) : reference(ctx, need, at);
+  });
+  return ctx.factory.createCallExpression(reference(ctx, found, at), undefined, parts);
+}
+
+/** `eq_string_or_null()`: a function that makes what a derive does for a type that nothing fits. */
+function apartCall(ctx: MacroContext, part: Extract<Part, { apart: unknown }>): ts.Expression {
+  const f = ctx.factory;
+  const { sought, apart } = part;
+  const container = containerOf(ctx, part);
+  const type = container && instanceTypeNode(ctx, sought, container);
+  if (!type) return apart(false);
+  const label = apartLabel(ctx, sought);
+  const name = ctx.declareOnce(container, keyOf(ctx, part), label, (declared) =>
+    f.createFunctionDeclaration(
+      undefined,
+      undefined,
+      declared,
+      undefined,
+      [],
+      type,
+      f.createBlock([f.createReturnStatement(apart(true))], true)
+    )
+  );
+  return f.createCallExpression(name, undefined, []);
+}
+
+// ============================================================================
+// Names and keys
+// ============================================================================
+
+/** `eqSet_Money`, for `eqSet(Money.Eq)`. Only a label. */
+function labelOf(ctx: MacroContext, part: Part): string {
+  if (isTakenApart(part)) return apartLabel(ctx, part.sought);
+  const [name] = nameOf(part.instance).split(".");
+  return [name, ...part.needs.map((need) => labelOf(ctx, need))].join("_");
+}
+
+/** `eq_string_or_null`. */
+function apartLabel({ typeChecker }: MacroContext, { typeclass, type }: InstanceType): string {
+  const words = typeChecker
+    .typeToString(type, undefined, ts.TypeFormatFlags.None)
+    .replace(/\s*\|\s*/g, "_or_")
+    .replace(/[^\p{ID_Continue}]+/gu, "_")
+    .replace(/^_+|_+$/g, "");
+  return `${typeclass.name[0].toLowerCase()}${typeclass.name.slice(1)}_${words.slice(0, 40)}`;
+}
+
+const typesOf = new WeakMap<ts.SourceFile, ts.Type[]>();
+
+/** Of the types that are the same as `type`, the first that the file asked for: `Outcome` is `Either<…>`. */
+function firstAsked({ sourceFile, typeChecker }: MacroContext, type: ts.Type): number {
+  const asked = getOrCreateWeak(typesOf, sourceFile, () => []);
+  const known = asked.indexOf(type);
+  const at = known < 0 ? asked.findIndex((t) => isSameType(typeChecker, t, type)) : known;
+  return at < 0 ? asked.push(type) - 1 : at;
+}
+
+/** What tells one instance from another: its declaration and those it is made of, and its type. */
+function keyOf(ctx: MacroContext, part: Part): string {
+  const { typeclass, type } = part.sought;
+  const made = isTakenApart(part)
+    ? ""
+    : [
+        `${part.instance.resolved.sourceModule}\0${part.instance.resolved.exportName}`,
+        ...part.needs.map((need) => keyOf(ctx, need)),
+      ].join(", ");
+  return `${typeclassCacheKey(typeclass)}<${firstAsked(ctx, type)}>(${made})`;
+}
+
+// ============================================================================
+// Where it is declared, and as what
+// ============================================================================
+
+/**
+ * The innermost block that declares something that `part` uses: a type, or an
+ * instance derived for one. The file if none does, undefined for a `switch`
+ * clause.
+ */
+function containerOf({ sourceFile }: MacroContext, part: Part): Container | undefined {
+  let innermost: ts.Node = sourceFile;
+  let depth = 0;
+  const declaredBy = (declaration: ts.Node): void => {
+    if (declaration.getSourceFile() !== sourceFile) return;
+    const blocks: ts.Node[] = [];
+    for (let n = declaration.parent; n && !ts.isSourceFile(n); n = n.parent) {
+      if (ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseOrDefaultClause(n)) blocks.push(n);
+      // A type parameter belongs to the function, whose body starts further in.
+      else if (n === declaration.parent && ts.isTypeParameterDeclaration(declaration)) {
+        blocks.push(("body" in n && (n.body as ts.Node)) || n);
+      }
+    }
+    if (blocks.length > depth) [innermost, depth] = [blocks[0], blocks.length];
+  };
+  const visit = (p: Part): void => {
+    for (const d of declarationsIn(p.sought.type)) declaredBy(d);
+    if (isTakenApart(p)) return;
+    const { origin } = p.instance.resolved;
+    if (origin && !isSyntheticNode(origin)) declaredBy(origin);
+    p.needs.forEach(visit);
+  };
+  visit(part);
+  return ts.isSourceFile(innermost) || ts.isBlock(innermost) || ts.isModuleBlock(innermost)
+    ? innermost
+    : undefined;
+}
+
+/** The declarations of the types that `type` is written with. */
+function declarationsIn(type: ts.Type): ts.Declaration[] {
+  const seen = new Set<ts.Type>();
+  const out: ts.Declaration[] = [];
+  const visit = (t: ts.Type, depth: number): void => {
+    if (seen.has(t) || depth > 20) return;
+    seen.add(t);
+    const symbol = t.aliasSymbol ?? t.symbol;
+    out.push(...(symbol?.declarations ?? []));
+    if (t.aliasSymbol) {
+      t.aliasTypeArguments?.forEach((a) => visit(a, depth + 1));
+      return;
+    }
+    if (t.isUnionOrIntersection()) t.types.forEach((m) => visit(m, depth + 1));
+    const { typeArguments } = t as ts.TypeReference;
+    typeArguments?.forEach((a) => visit(a, depth + 1));
+  };
+  visit(type, 0);
+  return out;
+}
+
+/**
+ * `type` as `at` can write it, by the names of its aliases where it can use them. Undefined if it
+ * can't: an alias that holds itself has no other form.
+ */
+export function writtenType(
+  ctx: MacroContext,
+  type: ts.Type,
+  at: ts.Node
+): ts.TypeNode | undefined {
+  const { program, typeChecker: checker, sourceFile } = ctx;
+  // The checker only uses an alias by itself where it is exported.
+  const { UseAliasDefinedOutsideCurrentScope } = ts.NodeBuilderFlags;
+  const write = (flags?: ts.NodeBuilderFlags) =>
+    typeToPortableTypeNode(program, checker, sourceFile, type, at, flags);
+  const named = write(UseAliasDefinedOutsideCurrentScope);
+  if (named && isTypeNodeNameableAt(checker, named, at)) return named;
+  const written = write();
+  return written && !isCutShort(written) ? written : undefined;
+}
+
+/** Has the checker written `any` for a part that would go on without end? */
+function isCutShort(node: ts.Node): boolean {
+  const isElided = ts.getSyntheticLeadingComments(node)?.some((c) => c.text.includes("elided"));
+  return !!isElided || !!ts.forEachChild(node, (child) => isCutShort(child) || undefined);
+}
+
+/** `Eq<Set<Money>>` as `container` can write it, or undefined if it can't. */
+function instanceTypeNode(
+  ctx: MacroContext,
+  { typeclass, type }: InstanceType,
+  container: Container
+): ts.TypeNode | undefined {
+  const { typeChecker: checker, program, sourceFile, factory: f } = ctx;
+  try {
+    const argument = writtenType(ctx, type, container);
+    if (!argument) return undefined;
+    const here = resolveTypeclassNameAt(checker, typeclass.name, container, program);
+    if (here && sameTypeclassRef(here, typeclass)) {
+      return f.createTypeReferenceNode(typeclass.name, [argument]);
+    }
+    const from = typeclass.symbol && importOf(program, checker, sourceFile, typeclass.symbol);
+    return (
+      from &&
+      f.createImportTypeNode(
+        f.createLiteralTypeNode(f.createStringLiteral(from.module)),
+        undefined,
+        f.createIdentifier(from.name),
+        [argument]
+      )
+    );
+  } catch (e) {
+    ctx.reportWarning(
+      sourceFile,
+      `typesugar couldn't write the type ${typeclass.name}<${checker.typeToString(type)}> ` +
+        `(${e instanceof Error ? e.message : String(e)}); its instance is built at each use.`
+    );
+    return undefined;
+  }
+}

@@ -35,7 +35,6 @@ import {
   followTypeclassSymbol,
   instanceTypeclassRef,
   isSameTypeclass,
-  sameTypeclassRef,
   typeclassCacheKey,
   typeclassKeyName,
   typeclassRefOf,
@@ -1267,10 +1266,11 @@ function referencesSymbol(id: ts.Identifier, symbol: ts.Symbol, check: DeferralC
 /**
  * The name a function runs through, and the declaration that binds it: a
  * named function declaration; a function or arrow that initializes a
- * variable (`const f = () => ...`); or a member (method, accessor,
+ * variable (`const f = () => ...`), or is in an object literal that does
+ * (`const eq = { equals: () => ... }`); or a member (method, accessor,
  * constructor, instance property) of a class that is declared, or bound to a
  * variable, by name -- it runs once the class is used. Anything else (an
- * argument, an IIFE, an object literal's method) has none: it may run at once.
+ * argument, an IIFE) has none: it may run at once.
  */
 function functionBinding(
   fn: ts.Node,
@@ -1283,14 +1283,22 @@ function functionBinding(
       : undefined;
   };
   if (ts.isFunctionDeclaration(fn)) return named(fn.name, fn);
-  if (ts.isFunctionExpression(fn) || ts.isArrowFunction(fn)) {
-    let p: ts.Node = fn.parent;
-    while (ts.isParenthesizedExpression(p) || ts.isAsExpression(p) || ts.isSatisfiesExpression(p)) {
-      p = p.parent;
+  if (
+    ts.isFunctionExpression(fn) ||
+    ts.isArrowFunction(fn) ||
+    (ts.isObjectLiteralElementLike(fn) && ts.isObjectLiteralExpression(fn.parent))
+  ) {
+    let [child, p]: ts.Node[] = [fn, fn.parent];
+    while (
+      ts.isParenthesizedExpression(p) ||
+      ts.isAsExpression(p) ||
+      ts.isSatisfiesExpression(p) ||
+      ts.isObjectLiteralExpression(p) ||
+      (ts.isPropertyAssignment(p) && p.initializer === child)
+    ) {
+      [child, p] = [p, p.parent];
     }
-    return ts.isVariableDeclaration(p) && p.initializer && skipParens(p.initializer) === fn
-      ? named(p.name, p)
-      : undefined;
+    return ts.isVariableDeclaration(p) && p.initializer === child ? named(p.name, p) : undefined;
   }
   const isMember =
     ts.isMethodDeclaration(fn) ||
@@ -1305,13 +1313,6 @@ function functionBinding(
     return named(cls.parent.name, cls.parent, true);
   }
   return undefined;
-}
-
-function skipParens(e: ts.Expression): ts.Expression {
-  while (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) {
-    e = e.expression;
-  }
-  return e;
 }
 
 function isStaticModifier(m: ts.ModifierLike): boolean {
@@ -1615,77 +1616,6 @@ function shippingPackages(
     const symbol = entry && entry !== ctx.sourceFile && ctx.typeChecker.getSymbolAtLocation(entry);
     return entry && symbol ? [{ module, entry, symbol }] : [];
   });
-}
-
-/** A function that makes an instance for a container type from its parts' instances. */
-export interface ShippedInstanceFunction extends ShippedInstance {
-  /** The types whose instances it takes, in order: `string` for `eqSet` and `Set<string>`. */
-  parts: ts.Type[];
-}
-
-/**
- * The function an installed package exports that makes an instance of `tc` for
- * `forType` from the instances of its type arguments, for a diagnostic to name:
- * `eqSet<A>(E: Eq<A>): Eq<Set<A>>` for `Eq<Set<string>>`. Typeclass and
- * container are compared by symbol, as in {@link findShippedInstance}, and each
- * parameter must be the instance for one of the function's type parameters.
- * Undefined when none, or more than one, fits.
- *
- * It only words a suggestion: typesugar doesn't call such a function by itself.
- */
-export function findShippedInstanceFunction(
-  ctx: MacroContext,
-  tc: TypeclassArg,
-  forType: ts.Type
-): ShippedInstanceFunction | undefined {
-  const ref = typeclassRefOf(tc);
-  const checker = ctx.typeChecker;
-  /** `A` of `Eq<A>`, when `type` is this typeclass's. */
-  const instanceOf = (type: ts.Type): ts.Type | undefined => {
-    const symbol = followTypeclassSymbol(checker, type.aliasSymbol ?? type.symbol);
-    const args = type.aliasTypeArguments ?? typeArgumentsOf(checker, type);
-    return symbol && args.length === 1 && sameTypeclassRef({ name: symbol.name, symbol }, ref)
-      ? args[0]
-      : undefined;
-  };
-  const partsOf = (fn: ts.Type): ts.Type[] | undefined => {
-    const [signature, ...others] = fn.getCallSignatures();
-    if (!signature?.typeParameters || others.length > 0) return undefined;
-    const made = instanceOf(signature.getReturnType());
-    if (!made) return undefined;
-    // `type Ids = Set<string>` has a name of its own: compare what it stands for.
-    const renamed = !!forType.aliasSymbol && !forType.aliasTypeArguments && !made.aliasSymbol;
-    const same = renamed
-      ? !!forType.symbol && forType.symbol === made.symbol
-      : isSameTypeIdentity(checker, forType, made);
-    if (!same) return undefined;
-    const names = made.aliasTypeArguments ?? typeArgumentsOf(checker, made);
-    const args = forType.aliasTypeArguments ?? typeArgumentsOf(checker, forType);
-    const parts = signature.parameters.map((p) => {
-      const taken = instanceOf(checker.getTypeOfSymbol(p));
-      return taken && args[names.indexOf(taken)];
-    });
-    return parts.length > 0 && parts.every((t): t is ts.Type => t !== undefined)
-      ? parts
-      : undefined;
-  };
-  const found = new Map<ts.Symbol, ShippedInstanceFunction>();
-  for (const { module, symbol } of shippingPackages(ctx, ref)) {
-    for (const exported of checker.getExportsOfModule(symbol)) {
-      const target =
-        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-      if (!(target.flags & ts.SymbolFlags.Function) || found.has(target)) continue;
-      const parts = partsOf(checker.getTypeOfSymbol(target));
-      if (parts) found.set(target, { name: exported.name, module, parts });
-    }
-  }
-  return found.size === 1 ? found.values().next().value : undefined;
-}
-
-function typeArgumentsOf(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
-  return (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
-    ? checker.getTypeArguments(type as ts.TypeReference)
-    : [];
 }
 
 /**

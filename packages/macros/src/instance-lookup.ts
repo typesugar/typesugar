@@ -21,7 +21,6 @@ import {
 } from "@typesugar/core";
 import {
   asScopeInstances,
-  buildInstanceReferenceAt,
   companionAssignedBefore,
   findInstanceForArguments,
   importedModules,
@@ -129,15 +128,20 @@ function typeNamed({ typeChecker: checker }: MacroContext, node: ts.Node): ts.Sy
   return symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
 }
 
+/** The package that declares the typeclass. */
+function declaringPackage({ symbol }: TypeclassRef): string | undefined {
+  const declaring = symbol?.declarations?.[0]?.getSourceFile();
+  return declaring && packageNameOfSourceFile(declaring);
+}
+
 /**
  * The package that declares the typeclass, whose instances are defaults.
  * Undefined for a typeclass of the project's own: its instances are as near as
  * any other of the project.
  */
-function homeOf({ sourceFile }: MacroContext, { symbol }: TypeclassRef): string | undefined {
-  const declaring = symbol?.declarations?.[0]?.getSourceFile();
-  const home = declaring && packageNameOfSourceFile(declaring);
-  return home === packageNameOfSourceFile(sourceFile) ? undefined : home;
+function homeOf({ sourceFile }: MacroContext, tc: TypeclassRef): string | undefined {
+  const declaring = declaringPackage(tc);
+  return declaring === packageNameOfSourceFile(sourceFile) ? undefined : declaring;
 }
 
 /** `resolved` with what decides between it and others. */
@@ -147,8 +151,7 @@ export function placed(
   resolved: ScopeInstance
 ): PlacedInstance {
   const { origin, source, sourceModule, exportName } = resolved;
-  const home = homeOf(ctx, tc);
-  const isOfHome = (node: ts.Node | string | undefined): boolean => {
+  const isOf = (home: string | undefined, node: ts.Node | string | undefined): boolean => {
     const file = typeof node === "object" ? node.getSourceFile() : undefined;
     return !!home && !!file && packageNameOfSourceFile(file) === home;
   };
@@ -158,12 +161,20 @@ export function placed(
   return {
     resolved,
     place:
-      source === "local-scope" ? 1 : source === "explicit-import" ? 2 : isOfHome(origin) ? 4 : 3,
+      source === "local-scope"
+        ? 1
+        : source === "explicit-import"
+          ? 2
+          : isOf(homeOf(ctx, tc), origin)
+            ? 4
+            : 3,
     get identity() {
       return standing();
     },
     get isStd() {
-      return isOfHome(standing());
+      const by = standing();
+      const isOfThisFile = typeof by === "object" && by.getSourceFile() === ctx.sourceFile;
+      return !isOfThisFile && isOf(declaringPackage(tc), by);
     },
   };
 }
@@ -229,95 +240,139 @@ function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
 /** The companions that the file's `@derive` tags will make, and haven't yet. */
 function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
   const { typeChecker, sourceFile, program } = ctx;
-  const made = instanceScanner.getSynthesized(program, sourceFile.fileName);
   const coming = instanceScanner
     .scanLocalDeriveCompanions(typeChecker, sourceFile, program, scanWarnings(ctx))
-    .filter((i) => !made.some((m) => m.exportName === i.exportName));
+    .filter((i) => !isMade(ctx, i));
   return asScopeInstances(coming, tc, "local-scope");
 }
 
+/** Has this pass made the companion? Two functions can each have a type of one name. */
+function isMade(
+  { sourceFile, program }: MacroContext,
+  { exportName, forType }: Pick<ScannedInstance, "exportName" | "forType">
+): boolean {
+  return instanceScanner
+    .getSynthesized(program, sourceFile.fileName)
+    .some((made) => made.exportName === exportName && made.forType === forType);
+}
+
 /** Will a `@derive` of the file make `instance`, later in this pass? */
-function isComing({ sourceFile, program }: MacroContext, { resolved }: PlacedInstance): boolean {
-  const { source, detectedVia, exportName } = resolved;
+function isComing(ctx: MacroContext, { resolved }: PlacedInstance): boolean {
+  const { source, detectedVia } = resolved;
+  return source === "local-scope" && detectedVia === "derived" && !isMade(ctx, resolved);
+}
+
+/** Is it a constant of the file, which has no value until the file gets there? */
+function isLocalConstant({ resolved: { source, origin } }: PlacedInstance): boolean {
   return (
     source === "local-scope" &&
-    detectedVia === "derived" &&
-    !instanceScanner
-      .getSynthesized(program, sourceFile.fileName)
-      .some((made) => made.exportName === exportName)
+    !!origin &&
+    ts.isVariableDeclaration(origin) &&
+    !(ts.getCombinedModifierFlags(origin) & ts.ModifierFlags.Ambient)
   );
 }
 
-/** The typeclass's package, where the file can import it. */
-function homeModule(
-  ctx: MacroContext,
-  tc: TypeclassRef
-): { specifier: string; file: ts.SourceFile; module: ts.Symbol } | undefined {
-  const specifier = homeOf(ctx, tc);
-  const file = specifier && resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile);
-  const module = file && ctx.typeChecker.getSymbolAtLocation(file);
-  return module ? { specifier, file, module } : undefined;
+/** A module that has the instances of a typeclass's package. */
+interface HomeModule {
+  readonly specifier: string;
+  readonly file: ts.SourceFile;
+  readonly module: ts.Symbol;
+}
+
+/**
+ * The typeclass's package, or where the file can't import that, each
+ * `<package>/instances` of the packages that it does import: with pnpm and only
+ * `typesugar` installed, `typesugar/instances` has what `@typesugar/std` declares.
+ */
+function homeModules(ctx: MacroContext, tc: TypeclassRef): readonly HomeModule[] {
+  const home = homeOf(ctx, tc);
+  if (!home) return [];
+  const read = (specifier: string): HomeModule[] => {
+    const file = resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile);
+    const module = file && ctx.typeChecker.getSymbolAtLocation(file);
+    return module ? [{ specifier, file, module }] : [];
+  };
+  const own = read(home);
+  if (own.length > 0) return own;
+  const packages = importedModules(ctx).flatMap(
+    ({ entry }) => /^(?:@[^/]+\/)?[^./@][^/]*/.exec(entry.specifier)?.[0] ?? []
+  );
+  return [...new Set(packages)].flatMap((name) => read(`${name}/instances`));
 }
 
 /** What the typeclass's package exports, for a file that doesn't import it. */
 function homeInstances(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
-  const home = homeModule(ctx, tc);
-  const isImported = importedModules(ctx).some(
-    ({ entry }) => entry.resolvedPath === home?.file.fileName
-  );
-  if (!home || isImported) return [];
-  const { specifier, file, module } = home;
   const { typeChecker, program } = ctx;
-  const warn = scanWarnings(ctx);
-  const scanned = instanceScanner.scanModule(typeChecker, module, file.fileName, program, warn);
-  return fromPackage(tc, specifier, scanned);
+  const imported = importedModules(ctx).map(({ entry }) => entry.resolvedPath);
+  return homeModules(ctx, tc)
+    .filter(({ file }) => !imported.includes(file.fileName))
+    .flatMap((home) => {
+      const { file, module } = home;
+      const warn = scanWarnings(ctx);
+      const scanned = instanceScanner.scanModule(typeChecker, module, file.fileName, program, warn);
+      return fromPackage(ctx, tc, home, scanned);
+    });
 }
 
 /** What the typeclass's package exports only as `TC.prettyNumber`: `export * as TC from "./instances"`. */
 function namespacedInstances(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] {
-  const home = homeModule(ctx, tc);
-  if (!home) return [];
-  const { specifier, file, module } = home;
   const { typeChecker, program } = ctx;
   const warn = scanWarnings(ctx);
-  try {
-    return fromPackage(
-      tc,
-      specifier,
-      instanceScanner.scanNamespaceReexports(typeChecker, module, file.fileName, program, warn)
-    );
-  } catch (e) {
-    ctx.reportWarning(
-      ctx.sourceFile,
-      `typesugar could not search ${specifier}'s namespace exports for a ${tc.name} ` +
-        `instance (${e instanceof Error ? e.message : String(e)}); they were skipped.`
-    );
-    return [];
-  }
+  return homeModules(ctx, tc).flatMap((home) => {
+    const { specifier, file, module } = home;
+    try {
+      const { fileName } = file;
+      const scanned = instanceScanner.scanNamespaceReexports(
+        typeChecker,
+        module,
+        fileName,
+        program,
+        warn
+      );
+      return fromPackage(ctx, tc, home, scanned);
+    } catch (e) {
+      ctx.reportWarning(
+        ctx.sourceFile,
+        `typesugar could not search ${specifier}'s namespace exports for a ${tc.name} ` +
+          `instance (${e instanceof Error ? e.message : String(e)}); they were skipped.`
+      );
+      return [];
+    }
+  });
 }
 
+/** Those of `scanned` that the typeclass's own package declares: an `/instances` entry can have others. */
 function fromPackage(
+  ctx: MacroContext,
   tc: TypeclassRef,
-  importSpecifier: string,
+  { specifier: importSpecifier }: HomeModule,
   scanned: readonly ScannedInstance[]
 ): ScopeInstance[] {
-  return asScopeInstances(scanned.filter(isAutomatic), tc, "module-scan").map((i) => ({
-    ...i,
-    importSpecifier,
-  }));
+  return asScopeInstances(scanned.filter(isAutomatic), tc, "module-scan")
+    .map((i) => ({ ...i, importSpecifier }))
+    .filter((i) => placed(ctx, tc, i).place === 4);
 }
 
-/** `Money.Eq` of a type that the file has no name for. As far as the typeclass's package. */
+/**
+ * `Money.Eq` of a type that the file has no name for, as far as the typeclass's package. And the
+ * one that a `@derive` in a function of the file will make: the file's own scan has only its top.
+ */
 function companionsOf(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): PlacedInstance[] {
   const { typeChecker: checker, program, sourceFile } = ctx;
   const symbols = new Set([type.aliasSymbol, type.symbol]);
   return [...symbols].flatMap((symbol) => {
     const file = symbol?.declarations?.[0]?.getSourceFile();
-    if (!symbol || !file || file === sourceFile || !checker.getSymbolAtLocation(file)) return [];
+    const isHere = file === sourceFile;
+    if (!symbol || !file || !(isHere || checker.getSymbolAtLocation(file))) return [];
+    if (isHere && symbol.declarations!.some((d) => ts.isSourceFile(d.parent))) return [];
     const warn = scanWarnings(ctx);
     const scanned = instanceScanner
       .scanCompanions(checker, symbol, file.fileName, program, warn)
       .filter((i) => isAutomatic(i) && i.exportName.startsWith(`${symbol.name}.`));
+    if (isHere) {
+      const coming = scanned.filter((i) => !isMade(ctx, i));
+      return asScopeInstances(coming, tc, "local-scope").map((i) => placed(ctx, tc, i));
+    }
     const companions = asScopeInstances(scanned, tc, "module-scan");
     const from = companions.length > 0 && importOf(program, checker, sourceFile, symbol);
     if (!from) return [];
@@ -440,13 +495,31 @@ export interface Found {
   readonly sought: InstanceType;
   readonly instance: PlacedInstance;
   readonly fit: Fit;
-  readonly needs: readonly Found[];
+  readonly needs: readonly Part[];
+}
+
+/** A type inside a container that nothing fits, and that a derive takes apart as it does a field. */
+export interface TakenApart {
+  readonly sought: InstanceType;
+  /**
+   * Writes the instance: `{ equals: …, notEquals: … }`. `isTyped`: the place that
+   * it is written in says of which type it is.
+   */
+  readonly apart: (isTyped: boolean) => ts.Expression;
+}
+
+/** What a generic instance is given for a parameter. */
+export type Part = Found | TakenApart;
+
+export function isTakenApart(part: Part): part is TakenApart {
+  return "apart" in part;
 }
 
 /** A generic instance that was chosen on the way to what failed. */
 export interface Step {
   readonly sought: InstanceType;
-  readonly by: PlacedInstance;
+  /** Undefined for a derive, which handles `sought` in place: an array by its elements. */
+  readonly by?: PlacedInstance;
   readonly needs: InstanceType;
 }
 
@@ -476,34 +549,59 @@ export function isOnlyMissing({ why, steps }: Failure): boolean {
   return why === "missing" && steps.length === 0;
 }
 
+function isFailure(result: Part | Failure): result is Failure {
+  return "why" in result;
+}
+
 export interface LookupOptions {
-  /** A constant of the file that isn't to be used: the one that the instance is for. */
-  readonly exclude?: string;
+  /** What isn't to be used. */
+  readonly without?: Without;
   /** Where the instance is read, if that is where it is written. */
   readonly useSite?: ts.Node;
 }
 
+/** How a lookup is made. */
+export interface Search {
+  readonly without?: Without;
+  /**
+   * What a derive does with a requirement that nothing fits: writes the
+   * instance itself, or says why it can't. Undefined if it has nothing to say.
+   */
+  readonly takeApart?: (
+    sought: InstanceType,
+    steps: readonly Step[]
+  ) => TakenApart["apart"] | Failure | undefined;
+  /** What it has found so far, by the type: `Map<T, T>` needs an `Eq<T>` twice. */
+  readonly known: Map<ts.Type, Found[]>;
+}
+
+export function newSearch(how: Omit<Search, "known"> = {}): Search {
+  return { ...how, known: new Map() };
+}
+
 const MOST_LEVELS = 32;
+
+/** Leaves out what either does. */
+export function eitherOf(a: Without | undefined, b: Without | undefined): Without | undefined {
+  return a && b ? (i, goal) => a(i, goal) || b(i, goal) : (a ?? b);
+}
 
 /** The instance of `tc` for a value of type `type` in `ctx`'s file, or why there is none. */
 export function findInstance(
   ctx: MacroContext,
   tc: TypeclassRef,
   type: ts.Type,
-  { exclude, useSite }: LookupOptions = {}
+  { without, useSite }: LookupOptions = {}
 ): Found | Failure {
-  const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
-  const found = resolve(
-    ctx,
-    { typeclass: tc, type },
-    { without: exclude ? without : () => false, known: new Map() }
-  );
+  const found = lookUp(ctx, { typeclass: tc, type }, newSearch({ without }));
   return (isFound(found) && useSite && tooEarly(ctx, found, useSite)) || found;
 }
 
 /** What {@link findForArguments} found, or why it found nothing. */
 export interface ForArguments {
   readonly found?: Found;
+  /** What was left out in looking for `found`. */
+  readonly without?: Without;
   /** For one that was compared by all of its type arguments: how to name it. */
   readonly reference?: () => ts.Expression;
   /** Two fit equally well, which has been reported. */
@@ -540,11 +638,11 @@ export function findForArguments(
   }
   let failure: Failure | undefined;
   for (const type of new Set(types)) {
-    const found = findInstance(ctx, tc, type, { exclude, useSite: at });
-    if (isFound(found)) {
-      if (restArgumentsFit(ctx, tc, found.instance.resolved, rest, target)) return { found };
-      continue;
-    }
+    const without: Without = ({ place, resolved }, goal) =>
+      (place === 1 && resolved.exportName === exclude) ||
+      (goal.type === type && !restArgumentsFit(ctx, tc, resolved, rest, target));
+    const found = findInstance(ctx, tc, type, { without, useSite: at });
+    if (isFound(found)) return { found, without };
     failure = found;
     if (!isOnlyMissing(found)) return { failure, unread };
   }
@@ -553,15 +651,8 @@ export function findForArguments(
   return found ? { reference: found.reference } : { failure, ...other };
 }
 
-/** How the lookup for one use is made. */
-interface Search {
-  readonly without: Without;
-  /** What it has found so far, by the type: `Map<T, T>` needs an `Eq<T>` twice. */
-  readonly known: Map<ts.Type, Found[]>;
-}
-
-/** The instance for `sought`, and those it needs. `steps` is the way that led to `sought`. */
-function resolve(
+/** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */
+export function lookUp(
   ctx: MacroContext,
   sought: InstanceType,
   search: Search,
@@ -571,43 +662,84 @@ function resolve(
   const all = known.get(sought.type) ?? [];
   const before = all.find((f) => sameTypeclassRef(f.sought.typeclass, sought.typeclass));
   if (before) return before;
-  const found = resolveNew(ctx, sought, search, steps);
+  const found = lookUpNew(ctx, sought, search, steps);
   if (isFound(found)) known.set(sought.type, [...(known.get(sought.type) ?? []), found]);
   return found;
 }
 
-function resolveNew(
+function lookUpNew(
   ctx: MacroContext,
   sought: InstanceType,
   search: Search,
   steps: readonly Step[]
 ): Found | Failure {
-  const { typeChecker: checker } = ctx;
   const { typeclass, type } = sought;
-  const isAgain = (s: Step): boolean =>
-    sameTypeclassRef(s.sought.typeclass, typeclass) && isSameType(checker, s.sought.type, type);
-  if (steps.some(isAgain)) return { why: "loop", sought, steps };
-  if (steps.length >= MOST_LEVELS) return { why: "endless", sought, steps };
-
+  const unending = unendingFailure(ctx, sought, steps);
+  if (unending) return unending;
   const fitting = fittingInstances(ctx, typeclass, goalOf(type), search);
-  if (fitting.length === 0) {
-    const end = unfollowedAlias(ctx, sought);
-    return end ? { why: "alias", end, sought, steps } : { why: "missing", sought, steps };
-  }
+  if (fitting.length === 0) return nothingFits(ctx, sought, steps);
   const { best, tie } = choose(ctx, fitting);
   if (tie) return { why: "ambiguous", candidates: tie, covers: best.fit < 3, sought, steps };
+  return withNeeds(ctx, sought, best, search, steps);
+}
 
-  const { instance, fit } = best;
+/** `steps` came by `sought` before, or go on without an end. */
+export function unendingFailure(
+  { typeChecker: checker }: MacroContext,
+  sought: InstanceType,
+  steps: readonly Step[],
+  /** The levels there were before `steps`. */
+  levels = 0
+): Failure | undefined {
+  const isAgain = (s: Step): boolean =>
+    sameTypeclassRef(s.sought.typeclass, sought.typeclass) &&
+    isSameType(checker, s.sought.type, sought.type);
+  if (steps.some(isAgain)) return { why: "loop", sought, steps };
+  return steps.length + levels >= MOST_LEVELS ? { why: "endless", sought, steps } : undefined;
+}
+
+/** Why no instance fits `sought`. */
+export function nothingFits(
+  ctx: MacroContext,
+  sought: InstanceType,
+  steps: readonly Step[]
+): Failure {
+  const end = unfollowedAlias(ctx, sought);
+  return end ? { why: "alias", end, sought, steps } : { why: "missing", sought, steps };
+}
+
+/** The instance chosen for `sought`, with one for each parameter of a generic one. */
+export function withNeeds(
+  ctx: MacroContext,
+  sought: InstanceType,
+  { instance, fit }: Fitting,
+  search: Search,
+  steps: readonly Step[] = []
+): Found | Failure {
   const { generic } = instance.resolved;
-  const bound = generic && bindingsFor(checker, headOf(instance.resolved), type);
-  const needs: Found[] = [];
-  for (const need of generic?.needs ?? []) {
-    const next = { typeclass: need.typeclass, type: bound!.get(need.type)! };
-    const found = resolve(ctx, next, search, [...steps, { sought, by: instance, needs: next }]);
-    if (!isFound(found)) return found;
-    needs.push(found);
+  const bound = generic && bindingsFor(ctx.typeChecker, headOf(instance.resolved), sought.type);
+  const needs: Part[] = [];
+  for (const wanted of generic?.needs ?? []) {
+    const next = { typeclass: wanted.typeclass, type: bound!.get(wanted.type)! };
+    const way = [...steps, { sought, by: instance, needs: next }];
+    const need = lookUpPart(ctx, next, search, way);
+    if (isFailure(need)) return need;
+    needs.push(need);
   }
   return { sought, instance, fit, needs };
+}
+
+/** {@link lookUp}, for a requirement: what nothing fits, a derive may take apart. */
+function lookUpPart(
+  ctx: MacroContext,
+  sought: InstanceType,
+  search: Search,
+  steps: readonly Step[] = []
+): Part | Failure {
+  const found = lookUp(ctx, sought, search, steps);
+  if (isFound(found) || found.why !== "missing" || found.sought !== sought) return found;
+  const apart = search.takeApart?.(sought, steps) ?? found;
+  return typeof apart === "function" ? { sought, apart } : apart;
 }
 
 /** The alias that ends the walk from the type, if an instance is for a use of it. */
@@ -622,8 +754,9 @@ function unfollowedAlias(ctx: MacroContext, { typeclass, type }: InstanceType) {
 }
 
 /**
- * The first part of `found` that a `@derive` further down makes, if `useSite`
- * can run before that. The instance itself is then only missing: `summon` and
+ * The first part of `found` that gets its value further down in the file, from
+ * a `@derive` or as a constant, if `useSite` can run before that. Something
+ * derived that was asked for itself is then only missing: `summon` and
  * `implicit()` derive a copy of it, as they did.
  */
 function tooEarly(
@@ -634,17 +767,18 @@ function tooEarly(
   seen = new Set<Found>()
 ): Failure | undefined {
   const { origin } = instance.resolved;
+  const isHandWritten = isLocalConstant(instance);
   if (
     origin &&
-    isComing(ctx, instance) &&
+    (isHandWritten || isComing(ctx, instance)) &&
     !companionAssignedBefore(useSite, origin, ctx.typeChecker, scanWarnings(ctx))
   ) {
-    return steps.length > 0
+    return isHandWritten || steps.length > 0
       ? { why: "early", by: instance, sought, steps }
       : { why: "missing", sought, steps };
   }
   for (const need of needs) {
-    if (seen.has(need)) continue;
+    if (isTakenApart(need) || seen.has(need)) continue;
     seen.add(need);
     const way = [...steps, { sought, by: instance, needs: need.sought }];
     const early = tooEarly(ctx, need, useSite, way, seen);
@@ -653,17 +787,10 @@ function tooEarly(
   return undefined;
 }
 
-/** The expression for `found`, to emit at `at`: `eqSet(eqString)`. */
-export function buildFound(ctx: MacroContext, found: Found, at: ts.Node): ts.Expression {
-  const { resolved } = found.instance;
-  const instance = buildInstanceReferenceAt(ctx, resolved, at);
-  if (!resolved.generic) return instance;
-  const parts = found.needs.map((need) => buildFound(ctx, need, at));
-  return ctx.factory.createCallExpression(instance, undefined, parts);
-}
-
-/** {@link buildFound} as text, for a message. */
-export function foundText({ instance, needs }: Found): string {
+/** `eqSet(eqString)`, for a message. */
+export function foundText(part: Part): string {
+  if (isTakenApart(part)) return "…";
+  const { instance, needs } = part;
   const name = nameOf(instance);
   return instance.resolved.generic ? `${name}(${needs.map(foundText).join(", ")})` : name;
 }
@@ -703,9 +830,7 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     all.push(...asScopeInstances(scanned, tc, "module-scan", entry));
   }
-  const home = homeModule(ctx, tc);
-  if (home) {
-    const { specifier, file, module } = home;
+  for (const { specifier, file, module } of homeModules(ctx, tc)) {
     const theirs = scan.scanModule(checker, module, file.fileName, program, warn);
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     const importSpecifier = specifier;
@@ -735,7 +860,7 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
 export interface BroughtIn {
   readonly found: Found;
   /** What it would be without all that came so. */
-  readonly instead: Found;
+  readonly instead: Part;
   /** The instance that needs it, if the use didn't ask for it itself. */
   readonly parent?: Found;
 }
@@ -749,26 +874,33 @@ export interface BroughtIn {
  */
 export function broughtIn(
   ctx: MacroContext,
-  found: Found,
+  found: Part,
+  searchWithout: (without: Without) => Search = (without) => newSearch({ without }),
   parent?: Found,
-  seen = new Set<Found>()
+  seen = new Set<Part>()
 ): BroughtIn[] {
-  if (seen.has(found)) return [];
+  if (isTakenApart(found) || seen.has(found)) return [];
   seen.add(found);
   const { sought, instance, needs } = found;
-  const rest = needs.flatMap((need) => broughtIn(ctx, need, found, seen));
+  const rest = needs.flatMap((need) => broughtIn(ctx, need, searchWithout, found, seen));
   if (instance.place !== 3) return rest;
   const goal = goalOf(sought.type);
   const isExpected = comesWithItsType(instance, goal);
-  const isSame = (other: Goal): boolean => isExpected && other.type === sought.type;
-  const without: Without = (i, other) =>
-    i.place === 3 && (isSame(other) || !comesWithItsType(i, other));
-  const instead = resolve(ctx, sought, { without, known: new Map() });
+  const instead = lookUpPart(ctx, sought, searchWithout(withoutBroughtIn(instance, goal)));
   const isOther =
-    isFound(instead) &&
-    instead.instance.identity !== instance.identity &&
-    (!isExpected || instead.fit === 3);
+    !isFailure(instead) &&
+    (isTakenApart(instead)
+      ? !isExpected
+      : instead.instance.identity !== instance.identity && (!isExpected || instead.fit === 3));
   return isOther ? [{ found, instead, parent }, ...rest] : rest;
+}
+
+/** Leaves out what came with an import made for something else, as `instance` did for `goal`. */
+export function withoutBroughtIn(instance: PlacedInstance, goal: Goal): Without {
+  const isExpected = comesWithItsType(instance, goal);
+  const isSame = (other: Goal): boolean =>
+    isExpected && (other === goal || (!!goal.type && other.type === goal.type));
+  return (i, other) => i.place === 3 && (isSame(other) || !comesWithItsType(i, other));
 }
 
 /** Does the file that declares the instance declare the type it is for as well? */

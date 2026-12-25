@@ -58,8 +58,8 @@ import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { TS9001 } from "@typesugar/core";
 import { getSuggestionsForTypeclass } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
+import { buildFound } from "./instance-emission.js";
 import {
-  buildFound,
   findForArguments,
   findInstance,
   foundText,
@@ -69,6 +69,7 @@ import {
 } from "./instance-lookup.js";
 import type { Failure } from "./instance-lookup.js";
 import {
+  derivationNotes,
   reportBroughtInParts,
   fieldsRemedy,
   reportFailure,
@@ -100,7 +101,7 @@ import { BindingTypes } from "./binding-types.js";
 import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
-import { declareInstanceFix, instanceTypeNodeAt, type DeriveForFix } from "./instance-fixes.js";
+import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   calledName,
   filledArguments,
@@ -111,7 +112,6 @@ import {
 } from "./implicit-params.js";
 import { warnDerivedInPlace, notOwnedTypeHelp, primitiveInstanceHelp } from "./derived-in-place.js";
 import {
-  formatResolutionTrace,
   generateHelpFromTrace,
   type ResolutionAttempt,
   type ResolutionTrace,
@@ -282,9 +282,11 @@ function declaredArguments(
   const written = node.typeArguments ?? [];
   return Array.from({ length: Math.max(types.length, written.length) }, (_, i) => {
     const type = types[i];
-    return written[i] && (!type || type.flags & ts.TypeFlags.Any)
-      ? typeOfArgument(checker, written[i])
-      : type;
+    if (!written[i] || (type && !(type.flags & ts.TypeFlags.Any))) return type;
+    const named = typeOfArgument(checker, written[i]);
+    // `type Loose<A> = Eq<any>`: the `any` is the alias's own, not for a `Box` without its arguments.
+    const isBare = !type || !!(checker.getTypeFromTypeNode(written[i]).flags & ts.TypeFlags.Any);
+    return isBare ? named : type;
   });
 }
 
@@ -539,13 +541,14 @@ function implicitRequests(
   };
   /** {@link evidence} for a type built from type parameters: `A[]`. */
   const evidenceFor = (type: ts.Type): Pick<WantedArgument, "by" | "empty"> => {
-    if (callExpr.typeArguments) return { by: "call" };
+    if (callExpr.typeArguments) return { by: "written" };
     const found: Evidence[] = [];
     matchTypeParameters(checker, type, undefined, (p) => {
       if (own.includes(p)) found.push(evidence(p));
     });
+    if (found.length === 0) return { by: "written" };
     if (found.some(({ by }) => by === "any")) return { by: "any" };
-    return found.length > 0 && found.every(({ by }) => by === "nothing")
+    return found.every(({ by }) => by === "nothing")
       ? { by: "nothing", empty: found.every(({ empty }) => empty) }
       : { by: "call" };
   };
@@ -914,15 +917,18 @@ export function transformImplicitsCall(
       // Literal arguments infer a literal type (`max(3, 7)`: `A` is `3 | 7`),
       // which no instance is declared for: then its base type (`number`),
       // widened by the checker (by the type's flags, not its text), as method
-      // syntax widens a literal receiver.
-      const types = [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
+      // syntax widens a literal receiver. One that is written is meant.
+      const types =
+        wanted[0].by === "written"
+          ? [concreteTsType]
+          : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
       const result = findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
       if (result.ambiguous) return undefined;
       ({ failure, unread = [] } = result);
       // Hygienic at the call: a parameter or local named like the instance
       // must not capture the fill-in (PR #119 review).
       if (result.found) {
-        reportBroughtInParts(ctx, callExpr, result.found);
+        reportBroughtInParts(ctx, callExpr, result.found, result.without);
         instanceExpr = buildFound(ctx, result.found, callExpr);
       } else instanceExpr = result.reference?.();
     } catch (e) {
@@ -938,8 +944,8 @@ export function transformImplicitsCall(
     }
     const forParameter = `implicit parameter: ${parameterName(param)}`;
     if (failure && !isOnlyMissing(failure)) {
-      const derive = (tc: TypeclassRef): DeriveForFix | undefined => tryDeriveForFix(ctx, tc);
-      const sought = { typeclass, type: concreteTsType };
+      const derive = (tc: TypeclassRef): TryDerive | undefined => tryDeriveForFix(ctx, tc);
+      const sought = { typeclass, type: concreteTsType, rest: rest.map((t) => t.type) };
       reportFailure(ctx, callExpr, sought, failure, derive, [forParameter]);
       return undefined;
     }
@@ -1013,9 +1019,10 @@ export function transformImplicitsCall(
         finalResult: "failed",
       };
 
-      const traceNotes = formatResolutionTrace(trace);
-      const missing = derivationResult.failedFieldTypes ?? [];
-      const remedy = fieldsRemedy(ctx, typeclass, missing, tryDeriveForFix(ctx, typeclass));
+      const traceNotes = derivationNotes(ctx, derivationResult, asked, attempts);
+      const { failedFieldTypes = [], failures } = derivationResult;
+      const derive = (tc: TypeclassRef) => tryDeriveForFix(ctx, tc);
+      const remedy = fieldsRemedy(ctx, typeclass, failedFieldTypes, derive, failures);
       const helpMessage = remedy.help ?? generateHelpFromTrace(trace, typeclassName, concreteType);
 
       const builder = ctx
