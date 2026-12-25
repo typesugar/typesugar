@@ -6,118 +6,85 @@ description: >-
   operator overloading, Option/Either dot-syntax — or when a macro "didn't
   expand", a TS9xxx diagnostic appears, the editor and the build disagree about
   macro code, or a build/bundler config touching typesugar needs changing.
-  Covers the macro syntax forms, the doctor/expand/check debugging loop, and the
-  setup invariants that silently break macro expansion when violated.
+  Adds to the project's AGENTS.md: a symptom table, set-up detail, custom
+  instances and patterns, and how to add typesugar to a project.
 ---
 
 # typesugar
 
-typesugar is a **compile-time macro system** for TypeScript. Source files are
-valid TypeScript, but they must be compiled through a typesugar-aware pipeline
-(the `unplugin-typesugar` bundler plugin, `withTypesugar()` for tsup, `ts-patch`
-for raw `tsc`, or `node --import typesugar/register` for scripts and tests) for
-macros to expand. Everything expands at build time to plain TypeScript — no
-runtime library, no runtime cost.
+The typesugar section of the project's `AGENTS.md` has the commands, the rules and the
+macro forms. Read it first (`npx typesugar init --yes --ai` writes it if it is missing).
+This skill covers what goes wrong and what comes up less often.
 
-**Authoritative docs, machine-readable:**
+Docs for detail beyond both: <https://typesugar.org/llms.txt> lists every page,
+<https://typesugar.org/llms-full.txt> is all of it, and `npx typesugar explain TS9001`
+explains any code offline. Don't guess at API shapes.
 
-- <https://typesugar.org/llms.txt> — index of every page
-- <https://typesugar.org/llms-full.txt> — the entire corpus in one file
-- <https://typesugar.org/errors/> — one page per diagnostic code, with fixes
+## When something is wrong
 
-Fetch these when you need detail beyond this skill. Do not guess at API shapes.
-
-## Golden rule: verify the expansion before theorizing
-
-When macro-using code misbehaves, the expansion is ground truth and it is one
-command away. **Do this first**, before reading runtime code or hypothesizing:
+Look at the expansion before you read runtime code or theorise:
 
 ```bash
-npx typesugar doctor                    # is the pipeline wired up at all?
-npx typesugar expand src/file.ts --diff # what did the macro ACTUALLY generate?
-npx typesugar check                     # type-check, pre-transform noise filtered
+npx typesugar expand src/file.ts         # the statements the macros changed or added
+npx typesugar expand src/file.ts --diff  # the same, against the source
+npx typesugar expand src/file.ts --full  # the whole file, expanded
 ```
 
-Most "typesugar is broken" reports are one of:
+For type errors, run `npx typesugar fix` first (`--dry-run` shows a diff). It applies the
+fixes that `check --json` marks `preferred` and `safe`, checks again, takes back any that
+add an error, and reports what remains. Run the tests afterwards, and review any other fix
+in `fixes` before you apply it.
 
-| Symptom                                          | Cause                                                       | Check                                      |
-| ------------------------------------------------ | ----------------------------------------------------------- | ------------------------------------------ |
-| Macro call survives into the output; stub throws | The plugin is not in the bundler config, or ts-patch is off | `typesugar doctor`                         |
-| Editor errors on valid macro code                | tsconfig `plugins` entry missing / wrong TS version         | `typesugar doctor`, then reload the editor |
-| `tsc --noEmit` errors but the build is fine      | Raw `tsc` sees pre-expansion code (e.g. `TS1206`)           | Use `typesugar check` instead              |
-| A `TS9xxx` error                                 | A real macro-level diagnostic                               | Read `typesugar.org/errors/TS9xxx`         |
-| Instance "not found" for a type in another file  | Resolution is scope-based — it must be **imported**         | `typesugar expand --diff`                  |
+| Symptom                                          | Cause                                                                                          | Check                                      |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| Macro call survives into the output; stub throws | The plugin is not in the bundler config, or the build is a plain `tsc` (not `typesugar build`) | `typesugar doctor`                         |
+| `typesugar/required` can't be resolved           | The same: the transformer didn't run on that file                                              | `typesugar doctor`                         |
+| Editor errors on valid macro code                | tsconfig `plugins` entry missing, or not the workspace's TypeScript                            | `typesugar doctor`, then reload the editor |
+| `tsc --noEmit` errors but the build is fine      | Raw `tsc` sees the code before expansion (e.g. `TS1206`)                                       | Use `typesugar check` instead              |
+| `@derive(Eq)` does nothing                       | `Eq` isn't imported in that file                                                               | The build's warning                        |
+| Instance "not found" for a type in another file  | Instances are found by scope: the one you mean must be **imported**                            | The error's trace                          |
+| TS9009                                           | `summon` or `implicit()` derived an instance in place, which is deprecated                     | Declare it with `derived<…>()`             |
 
-## Setup invariants — violating these silently breaks expansion
+## Set-up
 
-1. **The build plugin must stay in the bundler config** (`plugins: [typesugar(), …]`,
-   or `withTypesugar(…)` around a tsup config), ts-patch must stay installed for
-   `tsc` builds, and `--import typesugar/register` must stay on Node/tsx
-   commands that run TypeScript directly. Removing it does not simplify the
-   build; it turns every macro into dead code. A library's `.d.ts` must come
-   from the expanded program (`withTypesugar` with `dts: true`, or
-   `typesugar build`), not plain `tsc`.
-2. **The `plugins` entry in `tsconfig.json`** powers the editor. Keep it.
-3. **Never delete a macro import that looks unused.** `derive`, `Eq`,
-   `comptime` etc. are consumed by the transformer, not by the emitted JS.
-4. **Never hand-write what a macro generates** (companion namespaces,
-   `equals`/`clone`, schemas). Regenerate by building.
-5. **Use `typesugar check`, not `tsc --noEmit`,** as the type-check gate.
+One of these runs the transformer, and has to stay:
 
-## Syntax you will encounter
+- `unplugin-typesugar` in the bundler config (`plugins: [typesugar(), …]`);
+- `withTypesugar(…)` from `typesugar/tsup` around a tsup config;
+- `typesugar build` in place of `tsc` (or ts-patch, if the project patches `tsc`);
+- `--import typesugar/register` on Node or tsx commands that run TypeScript directly.
 
-Write an attribute macro as a **JSDoc tag**, on classes too:
+A library's `.d.ts` must come from the expanded program (`withTypesugar` with
+`dts: true`, or `typesugar build`), not from plain `tsc`.
 
-```ts
-import type { Eq, Clone, Debug } from "typesugar"; // @derive needs these imported
-
-/** @derive(Eq, Clone, Debug) */
-interface Point {
-  x: number;
-  y: number;
-}
-```
-
-Derived instances are reached through the **companion**, not a global registry:
-
-```ts
-Point.Eq.equals(a, b); // generated companion
-a === b; // sugar → rewritten to the line above
-summon<Eq<Point>>().equals(a, b); // explicit summon
-```
-
-`match` is **expression-based** — `.then(value)`, not `.then(callback)`:
-
-```ts
-const area = match(shape)
-  .case({ kind: "circle", radius: r })
-  .then(Math.PI * r ** 2)
-  .case({ kind: "square", side: s })
-  .then(s ** 2);
-// Missing a variant is a compile error.
-```
-
-For arms that need statements (`return`, `break`, loops), label a `switch`
-with `match:` (after `import "@typesugar/std/syntax/match"`). Extractor
-patterns (`.case(Some(v))`) resolve `Destructure` instances by the
-constructor's symbol; `@derive(Destructure)` makes them for your own types.
-
-Other forms: `comptime(expr)` (build-time evaluation, inlined as a literal),
-`/** @impl Show<Point> */` on a `const` (hand-written instance),
-`export const cloneFeature = derived<Clone<Feature>>()` (a derived instance for a
-type you don't own, such as a library's; import its module where it's used),
-`/** @typeclass */` (declare a typeclass). A TS9009 warning means `summon`
-derived an instance in place, which is deprecated: declare one instead.
-
-## When adding typesugar to a project
-
-Prefer the CLI over hand-editing configs — it detects the stack and patches
-`tsconfig.json`, the bundler config, and the `prepare` script:
+To add typesugar to a project, use the CLI rather than editing configs by hand. It finds
+the stack and patches `tsconfig.json`, the bundler config and the `prepare` script:
 
 ```bash
-npx typesugar init      # existing project
-npx typesugar create app my-app   # new project from a template
+# Pass --yes, or init asks questions you can't answer. --persona picks the packages:
+# app-developer is the safe default, end-user is for a project that only uses a library
+# made with typesugar.
+npx typesugar init --yes --persona app-developer
+
+# A new project from a template. Pass both arguments, or it asks for them.
+npx typesugar create app my-app
 ```
 
-Then verify with `npx typesugar doctor` — do not declare success until it is
-green.
+Then run `npx typesugar doctor`, and don't call it done until it is green.
+
+## Instances
+
+- A type you don't own (a library's): declare its instance once, in a module of your own,
+  and import that module where it's used:
+  `export const cloneFeature = derived<Clone<Feature>>();`.
+- `/** @typeclass */` on an interface declares a new typeclass.
+- A tag passes only literals, directly after its name: `/** @cfgAttr("debug") */`. For any
+  other argument, use a decorator on a class or class member, or a function call.
+
+## Patterns
+
+- `.case(Some(v))` works through a `Destructure` instance, found by the constructor's
+  symbol. `@typesugar/fp` has them for its constructors; `@derive(Destructure)` makes them
+  for your types.
+- To compare with a value, write it when the type lists it (`"admin" | "user"`); a
+  constant's name binds instead (TS9231), so use `.case(v).if(v === MAX)`.

@@ -70,6 +70,9 @@ export function openProgram(program: ts.Program, configFile: string, api: Api): 
     : opened;
 }
 
+/** Is it a file of an installed package? A linked package's files have their real path. */
+export const isInstalled = (name: string): boolean => /[\\/]node_modules[\\/]/.test(name);
+
 export const canonical = (name: string): string =>
   ts.sys.useCaseSensitiveFileNames ? name : name.toLowerCase();
 
@@ -122,9 +125,7 @@ const canHoldJsx = (file: ts.SourceFile): boolean =>
 
 /** The files whose macros are expanded, and declarations outside `node_modules`: `F<A>` is rewritten there too. */
 const mayBeRewritten = (program: ts.Program): ts.SourceFile[] =>
-  program
-    .getSourceFiles()
-    .filter((f) => isProjectSource(program, f) || !f.fileName.includes("node_modules"));
+  program.getSourceFiles().filter((f) => isProjectSource(program, f) || !isInstalled(f.fileName));
 
 /**
  * The imports that lead 7 to another file than typesugar, with where they lead typesugar.

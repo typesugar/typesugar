@@ -3,7 +3,8 @@
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
-import { TransformationPipeline, transformCode, formatExpansions } from "../src/pipeline.js";
+import { TransformationPipeline, transformCode } from "../src/pipeline.js";
+import { formatExpansions } from "../src/expansion-view.js";
 import * as ts from "typescript";
 
 // Load macro definitions (registers macros in the global registry)

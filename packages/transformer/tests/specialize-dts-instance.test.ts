@@ -89,3 +89,35 @@ export const viaImplicit = sortWith([3, 1, 2]);
     );
   });
 });
+
+describe("no TS9602 for a package function that makes an instance", () => {
+  it("eqSet(eqString): the instance for a container, made once", () => {
+    const r = expand(`import { eqRecord, eqSet, eqString, type Eq } from "@typesugar/std";
+const eqId: Eq<number> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
+/** @impl */
+export const eqTags: Eq<Set<string>> = eqSet(eqString);
+/** @impl */
+export const eqStock: Eq<Record<string, number>> = eqRecord(eqId);
+`);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+    expect(r.code).toContain("eqSet(eqString)");
+  });
+
+  it("still warns in a function, which makes the instance at each call", () => {
+    const r = expand(`import { eqSet, eqString } from "@typesugar/std";
+export function sameTags(a: Set<string>, b: Set<string>): boolean {
+  return eqSet(eqString).equals(a, b);
+}
+`);
+    expect(r.warnings.map((w) => w.message)).toEqual([expect.stringContaining("TS9602")]);
+  });
+
+  it("still warns when an ordinary call passes the instance", () => {
+    const r = expand(`import { eqString, type Eq } from "@typesugar/std";
+function same<A>(a: A, b: A, E: Eq<A>): boolean { return E.equals(a, b); }
+export const s = same("a", "b", eqString);
+`);
+    expect(r.warnings.map((w) => w.message)).toEqual([expect.stringContaining("TS9602")]);
+  });
+});

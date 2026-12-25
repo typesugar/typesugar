@@ -380,17 +380,14 @@ src/palette.ts(15,17): error TS9001: [typesugar] [TS9001] No instance found for 
   = note: resolution trace for Eq<Point>:
   = note:   1. explicit-instance: Eq<Point> — not found — no @impl value for this type in scope
   = note:   2. auto-derive via Generic: Eq<Point> — FAILED — see child attempts
-  = note:     derivation-strategy: Eq — ok
   = note:     generic-meta: GenericMeta for Point: { x: number, y: number, color: Color } — FAILED — one or more fields lack required instance
-  = note:       field-check: field `x`: number — ok — number has Eq
-  = note:       field-check: field `y`: number — ok — number has Eq
   = note:       field-check: field `color`: Color — FAILED — Color lacks Eq
   = help: Add @derive(Eq) to Color, or provide an instance: /** @impl Eq<Color> */
 ```
 
 Every error has a code (TS9001-TS9999) with an explanation page at `https://typesugar.org/errors/<code>`, and many carry machine-applicable fixes that your IDE can apply.
 
-For typeclass resolution failures, you get a complete **resolution trace** showing each step attempted and why it failed — including per-field instance checks for auto-derivation. See the [error messages guide](docs/guides/error-messages.md) for details.
+For typeclass resolution failures, you get a **resolution trace**: each step tried, why it failed, and the fields that lack an instance. For a `Set`, `Map` or `Record` field, the error gives the declaration to write. See the [error messages guide](docs/guides/error-messages.md) for details.
 
 ### "Did You Mean to Import...?"
 

@@ -567,7 +567,8 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
  *   emit, which stops on errors in the source, fail);
  * - TS2693 "'Point' only refers to a type" on `Point(1, 2)`, the product's
  *   constructor, which merges with the interface;
- * - TS2304 "Cannot find name" on `Circle(2)` in the file that derives it;
+ * - "Cannot find name" (UNRESOLVED_NAME_CODES) on `Circle(2)` in the file that
+ *   derives it;
  * - under `verbatimModuleSyntax` / `isolatedModules`, TS1484 ("'Vec' is a
  *   type and must be imported using a type-only import") on `import { Vec }`
  *   and TS1205 ("Re-exporting a type ... requires using 'export type'") on
@@ -588,7 +589,7 @@ export function createDerivedCompanionAccessRule(): DiagnosticSuppressionRule {
 export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRule {
   return {
     name: "DerivedDeclarationReference",
-    errorCodes: [1205, 1484, 2304, 2305, 2614, 2693, 2724],
+    errorCodes: [1205, 1484, 2305, 2614, 2693, 2724, ...UNRESOLVED_NAME_CODES],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
@@ -623,7 +624,7 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
             (d) => isDerivableDeclaration(d) && namesGeneratedBy(checker, d).includes(node.text)
           );
         }
-        if (diagnostic.code === 2304) {
+        if (UNRESOLVED_NAME_CODES.includes(diagnostic.code)) {
           return generatedValueNames(checker, sourceFile, false).has(node.text);
         }
         const spec = node.parent;
@@ -1513,11 +1514,12 @@ const MATCH_CHAIN_METHODS = new Set(["case", "or", "as", "if", "then", "else"]);
  *
  * - TS2339 on a chain method itself (`.case`, `.then`, ... on `never`), which
  *   the macro consumes;
- * - TS2304 ("Cannot find name") and TS18004 (shorthand with no value) only for
- *   a name the arm's own pattern binds (`.case({ kind: "circle", r })`,
+ * - "Cannot find name" (UNBOUND_NAME_CODES) only for a name the arm's own
+ *   pattern binds (`.case({ kind: "circle", r })`,
  *   `.case([p, ...rest])`, `.case(Some(x))`, `.as(name)`), used in that arm's
  *   pattern, `.as`, `.if` or `.then`. The transformer emits `const r = ...`
- *   for exactly those names. Any other unknown name is a real error.
+ *   for exactly those names. The pattern's wildcard `_` is fine too; any other
+ *   unknown name is a real error.
  * - "possibly null/undefined" (TS2531-2533, TS18047-18049) reported on the
  *   receiver of a chain link (`.case` / `.else` / ...). The fluent chain's
  *   stub types (`FluentMatchArms` in match-runtime.ts) keep a nullish arm
@@ -1534,6 +1536,8 @@ const MATCH_CHAIN_METHODS = new Set(["case", "or", "as", "if", "then", "else"]);
  *   a binary expression with it as an operand. The chain is a blind spot of
  *   the source check, so `typesugar check`/`build` check those uses in the
  *   expansion, against the binding.
+ * - The same for the declaration itself: in `const rows = match(b).case({ rows
+ *   }).then(rows)`, `rows` is not in its own initializer (SELF_REFERENCE_CODES).
  * - For the same reason, an assignability error (RESULT_TYPE_CODES) on a
  *   value that contains such a chain whose arm RESULT uses a shadowed
  *   pattern name: `.then(name)` is typed, as written, from DOM's
@@ -1551,22 +1555,28 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       ...new Set([
         2339,
         NOT_CALLABLE_CLASS,
-        ...UNRESOLVED_CHAIN_NAME_CODES,
+        ...UNBOUND_NAME_CODES,
         ...POSSIBLY_NULLISH_CODES,
         ...SHADOWED_NAME_CODES,
         ...RESULT_TYPE_CODES,
+        ...SELF_REFERENCE_CODES,
       ]),
     ],
 
     shouldSuppress(
       diagnostic: ts.Diagnostic,
       checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
+      sourceFile: ts.SourceFile,
+      context?: DiagnosticSuppressionContext
     ): boolean {
       if (diagnostic.start === undefined) return false;
 
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length ?? 1);
       if (!node || isSyntheticNode(node)) return false;
+
+      if (SELF_REFERENCE_CODES.includes(diagnostic.code)) {
+        return !!context?.program && isCycleThroughBoundName(node, context.program);
+      }
 
       if (diagnostic.code === 2339 && isMatchChainMethodName(node, checker, sourceFile)) {
         return true;
@@ -1600,13 +1610,19 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       // check (strict-check.ts BLIND_SPOT_RULES), so `typesugar check` and
       // `build` check the uses in the expansion, against the binding. Same
       // approach as ComprehensionBlock's shadowed names.
-      const subjects = UNRESOLVED_CHAIN_NAME_CODES.includes(diagnostic.code)
+      const subjects = UNBOUND_NAME_CODES.includes(diagnostic.code)
         ? ts.isIdentifier(node)
           ? [node]
           : []
         : shadowedNameSubjects(node);
       for (const subject of subjects) {
-        if (isBoundByEnclosingArm(subject, checker, sourceFile)) return true;
+        if (armThatBinds(subject, checker, sourceFile)) return true;
+        if (
+          UNBOUND_NAME_CODES.includes(diagnostic.code) &&
+          isArmWildcard(subject, checker, sourceFile)
+        ) {
+          return true;
+        }
       }
       if (
         RESULT_TYPE_CODES.includes(diagnostic.code) &&
@@ -1617,6 +1633,50 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       return false;
     },
   };
+}
+
+/**
+ * "'rows' implicitly has type 'any' because it … is referenced … in its own
+ * initializer", and the same for the return type of a function, with a name or
+ * without.
+ */
+const SELF_REFERENCE_CODES: readonly number[] = [7022, 7023, 7024];
+
+/**
+ * Does the cycle TypeScript reports at `node` go through a name that a `match`
+ * arm binds, which it reads as an outer declaration of the same name? Either
+ * the declaration at `node` has such a use in it (`const rows =
+ * match(b).case({ kind: "table", rows }).then(rows)`), or a function it calls
+ * has one of it. The cycle may be real all the same: the scope of `node` is
+ * checked again in the expansion (strict-check.ts `blindSpotRegions`).
+ */
+function isCycleThroughBoundName(node: ts.Node, program: ts.Program): boolean {
+  let owner = node;
+  while (
+    owner.parent &&
+    !ts.isVariableDeclaration(owner) &&
+    !ts.isFunctionLike(owner) &&
+    !ts.isPropertyDeclaration(owner)
+  ) {
+    owner = owner.parent;
+  }
+  // `for (const rows of match(b)…)`: the value is beside the declaration.
+  if (ts.isVariableDeclaration(owner) && ts.isForOfStatement(owner.parent.parent)) {
+    owner = owner.parent.parent;
+  }
+  const checker = program.getTypeChecker();
+  const goesThrough = (n: ts.Node): boolean => {
+    if (ts.isIdentifier(n)) {
+      const outer = declarationNamedBy(n, checker);
+      return (
+        outer !== undefined &&
+        (isWithin(n, owner) || isWithin(outer, owner)) &&
+        isBoundByMatch(n, outer, program)
+      );
+    }
+    return ts.forEachChild(n, goesThrough) === true;
+  };
+  return goesThrough(node.getSourceFile());
 }
 
 /**
@@ -1743,8 +1803,33 @@ function isValueReference(id: ts.Identifier): boolean {
   return true;
 }
 
-/** "Cannot find name" and the shorthand-property form, for a pattern name. */
-const UNRESOLVED_CHAIN_NAME_CODES: readonly number[] = [2304, 18004];
+/**
+ * "Cannot find name 'x'", in every form TypeScript has for it. The form depends
+ * on what the name resembles, not on the code: with a spelling suggestion
+ * (`progress`: "Did you mean 'onprogress'?"), as a member of the enclosing
+ * class, as a global of Node, jQuery, a test runner, a later library, the DOM or
+ * Bun whose types aren't loaded (`module`, `test`), or as a shorthand property.
+ */
+const UNRESOLVED_NAME_CODES: readonly number[] = [
+  2304, 2552, 2580, 2581, 2582, 2583, 2584, 2591, 2592, 2593, 2662, 2663, 2867, 2868, 18004,
+];
+
+/**
+ * All TypeScript says of a name with no value where a `match` arm binds it.
+ * Besides the above, it may be the name of a type (`number`, `Set` under an old
+ * `lib`), of a type-only import or export, of a UMD global (`_`, with lodash's
+ * types) or of a namespace.
+ */
+const UNBOUND_NAME_CODES: readonly number[] = [
+  ...UNRESOLVED_NAME_CODES,
+  1361,
+  1362,
+  2585,
+  2686,
+  2690,
+  2693,
+  2708,
+];
 
 /**
  * "Value of type 'typeof X' is not callable. Did you mean to include 'new'?":
@@ -1802,26 +1887,46 @@ function shadowedNameSubjects(node: ts.Node): ts.Identifier[] {
 }
 
 /**
- * Does the arm of a typesugar `match()` chain that `id` is used in bind
- * `id`'s name? Every enclosing chain link whose arguments contain it,
- * innermost first: a name may be bound by an outer arm and used in a nested
- * match. Which names an arm binds is read from its pattern's syntax; that the
- * chain is typesugar's `match` is decided by symbol (flattenMatchChain).
+ * The part of a typesugar `match()` chain around `id` (an argument of a chain
+ * link) where the arm it belongs to has bound `id`'s name, or undefined. Every
+ * enclosing chain link whose arguments contain it, innermost first: a name may
+ * be bound by an outer arm and used in a nested match. Which names an arm binds
+ * is read from its pattern's syntax; that the chain is typesugar's `match` is
+ * decided by symbol (flattenMatchChain).
  */
-function isBoundByEnclosingArm(
+function armThatBinds(
+  id: ts.Identifier,
+  checker: ts.TypeChecker,
+  sourceFile: ts.SourceFile
+): ts.Expression | undefined {
+  for (let current: ts.Node | undefined = id.parent; current; current = current.parent) {
+    if (!ts.isCallExpression(current)) continue;
+    const argument = current.arguments.find((a) => isWithin(id, a));
+    if (!argument) continue;
+    const chain = flattenMatchChain(current, checker, sourceFile);
+    if (chain && armBindingsAt(chain.links).has(id.text)) return argument;
+  }
+  return undefined;
+}
+
+/** Is `id` the wildcard `_` in the pattern of a typesugar `match()` arm (`.case([_, x])`)? */
+function isArmWildcard(
   id: ts.Identifier,
   checker: ts.TypeChecker,
   sourceFile: ts.SourceFile
 ): boolean {
   for (let current: ts.Node | undefined = id.parent; current; current = current.parent) {
     if (!ts.isCallExpression(current)) continue;
-    if (!current.arguments.some((a) => isWithin(id, a))) continue;
-    const chain = flattenMatchChain(current, checker, sourceFile);
-    if (!chain) continue;
-    if (armBindingsAt(chain.links).has(id.text)) return true;
+    const [pattern] = current.arguments;
+    if (!pattern || !isWildcardOf(id, pattern)) continue;
+    const link = flattenMatchChain(current, checker, sourceFile)?.links.at(-1);
+    if (link && PATTERN_LINKS.has(link.method)) return true;
   }
   return false;
 }
+
+/** The chain links whose first argument is a pattern. */
+const PATTERN_LINKS: ReadonlySet<string> = new Set(["case", "or", "as"]);
 
 interface MatchChainLink {
   method: string;
@@ -1872,7 +1977,7 @@ function armBindingsAt(links: readonly MatchChainLink[]): Set<string> {
   for (let i = links.length - 1; i >= 0; i--) {
     const link = links[i];
     if (link.method === "then" && i !== links.length - 1) break;
-    if (link.method === "case" || link.method === "or" || link.method === "as") {
+    if (PATTERN_LINKS.has(link.method)) {
       for (const arg of link.args.slice(0, 1)) collectPatternBindings(arg, names);
     }
     if (link.method === "case") break;
@@ -1880,30 +1985,43 @@ function armBindingsAt(links: readonly MatchChainLink[]): Set<string> {
   return names;
 }
 
+/** Syntactically collect the variable names a match pattern binds. */
+function collectPatternBindings(pattern: ts.Expression, out: Set<string>): void {
+  for (const id of patternNames(pattern)) {
+    if (!isWildcard(id) && id.text !== "undefined") out.add(id.text);
+  }
+}
+
+/** Is `id`, one of a pattern's names, the wildcard `_`? The shorthand `{ _ }` binds a property `_`. */
+function isWildcard(id: ts.Identifier): boolean {
+  return id.text === "_" && !ts.isShorthandPropertyAssignment(id.parent);
+}
+
 /**
- * Syntactically collect the variable names a match pattern binds (mirrors
+ * The identifiers a match pattern has where a name is bound (mirrors
  * `analyzePattern`/`collectBindings` in std/src/macros/match.ts): bare
  * identifiers, array elements and spreads, object shorthands, property values,
- * and extractor arguments (`Some(x)`), but never an extractor's callee.
+ * and extractor arguments (`Some(x)`), but never an extractor's callee. That
+ * includes the wildcard `_`, which binds nothing.
  */
-function collectPatternBindings(pattern: ts.Expression, out: Set<string>): void {
-  if (ts.isIdentifier(pattern)) {
-    if (pattern.text !== "_" && pattern.text !== "undefined") out.add(pattern.text);
-  } else if (ts.isParenthesizedExpression(pattern)) {
-    collectPatternBindings(pattern.expression, out);
-  } else if (ts.isArrayLiteralExpression(pattern)) {
-    for (const el of pattern.elements) collectPatternBindings(el, out);
-  } else if (ts.isSpreadElement(pattern)) {
-    collectPatternBindings(pattern.expression, out);
-  } else if (ts.isObjectLiteralExpression(pattern)) {
-    for (const prop of pattern.properties) {
-      if (ts.isShorthandPropertyAssignment(prop)) out.add(prop.name.text);
-      else if (ts.isPropertyAssignment(prop)) collectPatternBindings(prop.initializer, out);
-      else if (ts.isSpreadAssignment(prop)) collectPatternBindings(prop.expression, out);
-    }
-  } else if (ts.isCallExpression(pattern)) {
-    for (const arg of pattern.arguments) collectPatternBindings(arg, out);
+function patternNames(pattern: ts.Expression): ts.Identifier[] {
+  if (ts.isIdentifier(pattern)) return [pattern];
+  if (ts.isParenthesizedExpression(pattern) || ts.isSpreadElement(pattern)) {
+    return patternNames(pattern.expression);
   }
+  if (ts.isArrayLiteralExpression(pattern)) return pattern.elements.flatMap(patternNames);
+  if (ts.isCallExpression(pattern)) return pattern.arguments.flatMap(patternNames);
+  if (!ts.isObjectLiteralExpression(pattern)) return [];
+  return pattern.properties.flatMap((prop) => {
+    if (ts.isShorthandPropertyAssignment(prop)) return [prop.name];
+    if (ts.isPropertyAssignment(prop)) return patternNames(prop.initializer);
+    return ts.isSpreadAssignment(prop) ? patternNames(prop.expression) : [];
+  });
+}
+
+/** Is `id` the wildcard `_` of `pattern`? */
+function isWildcardOf(id: ts.Identifier, pattern: ts.Expression): boolean {
+  return isWildcard(id) && patternNames(pattern).includes(id);
 }
 
 /** Is `node` the name of a chain method (`.case`, `.then`, ...) of a typesugar match chain? */
@@ -2252,7 +2370,7 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
  * return value inside an `ensures:` block, so the checker's view of the
  * unexpanded block has errors the expansion removes:
  *
- * - TS2304 "Cannot find name 'result'" for the implicit `result` of the
+ * - "Cannot find name 'result'" (UNRESOLVED_NAME_CODES) for the implicit `result` of the
  *   block and expression forms (`ensures: { result >= 0; }`). Only that name,
  *   only in such a block: any other unknown name, or `result` elsewhere in
  *   the function, is a real error.
@@ -2274,7 +2392,7 @@ function isCommaOperator(node: ts.Node | undefined): node is ts.BinaryExpression
 export function createContractBlockRule(): DiagnosticSuppressionRule {
   return {
     name: "ContractBlock",
-    errorCodes: [2304, 2448, 2454, 7006, 7031, TS_UNUSED_COMMA_LEFT],
+    errorCodes: [...UNRESOLVED_NAME_CODES, 2448, 2454, 7006, 7031, TS_UNUSED_COMMA_LEFT],
 
     shouldSuppress(diagnostic, checker, sourceFile, context): boolean {
       if (diagnostic.start === undefined || !context?.program) return false;
@@ -2374,16 +2492,25 @@ function isPatternLabel(label: ts.Expression): boolean {
   );
 }
 
-/** Is `id` a name that the pattern of a `match:` case around it binds (guard included)? */
-function isBoundByEnclosingCase(id: ts.Identifier, act: MatchActivation): boolean {
+/** The `match:` case around `id` whose pattern binds its name (guard included), if one does. */
+function caseThatBinds(id: ts.Identifier, act: MatchActivation): ts.CaseClause | undefined {
   for (let n: ts.Node | undefined = id; n; n = n.parent) {
     if (!ts.isCaseClause(n) || !isMatchSwitch(n.parent.parent.parent, act)) continue;
     if (!isPatternLabel(n.expression)) continue;
     const bound = new Set<string>();
     collectPatternBindings(labelPattern(n.expression).pattern, bound);
-    if (bound.has(id.text)) return true;
+    if (bound.has(id.text)) return n;
   }
-  return false;
+  return undefined;
+}
+
+/**
+ * Is `id` the wildcard `_` in the pattern of a `match:` case? For `case _:`
+ * itself the macro has an error of its own, which says to write `default:`.
+ */
+function isCaseWildcard(id: ts.Identifier, act: MatchActivation): boolean {
+  const clause = enclosingMatchCase(id, act);
+  return !!clause && isWildcardOf(id, labelPattern(clause.expression).pattern);
 }
 
 /** "Duplicate label 'match'." */
@@ -2418,7 +2545,6 @@ function isGuardedLabelArtifact(node: ts.Node, code: number, act: MatchActivatio
   const { pattern, guarded } = labelPattern(clause.expression);
   if (!guarded) return false;
   if (code === TS_ALWAYS_TRUTHY) return isWithin(node, pattern);
-  if (code === 2304) return ts.isIdentifier(node) && node === pattern && node.text === "_";
   // TS2678 / TS2367: on the label as a whole (its span starts with the pattern).
   const label = unparen(clause.expression);
   return node.getStart() === label.getStart() && node.end === label.end;
@@ -2431,11 +2557,12 @@ function isGuardedLabelArtifact(node: ts.Node, code: number, act: MatchActivatio
  * a `match: switch` is expanded by the macro, so the checker's view of the
  * unexpanded switch has errors the expansion removes:
  *
- * - TS2304 / TS18004 for a name a case's pattern binds
+ * - "Cannot find name" (UNBOUND_NAME_CODES) for a name a case's pattern binds
  *   (`case { type: "Point", coordinates: [x, y] }:`), used in that case's
  *   pattern or its own statements. The expansion declares exactly those
  *   names, in a block around exactly those statements. A name bound by one
- *   case and used in another is still reported: it IS undeclared there.
+ *   case and used in another is still reported: it IS undeclared there. The
+ *   pattern's wildcard `_` is fine too.
  * - When such a name also names an outer declaration (the enclosing
  *   function, an outer const, a DOM global), the errors that come from that
  *   declaration's type (SHADOWED_NAME_CODES on the name or a chain/operand
@@ -2473,7 +2600,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
     name: "MatchSwitch",
     errorCodes: [
       ...new Set([
-        ...UNRESOLVED_CHAIN_NAME_CODES,
+        ...UNBOUND_NAME_CODES,
         7028,
         2366,
         7030,
@@ -2518,7 +2645,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
       if (diagnostic.code === TS_DUPLICATE_LABEL) return duplicatesOnlyMatchSwitches(node, act);
 
       if (
-        [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367, 2304].includes(diagnostic.code) &&
+        [TS_ALWAYS_TRUTHY, TS_NOT_COMPARABLE, 2367].includes(diagnostic.code) &&
         isGuardedLabelArtifact(node, diagnostic.code, act)
       ) {
         return true;
@@ -2542,16 +2669,15 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
       // switch is a blind spot of the source check, so `typesugar check` and
       // `build` check the uses in the expansion, against the binding (as the
       // MacroCallChain rule does for the fluent chain).
-      const subjects = UNRESOLVED_CHAIN_NAME_CODES.includes(diagnostic.code)
-        ? ts.isIdentifier(node)
-          ? [node]
-          : []
-        : RESULT_TYPE_CODES.includes(diagnostic.code)
-          ? [diagnosticSubject(assignedValue(node))].filter(
-              (id): id is ts.Identifier => id !== undefined
-            )
-          : shadowedNameSubjects(node);
-      return subjects.some((id) => isBoundByEnclosingCase(id, act));
+      if (UNBOUND_NAME_CODES.includes(diagnostic.code)) {
+        return ts.isIdentifier(node) && (!!caseThatBinds(node, act) || isCaseWildcard(node, act));
+      }
+      const subjects = RESULT_TYPE_CODES.includes(diagnostic.code)
+        ? [diagnosticSubject(assignedValue(node))].filter(
+            (id): id is ts.Identifier => id !== undefined
+          )
+        : shadowedNameSubjects(node);
+      return subjects.some((id) => caseThatBinds(id, act) !== undefined);
     },
   };
 }
@@ -2960,8 +3086,6 @@ function isBoundByComprehension(
 
 /** Codes for a label TypeScript rejects or flags: `let`/`yield` are reserved in strict code; unused label. */
 const LABEL_CODES: readonly number[] = [1212, 1213, 1214, 7028];
-/** "Cannot find name" and its variants with a suggestion, and the shorthand-property form. */
-const UNRESOLVED_NAME_CODES: readonly number[] = [2304, 2552, 2662, 2663, 18004];
 /**
  * What TypeScript reports about a bound name that also names an outer
  * declaration (a DOM global such as `name` or `top`, an outer `const`): it
@@ -3150,9 +3274,37 @@ function firstBindOf(block: ts.Node, act: ComprehensionActivation): ts.Expressio
 }
 
 /**
- * Is `expr` made from a comprehension's value, or from a name one binds, so
- * that it is `any` until the comprehension is expanded? Followed through
- * member accesses, calls and `await`, and through a name to its unannotated
+ * Does an arm of a typesugar `match` around `id`, in either form, bind its
+ * name? `decl` is what the checker says it names: nothing, or an outer
+ * declaration of the same name, but not one within the arm.
+ */
+function isBoundByMatch(
+  id: ts.Identifier,
+  decl: ts.Node | undefined,
+  program: ts.Program
+): boolean {
+  const sourceFile = id.getSourceFile();
+  const scope =
+    armThatBinds(id, program.getTypeChecker(), sourceFile) ??
+    caseThatBinds(id, matchActivation(program, sourceFile));
+  return scope !== undefined && !(decl && isWithin(decl, scope));
+}
+
+/** Is the value of the `match()` chain ending at `call` made from names its arms bind? */
+function isMatchOfBoundNames(call: ts.CallExpression, program: ts.Program): boolean {
+  const checker = program.getTypeChecker();
+  const chain = flattenMatchChain(call, checker, call.getSourceFile());
+  if (!chain) return false;
+  const usesBoundName = (node: ts.Node): boolean =>
+    (ts.isIdentifier(node) && isBoundByMatch(node, declarationNamedBy(node, checker), program)) ||
+    ts.forEachChild(node, usesBoundName) === true;
+  return chain.links.some(({ method, args }) => method === "then" && args.some(usesBoundName));
+}
+
+/**
+ * Is `expr` made from a comprehension's value or a `match`'s, or from a name one
+ * binds, so that it is `any` until that is expanded? Followed through member
+ * accesses, calls and `await`, and through a name to its unannotated
  * declaration.
  */
 function isUntypedUntilExpanded(
@@ -3163,6 +3315,7 @@ function isUntypedUntilExpanded(
   if (seen.has(expr)) return false;
   seen.add(expr);
   if (ts.isCallExpression(expr)) {
+    if (isMatchOfBoundNames(expr, program)) return true;
     const callee = withoutParentheses(expr.expression);
     return returnsUntyped(callee, program, seen) || isUntypedUntilExpanded(callee, program, seen);
   }
@@ -3180,6 +3333,7 @@ function isUntypedUntilExpanded(
   if (isComprehensionValueTag(expr, sourceFile, act)) return true;
   let decl = declarationNamedBy(expr, program.getTypeChecker());
   if (isBoundByComprehension(expr, decl, sourceFile, act)) return true;
+  if (isBoundByMatch(expr, decl, program)) return true;
   while (decl && ts.isBindingElement(decl)) decl = decl.parent.parent;
   if (!decl) return false;
   if (ts.isParameter(decl)) return isUntypedParameter(decl, program, seen);
@@ -3257,9 +3411,8 @@ function isUntypedParameter(
  * - TS1212/TS1213/TS1214 (`let` and `yield` are reserved words in strict
  *   code) and TS7028 (unused label) on the comprehension's labels, its
  *   continuation's, and a `par:` group's inside a `seq:`.
- * - TS2304 (and TS2552/TS2662/TS2663, the same with a suggestion; TS18004 for
- *   a shorthand property `({ user })`) for a name a step binds (`user <<
- *   e`, `label = e`), at the step itself, in a later step of a sequential
+ * - "Cannot find name" (UNRESOLVED_NAME_CODES) for a name a step binds (`user
+ *   << e`, `label = e`), at the step itself, in a later step of a sequential
  *   comprehension, or in the continuation: where the expansion declares it.
  *   A name used before the step that binds it, by another step of the same
  *   `par:` group, or outside the comprehension is still reported.
@@ -3271,13 +3424,15 @@ function isUntypedParameter(
  *   `name` or `top`, an outer variable), TypeScript checks its uses as that
  *   declaration: the errors that come from its type there
  *   (SHADOWED_NAME_CODES), on the name or a member/call chain starting at it.
- * - TS2304 on the expression-position preprocessor's `__labelvalue_N` tag in
+ * - "Cannot find name" on the expression-position preprocessor's `__labelvalue_N` tag in
  *   the statement right after the comprehension (isComprehensionValueTag).
  * - TS7006/TS7019/TS7031 (implicit `any`) on a parameter of a callback passed
  *   to something made from a comprehension's value or from a bound name
  *   (`all.then(({ a }) => …)`), in any file: the value has no type before
  *   expansion, so the parameter has none either (isUntypedParameter). The
- *   expansion is checked there instead (strict-check.ts blindSpotRegions).
+ *   expansion is checked there instead (strict-check.ts blindSpotRegions). The
+ *   same goes for a name that an arm of a `match` binds, in either form
+ *   (`.case({ rows }).then(rows.map((row) => …))`), and for such a match's value.
  *
  * Nothing else is hidden, so an error in a step's own expression is still
  * reported (`fetchUsr(id)`, `fetchAge(42)` against a `string` parameter).
@@ -3374,7 +3529,8 @@ export function createComprehensionBlockRule(): DiagnosticSuppressionRule {
         : diagnosticSubject(node);
       if (!subject) return false;
       if (comprehensionStepOfName(subject, sourceFile, act)) return true;
-      if (code === 2304 && isComprehensionValueTag(subject, sourceFile, act)) return true;
+      if (UNRESOLVED_NAME_CODES.includes(code) && isComprehensionValueTag(subject, sourceFile, act))
+        return true;
       return comprehensionNamesInScopeAt(subject, sourceFile, act)?.has(subject.text) ?? false;
     },
   };

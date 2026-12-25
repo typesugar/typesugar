@@ -244,7 +244,7 @@ export const u = unrelated;`,
 // ---------------------------------------------------------------------------
 
 describe("#10 @impl companion namespace", () => {
-  it("generic / array / union type arguments emit no garbage, with a warning", () => {
+  it("generic / array / union type arguments get no companion, and no warning", () => {
     const t = transformAll({
       "main.ts": `interface Eq<A> { equals(a: A, b: A): boolean }
 interface Show<A> { show(a: A): string }
@@ -260,8 +260,9 @@ export const showOpt: Show<string | null> = { show: (s) => String(s) };`,
     expect(code).not.toMatch(/namespace (Pair|number|string)\b/);
     const m = run(t.code, "main.ts") as { showArr: { show(xs: number[]): string } };
     expect(m.showArr.show([1, 2])).toBe("1,2");
-    const warns = t.diagnostics["main.ts"].filter((d) => d.severity === "warning");
-    expect(warns.some((w) => /not a plain type name/.test(w.message))).toBe(true);
+    // It is how an instance for a type you don't own is written, and nothing
+    // could name `Pair<number, string>.Eq`.
+    expect(t.diagnostics["main.ts"].map((d) => d.message)).toEqual([]);
   });
 
   it("an imported class keeps working (no `var Point = {}` shadowing the import)", () => {

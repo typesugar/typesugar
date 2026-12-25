@@ -356,9 +356,10 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
       const dir = makeProject({
         "src/main.ts":
           `${GUARD}import type { Eq } from "typesugar";\nimport { summon } from "typesugar";\n\n` +
-          `/** @derive(Eq) */\nexport interface Event { name: string; at: Date }\n\n` +
-          `const a: Event = { name: "a", at: new Date(5) };\n` +
-          `console.log(summon<Eq<Event>>().equals(a, { name: "a", at: new Date(5) }));\n`,
+          `/** @derive(Eq) */\nexport interface Event { name: string; at: Date; seen?: Date[] }\n\n` +
+          `const a: Event = { name: "a", at: new Date(5), seen: [new Date(6)] };\n` +
+          `const b: Event = { name: "a", at: new Date(5), seen: [new Date(6)] };\n` +
+          `console.log(summon<Eq<Event>>().equals(a, b));\n`,
       });
       const failed = (await cliJson(dir, "check")).document.diagnostics.find(
         (d) => d.code === "TS9106"
@@ -378,8 +379,8 @@ describe.skipIf(!hasBuild)("typesugar fix", () => {
       const dir = makeProject({
         "src/main.ts":
           `${GUARD}import { summon, type Eq } from "typesugar";\nimport type { Line } from "./shapes.js";\n\n` +
-          `/** @derive(Eq) */\nexport interface Drawing { lines: Line }\n\n` +
-          `const at = (x: number): Drawing => ({ lines: { from: { x } } });\n` +
+          `/** @derive(Eq) */\nexport interface Drawing { lines?: Line[] }\n\n` +
+          `const at = (x: number): Drawing => ({ lines: [{ from: { x } }] });\n` +
           `console.log(summon<Eq<Drawing>>().equals(at(1), at(1)), summon<Eq<Drawing>>().equals(at(1), at(2)));\n`,
         "src/shapes.ts":
           `export interface Point { x: number }\n\n` +

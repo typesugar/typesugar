@@ -132,6 +132,34 @@ describe("formatResolutionTrace", () => {
     expect(lines.some((l) => l.includes("FAILED"))).toBe(true);
   });
 
+  it("lists only the failed parts of an attempt that failed", () => {
+    const field = (target: string, ok: boolean) => ({
+      step: "field-check",
+      target,
+      result: ok ? ("found" as const) : ("rejected" as const),
+    });
+    const lines = formatResolutionTrace({
+      sought: "Eq<Point>",
+      attempts: [
+        {
+          step: "generic-meta",
+          target: "GenericMeta for Point",
+          result: "rejected",
+          children: [
+            field("field `x`: number", true),
+            field("field `color`: Color", false),
+            { ...field("field `nested`: N", true), children: [field("field `deep`: D", false)] },
+          ],
+        },
+      ],
+      finalResult: "failed",
+    });
+    const text = lines.join("\n");
+    expect(text).not.toContain("field `x`");
+    expect(text).toContain("field `color`");
+    expect(text).toContain("field `deep`");
+  });
+
   it("should format successful traces with 'ok' indicator", () => {
     const trace: ResolutionTrace = {
       sought: "Show<number>",

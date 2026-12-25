@@ -1322,13 +1322,12 @@ function hasTopLevelComma(text: string): boolean {
  * anything else either doesn't parse as a namespace name (`Pair<number,
  * string>`, `number[]`, `string | null`) or would create a NEW runtime value
  * that shadows an imported or global binding (`import { Point }` →
- * `var Point = {}` → `new Point()` is no longer a constructor). Returns the
- * declaration, a reason string for a warning (not a plain type name), or
- * `undefined` for no companion and no warning: the type isn't declared here,
- * or it is an enum.
+ * `var Point = {}` → `new Point()` is no longer a constructor). Otherwise
+ * there is no companion, and no warning either.
  *
- * Not declared here: it is how every instance for a type you don't own is
- * written (a library's `@impl FlatMap<Effect>`, `@impl Functor<Array>`),
+ * Not a plain name, or not declared here: it is how every instance for a type
+ * you don't own is written (`@impl Eq<Set<string>>`, a library's
+ * `@impl FlatMap<Effect>`, `@impl Functor<Array>`),
  * nothing at the `@impl` can give the type a companion, and a `Type.TC`
  * written anywhere is TypeScript's own error where it is written. Warning
  * there fired on every library instance (effect, fusion) in every build that
@@ -1346,10 +1345,7 @@ function hasTopLevelComma(text: string): boolean {
 function findCompanionHost(
   sourceFile: ts.SourceFile,
   typeName: string
-): ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration | string | undefined {
-  if (!/^[A-Za-z_$][\w$]*$/.test(typeName)) {
-    return `'${typeName}' is not a plain type name`;
-  }
+): ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration | undefined {
   for (const stmt of sourceFile.statements) {
     if (ts.isEnumDeclaration(stmt) && stmt.name.text === typeName) {
       return undefined;
@@ -1716,21 +1712,17 @@ export const implAttribute = defineAttributeMacro({
       const earlier = emitted.get(key);
       const hostAfterImpl =
         host !== undefined &&
-        typeof host !== "string" &&
         ts.isClassDeclaration(host) &&
         !isSyntheticNode(target) &&
         host.pos > target.pos;
       if (host === undefined) {
-        // Not declared in this file, or an enum: no companion, and nothing to
-        // warn about (see findCompanionHost).
-      } else if (typeof host === "string" || hostAfterImpl) {
-        const why =
-          typeof host === "string"
-            ? host
-            : `class '${typeName}' is declared after this instance (a namespace cannot precede the class it merges with)`;
+        // `Set<string>`, a type not declared in this file, or an enum: no
+        // companion, and nothing to warn about (see findCompanionHost).
+      } else if (hostAfterImpl) {
         ctx.reportWarning(
           target,
-          `@impl ${tcName}<${typeName}>: no '${key}' companion generated — ${why}. ` +
+          `@impl ${tcName}<${typeName}>: no '${key}' companion generated — class '${typeName}' is ` +
+            `declared after this instance (a namespace cannot precede the class it merges with). ` +
             `The instance '${varName}' is still resolvable by summon/implicits/operators; ` +
             `reference it directly instead of '${key}'.`
         );

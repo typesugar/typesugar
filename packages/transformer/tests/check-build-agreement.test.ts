@@ -250,7 +250,7 @@ console.log("x".info());
   });
 
   it("typesugar expand shows the rewrite, the tag kept on the import, with no warning", () => {
-    const e = cli(dir, "expand", "src/f.ts");
+    const e = cli(dir, "expand", "--full", "src/f.ts");
     expect(e.status, e.output).toBe(0);
     expect(e.output).toContain("log.info(user)");
     expect(e.output).toContain("/** @extension */");

@@ -8,7 +8,7 @@ This page shows the _actual_ output. Every "compiles to" block below is real
 
 ```bash
 typesugar expand src/yourfile.ts --js     # the JavaScript that ships
-typesugar expand src/yourfile.ts --diff   # a unified diff against your source
+typesugar expand src/yourfile.ts --diff   # what changed, against your source
 ```
 
 Or paste any of these into the **[Playground](/playground)** and flip to the

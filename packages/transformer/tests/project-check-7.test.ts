@@ -204,6 +204,18 @@ export const broken = \`x();\n${line("AAAA")}\`;
       write("more.ts", "export const b: string = `2`;\n");
       expect(found(await cycle())).toEqual([]);
       expect(fs.readFileSync(path.join(dir, "out/more.js"), "utf8")).toContain("`2`");
+      // Named like the folder of installed packages, whose files 7 reads itself.
+      const uses = (name: string) => `import { b } from "./${name}.js";\nexport const c = b;\n`;
+      write("node_modules-list.ts", "export const b = 1;\n");
+      write("app.ts", uses("node_modules-list"));
+      expect(found(await cycle())).toEqual([]);
+      write("node_modules-list.ts", "export const b: number = `3`;\n");
+      expect(found(await cycle())).toEqual(["node_modules-list.ts(1,14) TS2322"]);
+      fs.rmSync(path.join(dir, "node_modules-list.ts"));
+      expect(found(await cycle())).toEqual(["app.ts(1,19) TS2307"]);
+      write("node_modules-list.ts", "export const b = 4;\n");
+      expect(found(await cycle())).toEqual([]);
+      expect(fs.readFileSync(path.join(dir, "out/node_modules-list.js"), "utf8")).toContain("4");
     } finally {
       stop();
     }
@@ -380,6 +392,15 @@ describe("a bundler plugin's check with TypeScript 7.1", { timeout: CLI_TIMEOUT 
       expect(codes()).toEqual([2322]);
       endProcesses();
       write("one.ts", "export const one = 2;\n");
+      pipeline.invalidate(path.join(dir, "one.ts"));
+      expect(codes()).toEqual([]);
+      write("one.ts", "export const one = 3;\n");
+      pipeline.invalidate(path.join(dir, "one.ts"));
+      expect(codes()).toEqual([]);
+      fs.rmSync(path.join(dir, "one.ts"));
+      pipeline.invalidate(path.join(dir, "one.ts"));
+      expect(codes()).toContain(2307);
+      write("one.ts", "export const one = 4;\n");
       pipeline.invalidate(path.join(dir, "one.ts"));
       expect(codes()).toEqual([]);
     }

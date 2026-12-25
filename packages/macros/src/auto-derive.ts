@@ -101,7 +101,7 @@ import {
   type TypeclassRef,
 } from "./typeclass-identity.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import type { TryDerive } from "./instance-fixes.js";
+import type { DeriveForFix } from "./instance-fixes.js";
 import {
   DISCRIMINANT_HELP,
   nullsHidden,
@@ -170,7 +170,11 @@ export interface DerivationResult {
   functionFields?: { name: string; type: string; variant?: string; passedOver: string[] }[];
   /** Why nothing tells the members of the union apart: reported as TS9103 by `@derive`. */
   unionProblem?: string;
-  /** The type of every field with no instance (undefined: not known), for the TS9001 fix. */
+  /**
+   * For every field with no instance, the type to give one: the field's, or the
+   * part of it the derivation looked one up for (`Date` in `Date[] | null`).
+   * Undefined: not known. For the TS9001 and TS9106 fixes.
+   */
   failedFieldTypes?: (ts.Type | undefined)[];
   /** The type is a built-in (TypeScript's lib), which is never derived. */
   builtin?: boolean;
@@ -361,6 +365,8 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   index names.
  * - `passedOver`: for the error of the derivation in progress, why it didn't
  *   use an instance that the resolver found for a type.
+ * - `lacking`: the type the last failed field lookup was for (`Date` for a field
+ *   `at?: Date[]`). Optional: a store made by an older build lacks it.
  */
 const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   strategies: new Map<string, GenericDerivation>(),
@@ -369,6 +375,7 @@ const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   structureDependence: 0,
   lambdaDepth: 0,
   passedOver: [] as string[],
+  lacking: undefined as ts.Type | undefined,
 }));
 const genericDerivations = derivationStore.strategies;
 
@@ -638,17 +645,38 @@ export function tryDeriveViaGeneric(
 }
 
 /**
- * Can `typeclass` be derived for a declared type? For `missingInstancesFix`.
- * Undefined when its strategy reads no field instances from scope (Show, Ord,
- * Hash): giving a field's type one would not help.
+ * What {@link missingInstancesFix} asks: can `typeclass` be derived for a
+ * declared type, and which instance is in scope for a type. Undefined when its
+ * strategy reads no field instances from scope (Show, Ord, Hash): giving a
+ * field's type one would not help.
  */
-export function tryDeriveForFix(ctx: MacroContext, typeclass: TypeclassArg): TryDerive | undefined {
-  if (!getGenericDerivation(typeclassRefOf(typeclass))?.probeField) return undefined;
-  return (_type, { name }) => {
-    if (!name) return [];
-    const symbol = ctx.typeChecker.getSymbolAtLocation(name);
-    const result = tryDeriveViaGeneric(ctx, typeclass, name.text, undefined, undefined, symbol);
-    return result.expression ? undefined : (result.failedFieldTypes ?? []);
+export function tryDeriveForFix(
+  ctx: MacroContext,
+  typeclass: TypeclassArg
+): DeriveForFix | undefined {
+  const ref = typeclassRefOf(typeclass);
+  const strategy = getGenericDerivation(ref);
+  const fieldTypeclass = strategy?.probeField && strategy.fieldTypeclass;
+  if (!fieldTypeclass) return undefined;
+  return {
+    tryDerive: (_type, { name }) => {
+      if (!name) return [];
+      const symbol = ctx.typeChecker.getSymbolAtLocation(name);
+      const result = tryDeriveViaGeneric(ctx, typeclass, name.text, undefined, undefined, symbol);
+      return result.expression ? undefined : (result.failedFieldTypes ?? []);
+    },
+    instanceInScope: (type) => {
+      const outer = derivingTypeclass;
+      const outerPassedOver = deriveState.passedOver;
+      derivingTypeclass = ref;
+      deriveState.passedOver = [];
+      try {
+        return fieldInstanceRef(ctx, fieldTypeclass, type, true, true);
+      } finally {
+        derivingTypeclass = outer;
+        deriveState.passedOver = outerPassedOver;
+      }
+    },
   };
 }
 
@@ -897,8 +925,11 @@ function deriveViaGeneric(
     const passedOver = deriveState.passedOver.length;
     let hasInstance = strategy.hasFieldInstance(fieldType);
     let via = "";
+    let lacking = fieldTsType;
     if (!hasInstance && fieldTsType && strategy.probeField) {
+      deriveState.lacking = undefined;
       hasInstance = strategy.probeField(ctx, fieldTsType);
+      lacking = deriveState.lacking ?? fieldTsType;
       // Name the instance the field goes through, when it is one from scope.
       const ref = hasInstance ? fieldInstanceRef(ctx, tc, fieldTsType, true) : undefined;
       if (ref) via = ` (instance ${ref})`;
@@ -910,7 +941,7 @@ function deriveViaGeneric(
       reason: hasInstance ? `${fieldType} has ${tc.name}${via}` : `${fieldType} lacks ${tc.name}`,
     });
     if (hasInstance) deriveState.passedOver.length = passedOver;
-    else failedFieldTypes.push(fieldTsType);
+    else failedFieldTypes.push(lacking);
     if (!hasInstance && !failedField) failedField = { name: fieldName, type: fieldType, variant };
     return hasInstance;
   };
@@ -1812,6 +1843,7 @@ function fieldInstanceRef(
       for (const why of findNearInstances(ctx, fieldTypeclassRef(tc), base)) {
         deriveState.passedOver.push(`${why}. ${nearInstanceAdvice(ctx, tc.name, base)}`);
       }
+      if (!exact) deriveState.lacking = base;
       return undefined;
     }
     if (r.kind === "resolved") {

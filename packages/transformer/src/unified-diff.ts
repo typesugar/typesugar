@@ -1,12 +1,12 @@
-/** A unified diff of two texts, for `typesugar fix --dry-run`. */
+/** A unified diff of two texts, for `typesugar fix --dry-run`; `expand --diff` uses its line comparison. */
 
-type Line = { kind: " " | "-" | "+"; text: string };
+export type Line = { kind: " " | "-" | "+"; text: string };
 
 const CONTEXT = 3;
 /** Above this many cells the changed middle is shown as one replacement. */
 const MAX_CELLS = 4_000_000;
 
-function diffLines(a: readonly string[], b: readonly string[]): Line[] {
+export function diffLines(a: readonly string[], b: readonly string[]): Line[] {
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;
