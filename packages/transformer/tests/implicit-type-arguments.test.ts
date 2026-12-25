@@ -422,19 +422,27 @@ export const r = [f({ v: p }), f({ v: (n: number) => "=" + n })];
     expect(r).toEqual(["1/a", "fn=1"]);
   });
 
-  it("an instance whose members take any type is used only when its tag can be read", () => {
-    const t = transform({
-      "main.ts": `${HEAD}
+  const ITEMS = (tag: string) => `${HEAD}
 interface Item { x: number }
-/** @impl Show<Item[]> */
+/** @impl Show<${tag}> */
 export const items = { show: (a: any) => "items" };
 function f<A>(a: A, S: Show<A> = implicit()): string { return S.show(a); }
-export const r = f([true]);
-`,
-    });
+`;
+
+  it("an instance whose members take any type is for the one that its tag names", () => {
+    expect(results(`${ITEMS("Item[]")}export const r = f([{ x: 1 }] as Item[]);`)).toBe("items");
+    const t = transform({ "main.ts": `${ITEMS("Item[]")}export const r = f([true]);` });
     expect(t.errors).toHaveLength(1);
     expect(t.errors[0]).toContain("No instance found for `Show<boolean[]>`");
-    expect(t.messages).toContain("const items: Show<Item[]>");
+    expect(t.messages).not.toContain("Annotate it");
+  });
+
+  it("and is named if its tag can't be compared", () => {
+    const t = transform({
+      "main.ts": `${ITEMS('Item["x"][]')}export const r = f([1]);`,
+    });
+    expect(t.errors).toHaveLength(1);
+    expect(t.messages).toContain("Annotate it: const items: Show<Item[");
   });
 
   it("two type parameters: a literal in a tag tells instances apart", () => {

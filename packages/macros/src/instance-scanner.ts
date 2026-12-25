@@ -38,7 +38,8 @@ import {
   typeclassRefFromTypeName,
   type TypeclassRef,
 } from "./typeclass-identity.js";
-import { typeclassArguments } from "./type-arguments.js";
+import { isNamedInTag } from "./tag-agreement.js";
+import { typeclassArguments, typeParameterUses } from "./type-arguments.js";
 import { isTypeclassDeclared } from "./typeclass-index.js";
 
 /**
@@ -84,6 +85,9 @@ export interface ScannedInstance {
    * or a literal.
    */
   tagArguments?: readonly (ts.Type | undefined)[];
+  // remove-in 0.7.0: this, with TS9054
+  /** What 0.5 read of a long tag, if that is another type, or none. */
+  before?: ScannedInstance;
   /** Export name of the instance variable */
   exportName: string;
   /** Resolved file path of the source module */
@@ -755,18 +759,20 @@ export class InstanceScanner {
       // (`findScannedInScope`) compare it.
       const sameTypeclass =
         !!typeResult && isSameTypeclass(typeResult, instanceTypeclassRef(implResult));
-      // `Conv<string, number>` on `const c: FromString<number>` names two
-      // arguments. If the alias's own couldn't be read, its one isn't the first of them.
-      const isRead =
-        (implResult.tagArguments?.length ?? 1) === (typeResult?.tagArguments?.length ?? 1);
       const written = typeResult?.forType;
       const named = implResult.forType;
-      if (written && sameTypeclass && isRead) {
+      implResult.origin = varDecl ?? decl;
+      // 0.5 took it from the annotation only for a tag with one type that it couldn't read.
+      const isOne = implResult.tagArguments?.length === 1;
+      const old = named ?? (sameTypeclass && isOne ? written : undefined);
+      const before = { ...implResult, forType: old };
+      if (written && sameTypeclass) {
         if (named && isTypeConstructor(typeChecker, named)) implResult.writtenType = written;
         else if (!named || !(written.flags & ts.TypeFlags.Any)) implResult.forType = written;
       }
-      implResult.origin = varDecl ?? decl;
-      results.push(implResult);
+      const read = !typeResult && varDecl && this.typesOfMembers(typeChecker, implResult, varDecl);
+      const now: ScannedInstance = { ...implResult, ...read };
+      results.push(now.forType === old ? now : { ...now, before });
       return results; // @impl tag takes precedence
     }
 
@@ -803,6 +809,43 @@ export class InstanceScanner {
     }
 
     return results;
+  }
+
+  /**
+   * The types that the tag of a constant without an annotation names, where the
+   * tag has more than a name: `@impl Eq<Set<string>>`. The checker has no type
+   * for that text, but it has those of the value's own members. The first of
+   * them that the tag names is the type, or else one that it may name. An `any`
+   * says nothing.
+   */
+  private typesOfMembers(
+    checker: ts.TypeChecker,
+    { typeclass: symbol, typeclassName: name, forType, ...tag }: ScannedInstance,
+    decl: ts.VariableDeclaration
+  ): Pick<ScannedInstance, "forType" | "tagArguments"> | undefined {
+    const program = this.scanProgram;
+    const written = splitTopLevelTypeArgs(tag.forTypeString);
+    const known = tag.tagArguments ?? written.map(() => undefined);
+    if (forType || !symbol || !program || known.every(Boolean)) return undefined;
+    try {
+      const uses = typeParameterUses(
+        checker,
+        { name, symbol },
+        checker.getTypeAtLocation(decl),
+        undefined
+      );
+      const all = written.map((arg, i) => {
+        const seen = known[i] ? [] : (uses[i]?.seen.flatMap((use) => use.type ?? []) ?? []);
+        const types = seen.filter((type) => !(type.flags & ts.TypeFlags.Any));
+        const answers = types.map((type) => ({ type, is: isNamedInTag(program, arg, type, decl) }));
+        const found = answers.find((a) => a.is) ?? answers.find((a) => a.is === undefined);
+        return known[i] ?? found?.type;
+      });
+      return all[0] && { forType: all[0], tagArguments: all.length > 1 ? all : undefined };
+    } catch (error) {
+      this.checkerFailed(decl, error, `the type of the instance '${tag.exportName}'`);
+      return undefined;
+    }
   }
 
   /** The typeclass that a long tag names. */

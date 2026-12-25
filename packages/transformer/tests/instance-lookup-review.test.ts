@@ -665,6 +665,85 @@ export const summoned = summon<Sub<Size, Size>>();
   });
 });
 
+describe("a long tag on a constant without an annotation", () => {
+  const FILE = (tag: string, value: string) => `import { implicit, summon } from "typesugar";
+import type { Eq } from "@typesugar/std";
+/** @impl ${tag} */
+export const mine = ${value};
+const ask = <A>(a: A, E: Eq<A> = implicit()) => E;
+`;
+  const typed = (type: string) =>
+    `{ equals: (a: ${type}, b: ${type}) => a === b, notEquals: (a: ${type}, b: ${type}) => a !== b }`;
+
+  it.each([
+    ["string[]", typed("string[]")],
+    ["Set<string>", typed("Set<string>")],
+    ["Map<string, number>", typed("Map<string, number>")],
+    ["Partial<{ x: number }>", typed("Partial<{ x: number }>")],
+    // The members say nothing of the type, or something wider.
+    ["Set<string>", "{ equals: () => true, notEquals: () => false }"],
+    ["number[]", typed("unknown")],
+    ["number[]", typed("any")],
+    ["number[]", typed("readonly number[]")],
+  ])("is an instance for the type that it names: %s", (type, value) => {
+    const { code, said } = mainOf({
+      "main.ts": `${FILE(`Eq<${type}>`, value)}export const summoned = summon<Eq<${type}>>();
+export const asked = (a: ${type}) => ask(a);
+/** @derive(Eq) */ export interface Post { field: ${type} }
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("summoned = mine");
+    expect(code).toContain("ask(a, mine)");
+    expect(code).toContain("mine.equals(a.field, b.field)");
+  });
+
+  it("isn't one if its members take another type than the tag names", () => {
+    const { code, said } = mainOf({
+      "main.ts": `${FILE("Eq<Map<string, number>>", typed("number"))}export const asked = (a: Map<string, number>) => ask(a);
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toMatch(/ask\(a, .*eqMap/);
+  });
+
+  it("isn't one for another type", () => {
+    const { code } = mainOf({
+      "main.ts": `${FILE("Eq<string[]>", typed("string[]"))}export const other = summon<Eq<number[]>>();
+`,
+    });
+    expect(code).toMatch(/other = .*eqNumber/);
+  });
+
+  it("competes with those that have one, for each type of the typeclass", () => {
+    const { code, said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+interface Animal { name: string }
+interface Dog extends Animal { bark: string }
+/** @typeclass */ interface Merge<A, B> { m(a: A, b: B): string }
+/** @impl Merge<Dog, Animal> */ export const dogAnimal: Merge<Dog, Animal> = { m: () => "" };
+/** @impl Merge<Dog, Dog> */ export const dogDog = { m: (a: Dog, b: Dog) => a.bark + b.bark };
+export const merge = summon<Merge<Dog, Dog>>();
+`,
+    });
+    expect(said).not.toMatch(/error/);
+    expect(code).toContain("merge = dogDog");
+  });
+
+  it("may leave out a type that has a default: it is that one", () => {
+    const { said } = mainOf({
+      "main.ts": `import { summon } from "typesugar";
+/** @typeclass */ export interface Codec<A, Out = string> { enc(a: A): Out }
+interface Box<T> { v: T }
+/** @impl Codec<Box<string>> */ export const short: Codec<Box<string>> = null!;
+/** @impl Codec<Box<string>, string> */ export const full: Codec<Box<string>, string> = null!;
+export const codec = summon<Codec<Box<string>, string>>();
+`,
+    });
+    expect(said).toContain("[TS9052]");
+  });
+});
+
 describe("an annotation that isn't a plain name", () => {
   it.each([
     ["an import type", 'import("@typesugar/std").Eq<Item>', ""],

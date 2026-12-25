@@ -372,6 +372,15 @@ function fitsUse(checker: ts.TypeChecker, own: ts.Type, type: ts.Type, taken: bo
   return taken ? checker.isTypeAssignableTo(type, own) : couldBe(checker, own, type);
 }
 
+/** Do the members that use a type argument in the ways `uses` serve where it is `type`? */
+export function membersServe(
+  checker: ts.TypeChecker,
+  { seen }: TypeParameterUses,
+  type: ts.Type
+): boolean {
+  return seen.every(({ taken, type: own }) => !own || fitsUse(checker, own, type, taken));
+}
+
 /** Is an `own` a `type`, or is `type` that of an empty value, which can be an `own`? */
 function couldBe(checker: ts.TypeChecker, own: ts.Type, type: ts.Type): boolean {
   return (

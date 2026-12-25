@@ -69,9 +69,7 @@ export function tagAgreement(
   const checker = program.getTypeChecker();
   const applied = argumentsFor(checker, type, typeclass);
   if (applied.length === 0) return isAppliedTypeclass(checker, type) ? "differs" : "nothing";
-  // Parsed to read the names in it. No code is made from it.
-  const file = ts.createSourceFile("tag.ts", `type X = ${tag}`, ts.ScriptTarget.Latest, true);
-  const said = (file.statements[0] as ts.TypeAliasDeclaration).type;
+  const { file, said } = parsedTag(tag);
   if (!ts.isTypeReferenceNode(said) && !ts.isImportTypeNode(said)) return "unknown";
   const given = said.typeArguments ?? [];
   const reader = new TagReader(program, checker);
@@ -83,6 +81,24 @@ export function tagAgreement(
     })
   );
   return answer === undefined ? "unknown" : answer ? "agrees" : "differs";
+}
+
+/** The text of a tag, parsed to read the names in it. No code is made from it. */
+function parsedTag(text: string): { file: ts.SourceFile; said: ts.TypeNode } {
+  const file = ts.createSourceFile("tag.ts", `type X = ${text}`, ts.ScriptTarget.Latest, true);
+  return { file, said: (file.statements[0] as ts.TypeAliasDeclaration).type };
+}
+
+/** Does `written`, a type in the tag of the constant `at`, name `type`? Undefined for "can't tell". */
+export function isNamedInTag(
+  program: ts.Program,
+  written: string,
+  type: ts.Type,
+  at: ts.Node
+): boolean | undefined {
+  const { file, said } = parsedTag(written);
+  const reader = new TagReader(program, program.getTypeChecker());
+  return reader.names(said, type, { tag: file, node: at });
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   isSyntheticNode,
   packageNameOfSourceFile,
   resolveModuleInProgram,
+  splitTopLevelTypeArgs,
   TS9001,
 } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
@@ -65,12 +66,14 @@ import {
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
+import { isNamedInTag } from "./tag-agreement.js";
 import type { Fit } from "./type-matching.js";
 import {
   instanceArgumentFits,
   withDefaultArguments,
   typeclassArguments,
   typeParameterUses,
+  membersServe,
   type TypeParameterUses,
   type WantedArgument,
 } from "./type-arguments.js";
@@ -414,6 +417,11 @@ export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
     );
   byFile.set(key, has);
   return has;
+}
+
+/** `inst` as the lookup in progress reads it: 0.5 read less of a long tag. */
+function asRead(inst: ScannedInstance): ScannedInstance {
+  return isTagNeeded ? inst : (inst.before ?? inst);
 }
 
 /** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`, so far. */
@@ -1473,24 +1481,36 @@ export interface ScopeInstance extends ResolvedInstance {
   /** A function that makes the instance: then `forType` is its head ({@link ScannedInstance.generic}). */
   readonly generic?: ScannedInstance["generic"];
   readonly tagArguments?: ScannedInstance["tagArguments"];
+  /**
+   * What the tag names, where neither it nor the value's members give a type:
+   * `@impl Eq<Set<string>>` on `{ equals: () => true, … }`. `forType` is then `any`.
+   */
+  readonly namesOnly?: readonly string[];
+  // remove-in 0.7.0: this, with TS9054
+  /** 0.5 read another type of its tag, or none ({@link ScannedInstance.before}). */
+  readonly isReread?: boolean;
 }
 
 /** `scanned` as what a file has of `ref`: `entry` is the import that brings it. */
 export function asScopeInstances(
+  { typeChecker }: Pick<MacroContext, "typeChecker">,
   scanned: readonly ScannedInstance[],
   ref: TypeclassRef,
   source: ResolutionSource,
   entry?: ImportMapEntry
 ): ScopeInstance[] {
   return scanned.flatMap((inst) => {
-    if (!inst.forType || !isSameTypeclass(inst, ref)) return [];
+    if (!isSameTypeclass(inst, ref)) return [];
+    const namesOnly = inst.forType ? undefined : splitTopLevelTypeArgs(inst.forTypeString);
+    if (namesOnly && !(inst.origin && ts.isVariableDeclaration(inst.origin))) return [];
     const [imported, ...members] = inst.exportName.split(".");
     const bindings = entry ? [...entry.namedImports, entry.defaultImport] : [];
     const binding = bindings.find((b) => b?.exportName === imported);
     return {
       kind: "resolved",
       typeclassName: ref.name,
-      forType: inst.forType,
+      forType: inst.forType ?? typeChecker.getAnyType(),
+      namesOnly,
       forTypeString: inst.forTypeString,
       exportName: inst.exportName,
       sourceModule: inst.sourceModule,
@@ -1504,6 +1524,7 @@ export function asScopeInstances(
       writtenType: inst.writtenType,
       generic: inst.generic,
       tagArguments: inst.tagArguments,
+      isReread: !!inst.before,
     };
   });
 }
@@ -1541,7 +1562,7 @@ export function instancesInScope(
     scanned: readonly ScannedInstance[],
     source: ResolutionSource,
     entry?: ImportMapEntry
-  ): ScopeInstance[] => asScopeInstances(scanned.filter(isAutomatic), ref, source, entry);
+  ): ScopeInstance[] => asScopeInstances(ctx, scanned.filter(isAutomatic), ref, source, entry);
   const byFile = getOrCreateWeak(scopeInstances, program, () => new Map());
   const key = `${sourceFile.fileName}\0${typeclassCacheKey(ref)}`;
   let declared = byFile.get(key);
@@ -1750,7 +1771,7 @@ function filterMatches(
 ): ResolvedInstance[] {
   const results: ResolvedInstance[] = [];
 
-  for (const inst of scanned) {
+  for (const inst of scanned.map(asRead)) {
     if (!isCandidate(inst) || !isSameTypeclass(inst, ref)) continue;
 
     // `identityOnly`: only an instance declared for this very type (by
@@ -1812,7 +1833,7 @@ export function findInstanceForArguments(
   ambiguous?: true;
   unread: readonly ScannedInstance[];
 } {
-  const checker = ctx.typeChecker;
+  const { typeChecker: checker, program } = ctx;
   const unread = new Set<ScannedInstance>();
   const readers = new Map<ScannedInstance, InstanceArguments | undefined>();
   const argumentsOf = (inst: ScannedInstance): InstanceArguments | undefined => {
@@ -1834,9 +1855,16 @@ export function findInstanceForArguments(
           first: i === 0,
         });
       const missing = types.flatMap((type, i) => (fits(type, i) ? [] : [i]));
-      // Its members could be this type's, but only its tag says whether they are.
+      // Its members could be this type's, but only its tag says whether they are, and can't be read.
+      const written = splitTopLevelTypeArgs(inst.forTypeString);
+      const isUnread = (i: number): boolean => {
+        const [text, { type }] = [written[i], types[i]];
+        const { origin } = inst;
+        if (own.read[i].length > 0) return false;
+        return !text || !type || !origin || isNamedInTag(program, text, type, origin) === undefined;
+      };
       const maybe = (i: number) =>
-        own.read[i].length === 0 &&
+        isUnread(i) &&
         own.uses()[i]?.seen.every(({ type: use }) => {
           const { type } = types[i];
           return (
@@ -1928,18 +1956,36 @@ function instanceArguments(
 }
 
 /**
+ * Does the tag of `instance`, which gives no type for its argument `i`, name
+ * `type` there? The value's members, which may take more, have to serve for it.
+ */
+export function isNamedOnly(
+  { typeChecker: checker, program }: Pick<MacroContext, "typeChecker" | "program">,
+  tc: TypeclassRef,
+  { namesOnly, origin }: ScopeInstance,
+  i: number,
+  type: ts.Type
+): boolean {
+  const name = namesOnly?.[i];
+  if (!name || !origin || !isNamedInTag(program, name, type, origin)) return false;
+  const uses = typeParameterUses(checker, tc, checker.getTypeAtLocation(origin), undefined)[i];
+  return !uses || membersServe(checker, uses, type);
+}
+
+/**
  * How well `instance`, which fits the first of the `wanted` types, fits each of
  * the others: 3 for the type itself, 2 for the base type of a literal that the
  * call has, 1 for one that serves for it. Undefined if one of them doesn't fit.
  * Its declaration may not give them: then nothing speaks against it.
  */
 export function otherFits(
-  { typeChecker: checker }: Pick<MacroContext, "typeChecker">,
+  ctx: Pick<MacroContext, "typeChecker" | "program">,
   tc: TypeclassRef,
   instance: ScopeInstance,
   wanted: readonly WantedArgument[],
   target: ts.Type | undefined
 ): readonly Fit[] | undefined {
+  const { typeChecker: checker } = ctx;
   const { origin } = instance;
   const own =
     origin && !isSyntheticNode(origin)
@@ -1954,7 +2000,9 @@ export function otherFits(
         first: false,
       });
     const wide = widened(checker, wanted[i]);
-    if (isFor(wanted[i], true)) fits.push(3);
+    const { type } = wanted[i];
+    const isNamed = (): boolean => !!type && isNamedOnly(ctx, tc, instance, i, type);
+    if (isFor(wanted[i], true) || isNamed()) fits.push(3);
     else if (isFor(wide, true)) fits.push(2);
     else if (isFor(wide, false) || isFor(wanted[i], false)) fits.push(1);
     else return undefined;
@@ -2143,7 +2191,7 @@ function findScannedInScope(
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
     dropFailedDerivations(
       ctx,
-      scanned.filter((inst) => isCandidate(inst) && match(inst))
+      scanned.map(asRead).filter((inst) => isCandidate(inst) && match(inst))
     );
   // Local file (includes non-exported @impl values). Also check
   // instances synthesized during THIS transform pass (e.g. a `@derive(Eq)`

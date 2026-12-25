@@ -685,7 +685,7 @@ const TYPES = [
 ];
 const CLASS_NAMES = TYPECLASSES.filter((tc) => !DERIVES.includes(tc)).join(", ");
 const HEAD = `import type { Eq, Clone } from "@typesugar/std";\nimport type { ${CLASS_NAMES} } from "./classes.js";\nimport { ${TYPES.join(", ")} } from "./types.js";\n`;
-const exported = (text: string): string => text.replace(/(\*\/ )?(declare )/, "$1export $2");
+const exported = (text: string): string => text.replace(/(\*\/ )?(declare|const) /, "$1export $2 ");
 /** What a module needs to name the types of an instance. */
 const headFor = (text: string): string =>
   HEAD + (/\bTill\b/.test(text) ? `import type { Till } from "./till.js";\n` : "");
@@ -1073,10 +1073,14 @@ function programOf(c: Case, n: number) {
     const to = toOther ? "boolean" : "number";
     const { place, write } = PLACEMENTS[placement];
     const untagged = declarationOf(SHAPES[shape], tc, id, to);
-    const isLong = (n + i) % 3 === 0;
-    const tag =
-      isLong && !of.includes("any") ? `/** @impl ${applied(tc, of, to)} */ ` : "/** @impl */ ";
-    const made = write({ id, tagged: tag + untagged, untagged });
+    const isLong = (n + i) % 3 === 0 && !of.includes("any");
+    const tag = isLong ? `/** @impl ${applied(tc, of, to)} */ ` : "/** @impl */ ";
+    // Then a constant needs no annotation: its members have the types. It has a value,
+    // which a use above it can't read, and a `.d.ts` can't hold.
+    const canHold = !/^below$|^published/.test(placement);
+    const isBare = isLong && n % 2 > 0 && !SHAPES[shape].params && canHold;
+    const value = `const ${id} = { ...(null! as ${applied(tc, of, to)}) };`;
+    const made = write({ id, tagged: tag + (isBare ? value : untagged), untagged });
     Object.assign(modules, made.modules);
     if (made.imports) imports.push(made.imports);
     if (made.above) above.push(made.above);

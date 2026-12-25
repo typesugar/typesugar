@@ -1048,9 +1048,8 @@ export function transformImplicitsCall(
       for (const { exportName, forTypeString } of unread) {
         const type = `${typeclassName}<${forTypeString}>`;
         builder.note(
-          `'${exportName}' (@impl ${type}) could not be compared with this type: a tag's type ` +
-            `arguments are read only when they are names or literals. Annotate it: ` +
-            `const ${exportName}: ${type}`
+          `'${exportName}' may be for this type, but its tag, @impl ${type}, can't be compared ` +
+            `with it. Annotate it: const ${exportName}: ${type}`
         );
       }
 

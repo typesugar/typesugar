@@ -27,6 +27,7 @@ import {
   importedModules,
   instancesInScope,
   isCompanionOfBlock,
+  isNamedOnly,
   isTypeMatch,
   isWorkingInstance,
   otherFits,
@@ -270,7 +271,7 @@ function comingCompanions(ctx: MacroContext, tc: TypeclassRef): ScopeInstance[] 
   const coming = instanceScanner
     .scanAllDeriveCompanions(typeChecker, sourceFile, program, scanWarnings(ctx))
     .filter((i) => !isMade(ctx, i));
-  return asScopeInstances(coming, tc, "local-scope");
+  return asScopeInstances(ctx, coming, tc, "local-scope");
 }
 
 /** Has this pass made the companion? Two functions can each have a type of one name. */
@@ -398,7 +399,7 @@ function fromPackage(
   { specifier: importSpecifier }: HomeModule,
   scanned: readonly ScannedInstance[]
 ): ScopeInstance[] {
-  return asScopeInstances(scanned.filter(isAutomatic), tc, "module-scan")
+  return asScopeInstances(ctx, scanned.filter(isAutomatic), tc, "module-scan")
     .map((i) => ({ ...i, importSpecifier }))
     .filter((i) => placed(ctx, tc, i).place === 4);
 }
@@ -414,7 +415,7 @@ function companionsOf(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): Place
     const scanned = instanceScanner
       .scanCompanions(checker, symbol, file.fileName, program, warn)
       .filter((i) => isAutomatic(i) && i.exportName.startsWith(`${symbol.name}.`));
-    const companions = asScopeInstances(scanned, tc, "module-scan");
+    const companions = asScopeInstances(ctx, scanned, tc, "module-scan");
     const from = companions.length > 0 && importOf(program, checker, sourceFile, symbol);
     if (!from) return [];
     return companions.map((i): PlacedInstance => {
@@ -428,10 +429,16 @@ function companionsOf(ctx: MacroContext, tc: TypeclassRef, type: ts.Type): Place
 }
 
 /** The instances of `pool` for `goal` itself. */
-function exactOf(ctx: MacroContext, goal: Goal, pool: readonly PlacedInstance[]): Fitting[] {
+function exactOf(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  goal: Goal,
+  pool: readonly PlacedInstance[]
+): Fitting[] {
   const { typeChecker: checker } = ctx;
   const fits = (instance: PlacedInstance): boolean => {
-    const { forType, writtenType, generic } = instance.resolved;
+    const { forType, writtenType, generic, namesOnly } = instance.resolved;
+    if (namesOnly) return !!goal.type && isNamedOnly(ctx, tc, instance.resolved, 0, goal.type);
     if (generic) {
       return !!goal.type && !!bindingsFor(checker, headOf(instance.resolved), goal.type);
     }
@@ -449,8 +456,8 @@ function coveringOf(
   pool: readonly PlacedInstance[]
 ): Fitting[] {
   return pool.flatMap((instance) => {
-    const { forType, generic } = instance.resolved;
-    if (generic) return [];
+    const { forType, generic, namesOnly } = instance.resolved;
+    if (generic || namesOnly) return [];
     const fit = coverOf(ctx.typeChecker, tc, goal, forType, scanWarnings(ctx));
     return fit ? [{ instance, fit }] : [];
   });
@@ -464,7 +471,7 @@ export function fittingFor(
 ): Fitting | undefined {
   const goal = goalOf(type);
   const fitting = [
-    ...exactOf(ctx, goal, [instance]),
+    ...exactOf(ctx, typeclass, goal, [instance]),
     ...coveringOf(ctx, typeclass, goal, [instance]),
   ];
   return forOthers(fitting, others)[0];
@@ -516,7 +523,7 @@ export function fittingInstances(
     return found;
   };
   const inPools = (some: readonly Pool[]): readonly Fitting[] => {
-    const exact = some.flatMap((p) => known(p.exact, () => exactOf(ctx, goal, p.all)));
+    const exact = some.flatMap((p) => known(p.exact, () => exactOf(ctx, tc, goal, p.all)));
     // Any other instance for the type itself is nearer than its own companion.
     const isSettled = usable(exact).some(
       ({ instance: { place, resolved } }) => place < 4 && !resolved.generic
@@ -524,7 +531,7 @@ export function fittingInstances(
     const companions =
       isSettled || !type
         ? []
-        : known(near.companions, () => exactOf(ctx, goal, companionsOf(ctx, tc, type)));
+        : known(near.companions, () => exactOf(ctx, tc, goal, companionsOf(ctx, tc, type)));
     const isExact = usable([...exact, ...companions]);
     if (isExact.length > 0 && !others) return isExact;
     const covering = some.flatMap((p) => known(p.covering, () => coveringOf(ctx, tc, goal, p.all)));
@@ -532,7 +539,7 @@ export function fittingInstances(
   };
   const found = inPools(nearOnly ? [near] : [near, home()]);
   if (found.length > 0 || nearOnly) return found;
-  const own = usable(exactOf(ctx, goal, namespaced()));
+  const own = usable(exactOf(ctx, tc, goal, namespaced()));
   if (own.length > 0 && !others) return own;
   return [...own, ...usable(coveringOf(ctx, tc, goal, namespaced()))];
 }
@@ -789,7 +796,7 @@ export function nothingFits(
   if (end) return { why: "alias", end, sought, steps };
   const { typeclass, type } = sought;
   const hidden = poolsOf(ctx, typeclass).near.all.filter((i) => !isReadable(ctx, i.resolved, at));
-  const [outOfReach] = exactOf(ctx, goalOf(type), hidden)
+  const [outOfReach] = exactOf(ctx, typeclass, goalOf(type), hidden)
     .map((f) => f.instance)
     .filter(({ resolved }) => resolved.forType === type);
   return { why: "missing", outOfReach, sought, steps };
@@ -917,18 +924,18 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
         : []
     ),
   ];
-  const all = asScopeInstances(own.filter(lacksTag), tc, "local-scope");
+  const all = asScopeInstances(ctx, own.filter(lacksTag), tc, "local-scope");
   for (const { entry, module } of importedModules(ctx)) {
     const theirs = scan.scanModule(checker, module, entry.resolvedPath, program, warn);
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
-    all.push(...asScopeInstances(scanned, tc, "module-scan", entry));
+    all.push(...asScopeInstances(ctx, scanned, tc, "module-scan", entry));
   }
   for (const { specifier, file, module } of homeModules(ctx, tc)) {
     const theirs = scan.scanModule(checker, module, file.fileName, program, warn);
     const scanned = [...theirs, ...functionsOf(module)].filter(lacksTag);
     const importSpecifier = specifier;
     all.push(
-      ...asScopeInstances(scanned, tc, "module-scan").map((i) => ({ ...i, importSpecifier }))
+      ...asScopeInstances(ctx, scanned, tc, "module-scan").map((i) => ({ ...i, importSpecifier }))
     );
   }
   const goal = goalOf(type);
@@ -937,7 +944,7 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     const { origin, exportName } = instance.resolved;
     const { forType, generic } = instance.resolved;
     const serves =
-      exactOf(ctx, goal, [instance]).length > 0 ||
+      exactOf(ctx, tc, goal, [instance]).length > 0 ||
       (!generic && !!forType && isTypeMatch(checker, type, forType, warn));
     if (!serves || (others && !others.fitsOf(instance.resolved))) continue;
     if (!found.has(origin ?? exportName)) found.set(origin ?? exportName, instance);

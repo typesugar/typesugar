@@ -168,7 +168,7 @@ An `@impl` tag is a comment, and only names and literals are read from it (`Show
 const showItems: Show<Item[]> = { show: (items) => `${items.length} items` };
 ```
 
-Without the annotation, the types of the instance's own members decide. An instance whose `show` takes another type than `Item[]`, such as `any`, `unknown` or `readonly Item[]`, isn't used.
+Without the annotation, the instance's own members have to agree with the tag. For `@impl Show<Item[]>`, a `show` that takes an `Item[]`, `readonly Item[]` or `any` does. One that takes a `number` doesn't, and the instance isn't used.
 
 `= implicit()` is filled in at calls, not at `new`: pass the instance to a constructor yourself. You can import `implicit` under another name or re-export it. A default that does more than call it (`cfg.show ?? implicit()`) and one inside a destructured parameter (`{ S = implicit() }`) aren't filled in: a call that leaves them out is an error, and one whose argument may not have `S` is a warning. So is an argument for `S` that may be `undefined` (`S?: Show<A>` passed on).
 
