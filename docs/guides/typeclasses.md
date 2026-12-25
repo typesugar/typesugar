@@ -271,7 +271,8 @@ import { derived } from "typesugar";
 // Derived from Feature's structure, as @derive(Clone) would derive it:
 export const cloneFeature = derived<Clone<Feature>>();
 
-// Written by hand (a typed const is an instance):
+// Written by hand:
+/** @impl */
 export const eqFeature: Eq<Feature> = {
   equals: (a, b) => a.id === b.id,
   notEquals: (a, b) => a.id !== b.id,

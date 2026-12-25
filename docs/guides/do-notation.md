@@ -535,10 +535,10 @@ For example, the built-in Effect instance is declared as:
 
 ```typescript
 /**
- * @impl FlatMap<Effect>
+ * @impl FlatMap<EffectF>
  * @do-methods bind=flatMap map=map orElse=catchAll style=static receiver=Effect
  */
-export const flatMapEffect = { ... };
+export const flatMapEffect: FlatMap<EffectF> = { ... };
 ```
 
 so `seq:` over Effect emits static calls `Effect.flatMap(fa, f)` (preserving E/R type inference) instead of receiver methods.

@@ -2069,17 +2069,12 @@ function reportAmbiguousScopeHits(
  * Whether an instance's declared type-constructor name serves an inferred
  * do-notation brand. Three spellings match brand `B`:
  *
- * - `B` itself (`@impl FlatMap<Effect>`);
+ * - `B` itself (`@impl FlatMap<Task>`);
  * - the HKT-tag convention `BF` (`@impl FlatMap<OptionF>` — the same
  *   `OptionF → Option` convention as the HKT expansion table), so existing
  *   fp tags keep working without retagging;
- * - the phantom-tag convention `_BTag` (std's
- *   `flatMapArray: FlatMap<_ArrayTag>` type annotations), so std's builtin
- *   instances are discoverable from their existing annotations WITHOUT
- *   adding `@impl` JSDoc — which would not be build-neutral: std compiles
- *   with the typesugar plugin, and the `@impl` attribute macro rewrites the
- *   annotation and emits a `namespace Array { ... }` companion merge that
- *   shadows the global.
+ * - the phantom-tag convention `_BTag` (std's bare `@impl` beside
+ *   `flatMapArray: FlatMap<_ArrayTag>`).
  */
 export function brandMatchesForType(forTypeName: string, brand: string): boolean {
   return forTypeName === brand || forTypeName === `${brand}F` || forTypeName === `_${brand}Tag`;

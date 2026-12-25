@@ -8,16 +8,13 @@
  * dragging the compile-time registry (which imports `typescript`) into user
  * runtime bundles.
  *
- * The `FlatMap<_ArrayTag>`-style type annotations double as the PEP-052
- * scope-resolution declarations: the instance scanner detects
- * `flatMapArray: FlatMap<_ArrayTag>` and serves the inferred brand `Array`
- * via the `_BTag` phantom-tag convention. Deliberately NOT `@impl` JSDoc —
- * std builds with the typesugar plugin, and the `@impl` attribute macro's
- * expansion is not neutral for global builtins (HKT annotation rewrite +
- * `namespace Array { ... }` companion merge shadowing the global).
+ * The bare `@impl` tag reads the annotation: `flatMapArray: FlatMap<_ArrayTag>`
+ * serves the inferred brand `Array`, by the `_BTag` convention (`do-tags.ts`).
  *
  * @internal
  */
+
+import type { _ArrayTag, _AsyncIterableTag, _IterableTag, _PromiseTag } from "./do-tags.js";
 
 // ============================================================================
 // FlatMap Typeclass
@@ -59,42 +56,6 @@ export interface FlatMap<F> {
 }
 
 // ============================================================================
-// Phantom Tags
-// ============================================================================
-
-/**
- * @internal Phantom tag for Array FlatMap instance.
- * Not intended for external use — exists only to parameterize FlatMap<F>.
- */
-interface _ArrayTag {
-  readonly _tag: "Array";
-}
-
-/**
- * @internal Phantom tag for Promise FlatMap instance.
- * Not intended for external use — exists only to parameterize FlatMap<F>.
- */
-interface _PromiseTag {
-  readonly _tag: "Promise";
-}
-
-/**
- * @internal Phantom tag for Iterable FlatMap instance.
- * Not intended for external use — exists only to parameterize FlatMap<F>.
- */
-interface _IterableTag {
-  readonly _tag: "Iterable";
-}
-
-/**
- * @internal Phantom tag for AsyncIterable FlatMap instance.
- * Not intended for external use — exists only to parameterize FlatMap<F>.
- */
-interface _AsyncIterableTag {
-  readonly _tag: "AsyncIterable";
-}
-
-// ============================================================================
 // Built-in Instances
 // ============================================================================
 
@@ -103,6 +64,8 @@ interface _AsyncIterableTag {
  *
  * Uses the native Array.prototype.map and Array.prototype.flatMap.
  * This compiles to direct method calls — zero overhead.
+ *
+ * @impl
  */
 export const flatMapArray: FlatMap<_ArrayTag> = {
   // `(a) => f(a)`: Array.prototype.map also passes the index, which `parseInt` would take as its radix.
@@ -118,6 +81,7 @@ export const flatMapArray: FlatMap<_ArrayTag> = {
  * Promise automatically flattens nested promises, so
  * map and flatMap have the same implementation.
  *
+ * @impl
  * @do-methods bind=then map=then orElse=catch
  */
 export const flatMapPromise: FlatMap<_PromiseTag> = {
@@ -135,6 +99,7 @@ export const flatMapPromise: FlatMap<_PromiseTag> = {
  * Plain iterables (Set, Map, generators) have no `.flatMap`/`.map` methods,
  * so do-notation calls this instance statically (it imports it itself).
  *
+ * @impl
  * @do-methods bind=flatMap map=map style=static receiver=flatMapIterable
  */
 export const flatMapIterable: FlatMap<_IterableTag> = {
@@ -152,6 +117,7 @@ export const flatMapIterable: FlatMap<_IterableTag> = {
  * AsyncIterables have no `.flatMap`/`.map` methods, so do-notation calls
  * this instance statically (it imports it itself).
  *
+ * @impl
  * @do-methods bind=flatMap map=map style=static receiver=flatMapAsyncIterable
  */
 export const flatMapAsyncIterable: FlatMap<_AsyncIterableTag> = {
