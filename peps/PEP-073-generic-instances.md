@@ -203,7 +203,7 @@ A concrete instance fits its own type, and also **covers** two kinds of others:
 
 ### Which one wins
 
-1. **The best match.** An instance for the type itself beats one for another type that it covers. A more specific head beats a more general one: the general one fits the specific head too, and not the reverse.
+1. **The best match.** An instance for the type itself beats one for another type that it covers. A more specific head beats a more general one: the general one fits the specific head too, and not the reverse. With a typeclass of several types, `Conv<A, B>`, an instance is better if it is at least as good for every type and better for one.
 2. **If neither matches better, the nearest**, by the list above.
 3. **If they are equally near, TS9052**, which names both.
 
@@ -319,9 +319,10 @@ namespace A {
 | `eqSet` comes through a barrel that also re-exports this file                   | Throws at the first comparison  | Works            | Works            |
 | A file that this one imports calls one of its functions while loading           | Throws                          | Throws           | Works            |
 
+- **An import that typesugar adds from a package goes before the file's first import of a project file.** So the package is loaded when a call like the one in the last row comes. An import without names, `import "./setup.js"`, is written first to run first, and nothing goes before it.
 - **A type inside a container that is [taken apart](#requirements-and-fields)** gets a function that builds its instance, one for each distinct type: `function eq_string_or_null(): Eq<string | null> { return { … }; }`, used as `(eqSet_eq_string_or_null ??= eqSet(eq_string_or_null()))`. The object holds the comparison that a field of that type would get. The name comes from the type's text, with a number if two would be the same. It is only a label.
-- **Placement.** The variable goes at the start of the module. If it uses something declared in a block, a local type for example, it goes at the start of the innermost such block, as a `let`: nothing can call into a block before it starts. A `switch` clause without braces has no start that always runs, so there the instance is built at each use, `eqSet(Local.Eq).equals(…)`.
-- **One limit, in CommonJS.** If two files import each other and one calls the other while loading, a part that isn't ready is `undefined` there. `eqSet(parts.eqCi)` then keeps that `undefined`, and each later use throws. In an ES module the first use throws, nothing is kept, and later uses work.
+- **Placement.** The variable goes at the start of the module. If it uses something declared in a block around the use, a local type for example, it goes at the start of the innermost such block, as a `let`: nothing can call into a block before it starts. A type can also come out of a block, as `ReturnType<typeof make>`. Where only that block can write the type, the instance is built at each use. A `switch` clause without braces has no start that always runs, so there the instance is built at each use, `eqSet(Local.Eq).equals(…)`.
+- **One limit: a part that isn't ready when a file is called while it loads.** That can be a part from the other file of a cycle, or std's if the file imports it by hand after the project file that calls back. In CommonJS such a part is `undefined`, and in an ES module a `var` is too: bundled packages have those, std included. `eqSet(eqString)` then keeps the `undefined`, and each later use throws. For a `const` of an ES module the first use throws, nothing is kept, and later uses work. Importing the package first avoids it.
 - **Not exported**, so not in the `.d.ts`. The tag on a library's `eqSet` does stay in its `.d.ts`.
 - **An unused one costs nothing.** esbuild drops it.
 - **Arrays stay in place** in derived code when the instance found is std's own, as do the containers that a derived `Clone` copies. The in-place code must agree with that instance, holes included.
