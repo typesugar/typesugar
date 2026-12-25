@@ -21,7 +21,9 @@ function contains<A>(xs: A[], x: A, E: Eq<A>): boolean {
 contains(ids, 7, eqId);
 
 // becomes
-const contains_number = (xs: number[], x: number) => xs.some((y) => y === x);
+function contains_number(xs: number[], x: number): boolean {
+  return xs.some((y) => y === x);
+}
 contains_number(ids, 7);
 ```
 
@@ -166,11 +168,10 @@ contains(ids, 7, eqId);
 
 ### 2. One copy in the module, for each instance and set of types
 
-A copy goes after the imports, so it exists before any call runs, and every call in the file with the same instance and types shares it. The call passes the instance as written when
+A copy is a function declaration at the top of the module, so it exists before any call runs, also when two files import each other. Every call in the file with the same instance and types shares it. The call passes the instance as written when
 
-- the function, the instance or a type is declared inside a function: a copy made on every run costs more than it saves;
-- the body uses a name that can't be reached from the top of the module, as in a `namespace`;
-- the function is a `let` or is assigned to later.
+- the copy would use a name that can't be reached from the top of the module: a type, an instance or a helper that is declared inside a function or a `namespace`. A copy made inside the function would cost more than it saves;
+- the function is a `let` or is assigned to later. TS9602 then says so.
 
 ### 3. The types of the call replace the function's type parameters
 

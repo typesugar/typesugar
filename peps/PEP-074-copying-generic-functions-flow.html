@@ -342,7 +342,7 @@
           wave: "Changed in Wave 1 (M)",
           today:
             "<code>const kept: A[]</code> is copied as it is, and the check of the expanded code reports TS2304.",
-          prop: "<code>const kept: number[]</code>. If the function, the instance or a type is declared inside a function, there is no copy.",
+          prop: "<code>const kept: number[]</code>. If the copy would use a type, an instance or a helper that is declared inside a function or a namespace, there is no copy.",
           inputs: "The types of the call.",
           outputs: "A body that type-checks at the top of the module.",
           decisions: "None.",
@@ -360,7 +360,7 @@
           wave: "Changed in Wave 1 (M)",
           today:
             "For a call inside a function, the copy is created each time that function runs: 5.8 ns, against 2.1 ns with the instance passed.",
-          prop: "One copy after the imports, used by every call in the file with the same instance and types: 2.0 ns.",
+          prop: "One function declaration at the top of the module, used by every call in the file with the same instance and types: 2.0 ns.",
           inputs: "The function, the instances passed and the types.",
           outputs:
             "A <code>const</code> that bundlers can drop if it isn't used. It is part of the file's output, so caches need nothing new (PEP-075).",

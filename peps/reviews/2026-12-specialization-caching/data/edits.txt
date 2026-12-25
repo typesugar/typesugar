@@ -6,4 +6,4 @@ v22.23.2, load 13.3; ms, median of 3 (range)
 | packages/std | src/extensions/number.ts | 2160 (2100-2932) | 1081 (801-1743) |
 | packages/std | src/typeclasses/index.ts | 2859 (2669-3145) | 2632 (2555-3814) |
 
-typesugar run examples/dry-runs/rest-api/src/main.ts: 1898 (1863-1954); with a warm --cache: 308 (306-320)  [v22.23.2, load 7.2, median of 5, 26 December]
+typesugar run examples/dry-runs/parser-compiler/src/main.ts: 1958 (1925-1999); with a warm --cache: 285 (272-295)  [v22.23.2, load 8.8, median of 5, 26 December]
