@@ -197,16 +197,17 @@ function find(goal, chain, warn) {
 // instance of its own. A type may not also use another instance for that primitive.
 const nameOf = (flag) => Object.keys(T).find((k) => T[k] === flag).toLowerCase();
 function fields(d, tc) {
-  const inPlace = new Map(), others = new Map();
+  const inPlace = new Map(), others = new Map(), said = [];
   const visit = (t, field) => {
     t = checker.getNonNullableType(t);
     const primitive = primitiveOf(t);
     if (primitive) return void inPlace.set(primitive, inPlace.get(primitive) ?? field);
     const isList = checker.isArrayType(t) || checker.isTupleType(t);
-    if (isList && !instances.some((i) => i.tc === tc && i.arg === t)) return checker.getTypeArguments(t).forEach((e) => visit(e, field));
+    const exact = instances.filter((i) => i.tc === tc && i.arg === t);
+    if (isList && !exact.length) return checker.getTypeArguments(t).forEach((e) => visit(e, field));
+    if (isList && nearest(exact, [{ tc, arg: t }]).near === 3) said.push(`TS9053 ${exact[0].name} is used for ${field}`);
     for (const i of resolve({ tc, arg: t }, [], () => {}).uses ?? []) if (i.home !== packageOf(tc.declarations[0]) && primitiveOf(i.arg)) others.set(primitiveOf(i.arg), [field, i.name]);
   };
-  const said = [];
   for (const p of checker.getPropertiesOfType(checker.getTypeAtLocation(d))) visit(checker.getTypeOfSymbol(p), p.name);
   for (const [flag, field] of inPlace) {
     if (others.has(flag)) return `TS9106 ${field} compares its ${nameOf(flag)} with ===, ${others.get(flag).join(" with ")}`;
@@ -239,7 +240,9 @@ for (const m of goals) {
 for (const d of sf.statements) if (ts.isInterfaceDeclaration(d) && tags(d, "derive").length) {
   const want = sf.text.slice(d.end, sf.text.indexOf("\n", d.end)).split("// => ")[1]?.trim();
   if (!want) continue;
-  const answer = fields(d, unalias(checker.resolveName("Eq", d, S.Type | S.Alias, false)));
+  let answer;
+  try { answer = fields(d, unalias(checker.resolveName("Eq", d, S.Type | S.Alias, false))); }
+  catch (e) { if (!(e instanceof Failure)) throw e; answer = e.message; }
   if (want !== answer) wrong++;
   console.log(want === answer ? "ok   " : "WRONG", `@derive(Eq) ${d.name.text}`.padEnd(44), answer, want === answer ? "" : `\n      expected ${want}`);
 }

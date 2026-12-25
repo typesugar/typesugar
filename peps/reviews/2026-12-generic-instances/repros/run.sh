@@ -18,10 +18,10 @@ if ls cases/"$only"*.ts > /dev/null 2>&1; then
   cat ./*.log | sed "s|$(pwd -P)/||g"
 fi
 if wants goals; then
-  for goals in std other refused scanned named own barrel home derived; do
+  for goals in std other refused scanned named own barrel home derived settled lists; do
     node match.mjs "goals-$goals.ts" eqSet eqMap eqRecord eqArray hashMap hashArray ordArray cloneArray jsonArray > "$goals.goals" 2>&1 &
   done; wait
-  for goals in std other refused scanned named own barrel home derived; do echo "######## goals-$goals"; cat "$goals.goals"; done
+  for goals in std other refused scanned named own barrel home derived settled lists; do echo "######## goals-$goals"; cat "$goals.goals"; done
   echo "######## built-in-base"; node built-in-base.mjs built-in-base.ts
 fi
 if wants output; then

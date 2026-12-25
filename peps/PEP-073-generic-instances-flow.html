@@ -270,11 +270,11 @@
           wave: "Input",
           today:
             "<code>@derive(Eq)</code> asks for one for each field; <code>summon</code> and <code>= implicit()</code> ask for the type written. The goal fails: TS9106 or TS9001. On <code>===</code> nothing is said, and references are compared.",
-          prop: "The same goals, and they succeed. A derive also asks for array and tuple fields, and still compares them in place when nothing in scope is made for them. A <code>string</code> field compares with <code>===</code>, as today. <code>===</code> on containers follows in Wave 5, after a release that warns.",
+          prop: "The same goals, and they succeed. A derive also asks for array and tuple fields, and still compares them in place when nothing in scope is made for exactly that type. A <code>string</code> field compares with <code>===</code>, as today. <code>===</code> on containers follows in Wave 5, after a release that warns.",
           inputs: "<code>tags: Set&lt;string&gt;</code> in a type with <code>@derive(Eq)</code>.",
           outputs: "A typeclass and a type, both from the checker.",
           decisions:
-            "D4: <code>===</code> on containers. D6: a file's own <code>Eq&lt;string&gt;</code> doesn't change a derived <code>string</code> field; TS9108 warns.",
+            "D4: <code>===</code> on containers. D6: a file's own <code>Eq&lt;string&gt;</code> doesn't change a derived <code>string</code> field; TS9108 warns. An exact <code>Eq&lt;string[]&gt;</code> does change a <code>string[]</code> field. The cost: an imported module's export can do that too (TS9053 warns), and two equally near are an error.",
           checks:
             "A derived container field, <code>summon</code> and <code>implicit()</code> give the same instance for the same type.",
         },
@@ -333,7 +333,8 @@
           inputs: "Exports of the imported modules; the file's own declarations.",
           outputs:
             "<code>eqArray</code>, <code>eqSet</code>, <code>eqMap</code>, <code>eqRecord</code> and others, each with how near it is.",
-          decisions: "None.",
+          decisions:
+            "D5: from Wave 4, <code>@derive(Eq)</code> on <code>Box&lt;T&gt;</code> makes a function, <code>Box.Eq(eqNumber)</code>, that is a generic instance too. Or it stays refused. Either way <code>Box.Clone.clone(x)</code>, which compiles today, stops compiling in Wave 0.",
           checks:
             "<code>typesugar check</code> asks the type checker at most 10% more questions: 11,344 today on <code>fp-domain</code>.",
         },
@@ -385,7 +386,7 @@
           tag: "Eq<A> with A = string: Eq<string>",
           wave: "Wave 1 (L)",
           today: "The user passes them by hand: <code>eqSet(eqString)</code>.",
-          prop: 'Each requirement becomes a goal, resolved where the instance is used. <code>Eq&lt;string&gt;</code> gives <code>eqString</code>, and so does <code>Eq&lt;"s" | "m"&gt;</code>. For <code>Tree { children: Set&lt;Tree&gt; }</code> it is <code>Tree.Eq</code>, the one being derived. Above a companion that is not ready, <code>summon</code>, <code>implicit()</code> and operators give TS9001.',
+          prop: 'Each requirement becomes a goal, resolved where the instance is used. <code>Eq&lt;string&gt;</code> gives <code>eqString</code>, and so does <code>Eq&lt;"s" | "m"&gt;</code>. For <code>Tree { children: Set&lt;Tree&gt; }</code> it is <code>Tree.Eq</code>, the one being derived. Above a derived type or a hand-written constant that it needs, <code>summon</code>, <code>implicit()</code> and operators give TS9001. <code>Eq&lt;Tree&gt;</code> itself, asked for above a derived <code>Tree</code>, is a copy with TS9009, as today.',
           inputs: "The requirements, with the type parameters filled in.",
           outputs: "An instance for each.",
           decisions: "None.",
@@ -440,7 +441,7 @@
           tag: "TS9001, TS9106, with the chain",
           wave: "Wave 1 (L)",
           today: '"Set&lt;string&gt; lacks Eq", with no way out.',
-          prop: "For <code>Map&lt;string, Set&lt;Money&gt;&gt;</code>: which instance was used at each level, that <code>Eq&lt;Money&gt;</code> is missing at the end, and one thing to add. A type whose <code>string</code> field and <code>Set&lt;string&gt;</code> field would compare strings differently is refused too, naming both.",
+          prop: "For <code>Map&lt;string, Set&lt;Money&gt;&gt;</code>: which instance was used at each level, that <code>Eq&lt;Money&gt;</code> is missing at the end, and one thing to add. A type whose <code>string</code> field and <code>Set&lt;string&gt;</code> field would compare strings differently is refused too. The way out it names: an <code>Eq&lt;Set&lt;string&gt;&gt;</code> in the file.",
           inputs: "The goals from the first to the one that failed.",
           outputs: "An error, with a fix where one is safe.",
           decisions: "None.",
