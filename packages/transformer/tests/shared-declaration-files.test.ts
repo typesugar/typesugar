@@ -40,7 +40,6 @@ function namesOfUser(userDts: string, options = bundler, dir = root): string {
     [`${dir}/node_modules/@types/user/package.json`]: `{ "name": "@types/user", "types": "index.d.ts" }`,
   };
   const pipeline = new TransformationPipeline(options, [main], {
-    cacheDir: false,
     readFile: (f) => files[f] ?? ts.sys.readFile(f),
     fileExists: (f) => files[f] !== undefined || ts.sys.fileExists(f),
   });

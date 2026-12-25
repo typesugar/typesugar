@@ -517,13 +517,13 @@ describe("config is read from the tsconfig's directory, walking up to the reposi
       {},
       { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} }
     )!;
-    tsPatchEntry(ts.createProgram(parsed.fileNames, parsed.options), { cacheDir: false });
+    tsPatchEntry(ts.createProgram(parsed.fileNames, parsed.options));
     expect(config.getConfigFilePath()).toBe(appConfig());
   });
 
   it("createPipeline (unplugin, the Node loader, ESLint) from the repository root", () => {
     monorepo();
-    createPipeline(path.join(root, "packages/app/tsconfig.json"), { cacheDir: false });
+    createPipeline(path.join(root, "packages/app/tsconfig.json"));
     expect(config.getConfigFilePath()).toBe(appConfig());
   });
 
@@ -601,7 +601,7 @@ describe("every host uses the same discovery", () => {
       () => {
         const p = parsed();
         const program = ts.createProgram(p.fileNames, p.options);
-        const factory = macroTransformerFactory(program, { cacheDir: false });
+        const factory = macroTransformerFactory(program);
         for (const sf of program.getSourceFiles()) {
           if (!sf.isDeclarationFile) ts.transform(sf, [factory]).dispose();
         }
@@ -611,14 +611,14 @@ describe("every host uses the same discovery", () => {
       "the ts-patch entry (tspc)",
       () => {
         const p = parsed();
-        tsPatchEntry(ts.createProgram(p.fileNames, p.options), { cacheDir: false });
+        tsPatchEntry(ts.createProgram(p.fileNames, p.options));
       },
     ],
     [
       "TransformationPipeline (language service, unplugin, Node loader, ESLint)",
       () => {
         const p = parsed();
-        const pipeline = new TransformationPipeline(p.options, p.fileNames, { cacheDir: false });
+        const pipeline = new TransformationPipeline(p.options, p.fileNames);
         return p.fileNames
           .flatMap((f) => pipeline.transform(f).diagnostics.map((d) => d.message))
           .join("\n");
@@ -760,13 +760,13 @@ describe("config inside node_modules is never read", () => {
     "a host built from the dependency's tsconfig doesn't read its %s, and the project still gates evil",
     (how) => {
       evilDependency(how);
-      createPipeline(path.join(evilDir(), "tsconfig.json"), { cacheDir: false });
+      createPipeline(path.join(evilDir(), "tsconfig.json"));
       const p = ts.getParsedCommandLineOfConfigFile(
         path.join(evilDir(), "tsconfig.json"),
         {},
         { ...ts.sys, onUnRecoverableConfigFileDiagnostic() {} }
       )!;
-      tsPatchEntry(ts.createProgram(p.fileNames, p.options), { cacheDir: false });
+      tsPatchEntry(ts.createProgram(p.fileNames, p.options));
       expect(pwned()).toEqual([]);
       expect(approved()).not.toContain("evil");
       expect(check().error?.message).toContain("evil");
@@ -790,8 +790,8 @@ describe("each project's pipeline keeps its own config", () => {
     }
     write("a/.typesugarrc.json", { security: { allowedMacroPackages: ["acme-dep"] } });
     write("b/.typesugarrc.json", { contracts: { mode: "none" } });
-    const a = createPipeline(path.join(root, "a/tsconfig.json"), { cacheDir: false });
-    const b = createPipeline(path.join(root, "b/tsconfig.json"), { cacheDir: false });
+    const a = createPipeline(path.join(root, "a/tsconfig.json"));
+    const b = createPipeline(path.join(root, "b/tsconfig.json"));
     const messages = (p: TransformationPipeline, dir: string) =>
       p
         .transform(path.join(root, dir, "src/use.ts"))

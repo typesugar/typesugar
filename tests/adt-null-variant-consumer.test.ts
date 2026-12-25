@@ -73,7 +73,7 @@ beforeAll(() => {
     noEmit: true,
     skipLibCheck: true,
   });
-  const factory = macroTransformerFactory(program, { verbose: false, cacheDir: false } as never);
+  const factory = macroTransformerFactory(program, { verbose: false } as never);
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   out = {};
   // Consumers first: the result must not depend on the declaring file having

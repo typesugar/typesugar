@@ -532,6 +532,70 @@ export const m = max(comptime(() => 1), 2, ordNumber);
     expect(() => hooks.buildStart.call({})).not.toThrow();
   });
 
+  it.each([
+    ["a constant", "comptime(() => 1)", true],
+    ["a fixed date", 'comptime(() => new Date("2020-01-01").getTime())', true],
+    ["the clock", "comptime(() => Date.now())", false],
+    ["a random number", "comptime(() => Math.random())", false],
+    ["a variable", 'comptime({ env: "read" }, () => process.env.TS_TEST_TARGET ?? "")', false],
+    ["a file that isn't there", 'comptime({ fs: "read" }, () => fs.existsSync("no.txt"))', false],
+  ])(
+    "webpack may keep a file that reads %s only if it is the same each time",
+    (_what, call, kept) => {
+      const { dir, file } = project({
+        "src/index.ts": `import "typesugar/required";
+import { comptime } from "typesugar";
+declare const fs: { existsSync(path: string): boolean };
+declare const process: { env: Record<string, string | undefined> };
+export const x = ${call};
+`,
+      });
+      const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+      const cacheable = vi.fn();
+      const ctx = {
+        error: vi.fn(),
+        warn: vi.fn(),
+        addWatchFile: vi.fn(),
+        getNativeBuildContext: () => ({
+          framework: "webpack",
+          loaderContext: { cacheable, addMissingDependency: vi.fn() },
+        }),
+      };
+      hooks.buildStart.call(ctx);
+      const index = file("src/index.ts");
+      const { code } = hooks.transform.call(ctx, fs.readFileSync(index, "utf8"), index);
+      expect(code).not.toContain("comptime(");
+      expect(cacheable.mock.calls).toEqual(kept ? [] : [[false]]);
+      // The macros here are linked packages: webpack compares their files itself.
+      expect(ctx.addWatchFile.mock.calls.flat()).toContainEqual(
+        expect.stringMatching(/packages\/macros\/dist\/index\.c?js$/)
+      );
+    }
+  );
+
+  it("a file that would take the place of an imported one is watched", () => {
+    const { dir, file } = project({
+      "src/index.ts": NAMES.replace("version, type User", "type User")
+        .replace("./user.ts", "./user.js")
+        .replace("export { version };", ""),
+      "src/user.d.ts": "export interface User { id: number }\n",
+    });
+    const hooks = plugin({ tsconfig: path.join(dir, "tsconfig.json") });
+    const addMissingDependency = vi.fn();
+    const loaderContext = { cacheable: vi.fn(), addMissingDependency };
+    const ctx = {
+      error: vi.fn(),
+      warn: vi.fn(),
+      addWatchFile: vi.fn(),
+      getNativeBuildContext: () => ({ framework: "webpack", loaderContext }),
+    };
+    hooks.buildStart.call(ctx);
+    const index = file("src/index.ts");
+    hooks.transform.call(ctx, fs.readFileSync(index, "utf8"), index);
+    // TypeScript would take it before `user.d.ts`; webpack has never looked for it.
+    expect(addMissingDependency).toHaveBeenCalledWith(file("src/user.ts"));
+  });
+
   it("the filesystem cache's version depends on the plugin options", () => {
     const version = (options: TypesugarPluginOptions, cache: Record<string, unknown>) => {
       const compiler = { options: { cache } };
@@ -543,6 +607,9 @@ export const m = max(comptime(() => 1), 2, ordNumber);
     expect(none).toMatch(/^mine\|typesugar:/);
     expect(version({}, filesystem())).toBe(none);
     expect(version({ cfgConfig: { debug: true } }, filesystem())).not.toBe(none);
+    vi.stubEnv("TYPESUGAR_CFG_BUNDLER_TEST", "1");
+    expect(version({}, filesystem())).not.toBe(none);
+    vi.unstubAllEnvs();
     const a = version({ include: /a\.ts$/ }, filesystem());
     expect(version({ include: /b\.ts$/ }, filesystem())).not.toBe(a);
     expect(version({}, { type: "memory" })).toBeUndefined();

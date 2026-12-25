@@ -137,7 +137,6 @@ describe("a pipeline looks at the calls again", () => {
       dir,
       (diskCache) =>
         new TransformationPipeline(options, [path.join(dir, "app.ts")], {
-          cacheDir: false,
           ...(diskCache && { diskCache }),
         }),
     ];

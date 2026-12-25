@@ -1,11 +1,7 @@
 /**
- * Deep review 2026-10, macros-other #2 (cacheable flags) and #19 (include root).
+ * Deep review 2026-10, macros-other #19 (include root).
  *
- * #2: the expression-macro cache keys on call text only, so macros whose
- * output depends on types, files, config, or that register into a live
- * registry must opt out with `cacheable: false`.
- *
- * #19: include macros checked `resolved.startsWith(root + sep)`; with a
+ * Include macros checked `resolved.startsWith(root + sep)`; with a
  * program cwd of "/" (single-file transforms) that is "//" and every path was
  * rejected. The root is now the tsconfig directory / cwd, compared with
  * path.relative, falling back to the source directory.
@@ -17,33 +13,7 @@ import * as path from "path";
 import * as fs from "fs";
 import * as os from "os";
 import { createMacroContext } from "@typesugar/core";
-import { reflectAttribute, typeInfoMacro, fieldNamesMacro, validatorMacro } from "./reflect.js";
 import { includeStrMacro, includeBytesMacro, includeJsonMacro } from "./include.js";
-import { cfgMacro, cfgAttrMacro } from "./cfg.js";
-import { configWhenMacro, configWhenAttrMacro } from "./config-when.js";
-import { extensionAttribute } from "./extension.js";
-
-describe("#2: context-dependent macros are not cacheable", () => {
-  const macros = {
-    reflectAttribute,
-    typeInfoMacro,
-    fieldNamesMacro,
-    validatorMacro,
-    includeStrMacro,
-    includeBytesMacro,
-    includeJsonMacro,
-    cfgMacro,
-    cfgAttrMacro,
-    configWhenMacro,
-    configWhenAttrMacro,
-    extensionAttribute,
-  };
-  for (const [name, macro] of Object.entries(macros)) {
-    it(`${name} has cacheable: false`, () => {
-      expect((macro as { cacheable?: boolean }).cacheable).toBe(false);
-    });
-  }
-});
 
 describe("#19: include root", () => {
   function includeWithCwd(cwd: string, arg: string): { printed: string; error?: string } {

@@ -7,7 +7,7 @@ import { isConstVariable, skipWrappers } from "./assignment-targets.js";
 import { COMPTIME, ConstReads } from "./const-reads.js";
 import { MacroContext, ComptimeValue, MacroDiagnostic } from "./types.js";
 import { HygieneContext, globalHygiene, FileBindingCache } from "./hygiene.js";
-import { recordFileDependency } from "./file-dependencies.js";
+import { recordFileDependency, recordNotCacheable } from "./file-dependencies.js";
 import {
   cloneNodeDeep,
   forEachDescendant,
@@ -361,6 +361,10 @@ export class MacroContextImpl implements MacroContext {
 
   addDependency(absolutePath: string): void {
     recordFileDependency(absolutePath);
+  }
+
+  doNotCache(reason: string): void {
+    recordNotCacheable(reason);
   }
 
   clearDiagnostics(): void {

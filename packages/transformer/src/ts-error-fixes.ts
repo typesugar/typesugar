@@ -1,7 +1,7 @@
 /**
  * Fixes for errors TypeScript itself reports where the answer is typesugar's:
- * a typesugar name used without its import. Shared by `check --json`,
- * `typesugar fix` and the editor.
+ * a typesugar name used without its import, an option that typesugar no longer
+ * has. Shared by `check --json`, `typesugar fix` and the editor.
  *
  * Works on the text as written (`sourceFile`, parsed with parent pointers):
  * which name the error is about is read from the node at its position, never
@@ -9,7 +9,12 @@
  */
 
 import * as ts from "typescript";
-import { addImportFixes, topLevelNames, type DiagnosticFix } from "@typesugar/core";
+import {
+  addImportFixes,
+  packageNameOfFile,
+  topLevelNames,
+  type DiagnosticFix,
+} from "@typesugar/core";
 import { hasGenericDerivation, resolveTypeclassNameAt } from "@typesugar/macros";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
@@ -19,10 +24,21 @@ const CANNOT_FIND_NAME_DID_YOU_MEAN = 2552;
 /** "'X' only refers to a type, but is being used as a value here." */
 const TYPE_USED_AS_VALUE = 2693;
 
+// remove-in 0.7.0: REMOVED_OPTIONS, and removedOptionFix with its test and row in cli.md
+/** "Object literal may only specify known properties, and 'x' does not exist in type 'T'." */
+const UNKNOWN_PROPERTY = 2353;
+
+/** Options that did nothing and are gone, with the package whose types had them. */
+const REMOVED_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ["cacheable", "@typesugar/core"],
+  ["cacheDir", "@typesugar/transformer"],
+]);
+
 /** The TypeScript error codes {@link tsErrorFixes} knows. */
 export const FIXABLE_TS_CODES: ReadonlySet<number> = new Set([
   CANNOT_FIND_NAME,
   CANNOT_FIND_NAME_DID_YOU_MEAN,
+  UNKNOWN_PROPERTY,
 ]);
 
 /** Parse a file as written for {@link tsErrorFixes}, which needs parent pointers. */
@@ -39,6 +55,7 @@ export function tsErrorFixes(
 ): DiagnosticFix[] {
   const node = nodeStartingAt(sourceFile, start);
   if (!node) return [];
+  if (code === UNKNOWN_PROPERTY) return removedOptionFix(sourceFile, node, program);
   return code === CANNOT_FIND_NAME || code === CANNOT_FIND_NAME_DID_YOU_MEAN
     ? missingImportFixes(sourceFile, node, program)
     : [];
@@ -88,6 +105,93 @@ function nodeStartingAt(sourceFile: ts.SourceFile, pos: number): ts.Node | undef
   };
   visit(sourceFile);
   return found;
+}
+
+type Option = ts.PropertyAssignment | ts.ShorthandPropertyAssignment;
+
+/** Delete an option of {@link REMOVED_OPTIONS}, with the comments that are only about it. */
+function removedOptionFix(
+  sourceFile: ts.SourceFile,
+  name: ts.Node,
+  program: ts.Program
+): DiagnosticFix[] {
+  const option = name.parent;
+  if (!ts.isPropertyAssignment(option) && !ts.isShorthandPropertyAssignment(option)) return [];
+  if (option.name !== name || !(ts.isIdentifier(name) || ts.isStringLiteral(name))) return [];
+  const owner = REMOVED_OPTIONS.get(name.text);
+  // Deleting `cacheable: log()` would delete the call.
+  if (!owner || (ts.isPropertyAssignment(option) && !hasNoEffect(option.initializer))) return [];
+  // Whose option it is goes by where the other options of the type are declared.
+  const file = program.getSourceFile(sourceFile.fileName);
+  if (file?.text !== sourceFile.text) return [];
+  const literal = nodeStartingAt(file, option.getStart(sourceFile))?.parent.parent;
+  if (!literal || !ts.isObjectLiteralExpression(literal)) return [];
+  // `options?: PipelineOptions` is a union with `undefined`, which has no properties.
+  const type = program.getTypeChecker().getContextualType(literal);
+  const known = type?.getNonNullableType().getProperties() ?? [];
+  const isTheirs = known.every((p) =>
+    p.declarations?.some((d) => packageNameOfFile(d.getSourceFile().fileName) === owner)
+  );
+  if (known.length === 0 || !isTheirs) return [];
+  return [
+    {
+      id: "remove-option",
+      description: `Remove \`${name.text}\`, which typesugar no longer has`,
+      preferred: true,
+      safe: true,
+      edits: [{ file: sourceFile.fileName, ...rangeOfOption(sourceFile, option), newText: "" }],
+    },
+  ];
+}
+
+function hasNoEffect(value: ts.Expression): boolean {
+  return (
+    ts.isLiteralExpression(value) ||
+    value.kind === ts.SyntaxKind.TrueKeyword ||
+    value.kind === ts.SyntaxKind.FalseKeyword ||
+    ts.isIdentifier(value)
+  );
+}
+
+/**
+ * What to delete for `option`: whole lines when it has them to itself, with the
+ * comments directly above it and after it, else it and one comma. A comment
+ * that may be about something else stays.
+ */
+function rangeOfOption({ text }: ts.SourceFile, option: Option): { start: number; end: number } {
+  const start = option.end - option.getText().length;
+  // The comma may be after a comment: `cacheDir: false /* why */,`.
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true);
+  scanner.setText(text, option.end);
+  const end = scanner.scan() === ts.SyntaxKind.CommaToken ? scanner.getTokenEnd() : option.end;
+  const lineOf = (pos: number) => text.lastIndexOf("\n", pos - 1) + 1;
+  const isBlank = (from: number, to: number) => text.slice(from, to).trim() === "";
+
+  const trailing = ts.getTrailingCommentRanges(text, end)?.at(-1)?.end ?? end;
+  const restOfLine = /^[^\S\n]*(\r?\n|$)/.exec(text.slice(trailing));
+  if (restOfLine && isBlank(lineOf(start), start)) {
+    let from = lineOf(start);
+    for (const { pos, end } of (ts.getLeadingCommentRanges(text, option.pos) ?? []).reverse()) {
+      // Not one on the line of the option before, nor one with an empty line after it.
+      const isDirectlyAbove = isBlank(end, from) && !/\n[^\S\n]*\n/.test(text.slice(end, from));
+      if (!isDirectlyAbove || !isBlank(lineOf(pos), pos)) break;
+      from = lineOf(pos);
+    }
+    return { start: from, end: trailing + restOfLine[0].length };
+  }
+
+  const { properties } = option.parent;
+  const next = properties[properties.indexOf(option) + 1];
+  const previous = properties[properties.indexOf(option) - 1];
+  // `{ a, cacheDir: false }` loses the comma before it, `{ cacheDir: false, a }` the one after.
+  if (next && isBlank(end, next.getStart())) return { start, end: next.getStart() };
+  if (!next && previous && /^\s*,\s*$/.test(text.slice(previous.end, start))) {
+    return { start: previous.end, end };
+  }
+  // `{ cacheDir: false }` becomes `{}`.
+  const inside = { start: option.parent.getStart() + 1, end: option.parent.end - 1 };
+  if (!isBlank(end, inside.end)) return { start, end };
+  return isBlank(inside.start, start) ? inside : { start, end: inside.end };
 }
 
 function missingImportFixes(

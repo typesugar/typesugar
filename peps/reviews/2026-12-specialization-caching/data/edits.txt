@@ -1,0 +1,9 @@
+v22.23.2, load 13.3; ms, median of 3 (range)
+| project | edited file | no cache | cache, after the edit |
+|---|---|--:|--:|
+| packages/fp | src/io/io-app.ts | 2397 (2135-3156) | 881 (840-1372) |
+| packages/fp | src/typeclasses/eq.ts | 2226 (1979-2432) | 2289 (1860-2442) |
+| packages/std | src/extensions/number.ts | 2160 (2100-2932) | 1081 (801-1743) |
+| packages/std | src/typeclasses/index.ts | 2859 (2669-3145) | 2632 (2555-3814) |
+
+typesugar run examples/dry-runs/parser-compiler/src/main.ts: 1958 (1925-1999); with a warm --cache: 285 (272-295)  [v22.23.2, load 8.8, median of 5, 26 December]

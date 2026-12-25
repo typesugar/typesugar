@@ -243,7 +243,17 @@ export { importModeOf } from "./import-mode.js";
 
 // Files macros read during expansion (PEP-067 Wave 1)
 export { tagParts, type TagParts } from "./member-tag.js";
-export { recordFileDependency, collectFileDependencies } from "./file-dependencies.js";
+export {
+  recordFileDependency,
+  recordAnswer,
+  recordProjectRead,
+  recordNotCacheable,
+  answerNow,
+  collectFileDependencies,
+  type ExpansionReads,
+  type Question,
+  type RecordedAnswer,
+} from "./file-dependencies.js";
 export { hashFileOnDisk, settledFileStamp } from "./file-hash.js";
 export { isWithinDirectory, projectRoots } from "./project-roots.js";
 
@@ -407,9 +417,6 @@ export {
 
 // Re-export markPure and CreateMacroContextOptions from context
 export { markPure, type CreateMacroContextOptions } from "./context.js";
-
-// Macro Expansion Cache
-export { MacroExpansionCache } from "./cache.js";
 
 // Macro Composition Pipeline
 export {

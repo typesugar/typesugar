@@ -41,8 +41,6 @@ function write(rel: string, content: string): string {
 
 function pipeline(main: string, diskCache: string | false = false) {
   return new TransformationPipeline(compilerOptions, [main], {
-    transformerConfig: { cacheDir: false },
-    cacheDir: false,
     diskCache,
   });
 }

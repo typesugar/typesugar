@@ -30,8 +30,6 @@ export {
   macroTransformerFactory,
   type MacroTransformerConfig,
   TransformerState,
-  saveExpansionCache,
-  getExpansionCacheStats,
   type TsPatchTransformerExtras,
 } from "./pipeline.js";
 
@@ -155,13 +153,6 @@ export {
   type SourcePosition,
 } from "./source-map-utils.js";
 
-export {
-  TransformCache,
-  DependencyGraph,
-  createTransformCache,
-  hashContent,
-  type PreprocessedCacheEntry,
-  type TransformCacheEntry,
-} from "./cache.js";
+export { TransformCache, DependencyGraph, hashContent, type TransformCacheEntry } from "./cache.js";
 
 export { generateManifest, createDefaultManifest, type MacroManifest } from "./manifest.js";

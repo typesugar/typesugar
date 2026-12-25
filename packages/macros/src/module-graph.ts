@@ -24,7 +24,12 @@
 
 import * as ts from "typescript";
 import * as path from "path";
-import { defineExpressionMacro, globalRegistry, hasExportModifier } from "@typesugar/core";
+import {
+  defineExpressionMacro,
+  globalRegistry,
+  hasExportModifier,
+  recordProjectRead,
+} from "@typesugar/core";
 import { MacroContext } from "@typesugar/core";
 
 // =============================================================================
@@ -47,9 +52,6 @@ export const collectTypesMacro = defineExpressionMacro({
   module: "typesugar",
   description:
     "Collect all exported types matching a glob pattern across the project at compile time.",
-  // Output depends on the whole program and on the calling file's location,
-  // not on the call text — never serve it from the expansion cache.
-  cacheable: false,
 
   expand(
     ctx: MacroContext,
@@ -108,6 +110,7 @@ export const collectTypesMacro = defineExpressionMacro({
 function collectTypesFromProgram(ctx: MacroContext, pattern: string): CollectedType[] {
   const results: CollectedType[] = [];
   const program = ctx.program;
+  recordProjectRead();
   const sourceDir = path.dirname(ctx.sourceFile.fileName);
 
   for (const sourceFile of program.getSourceFiles()) {
@@ -299,7 +302,6 @@ export const moduleIndexMacro = defineExpressionMacro({
   module: "typesugar",
   description: "Get a compile-time index of all modules and their exported symbols in the project.",
   // Depends on the whole program and the calling file's location.
-  cacheable: false,
 
   expand(
     ctx: MacroContext,
@@ -307,6 +309,7 @@ export const moduleIndexMacro = defineExpressionMacro({
     _args: readonly ts.Expression[]
   ): ts.Expression {
     const program = ctx.program;
+    recordProjectRead();
     const index: Array<{
       module: string;
       exports: Array<{ name: string; kind: string }>;

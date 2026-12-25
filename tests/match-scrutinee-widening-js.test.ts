@@ -50,7 +50,7 @@ function expand(file: string): string {
     skipLibCheck: true,
     experimentalDecorators: true,
   };
-  const pipeline = new TransformationPipeline(options, [file], { cacheDir: false });
+  const pipeline = new TransformationPipeline(options, [file]);
   return pipeline.transform(file).code;
 }
 

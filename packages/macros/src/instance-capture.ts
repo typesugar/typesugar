@@ -14,6 +14,7 @@ import {
   isSyntheticNode,
   type MacroContext,
   type TypeclassRef,
+  recordProjectRead,
 } from "@typesugar/core";
 import { scanWarnings, servesAnotherType } from "./instance-resolver.js";
 
@@ -61,6 +62,7 @@ export function mayCaptureOtherTypes(
 ): boolean {
   if (!type) return true;
   const checker = ctx.typeChecker;
+  if (reach === "project") recordProjectRead();
   const files =
     reach === "file"
       ? [ctx.sourceFile]

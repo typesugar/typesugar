@@ -394,7 +394,7 @@ describe("Phase 2: Deduplication / Hoisting", () => {
   });
 
   describe("createHoistedSpecialization", () => {
-    it("should create a const declaration with PURE comment", () => {
+    it("declares a function that returns the arrow's expression", () => {
       const ident = ts.factory.createIdentifier("__fn_Array");
       const fn = ts.factory.createArrowFunction(
         undefined,
@@ -407,12 +407,10 @@ describe("Phase 2: Deduplication / Hoisting", () => {
 
       const decl = createHoistedSpecialization(ts.factory, ident, fn);
 
-      expect(ts.isVariableStatement(decl)).toBe(true);
-      const varDecl = decl.declarationList.declarations[0];
-      expect(varDecl.name.getText).toBeDefined(); // It's an identifier
-
-      // The PURE comment is added as a synthetic leading comment
-      // We can't easily verify this in unit tests, but the function should not throw
+      expect(decl.name).toBe(ident);
+      const file = ts.createSourceFile("a.ts", "", ts.ScriptTarget.Latest);
+      const text = ts.createPrinter().printNode(ts.EmitHint.Unspecified, decl, file);
+      expect(text.replace(/\s+/g, " ")).toBe("function __fn_Array() { return null; }");
     });
   });
 });

@@ -1016,7 +1016,6 @@ export const typeclassAttribute = defineAttributeMacro({
   name: "typeclass",
   module: "@typesugar/typeclass",
   optOutFeature: "typeclasses",
-  cacheable: false,
   description: "Define a typeclass from an interface, enabling derivation and extension methods",
   validTargets: ["interface"],
   form: "tag",
@@ -1505,7 +1504,6 @@ export const implAttribute = defineAttributeMacro({
   name: "impl",
   module: "@typesugar/typeclass",
   optOutFeature: "typeclasses",
-  cacheable: false,
   description: "Register a typeclass instance for a specific type",
   validTargets: ["property"],
   form: "tag",
@@ -2265,7 +2263,6 @@ export const summonMacro = defineExpressionMacro({
   // The expansion depends on the instances in scope in THIS file (and on the
   // types it names), not just on the call's text — two files with the same
   // `summon<Show<Point>>()` text resolve to different instances.
-  cacheable: false,
 
   expand(
     ctx: MacroContext,
@@ -2795,7 +2792,6 @@ export const derivedMacro = defineExpressionMacro({
   description:
     "Derive a typeclass instance once, from a type's structure, as the initializer of a top-level const",
   // Field instances are resolved from THIS file's scope.
-  cacheable: false,
 
   expand(
     ctx: MacroContext,
@@ -3235,7 +3231,6 @@ export const extendMacro = defineExpressionMacro({
   description: "Call extension methods on a value via typeclass instances",
   // Expansion depends on the instances in scope in this file and on the
   // value's type, not only on the call text.
-  cacheable: false,
   // extend(value).method(args) is a two-call chain; without this, the
   // transformer would only hand expand() the inner extend(value) call while
   // the outer .method(args) call/property-access stays in the tree untouched

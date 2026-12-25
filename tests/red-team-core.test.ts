@@ -651,14 +651,13 @@ describe("Core Edge Cases", () => {
       const sf = createSourceFile(source, "test.ts");
       const callExpr = (sf.statements[0] as any).declarationList.declarations[0].initializer;
 
-      tracker.recordExpansion("comptime", callExpr, sf, "3", false);
+      tracker.recordExpansion("comptime", callExpr, sf, "3");
 
       expect(tracker.count).toBe(1);
       const expansions = tracker.getAllExpansions();
       expect(expansions[0].macroName).toBe("comptime");
       expect(expansions[0].originalFile).toBe("test.ts");
       expect(expansions[0].expandedText).toBe("3");
-      expect(expansions[0].fromCache).toBe(false);
     });
 
     it("should filter expansions by file", () => {

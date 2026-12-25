@@ -1,0 +1,31 @@
+== linked source (TypeScript: external)
+// added after line 2
+const __typesugar___same_number_0__ = /*#__PURE__*/ (xs: number[], b: number) => { return xs.some((x) => x === b); };
+
+// line 4
+export const r = __typesugar___same_number_0__([1], 1);
+
+// The rest is as written. For the whole file: --full
+
+== installed source (TypeScript: external)
+// added after line 2
+const __typesugar___same_number_0__ = /*#__PURE__*/ (xs: number[], b: number) => { return xs.some((x) => x === b); };
+
+// line 4
+export const r = __typesugar___same_number_0__([1], 1);
+
+// The rest is as written. For the whole file: --full
+
+== linked .d.ts (TypeScript: external)
+// The macros changed nothing in this file.
+/linked-.d.ts/app/src/main.ts(4,18): warning: [typesugar] [TS9602] Auto-specialization of same skipped — instance 'eqN' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.
+
+== source by paths (TypeScript: not external)
+// added after line 2
+const __typesugar___same_number_0__ = /*#__PURE__*/ (xs: number[], b: number) => { return xs.some((x) => x === b); };
+
+// line 4
+export const r = __typesugar___same_number_0__([1], 1);
+
+// The rest is as written. For the whole file: --full
+

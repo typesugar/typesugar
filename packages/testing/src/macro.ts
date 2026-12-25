@@ -513,7 +513,6 @@ const hasSpread = (list: ts.ArrayLiteralExpression) => list.elements.some(ts.isS
 export const testCasesMacro = defineExpressionMacro({
   name: "testCases",
   module: "@typesugar/testing",
-  cacheable: false, // depends on the names in scope, and on the function's declaration
   description: "Run a test function once per list of arguments, each as its own test",
 
   expand(

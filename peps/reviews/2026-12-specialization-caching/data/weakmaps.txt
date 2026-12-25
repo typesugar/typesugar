@@ -1,0 +1,166 @@
+
+packages/fp: {"files":51,"changed":17,"errors":2,"load":266.701292,"expand":2275.945459,"cpu":5357.989,"save":0.2106659999999465,"hash":"3f18a904"}
+157 WeakMap sites; 19 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 63000 | 10776 | 1 | 5.8 | packages/core/src/type-rewrite-registry.ts indexes |
+| 8438 | 1154 | 1 | 7.3 | packages/macros/src/typeclass-index.ts indexCache |
+| 5771 | 50 | 1 | 115.4 | packages/transformer/src/pipeline.ts behindAllOf |
+| 764 | 13445 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 557 | 50 | 1 | 11.1 | packages/type-system/src/refined-routes.ts reaching |
+| 313 | 64689 | 51 | 0.2 | packages/transformer-core/src/generated-scope.ts scopes |
+| 287 | 995 | 64 | 18.4 | packages/transformer/src/pipeline.ts specifiers |
+| 223 | 3408 | 1 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 102 | 13402 | 44 | 0.3 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 91 | 473 | 28 | 5.4 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 70 | 7362 | 1 | 0.0 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 36 | 276 | 32 | 4.1 | packages/core/src/resolution-scope.ts if (!perChecker) markerCache.set(checker |
+| 34 | 307 | 1 | 0.1 | packages/core/src/resolution-scope.ts markerCache |
+| 29 | 32 | 7 | 6.3 | packages/macros/src/can-change.ts changesByFile |
+| 28 | 1260 | 41 | 0.9 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 7 | 364 | 21 | 0.4 | packages/core/src/label-scope.ts syntaxModuleCache |
+| 3 | 304 | 38 | 0.4 | packages/transformer/src/pipeline.ts heldHashes |
+| 3 | 8001 | 3375 | 1.2 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+| 3 | 192 | 1 | 0.0 | packages/macros/src/instance-scanner.ts cacheByProgram |
+never hit: erasures, indexes, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, evaluated, known, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, Mi, cachesByProgram, ownValues, reportedFailures, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, declaredNamesCache, chainTypeCache, methodActivationCache, reportedInliningFailures, reported, derivedPairs, cache, inPlaceFixes, importCycles, Map<ts.Var, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, resolutionCaches, packagesByProgram, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, constructorNamesByFile, checkedAliases, reportedCheckerFailures, symbolIds, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, specifiersIn, failedIn, WeakMap();, indexes, sourceFilePackageNames, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, synthesized, annotatedCache, instanceCache, byProgram, elementVariables, programRefinements, summaries, partsRead, instanceMethodsByDeclarati, notCopiedReasons.set(ctx.p
+
+packages/std: {"files":65,"changed":3,"errors":0,"load":280.954458,"expand":2290.9816250000003,"cpu":5001.895,"save":0.1748330000000351,"hash":"dccb824b"}
+154 WeakMap sites; 21 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 194569 | 26237 | 1 | 7.4 | packages/core/src/type-rewrite-registry.ts indexes |
+| 33548 | 4998 | 1 | 6.7 | packages/macros/src/typeclass-index.ts indexCache |
+| 990 | 15803 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 565 | 1683 | 26 | 8.7 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 465 | 6913 | 10 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 312 | 89266 | 65 | 0.2 | packages/transformer-core/src/generated-scope.ts scopes |
+| 199 | 16378 | 1 | 0.0 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 155 | 64 | 1 | 2.4 | packages/transformer/src/pipeline.ts behindAllOf |
+| 123 | 423 | 71 | 20.7 | packages/transformer/src/pipeline.ts specifiers |
+| 92 | 3154 | 34 | 1.0 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 78 | 15766 | 38 | 0.2 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 43 | 67 | 4 | 2.5 | packages/macros/src/can-change.ts changesByFile |
+| 12 | 8262 | 2164 | 3.1 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+| 11 | 159 | 1 | 0.1 | packages/macros/src/operator-chain-types.ts chainTypeCache |
+| 10 | 128 | 1 | 0.1 | packages/core/src/resolution-scope.ts markerCache |
+| 5 | 351 | 22 | 0.3 | packages/core/src/label-scope.ts syntaxModuleCache |
+| 5 | 105 | 24 | 1.1 | packages/core/src/resolution-scope.ts if (!perChecker) markerCache.set(checker |
+| 4 | 518 | 1 | 0.0 | packages/macros/src/instance-scanner.ts cacheByProgram |
+| 3 | 10 | 71 | 19.5 | packages/transformer/src/module-graph.ts specifiersIn |
+| 3 | 82 | 0 | 0.7 | packages/macros/src/operator-chain-types.ts if (!c) chainTypeCache.set(checker, (c = |
+| 2 | 133 | 1 | 0.0 | packages/core/src/cross-file-facts.ts return new WeakMap<ts.Program, CrossFile |
+never hit: erasures, indexes, programHosts, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, evaluated, known, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, Mi, cachesByProgram, ownValues, reportedFailures, reportedScanFailures, scopeInstances, doNotationResolutionCache, declaredNamesCache, methodActivationCache, reportedInliningFailures, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, hktExpansionByProgram, Map<ts.Var, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, resolutionCaches, packagesByProgram, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, constructorNamesByFile, checkedAliases, reportedCheckerFailures, symbolIds, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, failedIn, WeakMap();, indexes, sourceFilePackageNames, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, synthesized, annotatedCache, instanceCache, byProgram, elementVariables, instanceMethodsByDeclarati, chec
+
+packages/graph: {"files":10,"changed":0,"errors":12,"load":267.598916,"expand":1696.387667,"cpu":2166.977,"save":0.18224999999983993,"hash":"47c93043"}
+152 WeakMap sites; 16 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 13499 | 2820 | 1 | 4.8 | packages/core/src/type-rewrite-registry.ts indexes |
+| 2324 | 363 | 1 | 6.4 | packages/macros/src/typeclass-index.ts indexCache |
+| 104 | 1853 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 80 | 100 | 22 | 17.6 | packages/transformer/src/pipeline.ts specifiers |
+| 63 | 282 | 7 | 1.6 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 47 | 763 | 9 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 37 | 9542 | 10 | 0.0 | packages/transformer-core/src/generated-scope.ts scopes |
+| 14 | 402 | 8 | 0.3 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 12 | 1676 | 1 | 0.0 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 9 | 1845 | 9 | 0.0 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 9 | 9 | 1 | 1.0 | packages/transformer/src/pipeline.ts behindAllOf |
+| 4 | 38 | 1 | 0.1 | packages/core/src/resolution-scope.ts markerCache |
+| 4 | 5 | 22 | 17.0 | packages/transformer/src/module-graph.ts specifiersIn |
+| 3 | 82 | 10 | 0.3 | packages/core/src/label-scope.ts syntaxModuleCache |
+| 2 | 28 | 11 | 0.9 | packages/core/src/resolution-scope.ts if (!perChecker) markerCache.set(checker |
+| 1 | 833 | 362 | 0.6 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+never hit: erasures, indexes, programHosts, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, evaluated, known, changesByFile, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, Mi, cachesByProgram, ownValues, reportedFailures, cacheByProgram, synthesizedByProgram, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, declaredNamesCache, implicitCallers, chainTypeCache, methodActivationCache, reportedInliningFailures, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, Map<ts.Var, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, resolutionCaches, packagesByProgram, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, constructorNamesByFile, checkedAliases, reportedCheckerFailures, instanceMethods, symbolIds, notCopiedReasons, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, heldHashes, failedIn, WeakMap();, indexes, sourceFilePackageNames, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, synthesized, annotatedCache, instanceCache, byProgram, elementVariables, memoIdentityIds, instanceMethodsByDeclarati
+
+packages/contracts: {"files":54,"changed":0,"errors":1,"load":313.348417,"expand":3284.321333,"cpu":6239.543,"save":0.26083399999970425,"hash":"f9c9737e"}
+156 WeakMap sites; 20 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 121640 | 21702 | 1 | 5.6 | packages/core/src/type-rewrite-registry.ts indexes |
+| 7657 | 3712 | 1 | 2.1 | packages/macros/src/typeclass-index.ts indexCache |
+| 750 | 9793 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 482 | 69655 | 54 | 0.4 | packages/transformer-core/src/generated-scope.ts scopes |
+| 405 | 737 | 59 | 32.4 | packages/transformer/src/pipeline.ts specifiers |
+| 293 | 1378 | 45 | 9.6 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 282 | 53 | 1 | 5.3 | packages/type-system/src/refined-routes.ts reaching |
+| 158 | 1938 | 2774 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 94 | 9744 | 50 | 0.5 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 86 | 12745 | 1 | 0.0 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 58 | 53 | 1 | 1.1 | packages/transformer/src/pipeline.ts behindAllOf |
+| 45 | 2610 | 49 | 0.8 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 32 | 323 | 1 | 0.1 | packages/core/src/resolution-scope.ts markerCache |
+| 12 | 1139 | 1 | 0.0 | packages/macros/src/instance-scanner.ts cacheByProgram |
+| 11 | 281 | 43 | 1.8 | packages/core/src/resolution-scope.ts if (!perChecker) markerCache.set(checker |
+| 5 | 632 | 41 | 0.3 | packages/core/src/label-scope.ts syntaxModuleCache |
+| 5 | 5045 | 1453 | 1.5 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+| 1 | 109 | 1 | 0.0 | packages/core/src/cross-file-facts.ts return new WeakMap<ts.Program, CrossFile |
+| 1 | 42 | 1 | 0.0 | packages/type-system/src/refined-routes.ts typesOf |
+| 1 | 163 | 1 | 0.0 | packages/macros/src/instance-scanner.ts synthesizedByProgram |
+never hit: erasures, indexes, sourceFilePackageNames, programHosts, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, evaluated, known, changesByFile, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, Mi, cachesByProgram, ownValues, reportedFailures, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, declaredNamesCache, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, Map<ts.Var, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, resolutionCaches, packagesByProgram, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, constructorNamesByFile, checkedAliases, reportedCheckerFailures, instanceMethods, symbolIds, notCopiedReasons, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, specifiersIn, heldHashes, failedIn, WeakMap();, indexes, sourceFilePackageNames, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, synthesized, annotatedCache, instanceCache, byProgram, elementVariables, programRefinements, summaries, partsRead, instanceMethodsByDeclarati
+
+packages/effect: {"files":24,"changed":0,"errors":1,"load":310.928292,"expand":2914.19575,"cpu":5800.459,"save":0.22341699999969933,"hash":"437800fd"}
+155 WeakMap sites; 18 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 75328 | 8031 | 1 | 9.4 | packages/core/src/type-rewrite-registry.ts indexes |
+| 6894 | 871 | 1 | 7.9 | packages/macros/src/typeclass-index.ts indexCache |
+| 339 | 5284 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 251 | 23 | 1 | 10.9 | packages/type-system/src/refined-routes.ts reaching |
+| 190 | 27927 | 24 | 0.2 | packages/transformer-core/src/generated-scope.ts scopes |
+| 166 | 697 | 16 | 3.8 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 143 | 2174 | 299 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 112 | 23 | 1 | 4.9 | packages/transformer/src/pipeline.ts behindAllOf |
+| 97 | 298 | 43 | 14.0 | packages/transformer/src/pipeline.ts specifiers |
+| 58 | 4755 | 1 | 0.0 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 46 | 5264 | 21 | 0.2 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 33 | 1093 | 20 | 0.6 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 21 | 263 | 34 | 2.7 | packages/core/src/label-scope.ts syntaxModuleCache |
+| 10 | 109 | 1 | 0.1 | packages/core/src/resolution-scope.ts markerCache |
+| 6 | 85 | 25 | 1.8 | packages/core/src/resolution-scope.ts if (!perChecker) markerCache.set(checker |
+| 3 | 4 | 2 | 1.3 | packages/macros/src/can-change.ts changesByFile |
+| 2 | 2492 | 931 | 0.9 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+| 2 | 5 | 43 | 15.7 | packages/transformer/src/module-graph.ts specifiersIn |
+never hit: erasures, indexes, programHosts, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, evaluated, known, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, Mi, cachesByProgram, ownValues, reportedFailures, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, declaredNamesCache, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, hktExpansionByProgram, Map<ts.Var, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, resolutionCaches, packagesByProgram, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, constructorNamesByFile, checkedAliases, reportedCheckerFailures, instanceMethods, symbolIds, notCopiedReasons, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, heldHashes, failedIn, WeakMap();, indexes, sourceFilePackageNames, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, synthesized, annotatedCache, instanceCache, byProgram, elementVariables, memoIdentityIds, programLayers, instanceMethodsByDeclarati
+
+packages/sql: {"files":18,"changed":0,"errors":0,"load":322.554083,"expand":1433.6301250000001,"cpu":2728.127,"save":0.2772499999998672,"hash":"4907f27f"}
+152 WeakMap sites; 15 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 23439 | 4515 | 1 | 5.2 | packages/core/src/type-rewrite-registry.ts indexes |
+| 1219 | 688 | 1 | 1.8 | packages/macros/src/typeclass-index.ts indexCache |
+| 281 | 3613 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 181 | 20152 | 18 | 0.2 | packages/transformer-core/src/generated-scope.ts scopes |
+| 69 | 302 | 15 | 3.4 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 59 | 815 | 362 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 34 | 78 | 21 | 9.0 | packages/transformer/src/pipeline.ts specifiers |
+| 31 | 2832 | 1 | 0.0 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 30 | 598 | 17 | 0.9 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 29 | 3596 | 18 | 0.1 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 15 | 17 | 1 | 0.9 | packages/transformer/src/pipeline.ts behindAllOf |
+| 6 | 58 | 1 | 0.1 | packages/core/src/resolution-scope.ts markerCache |
+| 3 | 1965 | 682 | 1.1 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+| 3 | 44 | 15 | 1.0 | packages/core/src/resolution-scope.ts if (!perChecker) markerCache.set(checker |
+| 2 | 113 | 14 | 0.2 | packages/core/src/label-scope.ts syntaxModuleCache |
+never hit: erasures, indexes, sourceFilePackageNames, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, evaluated, known, changesByFile, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, Mi, cachesByProgram, ownValues, reportedFailures, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, declaredNamesCache, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, Map<ts.Var, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, resolutionCaches, packagesByProgram, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, constructorNamesByFile, checkedAliases, reportedCheckerFailures, instanceMethods, symbolIds, notCopiedReasons, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, specifiersIn, heldHashes, failedIn, WeakMap();, indexes, sourceFilePackageNames, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, synthesized, annotatedCache, instanceCache, byProgram, elementVariables, emittedInstances, instanceMethodsByDeclarati
+
+packages/validate: {"files":5,"changed":1,"errors":0,"load":341.44387500000005,"expand":1383.230041,"cpu":3112.77,"save":0.25241699999992306,"hash":"dbda4371"}
+153 WeakMap sites; 15 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 57311 | 4518 | 1 | 12.7 | packages/core/src/type-rewrite-registry.ts indexes |
+| 3805 | 464 | 1 | 8.2 | packages/macros/src/typeclass-index.ts indexCache |
+| 589 | 563 | 2 | 2.1 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 528 | 4 | 1 | 132.0 | packages/transformer/src/pipeline.ts behindAllOf |
+| 177 | 2748 | 1 | 0.1 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 144 | 2433 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 104 | 2745 | 4 | 0.2 | packages/transformer-core/src/rewriting.ts constructorNamesByFile |
+| 74 | 12519 | 5 | 0.0 | packages/transformer-core/src/generated-scope.ts scopes |
+| 45 | 508 | 3 | 0.3 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 29 | 2430 | 4 | 0.0 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 18 | 4 | 1 | 4.6 | packages/type-system/src/refined-routes.ts reaching |
+| 15 | 62 | 59 | 14.6 | packages/transformer/src/pipeline.ts specifiers |
+| 4 | 51 | 1195 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 2 | 41 | 3 | 0.2 | packages/core/src/label-scope.ts syntaxModuleCache |
+| 2 | 1293 | 289 | 0.4 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+never hit: erasures, indexes, programHosts, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, evaluated, known, changesByFile, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, Mi, cachesByProgram, ownValues, reportedFailures, synthesizedByProgram, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, declaredNamesCache, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, Map<ts.Var, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, checkedAliases, reportedCheckerFailures, instanceMethods, symbolIds, notCopiedReasons, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, specifiersIn, heldHashes, failedIn, WeakMap();, indexes, sourceFilePackageNames, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, reportedIn, boundNamesByFile, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, importMapCache, localsInScopeCache, reportedScanFailures, scopeInstances, doNotationResolutionCache, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, synthesized, annotatedCache, instanceCache, byProgram, elementVariables, instanceMethodsByDeclarati

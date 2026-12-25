@@ -513,6 +513,31 @@ export class VirtualCompilerHost implements ts.CompilerHost {
     return resolveModule(specifier, file, compilerOptions, host, undefined, mode).resolvedModule;
   }
 
+  /** The files that would take the place of what an import leads to, or its place if it leads nowhere. */
+  placesBefore(file: string, specifier: string, mode: ts.ResolutionMode): readonly string[] {
+    const { compilerOptions } = this.options;
+    const host = this.resolutionHost();
+    const looked = resolveModule(specifier, file, compilerOptions, host, undefined, mode);
+    // Not in TypeScript's own types.
+    return (looked as { failedLookupLocations?: readonly string[] }).failedLookupLocations ?? [];
+  }
+
+  /** The files of the packages that a program has without an import of them (`types`, `typeRoots`). */
+  typesForAll(folder: string): string[] {
+    const { compilerOptions } = this.options;
+    const host = this.resolutionHost();
+    const from = path.join(folder, "__inferred type names__.ts");
+    return ts.getAutomaticTypeDirectiveNames(compilerOptions, host).flatMap((name) => {
+      const { resolvedTypeReferenceDirective: found } = ts.resolveTypeReferenceDirective(
+        name,
+        from,
+        compilerOptions,
+        host
+      );
+      return found?.resolvedFileName ?? [];
+    });
+  }
+
   /**
    * Resolve module names from outside a program build, in the module format of
    * `containingSourceFile`.

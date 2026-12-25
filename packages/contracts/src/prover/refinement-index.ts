@@ -46,6 +46,7 @@ import {
   numberToExpression,
   readJSDocTagArguments,
   recordCrossFileRead,
+  recordProjectRead,
 } from "@typesugar/core";
 import { predicateImpurity } from "../parser/purity.js";
 import { parsePredicate } from "./expr.js";
@@ -603,6 +604,7 @@ export function getRefinementDeclaration(
  * program, by reading the declarations.
  */
 export function taggedRefinements(program: ts.Program): readonly TaggedRefinement[] {
+  recordProjectRead(); // Each time: the list is kept, and the next file rests on it too.
   const cache = cacheFor(program);
   if (cache.tagged) return cache.tagged;
   const checker = program.getTypeChecker();

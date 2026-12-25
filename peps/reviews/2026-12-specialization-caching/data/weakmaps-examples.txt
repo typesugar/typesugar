@@ -1,0 +1,45 @@
+
+77 example files: {"files":77,"changed":69,"errors":20,"load":405.426042,"expand":10423.943709,"cpu":15073.935,"save":0.2651660000010452,"hash":"43379f4f"}
+166 WeakMap sites; 39 saved at least 1 ms
+| ms saved | hits | misses | ms spent filling | cache |
+|--:|--:|--:|--:|---|
+| 741171 | 12539 | 1 | 59.1 | packages/core/src/type-rewrite-registry.ts indexes |
+| 30908 | 3200 | 1 | 9.7 | packages/macros/src/typeclass-index.ts indexCache |
+| 2189 | 76 | 1 | 28.8 | packages/type-system/src/refined-routes.ts reaching |
+| 1088 | 57386 | 77 | 1.5 | packages/transformer-core/src/generated-scope.ts scopes |
+| 1073 | 76 | 1 | 14.1 | packages/transformer/src/pipeline.ts behindAllOf |
+| 734 | 10173 | 1 | 0.1 | packages/transformer-core/src/import-resolution.ts boundInProgram |
+| 699 | 6486 | 1 | 0.1 | packages/transformer-core/src/rewriting.ts constructorIndexes |
+| 650 | 1260 | 359 | 185.3 | packages/transformer/src/pipeline.ts specifiers |
+| 345 | 4435 | 223 | 0.1 | packages/macros/src/specialize.ts instanceMethodsByDeclaration |
+| 146 | 3910 | 123 | 4.6 | packages/core/src/label-scope.ts syntaxModuleCache |
+| 116 | 943 | 82 | 10.1 | packages/macros/src/instance-extraction.ts mutatedObjectNamesCache |
+| 108 | 6410 | 77 | 1.3 | packages/transformer-core/src/rewriting.ts constructorNamesByFile |
+| 82 | 10097 | 77 | 0.6 | packages/transformer-core/src/import-resolution.ts if (!byFile) boundInProgram.set(program, |
+| 59 | 409 | 2 | 0.3 | packages/core/src/resolution-scope.ts markerCache |
+| 59 | 920 | 38 | 0.2 | packages/std/src/macros/match-extractors.ts byProgram |
+| 54 | 714 | 103 | 8.0 | packages/std/src/macros/match-extractors.ts if (!nodes) byProgram.set(program, (node |
+| 50 | 1840 | 79 | 2.2 | packages/macros/src/extension-imports.ts localExtensionCache |
+| 43 | 1502 | 55 | 1.6 | packages/core/src/label-scope.ts syntaxModuleLabelCache |
+| 30 | 154 | 3 | 0.6 | packages/core/src/typeclass-ref.ts sourceFilePackageNames |
+| 25 | 31 | 9 | 7.1 | packages/macros/src/can-change.ts changesByFile |
+| 21 | 86 | 5 | 1.2 | packages/macros/src/extension-imports.ts declaredNamesCache |
+| 16 | 339 | 72 | 3.4 | packages/core/src/resolution-scope.ts if (!perChecker) markerCache.set(checker |
+| 15 | 2502 | 1 | 0.0 | packages/macros/src/instance-scanner.ts cacheByProgram |
+| 11 | 1255 | 261 | 2.4 | packages/transformer/src/pipeline.ts heldHashes |
+| 11 | 944 | 1 | 0.0 | packages/macros/src/instance-scanner.ts synthesizedByProgram |
+| 6 | 76 | 1 | 0.1 | packages/macros/src/operator-chain-types.ts chainTypeCache |
+| 5 | 185 | 17 | 0.5 | packages/core/src/derive-activation.ts boundNamesByFile |
+| 5 | 5758 | 1352 | 1.2 | packages/transformer-core/src/import-resolution.ts symbolCacheIds |
+| 4 | 434 | 1 | 0.0 | packages/macros/src/instance-resolver.ts scopeInstances |
+| 3 | 5 | 359 | 187.6 | packages/transformer/src/module-graph.ts specifiersIn |
+| 3 | 338 | 1 | 0.0 | packages/macros/src/instance-resolver.ts importMapCache |
+| 2 | 33 | 1 | 0.1 | packages/macros/src/specialize.ts opaqueMemberReads |
+| 2 | 242 | 2 | 0.0 | packages/core/src/cross-file-facts.ts return new WeakMap<ts.Program, CrossFile |
+| 2 | 16 | 1 | 0.1 | packages/transformer-core/src/specialization.ts notCopiedReasons |
+| 2 | 39 | 0 | 1.7 | packages/macros/src/operator-chain-types.ts if (!c) chainTypeCache.set(checker, (c = |
+| 2 | 18 | 15 | 1.3 | packages/macros/src/comptime.ts evaluated |
+| 1 | 93 | 1 | 0.0 | packages/core/src/contracts-report.ts sharedAcrossBuilds("contractsReport@2",  |
+| 1 | 59 | 1 | 0.0 | packages/type-system/src/refined-routes.ts typesOf |
+| 1 | 516 | 9 | 0.0 | packages/macros/src/typeclass-identity.ts symbolKeys |
+never hit: reportedNames, tagNamesByFile, Set<nu, failedBuilds, probes, reparsed, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, reportedFailures, localsInScopeCache, reportedScanFailures, doNotationResolutionCache, methodActivationCache, reportedInliningFailures, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, hktExpansionByProgram, Map<ts.Var, indexCache, programlessScopeTrackers, fileLabelScanCache, coveredByProgram, ts., ts.Ex, origins, scopesByProgram, packageImportsByProgram, specifiersByProgram, importableNames, markerFileCache, checkedAliases, reportedCheckerFailures, resolvedDeclarationRefs, methodReferences, decisions, failuresOf, keys, failedIn, indexes, programHosts, syntaxModuleCache, syntaxModuleLabelCache, markerCache, reportedNames, tagNamesByFile, indexes, failedBuilds, probes, reparsed, evaluated, known, changesByFile, instanceMethodsByDeclaration, methodWrites, opaqueMemberReads, symbolKeys, reportedUnresolvedTags, derivedInPlaceWarned, cachesByProgram, ownValues, localsInScopeCache, reportedScanFailures, scopeInstances, indexCache, declaredNamesCache, localExtensionCache, implicitCallers, chainTypeCache, methodActivationCache, operatorActivationCache, reportedInliningFailures, mutatedObjectNamesCache, reported, derivedPairs, cache, inPlaceFixes, importCycles, typeCtorResolutionCache, implCompanionsEmitted, hktExpansionByProgram, fillInTargets, indexCache, programlessScopeTrackers, fileLabelScanCache, elementVariables, summaries, partsRead, programLayers, memoIdentityIds, emittedInstances, WeakMap();, (result, instanceMethodsByDeclarati

@@ -11,7 +11,7 @@ import { transformCode } from "../src/pipeline.js";
 const fileName = path.resolve(__dirname, "__derive_on_non_type__.ts");
 
 function expand(code: string) {
-  const r = transformCode(code, { fileName, transformerConfig: { cacheDir: false } });
+  const r = transformCode(code, { fileName });
   return {
     code: r.code,
     diagnostics: r.diagnostics.map((d) => ({

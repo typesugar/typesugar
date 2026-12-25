@@ -34,7 +34,7 @@ function transform(source: string): string {
   };
   const program = ts.createProgram([file], options);
   const res = ts.transform(program.getSourceFile(file)!, [
-    macroTransformerFactory(program, { verbose: false, cacheDir: false } as any),
+    macroTransformerFactory(program, { verbose: false } as any),
   ]);
   const out = ts.createPrinter().printFile(res.transformed[0]);
   res.dispose();

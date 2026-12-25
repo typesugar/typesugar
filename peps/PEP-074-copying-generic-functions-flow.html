@@ -1,0 +1,482 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PEP-074 copying generic functions: flow</title>
+    <style>
+      :root {
+        --bg: #fbfaf7;
+        --fg: #1f2328;
+        --muted: #5b636d;
+        --line: #8a929b;
+        --box: #ffffff;
+        --box-border: #c9ced4;
+        --sel: #2f6fb3;
+        --today: #eef1f4;
+        --w1: #fdf0d8;
+        --w2: #e3f0e6;
+        --w3: #e2ecf8;
+        --w4: #efe5f6;
+        --w5: #f8e3e3;
+        --w6: #dff2f1;
+        --panel: #ffffff;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #16181b;
+          --fg: #e6e8eb;
+          --muted: #a0a8b1;
+          --line: #79828c;
+          --box: #1f2226;
+          --box-border: #3b4148;
+          --sel: #6ea8e6;
+          --today: #262a2f;
+          --w1: #3a3020;
+          --w2: #1f3324;
+          --w3: #1e2c3d;
+          --w4: #2f2438;
+          --w5: #3a2424;
+          --w6: #1d3634;
+          --panel: #1f2226;
+        }
+      }
+      :root[data-theme="dark"] {
+        --bg: #16181b;
+        --fg: #e6e8eb;
+        --muted: #a0a8b1;
+        --line: #79828c;
+        --box: #1f2226;
+        --box-border: #3b4148;
+        --sel: #6ea8e6;
+        --today: #262a2f;
+        --w1: #3a3020;
+        --w2: #1f3324;
+        --w3: #1e2c3d;
+        --w4: #2f2438;
+        --w5: #3a2424;
+        --w6: #1d3634;
+        --panel: #1f2226;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          15px/1.45 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          Roboto,
+          sans-serif;
+      }
+      header {
+        padding: 16px 16px 4px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0 0 4px;
+      }
+      header p {
+        margin: 0;
+        color: var(--muted);
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 10px 0 0;
+        font-size: 13px;
+      }
+      .legend span {
+        padding: 2px 8px;
+        border-radius: 4px;
+        border: 1px solid var(--box-border);
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 380px;
+        gap: 16px;
+        padding: 12px 16px 24px;
+        max-width: 1280px;
+        margin: 0 auto;
+      }
+      @media (max-width: 900px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+      svg {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+      .node rect {
+        stroke: var(--box-border);
+        stroke-width: 1.2;
+        rx: 8;
+        cursor: pointer;
+      }
+      .node text {
+        fill: var(--fg);
+        font-size: 13px;
+        pointer-events: none;
+      }
+      .node text.tag {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .node:hover rect,
+      .node:focus rect {
+        stroke: var(--sel);
+      }
+      .node.selected rect {
+        stroke: var(--sel);
+        stroke-width: 2.6;
+      }
+      .node:focus {
+        outline: none;
+      }
+      .edge {
+        stroke: var(--line);
+        stroke-width: 1.4;
+        fill: none;
+        marker-end: url(#arrow);
+      }
+      .edge.dashed {
+        stroke-dasharray: 5 4;
+      }
+      .elabel {
+        fill: var(--muted);
+        font-size: 11px;
+      }
+      .group {
+        fill: none;
+        stroke: var(--box-border);
+        stroke-dasharray: 3 4;
+      }
+      .glabel {
+        fill: var(--muted);
+        font-size: 12px;
+      }
+      aside {
+        background: var(--panel);
+        border: 1px solid var(--box-border);
+        border-radius: 10px;
+        padding: 14px 16px;
+        align-self: start;
+        position: sticky;
+        top: 12px;
+      }
+      aside h2 {
+        font-size: 17px;
+        margin: 0 0 2px;
+      }
+      aside .wave {
+        color: var(--muted);
+        font-size: 13px;
+        margin-bottom: 10px;
+      }
+      .cols {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+      }
+      .cols div {
+        border: 1px solid var(--box-border);
+        border-radius: 6px;
+        padding: 8px;
+        font-size: 13px;
+      }
+      .cols h3,
+      aside h3 {
+        font-size: 12px;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: var(--muted);
+        margin: 0 0 4px;
+      }
+      aside dl {
+        margin: 12px 0 0;
+        font-size: 13px;
+      }
+      aside dt {
+        font-weight: 600;
+        margin-top: 8px;
+      }
+      aside dd {
+        margin: 2px 0 0;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>PEP-074: does this call get a copy?</h1>
+      <p>
+        From a call that passes an instance to the emitted code. Click a box to compare today with
+        the proposal.
+      </p>
+      <div class="legend">
+        <span style="background: var(--today)">Today, unchanged</span
+        ><span style="background: var(--w3)">Changed in Wave 1</span
+        ><span style="background: var(--w2)">Changed in Wave 2</span
+        ><span style="background: var(--w5)">The instance is passed</span>
+      </div>
+    </header>
+    <main>
+      <svg
+        viewBox="0 0 870 640"
+        role="img"
+        aria-label="Flow from a call that passes an instance, through four questions, to one copy in the module with the instance's methods written in, or to the call as written"
+      >
+        <defs>
+          <marker
+            id="arrow"
+            viewBox="0 0 10 10"
+            refX="9"
+            refY="5"
+            markerWidth="7"
+            markerHeight="7"
+            orient="auto-start-reverse"
+          >
+            <path d="M0,0 L10,5 L0,10 z" fill="var(--line)"></path>
+          </marker>
+        </defs>
+
+        <g id="edges"></g>
+        <g id="nodes"></g>
+      </svg>
+      <aside id="panel" aria-live="polite"></aside>
+    </main>
+    <script>
+      const N = [
+        {
+          id: "call",
+          x: 190,
+          y: 20,
+          w: 320,
+          h: 54,
+          fill: "--today",
+          title: "A call passes an instance",
+          tag: "contains(ids, 7, eqId)",
+          wave: "Input",
+          today: "Any call that passes a known instance of a typeclass.",
+          prop: "The same. <code>// @no-specialize</code> on the call still prevents a copy.",
+          inputs: "The call, the function and the instance, resolved by the checker.",
+          outputs: "The declaration of each.",
+          decisions: "None.",
+          checks: "Tests that replace a method while the program runs can use the comment.",
+        },
+        {
+          id: "fn",
+          x: 190,
+          y: 120,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Is the function in this file, and fixed?",
+          tag: "not imported, and never replaced",
+          wave: "Changed in Wave 1 (M)",
+          today:
+            "A function from another file isn't copied. A <code>let</code> is, even if it is replaced later, and then the call runs the old function.",
+          prop: "A function that is replaced isn't copied. One from another file still isn't: the copy would need that file's private names, and bundlers transform one file at a time.",
+          inputs: "The function's declaration.",
+          outputs: "Its body.",
+          decisions: "D4: functions from another file of the project aren't copied.",
+          checks: "A <code>let</code> that is assigned to between two calls.",
+        },
+        {
+          id: "own",
+          x: 190,
+          y: 220,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Is the instance the project's own source?",
+          tag: "under the same package.json as the call",
+          wave: "Changed in Wave 1 (M)",
+          today:
+            "The question is whether the compiler sees the source, so another package's instance is copied if that package ships <code>.ts</code>.",
+          prop: "The file that the method is written in has to be under the same <code>package.json</code> as the call, and be source, not a <code>.d.ts</code>. A package's instance is always passed. For a hot function used with several types, declare the instance in your own source.",
+          inputs: "The instance's declaration.",
+          outputs: "The bodies of its methods.",
+          decisions:
+            "D1: a package's code stays in the package. D3: there is no copy that names a package's instance.",
+          checks:
+            "A linked <code>.ts</code> package, an installed one, a <code>.d.ts</code> and <code>paths</code>.",
+        },
+        {
+          id: "body",
+          x: 190,
+          y: 320,
+          w: 320,
+          h: 54,
+          fill: "--w2",
+          title: "Can the body be copied?",
+          tag: "loops, try, throw and let included",
+          wave: "Changed in Wave 2 (S)",
+          today: "No, if it has a loop, <code>try</code>, <code>throw</code> or <code>let</code>.",
+          prop: "Those are copied. Generators and functions that use <code>this</code> aren't.",
+          inputs: "The function's body.",
+          outputs: "A body without its instance parameter.",
+          decisions: "D2: loops and other statements are copied.",
+          checks: "Each kind of statement, run with and without copies: the same output.",
+        },
+        {
+          id: "types",
+          x: 190,
+          y: 420,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Can the module name what it needs?",
+          tag: "A[] becomes number[]",
+          wave: "Changed in Wave 1 (M)",
+          today:
+            "<code>const kept: A[]</code> is copied as it is, and the check of the expanded code reports TS2304.",
+          prop: "<code>const kept: number[]</code>. If the copy would use a type, an instance or a helper that is declared inside a function or a namespace, there is no copy.",
+          inputs: "The types of the call.",
+          outputs: "A body that type-checks at the top of the module.",
+          decisions: "None.",
+          checks: "<code>check --check=expanded</code> on every example.",
+        },
+        {
+          id: "copy",
+          x: 190,
+          y: 540,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "One copy in the module",
+          tag: "xs.some((y) => y === x)",
+          wave: "Changed in Wave 1 (M)",
+          today:
+            "For a call inside a function, the copy is created each time that function runs: 5.8 ns, against 2.1 ns with the instance passed.",
+          prop: "One function declaration at the top of the module, used by every call in the file with the same instance and types: 2.0 ns.",
+          inputs: "The function, the instances passed and the types.",
+          outputs:
+            "A function declaration that bundlers can drop if it isn't used. It is part of the file's output, so caches need nothing new (PEP-075).",
+          decisions: "None.",
+          checks:
+            "Two calls in two functions give one copy. A call above the function's declaration works.",
+        },
+        {
+          id: "pass",
+          x: 680,
+          y: 270,
+          w: 170,
+          h: 60,
+          fill: "--w5",
+          title: "The call as written",
+          tag: "contains(ids, 7, eqId)",
+          wave: "No copy",
+          today: "The instance is passed. TS9602 usually says why.",
+          prop: "The same, and always correct. It is as fast as a copy when the function is used with one type. A copy of <code>find</code>, used with <code>number</code> and another type, was 5 to 7 times as fast.",
+          inputs: "A call for which a question was answered with no.",
+          outputs: "The user's own code.",
+          decisions: "None.",
+          checks: "The output is the call, unchanged.",
+        },
+      ];
+      const E = [
+        ["call", "fn"],
+        ["fn", "own", "yes"],
+        ["own", "body", "yes"],
+        ["body", "types", "yes"],
+        ["types", "copy", "yes"],
+      ];
+      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+      const ns = "http://www.w3.org/2000/svg";
+      const edges = document.getElementById("edges"),
+        nodes = document.getElementById("nodes");
+      function el(tag, attrs, parent) {
+        const e = document.createElementNS(ns, tag);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        parent.appendChild(e);
+        return e;
+      }
+      function bottomOf(n) {
+        return [n.x + n.w / 2, n.y + n.h];
+      }
+      function topOf(n) {
+        return [n.x + n.w / 2, n.y];
+      }
+      for (const [a, b, label, dashed] of E) {
+        const A = byId[a],
+          B = byId[b];
+        let d;
+        {
+          const s = bottomOf(A),
+            t = topOf(B);
+          const my = (s[1] + t[1]) / 2;
+          d = `M${s[0]},${s[1]} C${s[0]},${my} ${t[0]},${my} ${t[0]},${t[1] - 4}`;
+          if (label)
+            el(
+              "text",
+              { class: "elabel", x: (s[0] + t[0]) / 2 + (t[0] < s[0] ? -64 : 8), y: my - 2 },
+              edges
+            ).textContent = label;
+        }
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      }
+      const side = (d, dashed) =>
+        el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
+      const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
+      side("M510,147 H765 V266");
+      label(520, 141, "no");
+      side("M510,247 H720 V266");
+      label(520, 241, "no");
+      side("M510,347 H720 V334");
+      label(520, 341, "no");
+      side("M510,447 H765 V334");
+      label(520, 441, "no");
+      const panel = document.getElementById("panel");
+      const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+      function show(id) {
+        const n = byId[id];
+        document
+          .querySelectorAll(".node")
+          .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
+        panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      }
+      for (const n of N) {
+        const g = el(
+          "g",
+          { class: "node", tabindex: "0", role: "button", "aria-label": n.title },
+          nodes
+        );
+        g.dataset.id = n.id;
+        el("rect", { x: n.x, y: n.y, width: n.w, height: n.h, fill: `var(${n.fill})` }, g);
+        el(
+          "text",
+          { x: n.x + n.w / 2, y: n.y + n.h / 2 - 3, "text-anchor": "middle", "font-weight": "600" },
+          g
+        ).textContent = n.title;
+        el(
+          "text",
+          { class: "tag", x: n.x + n.w / 2, y: n.y + n.h / 2 + 14, "text-anchor": "middle" },
+          g
+        ).textContent = n.tag;
+        g.addEventListener("click", () => show(n.id));
+        g.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            show(n.id);
+          }
+        });
+      }
+      show("types");
+    </script>
+  </body>
+</html>

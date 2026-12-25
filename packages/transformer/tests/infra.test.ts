@@ -4,35 +4,17 @@
  * Verifies:
  * - Hygiene: multiple macros generating same variable name → no collision
  * - Expansion tracking: after transform, tracker has recorded expansions
- * - Cache: same macro call twice → second is cache hit
  * - Config: cfg config propagated to macros
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach } from "vitest";
 import { transformCode } from "../src/pipeline.js";
-import {
-  globalExpansionTracker,
-  HygieneContext,
-  MacroExpansionCache,
-  globalRegistry,
-} from "@typesugar/core";
+import { globalExpansionTracker, HygieneContext, globalRegistry } from "@typesugar/core";
 import { clearDerivationCaches, setCfgConfig, getCfgConfig } from "@typesugar/macros";
-import * as fs from "fs";
-import * as path from "path";
-
-// Test cache directory - cleaned up after tests
-const TEST_CACHE_DIR = ".test-typesugar-cache";
 
 beforeEach(() => {
   globalExpansionTracker.clear();
   clearDerivationCaches();
-});
-
-afterEach(() => {
-  // Clean up test cache directory
-  if (fs.existsSync(TEST_CACHE_DIR)) {
-    fs.rmSync(TEST_CACHE_DIR, { recursive: true, force: true });
-  }
 });
 
 describe("Hygiene context", () => {
@@ -164,87 +146,6 @@ describe("Expansion tracking", () => {
   });
 });
 
-describe("Expansion caching", () => {
-  it("creates cache with correct configuration", () => {
-    const cache = new MacroExpansionCache(TEST_CACHE_DIR);
-
-    expect(cache.size).toBe(0);
-    expect(cache.stats.hits).toBe(0);
-    expect(cache.stats.misses).toBe(0);
-  });
-
-  it("computes consistent cache keys", () => {
-    const cache = new MacroExpansionCache(TEST_CACHE_DIR);
-
-    const key1 = cache.computeKey("testMacro", "source1", ["arg1", "arg2"]);
-    const key2 = cache.computeKey("testMacro", "source1", ["arg1", "arg2"]);
-    const key3 = cache.computeKey("testMacro", "source1", ["arg1", "arg3"]);
-
-    // Same inputs → same key
-    expect(key1).toBe(key2);
-    // Different args → different key
-    expect(key1).not.toBe(key3);
-    // Key should be a hash
-    expect(key1).toHaveLength(32);
-  });
-
-  it("stores and retrieves cached values", () => {
-    const cache = new MacroExpansionCache(TEST_CACHE_DIR);
-
-    const key = cache.computeKey("testMacro", "source", []);
-    const value = "expanded result";
-
-    // Initially not in cache
-    expect(cache.get(key)).toBeUndefined();
-    expect(cache.stats.misses).toBe(1);
-
-    // Store value
-    cache.set(key, value);
-
-    // Retrieve value
-    const retrieved = cache.get(key);
-    expect(retrieved).toBe(value);
-    expect(cache.stats.hits).toBe(1);
-  });
-
-  it("invalidates cache entries", () => {
-    const cache = new MacroExpansionCache(TEST_CACHE_DIR);
-
-    const key = cache.computeKey("testMacro", "source", []);
-    cache.set(key, "value");
-
-    expect(cache.get(key)).toBe("value");
-
-    cache.invalidate(key);
-
-    expect(cache.get(key)).toBeUndefined();
-    expect(cache.stats.evictions).toBe(1);
-  });
-
-  it("supports multi-statement caching", () => {
-    const cache = new MacroExpansionCache(TEST_CACHE_DIR);
-
-    const key = cache.computeKey("deriveMacro", "interface Foo {}", []);
-    const statements = ["const a = 1;", "const b = 2;", "const c = 3;"];
-
-    cache.setMulti(key, statements);
-
-    const retrieved = cache.getMulti(key);
-    expect(retrieved).toEqual(statements);
-  });
-
-  it("computes structural keys for derivations", () => {
-    const cache = new MacroExpansionCache(TEST_CACHE_DIR);
-
-    const key1 = cache.computeStructuralKey("Eq", '{"fields":[{"name":"x"}]}');
-    const key2 = cache.computeStructuralKey("Eq", '{"fields":[{"name":"x"}]}');
-    const key3 = cache.computeStructuralKey("Eq", '{"fields":[{"name":"y"}]}');
-
-    expect(key1).toBe(key2);
-    expect(key1).not.toBe(key3);
-  });
-});
-
 describe("Config propagation", () => {
   it("propagates cfg config to macros", () => {
     const originalConfig = getCfgConfig();
@@ -277,7 +178,6 @@ describe("Config propagation", () => {
     const result = transformCode(code, {
       fileName: "config-test.ts",
       trackExpansions: true,
-      cacheDir: TEST_CACHE_DIR,
       cfgConfig: { debug: true },
     });
 

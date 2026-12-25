@@ -7,7 +7,6 @@
  * in TypeScript, and a macro must do neither (PEP-067, Decision 2).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import picomatch from "picomatch";
 import { globSync } from "tinyglobby";
@@ -63,9 +62,11 @@ function findConfig(site: SchemaSite): string {
       // Recorded whether or not it exists: creating it re-expands the call.
       if (site.hash(candidate) !== undefined) return candidate;
     }
-    const unsupported = UNSUPPORTED_NAMES.find((name) => fs.existsSync(path.join(directory, name)));
+    // Recorded too: one that is added here comes before a config further up.
+    const unsupported = UNSUPPORTED_NAMES.find(
+      (name) => site.hash(path.join(directory, name)) !== undefined
+    );
     if (unsupported) {
-      site.hash(path.join(directory, unsupported));
       throw new SchemaError(
         `gql can't use ${site.displayPath(path.join(directory, unsupported))}: loading it would run ` +
           `its code in the editor and the build. Write the config as YAML or JSON (.graphqlrc.yml).`
@@ -234,6 +235,7 @@ function filesMatching(
 ): readonly string[] {
   // Before searching, so that `../../**` doesn't walk the disk to be refused.
   site.resolve(directory, picomatch.scan(glob).base);
+  site.ctx.doNotCache(`the files that match "${glob}"`);
 
   let globs = expandedGlobs.get(site.ctx.program);
   if (!globs) expandedGlobs.set(site.ctx.program, (globs = new Map()));

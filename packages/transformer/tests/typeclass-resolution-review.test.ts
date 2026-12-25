@@ -11,13 +11,7 @@
 import { describe, it, expect } from "vitest";
 import * as ts from "typescript";
 import { transformCode } from "@typesugar/transformer-core";
-import {
-  summonMacro,
-  extendMacro,
-  summonAllMacro,
-  collectTypesMacro,
-  moduleIndexMacro,
-} from "@typesugar/macros";
+import "@typesugar/macros";
 
 const ROOT = "/virtual-tc";
 
@@ -99,25 +93,10 @@ export interface Eq<A> { equals(a: A, b: A): boolean }
 export interface Point { x: number }`;
 
 // ---------------------------------------------------------------------------
-// #5 — scope-dependent expression macros must never be served from a cache
+// #5 — the same call text in two files
 // ---------------------------------------------------------------------------
 
-describe("#5 scope-dependent expression macros are uncacheable", () => {
-  it("summon/extend/summonAll/collectTypes/moduleIndex declare cacheable: false", () => {
-    for (const m of [
-      summonMacro,
-      extendMacro,
-      summonAllMacro,
-      collectTypesMacro,
-      moduleIndexMacro,
-    ]) {
-      expect({ name: m.name, cacheable: m.cacheable }).toEqual({
-        name: m.name,
-        cacheable: false,
-      });
-    }
-  });
-
+describe("#5 scope-dependent expression macros", () => {
   it("two files with the same summon text resolve to their OWN local instances", () => {
     const local = (name: string, label: string) => `import { summon } from "@typesugar/typeclass";
 interface Show<A> { show(a: A): string }

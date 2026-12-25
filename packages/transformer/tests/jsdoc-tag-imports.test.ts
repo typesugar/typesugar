@@ -74,10 +74,7 @@ describe("an import used only by a JSDoc macro tag", () => {
       undefined,
       false,
       {
-        before: [
-          macroTransformerFactory(program, { cacheDir: false }),
-          keepMacroReferencedImports(program),
-        ],
+        before: [macroTransformerFactory(program), keepMacroReferencedImports(program)],
       }
     );
 

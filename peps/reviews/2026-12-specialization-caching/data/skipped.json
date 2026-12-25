@@ -1,0 +1,270 @@
+{
+  "count": {
+    "examples": {
+      "instance from a .d.ts": 13,
+      "its body calls X without its = implicit() argument, which the speciali": 4,
+      "loop. Use Array methods or a recursive helper instead of loops": 1,
+      "function imported": 1
+    },
+    "packages": {
+      "function imported": 4,
+      "instance from a .d.ts": 10,
+      "function body not resolvable. Declare it as a const arrow function or ": 1
+    }
+  },
+  "hoisted": [
+    "examples examples/implicits/basic.ts __typesugar___show_number_0__",
+    "examples examples/implicits/basic.ts __typesugar___show_string_1__",
+    "examples examples/implicits/basic.ts __typesugar___show_boolean_2__",
+    "examples docs/examples/core/specialize.ts __typesugar___fold_number_0__",
+    "examples docs/examples/core/specialize.ts __typesugar___foldStr_string_1__",
+    "examples docs/examples/core/typeclass.ts __typesugar___pretty_number_0__",
+    "examples docs/examples/core/typeclass.ts __typesugar___pretty_string_1__",
+    "examples packages/std/examples/showcase.ts __typesugar___total_Money_2__",
+    "examples packages/typeclass/examples/showcase.ts __typesugar___csvColumn_string_0__",
+    "examples packages/typeclass/examples/showcase.ts __typesugar___csvColumn_Date_1__",
+    "examples packages/typeclass/examples/showcase.ts __typesugar___csvColumn_Money_2__",
+    "examples packages/typeclass/examples/showcase.ts __typesugar___csvRows_number_string_3__",
+    "packages packages/fp/src/typeclasses/eq.ts __typesugar___contramapOrd_number_1__"
+  ],
+  "skipped": [
+    {
+      "set": "examples",
+      "at": "examples/dry-runs/effect-service/src/main.ts:117",
+      "fn": "shown",
+      "reason": "instance 'showString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "for (const item of [shown(\"hello\"), shown(42), shown(true)]) {"
+    },
+    {
+      "set": "examples",
+      "at": "examples/dry-runs/effect-service/src/main.ts:117",
+      "fn": "shown",
+      "reason": "instance 'showNumber' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "for (const item of [shown(\"hello\"), shown(42), shown(true)]) {"
+    },
+    {
+      "set": "examples",
+      "at": "examples/dry-runs/effect-service/src/main.ts:117",
+      "fn": "shown",
+      "reason": "instance 'showBoolean' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "for (const item of [shown(\"hello\"), shown(42), shown(true)]) {"
+    },
+    {
+      "set": "examples",
+      "at": "examples/implicits/basic.ts:78",
+      "fn": "showTwice",
+      "reason": "its body calls show() without its = implicit() argument, which the specialized copy could not pass on; falling back to dictionary passing.",
+      "source": "console.log(\"showTwice(42):\", showTwice(42));"
+    },
+    {
+      "set": "examples",
+      "at": "examples/implicits/basic.ts:79",
+      "fn": "showWrapped",
+      "reason": "its body calls show() without its = implicit() argument, which the specialized copy could not pass on; falling back to dictionary passing.",
+      "source": "console.log(\"showWrapped(42, 'Number'):\", showWrapped(42, \"Number\"));"
+    },
+    {
+      "set": "examples",
+      "at": "examples/implicits/basic.ts:80",
+      "fn": "showNested",
+      "reason": "its body calls showWrapped() without its = implicit() argument, which the specialized copy could not pass on; falling back to dictionary passing.",
+      "source": "console.log(\"showNested(42):\", showNested(42));"
+    },
+    {
+      "set": "examples",
+      "at": "examples/implicits/basic.ts:130",
+      "fn": "findFirst",
+      "reason": "loop. Use Array methods or a recursive helper instead of loops",
+      "source": "const result = findFirst(numbers, 3, (a, b) => a - b);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/graph/examples/showcase.ts:99",
+      "fn": "shortestPathG",
+      "reason": "the function is imported, and only a function declared in the same file is specialized (its body could reference that module's private helpers). The call keeps dictionary passing, which is correct.",
+      "source": "const cornerToCorner = shortestPathG(8, 0, 63, knight, eqNumber, hashNumber);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/math/examples/showcase.ts:260",
+      "fn": "evaluate",
+      "reason": "instance 'numericNumber' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "assert(evaluate(p, 1, numericNumber) === 0);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/math/examples/showcase.ts:261",
+      "fn": "evaluate",
+      "reason": "instance 'numericNumber' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "assert(evaluate(p, 2, numericNumber) === 0);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/math/examples/showcase.ts:262",
+      "fn": "evaluate",
+      "reason": "instance 'numericNumber' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "assert(evaluate(p, 3, numericNumber) === 0);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/math/examples/showcase.ts:265",
+      "fn": "derivative",
+      "reason": "instance 'numericNumber' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "const pPrime = derivative(p, numericNumber);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/sql/examples/doobie-style-example.ts:230",
+      "fn": "nullable",
+      "reason": "instance 'dateMeta' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "updatedAt: { meta: nullable(dateMeta) },"
+    },
+    {
+      "set": "examples",
+      "at": "packages/sql/examples/showcase.ts:249",
+      "fn": "nullable",
+      "reason": "instance 'stringMeta' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "const nullableMeta = nullable(stringMeta);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/sql/examples/showcase.ts:255",
+      "fn": "optional",
+      "reason": "instance 'numberMeta' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "const optionalMeta = optional(numberMeta);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/sql/examples/showcase.ts:260",
+      "fn": "arrayMeta",
+      "reason": "instance 'stringMeta' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "const arrayOfStrings = arrayMeta(stringMeta);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/std/examples/showcase.ts:293",
+      "fn": "genericSum",
+      "reason": "instance 'numericNumber' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "assert(genericSum([1, 2, 3, 4, 5], numericNumber) === 15);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/std/examples/showcase.ts:667",
+      "fn": "largest",
+      "reason": "instance 'ordString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "assert(largest([\"apple\", \"banana\"]) === \"banana\"); // finds ordString"
+    },
+    {
+      "set": "examples",
+      "at": "packages/typeclass/examples/showcase.ts:92",
+      "fn": "csvReport",
+      "reason": "its body calls csvColumn() without its = implicit() argument, which the specialized copy could not pass on; falling back to dictionary passing.",
+      "source": "const report = csvReport(\"Quantities\", [3, 1]);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/effect/src/macros/layer-graph.ts:209",
+      "fn": "topoSortG",
+      "reason": "the function is imported, and only a function declared in the same file is specialized (its body could reference that module's private helpers). The call keeps dictionary passing, which is correct.",
+      "source": "const sortResult = topoSortG(lg, layerGraphLike, eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/fp/src/data/writer.ts:461",
+      "fn": "pure",
+      "reason": "instance 'SumWriterMonoid' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return Writer.pure(a, SumWriterMonoid);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/fp/src/laws/traverse.ts:59",
+      "fn": "traverse",
+      "reason": "function body not resolvable. Declare it as a const arrow function or named function so its body can be resolved.",
+      "source": "const result = T.traverse(idApplicative)(fa, (a: A) => idApplicative.pure(a));"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:56",
+      "fn": "topoSortG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return topoSortG(graph, indexed(graph), eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:68",
+      "fn": "requireDirected",
+      "reason": "the function is imported, and only a function declared in the same file is specialized (its body could reference that module's private helpers). The call keeps dictionary passing, which is correct.",
+      "source": "requireDirected(graph, graphLike, \"detectCycles\");"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:148",
+      "fn": "sccG",
+      "reason": "the function is imported, and only a function declared in the same file is specialized (its body could reference that module's private helpers). The call keeps dictionary passing, which is correct.",
+      "source": "for (const scc of sccG(null, sub, eqString, hashString)) {"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:172",
+      "fn": "hasCyclesG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return hasCyclesG(graph, indexed(graph), eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:177",
+      "fn": "bfsG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return bfsG(graph, start, indexed(graph), eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:182",
+      "fn": "dfsG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return dfsG(graph, start, indexed(graph), eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:192",
+      "fn": "hasPathG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return hasPathG(graph, from, to, indexed(graph), eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:197",
+      "fn": "shortestPathG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return shortestPathG(graph, from, to, indexed(graph), eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:225",
+      "fn": "dijkstraWithG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return dijkstraWithG(graph, from, to, wgl, eqString, hashString, monoid, ord);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:266",
+      "fn": "sccG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "return sccG(graph, indexed(graph), eqString, hashString);"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:275",
+      "fn": "requireDirected",
+      "reason": "the function is imported, and only a function declared in the same file is specialized (its body could reference that module's private helpers). The call keeps dictionary passing, which is correct.",
+      "source": "requireDirected(graph, graphLike, \"isDAG\");"
+    },
+    {
+      "set": "packages",
+      "at": "packages/graph/src/algorithms.ts:292",
+      "fn": "bfsG",
+      "reason": "instance 'eqString', 'hashString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "const reached = new Set(bfsG(graph, nodeId, adjacency, eqString, hashString));"
+    }
+  ]
+}

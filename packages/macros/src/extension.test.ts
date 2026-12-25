@@ -122,7 +122,6 @@ describe("macro metadata", () => {
     expect(extensionAttribute.kind).toBe("attribute");
     expect(extensionAttribute.name).toBe("extension");
     expect(extensionAttribute.module).toBe("typesugar");
-    expect(extensionAttribute.cacheable).toBe(false);
     expect(extensionAttribute.validTargets).toEqual(["function", "property"]);
   });
 });

@@ -886,7 +886,6 @@ export function deriveAdtTypeRewrite(
 export const adtAttribute: AttributeMacro = defineAttributeMacro({
   name: "adt",
   module: "typesugar",
-  cacheable: false,
   description: "Declare an ADT (Algebraic Data Type) with auto-tag injection and type guards",
   validTargets: ["type"],
   form: "tag",

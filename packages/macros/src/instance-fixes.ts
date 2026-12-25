@@ -31,6 +31,7 @@ import {
   type FixEdit,
   type MacroContext,
   type TypeclassRef,
+  recordAnswer,
 } from "@typesugar/core";
 import { suggestedInstanceName } from "./derived-in-place.js";
 import { mayCaptureOtherTypes } from "./instance-capture.js";
@@ -801,7 +802,9 @@ function mayBeScript(text: string): boolean {
 /** Is `file` the `.d.ts` of a JavaScript file next to it, whose imports nobody has read? */
 function describesJavaScript(file: ts.SourceFile): boolean {
   const js = file.fileName.replace(/\.d\.([cm]?)ts$/, ".$1js");
-  return js !== file.fileName && typeof ts.sys !== "undefined" && ts.sys.fileExists(js);
+  if (js === file.fileName || typeof ts.sys === "undefined") return false;
+  recordAnswer("exists", js);
+  return ts.sys.fileExists(js);
 }
 
 /** The specifiers of the modules `sf` loads: its imports, re-exports and `require` calls. */

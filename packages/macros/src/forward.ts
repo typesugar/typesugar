@@ -90,7 +90,6 @@ interface MethodMember {
 export const forwardMacro = defineExpressionMacro({
   name: "forward",
   module: "typesugar",
-  cacheable: false, // `when` depends on the cfg configuration, not just the call text
   description:
     "Generate a typed forwarding object for an interface, with around-advice inlined per method.",
 

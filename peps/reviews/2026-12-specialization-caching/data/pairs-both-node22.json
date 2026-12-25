@@ -1,0 +1,1886 @@
+{
+  "node": "v22.23.2",
+  "load": [15.34912109375, 30.876953125],
+  "res": {
+    "sort 20 dict number,point": [{ "cold1": 25667, "cold100": 3427.08, "hot": 723.4725952148438 }],
+    "sort 20 bound string,pair": [{ "cold1": 25334, "cold100": 3427.92, "hot": 709.0530395507812 }],
+    "lift2 1 bound array,box": [{ "cold1": 25375, "cold100": 260.42, "hot": 48.967838287353516 }],
+    "eqSet 20 dict point,date": [{ "cold1": 43667, "cold100": 3691.67, "hot": 539.3740234375 }],
+    "evaluate 20 inline bigint,mod7": [
+      { "cold1": 25583, "cold100": 524.58, "hot": 120.0723648071289 }
+    ],
+    "sort 20 dict boolean,number": [
+      { "cold1": 26583, "cold100": 3515.42, "hot": 1083.3943481445312 }
+    ],
+    "show 1 bound string,pair": [{ "cold1": 19209, "cold100": 163.75, "hot": 37.664175033569336 }],
+    "evaluate 20 dict number,max": [
+      { "cold1": 22916, "cold100": 895.42, "hot": 31.770627975463867 }
+    ],
+    "show 1 inline point,boolean": [
+      { "cold1": 12750, "cold100": 133.34, "hot": 28.055828094482422 }
+    ],
+    "show 1 inline boolean,point": [
+      { "cold1": 11500, "cold100": 101.67, "hot": 13.226588249206543 }
+    ],
+    "show 1 inline boolean,date": [
+      { "cold1": 11250, "cold100": 109.58, "hot": 13.691147804260254 }
+    ],
+    "show 1 dict string,user": [{ "cold1": 18792, "cold100": 163.34, "hot": 38.88074493408203 }],
+    "show 1 dict point,bigint": [{ "cold1": 16167, "cold100": 164.59, "hot": 25.890827178955078 }],
+    "evaluate 20 bound bit,min": [{ "cold1": 24000, "cold100": 915.42, "hot": 11.45943021774292 }],
+    "evaluate 20 dict number,bigint": [
+      { "cold1": 26292, "cold100": 968.75, "hot": 19.40612030029297 }
+    ],
+    "find 20 dict user,pair": [{ "cold1": 21500, "cold100": 1257.92, "hot": 37.94519233703613 }],
+    "evaluate 20 bound fround,number": [
+      { "cold1": 32417, "cold100": 1374.58, "hot": 34.04951095581055 }
+    ],
+    "show 1 bound boolean,number": [
+      { "cold1": 13292, "cold100": 122.92, "hot": 14.182846069335938 }
+    ],
+    "evaluate 20 inline vec,number": [
+      { "cold1": 32708, "cold100": 2627.91, "hot": 72.08919525146484 }
+    ],
+    "find 20 dict pair,date": [{ "cold1": 20417, "cold100": 969.17, "hot": 20.22548484802246 }],
+    "show 1 bound point,date": [{ "cold1": 16083, "cold100": 174.59, "hot": 25.084335327148438 }],
+    "show 1 inline string,date": [{ "cold1": 16041, "cold100": 143.33, "hot": 40.22272491455078 }],
+    "evaluate 20 inline fround,bigint": [
+      { "cold1": 23250, "cold100": 762.08, "hot": 35.62211990356445 }
+    ],
+    "evaluate 20 inline min,fround": [
+      { "cold1": 25708, "cold100": 546.67, "hot": 11.922994613647461 }
+    ],
+    "show 1 dict bigint,point": [{ "cold1": 13791, "cold100": 127.5, "hot": 24.376909255981445 }],
+    "show 1 inline pair,user": [{ "cold1": 12209, "cold100": 103.33, "hot": 22.765159606933594 }],
+    "evaluate 20 bound max,fround": [
+      { "cold1": 26875, "cold100": 1010.42, "hot": 13.349573135375977 }
+    ],
+    "find 20 inline boolean,bigint": [
+      { "cold1": 15250, "cold100": 167.08, "hot": 4.7020018100738525 }
+    ],
+    "find 20 inline boolean,pair": [
+      { "cold1": 14959, "cold100": 169.58, "hot": 4.980266094207764 }
+    ],
+    "lift2 1 inline option,box": [{ "cold1": 15959, "cold100": 100.41, "hot": 2.9089152812957764 }],
+    "lift2 1 bound either": [{ "cold1": 26708, "cold100": 273.33, "hot": 6.324052810668945 }],
+    "lift2 1 inline either,option": [
+      { "cold1": 18834, "cold100": 155.84, "hot": 6.08054780960083 }
+    ],
+    "sort 20 dict boolean,string": [
+      { "cold1": 27667, "cold100": 3842.5, "hot": 1168.3502197265625 }
+    ],
+    "lift2 1 inline array,either": [
+      { "cold1": 23958, "cold100": 247.08, "hot": 58.377899169921875 }
+    ],
+    "sort 20 bound number": [{ "cold1": 26792, "cold100": 3904.58, "hot": 672.6900634765625 }],
+    "find 20 inline pair,user": [{ "cold1": 20125, "cold100": 641.67, "hot": 21.597981452941895 }],
+    "evaluate 20 inline min,bigint": [
+      { "cold1": 21125, "cold100": 456.25, "hot": 12.807369232177734 }
+    ],
+    "show 1 dict bigint,date": [{ "cold1": 14000, "cold100": 114.16, "hot": 23.90654754638672 }],
+    "show 1 bound pair,string": [{ "cold1": 15583, "cold100": 140.41, "hot": 20.862221717834473 }],
+    "evaluate 20 bound max": [{ "cold1": 27625, "cold100": 977.08, "hot": 13.145208358764648 }],
+    "lift2 1 inline either,array": [
+      { "cold1": 18500, "cold100": 164.17, "hot": 6.035824298858643 }
+    ],
+    "show 1 inline boolean,string": [
+      { "cold1": 12958, "cold100": 117.5, "hot": 12.910445213317871 }
+    ],
+    "lift2 1 inline array": [{ "cold1": 24000, "cold100": 233.75, "hot": 52.49563980102539 }],
+    "show 1 inline point": [{ "cold1": 13000, "cold100": 120.42, "hot": 26.12415885925293 }],
+    "evaluate 20 bound max,vec": [
+      { "cold1": 27333, "cold100": 1100.83, "hot": 13.150691986083984 }
+    ],
+    "sort 20 bound string,date": [{ "cold1": 25625, "cold100": 3477.5, "hot": 749.9338989257812 }],
+    "evaluate 20 dict fround,number": [
+      { "cold1": 29083, "cold100": 1335, "hot": 34.727970123291016 }
+    ],
+    "find 20 bound date,pair": [{ "cold1": 20875, "cold100": 1015.83, "hot": 16.67793560028076 }],
+    "eqSet 20 dict date,boolean": [{ "cold1": 45500, "cold100": 4359.58, "hot": 537.804931640625 }],
+    "evaluate 20 inline vec,bigint": [
+      { "cold1": 44542, "cold100": 2680.84, "hot": 77.77086639404297 }
+    ],
+    "find 20 bound point": [{ "cold1": 20458, "cold100": 812.08, "hot": 13.354857444763184 }],
+    "evaluate 20 inline vec,fround": [
+      { "cold1": 34958, "cold100": 2721.25, "hot": 79.32980728149414 }
+    ],
+    "sort 20 inline boolean,number": [
+      { "cold1": 22875, "cold100": 2772.5, "hot": 968.3939819335938 }
+    ],
+    "lift2 1 bound array,option": [
+      { "cold1": 28333, "cold100": 283.33, "hot": 53.756874084472656 }
+    ],
+    "eqSet 20 inline user,number": [
+      { "cold1": 42333, "cold100": 3940.41, "hot": 378.8236083984375 }
+    ],
+    "eqSet 20 bound bigint": [{ "cold1": 47584, "cold100": 5350, "hot": 1169.9193115234375 }],
+    "eqSet 20 dict point,string": [{ "cold1": 47916, "cold100": 4345, "hot": 541.7938232421875 }],
+    "eqSet 20 bound pair,bigint": [
+      { "cold1": 95584, "cold100": 5017.92, "hot": 389.9803161621094 }
+    ],
+    "evaluate 20 bound fround,mod7": [
+      { "cold1": 40292, "cold100": 1359.17, "hot": 35.87206268310547 }
+    ],
+    "find 20 inline boolean,date": [
+      { "cold1": 15042, "cold100": 168.34, "hot": 5.008608102798462 }
+    ],
+    "show 1 dict string,pair": [{ "cold1": 22875, "cold100": 165.84, "hot": 40.4052734375 }],
+    "find 20 inline pair,string": [{ "cold1": 18833, "cold100": 642.5, "hot": 20.793278694152832 }],
+    "evaluate 20 dict bigint": [{ "cold1": 29625, "cold100": 1144.58, "hot": 116.41311645507812 }],
+    "find 20 bound pair,number": [{ "cold1": 21917, "cold100": 991.25, "hot": 20.50825023651123 }],
+    "find 20 dict point,boolean": [
+      { "cold1": 29375, "cold100": 1107.5, "hot": 13.079643249511719 }
+    ],
+    "lift2 1 bound box,either": [{ "cold1": 24042, "cold100": 257.5, "hot": 4.313180923461914 }],
+    "evaluate 20 bound max,min": [
+      { "cold1": 28959, "cold100": 1000.42, "hot": 12.235243797302246 }
+    ],
+    "find 20 inline date,pair": [{ "cold1": 18042, "cold100": 740, "hot": 14.213482856750488 }],
+    "evaluate 20 inline fround,number": [
+      { "cold1": 22333, "cold100": 692.08, "hot": 33.126434326171875 }
+    ],
+    "eqSet 20 dict date,pair": [{ "cold1": 43208, "cold100": 3941.25, "hot": 536.8881225585938 }],
+    "lift2 1 bound box,array": [{ "cold1": 23833, "cold100": 255.41, "hot": 4.519591569900513 }],
+    "find 20 dict point": [{ "cold1": 22167, "cold100": 845, "hot": 12.761950492858887 }],
+    "sort 20 dict date,user": [{ "cold1": 30750, "cold100": 4860.83, "hot": 703.9998168945312 }],
+    "sort 20 dict number,pair": [{ "cold1": 26959, "cold100": 3610.83, "hot": 738.9729614257812 }],
+    "evaluate 20 dict vec,mod7": [{ "cold1": 37750, "cold100": 3171.66, "hot": 72.64471054077148 }],
+    "eqSet 20 dict bigint,point": [
+      { "cold1": 54083, "cold100": 4718.75, "hot": 1313.0416870117188 }
+    ],
+    "eqSet 20 dict pair": [{ "cold1": 50167, "cold100": 5324.17, "hot": 366.4525146484375 }],
+    "eqSet 20 bound date,bigint": [
+      { "cold1": 45375, "cold100": 3997.08, "hot": 406.3351745605469 }
+    ],
+    "show 1 dict user,boolean": [{ "cold1": 14541, "cold100": 120, "hot": 9.718616962432861 }],
+    "eqSet 20 bound bigint,string": [
+      { "cold1": 42667, "cold100": 4936.25, "hot": 1167.2642822265625 }
+    ],
+    "eqSet 20 inline bigint,boolean": [
+      { "cold1": 43375, "cold100": 4837.5, "hot": 1144.4651489257812 }
+    ],
+    "evaluate 20 dict fround,mod7": [
+      { "cold1": 30000, "cold100": 1405.83, "hot": 35.96218490600586 }
+    ],
+    "find 20 bound date,bigint": [
+      { "cold1": 22625, "cold100": 1100.42, "hot": 16.501347541809082 }
+    ],
+    "lift2 1 inline either,box": [{ "cold1": 18250, "cold100": 159.17, "hot": 4.882713079452515 }],
+    "find 20 bound boolean,point": [
+      { "cold1": 18084, "cold100": 196.25, "hot": 4.944453716278076 }
+    ],
+    "show 1 dict boolean,point": [{ "cold1": 15167, "cold100": 168.33, "hot": 11.390368461608887 }],
+    "find 20 dict number,user": [{ "cold1": 20916, "cold100": 840, "hot": 130.15428924560547 }],
+    "evaluate 20 inline max,bigint": [
+      { "cold1": 21583, "cold100": 464.59, "hot": 13.349294662475586 }
+    ],
+    "evaluate 20 inline number": [{ "cold1": 15750, "cold100": 412.5, "hot": 16.012072563171387 }],
+    "lift2 1 bound option,array": [{ "cold1": 22917, "cold100": 205, "hot": 3.2612979412078857 }],
+    "evaluate 20 dict min": [{ "cold1": 26625, "cold100": 994.17, "hot": 13.874134063720703 }],
+    "find 20 bound pair,boolean": [
+      { "cold1": 21125, "cold100": 879.58, "hot": 20.221590995788574 }
+    ],
+    "show 1 dict pair,boolean": [{ "cold1": 14334, "cold100": 133.33, "hot": 18.742759704589844 }],
+    "evaluate 20 bound vec,number": [
+      { "cold1": 38125, "cold100": 3103.75, "hot": 83.41646194458008 }
+    ],
+    "find 20 bound string": [{ "cold1": 18625, "cold100": 815.41, "hot": 38.2016487121582 }],
+    "show 1 bound boolean,pair": [{ "cold1": 14083, "cold100": 131.66, "hot": 12.92109489440918 }],
+    "lift2 1 bound box": [{ "cold1": 24500, "cold100": 250, "hot": 4.452129364013672 }],
+    "show 1 inline boolean": [{ "cold1": 12375, "cold100": 104.17, "hot": 12.760281562805176 }],
+    "find 20 bound user,boolean": [
+      { "cold1": 21125, "cold100": 925.84, "hot": 40.532907485961914 }
+    ],
+    "sort 20 dict point": [{ "cold1": 27625, "cold100": 3807.91, "hot": 529.1430358886719 }],
+    "evaluate 20 bound max,bigint": [
+      { "cold1": 29833, "cold100": 1058.75, "hot": 13.5040283203125 }
+    ],
+    "show 1 dict user,date": [{ "cold1": 14375, "cold100": 119.17, "hot": 8.71296739578247 }],
+    "find 20 dict number,string": [{ "cold1": 20417, "cold100": 812.5, "hot": 134.64673614501953 }],
+    "eqSet 20 dict user,pair": [{ "cold1": 45375, "cold100": 3893.33, "hot": 510.1661682128906 }],
+    "show 1 inline number,user": [{ "cold1": 16042, "cold100": 140.42, "hot": 36.47255897521973 }],
+    "find 20 bound boolean,string": [
+      { "cold1": 17542, "cold100": 199.59, "hot": 4.920015811920166 }
+    ],
+    "show 1 bound user,number": [{ "cold1": 13042, "cold100": 109.58, "hot": 8.726219654083252 }],
+    "eqSet 20 bound pair,point": [{ "cold1": 49000, "cold100": 4395.42, "hot": 344.8619842529297 }],
+    "lift2 1 dict option,box": [{ "cold1": 23084, "cold100": 205.84, "hot": 23.396928787231445 }],
+    "evaluate 20 inline max,vec": [
+      { "cold1": 24458, "cold100": 423.75, "hot": 13.190349578857422 }
+    ],
+    "eqSet 20 bound user,number": [
+      { "cold1": 42500, "cold100": 3875.84, "hot": 368.5537872314453 }
+    ],
+    "evaluate 20 bound min": [{ "cold1": 26209, "cold100": 975, "hot": 12.187361717224121 }],
+    "sort 20 inline number,point": [
+      { "cold1": 22042, "cold100": 2480.42, "hot": 530.914306640625 }
+    ],
+    "evaluate 20 bound min,mod7": [
+      { "cold1": 26125, "cold100": 1038.34, "hot": 11.958917617797852 }
+    ],
+    "show 1 inline boolean,user": [{ "cold1": 11000, "cold100": 110, "hot": 11.609633445739746 }],
+    "show 1 bound bigint,date": [{ "cold1": 14125, "cold100": 126.66, "hot": 20.975470542907715 }],
+    "sort 20 dict string,boolean": [
+      { "cold1": 24458, "cold100": 3329.17, "hot": 835.0575561523438 }
+    ],
+    "evaluate 20 bound min,vec": [{ "cold1": 29167, "cold100": 935, "hot": 11.221487998962402 }],
+    "sort 20 dict point,boolean": [{ "cold1": 31458, "cold100": 3847.5, "hot": 664.0039978027344 }],
+    "eqSet 20 bound bigint,user": [
+      { "cold1": 57167, "cold100": 4891.25, "hot": 1103.253662109375 }
+    ],
+    "sort 20 bound boolean,user": [
+      { "cold1": 28084, "cold100": 3436.66, "hot": 976.0233764648438 }
+    ],
+    "show 1 dict string,date": [{ "cold1": 18625, "cold100": 166.25, "hot": 38.171688079833984 }],
+    "evaluate 20 bound vec": [{ "cold1": 40166, "cold100": 3364.58, "hot": 70.55680084228516 }],
+    "eqSet 20 dict point,pair": [{ "cold1": 47625, "cold100": 4287.09, "hot": 487.95953369140625 }],
+    "find 20 inline date,user": [{ "cold1": 19875, "cold100": 812.08, "hot": 15.742937088012695 }],
+    "evaluate 20 bound min,max": [{ "cold1": 25167, "cold100": 915.83, "hot": 11.954863548278809 }],
+    "sort 20 inline date,boolean": [
+      { "cold1": 30500, "cold100": 3828.33, "hot": 504.3182373046875 }
+    ],
+    "find 20 inline boolean,string": [
+      { "cold1": 13583, "cold100": 180.84, "hot": 4.62070107460022 }
+    ],
+    "evaluate 20 dict bigint,mod7": [
+      { "cold1": 27917, "cold100": 1122.5, "hot": 107.87327575683594 }
+    ],
+    "sort 20 bound date,pair": [{ "cold1": 29084, "cold100": 4844.58, "hot": 504.241943359375 }],
+    "find 20 bound boolean,number": [
+      { "cold1": 16917, "cold100": 183.75, "hot": 5.099932432174683 }
+    ],
+    "find 20 bound number,point": [
+      { "cold1": 18833, "cold100": 728.75, "hot": 26.597103118896484 }
+    ],
+    "sort 20 inline user,point": [{ "cold1": 25916, "cold100": 2802.92, "hot": 502.356201171875 }],
+    "sort 20 bound pair,user": [{ "cold1": 26333, "cold100": 3772.09, "hot": 537.15771484375 }],
+    "find 20 inline string,date": [{ "cold1": 18083, "cold100": 522.5, "hot": 36.893049240112305 }],
+    "evaluate 20 dict max,min": [{ "cold1": 25000, "cold100": 923.75, "hot": 13.131499290466309 }],
+    "sort 20 dict number": [{ "cold1": 26709, "cold100": 3227.92, "hot": 555.9158325195312 }],
+    "eqSet 20 bound point,number": [
+      { "cold1": 42375, "cold100": 3816.25, "hot": 347.64988708496094 }
+    ],
+    "evaluate 20 dict min,max": [{ "cold1": 27125, "cold100": 926.25, "hot": 11.594891548156738 }],
+    "evaluate 20 dict number,fround": [
+      { "cold1": 22250, "cold100": 1016.67, "hot": 15.623688697814941 }
+    ],
+    "find 20 dict number,date": [{ "cold1": 18834, "cold100": 785, "hot": 130.1285400390625 }],
+    "eqSet 20 inline user,string": [
+      { "cold1": 38583, "cold100": 3922.92, "hot": 353.9937286376953 }
+    ],
+    "find 20 inline string,user": [{ "cold1": 15375, "cold100": 554.17, "hot": 37.78775596618652 }],
+    "eqSet 20 dict bigint,number": [
+      { "cold1": 58625, "cold100": 5242.91, "hot": 1274.23095703125 }
+    ],
+    "evaluate 20 bound vec,bigint": [
+      { "cold1": 39083, "cold100": 3247.5, "hot": 68.39339065551758 }
+    ],
+    "find 20 inline boolean": [{ "cold1": 17041, "cold100": 157.92, "hot": 5.00918436050415 }],
+    "eqSet 20 dict pair,string": [{ "cold1": 49833, "cold100": 4282.91, "hot": 560.5239868164062 }],
+    "show 1 dict point,pair": [{ "cold1": 13583, "cold100": 152.08, "hot": 24.796009063720703 }],
+    "find 20 dict string,date": [{ "cold1": 18208, "cold100": 795.84, "hot": 38.13091850280762 }],
+    "eqSet 20 bound pair,number": [{ "cold1": 44083, "cold100": 3877.08, "hot": 381.591796875 }],
+    "eqSet 20 dict string,bigint": [
+      { "cold1": 41458, "cold100": 4262.5, "hot": 535.6012878417969 }
+    ],
+    "sort 20 bound boolean,pair": [
+      { "cold1": 25458, "cold100": 3586.67, "hot": 901.3595581054688 }
+    ],
+    "evaluate 20 inline number,min": [
+      { "cold1": 29458, "cold100": 408.75, "hot": 15.108823776245117 }
+    ],
+    "evaluate 20 inline max,fround": [
+      { "cold1": 19458, "cold100": 425.83, "hot": 13.10153865814209 }
+    ],
+    "find 20 bound user,number": [{ "cold1": 18959, "cold100": 893.75, "hot": 39.867719650268555 }],
+    "eqSet 20 inline boolean,user": [
+      { "cold1": 38500, "cold100": 593.33, "hot": 77.84779739379883 }
+    ],
+    "evaluate 20 bound vec,mod7": [
+      { "cold1": 37500, "cold100": 3142.91, "hot": 66.86608123779297 }
+    ],
+    "sort 20 inline number,boolean": [
+      { "cold1": 26292, "cold100": 2172.09, "hot": 537.445068359375 }
+    ],
+    "evaluate 20 bound number,bit": [
+      { "cold1": 21625, "cold100": 853.75, "hot": 15.506943702697754 }
+    ],
+    "find 20 inline boolean,number": [
+      { "cold1": 13583, "cold100": 153.75, "hot": 4.819859981536865 }
+    ],
+    "show 1 dict date,number": [{ "cold1": 18083, "cold100": 155.83, "hot": 11.904120445251465 }],
+    "show 1 inline pair,bigint": [{ "cold1": 11416, "cold100": 95.41, "hot": 18.090049743652344 }],
+    "show 1 bound pair,number": [{ "cold1": 15583, "cold100": 152.5, "hot": 17.867008209228516 }],
+    "evaluate 20 bound max,mod7": [
+      { "cold1": 25792, "cold100": 1082.92, "hot": 14.21805191040039 }
+    ],
+    "find 20 dict number,point": [{ "cold1": 18292, "cold100": 802.5, "hot": 131.74120330810547 }],
+    "find 20 bound boolean": [{ "cold1": 17167, "cold100": 195.42, "hot": 4.7206878662109375 }],
+    "show 1 inline number,bigint": [
+      { "cold1": 15875, "cold100": 137.5, "hot": 35.290557861328125 }
+    ],
+    "eqSet 20 dict string": [{ "cold1": 43750, "cold100": 4727.5, "hot": 412.2149353027344 }],
+    "find 20 bound pair,point": [{ "cold1": 21292, "cold100": 907.09, "hot": 19.928693771362305 }],
+    "show 1 bound string,bigint": [
+      { "cold1": 18750, "cold100": 163.34, "hot": 37.307024002075195 }
+    ],
+    "eqSet 20 dict boolean,pair": [{ "cold1": 37667, "cold100": 889.16, "hot": 93.10881042480469 }],
+    "find 20 dict user,string": [{ "cold1": 20916, "cold100": 916.25, "hot": 39.46971893310547 }],
+    "eqSet 20 dict string,point": [
+      { "cold1": 43625, "cold100": 3564.58, "hot": 528.6509399414062 }
+    ],
+    "show 1 bound date,user": [{ "cold1": 16416, "cold100": 178.33, "hot": 12.022217750549316 }],
+    "eqSet 20 inline string,boolean": [
+      { "cold1": 100042, "cold100": 4084.17, "hot": 377.64739990234375 }
+    ],
+    "evaluate 20 bound fround,bit": [{ "cold1": 28791, "cold100": 1335, "hot": 34.7437858581543 }],
+    "sort 20 bound bigint,pair": [{ "cold1": 25792, "cold100": 3432.5, "hot": 597.9080200195312 }],
+    "eqSet 20 inline user,point": [
+      { "cold1": 40209, "cold100": 3672.08, "hot": 347.73826599121094 }
+    ],
+    "evaluate 20 inline bit": [{ "cold1": 16125, "cold100": 327.5, "hot": 11.024991035461426 }],
+    "sort 20 inline date": [{ "cold1": 30041, "cold100": 3965.42, "hot": 505.75762939453125 }],
+    "eqSet 20 dict user,number": [
+      { "cold1": 43209, "cold100": 3828.75, "hot": 502.92840576171875 }
+    ],
+    "eqSet 20 dict number,string": [
+      { "cold1": 40875, "cold100": 4432.5, "hot": 741.5657043457031 }
+    ],
+    "sort 20 inline string,date": [{ "cold1": 24459, "cold100": 2540.83, "hot": 711.090087890625 }],
+    "show 1 inline user,boolean": [{ "cold1": 11375, "cold100": 100.41, "hot": 9.453237056732178 }],
+    "evaluate 20 bound max,bit": [{ "cold1": 27292, "cold100": 980.41, "hot": 13.29056453704834 }],
+    "show 1 bound date,number": [{ "cold1": 15667, "cold100": 140.84, "hot": 13.65844440460205 }],
+    "sort 20 bound boolean": [{ "cold1": 26000, "cold100": 3625, "hot": 1014.783203125 }],
+    "show 1 bound date": [{ "cold1": 16750, "cold100": 150, "hot": 13.029376983642578 }],
+    "evaluate 20 inline min,mod7": [
+      { "cold1": 22000, "cold100": 458.34, "hot": 11.943936347961426 }
+    ],
+    "find 20 dict bigint,boolean": [
+      { "cold1": 19500, "cold100": 808.75, "hot": 26.85443687438965 }
+    ],
+    "show 1 dict boolean": [{ "cold1": 13917, "cold100": 126.25, "hot": 12.078603744506836 }],
+    "evaluate 20 inline bit,vec": [{ "cold1": 16917, "cold100": 355, "hot": 11.459152221679688 }],
+    "find 20 dict boolean,point": [{ "cold1": 18667, "cold100": 211.67, "hot": 4.982481479644775 }],
+    "evaluate 20 inline min,bit": [{ "cold1": 23167, "cold100": 477.5, "hot": 12.47107982635498 }],
+    "eqSet 20 inline point,number": [
+      { "cold1": 46625, "cold100": 4242.5, "hot": 345.97459411621094 }
+    ],
+    "evaluate 20 inline number,fround": [
+      { "cold1": 15375, "cold100": 406.67, "hot": 16.316890716552734 }
+    ],
+    "evaluate 20 inline vec,max": [
+      { "cold1": 31958, "cold100": 2631.67, "hot": 73.38269424438477 }
+    ],
+    "eqSet 20 bound boolean,date": [
+      { "cold1": 38667, "cold100": 835.83, "hot": 84.15142822265625 }
+    ],
+    "show 1 bound boolean,user": [{ "cold1": 13625, "cold100": 127.92, "hot": 13.276060104370117 }],
+    "eqSet 20 bound date,number": [
+      { "cold1": 44667, "cold100": 4157.09, "hot": 385.7752380371094 }
+    ],
+    "evaluate 20 dict bigint,number": [
+      { "cold1": 27084, "cold100": 1013.33, "hot": 125.09028625488281 }
+    ],
+    "lift2 1 inline box": [{ "cold1": 16875, "cold100": 146.25, "hot": 4.327664613723755 }],
+    "show 1 dict string,point": [{ "cold1": 19000, "cold100": 162.5, "hot": 39.20865058898926 }],
+    "eqSet 20 inline bigint": [{ "cold1": 42166, "cold100": 4586.25, "hot": 1128.5806884765625 }],
+    "eqSet 20 dict string,number": [
+      { "cold1": 44291, "cold100": 4587.08, "hot": 543.0679321289062 }
+    ],
+    "find 20 inline bigint,date": [{ "cold1": 15917, "cold100": 527.5, "hot": 27.656635284423828 }],
+    "evaluate 20 bound bit,vec": [{ "cold1": 23000, "cold100": 817.91, "hot": 11.317332744598389 }],
+    "show 1 inline date": [{ "cold1": 14125, "cold100": 123.75, "hot": 11.88675594329834 }],
+    "eqSet 20 bound date,pair": [{ "cold1": 51375, "cold100": 4535.83, "hot": 341.1865234375 }],
+    "sort 20 dict boolean,user": [
+      { "cold1": 27625, "cold100": 3682.92, "hot": 1075.0910034179688 }
+    ],
+    "sort 20 inline boolean,date": [
+      { "cold1": 26208, "cold100": 2620.41, "hot": 931.0125122070312 }
+    ],
+    "evaluate 20 inline bit,number": [
+      { "cold1": 17375, "cold100": 342.5, "hot": 11.227905750274658 }
+    ],
+    "find 20 dict date,number": [{ "cold1": 20625, "cold100": 1035.83, "hot": 121.0657730102539 }],
+    "lift2 1 bound array,either": [
+      { "cold1": 24875, "cold100": 260.84, "hot": 48.723541259765625 }
+    ],
+    "sort 20 inline date,number": [
+      { "cold1": 27958, "cold100": 3975.84, "hot": 497.52044677734375 }
+    ],
+    "find 20 bound date,string": [
+      { "cold1": 22541, "cold100": 1180.83, "hot": 15.502532005310059 }
+    ],
+    "show 1 inline point,bigint": [{ "cold1": 11375, "cold100": 115, "hot": 24.040618896484375 }],
+    "sort 20 inline boolean,user": [
+      { "cold1": 20916, "cold100": 2414.16, "hot": 943.7179565429688 }
+    ],
+    "eqSet 20 bound date": [{ "cold1": 50167, "cold100": 5144.59, "hot": 344.872802734375 }],
+    "sort 20 bound number,user": [{ "cold1": 25125, "cold100": 3518.75, "hot": 545.5131530761719 }],
+    "show 1 dict point,user": [{ "cold1": 14125, "cold100": 160.42, "hot": 23.961305618286133 }],
+    "find 20 bound string,user": [{ "cold1": 18958, "cold100": 812.09, "hot": 36.730369567871094 }],
+    "evaluate 20 inline number,bit": [
+      { "cold1": 14542, "cold100": 367.91, "hot": 15.360275268554688 }
+    ],
+    "find 20 inline point,bigint": [
+      { "cold1": 16500, "cold100": 531.25, "hot": 13.211409568786621 }
+    ],
+    "show 1 bound user": [{ "cold1": 12875, "cold100": 100, "hot": 9.360214233398438 }],
+    "find 20 dict pair,boolean": [{ "cold1": 20417, "cold100": 889.17, "hot": 19.6075439453125 }],
+    "find 20 bound user,bigint": [{ "cold1": 21625, "cold100": 877.09, "hot": 39.12027549743652 }],
+    "eqSet 20 bound number": [{ "cold1": 44834, "cold100": 4670.42, "hot": 598.4458923339844 }],
+    "eqSet 20 dict bigint,date": [
+      { "cold1": 44167, "cold100": 4185.83, "hot": 1258.4762573242188 }
+    ],
+    "evaluate 20 inline fround,min": [
+      { "cold1": 30125, "cold100": 826.67, "hot": 34.32448768615723 }
+    ],
+    "find 20 bound date": [{ "cold1": 23250, "cold100": 1026.25, "hot": 15.007534980773926 }],
+    "eqSet 20 dict date,point": [{ "cold1": 42750, "cold100": 3828.34, "hot": 487.90997314453125 }],
+    "evaluate 20 dict vec,max": [{ "cold1": 35416, "cold100": 2999.58, "hot": 69.53001022338867 }],
+    "find 20 inline string,number": [
+      { "cold1": 18000, "cold100": 560.41, "hot": 38.415510177612305 }
+    ],
+    "find 20 inline bigint": [{ "cold1": 14542, "cold100": 527.08, "hot": 24.825969696044922 }],
+    "eqSet 20 dict pair,date": [{ "cold1": 42500, "cold100": 3749.58, "hot": 566.3312377929688 }],
+    "eqSet 20 dict boolean": [{ "cold1": 39917, "cold100": 682.5, "hot": 79.73941040039062 }],
+    "sort 20 dict bigint": [{ "cold1": 25250, "cold100": 3701.25, "hot": 604.5087280273438 }],
+    "eqSet 20 inline number,pair": [
+      { "cold1": 43625, "cold100": 4164.59, "hot": 579.0252685546875 }
+    ],
+    "show 1 dict date,string": [{ "cold1": 16208, "cold100": 147.5, "hot": 11.853972434997559 }],
+    "find 20 dict user,number": [{ "cold1": 18834, "cold100": 831.66, "hot": 154.73429107666016 }],
+    "show 1 dict bigint,boolean": [{ "cold1": 13000, "cold100": 119.17, "hot": 20.86667251586914 }],
+    "eqSet 20 inline boolean,point": [{ "cold1": 41375, "cold100": 690, "hot": 80.0638198852539 }],
+    "find 20 inline bigint,user": [
+      { "cold1": 15875, "cold100": 562.08, "hot": 26.742536544799805 }
+    ],
+    "sort 20 bound number,string": [
+      { "cold1": 24292, "cold100": 3327.91, "hot": 538.3554992675781 }
+    ],
+    "sort 20 bound date,point": [{ "cold1": 30292, "cold100": 5124.16, "hot": 511.61322021484375 }],
+    "sort 20 dict user,pair": [{ "cold1": 31792, "cold100": 3855.84, "hot": 663.8170776367188 }],
+    "show 1 dict string,boolean": [{ "cold1": 17750, "cold100": 160, "hot": 37.55863571166992 }],
+    "eqSet 20 inline string,point": [
+      { "cold1": 38500, "cold100": 3804.17, "hot": 383.9505615234375 }
+    ],
+    "sort 20 inline string": [{ "cold1": 22208, "cold100": 2654.59, "hot": 695.0263977050781 }],
+    "evaluate 20 bound fround,max": [
+      { "cold1": 29375, "cold100": 1490.83, "hot": 34.23245811462402 }
+    ],
+    "evaluate 20 bound min,bit": [
+      { "cold1": 29458, "cold100": 1015.83, "hot": 12.078206062316895 }
+    ],
+    "show 1 dict user,number": [{ "cold1": 13417, "cold100": 107.5, "hot": 8.483052253723145 }],
+    "lift2 1 inline array,option": [
+      { "cold1": 23584, "cold100": 247.09, "hot": 49.49045181274414 }
+    ],
+    "eqSet 20 bound pair": [{ "cold1": 44125, "cold100": 5227.92, "hot": 370.51963806152344 }],
+    "evaluate 20 inline vec,min": [{ "cold1": 33250, "cold100": 2614.16, "hot": 70.9066390991211 }],
+    "sort 20 inline pair,point": [{ "cold1": 24917, "cold100": 3119.17, "hot": 520.0780334472656 }],
+    "show 1 bound boolean,date": [{ "cold1": 17292, "cold100": 163.75, "hot": 12.158989906311035 }],
+    "show 1 dict pair,user": [{ "cold1": 14708, "cold100": 130.84, "hot": 16.903202056884766 }],
+    "evaluate 20 dict fround,bit": [
+      { "cold1": 29125, "cold100": 1302.08, "hot": 32.662946701049805 }
+    ],
+    "find 20 dict string,boolean": [
+      { "cold1": 22541, "cold100": 869.17, "hot": 37.10945510864258 }
+    ],
+    "find 20 inline point": [{ "cold1": 16542, "cold100": 539.16, "hot": 16.885757446289062 }],
+    "eqSet 20 dict point,bigint": [
+      { "cold1": 42584, "cold100": 3874.17, "hot": 527.5789794921875 }
+    ],
+    "show 1 dict number,date": [{ "cold1": 17250, "cold100": 155.42, "hot": 35.81976890563965 }],
+    "show 1 bound point,pair": [{ "cold1": 14542, "cold100": 148.33, "hot": 23.968618392944336 }],
+    "eqSet 20 bound pair,string": [
+      { "cold1": 44458, "cold100": 4165.84, "hot": 357.02452087402344 }
+    ],
+    "find 20 dict bigint,string": [
+      { "cold1": 18375, "cold100": 811.67, "hot": 24.029016494750977 }
+    ],
+    "eqSet 20 dict user,string": [{ "cold1": 45291, "cold100": 4053.75, "hot": 497.9617004394531 }],
+    "find 20 dict point,user": [{ "cold1": 21041, "cold100": 817.91, "hot": 12.888073921203613 }],
+    "show 1 inline string,point": [{ "cold1": 15958, "cold100": 143.75, "hot": 37.41463088989258 }],
+    "lift2 1 dict array,box": [{ "cold1": 26292, "cold100": 275, "hot": 66.83111190795898 }],
+    "eqSet 20 bound string,number": [
+      { "cold1": 45333, "cold100": 4642.92, "hot": 435.6638488769531 }
+    ],
+    "show 1 inline bigint,string": [
+      { "cold1": 11625, "cold100": 110.83, "hot": 20.74317169189453 }
+    ],
+    "find 20 bound number,string": [
+      { "cold1": 26292, "cold100": 868.33, "hot": 26.711544036865234 }
+    ],
+    "sort 20 dict date,pair": [{ "cold1": 29125, "cold100": 4821.25, "hot": 679.4344787597656 }],
+    "lift2 1 dict box": [{ "cold1": 25250, "cold100": 258.75, "hot": 4.127144813537598 }],
+    "show 1 bound date,boolean": [{ "cold1": 16750, "cold100": 174.59, "hot": 11.716564178466797 }],
+    "find 20 bound point,boolean": [
+      { "cold1": 20792, "cold100": 828.34, "hot": 12.572328567504883 }
+    ],
+    "show 1 inline boolean,bigint": [
+      { "cold1": 10916, "cold100": 98.34, "hot": 12.290596961975098 }
+    ],
+    "find 20 bound bigint,pair": [{ "cold1": 19167, "cold100": 786.67, "hot": 24.287063598632812 }],
+    "eqSet 20 dict number,user": [{ "cold1": 43083, "cold100": 3992.5, "hot": 695.4142456054688 }],
+    "evaluate 20 bound fround": [{ "cold1": 28541, "cold100": 1155, "hot": 32.93442726135254 }],
+    "sort 20 bound pair,boolean": [
+      { "cold1": 28250, "cold100": 4354.59, "hot": 505.5084228515625 }
+    ],
+    "evaluate 20 bound min,fround": [
+      { "cold1": 26416, "cold100": 888.34, "hot": 12.187480926513672 }
+    ],
+    "eqSet 20 dict date,bigint": [{ "cold1": 45416, "cold100": 4080.83, "hot": 477.7679443359375 }],
+    "evaluate 20 inline max": [{ "cold1": 19625, "cold100": 419.59, "hot": 13.44768238067627 }],
+    "sort 20 bound date,number": [{ "cold1": 30292, "cold100": 5268.33, "hot": 525.2888793945312 }],
+    "find 20 inline number": [{ "cold1": 14667, "cold100": 485.83, "hot": 26.648679733276367 }],
+    "show 1 inline pair,point": [{ "cold1": 11000, "cold100": 93.75, "hot": 18.164913177490234 }],
+    "show 1 inline string,bigint": [
+      { "cold1": 15500, "cold100": 169.59, "hot": 37.54035568237305 }
+    ],
+    "eqSet 20 inline boolean,bigint": [
+      { "cold1": 35542, "cold100": 587.92, "hot": 80.67401504516602 }
+    ],
+    "sort 20 bound pair,date": [{ "cold1": 27583, "cold100": 4117.5, "hot": 526.8414916992188 }],
+    "eqSet 20 bound user,pair": [{ "cold1": 44291, "cold100": 3780.42, "hot": 363.6589050292969 }],
+    "find 20 inline user,string": [{ "cold1": 16709, "cold100": 630.42, "hot": 38.08704948425293 }],
+    "show 1 bound boolean,bigint": [
+      { "cold1": 13500, "cold100": 130.42, "hot": 11.828700065612793 }
+    ],
+    "sort 20 inline date,pair": [{ "cold1": 29000, "cold100": 3877.08, "hot": 500.3623962402344 }],
+    "find 20 dict point,number": [{ "cold1": 24250, "cold100": 916.25, "hot": 121.38938903808594 }],
+    "lift2 1 dict box,either": [{ "cold1": 24292, "cold100": 266.25, "hot": 24.306934356689453 }],
+    "show 1 inline bigint,user": [{ "cold1": 14125, "cold100": 93.33, "hot": 20.96120548248291 }],
+    "show 1 inline point,number": [{ "cold1": 12209, "cold100": 121.66, "hot": 23.86760711669922 }],
+    "show 1 dict pair,point": [{ "cold1": 15375, "cold100": 135.83, "hot": 18.57761573791504 }],
+    "eqSet 20 dict pair,point": [{ "cold1": 49084, "cold100": 4134.17, "hot": 532.135009765625 }],
+    "evaluate 20 bound bit,mod7": [
+      { "cold1": 22417, "cold100": 806.25, "hot": 11.139949798583984 }
+    ],
+    "sort 20 bound number,date": [{ "cold1": 23833, "cold100": 3370, "hot": 565.6547546386719 }],
+    "find 20 bound bigint,date": [{ "cold1": 18250, "cold100": 853.33, "hot": 26.299715042114258 }],
+    "find 20 inline user,number": [{ "cold1": 15917, "cold100": 607.91, "hot": 36.98961067199707 }],
+    "evaluate 20 bound bigint,vec": [
+      { "cold1": 30792, "cold100": 968.33, "hot": 106.17637634277344 }
+    ],
+    "show 1 dict date": [{ "cold1": 15625, "cold100": 136.66, "hot": 11.610487937927246 }],
+    "lift2 1 bound either,box": [{ "cold1": 24958, "cold100": 297.08, "hot": 5.151907682418823 }],
+    "sort 20 dict point,string": [{ "cold1": 26250, "cold100": 3701.25, "hot": 669.5315246582031 }],
+    "lift2 1 dict box,array": [{ "cold1": 24292, "cold100": 263.34, "hot": 24.090606689453125 }],
+    "find 20 bound user,date": [{ "cold1": 25166, "cold100": 928.75, "hot": 38.5018196105957 }],
+    "show 1 dict user": [{ "cold1": 14208, "cold100": 108.33, "hot": 8.444468021392822 }],
+    "find 20 bound user,pair": [{ "cold1": 20750, "cold100": 913.75, "hot": 37.57468795776367 }],
+    "sort 20 dict point,date": [{ "cold1": 26750, "cold100": 3947.5, "hot": 662.6510620117188 }],
+    "eqSet 20 bound boolean,pair": [
+      { "cold1": 40084, "cold100": 882.92, "hot": 78.39377975463867 }
+    ],
+    "evaluate 20 dict mod7,bigint": [
+      { "cold1": 23875, "cold100": 847.5, "hot": 104.8882827758789 }
+    ],
+    "sort 20 inline number": [{ "cold1": 20416, "cold100": 2170.83, "hot": 509.6944274902344 }],
+    "show 1 dict point,string": [{ "cold1": 13250, "cold100": 137.5, "hot": 23.419618606567383 }],
+    "sort 20 bound pair,string": [{ "cold1": 27209, "cold100": 4032.5, "hot": 521.1499328613281 }],
+    "eqSet 20 inline pair,user": [{ "cold1": 48292, "cold100": 3773.34, "hot": 361.0025939941406 }],
+    "find 20 dict boolean,string": [
+      { "cold1": 18416, "cold100": 215.41, "hot": 4.641503095626831 }
+    ],
+    "evaluate 20 dict fround,bigint": [
+      { "cold1": 27500, "cold100": 1237.91, "hot": 40.22669792175293 }
+    ],
+    "eqSet 20 inline point,date": [
+      { "cold1": 39333, "cold100": 3388.75, "hot": 345.4500732421875 }
+    ],
+    "evaluate 20 inline mod7": [{ "cold1": 16084, "cold100": 365.42, "hot": 100.26677703857422 }],
+    "find 20 dict date,pair": [{ "cold1": 20417, "cold100": 981.66, "hot": 14.206647872924805 }],
+    "evaluate 20 dict number": [{ "cold1": 23542, "cold100": 972.5, "hot": 14.592766761779785 }],
+    "evaluate 20 dict min,vec": [{ "cold1": 24334, "cold100": 936.67, "hot": 46.420413970947266 }],
+    "evaluate 20 bound min,bigint": [
+      { "cold1": 25292, "cold100": 965.83, "hot": 11.749346733093262 }
+    ],
+    "show 1 bound point,number": [{ "cold1": 14292, "cold100": 144.59, "hot": 27.979690551757812 }],
+    "sort 20 dict string,number": [{ "cold1": 27417, "cold100": 3607.5, "hot": 925.1658325195312 }],
+    "show 1 bound string,user": [{ "cold1": 18541, "cold100": 164.58, "hot": 40.582815170288086 }],
+    "eqSet 20 inline bigint,point": [
+      { "cold1": 41167, "cold100": 4227.92, "hot": 1132.6522827148438 }
+    ],
+    "sort 20 inline boolean,pair": [
+      { "cold1": 24125, "cold100": 3018.75, "hot": 1012.9445190429688 }
+    ],
+    "eqSet 20 dict date,string": [{ "cold1": 44250, "cold100": 4069.59, "hot": 506.5828857421875 }],
+    "evaluate 20 inline fround,max": [
+      { "cold1": 24333, "cold100": 749.58, "hot": 34.401655197143555 }
+    ],
+    "sort 20 inline string,point": [
+      { "cold1": 23083, "cold100": 2513.75, "hot": 728.9098510742188 }
+    ],
+    "find 20 bound bigint,string": [
+      { "cold1": 19916, "cold100": 784.58, "hot": 26.696205139160156 }
+    ],
+    "show 1 bound date,bigint": [{ "cold1": 16542, "cold100": 161.67, "hot": 13.456384658813477 }],
+    "show 1 inline string,pair": [{ "cold1": 16041, "cold100": 141.66, "hot": 39.20356369018555 }],
+    "evaluate 20 dict fround,max": [
+      { "cold1": 28166, "cold100": 1409.17, "hot": 34.22705268859863 }
+    ],
+    "evaluate 20 dict mod7,max": [{ "cold1": 23083, "cold100": 831.25, "hot": 103.07661437988281 }],
+    "show 1 bound boolean,point": [{ "cold1": 13625, "cold100": 130, "hot": 13.478080749511719 }],
+    "show 1 inline date,pair": [{ "cold1": 14834, "cold100": 129.58, "hot": 13.192455291748047 }],
+    "find 20 inline user,boolean": [
+      { "cold1": 16917, "cold100": 634.16, "hot": 40.38238525390625 }
+    ],
+    "evaluate 20 bound fround,vec": [
+      { "cold1": 31375, "cold100": 1321.25, "hot": 34.73727035522461 }
+    ],
+    "evaluate 20 inline fround": [{ "cold1": 22750, "cold100": 706.25, "hot": 34.67305374145508 }],
+    "show 1 bound number,bigint": [
+      { "cold1": 21042, "cold100": 173.33, "hot": 36.642709732055664 }
+    ],
+    "find 20 dict pair,number": [{ "cold1": 22084, "cold100": 965, "hot": 150.73204040527344 }],
+    "show 1 inline bigint": [{ "cold1": 11750, "cold100": 93.75, "hot": 22.784829139709473 }],
+    "lift2 1 dict option": [{ "cold1": 26459, "cold100": 229.58, "hot": 3.2259323596954346 }],
+    "show 1 dict date,pair": [{ "cold1": 18500, "cold100": 162.08, "hot": 14.562766075134277 }],
+    "find 20 dict bigint,user": [{ "cold1": 19375, "cold100": 777.5, "hot": 26.045560836791992 }],
+    "eqSet 20 bound user,date": [{ "cold1": 46291, "cold100": 3895.42, "hot": 420.3605651855469 }],
+    "sort 20 dict boolean,point": [{ "cold1": 27875, "cold100": 3987.92, "hot": 1181.287109375 }],
+    "show 1 bound number": [{ "cold1": 17875, "cold100": 157.09, "hot": 38.79801368713379 }],
+    "show 1 inline pair": [{ "cold1": 12333, "cold100": 108.33, "hot": 20.00705337524414 }],
+    "eqSet 20 bound boolean,string": [{ "cold1": 40792, "cold100": 910, "hot": 88.94475555419922 }],
+    "sort 20 inline user,pair": [{ "cold1": 23500, "cold100": 2666.25, "hot": 575.2588806152344 }],
+    "find 20 inline pair,number": [
+      { "cold1": 17917, "cold100": 631.67, "hot": 21.196443557739258 }
+    ],
+    "eqSet 20 bound number,date": [
+      { "cold1": 45333, "cold100": 4152.92, "hot": 746.1293334960938 }
+    ],
+    "show 1 dict pair": [{ "cold1": 14416, "cold100": 132.5, "hot": 22.543746948242188 }],
+    "eqSet 20 dict date": [{ "cold1": 72208, "cold100": 6611.25, "hot": 430.0104675292969 }],
+    "sort 20 dict date,boolean": [{ "cold1": 32375, "cold100": 4696.66, "hot": 1823.359130859375 }],
+    "find 20 inline string,boolean": [
+      { "cold1": 15916, "cold100": 535.84, "hot": 55.84128761291504 }
+    ],
+    "find 20 inline user,date": [{ "cold1": 25375, "cold100": 808.75, "hot": 65.24554824829102 }],
+    "find 20 inline date,number": [{ "cold1": 22833, "cold100": 948.75, "hot": 20.35963535308838 }],
+    "eqSet 20 bound pair,date": [{ "cold1": 49834, "cold100": 4317.09, "hot": 999.6808471679688 }],
+    "evaluate 20 dict min,number": [
+      { "cold1": 32666, "cold100": 10898.75, "hot": 49.118202209472656 }
+    ],
+    "sort 20 bound date,string": [
+      { "cold1": 39542, "cold100": 5637.92, "hot": 1727.4856567382812 }
+    ],
+    "eqSet 20 bound boolean": [{ "cold1": 46792, "cold100": 787.08, "hot": 329.94937896728516 }],
+    "sort 20 inline user,bigint": [
+      { "cold1": 29167, "cold100": 3253.33, "hot": 1310.015380859375 }
+    ],
+    "find 20 dict boolean": [{ "cold1": 17750, "cold100": 200.41, "hot": 7.113526105880737 }],
+    "find 20 bound bigint,point": [{ "cold1": 24500, "cold100": 967.92, "hot": 34.35127067565918 }],
+    "eqSet 20 bound user": [{ "cold1": 46042, "cold100": 5097.08, "hot": 834.9317016601562 }],
+    "find 20 dict string,number": [
+      { "cold1": 23208, "cold100": 1005.41, "hot": 550.5377349853516 }
+    ],
+    "show 1 bound point,user": [{ "cold1": 16667, "cold100": 173.75, "hot": 81.93858528137207 }],
+    "sort 20 inline bigint,string": [
+      { "cold1": 23500, "cold100": 2693.33, "hot": 1496.8363037109375 }
+    ],
+    "show 1 inline bigint,date": [{ "cold1": 13333, "cold100": 109.17, "hot": 68.39521598815918 }],
+    "sort 20 dict bigint,boolean": [{ "cold1": 33000, "cold100": 4485, "hot": 2058.4970703125 }],
+    "sort 20 bound point": [{ "cold1": 35958, "cold100": 5657.92, "hot": 2009.21630859375 }],
+    "sort 20 bound date,boolean": [
+      { "cold1": 46333, "cold100": 6748.34, "hot": 1912.3637084960938 }
+    ],
+    "eqSet 20 dict point,boolean": [
+      { "cold1": 56916, "cold100": 4702.5, "hot": 1576.4796142578125 }
+    ],
+    "evaluate 20 dict min,mod7": [{ "cold1": 34000, "cold100": 1207.08, "hot": 25.25452709197998 }],
+    "evaluate 20 dict number,bit": [
+      { "cold1": 29459, "cold100": 1156.25, "hot": 24.398962020874023 }
+    ],
+    "eqSet 20 dict string,user": [{ "cold1": 61709, "cold100": 5311.67, "hot": 973.8235473632812 }],
+    "lift2 1 dict either,box": [{ "cold1": 36208, "cold100": 387.91, "hot": 122.73391342163086 }],
+    "eqSet 20 dict boolean,user": [
+      { "cold1": 57667, "cold100": 1227.08, "hot": 384.9328308105469 }
+    ],
+    "find 20 dict user,point": [{ "cold1": 29042, "cold100": 1240.41, "hot": 50.72450637817383 }],
+    "show 1 inline bigint,point": [{ "cold1": 16209, "cold100": 135, "hot": 66.51782989501953 }],
+    "evaluate 20 dict mod7,min": [{ "cold1": 30542, "cold100": 1177.5, "hot": 166.642822265625 }],
+    "show 1 bound pair,bigint": [{ "cold1": 19833, "cold100": 174.58, "hot": 75.13626480102539 }],
+    "eqSet 20 dict boolean,point": [
+      { "cold1": 49500, "cold100": 1140.84, "hot": 454.55201721191406 }
+    ],
+    "eqSet 20 bound string,user": [{ "cold1": 73333, "cold100": 5672.08, "hot": 783.41162109375 }],
+    "eqSet 20 inline number,bigint": [
+      { "cold1": 70625, "cold100": 6507.08, "hot": 1227.2745971679688 }
+    ],
+    "show 1 inline pair,boolean": [{ "cold1": 20709, "cold100": 179.17, "hot": 81.7720890045166 }],
+    "lift2 1 bound option": [{ "cold1": 37583, "cold100": 335, "hot": 5.79272723197937 }],
+    "show 1 dict point,date": [{ "cold1": 23667, "cold100": 242.08, "hot": 89.09273147583008 }],
+    "sort 20 bound point,user": [{ "cold1": 45333, "cold100": 6053.75, "hot": 1955.4901123046875 }],
+    "eqSet 20 inline boolean,pair": [
+      { "cold1": 54334, "cold100": 941.67, "hot": 275.79244232177734 }
+    ],
+    "sort 20 bound boolean,string": [
+      { "cold1": 43375, "cold100": 5588.33, "hot": 1801.45263671875 }
+    ],
+    "sort 20 bound user,number": [{ "cold1": 44500, "cold100": 5729.58, "hot": 1314.12255859375 }],
+    "find 20 inline bigint,number": [
+      { "cold1": 27500, "cold100": 922.92, "hot": 46.967506408691406 }
+    ],
+    "lift2 1 dict array": [{ "cold1": 42291, "cold100": 421.66, "hot": 205.1242218017578 }],
+    "show 1 bound number,date": [{ "cold1": 36416, "cold100": 306.25, "hot": 92.42900085449219 }],
+    "find 20 bound point,user": [{ "cold1": 39916, "cold100": 1490, "hot": 24.257143020629883 }],
+    "lift2 1 inline option,either": [
+      { "cold1": 28000, "cold100": 177.91, "hot": 4.752218723297119 }
+    ],
+    "evaluate 20 inline max,bit": [{ "cold1": 36709, "cold100": 776.67, "hot": 22.31276035308838 }],
+    "evaluate 20 bound bit,fround": [
+      { "cold1": 38666, "cold100": 1368.75, "hot": 18.576781272888184 }
+    ],
+    "evaluate 20 bound mod7,bigint": [
+      { "cold1": 39500, "cold100": 1524.17, "hot": 182.0071563720703 }
+    ],
+    "sort 20 inline user,boolean": [
+      { "cold1": 44209, "cold100": 4472.08, "hot": 1561.0606079101562 }
+    ],
+    "sort 20 bound bigint,point": [
+      { "cold1": 46500, "cold100": 5952.5, "hot": 2551.8594970703125 }
+    ],
+    "show 1 dict number,boolean": [
+      { "cold1": 34375, "cold100": 2929.17, "hot": 89.75092315673828 }
+    ],
+    "lift2 1 bound either,array": [
+      { "cold1": 48209, "cold100": 488.75, "hot": 31.441490173339844 }
+    ],
+    "eqSet 20 dict bigint,boolean": [
+      { "cold1": 79125, "cold100": 8670.83, "hot": 3485.1837158203125 }
+    ],
+    "find 20 dict date,string": [{ "cold1": 39334, "cold100": 1912.5, "hot": 24.95463752746582 }],
+    "sort 20 inline bigint,point": [
+      { "cold1": 39750, "cold100": 4086.25, "hot": 1880.645751953125 }
+    ],
+    "sort 20 dict user,string": [{ "cold1": 52458, "cold100": 6210.83, "hot": 2638.102294921875 }],
+    "evaluate 20 bound mod7,max": [{ "cold1": 40250, "cold100": 1545, "hot": 181.37550354003906 }],
+    "find 20 inline number,date": [{ "cold1": 27917, "cold100": 982.5, "hot": 118.87836456298828 }],
+    "find 20 dict point,string": [
+      { "cold1": 37833, "cold100": 1545.83, "hot": 25.226909637451172 }
+    ],
+    "evaluate 20 dict mod7,fround": [
+      { "cold1": 40250, "cold100": 1687.91, "hot": 189.6349639892578 }
+    ],
+    "show 1 bound user,bigint": [{ "cold1": 26542, "cold100": 173.34, "hot": 19.675293922424316 }],
+    "sort 20 bound bigint,boolean": [
+      { "cold1": 58209, "cold100": 5915.42, "hot": 1849.8687744140625 }
+    ],
+    "eqSet 20 bound date,point": [
+      { "cold1": 85834, "cold100": 14195.42, "hot": 831.9778442382812 }
+    ],
+    "find 20 bound date,point": [{ "cold1": 37833, "cold100": 2117.91, "hot": 26.651304244995117 }],
+    "evaluate 20 dict fround,min": [
+      { "cold1": 52875, "cold100": 2367.08, "hot": 70.64787292480469 }
+    ],
+    "sort 20 bound boolean,bigint": [
+      { "cold1": 45417, "cold100": 6003.33, "hot": 1961.5986328125 }
+    ],
+    "show 1 dict boolean,user": [{ "cold1": 26375, "cold100": 223.75, "hot": 37.684600830078125 }],
+    "sort 20 dict point,bigint": [{ "cold1": 48542, "cold100": 6328.34, "hot": 1821.380615234375 }],
+    "show 1 bound boolean": [{ "cold1": 25458, "cold100": 236.25, "hot": 27.66863441467285 }],
+    "sort 20 bound boolean,date": [{ "cold1": 47333, "cold100": 6231.25, "hot": 2040.4052734375 }],
+    "find 20 inline number,pair": [
+      { "cold1": 29667, "cold100": 968.75, "hot": 105.45364761352539 }
+    ],
+    "evaluate 20 inline number,bigint": [
+      { "cold1": 29125, "cold100": 691.67, "hot": 32.700300216674805 }
+    ],
+    "show 1 bound bigint,point": [{ "cold1": 24916, "cold100": 208.33, "hot": 54.60548400878906 }],
+    "find 20 dict date,bigint": [{ "cold1": 39667, "cold100": 1803.75, "hot": 28.52654457092285 }],
+    "find 20 bound date,user": [{ "cold1": 38792, "cold100": 1950.83, "hot": 25.73426628112793 }],
+    "evaluate 20 dict bigint,fround": [
+      { "cold1": 47084, "cold100": 1737.91, "hot": 332.516357421875 }
+    ],
+    "show 1 inline boolean,number": [
+      { "cold1": 20000, "cold100": 185.83, "hot": 30.66817855834961 }
+    ],
+    "find 20 dict date,point": [{ "cold1": 40042, "cold100": 1794.58, "hot": 25.961000442504883 }],
+    "eqSet 20 inline user,pair": [{ "cold1": 73958, "cold100": 5927.92, "hot": 624.5473022460938 }],
+    "find 20 bound point,number": [
+      { "cold1": 37084, "cold100": 1594.17, "hot": 21.889845848083496 }
+    ],
+    "eqSet 20 inline string,number": [
+      { "cold1": 73209, "cold100": 6526.66, "hot": 762.6902465820312 }
+    ],
+    "show 1 bound date,pair": [{ "cold1": 30084, "cold100": 276.67, "hot": 29.475133895874023 }],
+    "sort 20 inline bigint,user": [
+      { "cold1": 38041, "cold100": 4062.5, "hot": 1149.2208251953125 }
+    ],
+    "show 1 bound bigint,boolean": [
+      { "cold1": 25667, "cold100": 231.25, "hot": 48.553863525390625 }
+    ],
+    "sort 20 bound pair,point": [{ "cold1": 50167, "cold100": 7042.5, "hot": 1136.9069213867188 }],
+    "evaluate 20 bound bit": [{ "cold1": 41041, "cold100": 1397.92, "hot": 21.242777824401855 }],
+    "find 20 dict user,boolean": [{ "cold1": 37583, "cold100": 1586.25, "hot": 63.34193420410156 }],
+    "find 20 inline date,boolean": [
+      { "cold1": 34375, "cold100": 1318.75, "hot": 25.816280364990234 }
+    ],
+    "sort 20 inline string,boolean": [
+      { "cold1": 43375, "cold100": 4384.16, "hot": 1563.323974609375 }
+    ],
+    "evaluate 20 dict number,mod7": [
+      { "cold1": 40084, "cold100": 1672.5, "hot": 31.77920913696289 }
+    ],
+    "eqSet 20 bound bigint,boolean": [
+      { "cold1": 78250, "cold100": 7494.58, "hot": 2249.1201171875 }
+    ],
+    "find 20 dict bigint,number": [
+      { "cold1": 31625, "cold100": 1324.17, "hot": 420.5169677734375 }
+    ],
+    "show 1 dict user,string": [{ "cold1": 23958, "cold100": 184.58, "hot": 22.709369659423828 }],
+    "show 1 bound string,point": [{ "cold1": 33459, "cold100": 297.5, "hot": 64.69058990478516 }],
+    "eqSet 20 inline point": [{ "cold1": 78541, "cold100": 7106.67, "hot": 688.8160705566406 }],
+    "show 1 bound number,boolean": [
+      { "cold1": 32042, "cold100": 284.58, "hot": 64.62065887451172 }
+    ],
+    "find 20 inline number,boolean": [{ "cold1": 28000, "cold100": 930, "hot": 52.76823043823242 }],
+    "eqSet 20 dict number,pair": [
+      { "cold1": 76125, "cold100": 6519.16, "hot": 1503.5985107421875 }
+    ],
+    "show 1 inline user,string": [{ "cold1": 19375, "cold100": 162.5, "hot": 17.906864166259766 }],
+    "find 20 dict point,bigint": [
+      { "cold1": 37666, "cold100": 1478.34, "hot": 22.379359245300293 }
+    ],
+    "eqSet 20 inline pair,string": [
+      { "cold1": 76542, "cold100": 6435.41, "hot": 707.489013671875 }
+    ],
+    "evaluate 20 inline bit,max": [
+      { "cold1": 27625, "cold100": 587.92, "hot": 21.324953079223633 }
+    ],
+    "evaluate 20 inline bit,mod7": [
+      { "cold1": 32292, "cold100": 590.83, "hot": 21.056374549865723 }
+    ],
+    "show 1 inline date,number": [{ "cold1": 22667, "cold100": 226.25, "hot": 27.240514755249023 }],
+    "show 1 bound bigint,user": [{ "cold1": 24167, "cold100": 197.08, "hot": 42.57035255432129 }],
+    "evaluate 20 bound bigint,bit": [
+      { "cold1": 46750, "cold100": 1690.41, "hot": 183.09974670410156 }
+    ],
+    "sort 20 inline user": [{ "cold1": 43667, "cold100": 4453.33, "hot": 893.8140869140625 }],
+    "find 20 dict boolean,date": [{ "cold1": 34417, "cold100": 347.08, "hot": 8.09804630279541 }],
+    "sort 20 dict pair,number": [{ "cold1": 50334, "cold100": 6267.08, "hot": 1438.4892578125 }],
+    "evaluate 20 bound bit,bigint": [
+      { "cold1": 40791, "cold100": 1329.58, "hot": 18.91891098022461 }
+    ],
+    "sort 20 inline pair,boolean": [
+      { "cold1": 43459, "cold100": 5353.34, "hot": 1032.5062866210938 }
+    ],
+    "find 20 bound number,bigint": [
+      { "cold1": 34792, "cold100": 1310.83, "hot": 53.19961166381836 }
+    ],
+    "sort 20 dict string,date": [{ "cold1": 46375, "cold100": 6276.67, "hot": 1654.988525390625 }],
+    "find 20 dict boolean,user": [{ "cold1": 31666, "cold100": 342.5, "hot": 7.533590316772461 }],
+    "show 1 inline number": [{ "cold1": 65792, "cold100": 320.83, "hot": 60.914833068847656 }],
+    "evaluate 20 bound max,number": [
+      { "cold1": 45666, "cold100": 1600.42, "hot": 20.943164825439453 }
+    ],
+    "evaluate 20 bound vec,min": [
+      { "cold1": 60792, "cold100": 6267.92, "hot": 140.24671173095703 }
+    ],
+    "evaluate 20 inline bit,min": [{ "cold1": 27583, "cold100": 569.58, "hot": 21.45202922821045 }],
+    "eqSet 20 dict number,bigint": [
+      { "cold1": 128333, "cold100": 11177.08, "hot": 1373.7869262695312 }
+    ],
+    "show 1 bound number,point": [{ "cold1": 31041, "cold100": 251.66, "hot": 65.11529159545898 }],
+    "eqSet 20 inline date,pair": [{ "cold1": 94792, "cold100": 7551.67, "hot": 645.3094482421875 }],
+    "show 1 inline user,pair": [{ "cold1": 18416, "cold100": 152.5, "hot": 17.286340713500977 }],
+    "evaluate 20 bound fround,bigint": [
+      { "cold1": 50125, "cold100": 2187.5, "hot": 59.596858978271484 }
+    ],
+    "sort 20 bound boolean,point": [
+      { "cold1": 43667, "cold100": 5654.58, "hot": 1780.965087890625 }
+    ],
+    "show 1 bound string,number": [{ "cold1": 32334, "cold100": 265.83, "hot": 65.36452102661133 }],
+    "eqSet 20 inline bigint,pair": [
+      { "cold1": 70083, "cold100": 7418.33, "hot": 1911.4124755859375 }
+    ],
+    "sort 20 bound string,bigint": [
+      { "cold1": 43583, "cold100": 5837.5, "hot": 1232.2845458984375 }
+    ],
+    "sort 20 dict string,bigint": [{ "cold1": 46750, "cold100": 7157.92, "hot": 1573.216796875 }],
+    "show 1 dict point,number": [{ "cold1": 29875, "cold100": 301.25, "hot": 46.229440689086914 }],
+    "eqSet 20 bound boolean,number": [
+      { "cold1": 66958, "cold100": 1210.42, "hot": 179.46306610107422 }
+    ],
+    "eqSet 20 dict user,date": [{ "cold1": 78542, "cold100": 6601.66, "hot": 967.9285888671875 }],
+    "lift2 1 dict box,option": [{ "cold1": 43041, "cold100": 427.5, "hot": 51.22041702270508 }],
+    "find 20 dict number,bigint": [
+      { "cold1": 34416, "cold100": 1438.33, "hot": 334.4586639404297 }
+    ],
+    "find 20 bound bigint,boolean": [
+      { "cold1": 33750, "cold100": 1371.67, "hot": 41.64258575439453 }
+    ],
+    "evaluate 20 inline number,mod7": [
+      { "cold1": 29250, "cold100": 678.75, "hot": 27.52916145324707 }
+    ],
+    "show 1 bound user,pair": [{ "cold1": 32584, "cold100": 191.66, "hot": 16.359646797180176 }],
+    "eqSet 20 inline boolean": [{ "cold1": 59167, "cold100": 926.25, "hot": 145.30499267578125 }],
+    "sort 20 dict point,number": [
+      { "cold1": 47167, "cold100": 6356.25, "hot": 1212.2726440429688 }
+    ],
+    "sort 20 bound number,boolean": [
+      { "cold1": 44416, "cold100": 5657.91, "hot": 1089.154541015625 }
+    ],
+    "find 20 dict bigint,pair": [{ "cold1": 33708, "cold100": 1405.83, "hot": 41.98161697387695 }],
+    "evaluate 20 dict mod7": [{ "cold1": 45042, "cold100": 1543.75, "hot": 170.55257415771484 }],
+    "show 1 bound bigint,string": [{ "cold1": 23834, "cold100": 201.67, "hot": 42.41363334655762 }],
+    "show 1 inline date,bigint": [{ "cold1": 26375, "cold100": 252.5, "hot": 22.649208068847656 }],
+    "eqSet 20 dict pair,user": [{ "cold1": 87083, "cold100": 7099.17, "hot": 1004.3309326171875 }],
+    "eqSet 20 inline user,bigint": [
+      { "cold1": 65542, "cold100": 6311.25, "hot": 626.1431274414062 }
+    ],
+    "evaluate 20 inline mod7,number": [
+      { "cold1": 27167, "cold100": 631.67, "hot": 181.3224105834961 }
+    ],
+    "eqSet 20 bound point,bigint": [
+      { "cold1": 78334, "cold100": 6274.17, "hot": 625.4755249023438 }
+    ],
+    "evaluate 20 dict max,bigint": [
+      { "cold1": 43875, "cold100": 1592.92, "hot": 72.99312210083008 }
+    ],
+    "eqSet 20 inline pair,date": [{ "cold1": 77167, "cold100": 6322.08, "hot": 660.2681274414062 }],
+    "eqSet 20 bound point,string": [
+      { "cold1": 83291, "cold100": 6881.25, "hot": 692.9499206542969 }
+    ],
+    "sort 20 inline bigint,pair": [
+      { "cold1": 39125, "cold100": 4243.75, "hot": 1397.7025756835938 }
+    ],
+    "show 1 inline pair,date": [{ "cold1": 20708, "cold100": 184.17, "hot": 40.67039489746094 }],
+    "eqSet 20 inline string,date": [
+      { "cold1": 68375, "cold100": 6776.25, "hot": 767.9697875976562 }
+    ],
+    "sort 20 dict date,number": [{ "cold1": 55833, "cold100": 8683.75, "hot": 1293.4901123046875 }],
+    "eqSet 20 bound string,pair": [
+      { "cold1": 79583, "cold100": 6559.17, "hot": 849.8433837890625 }
+    ],
+    "show 1 dict bigint,string": [{ "cold1": 28125, "cold100": 219.58, "hot": 43.33782196044922 }],
+    "find 20 inline user,pair": [{ "cold1": 31167, "cold100": 1087.08, "hot": 65.14883041381836 }],
+    "sort 20 inline pair,string": [
+      { "cold1": 43042, "cold100": 5070.42, "hot": 1129.8955688476562 }
+    ],
+    "show 1 dict string,number": [{ "cold1": 35666, "cold100": 293.75, "hot": 74.83418655395508 }],
+    "show 1 bound pair,date": [{ "cold1": 23166, "cold100": 232.08, "hot": 47.97959327697754 }],
+    "eqSet 20 bound user,string": [
+      { "cold1": 78708, "cold100": 6745.83, "hot": 807.7367248535156 }
+    ],
+    "sort 20 dict user": [{ "cold1": 50666, "cold100": 7008.75, "hot": 1098.0072021484375 }],
+    "sort 20 inline date,bigint": [{ "cold1": 46792, "cold100": 6360, "hot": 1076.2685546875 }],
+    "find 20 bound number,date": [
+      { "cold1": 34833, "cold100": 1390.83, "hot": 103.23143005371094 }
+    ],
+    "show 1 dict user,bigint": [{ "cold1": 24250, "cold100": 197.09, "hot": 19.82724666595459 }],
+    "find 20 dict string,point": [{ "cold1": 34208, "cold100": 1411.25, "hot": 63.8717041015625 }],
+    "evaluate 20 bound number,max": [
+      { "cold1": 41208, "cold100": 1568.33, "hot": 28.723079681396484 }
+    ],
+    "eqSet 20 dict bigint,user": [
+      { "cold1": 80833, "cold100": 7387.91, "hot": 2479.0548095703125 }
+    ],
+    "find 20 inline boolean,point": [
+      { "cold1": 27375, "cold100": 277.92, "hot": 7.996976375579834 }
+    ],
+    "evaluate 20 inline mod7,bigint": [
+      { "cold1": 30584, "cold100": 694.58, "hot": 181.43463134765625 }
+    ],
+    "eqSet 20 bound number,pair": [
+      { "cold1": 79375, "cold100": 6976.25, "hot": 1261.3118286132812 }
+    ],
+    "sort 20 dict pair,bigint": [{ "cold1": 48542, "cold100": 6912.92, "hot": 1391.087890625 }],
+    "show 1 dict number": [{ "cold1": 30708, "cold100": 265.83, "hot": 80.40571212768555 }],
+    "eqSet 20 inline date,point": [
+      { "cold1": 75375, "cold100": 6665.42, "hot": 601.3374328613281 }
+    ],
+    "show 1 inline pair,number": [{ "cold1": 21875, "cold100": 187.5, "hot": 36.84655952453613 }],
+    "show 1 dict date,user": [{ "cold1": 26375, "cold100": 267.5, "hot": 31.787792205810547 }],
+    "show 1 inline string": [{ "cold1": 28458, "cold100": 259.16, "hot": 98.60086441040039 }],
+    "lift2 1 inline array,box": [{ "cold1": 41417, "cold100": 392.5, "hot": 131.1817169189453 }],
+    "eqSet 20 bound number,point": [
+      { "cold1": 79292, "cold100": 8107.5, "hot": 1215.6829833984375 }
+    ],
+    "show 1 bound user,string": [{ "cold1": 23208, "cold100": 198.75, "hot": 24.489800453186035 }],
+    "eqSet 20 inline date,user": [{ "cold1": 68791, "cold100": 7136.25, "hot": 888.2395324707031 }],
+    "find 20 dict bigint": [{ "cold1": 34209, "cold100": 1333.75, "hot": 45.10633087158203 }],
+    "sort 20 bound boolean,number": [
+      { "cold1": 58375, "cold100": 8320.83, "hot": 2021.769287109375 }
+    ],
+    "sort 20 bound date": [{ "cold1": 71917, "cold100": 10881.25, "hot": 1390.9149169921875 }],
+    "evaluate 20 dict max,bit": [{ "cold1": 52041, "cold100": 1720, "hot": 21.916587829589844 }],
+    "eqSet 20 bound user,boolean": [
+      { "cold1": 77625, "cold100": 6821.66, "hot": 1085.8128662109375 }
+    ],
+    "sort 20 inline bigint,boolean": [
+      { "cold1": 38583, "cold100": 4396.25, "hot": 1534.393310546875 }
+    ],
+    "eqSet 20 dict boolean,date": [
+      { "cold1": 66291, "cold100": 1430.83, "hot": 312.78038024902344 }
+    ],
+    "eqSet 20 inline pair,bigint": [{ "cold1": 79000, "cold100": 6448.75, "hot": 1071.6552734375 }],
+    "eqSet 20 inline boolean,number": [
+      { "cold1": 62375, "cold100": 1020.41, "hot": 277.09326171875 }
+    ],
+    "evaluate 20 dict mod7,number": [
+      { "cold1": 38625, "cold100": 1406.25, "hot": 189.82569885253906 }
+    ],
+    "eqSet 20 dict pair,boolean": [
+      { "cold1": 106542, "cold100": 7783.75, "hot": 1370.0103759765625 }
+    ],
+    "show 1 dict boolean,date": [{ "cold1": 25500, "cold100": 241.25, "hot": 38.81478309631348 }],
+    "find 20 dict user,bigint": [{ "cold1": 34833, "cold100": 1442.91, "hot": 65.18046188354492 }],
+    "evaluate 20 dict max": [{ "cold1": 50042, "cold100": 1724.58, "hot": 22.591630935668945 }],
+    "find 20 inline date,bigint": [
+      { "cold1": 32791, "cold100": 1285.83, "hot": 25.401592254638672 }
+    ],
+    "find 20 bound string,boolean": [
+      { "cold1": 33875, "cold100": 1435.42, "hot": 63.90507888793945 }
+    ],
+    "eqSet 20 bound user,bigint": [{ "cold1": 78750, "cold100": 6577.5, "hot": 972.2010498046875 }],
+    "find 20 inline number,point": [
+      { "cold1": 28875, "cold100": 964.58, "hot": 81.08917999267578 }
+    ],
+    "show 1 dict date,boolean": [{ "cold1": 27667, "cold100": 275, "hot": 28.401296615600586 }],
+    "sort 20 inline point": [{ "cold1": 40750, "cold100": 4376.25, "hot": 882.6904296875 }],
+    "eqSet 20 dict bigint,pair": [{ "cold1": 81583, "cold100": 7562.5, "hot": 2225.5859375 }],
+    "show 1 dict string": [{ "cold1": 35875, "cold100": 255.41, "hot": 69.05746459960938 }],
+    "sort 20 dict bigint,user": [{ "cold1": 48167, "cold100": 5821.66, "hot": 1859.5072631835938 }],
+    "show 1 bound point": [{ "cold1": 23792, "cold100": 211.67, "hot": 60.54258346557617 }],
+    "sort 20 inline string,number": [
+      { "cold1": 41125, "cold100": 4419.17, "hot": 1555.0944213867188 }
+    ],
+    "eqSet 20 bound date,string": [
+      { "cold1": 84041, "cold100": 13036.67, "hot": 936.2780151367188 }
+    ],
+    "evaluate 20 inline mod7,max": [
+      { "cold1": 33292, "cold100": 666.25, "hot": 181.46546936035156 }
+    ],
+    "evaluate 20 bound bigint,min": [
+      { "cold1": 47208, "cold100": 1762.5, "hot": 296.4223175048828 }
+    ],
+    "lift2 1 bound box,option": [{ "cold1": 42917, "cold100": 453.33, "hot": 12.230277061462402 }],
+    "show 1 inline string,number": [
+      { "cold1": 29083, "cold100": 257.92, "hot": 83.72084426879883 }
+    ],
+    "find 20 inline bigint,point": [
+      { "cold1": 27417, "cold100": 926.66, "hot": 44.02701187133789 }
+    ],
+    "show 1 dict bigint,number": [{ "cold1": 23250, "cold100": 193.33, "hot": 78.2461166381836 }],
+    "find 20 inline string,pair": [{ "cold1": 27458, "cold100": 932.5, "hot": 65.48468399047852 }],
+    "show 1 inline user,bigint": [{ "cold1": 19667, "cold100": 152.08, "hot": 24.67489242553711 }],
+    "evaluate 20 bound vec,max": [
+      { "cold1": 67292, "cold100": 5539.58, "hot": 227.52825927734375 }
+    ],
+    "sort 20 inline number,date": [
+      { "cold1": 38458, "cold100": 3942.5, "hot": 1065.0736083984375 }
+    ],
+    "eqSet 20 dict number,point": [
+      { "cold1": 72208, "cold100": 6271.66, "hot": 1652.1402587890625 }
+    ],
+    "eqSet 20 dict boolean,bigint": [
+      { "cold1": 67042, "cold100": 1222.5, "hot": 199.26834106445312 }
+    ],
+    "lift2 1 dict either,option": [{ "cold1": 45167, "cold100": 483.75, "hot": 57.10013961791992 }],
+    "sort 20 dict boolean,date": [{ "cold1": 45500, "cold100": 5714.58, "hot": 2058.10546875 }],
+    "find 20 inline number,user": [{ "cold1": 28209, "cold100": 913.34, "hot": 62.15715408325195 }],
+    "eqSet 20 inline number,user": [
+      { "cold1": 70250, "cold100": 7109.17, "hot": 1151.9495849609375 }
+    ],
+    "lift2 1 dict array,option": [{ "cold1": 46209, "cold100": 481.67, "hot": 223.85723876953125 }],
+    "evaluate 20 dict max,number": [
+      { "cold1": 43667, "cold100": 1597.92, "hot": 66.83047485351562 }
+    ],
+    "sort 20 dict date,point": [{ "cold1": 54167, "cold100": 8615.42, "hot": 1849.31689453125 }],
+    "sort 20 bound string,user": [{ "cold1": 48834, "cold100": 6177.5, "hot": 1518.12744140625 }],
+    "sort 20 dict string,point": [{ "cold1": 48458, "cold100": 6175, "hot": 2074.1170654296875 }],
+    "evaluate 20 dict mod7,vec": [{ "cold1": 44250, "cold100": 1425.84, "hot": 180.6488037109375 }],
+    "evaluate 20 dict min,bit": [{ "cold1": 45708, "cold100": 1602.09, "hot": 21.977821350097656 }],
+    "evaluate 20 dict mod7,bit": [
+      { "cold1": 37042, "cold100": 1611.67, "hot": 180.98577880859375 }
+    ],
+    "find 20 bound string,date": [{ "cold1": 32959, "cold100": 1387.5, "hot": 62.89307403564453 }],
+    "eqSet 20 inline bigint,date": [{ "cold1": 68416, "cold100": 7245, "hot": 1862.5233154296875 }],
+    "sort 20 dict string,pair": [{ "cold1": 46083, "cold100": 14183.75, "hot": 1821.1416015625 }],
+    "eqSet 20 bound pair,user": [{ "cold1": 81917, "cold100": 6824.59, "hot": 775.34228515625 }],
+    "sort 20 inline date,point": [
+      { "cold1": 46458, "cold100": 6304.17, "hot": 1042.3151245117188 }
+    ],
+    "find 20 bound number,boolean": [{ "cold1": 33875, "cold100": 1410, "hot": 66.45027923583984 }],
+    "find 20 inline user,point": [{ "cold1": 29792, "cold100": 1068.33, "hot": 64.45153427124023 }],
+    "find 20 bound string,bigint": [
+      { "cold1": 34958, "cold100": 1404.17, "hot": 64.11027908325195 }
+    ],
+    "show 1 dict bigint,user": [{ "cold1": 25667, "cold100": 218.33, "hot": 50.38722229003906 }],
+    "show 1 inline user": [{ "cold1": 19625, "cold100": 146.25, "hot": 22.950212478637695 }],
+    "sort 20 dict date": [{ "cold1": 55500, "cold100": 8491.67, "hot": 1209.38623046875 }],
+    "eqSet 20 dict boolean,string": [
+      { "cold1": 94625, "cold100": 1236.67, "hot": 214.52078247070312 }
+    ],
+    "show 1 bound string,date": [{ "cold1": 31166, "cold100": 265.42, "hot": 71.9610824584961 }],
+    "evaluate 20 bound number,fround": [
+      { "cold1": 41042, "cold100": 1624.17, "hot": 29.60205078125 }
+    ],
+    "show 1 inline bigint,pair": [{ "cold1": 20584, "cold100": 199.16, "hot": 57.93126678466797 }],
+    "evaluate 20 inline max,mod7": [{ "cold1": 36791, "cold100": 750, "hot": 23.222288131713867 }],
+    "sort 20 inline point,string": [
+      { "cold1": 44792, "cold100": 4485.41, "hot": 1175.6744384765625 }
+    ],
+    "show 1 dict pair,number": [{ "cold1": 25375, "cold100": 227.5, "hot": 39.979618072509766 }],
+    "show 1 inline user,point": [{ "cold1": 19375, "cold100": 149.58, "hot": 15.834529876708984 }],
+    "eqSet 20 inline date,bigint": [
+      { "cold1": 76666, "cold100": 11297.92, "hot": 750.6586608886719 }
+    ],
+    "evaluate 20 inline min,max": [{ "cold1": 38667, "cold100": 755, "hot": 20.434260368347168 }],
+    "show 1 inline number,point": [{ "cold1": 27083, "cold100": 242.5, "hot": 75.85589599609375 }],
+    "eqSet 20 dict boolean,number": [
+      { "cold1": 67500, "cold100": 1168.33, "hot": 242.0533447265625 }
+    ],
+    "find 20 inline boolean,user": [
+      { "cold1": 25791, "cold100": 266.67, "hot": 8.282224655151367 }
+    ],
+    "eqSet 20 bound string,point": [
+      { "cold1": 79208, "cold100": 6104.17, "hot": 832.3440551757812 }
+    ],
+    "eqSet 20 bound number,string": [
+      { "cold1": 80541, "cold100": 9814.17, "hot": 1200.9633178710938 }
+    ],
+    "lift2 1 bound option,either": [{ "cold1": 41708, "cold100": 372.5, "hot": 6.238976955413818 }],
+    "find 20 dict string,bigint": [
+      { "cold1": 37458, "cold100": 1370.84, "hot": 63.112579345703125 }
+    ],
+    "evaluate 20 inline mod7,min": [
+      { "cold1": 30000, "cold100": 670.83, "hot": 170.7782745361328 }
+    ],
+    "find 20 dict pair": [{ "cold1": 39625, "cold100": 1525, "hot": 34.372488021850586 }],
+    "sort 20 inline point,boolean": [
+      { "cold1": 41917, "cold100": 4554.59, "hot": 1073.6236572265625 }
+    ],
+    "evaluate 20 bound fround,min": [
+      { "cold1": 49875, "cold100": 2230.42, "hot": 73.58551025390625 }
+    ],
+    "eqSet 20 dict string,boolean": [
+      { "cold1": 77584, "cold100": 7924.17, "hot": 1103.289306640625 }
+    ],
+    "sort 20 dict number,string": [
+      { "cold1": 45833, "cold100": 5843.33, "hot": 1430.585205078125 }
+    ],
+    "eqSet 20 dict point,number": [
+      { "cold1": 83875, "cold100": 6718.34, "hot": 1042.2235717773438 }
+    ],
+    "sort 20 dict bigint,pair": [{ "cold1": 73125, "cold100": 5720, "hot": 1444.5623168945312 }],
+    "find 20 dict point,pair": [{ "cold1": 51250, "cold100": 1524.58, "hot": 21.728713989257812 }],
+    "show 1 bound number,user": [{ "cold1": 32000, "cold100": 261.25, "hot": 61.01179122924805 }],
+    "find 20 bound boolean,date": [{ "cold1": 31292, "cold100": 349.17, "hot": 7.988115310668945 }],
+    "lift2 1 inline box,option": [{ "cold1": 27792, "cold100": 242.91, "hot": 8.561869144439697 }],
+    "eqSet 20 bound point,user": [{ "cold1": 79542, "cold100": 7721.25, "hot": 703.1262817382812 }],
+    "evaluate 20 inline bit,bigint": [
+      { "cold1": 32417, "cold100": 597.5, "hot": 21.150708198547363 }
+    ],
+    "lift2 1 dict either": [{ "cold1": 47458, "cold100": 482.5, "hot": 10.169506072998047 }],
+    "sort 20 dict user,date": [{ "cold1": 44584, "cold100": 5734.59, "hot": 1261.492431640625 }],
+    "show 1 dict number,string": [{ "cold1": 33958, "cold100": 260.42, "hot": 65.75997543334961 }],
+    "eqSet 20 inline point,boolean": [
+      { "cold1": 75708, "cold100": 6182.5, "hot": 620.6436157226562 }
+    ],
+    "eqSet 20 dict point": [{ "cold1": 83542, "cold100": 8423.33, "hot": 652.3882446289062 }],
+    "find 20 bound date,number": [{ "cold1": 36750, "cold100": 1741.25, "hot": 25.18828773498535 }],
+    "show 1 inline number,date": [{ "cold1": 29459, "cold100": 257.91, "hot": 61.52788543701172 }],
+    "find 20 inline point,pair": [{ "cold1": 34125, "cold100": 972.5, "hot": 21.802703857421875 }],
+    "show 1 inline date,string": [{ "cold1": 26250, "cold100": 235.42, "hot": 23.361682891845703 }],
+    "show 1 inline number,boolean": [
+      { "cold1": 27625, "cold100": 244.58, "hot": 59.650577545166016 }
+    ],
+    "evaluate 20 bound bit,number": [
+      { "cold1": 39958, "cold100": 1511.67, "hot": 21.11025619506836 }
+    ],
+    "sort 20 dict string": [{ "cold1": 50458, "cold100": 5993.75, "hot": 1258.2498779296875 }],
+    "sort 20 inline pair,bigint": [
+      { "cold1": 42542, "cold100": 5243.33, "hot": 913.0604858398438 }
+    ],
+    "find 20 bound point,pair": [{ "cold1": 37916, "cold100": 1417.09, "hot": 21.828134536743164 }],
+    "show 1 bound number,pair": [{ "cold1": 32000, "cold100": 300.42, "hot": 57.57220458984375 }],
+    "show 1 dict date,point": [{ "cold1": 26833, "cold100": 238.75, "hot": 23.573795318603516 }],
+    "evaluate 20 dict fround": [{ "cold1": 51208, "cold100": 2353.75, "hot": 58.85441970825195 }],
+    "eqSet 20 inline date,number": [{ "cold1": 76958, "cold100": 7740, "hot": 628.2234191894531 }],
+    "find 20 inline user,bigint": [
+      { "cold1": 33167, "cold100": 1058.75, "hot": 66.76038360595703 }
+    ],
+    "find 20 bound date,boolean": [
+      { "cold1": 38042, "cold100": 1836.67, "hot": 25.71725845336914 }
+    ],
+    "show 1 inline date,boolean": [
+      { "cold1": 24917, "cold100": 208.33, "hot": 25.078415870666504 }
+    ],
+    "eqSet 20 dict bigint": [{ "cold1": 80833, "cold100": 9807.92, "hot": 1902.2064208984375 }],
+    "eqSet 20 inline point,bigint": [
+      { "cold1": 77167, "cold100": 6114.58, "hot": 645.6553344726562 }
+    ],
+    "show 1 bound pair,point": [{ "cold1": 26875, "cold100": 250, "hot": 34.35063362121582 }],
+    "find 20 inline number,bigint": [
+      { "cold1": 30875, "cold100": 909.17, "hot": 47.11103439331055 }
+    ],
+    "show 1 inline point,user": [{ "cold1": 21125, "cold100": 227.5, "hot": 44.337432861328125 }],
+    "show 1 bound number,string": [{ "cold1": 31792, "cold100": 291.25, "hot": 63.54729461669922 }],
+    "find 20 bound pair,user": [{ "cold1": 38667, "cold100": 1532.08, "hot": 33.9697208404541 }],
+    "find 20 inline user": [{ "cold1": 31584, "cold100": 1112.09, "hot": 64.2989501953125 }],
+    "find 20 bound point,string": [
+      { "cold1": 35250, "cold100": 1337.5, "hot": 21.835168838500977 }
+    ],
+    "show 1 dict number,bigint": [{ "cold1": 30583, "cold100": 282.5, "hot": 62.9971809387207 }],
+    "sort 20 dict user,number": [{ "cold1": 49417, "cold100": 6345.84, "hot": 1226.9185180664062 }],
+    "show 1 dict pair,date": [{ "cold1": 23542, "cold100": 203.75, "hot": 34.45371055603027 }],
+    "show 1 dict bigint": [{ "cold1": 26125, "cold100": 236.25, "hot": 38.868825912475586 }],
+    "find 20 bound bigint,user": [{ "cold1": 34666, "cold100": 1388.75, "hot": 42.98289680480957 }],
+    "eqSet 20 dict user,boolean": [{ "cold1": 78166, "cold100": 6644.58, "hot": 922.027587890625 }],
+    "lift2 1 inline either": [{ "cold1": 34959, "cold100": 286.25, "hot": 10.024945259094238 }],
+    "show 1 inline point,pair": [{ "cold1": 19708, "cold100": 210.84, "hot": 44.30723190307617 }],
+    "evaluate 20 bound number,bigint": [
+      { "cold1": 41292, "cold100": 1533.33, "hot": 25.46215057373047 }
+    ],
+    "find 20 dict string,pair": [{ "cold1": 35083, "cold100": 1484.16, "hot": 58.38727951049805 }],
+    "evaluate 20 inline fround,vec": [
+      { "cold1": 42041, "cold100": 1497.5, "hot": 55.91519546508789 }
+    ],
+    "evaluate 20 dict max,fround": [
+      { "cold1": 52000, "cold100": 1796.25, "hot": 64.31150436401367 }
+    ],
+    "find 20 inline date,point": [{ "cold1": 33500, "cold100": 1356.67, "hot": 25.5921688079834 }],
+    "lift2 1 bound array": [{ "cold1": 59375, "cold100": 471.67, "hot": 116.00875854492188 }],
+    "sort 20 dict pair,date": [{ "cold1": 52208, "cold100": 7020.83, "hot": 1357.343017578125 }],
+    "eqSet 20 inline number,point": [
+      { "cold1": 75583, "cold100": 6990.42, "hot": 1124.35400390625 }
+    ],
+    "find 20 dict boolean,number": [
+      { "cold1": 30584, "cold100": 336.25, "hot": 36.770423889160156 }
+    ],
+    "sort 20 inline number,pair": [{ "cold1": 37041, "cold100": 3906.25, "hot": 1009.46044921875 }],
+    "sort 20 bound bigint,user": [
+      { "cold1": 47292, "cold100": 6123.75, "hot": 1084.1395263671875 }
+    ],
+    "find 20 inline bigint,pair": [{ "cold1": 27791, "cold100": 939.17, "hot": 41.57908630371094 }],
+    "show 1 dict number,user": [{ "cold1": 32666, "cold100": 293.75, "hot": 57.975608825683594 }],
+    "eqSet 20 inline user": [{ "cold1": 74792, "cold100": 7284.58, "hot": 638.9033203125 }],
+    "find 20 dict number,pair": [{ "cold1": 34750, "cold100": 1394.59, "hot": 282.61058044433594 }],
+    "eqSet 20 bound point": [{ "cold1": 83042, "cold100": 8308.75, "hot": 688.8542175292969 }],
+    "show 1 bound string,boolean": [{ "cold1": 32792, "cold100": 287.5, "hot": 66.51703643798828 }],
+    "sort 20 dict number,date": [{ "cold1": 46375, "cold100": 5918.34, "hot": 1267.6289672851562 }],
+    "evaluate 20 inline fround,mod7": [
+      { "cold1": 51459, "cold100": 1971.66, "hot": 57.48573684692383 }
+    ],
+    "find 20 dict string": [{ "cold1": 34042, "cold100": 1463.75, "hot": 60.139495849609375 }],
+    "evaluate 20 dict vec,bit": [{ "cold1": 61500, "cold100": 5127.5, "hot": 125.29118347167969 }],
+    "evaluate 20 bound mod7,bit": [
+      { "cold1": 103667, "cold100": 1472.92, "hot": 169.71460723876953 }
+    ],
+    "find 20 bound string,number": [
+      { "cold1": 32833, "cold100": 1415.83, "hot": 60.98636245727539 }
+    ],
+    "find 20 inline string": [{ "cold1": 27209, "cold100": 932.08, "hot": 60.99430847167969 }],
+    "sort 20 inline string,user": [
+      { "cold1": 40333, "cold100": 4384.59, "hot": 1395.9197998046875 }
+    ],
+    "sort 20 bound number,pair": [
+      { "cold1": 43500, "cold100": 5370.42, "hot": 1182.7342529296875 }
+    ],
+    "lift2 1 inline box,either": [{ "cold1": 26000, "cold100": 230, "hot": 8.996566772460938 }],
+    "evaluate 20 dict max,mod7": [{ "cold1": 54750, "cold100": 1758.34, "hot": 22.03071117401123 }],
+    "evaluate 20 bound bigint,mod7": [
+      { "cold1": 47041, "cold100": 1616.67, "hot": 212.506591796875 }
+    ],
+    "show 1 inline date,point": [{ "cold1": 23750, "cold100": 204.58, "hot": 26.86142921447754 }],
+    "find 20 dict boolean,bigint": [
+      { "cold1": 42334, "cold100": 351.67, "hot": 8.232752323150635 }
+    ],
+    "evaluate 20 inline max,min": [
+      { "cold1": 37792, "cold100": 745.83, "hot": 22.591432571411133 }
+    ],
+    "find 20 inline string,bigint": [
+      { "cold1": 31042, "cold100": 981.67, "hot": 62.07990646362305 }
+    ],
+    "find 20 bound boolean,user": [{ "cold1": 31583, "cold100": 304.58, "hot": 7.962902545928955 }],
+    "evaluate 20 bound mod7,min": [
+      { "cold1": 42708, "cold100": 1835.83, "hot": 174.5106430053711 }
+    ],
+    "eqSet 20 inline point,string": [
+      { "cold1": 73917, "cold100": 5856.66, "hot": 766.6511535644531 }
+    ],
+    "find 20 inline point,user": [{ "cold1": 33208, "cold100": 985.42, "hot": 23.94215202331543 }],
+    "evaluate 20 inline max,number": [
+      { "cold1": 38291, "cold100": 777.92, "hot": 22.723913192749023 }
+    ],
+    "eqSet 20 inline user,date": [{ "cold1": 68375, "cold100": 5427.5, "hot": 817.1259765625 }],
+    "find 20 dict pair,point": [{ "cold1": 37917, "cold100": 1493.33, "hot": 33.856868743896484 }],
+    "sort 20 bound number,point": [{ "cold1": 48167, "cold100": 5897.92, "hot": 1248.10791015625 }],
+    "evaluate 20 dict bit,mod7": [{ "cold1": 39583, "cold100": 1435.41, "hot": 21.76968288421631 }],
+    "eqSet 20 bound string": [{ "cold1": 80000, "cold100": 7161.67, "hot": 1513.4072265625 }],
+    "find 20 bound string,pair": [{ "cold1": 33708, "cold100": 12777.5, "hot": 68.10474395751953 }],
+    "lift2 1 dict option,either": [{ "cold1": 41458, "cold100": 376.67, "hot": 62.34455108642578 }],
+    "find 20 inline pair,point": [
+      { "cold1": 32417, "cold100": 1065.41, "hot": 33.070960998535156 }
+    ],
+    "sort 20 bound point,number": [{ "cold1": 45166, "cold100": 5635.83, "hot": 1180.2978515625 }],
+    "evaluate 20 bound min,number": [
+      { "cold1": 48209, "cold100": 1772.5, "hot": 22.61193561553955 }
+    ],
+    "sort 20 inline boolean,string": [
+      { "cold1": 35917, "cold100": 4049.59, "hot": 1706.787109375 }
+    ],
+    "show 1 bound bigint": [{ "cold1": 24916, "cold100": 194.59, "hot": 45.654296875 }],
+    "lift2 1 bound either,option": [
+      { "cold1": 44333, "cold100": 438.33, "hot": 10.494311332702637 }
+    ],
+    "eqSet 20 inline bigint,number": [
+      { "cold1": 69083, "cold100": 7281.25, "hot": 1884.1400146484375 }
+    ],
+    "find 20 dict string,user": [{ "cold1": 33541, "cold100": 1351.25, "hot": 62.05527114868164 }],
+    "show 1 inline bigint,number": [{ "cold1": 20250, "cold100": 170, "hot": 41.37078857421875 }],
+    "sort 20 inline date,string": [
+      { "cold1": 44417, "cold100": 5856.66, "hot": 868.1844482421875 }
+    ],
+    "find 20 inline bigint,boolean": [
+      { "cold1": 27125, "cold100": 930.83, "hot": 43.89889907836914 }
+    ],
+    "eqSet 20 inline pair": [{ "cold1": 70291, "cold100": 6932.08, "hot": 736.2543334960938 }],
+    "show 1 bound point,string": [{ "cold1": 26167, "cold100": 296.67, "hot": 40.85190963745117 }],
+    "eqSet 20 inline string": [{ "cold1": 70708, "cold100": 6777.92, "hot": 819.7962341308594 }],
+    "show 1 dict point,boolean": [{ "cold1": 24041, "cold100": 226.25, "hot": 46.29771041870117 }],
+    "sort 20 dict pair": [{ "cold1": 47708, "cold100": 6567.08, "hot": 1123.5885620117188 }],
+    "eqSet 20 inline user,boolean": [
+      { "cold1": 67917, "cold100": 6165.42, "hot": 754.5026245117188 }
+    ],
+    "sort 20 inline pair,date": [{ "cold1": 38208, "cold100": 4683.34, "hot": 953.2470703125 }],
+    "find 20 bound number,pair": [{ "cold1": 34625, "cold100": 1392.5, "hot": 46.21251678466797 }],
+    "eqSet 20 dict number": [{ "cold1": 74875, "cold100": 9468.75, "hot": 1042.1218872070312 }],
+    "evaluate 20 dict min,fround": [
+      { "cold1": 43167, "cold100": 1598.75, "hot": 79.91409301757812 }
+    ],
+    "find 20 inline point,number": [
+      { "cold1": 30041, "cold100": 947.91, "hot": 21.674354553222656 }
+    ],
+    "sort 20 inline boolean,point": [
+      { "cold1": 36042, "cold100": 3961.25, "hot": 1769.6787109375 }
+    ],
+    "sort 20 dict bigint,string": [
+      { "cold1": 45666, "cold100": 5789.17, "hot": 1582.463623046875 }
+    ],
+    "evaluate 20 inline mod7,vec": [
+      { "cold1": 29625, "cold100": 666.67, "hot": 167.72016143798828 }
+    ],
+    "sort 20 inline point,user": [
+      { "cold1": 38542, "cold100": 4128.75, "hot": 1144.3634033203125 }
+    ],
+    "evaluate 20 bound mod7": [{ "cold1": 38458, "cold100": 1407.5, "hot": 181.38694763183594 }],
+    "show 1 inline pair,string": [{ "cold1": 19542, "cold100": 172.91, "hot": 38.581214904785156 }],
+    "evaluate 20 inline bigint": [{ "cold1": 35041, "cold100": 1071.66, "hot": 231.7517547607422 }],
+    "evaluate 20 inline vec,mod7": [
+      { "cold1": 58333, "cold100": 4469.58, "hot": 142.2405242919922 }
+    ],
+    "find 20 dict pair,bigint": [{ "cold1": 40792, "cold100": 1526.67, "hot": 31.663734436035156 }],
+    "find 20 bound number": [{ "cold1": 31875, "cold100": 1352.91, "hot": 48.67013168334961 }],
+    "sort 20 dict number,user": [{ "cold1": 43542, "cold100": 5588.33, "hot": 1224.1618041992188 }],
+    "lift2 1 dict array,either": [{ "cold1": 45208, "cold100": 451.67, "hot": 120.99298095703125 }],
+    "evaluate 20 inline bigint,min": [
+      { "cold1": 33625, "cold100": 932.92, "hot": 176.47933959960938 }
+    ],
+    "evaluate 20 dict bit,vec": [{ "cold1": 35958, "cold100": 1394.59, "hot": 22.676307678222656 }],
+    "show 1 inline user,number": [{ "cold1": 19750, "cold100": 157.08, "hot": 14.844695091247559 }],
+    "evaluate 20 dict bit,bigint": [
+      { "cold1": 37917, "cold100": 1352.09, "hot": 21.661917686462402 }
+    ],
+    "evaluate 20 dict bit,max": [{ "cold1": 40833, "cold100": 1395, "hot": 19.801219940185547 }],
+    "show 1 inline point,date": [{ "cold1": 21916, "cold100": 228.34, "hot": 42.1174373626709 }],
+    "evaluate 20 dict vec,number": [
+      { "cold1": 60416, "cold100": 5093.75, "hot": 129.72863006591797 }
+    ],
+    "eqSet 20 bound number,user": [
+      { "cold1": 78125, "cold100": 6883.75, "hot": 1035.4537963867188 }
+    ],
+    "show 1 dict pair,bigint": [{ "cold1": 24500, "cold100": 207.5, "hot": 31.875770568847656 }],
+    "evaluate 20 bound number,mod7": [
+      { "cold1": 39458, "cold100": 1556.67, "hot": 26.449283599853516 }
+    ],
+    "show 1 dict user,point": [{ "cold1": 23625, "cold100": 192.92, "hot": 16.278306007385254 }],
+    "evaluate 20 dict bit,number": [
+      { "cold1": 35000, "cold100": 1367.5, "hot": 25.06621551513672 }
+    ],
+    "sort 20 inline bigint": [{ "cold1": 38167, "cold100": 4169.58, "hot": 1097.1298217773438 }],
+    "evaluate 20 inline bigint,number": [
+      { "cold1": 30417, "cold100": 831.66, "hot": 231.33087158203125 }
+    ],
+    "show 1 inline string,user": [{ "cold1": 26292, "cold100": 215.83, "hot": 74.78761672973633 }],
+    "eqSet 20 dict pair,number": [{ "cold1": 83250, "cold100": 7150, "hot": 1074.9867553710938 }],
+    "find 20 bound number,user": [{ "cold1": 37792, "cold100": 1495.83, "hot": 53.19913101196289 }],
+    "evaluate 20 inline min,number": [
+      { "cold1": 39542, "cold100": 770, "hot": 23.091793060302734 }
+    ],
+    "find 20 dict boolean,pair": [{ "cold1": 31875, "cold100": 349.16, "hot": 8.142570495605469 }],
+    "show 1 bound bigint,number": [{ "cold1": 23875, "cold100": 208.33, "hot": 45.98967361450195 }],
+    "evaluate 20 bound bigint": [{ "cold1": 49042, "cold100": 1760.83, "hot": 425.130126953125 }],
+    "eqSet 20 dict string,date": [
+      { "cold1": 72833, "cold100": 6117.92, "hot": 1136.5992431640625 }
+    ],
+    "sort 20 dict boolean,pair": [{ "cold1": 49375, "cold100": 6213.75, "hot": 1886.7392578125 }],
+    "sort 20 dict user,bigint": [{ "cold1": 53500, "cold100": 6652.5, "hot": 1277.1682739257812 }],
+    "sort 20 dict point,user": [{ "cold1": 48083, "cold100": 6435, "hot": 1232.1878662109375 }],
+    "find 20 inline string,point": [
+      { "cold1": 27541, "cold100": 971.67, "hot": 63.56159973144531 }
+    ],
+    "sort 20 dict boolean,bigint": [{ "cold1": 45792, "cold100": 6070, "hot": 1804.2042236328125 }],
+    "find 20 bound pair": [{ "cold1": 36083, "cold100": 1490.84, "hot": 33.24667549133301 }],
+    "eqSet 20 inline bigint,user": [
+      { "cold1": 85792, "cold100": 8118.75, "hot": 1948.491455078125 }
+    ],
+    "sort 20 bound string": [{ "cold1": 48333, "cold100": 6280, "hot": 1352.813720703125 }],
+    "show 1 inline user,date": [{ "cold1": 18333, "cold100": 142.92, "hot": 18.268266677856445 }],
+    "evaluate 20 dict number,vec": [
+      { "cold1": 42500, "cold100": 1602.08, "hot": 41.8111457824707 }
+    ],
+    "evaluate 20 inline bit,fround": [
+      { "cold1": 27417, "cold100": 578.75, "hot": 23.294687271118164 }
+    ],
+    "eqSet 20 bound boolean,point": [
+      { "cold1": 67959, "cold100": 1486.25, "hot": 250.5505828857422 }
+    ],
+    "find 20 inline point,date": [{ "cold1": 31791, "cold100": 955, "hot": 25.500972747802734 }],
+    "evaluate 20 inline bigint,max": [
+      { "cold1": 35416, "cold100": 869.16, "hot": 318.2945251464844 }
+    ],
+    "sort 20 inline number,user": [
+      { "cold1": 42542, "cold100": 3774.59, "hot": 1392.5704956054688 }
+    ],
+    "eqSet 20 inline date,boolean": [
+      { "cold1": 77917, "cold100": 8034.59, "hot": 840.5062255859375 }
+    ],
+    "eqSet 20 dict pair,bigint": [{ "cold1": 80125, "cold100": 7372.09, "hot": 1208.989501953125 }],
+    "show 1 dict boolean,pair": [{ "cold1": 26792, "cold100": 241.25, "hot": 36.173980712890625 }],
+    "sort 20 dict boolean": [{ "cold1": 45292, "cold100": 6143.33, "hot": 2183.65478515625 }],
+    "sort 20 inline bigint,date": [
+      { "cold1": 38583, "cold100": 4027.5, "hot": 1651.0416870117188 }
+    ],
+    "eqSet 20 inline string,user": [
+      { "cold1": 69958, "cold100": 6382.5, "hot": 1086.9496765136719 }
+    ],
+    "sort 20 bound point,date": [{ "cold1": 43542, "cold100": 6206.25, "hot": 1596.2142944335938 }],
+    "show 1 inline number,pair": [{ "cold1": 28083, "cold100": 249.58, "hot": 61.67030334472656 }],
+    "eqSet 20 bound pair,boolean": [
+      { "cold1": 87000, "cold100": 6837.92, "hot": 1048.5305786132812 }
+    ],
+    "find 20 dict number": [{ "cold1": 34416, "cold100": 1419.17, "hot": 84.96427536010742 }],
+    "show 1 dict number,pair": [{ "cold1": 103125, "cold100": 300.83, "hot": 66.8207778930664 }],
+    "find 20 bound point,date": [{ "cold1": 35625, "cold100": 1377.5, "hot": 21.859009742736816 }],
+    "evaluate 20 bound number,vec": [
+      { "cold1": 39000, "cold100": 1494.58, "hot": 29.84650993347168 }
+    ],
+    "sort 20 bound user,string": [
+      { "cold1": 49666, "cold100": 6553.33, "hot": 1287.6663208007812 }
+    ],
+    "find 20 dict date,user": [{ "cold1": 38875, "cold100": 1822.08, "hot": 24.894237518310547 }],
+    "evaluate 20 dict bit,fround": [
+      { "cold1": 37875, "cold100": 1384.17, "hot": 22.257010459899902 }
+    ],
+    "find 20 dict bigint,point": [
+      { "cold1": 33541, "cold100": 1294.16, "hot": 40.967464447021484 }
+    ],
+    "evaluate 20 bound vec,fround": [
+      { "cold1": 69875, "cold100": 5524.16, "hot": 260.2745666503906 }
+    ],
+    "evaluate 20 dict bit,min": [{ "cold1": 36458, "cold100": 1352.09, "hot": 18.641035079956055 }],
+    "show 1 inline string,boolean": [
+      { "cold1": 28209, "cold100": 249.17, "hot": 75.1021728515625 }
+    ],
+    "sort 20 dict bigint,point": [
+      { "cold1": 45750, "cold100": 5951.67, "hot": 1611.2009887695312 }
+    ],
+    "eqSet 20 dict number,date": [{ "cold1": 71209, "cold100": 6432.91, "hot": 1453.755615234375 }],
+    "show 1 dict bigint,pair": [{ "cold1": 24542, "cold100": 212.5, "hot": 52.19459533691406 }],
+    "sort 20 inline point,date": [{ "cold1": 39833, "cold100": 4136.25, "hot": 903.717041015625 }],
+    "eqSet 20 dict number,boolean": [
+      { "cold1": 79666, "cold100": 8418.75, "hot": 1641.5914306640625 }
+    ],
+    "sort 20 inline pair,number": [
+      { "cold1": 42292, "cold100": 5266.25, "hot": 1463.9307861328125 }
+    ],
+    "show 1 dict boolean,number": [{ "cold1": 24625, "cold100": 228.75, "hot": 30.37794303894043 }],
+    "eqSet 20 bound point,pair": [
+      { "cold1": 80125, "cold100": 7307.92, "hot": 1123.4690246582031 }
+    ],
+    "find 20 dict user,date": [{ "cold1": 38458, "cold100": 1588.75, "hot": 63.73914337158203 }],
+    "find 20 inline point,string": [
+      { "cold1": 32708, "cold100": 965.42, "hot": 23.142019271850586 }
+    ],
+    "find 20 bound string,point": [
+      { "cold1": 33375, "cold100": 1388.34, "hot": 63.365299224853516 }
+    ],
+    "eqSet 20 dict user": [{ "cold1": 84583, "cold100": 8307.08, "hot": 831.9117431640625 }],
+    "evaluate 20 inline number,max": [
+      { "cold1": 29125, "cold100": 693.34, "hot": 40.174644470214844 }
+    ],
+    "show 1 dict boolean,string": [{ "cold1": 22750, "cold100": 224.58, "hot": 20.3707218170166 }],
+    "sort 20 bound point,string": [{ "cold1": 58833, "cold100": 6611.25, "hot": 1199.8037109375 }],
+    "sort 20 bound pair,bigint": [{ "cold1": 51750, "cold100": 7073.33, "hot": 985.9796752929688 }],
+    "sort 20 inline string,bigint": [
+      { "cold1": 39125, "cold100": 4356.25, "hot": 1494.7408447265625 }
+    ],
+    "show 1 bound string": [{ "cold1": 34458, "cold100": 297.5, "hot": 95.35137939453125 }],
+    "sort 20 inline pair,user": [{ "cold1": 42292, "cold100": 5007.5, "hot": 1270.0424194335938 }],
+    "sort 20 inline user,string": [
+      { "cold1": 40500, "cold100": 5413.75, "hot": 1860.638916015625 }
+    ],
+    "sort 20 bound point,boolean": [
+      { "cold1": 49291, "cold100": 6234.58, "hot": 1124.9059448242188 }
+    ],
+    "evaluate 20 dict vec,fround": [
+      { "cold1": 69958, "cold100": 5583.75, "hot": 128.0838623046875 }
+    ],
+    "evaluate 20 bound mod7,vec": [
+      { "cold1": 41041, "cold100": 1541.25, "hot": 185.52081298828125 }
+    ],
+    "eqSet 20 bound point,date": [{ "cold1": 81958, "cold100": 6923.75, "hot": 986.811279296875 }],
+    "eqSet 20 inline pair,number": [
+      { "cold1": 80291, "cold100": 6427.5, "hot": 841.5933837890625 }
+    ],
+    "find 20 inline number,string": [
+      { "cold1": 29958, "cold100": 904.58, "hot": 88.95333862304688 }
+    ],
+    "evaluate 20 dict fround,vec": [
+      { "cold1": 50958, "cold100": 2336.25, "hot": 76.87775039672852 }
+    ],
+    "show 1 bound boolean,string": [
+      { "cold1": 26041, "cold100": 246.67, "hot": 44.95843315124512 }
+    ],
+    "evaluate 20 bound number,min": [
+      { "cold1": 40791, "cold100": 1667.5, "hot": 29.549837112426758 }
+    ],
+    "eqSet 20 bound bigint,pair": [
+      { "cold1": 78917, "cold100": 7463.33, "hot": 2124.104736328125 }
+    ],
+    "show 1 dict number,point": [{ "cold1": 31625, "cold100": 287.08, "hot": 72.95719909667969 }],
+    "find 20 bound pair,date": [{ "cold1": 45667, "cold100": 1620, "hot": 33.63204002380371 }],
+    "find 20 bound user": [{ "cold1": 36208, "cold100": 1639.58, "hot": 63.62263488769531 }],
+    "evaluate 20 dict number,min": [
+      { "cold1": 40125, "cold100": 1600.42, "hot": 34.51975059509277 }
+    ],
+    "show 1 bound point,bigint": [{ "cold1": 24333, "cold100": 250.41, "hot": 61.8502311706543 }],
+    "show 1 bound pair,boolean": [{ "cold1": 24333, "cold100": 208.75, "hot": 52.99266242980957 }],
+    "eqSet 20 dict bigint,string": [
+      { "cold1": 80459, "cold100": 15325.83, "hot": 2636.881591796875 }
+    ],
+    "evaluate 20 dict bigint,vec": [
+      { "cold1": 50041, "cold100": 1776.25, "hot": 265.20664978027344 }
+    ],
+    "show 1 dict pair,string": [{ "cold1": 27166, "cold100": 251.67, "hot": 46.21720314025879 }],
+    "lift2 1 inline option,array": [
+      { "cold1": 26333, "cold100": 182.09, "hot": 4.770050287246704 }
+    ],
+    "sort 20 dict user,point": [{ "cold1": 50667, "cold100": 6532.08, "hot": 1348.553955078125 }],
+    "show 1 dict point": [{ "cold1": 26166, "cold100": 249.58, "hot": 73.4175033569336 }],
+    "sort 20 bound date,user": [{ "cold1": 59833, "cold100": 8877.5, "hot": 1157.8877563476562 }],
+    "sort 20 bound user,date": [{ "cold1": 47709, "cold100": 6895, "hot": 1458.3536987304688 }],
+    "sort 20 dict number,boolean": [
+      { "cold1": 47791, "cold100": 6037.5, "hot": 1712.3972778320312 }
+    ],
+    "eqSet 20 bound bigint,point": [
+      { "cold1": 81875, "cold100": 7132.92, "hot": 1883.79931640625 }
+    ],
+    "find 20 dict bigint,date": [{ "cold1": 35458, "cold100": 1427.5, "hot": 41.818777084350586 }],
+    "sort 20 inline boolean": [{ "cold1": 38958, "cold100": 4399.58, "hot": 1910.8480224609375 }],
+    "evaluate 20 inline mod7,bit": [
+      { "cold1": 29333, "cold100": 664.58, "hot": 183.66178131103516 }
+    ],
+    "evaluate 20 bound bigint,fround": [
+      { "cold1": 45708, "cold100": 1684.59, "hot": 371.4421691894531 }
+    ],
+    "eqSet 20 bound boolean,bigint": [
+      { "cold1": 66458, "cold100": 1577.08, "hot": 175.81621551513672 }
+    ],
+    "sort 20 inline boolean,bigint": [
+      { "cold1": 37834, "cold100": 4496.25, "hot": 1536.773681640625 }
+    ],
+    "evaluate 20 inline bigint,fround": [
+      { "cold1": 34792, "cold100": 883.34, "hot": 391.67150115966797 }
+    ],
+    "show 1 dict boolean,bigint": [
+      { "cold1": 24875, "cold100": 236.25, "hot": 30.506053924560547 }
+    ],
+    "evaluate 20 inline vec": [{ "cold1": 59125, "cold100": 4629.16, "hot": 259.3650817871094 }],
+    "sort 20 bound bigint,string": [
+      { "cold1": 47000, "cold100": 6223.33, "hot": 1567.9219360351562 }
+    ],
+    "find 20 dict point,date": [{ "cold1": 35541, "cold100": 1368.34, "hot": 22.2717924118042 }],
+    "show 1 bound point,boolean": [{ "cold1": 25333, "cold100": 273.75, "hot": 67.84454727172852 }],
+    "eqSet 20 inline number,boolean": [
+      { "cold1": 73417, "cold100": 7155.83, "hot": 1193.3670043945312 }
+    ],
+    "find 20 bound bigint": [{ "cold1": 34666, "cold100": 1476.67, "hot": 43.82054138183594 }],
+    "eqSet 20 inline string,pair": [
+      { "cold1": 73542, "cold100": 6587.09, "hot": 1058.2072143554688 }
+    ],
+    "sort 20 inline date,user": [{ "cold1": 47416, "cold100": 6950.42, "hot": 1362.810791015625 }],
+    "show 1 inline bigint,boolean": [
+      { "cold1": 19083, "cold100": 160.42, "hot": 51.6428165435791 }
+    ],
+    "sort 20 inline number,bigint": [{ "cold1": 37791, "cold100": 4122.92, "hot": 1422.716796875 }],
+    "evaluate 20 dict bigint,bit": [
+      { "cold1": 46958, "cold100": 1890.83, "hot": 343.0767059326172 }
+    ],
+    "find 20 inline pair,date": [{ "cold1": 33458, "cold100": 1105, "hot": 33.62933921813965 }],
+    "show 1 dict date,bigint": [{ "cold1": 29000, "cold100": 267.5, "hot": 37.81938552856445 }],
+    "sort 20 bound bigint": [{ "cold1": 46875, "cold100": 6924.58, "hot": 1566.4927368164062 }],
+    "eqSet 20 dict string,pair": [
+      { "cold1": 77083, "cold100": 6325.41, "hot": 1326.4058837890625 }
+    ],
+    "show 1 bound user,boolean": [{ "cold1": 23875, "cold100": 190.84, "hot": 23.65561294555664 }],
+    "sort 20 bound user,bigint": [
+      { "cold1": 52250, "cold100": 6549.58, "hot": 1127.9398803710938 }
+    ],
+    "show 1 bound date,string": [{ "cold1": 28500, "cold100": 235.42, "hot": 32.63918590545654 }],
+    "lift2 1 bound option,box": [{ "cold1": 42333, "cold100": 382.5, "hot": 5.398660898208618 }],
+    "eqSet 20 inline pair,boolean": [
+      { "cold1": 77458, "cold100": 6877.5, "hot": 905.4806823730469 }
+    ],
+    "show 1 inline date,user": [{ "cold1": 25833, "cold100": 207.5, "hot": 33.92934799194336 }],
+    "sort 20 bound bigint,date": [
+      { "cold1": 45833, "cold100": 7033.75, "hot": 1583.6639404296875 }
+    ],
+    "sort 20 dict pair,user": [{ "cold1": 49416, "cold100": 6944.17, "hot": 1844.5535888671875 }],
+    "find 20 bound user,point": [{ "cold1": 33917, "cold100": 1492.5, "hot": 63.89840316772461 }],
+    "eqSet 20 bound date,boolean": [
+      { "cold1": 81250, "cold100": 7205.42, "hot": 893.8064575195312 }
+    ],
+    "eqSet 20 inline date": [{ "cold1": 78333, "cold100": 7506.25, "hot": 839.8462829589844 }],
+    "sort 20 bound bigint,number": [
+      { "cold1": 48125, "cold100": 5926.25, "hot": 1205.230712890625 }
+    ],
+    "evaluate 20 dict vec,bigint": [
+      { "cold1": 63333, "cold100": 5244.16, "hot": 251.54559326171875 }
+    ],
+    "find 20 inline date": [{ "cold1": 34167, "cold100": 1281.25, "hot": 25.51889419555664 }],
+    "find 20 inline bigint,string": [
+      { "cold1": 29375, "cold100": 911.25, "hot": 45.39918899536133 }
+    ],
+    "show 1 inline point,string": [{ "cold1": 21208, "cold100": 222.09, "hot": 81.09918975830078 }],
+    "evaluate 20 bound number": [{ "cold1": 42250, "cold100": 1651.67, "hot": 31.975427627563477 }],
+    "eqSet 20 inline point,user": [
+      { "cold1": 77333, "cold100": 6076.66, "hot": 1225.163818359375 }
+    ],
+    "evaluate 20 inline vec,bit": [{ "cold1": 60000, "cold100": 4704.17, "hot": 362.158447265625 }],
+    "eqSet 20 inline boolean,string": [
+      { "cold1": 62083, "cold100": 1173.75, "hot": 150.1315460205078 }
+    ],
+    "find 20 dict number,boolean": [
+      { "cold1": 32750, "cold100": 1306.25, "hot": 318.0853576660156 }
+    ],
+    "evaluate 20 dict bit": [{ "cold1": 41042, "cold100": 1392.08, "hot": 20.047664642333984 }],
+    "show 1 inline boolean,pair": [{ "cold1": 20375, "cold100": 211.67, "hot": 31.5266056060791 }],
+    "show 1 dict string,bigint": [{ "cold1": 28958, "cold100": 262.92, "hot": 73.3489990234375 }],
+    "eqSet 20 bound bigint,number": [
+      { "cold1": 75167, "cold100": 7944.16, "hot": 2056.2591552734375 }
+    ],
+    "sort 20 inline user,date": [{ "cold1": 41292, "cold100": 4560.84, "hot": 1289.3905639648438 }],
+    "eqSet 20 dict point,user": [{ "cold1": 80583, "cold100": 6780.83, "hot": 945.3099365234375 }],
+    "show 1 dict user,pair": [{ "cold1": 23542, "cold100": 192.5, "hot": 19.039273262023926 }],
+    "eqSet 20 bound date,user": [{ "cold1": 77583, "cold100": 6731.67, "hot": 764.0024719238281 }],
+    "eqSet 20 inline number,date": [
+      { "cold1": 71125, "cold100": 6972.09, "hot": 1142.0059204101562 }
+    ],
+    "lift2 1 inline option": [{ "cold1": 28625, "cold100": 181.67, "hot": 4.934648752212524 }],
+    "evaluate 20 bound bigint,max": [
+      { "cold1": 50959, "cold100": 1754.58, "hot": 246.9059600830078 }
+    ],
+    "evaluate 20 inline min": [{ "cold1": 37417, "cold100": 767.09, "hot": 21.89199161529541 }],
+    "evaluate 20 bound mod7,fround": [
+      { "cold1": 40250, "cold100": 1451.25, "hot": 170.40538787841797 }
+    ],
+    "sort 20 inline number,string": [
+      { "cold1": 38250, "cold100": 3786.25, "hot": 961.8860473632812 }
+    ],
+    "sort 20 bound user,boolean": [
+      { "cold1": 63000, "cold100": 18489.17, "hot": 975.7766723632812 }
+    ],
+    "sort 20 bound string,number": [{ "cold1": 47459, "cold100": 6049.17, "hot": 1356.201171875 }],
+    "lift2 1 dict option,array": [{ "cold1": 40625, "cold100": 336.25, "hot": 44.803619384765625 }],
+    "show 1 bound date,point": [{ "cold1": 43375, "cold100": 303.33, "hot": 24.643817901611328 }],
+    "eqSet 20 inline number": [{ "cold1": 74500, "cold100": 6780, "hot": 1046.5342407226562 }],
+    "evaluate 20 dict vec,min": [{ "cold1": 69333, "cold100": 5710.84, "hot": 121.09851837158203 }],
+    "sort 20 bound user": [{ "cold1": 49541, "cold100": 6760, "hot": 911.6897583007812 }],
+    "eqSet 20 dict user,bigint": [{ "cold1": 88416, "cold100": 6756.67, "hot": 888.4607543945312 }],
+    "evaluate 20 inline number,vec": [
+      { "cold1": 26208, "cold100": 668.75, "hot": 25.973796844482422 }
+    ],
+    "show 1 bound bigint,pair": [{ "cold1": 23167, "cold100": 195.42, "hot": 40.47028350830078 }],
+    "evaluate 20 inline mod7,fround": [
+      { "cold1": 30166, "cold100": 683.75, "hot": 165.65322875976562 }
+    ],
+    "eqSet 20 inline pair,point": [
+      { "cold1": 79208, "cold100": 7187.08, "hot": 663.1011962890625 }
+    ],
+    "eqSet 20 inline date,string": [
+      { "cold1": 76083, "cold100": 7880.41, "hot": 627.8915405273438 }
+    ],
+    "lift2 1 inline box,array": [{ "cold1": 26500, "cold100": 237.5, "hot": 7.699191570281982 }],
+    "find 20 bound pair,string": [{ "cold1": 37875, "cold100": 1513.33, "hot": 32.69600868225098 }],
+    "show 1 bound pair": [{ "cold1": 23542, "cold100": 205.83, "hot": 34.425336837768555 }],
+    "eqSet 20 bound string,bigint": [
+      { "cold1": 79000, "cold100": 7931.25, "hot": 783.6062316894531 }
+    ],
+    "show 1 inline number,string": [
+      { "cold1": 41250, "cold100": 248.75, "hot": 64.97748565673828 }
+    ],
+    "eqSet 20 inline boolean,date": [
+      { "cold1": 57708, "cold100": 923.75, "hot": 151.1357650756836 }
+    ],
+    "find 20 bound boolean,pair": [{ "cold1": 32834, "cold100": 372.08, "hot": 7.821401119232178 }],
+    "evaluate 20 dict max,vec": [{ "cold1": 51875, "cold100": 1784.17, "hot": 66.81410598754883 }],
+    "sort 20 dict string,user": [{ "cold1": 48125, "cold100": 6179.17, "hot": 1573.5321044921875 }],
+    "show 1 bound user,date": [{ "cold1": 23417, "cold100": 195.84, "hot": 17.04263687133789 }],
+    "find 20 dict pair,string": [{ "cold1": 37584, "cold100": 1652.91, "hot": 33.43113136291504 }],
+    "find 20 dict user": [{ "cold1": 36000, "cold100": 1660.83, "hot": 64.5284652709961 }],
+    "find 20 inline point,boolean": [
+      { "cold1": 31875, "cold100": 965.83, "hot": 23.18080234527588 }
+    ],
+    "find 20 bound boolean,bigint": [
+      { "cold1": 46250, "cold100": 388.75, "hot": 8.617003917694092 }
+    ],
+    "eqSet 20 inline string,bigint": [
+      { "cold1": 67083, "cold100": 6555.42, "hot": 719.3272705078125 }
+    ],
+    "show 1 bound pair,user": [{ "cold1": 23875, "cold100": 207.91, "hot": 33.358177185058594 }],
+    "sort 20 dict pair,boolean": [{ "cold1": 52542, "cold100": 6924.17, "hot": 1324.066162109375 }],
+    "show 1 bound user,point": [{ "cold1": 24666, "cold100": 185, "hot": 15.724778175354004 }],
+    "sort 20 bound point,pair": [{ "cold1": 48667, "cold100": 6427.91, "hot": 945.355712890625 }],
+    "lift2 1 dict either,array": [{ "cold1": 46167, "cold100": 482.08, "hot": 55.33012008666992 }],
+    "sort 20 bound number,bigint": [
+      { "cold1": 47958, "cold100": 6023.33, "hot": 1039.1210327148438 }
+    ],
+    "sort 20 inline bigint,number": [
+      { "cold1": 38542, "cold100": 3949.16, "hot": 927.8640747070312 }
+    ],
+    "evaluate 20 bound mod7,number": [
+      { "cold1": 40042, "cold100": 1529.17, "hot": 170.1949462890625 }
+    ],
+    "eqSet 20 inline point,pair": [
+      { "cold1": 75292, "cold100": 6204.58, "hot": 594.9757995605469 }
+    ],
+    "evaluate 20 dict bigint,max": [
+      { "cold1": 48916, "cold100": 1838.75, "hot": 176.11376190185547 }
+    ],
+    "sort 20 dict pair,string": [{ "cold1": 50042, "cold100": 7023.33, "hot": 1185.2213134765625 }],
+    "sort 20 dict bigint,date": [{ "cold1": 45750, "cold100": 5983.33, "hot": 1280.474365234375 }],
+    "eqSet 20 inline bigint,string": [
+      { "cold1": 101959, "cold100": 8411.66, "hot": 1798.8433837890625 }
+    ],
+    "find 20 bound point,bigint": [
+      { "cold1": 38083, "cold100": 1424.16, "hot": 21.239320755004883 }
+    ],
+    "eqSet 20 bound boolean,user": [
+      { "cold1": 68916, "cold100": 1572.92, "hot": 145.33615112304688 }
+    ],
+    "eqSet 20 bound bigint,date": [
+      { "cold1": 80292, "cold100": 7628.75, "hot": 1884.9080810546875 }
+    ],
+    "eqSet 20 dict date,user": [{ "cold1": 74875, "cold100": 6569.58, "hot": 896.2987060546875 }],
+    "sort 20 inline string,pair": [
+      { "cold1": 40750, "cold100": 4423.75, "hot": 1198.9364624023438 }
+    ],
+    "sort 20 dict pair,point": [{ "cold1": 45833, "cold100": 6830.41, "hot": 1230.9443359375 }],
+    "eqSet 20 dict date,number": [{ "cold1": 81917, "cold100": 7250, "hot": 891.6956787109375 }],
+    "eqSet 20 bound point,boolean": [
+      { "cold1": 74458, "cold100": 6577.92, "hot": 619.1393432617188 }
+    ],
+    "evaluate 20 bound bit,max": [
+      { "cold1": 40166, "cold100": 1378.75, "hot": 19.942720413208008 }
+    ],
+    "sort 20 bound date,bigint": [
+      { "cold1": 106667, "cold100": 8896.67, "hot": 873.8199462890625 }
+    ],
+    "evaluate 20 dict bigint,min": [
+      { "cold1": 47250, "cold100": 1926.25, "hot": 167.86892700195312 }
+    ],
+    "eqSet 20 bound string,date": [
+      { "cold1": 72042, "cold100": 6131.25, "hot": 689.5484924316406 }
+    ],
+    "evaluate 20 inline min,vec": [
+      { "cold1": 38959, "cold100": 790.42, "hot": 22.807558059692383 }
+    ],
+    "evaluate 20 bound bigint,number": [
+      { "cold1": 62292, "cold100": 1803.33, "hot": 167.9967269897461 }
+    ],
+    "eqSet 20 dict user,point": [{ "cold1": 78000, "cold100": 6667.5, "hot": 854.6015625 }],
+    "eqSet 20 bound user,point": [{ "cold1": 74208, "cold100": 6107.08, "hot": 644.0849304199219 }],
+    "evaluate 20 inline bigint,bit": [
+      { "cold1": 36208, "cold100": 1013.75, "hot": 182.4779510498047 }
+    ],
+    "sort 20 dict point,pair": [{ "cold1": 50041, "cold100": 6797.5, "hot": 1178.78466796875 }],
+    "sort 20 bound pair": [{ "cold1": 53084, "cold100": 7049.58, "hot": 943.7815551757812 }],
+    "eqSet 20 bound number,boolean": [
+      { "cold1": 80333, "cold100": 8798.33, "hot": 1072.5733642578125 }
+    ],
+    "sort 20 dict date,bigint": [{ "cold1": 55333, "cold100": 8162.5, "hot": 1173.039794921875 }],
+    "evaluate 20 dict min,bigint": [
+      { "cold1": 49000, "cold100": 1688.33, "hot": 77.62305068969727 }
+    ],
+    "eqSet 20 bound string,boolean": [
+      { "cold1": 72875, "cold100": 6162.09, "hot": 698.6096496582031 }
+    ],
+    "eqSet 20 bound number,bigint": [
+      { "cold1": 82458, "cold100": 9000.42, "hot": 1027.0792236328125 }
+    ],
+    "find 20 bound bigint,number": [
+      { "cold1": 35791, "cold100": 1392.5, "hot": 41.24394989013672 }
+    ],
+    "eqSet 20 inline number,string": [{ "cold1": 69625, "cold100": 6920.83, "hot": 1114.85546875 }],
+    "sort 20 bound user,pair": [{ "cold1": 47500, "cold100": 6637.09, "hot": 920.3872680664062 }],
+    "find 20 inline pair": [{ "cold1": 32417, "cold100": 1102.91, "hot": 33.23197364807129 }],
+    "evaluate 20 inline fround,bit": [
+      { "cold1": 40625, "cold100": 1244.16, "hot": 55.548824310302734 }
+    ],
+    "sort 20 inline user,number": [
+      { "cold1": 42875, "cold100": 4454.17, "hot": 827.4917602539062 }
+    ],
+    "sort 20 dict date,string": [{ "cold1": 53584, "cold100": 8263.33, "hot": 1171.8495483398438 }],
+    "sort 20 dict user,boolean": [
+      { "cold1": 47959, "cold100": 6591.25, "hot": 1157.3511962890625 }
+    ],
+    "sort 20 bound pair,number": [{ "cold1": 52125, "cold100": 6918.75, "hot": 933.1207275390625 }],
+    "find 20 bound user,string": [{ "cold1": 36167, "cold100": 1509.16, "hot": 61.54648208618164 }],
+    "find 20 inline pair,bigint": [
+      { "cold1": 32084, "cold100": 1101.66, "hot": 32.36142921447754 }
+    ],
+    "sort 20 dict bigint,number": [
+      { "cold1": 43875, "cold100": 5421.25, "hot": 1242.4113159179688 }
+    ],
+    "sort 20 inline point,pair": [{ "cold1": 40083, "cold100": 4043.75, "hot": 825.1317138671875 }],
+    "find 20 inline pair,boolean": [
+      { "cold1": 34834, "cold100": 1122.08, "hot": 32.51449394226074 }
+    ],
+    "sort 20 bound user,point": [{ "cold1": 42000, "cold100": 6063.33, "hot": 922.5311279296875 }],
+    "find 20 dict date,boolean": [{ "cold1": 40667, "cold100": 2007.5, "hot": 25.999069213867188 }],
+    "sort 20 bound point,bigint": [
+      { "cold1": 50833, "cold100": 6366.66, "hot": 897.9772338867188 }
+    ],
+    "find 20 dict date": [{ "cold1": 39584, "cold100": 1924.16, "hot": 24.04340171813965 }],
+    "sort 20 dict number,bigint": [
+      { "cold1": 43708, "cold100": 5442.08, "hot": 1149.5437622070312 }
+    ],
+    "sort 20 bound string,boolean": [
+      { "cold1": 42625, "cold100": 5497.91, "hot": 1153.1448364257812 }
+    ],
+    "evaluate 20 inline bigint,vec": [
+      { "cold1": 35875, "cold100": 885.42, "hot": 161.17414093017578 }
+    ],
+    "sort 20 inline point,bigint": [
+      { "cold1": 36250, "cold100": 4146.67, "hot": 796.9284057617188 }
+    ],
+    "find 20 dict pair,user": [{ "cold1": 37583, "cold100": 1494.59, "hot": 31.061094284057617 }],
+    "find 20 bound pair,bigint": [{ "cold1": 37750, "cold100": 1517.5, "hot": 30.764022827148438 }],
+    "find 20 inline date,string": [
+      { "cold1": 30708, "cold100": 1287.08, "hot": 23.43980598449707 }
+    ],
+    "sort 20 bound string,point": [
+      { "cold1": 44250, "cold100": 5622.08, "hot": 1164.8712158203125 }
+    ],
+    "sort 20 inline point,number": [
+      { "cold1": 36916, "cold100": 4261.25, "hot": 823.8677978515625 }
+    ],
+    "evaluate 20 dict vec": [{ "cold1": 60708, "cold100": 5096.66, "hot": 116.81430053710938 }],
+    "evaluate 20 bound vec,bit": [{ "cold1": 64708, "cold100": 4808.34, "hot": 111.0223159790039 }],
+    "sort 20 inline pair": [{ "cold1": 39959, "cold100": 4642.92, "hot": 838.5213012695312 }]
+  }
+}

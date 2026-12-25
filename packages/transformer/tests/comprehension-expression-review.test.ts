@@ -31,7 +31,6 @@ function run(body: string) {
     {
       readFile: (f) => (f === file ? code : ts.sys.readFile(f)),
       fileExists: (f) => f === file || ts.sys.fileExists(f),
-      cacheDir: false,
     }
   );
   const r = p.transform(file);

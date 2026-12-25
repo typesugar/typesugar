@@ -14,61 +14,58 @@ All paths share core infrastructure for caching and transformation.
 
 ## Caching Architecture
 
-### Four-Layer Cache Hierarchy
+A file's expansion is kept in two places, together with a record of what it rested on. Before a
+result is used again, everything in the record is compared with how it is now. A build with the
+cache therefore gives what a build without it gives, apart from the [known gaps](#what-the-cache-cant-see).
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ L1: In-Memory Preprocessor Cache                                │
-│     • Caches preprocessed code (HKT F<A> rewriting)             │
-│     • Key: file content hash                                    │
-│     • Invalidates on file content change                        │
-└─────────────────────────────────────────────────────────────────┘
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ L2: In-Memory Transform Cache                                   │
-│     • Caches full transform results with source maps            │
-│     • Key: file content hash + dependency hashes                │
-│     • Invalidates on file OR dependency change, and when an     │
-│       import leads to another file                              │
-└─────────────────────────────────────────────────────────────────┘
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ L3: Disk Transform Cache (.typesugar-cache/transforms/)         │
-│     • Content-addressable storage for transform results         │
-│     • Persists across process restarts                          │
-│     • Key: SHA256(file + deps + version)                        │
-│     • Manifest file for fast startup                            │
-└─────────────────────────────────────────────────────────────────┘
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ L4: Macro Expansion Cache (.typesugar-cache/expansions-<key>/)  │
-│     • Caches the result of an expression macro that is          │
-│       registered with `cacheable: true`. None of typesugar's    │
-│       own macros is                                             │
-│     • Key: SHA256(macro name + file path + text of the call)    │
-│     • Reused across builds                                      │
-└─────────────────────────────────────────────────────────────────┘
+| Cache                                   | Lasts        | Used by                                             |
+| --------------------------------------- | ------------ | --------------------------------------------------- |
+| In memory                               | One process  | The bundler plugins and the pipeline API            |
+| On disk, `.typesugar-cache/transforms/` | Between runs | The same, with `diskCache`; `typesugar run --cache` |
+
+A result is out of date when
+
+- the file, a file it imports, or a file its macros read has changed;
+- one of its imports leads to another file;
+- any file of the project declares or imports something new for all files, such as a member of a
+  global interface;
+- `comptime` asked for an environment variable, looked for a file or listed a folder, and the
+  answer is another one now;
+- a macro of the project's own, or of a linked package, has been rebuilt;
+- the package manager installed, removed or patched something;
+- the typesugar config, a `TYPESUGAR_*` variable, the compiler options, typesugar's or Node's
+  version, the platform, the time zone or the locale differs.
+
+The last three apply to every file, so the first build after an install expands everything again.
+
+### Files that aren't kept between runs
+
+Some values can't be compared, because they differ each time:
+
+```typescript
+const BUILT = comptime(() => new Date().toISOString());
 ```
 
-### Cache Hit Flow
+A file is expanded again on every run if its macros read the time or a random number, write to
+the console, a file or a folder, or run into `comptime`'s time limit. The other files are still
+kept. During one run the file keeps its value until it, or something it rests on, changes: Vite's
+browser and server builds get the same `BUILT`. `new Date("2020-01-01")` doesn't read the time, so
+its file is kept. With `--verbose`, typesugar
+says which files it didn't keep, and why.
 
-```
-File Changed? ──No──> L1 Hit? ──Yes──> L2 Hit? ──Yes──> Return cached
-     │                  │                │
-     │                  │                No
-     │                  │                ▼
-     │                  │         Check L3 Disk Cache
-     │                  │                │
-     │                  No               │
-     │                  ▼                │
-     │            Preprocess ◄───────────┘
-     │                  │
-     Yes                ▼
-     └───────────> Transform
-                       │
-                       ▼
-                  Update L1, L2, L3, L4 Caches
-```
+Expanding even one file means that TypeScript reads the whole program, which is most of the work in
+a small project. Put such a value in a file of its own if the rest of the file is slow to expand.
+
+### What the cache can't see
+
+- **A macro that reads something with its own code**, for example with its own `fs` import or its own
+  `Date.now()`. Only reads through `comptime` and typesugar's own macros are seen. The macro's
+  author can report the read with [`ctx.addDependency` or `ctx.doNotCache`](./reference/macro-context.md#file-dependencies).
+- **A file in `node_modules` changed after the install**, by hand or by `patch-package`. A patch made
+  with `pnpm patch` or `yarn patch` is seen.
+
+Delete `.typesugar-cache` after such a change, or leave the cache off (`typesugar run` does by default).
+If you work on typesugar itself, leave it off as well: a rebuilt compiler has the same version.
 
 ### Content Hashing
 
@@ -90,7 +87,7 @@ The fallback DJB2 hash is automatically used if xxhash isn't initialized.
 
 ### Enabling Disk Cache
 
-The disk cache (L3) saves work where files are transformed one at a time: in the bundler plugins, the
+The disk cache saves work where files are transformed one at a time: in the bundler plugins, the
 pipeline API and `typesugar run`. `typesugar build`, `check` and `watch` don't use it. They
 type-check the whole program, and that takes most of their time, whether the macros' output is on
 disk or not. Use `typesugar watch` while you work, and Turborepo or Nx to skip the packages that
@@ -140,11 +137,10 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 
 ```
 .typesugar-cache/
-├── transforms/
-│   ├── manifest.json          # File → cache key mapping
-│   └── <hash>.json            # Transform result entries
-└── expansions-<key>/          # One per typesugar version and configuration
-    └── expansions.json        # Results of macros registered with `cacheable: true`
+└── transforms/
+    ├── manifest.json          # Which entry belongs to which file
+    ├── files.json             # What each file of the project says to all the others
+    └── <hash>.json            # A file's expansion, and what it rested on
 ```
 
 ### Gitignore Configuration
@@ -191,7 +187,6 @@ const factory = macroTransformerFactory(program, { verbose }, state);
 Components preserved across rebuilds:
 
 - `HygieneContext` — identifier conflict tracking
-- `MacroExpansionCache` — macro expansion results
 - `loadedPrograms` — programs with loaded macro packages
 
 ## Checking the Expanded Program
@@ -391,12 +386,14 @@ Solutions:
 
 ### Cache Invalidation Issues
 
-If the cache seems stale:
+If a file comes out as it was before a change, delete `.typesugar-cache`:
 
 ```bash
-# Clear all caches
 rm -rf .typesugar-cache
 ```
+
+Then see whether the change is one that [the cache can't see](#what-the-cache-cant-see). If it isn't,
+please report it: a stale result is a bug.
 
 ### Memory Usage
 

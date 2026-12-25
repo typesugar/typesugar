@@ -45,7 +45,6 @@ function getPipeline(project: Project): any {
     },
     [...sources.keys()],
     {
-      cacheDir: false,
       readFile: (f: string) => sources.get(f) ?? ts.sys.readFile(f),
       fileExists: (f: string) => sources.has(f) || ts.sys.fileExists(f),
     }

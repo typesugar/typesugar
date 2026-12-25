@@ -84,7 +84,7 @@ export const result = same(numberEq, 1, 2);
     expect(result.diagnostics).toEqual([]);
     expect(result.code).toMatch(
       new RegExp(
-        `const __typesugar___same_\\w+ = .*{\\s*${using} _ = open\\(\\);[^}]*return x === y;`
+        `function __typesugar___same_\\w+\\(.*{\\s*${using} _ = open\\(\\);[^}]*return x === y;`
       )
     );
   });
@@ -187,18 +187,13 @@ const c = mapFn(listFunctor, [5, 6]);
 
     const result = transformCode(code, { fileName: "auto-spec-cache.ts" });
 
-    // Find the hoisted specialization (may have JSDoc comment between const and identifier)
-    const hoistedMatch = result.code.match(
-      /const\s+(?:\/\*[\s\S]*?\*\/\s*)?(__\w*mapFn\w*List\w*)/
-    );
+    const hoistedMatch = result.code.match(/function (__\w*mapFn\w*List\w*)/);
     expect(hoistedMatch).not.toBeNull();
 
     const hoistedName = hoistedMatch![1];
 
-    // Should declare exactly once (const may have JSDoc between keyword and name)
-    const declMatches = result.code.match(
-      new RegExp(`const\\s+(?:/\\*[\\s\\S]*?\\*/\\s*)?${hoistedName}`, "g")
-    );
+    // Should declare exactly once
+    const declMatches = result.code.match(new RegExp(`function ${hoistedName}`, "g"));
     expect(declMatches).toHaveLength(1);
 
     // Should be called at all three sites

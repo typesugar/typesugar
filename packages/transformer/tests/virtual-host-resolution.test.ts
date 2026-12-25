@@ -81,7 +81,6 @@ describe("imports resolve as TypeScript resolves them", () => {
     for (const [name, text] of Object.entries(files)) all[`${root}/${name}`] = text;
     const main = `${root}/src/main.ts`;
     const { code, diagnostics } = new TransformationPipeline(options, [main], {
-      cacheDir: false,
       readFile: (f) => all[f] ?? ts.sys.readFile(f),
       fileExists: (f) => all[f] !== undefined || ts.sys.fileExists(f),
     }).transform(main);
@@ -147,7 +146,6 @@ describe("imports resolve as TypeScript resolves them", () => {
     };
     const strictErrors = (options: ts.CompilerOptions) =>
       new TransformationPipeline(options, [main], {
-        cacheDir: false,
         strict: true,
         readFile: (f) => files[f] ?? ts.sys.readFile(f),
         fileExists: (f) => files[f] !== undefined || ts.sys.fileExists(f),

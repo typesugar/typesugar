@@ -197,7 +197,7 @@ function id<T>(x: T): T { return x; }
 const viaGeneric = id<Option<number>>(Some(4));
 console.log(fo(Some(2)), a, b, list, inc(a), new Holder(), viaGeneric);
 `,
-      { fileName, strictOutput: true, transformerConfig: { cacheDir: false } }
+      { fileName, strictOutput: true }
     );
     expect(r.diagnostics.map((d) => d.message)).toEqual([]);
     expect(r.code).toContain("function fo(o: Option<number>): number");

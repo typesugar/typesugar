@@ -141,7 +141,7 @@ interface TypesugarPluginOptions {
   /** Enable verbose logging */
   verbose?: boolean;
 
-  /** Enable disk-backed transform cache for faster rebuilds */
+  /** Keep expanded files on disk between runs; a string sets the folder */
   diskCache?: boolean | string;
 
   /**

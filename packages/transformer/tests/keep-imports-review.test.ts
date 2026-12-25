@@ -41,10 +41,7 @@ function emitJs(files: Record<string, string>, extra: ts.CompilerOptions = {}): 
     undefined,
     false,
     {
-      before: [
-        macroTransformerFactory(program, { cacheDir: false }),
-        keepMacroReferencedImports(program),
-      ],
+      before: [macroTransformerFactory(program), keepMacroReferencedImports(program)],
     }
   );
   return js;

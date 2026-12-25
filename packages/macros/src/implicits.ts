@@ -1091,7 +1091,6 @@ export const summonAllMacro = defineExpressionMacro({
   optOutFeature: "typeclasses",
   description: "Summon multiple typeclass instances as a tuple",
   // Resolves instances from THIS file's scope — never reuse another file's expansion.
-  cacheable: false,
 
   expand(
     ctx: MacroContext,

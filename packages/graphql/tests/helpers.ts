@@ -88,7 +88,7 @@ export class TestProject {
     return new TransformationPipeline(
       this.options,
       names.map((name) => this.path(name)),
-      { transformerConfig: { cacheDir: false }, cacheDir: false, diskCache: false }
+      { diskCache: false }
     );
   }
 

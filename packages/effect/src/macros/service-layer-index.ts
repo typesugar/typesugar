@@ -35,7 +35,12 @@
  */
 
 import * as ts from "typescript";
-import { isJSDocTagAtLineStart, isSyntheticNode, isProjectSource } from "@typesugar/core";
+import {
+  isJSDocTagAtLineStart,
+  isSyntheticNode,
+  isProjectSource,
+  recordProjectRead,
+} from "@typesugar/core";
 
 // ---------------------------------------------------------------------------
 // Which reference is this package's macro: decided through the checker
@@ -773,6 +778,7 @@ export function getLayerDeclaration(
  * linked packages, in program file order. Built once per program, on first use.
  */
 export function getProgramLayers(program: ts.Program): readonly LayerDeclaration[] {
+  recordProjectRead(); // Each time: the list is kept, and the next file rests on it too.
   const cache = cacheFor(program);
   if (cache.all) return cache.all;
   const all: LayerDeclaration[] = [];
