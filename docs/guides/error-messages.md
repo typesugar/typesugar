@@ -259,29 +259,25 @@ doesn't mention it. `typesugar expand` prints [TS9602](/errors/TS9602), and the
 editor shows it as a hint at the call:
 
 ```typescript
-function processItems<A>(M: Mapper<A>, items: A): A {
-  try {
-    return M.map(items, (x) => x + 1);
-  } catch (e) {
-    return items;
-  }
+function indexOf<A>(items: A[], item: A, E: Eq<A>): number {
+  return items.findIndex((other) => E.equals(other, item));
+}
+function isUnique<A>(items: A[], E: Eq<A>): boolean {
+  return items.every((item, i) => indexOf(items, item, E) === i);
 }
 
-const r = processItems(boxMapper, { v: 1 });
+const r = isUnique([1, 2], eqId);
 ```
 
 ```
-main.ts(9,11): info: [typesugar] [TS9602] Auto-specialization of processItems skipped — try/catch. Move error handling outside the specialized function
+main.ts(8,11): info: [typesugar] [TS9602] Auto-specialization of isUnique skipped — the body needs the instance itself, or calls a method whose code can't take its place; falling back to dictionary passing.
 ```
 
 Common reasons for skipping:
 
 - **Function body not resolvable**: Can't find the function definition (for example, it comes from a compiled package). Use `const fn = ...` or named `function` in your own code.
 - **A package's instance**: The instance comes from a package (`ordNumber` from `@typesugar/std`, a library's `Point.Eq`), whether you pass it or `= implicit()` fills it in. A package's code stays in the package. Declare the instance in your own source if the call is hot.
-- **Early return**: Multiple returns prevent inlining, unless they form a chain of guard clauses (`if (…) return …;`), which becomes a ternary.
-- **try/catch**: Error handling blocks inlining. Handle errors at a higher level.
-- **Loops**: Iteration prevents inlining. Use Array methods or recursive helpers.
-- **Mutable variables**: `let` bindings prevent inlining. Use `const` or fold/reduce patterns.
+- **The instance itself is needed**: The body passes the instance on, as `isUnique` does above, or stores it, or calls a method whose code can't take the call's place, such as one with a loop. If the call is hot, call the instance's methods in the function itself. The function's own loops, `try`, `throw` and `let` don't matter.
 - **Propagated `= implicit()` call**: The body calls another `= implicit()` function without passing the instance, so the instance would be dropped from that inner call. Pass the instance through explicitly if you want the inner call inlined too.
 - **Syntax typesugar rewrites**: The body has a labeled block (`requires:`), a macro call, an extension method, a method of an `@opaque` or `@adt` type (`Option`'s `map`), or an operator that has an instance (`p === q` with `Eq`'s operators imported). They are rewritten in the function itself, not in a copy of it. If the call is hot, move that part into a function of its own and call it from the body.
 - **A function that can change**: It is declared with `let`, or something assigns to it: `'has' can be given another function later (a const can't)`. Declare it as a `const` or a `function`.

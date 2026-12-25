@@ -15,8 +15,6 @@ import {
   getPrimitiveIntrinsicMethods,
   SpecializationCache,
   createHoistedSpecialization,
-  classifyInlineFailureDetailed,
-  getInlineFailureHelp,
   inlineMethod,
   inlineMethodAsStatements,
   getResultAlgebras,
@@ -65,45 +63,10 @@ import {
   isDeclaredInside,
   typeArgumentFor,
   typesOfCopy,
+  callTypeInCopy,
   type CopiedTypes,
 } from "./copied-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
-
-// ---------------------------------------------------------------------------
-// Void return type detection
-// ---------------------------------------------------------------------------
-
-/**
- * Check if a function has a void return type.
- * Used to suppress "no return statement" warnings for void functions,
- * since that's expected behavior.
- */
-function isVoidReturnType(
-  typeChecker: ts.TypeChecker,
-  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration
-): boolean {
-  // Check explicit return type annotation
-  if (fn.type) {
-    if (fn.type.kind === ts.SyntaxKind.VoidKeyword) {
-      return true;
-    }
-  }
-
-  // Infer from type checker
-  try {
-    const signature = typeChecker.getSignatureFromDeclaration(fn);
-    if (signature) {
-      const returnType = typeChecker.getReturnTypeOfSignature(signature);
-      return !!(returnType.flags & ts.TypeFlags.Void);
-    }
-  } catch {
-    // Not a degrading fallback: this only decides whether the TS9602 for a
-    // body with no return statement is shown (the call is not specialized
-    // either way), and a failure shows it.
-  }
-
-  return false;
-}
 
 // ---------------------------------------------------------------------------
 // Source-based instance extraction
@@ -1158,7 +1121,9 @@ export function rewriteDictCallsForAutoSpec(
     dictMethods: DictMethodMap,
     methodName: string,
     args: ts.Expression[],
-    site: ts.Node
+    site: ts.Expression,
+    /** When `site` is an operator: the instance parameter that it uses. */
+    binding?: string
   ): ts.Expression | undefined {
     const method = dictMethods.methods.get(methodName);
     if (!method) return undefined;
@@ -1180,7 +1145,26 @@ export function rewriteDictCallsForAutoSpec(
     // the call's when it was declared in terms of its type parameters.
     const reexpressed =
       inlined && reexpressInlinedTypes(ctx, inlined, method, location, site)?.expr;
-    return reexpressed ? preserveSourceMap(reexpressed, site) : undefined;
+    if (!reexpressed) return undefined;
+    // `let r = M.empty()` becomes `let r = { kind: "none" } as Shape`.
+    const type =
+      typeArguments &&
+      callTypeInCopy(
+        ctx,
+        site,
+        binding ? { binding, method: methodName } : undefined,
+        typeArguments
+      );
+    if (!type) return preserveSourceMap(reexpressed, site);
+    // The printer adds no parentheses for `as`, and `x as T | mask` would be the type `T | mask`.
+    const cast = factory.createAsExpression(
+      ts.isLeftHandSideExpression(reexpressed)
+        ? reexpressed
+        : factory.createParenthesizedExpression(reexpressed),
+      type
+    );
+    const isWhole = ts.isVariableDeclaration(site.parent) || ts.isReturnStatement(site.parent);
+    return preserveSourceMap(isWhole ? cast : factory.createParenthesizedExpression(cast), site);
   }
 
   function visit(n: ts.Node): ts.Node {
@@ -1234,7 +1218,7 @@ export function rewriteDictCallsForAutoSpec(
         const mapped =
           dispatch.nullable || !dictMethods
             ? undefined
-            : inlineDictCall(dictMethods, dispatch.method, args, n);
+            : inlineDictCall(dictMethods, dispatch.method, args, n, dispatch.binding);
         return (
           mapped ??
           factory.createCallExpression(
@@ -1411,7 +1395,7 @@ function copyParameter(
   );
 }
 
-/** Every binding name (variables, parameters, function/class names, catch vars) declared within `node`. */
+/** Every binding name (variables, parameters, function/class/enum names, catch vars) declared within `node`. */
 function collectBindingNames(node: ts.Node, out: Set<string>): void {
   const addName = (name: ts.BindingName | undefined): void => {
     if (!name) return;
@@ -1424,7 +1408,10 @@ function collectBindingNames(node: ts.Node, out: Set<string>): void {
   const visit = (n: ts.Node): void => {
     if (ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n)) addName(n.name);
     else if (
-      (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassLike(n)) &&
+      (ts.isFunctionDeclaration(n) ||
+        ts.isFunctionExpression(n) ||
+        ts.isClassLike(n) ||
+        ts.isEnumDeclaration(n)) &&
       n.name &&
       ts.isIdentifier(n.name)
     ) {
@@ -2023,20 +2010,6 @@ export function tryAutoSpecialize(
   const notCopied = whyNotCopied(ctx, fnBody, node.expression);
   if (notCopied) return skipped(notCopied);
 
-  const body = ts.isFunctionDeclaration(fnBody) ? fnBody.body : fnBody.body;
-  if (body && ts.isBlock(body)) {
-    const classification = classifyInlineFailureDetailed(body);
-    if (classification.reason && !classification.canFlatten) {
-      // Nothing for void functions - "no return statement" is expected for them
-      const isVoidFunction = isVoidReturnType(ctx.typeChecker, fnBody);
-      if (!(classification.reason === "no return statement" && isVoidFunction) && !isQuiet()) {
-        const help = getInlineFailureHelp(classification.reason);
-        skippedSpecialization(ctx, node, fnName, `${classification.reason}. ${help}`);
-      }
-      return undefined;
-    }
-  }
-
   if (verbose) {
     console.log(
       `[typesugar] Auto-specializing call to ${fnName} with instance: ${instanceArgs.map((a) => a.name).join(", ")}`
@@ -2106,14 +2079,9 @@ export function tryAutoSpecialize(
       // Type arguments are dropped: the copy has no type parameters.
       return ctx.factory.createCallExpression(hoistedIdent, undefined, remainingArgs);
     } else {
-      if (!isQuiet()) {
-        skippedSpecialization(
-          ctx,
-          node,
-          fnName,
-          `inlining returned no result; falling back to dictionary passing.`
-        );
-      }
+      return skipped(
+        "the body needs the instance itself, or calls a method whose code can't take its place"
+      );
     }
   } catch (error) {
     if (!isQuiet()) {

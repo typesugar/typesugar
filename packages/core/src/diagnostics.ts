@@ -1717,8 +1717,9 @@ Reasons:
   sortedBy(xs, numberOrd).
 - The function body can't be resolved: declare the function as a const arrow
   function or a named function.
-- The body can't be inlined as an expression: a loop, try/catch, a throw,
-  mutable let bindings, or early returns that can't be flattened.
+- The body needs the instance itself: it passes the instance to another function
+  or stores it, or it calls a method whose code can't take the call's place,
+  such as one with a loop or try/catch.
 - The body calls another = implicit() function without passing its instance,
   relying on it being propagated; the specialized copy couldn't pass it on.
 - The body, or a parameter's default, uses syntax typesugar rewrites: a labeled
