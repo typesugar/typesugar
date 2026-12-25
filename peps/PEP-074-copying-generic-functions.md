@@ -29,7 +29,7 @@ Where it doesn't, `typesugar expand` and the editor usually say why (TS9602). Th
 
 1. **The copies made today are repaired**: one can give a wrong answer, and one for a call inside a function is slower than no copy.
 2. **Functions with loops, `try`, `throw` and `let` are copied.** They are refused by a check that isn't needed any more.
-3. **A package's code is never copied**, whether the package ships `.ts` or `.d.ts`. A call that passes a package's instance stays as it is written.
+3. **A package's code is never copied**, whether the package ships `.ts` or `.d.ts`. A call that passes a package's instance stays as it is written. The one exception is [typesugar's own](#is-binding-at-compile-time-right-for-javascript) `===` and the like for primitives.
 4. **Functions from other files are left alone.**
 
 ## Is it worth it?
@@ -154,9 +154,9 @@ A copy is of a function in the same file, as today, and has the instance's metho
 
 **The project ends at its `package.json`.** An instance's method is the project's own if the file it is written in is under the same named `package.json` as the call. typesugar already identifies packages this way (`packageNameOfFile`), so it needs no setting, and a sibling behaves in the same way before and after it is built. TypeScript's own answer, `isSourceFileFromExternalLibrary`, doesn't do: it changes when a tsconfig at the root includes both packages.
 
-The same line holds for a method called directly. `eqPoint.equals(a, b)` becomes the method's body when `eqPoint` is the project's own, and stays a call when it is a package's.
+The same line holds for a method called directly. `eqPoint.equals(a, b)` becomes the method's body when `eqPoint` is the project's own, and stays a call when it is a package's. Only the 16 instances for primitives named above are written in place wherever they are imported from.
 
-**For a hot path, declare the instance in your own source.** Then the call is copied:
+**For a hot function that is used with several types, declare the instance in your own source.** Then the call is copied:
 
 ```typescript
 /** @impl Eq<number> */
@@ -182,7 +182,7 @@ A check refuses them today, but the copy is a function with a body, where they a
 
 ### What isn't built
 
-**Functions from another file of the project.** The copy would need imports for every name the body uses, and a private helper can't be imported. Making the copy in the function's own file breaks one-file-at-a-time transforms, which bundlers use. Here, 12 calls would gain at most.
+**Functions from another file of the project.** The copy would need imports for every name the body uses, and a private helper can't be imported. Making the copy in the function's own file breaks one-file-at-a-time transforms, which bundlers use. Here, at most two calls would gain: ten of the twelve pass a package's instance.
 
 **Copies of a package's functions or methods**, for the reasons above.
 
@@ -203,10 +203,10 @@ A check refuses them today, but the copy is a function with a body, where they a
 
 ## Plan
 
-| Wave                      | Size | Work                                                                                                                                                                                                                                                                                                             | Stop if                                                                                                     |
-| ------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| **1. Repair the copies**  | M    | One copy after the imports. No copy of a function that is replaced. Types filled in. A package's `.ts` instance passed. The guide: a section on mocks, and the wrong claims about sharing corrected. Tests: a call above the function's declaration, overloads, a name that means something else in the function | A copy can't have correct types in the check of expanded code. Then functions with such types aren't copied |
-| **2. Loops and the rest** | S    | Remove the check and its text in TS9602. Tests for each kind of statement, run with and without copies                                                                                                                                                                                                           | Any program in the repository gives other output, or a new error in the check of expanded code              |
+| Wave                      | Size | Work                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Stop if                                                                                                     |
+| ------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| **1. Repair the copies**  | M    | One copy after the imports. No copy of a function that is replaced. Types filled in. A package's `.ts` instance passed, and a method of it called, with its own reason in TS9602. The guide: a package's instance is passed even when its source is there, and when to declare your own; a section on mocks, and the wrong claims about sharing corrected. Tests: a call above the function's declaration, overloads, a name that means something else in the function | A copy can't have correct types in the check of expanded code. Then functions with such types aren't copied |
+| **2. Loops and the rest** | S    | Remove the check and its text in TS9602. Tests for each kind of statement, run with and without copies                                                                                                                                                                                                                                                                                                                                                                 | Any program in the repository gives other output, or a new error in the check of expanded code              |
 
 Nothing changes in the disk cache: a copy is part of its file's output ([PEP-075](PEP-075-one-cache.md)).
 

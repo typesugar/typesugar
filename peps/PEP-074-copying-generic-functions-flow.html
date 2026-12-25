@@ -300,12 +300,12 @@
           w: 320,
           h: 54,
           fill: "--w3",
-          title: "Is the instance the project's own?",
+          title: "Is the instance the project's own source?",
           tag: "under the same package.json as the call",
           wave: "Changed in Wave 1 (M)",
           today:
             "The question is whether the compiler sees the source, so another package's instance is copied if that package ships <code>.ts</code>.",
-          prop: "The file that the method is written in has to be under the same <code>package.json</code> as the call. A package's instance is always passed. For a hot path, declare the instance in your own source.",
+          prop: "The file that the method is written in has to be under the same <code>package.json</code> as the call, and be source, not a <code>.d.ts</code>. A package's instance is always passed. For a hot function used with several types, declare the instance in your own source.",
           inputs: "The instance's declaration.",
           outputs: "The bodies of its methods.",
           decisions:

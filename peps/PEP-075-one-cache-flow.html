@@ -343,9 +343,9 @@
           wave: "Changed in Wave 2 (M)",
           today:
             "Three separate records: files that macros read, facts from other files, and imports.",
-          prop: "One record, written where the read happens.",
+          prop: "One record, written where the read happens. If one is of the clock or a random number, the result is returned and not stored.",
           inputs: "The file, in its program.",
-          outputs: "A result and its record.",
+          outputs: "A result, and its record if it is stored.",
           decisions: "None.",
           checks:
             "A setting read by <code>cfg()</code> or <code>config.when</code> is in the record.",
@@ -437,7 +437,7 @@
       side("M740,370 V288", true);
       label(750, 330, "asks");
       side("M600,275 H576 V507 H554");
-      label(470, 440, "stores and returns");
+      label(470, 440, "stores, if it can");
       const panel = document.getElementById("panel");
       const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
       function show(id) {
