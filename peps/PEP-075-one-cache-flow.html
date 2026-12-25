@@ -269,10 +269,10 @@
           wave: "Input",
           today:
             "<code>typesugar run --cache</code> and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
-          prop: "The same. <code>run</code> looks without being asked in Wave 3.",
+          prop: "The same. Whether <code>run</code> looks without being asked is a question for after Wave 2.",
           inputs: "A path and its text.",
           outputs: "A lookup.",
-          decisions: "D3: <code>run</code> uses the cache by default. D4: the others never do.",
+          decisions: "D3: <code>run</code> doesn't use it by default yet. D4: the others never do.",
           checks: "<code>--no-cache</code> turns it off.",
         },
         {
@@ -304,14 +304,14 @@
           tag: "files, imports, packages, macros, settings",
           wave: "Changed in Wave 2 (M)",
           today:
-            "Files, imports and directly imported packages are compared. Ten of fourteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and every variable or setting that a macro reads.",
+            "Files, imports and directly imported packages are compared. Eleven of fifteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and a variable that <code>comptime</code> reads.",
           prop: "Everything that the expansion read is compared, by one function for all hosts.",
           inputs: "The record beside the result.",
           outputs: "Yes, or expand again.",
           decisions:
             "D2: the time isn't recorded. <code>comptime(new Date())</code> keeps the time of the expansion.",
           checks:
-            "Fourteen changes, each followed by a run with the cache and one without: the same output.",
+            "Fifteen changes, each followed by a run with the cache and one without: the same output.",
         },
         {
           id: "result",

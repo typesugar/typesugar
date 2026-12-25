@@ -34,3 +34,5 @@
 | packages/graph/src/algorithms.ts:266 | sccG | same package | let loop | package's instance |
 | packages/graph/src/algorithms.ts:275 | requireDirected | same package | throw |  |
 | packages/graph/src/algorithms.ts:292 | bfsG | same package | loop | package's instance |
+
+Not shown by the script: sccG at packages/graph/src/algorithms.ts:148 passes std's eqString and hashString too, so ten of the calls to another file's function pass a package's instance.

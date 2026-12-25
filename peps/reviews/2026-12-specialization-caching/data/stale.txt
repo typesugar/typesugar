@@ -13,4 +13,5 @@
 | an installed package's types, patched at the same version | true | true | false | **no** |
 | a dependency of a macro package, with a new version | 1 | 1 | 2 | **no** |
 | a new file in the project that adds to a global type | true | true | false | **no** |
+| a file of the project that starts to add to a global type | true | true | false | **no** |
 | a file that comptime looked for, now there | false | false | true | **no** |

@@ -341,7 +341,7 @@
           wave: "Changed in Wave 1 (M)",
           today:
             "The methods are written in if the compiler sees the instance's source, also when that is another package's.",
-          prop: "Only if the instance's file is under the same <code>package.json</code> as the call.",
+          prop: "Only if the instance's file is under the same <code>package.json</code> as the call. One of the project's own that is seen as a <code>.d.ts</code> is named.",
           inputs: "The bodies of the instance's methods.",
           outputs: "A body without calls to the instance.",
           decisions: "D1: a package's code stays in the package.",
@@ -360,7 +360,8 @@
           wave: "New in Wave 3 (M)",
           today: "No copy if the instance is in a <code>.d.ts</code>.",
           prop: "A copy of your function that calls the imported instance. A new version, a patch or a mock of the package works as before.",
-          inputs: "The name that the file imports.",
+          inputs:
+            "The name that the file imports, or the import that typesugar adds for <code>= implicit()</code>.",
           outputs: "A body that calls the instance by name.",
           decisions: "D3: such copies are made.",
           checks:
@@ -397,7 +398,7 @@
           tag: "contains(ids, 7, eqId)",
           wave: "No copy",
           today: "The instance is passed. TS9602 usually says why.",
-          prop: "The same, and always correct. It is as fast as a copy when the function is used with one type. With <code>number</code> and another type, a copy of a loop was 5 to 7 times as fast.",
+          prop: "The same, and always correct. It is as fast as a copy when the function is used with one type. A copy of <code>find</code>, used with <code>number</code> and another type, was 5 to 7 times as fast.",
           inputs: "A call for which a question was answered with no.",
           outputs: "The user's own code.",
           decisions: "None.",

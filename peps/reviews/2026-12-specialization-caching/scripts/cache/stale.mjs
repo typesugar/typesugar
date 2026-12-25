@@ -206,6 +206,21 @@ const cases = {
     },
     (d) => write(`${d}/src/more.d.ts`, "interface Glob { b: number }"),
   ],
+  "a file of the project that starts to add to a global type": [
+    (d) => {
+      project(
+        d,
+        `import "typesugar/required";\nimport { derived, type Eq } from "typesugar";\nconst e = derived<Eq<Glob>>();\nconst p = (b: number) => ({ a: 1, b } as unknown as Glob);\nconsole.log(e.equals(p(1), p(2)));\n`
+      );
+      write(`${d}/src/glob.d.ts`, "interface Glob { a: number }");
+      write(`${d}/src/other.ts`, "export const z = 1;\n");
+    },
+    (d) =>
+      write(
+        `${d}/src/other.ts`,
+        "export const z = 1;\ndeclare global { interface Glob { b: number } }\n"
+      ),
+  ],
   "a file that comptime looked for, now there": [
     (d) =>
       project(

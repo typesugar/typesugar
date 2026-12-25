@@ -44,7 +44,7 @@ The 114 programs here (the package sources and the examples) report 34 skipped c
 | Is in the same file                       |     5 | A package's instance; one has a loop too                                         | Copied, and names the instance |
 | Is in the same file                       |     4 | Its body calls something without the `= implicit()` argument                     | As now                         |
 | Is in another file of the project         |    12 | The file. All but one have a loop or a `throw`, and 10 pass a package's instance | As now                         |
-| Is a package's                            |    10 | The package                                                                      | As now                         |
+| Is seen only as built files (`.d.ts`)     |    10 | Its body can't be read                                                           | As now                         |
 | Can't be found, as with `T.traverse(...)` |     2 |                                                                                  | As now                         |
 
 ### A copy helps when one function is used with types that differ
@@ -65,7 +65,7 @@ Times are for a hot call, for every ordered pair of instances. Above 1, the copy
 The copies here name the instance, `eqPoint.equals(y, x)`. A second, busier run also timed copies with the methods written in: the same for all but `lift2`, where they gained more (medians 8.0 and 5.6, against 5.3 and 4.3).
 
 - **With one type a copy gains nothing.** The JavaScript engine does the same work while the program runs.
-- **`find` with `number` and another type gains most.** Arrays of numbers are stored in another way than arrays of objects or strings, and a shared loop has to handle both.
+- **`find` with `number` and another type gains most.** The likely reason is that V8 stores arrays of numbers in another way than arrays of objects or strings, and a shared loop has to handle both. `evaluate` doesn't show it.
 - **`lift2` gains because it passes callbacks** through the instance.
 - **`sort` and `eqSet` gain a little, `show` nothing.**
 - **More types change little.** `find` over 1,000 items took about 8 µs with two types, 7 with four and 7 with eight, against 1.1 with a copy (Node 22).
@@ -143,15 +143,16 @@ An application is a weaker case: its lockfile fixes the versions. But typesugar 
 
 A copy is of a function in the same file, as today. What replaces its instance parameter depends on where the instance is:
 
-| `import { eqPoint } from …`  | Resolves to                | Today                          | After                         |
-| ---------------------------- | -------------------------- | ------------------------------ | ----------------------------- |
-| `"./points"`                 | A file of the project      | Methods written in             | The same                      |
-| `"@acme/points"`             | A sibling's built `.d.ts`  | No copy                        | Named: `eqPoint.equals(y, x)` |
-| `"@acme/points"`             | The sibling's `.ts` source | Methods written in             | Named                         |
-| `"@acme/points"`, by `paths` | The sibling's `.ts` source | Methods written in             | Named                         |
-| `"some-library"`             | An installed package       | No copy, unless it ships `.ts` | Named                         |
+| `import { eqPoint } from …`  | Resolves to                     | Today                          | After                         |
+| ---------------------------- | ------------------------------- | ------------------------------ | ----------------------------- |
+| `"./points"`                 | A source file of the project    | Methods written in             | The same                      |
+| `"my-app"`                   | The project's own built `.d.ts` | No copy                        | Named                         |
+| `"@acme/points"`             | A sibling's built `.d.ts`       | No copy                        | Named: `eqPoint.equals(y, x)` |
+| `"@acme/points"`             | The sibling's `.ts` source      | Methods written in             | Named                         |
+| `"@acme/points"`, by `paths` | The sibling's `.ts` source      | Methods written in             | Named                         |
+| `"some-library"`             | An installed package            | No copy, unless it ships `.ts` | Named                         |
 
-**The project ends at its `package.json`.** An instance is the project's own if the file it resolves to is under the same named `package.json` as the call. typesugar already identifies packages this way (`packageNameOfFile`), so it needs no setting, and a sibling behaves in the same way before and after it is built. TypeScript's own answer, `isSourceFileFromExternalLibrary`, doesn't do: it changes when a tsconfig at the root includes both packages.
+**The project ends at its `package.json`.** An instance is the project's own if the file it resolves to is under the same named `package.json` as the call. Its methods are written in if their source can be read there. typesugar already identifies packages this way (`packageNameOfFile`), so it needs no setting, and a sibling behaves in the same way before and after it is built. TypeScript's own answer, `isSourceFileFromExternalLibrary`, doesn't do: it changes when a tsconfig at the root includes both packages.
 
 A named instance is still imported, so a new version, a patch or a mock of the package works as it does now.
 
@@ -165,13 +166,23 @@ const contains_number = (xs: number[], x: number) => xs.some((y) => eqNumber.equ
 contains_number(ids, 7);
 ```
 
-The instance has to be something the module can name: an import or a top-level `const`. `eqSet(eqString)` written in the call is passed, as now.
+The copy names the instance only when that means the same thing at every time and place. Otherwise the call passes it, as now:
+
+| Instance                                                                             | In the copy                                           |
+| ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
+| An import, or a top-level `const`                                                    | Named                                                 |
+| `std.eqNumber` or `Point.Eq`, where each step is an import, a namespace or a `const` | Named                                                 |
+| Filled in for `= implicit()`, so the file doesn't mention it                         | Named, by the import that typesugar adds for it today |
+| One whose name is also a local in the function's body                                | Named by an import under a fresh name                 |
+| An exported `let`, which its package may replace                                     | Passed                                                |
+| An expression, such as `eqSet(eqString)`                                             | Passed                                                |
 
 ### 2. One copy in the module, for each instance and set of types
 
 A copy goes after the imports, so it exists before any call runs, and every call in the file with the same instance and types shares it. The call passes the instance as written when
 
 - the function, the instance or a type is declared inside a function: a copy made on every run costs more than it saves;
+- the body uses a name that can't be reached from the top of the module, as in a `namespace`;
 - the function is a `let` or is assigned to later.
 
 ### 3. The types of the call replace the function's type parameters
@@ -216,6 +227,6 @@ Nothing changes in the disk cache: a copy is part of its file's output ([PEP-075
 | Question                                                                            | Recommendation | Example                                                                                                                                                                                                       |
 | ----------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **D1.** Does a package's code always stay in the package, also when it ships `.ts`? | Yes            | Your monorepo's `web` imports `eqPoint` from `@acme/points`, which resolves to source. Today `web`'s output contains the body of `eqPoint`. After: it calls `eqPoint`, before and after `points` is published |
-| **D2.** Are functions with loops, `try`, `throw` and `let` copied?                  | Yes            | `for (const x of xs) if (E.equals(x, t)) return x;` is copied as `xs.some(…)` is. Used for numbers and for strings, it was about 5 to 7 times as fast                                                         |
+| **D2.** Are functions with loops, `try`, `throw` and `let` copied?                  | Yes            | `for (const x of xs) if (E.equals(x, t)) return x;` is copied as `xs.some(…)` is. Used for numbers and for strings, a copy was about 3 to 5 times as fast                                                     |
 | **D3.** Does your function get a copy that names a package's instance?              | Yes, last      | `contains(ids, 7, eqNumber)` with std's `eqNumber` calls a copy for numbers. The gain is that of D2. The case against: more output for calls that already work, and only five in this repository              |
 | **D4.** Are functions from another file of the project copied?                      | No             | `import { contains } from "./lists"` and `contains(ids, 7, eqId)` keeps passing `eqId`                                                                                                                        |
