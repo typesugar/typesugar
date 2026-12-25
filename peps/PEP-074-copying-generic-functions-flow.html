@@ -228,15 +228,14 @@
         <span style="background: var(--today)">Today, unchanged</span
         ><span style="background: var(--w3)">Changed in Wave 1</span
         ><span style="background: var(--w2)">Changed in Wave 2</span
-        ><span style="background: var(--w4)">New in Wave 3</span
         ><span style="background: var(--w5)">The instance is passed</span>
       </div>
     </header>
     <main>
       <svg
-        viewBox="0 0 870 700"
+        viewBox="0 0 870 640"
         role="img"
-        aria-label="Flow from a call that passes an instance, through three questions, to a copy that has the instance written in or names it, in the module, or to the call as written"
+        aria-label="Flow from a call that passes an instance, through four questions, to one copy in the module with the instance's methods written in, or to the call as written"
       >
         <defs>
           <marker
@@ -295,9 +294,29 @@
           checks: "A <code>let</code> that is assigned to between two calls.",
         },
         {
-          id: "body",
+          id: "own",
           x: 190,
           y: 220,
+          w: 320,
+          h: 54,
+          fill: "--w3",
+          title: "Is the instance the project's own?",
+          tag: "under the same package.json as the call",
+          wave: "Changed in Wave 1 (M)",
+          today:
+            "The question is whether the compiler sees the source, so another package's instance is copied if that package ships <code>.ts</code>.",
+          prop: "The file that the method is written in has to be under the same <code>package.json</code> as the call. A package's instance is always passed. For a hot path, declare the instance in your own source.",
+          inputs: "The instance's declaration.",
+          outputs: "The bodies of its methods.",
+          decisions:
+            "D1: a package's code stays in the package. D3: there is no copy that names a package's instance.",
+          checks:
+            "A linked <code>.ts</code> package, an installed one, a <code>.d.ts</code> and <code>paths</code>.",
+        },
+        {
+          id: "body",
+          x: 190,
+          y: 320,
           w: 320,
           h: 54,
           fill: "--w2",
@@ -314,7 +333,7 @@
         {
           id: "types",
           x: 190,
-          y: 320,
+          y: 420,
           w: 320,
           h: 54,
           fill: "--w3",
@@ -330,52 +349,14 @@
           checks: "<code>check --check=expanded</code> on every example.",
         },
         {
-          id: "own",
-          x: 30,
-          y: 440,
-          w: 300,
-          h: 60,
-          fill: "--w3",
-          title: "The project's instance: written in",
-          tag: "xs.some((y) => y === x)",
-          wave: "Changed in Wave 1 (M)",
-          today:
-            "The methods are written in if the compiler sees the instance's source, also when that is another package's.",
-          prop: "Only if the instance's file is under the same <code>package.json</code> as the call. One of the project's own that is seen as a <code>.d.ts</code> is named.",
-          inputs: "The bodies of the instance's methods.",
-          outputs: "A body without calls to the instance.",
-          decisions: "D1: a package's code stays in the package.",
-          checks:
-            "A linked <code>.ts</code> package, an installed one, a <code>.d.ts</code> and <code>paths</code>.",
-        },
-        {
-          id: "pkg",
-          x: 370,
-          y: 440,
-          w: 300,
-          h: 60,
-          fill: "--w4",
-          title: "A package's instance: named",
-          tag: "xs.some((y) => eqNumber.equals(y, x))",
-          wave: "New in Wave 3 (M)",
-          today: "No copy if the instance is in a <code>.d.ts</code>.",
-          prop: "A copy of your function that calls the imported instance. A new version, a patch or a mock of the package works as before.",
-          inputs:
-            "The name that the file imports, or the import that typesugar adds for <code>= implicit()</code>.",
-          outputs: "A body that calls the instance by name.",
-          decisions: "D3: such copies are made.",
-          checks:
-            "<code>find</code> with std's <code>eqNumber</code> and <code>eqString</code> is at least twice as fast.",
-        },
-        {
           id: "copy",
           x: 190,
-          y: 580,
+          y: 540,
           w: 320,
           h: 54,
           fill: "--w3",
           title: "One copy in the module",
-          tag: "contains_number(ids, 7)",
+          tag: "xs.some((y) => y === x)",
           wave: "Changed in Wave 1 (M)",
           today:
             "For a call inside a function, the copy is created each time that function runs: 5.8 ns, against 2.1 ns with the instance passed.",
@@ -390,7 +371,7 @@
         {
           id: "pass",
           x: 680,
-          y: 220,
+          y: 270,
           w: 170,
           h: 60,
           fill: "--w5",
@@ -407,12 +388,10 @@
       ];
       const E = [
         ["call", "fn"],
-        ["fn", "body", "yes"],
+        ["fn", "own", "yes"],
+        ["own", "body", "yes"],
         ["body", "types", "yes"],
-        ["types", "own", "yes"],
-        ["types", "pkg", "yes"],
-        ["own", "copy"],
-        ["pkg", "copy"],
+        ["types", "copy", "yes"],
       ];
       const byId = Object.fromEntries(N.map((n) => [n.id, n]));
       const ns = "http://www.w3.org/2000/svg";
@@ -451,12 +430,14 @@
       const side = (d, dashed) =>
         el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
       const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
-      side("M510,147 H765 V216");
+      side("M510,147 H765 V266");
       label(520, 141, "no");
-      side("M510,247 H676");
+      side("M510,247 H720 V266");
       label(520, 241, "no");
-      side("M510,347 H765 V284");
+      side("M510,347 H720 V334");
       label(520, 341, "no");
+      side("M510,447 H765 V334");
+      label(520, 441, "no");
       const panel = document.getElementById("panel");
       const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
       function show(id) {

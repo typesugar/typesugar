@@ -269,7 +269,7 @@
           wave: "Input",
           today:
             "<code>typesugar run --cache</code> and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
-          prop: "The same. Whether <code>run</code> looks without being asked is a question for after Wave 2.",
+          prop: "The same. Whether <code>run</code> looks without being asked is a question for when Wave 2 has been in a release.",
           inputs: "A path and its text.",
           outputs: "A lookup.",
           decisions: "D3: <code>run</code> doesn't use it by default yet. D4: the others never do.",
@@ -305,13 +305,13 @@
           wave: "Changed in Wave 2 (M)",
           today:
             "Files, imports and directly imported packages are compared. Twelve of sixteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and a variable that <code>comptime</code> reads.",
-          prop: "Everything that the expansion read is compared, by one function for all hosts.",
+          prop: "Everything that the expansion read is compared, by one function for all hosts. A file that read the clock, or anything else that can't be recorded, has no stored result.",
           inputs: "The record beside the result.",
           outputs: "Yes, or expand again.",
           decisions:
-            "D2: the time isn't recorded. <code>comptime(new Date())</code> keeps the time of the expansion.",
+            "D2: a run with the cache gives what a run without it gives, so a file with <code>comptime(() => new Date().toISOString())</code> is expanded each time.",
           checks:
-            "Sixteen changes, each followed by a run with the cache and one without: the same output.",
+            "The clock and random numbers. Sixteen changes, each followed by a run with the cache and one without: the same output.",
         },
         {
           id: "result",
