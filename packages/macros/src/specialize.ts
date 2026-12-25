@@ -70,8 +70,8 @@ import { canChange, constantName, isConstantName } from "./can-change.js";
 export interface SpecCacheEntry {
   /** The identifier referencing the hoisted function */
   ident: ts.Identifier;
-  /** The variable declaration statement to be hoisted to module scope */
-  declaration: ts.VariableStatement;
+  /** The declaration of the function, for the top of the module */
+  declaration: ts.Statement;
 }
 
 /**
@@ -105,7 +105,7 @@ function toIdentifierText(text: string): string {
 
 export class SpecializationCache {
   private cache = new Map<string, SpecCacheEntry>();
-  private hoistedDeclarations: ts.VariableStatement[] = [];
+  private hoistedDeclarations: ts.Statement[] = [];
 
   /**
    * Compute a cache key for a specialization.
@@ -156,9 +156,9 @@ export class SpecializationCache {
    *
    * @param key - The cache key
    * @param ident - The identifier for the hoisted function
-   * @param declaration - The variable declaration to hoist
+   * @param declaration - The declaration to hoist
    */
-  set(key: string, ident: ts.Identifier, declaration: ts.VariableStatement): void {
+  set(key: string, ident: ts.Identifier, declaration: ts.Statement): void {
     this.cache.set(key, { ident, declaration });
     this.hoistedDeclarations.push(declaration);
   }
@@ -167,7 +167,7 @@ export class SpecializationCache {
    * Hoist a specialization no other call may share (its callee has no
    * symbol identity to key the cache by).
    */
-  hoistUncached(_ident: ts.Identifier, declaration: ts.VariableStatement): void {
+  hoistUncached(_ident: ts.Identifier, declaration: ts.Statement): void {
     this.hoistedDeclarations.push(declaration);
   }
 
@@ -175,7 +175,7 @@ export class SpecializationCache {
    * Get all declarations that need to be hoisted to module scope.
    * Call this once when processing the source file to get statements to prepend.
    */
-  getHoistedDeclarations(): ts.VariableStatement[] {
+  getHoistedDeclarations(): ts.Statement[] {
     return this.hoistedDeclarations;
   }
 
@@ -197,35 +197,27 @@ export class SpecializationCache {
 }
 
 /**
- * Create a hoisted variable declaration for a specialized function.
+ * The declaration of a specialized function: `function __fnName_Brand(…) { … }`.
  *
- * Emits: `/*#__PURE__*\/ const __fnName_Brand = <specializedFn>;`
- *
- * The PURE annotation allows bundlers to tree-shake unused specializations.
+ * A function declaration and not a `const`: it exists before any code of the
+ * module runs, also when an import cycle calls an exported function first.
+ * Bundlers drop it when nothing calls it.
  */
 export function createHoistedSpecialization(
   factory: ts.NodeFactory,
   ident: ts.Identifier,
-  specializedFn: ts.Expression
-): ts.VariableStatement {
-  // Add /*#__PURE__*/ comment for tree-shaking
-  const pureSpecializedFn = ts.addSyntheticLeadingComment(
-    specializedFn,
-    ts.SyntaxKind.MultiLineCommentTrivia,
-    "#__PURE__",
-    false
-  );
-
-  const declaration = factory.createVariableDeclaration(
+  fn: ts.ArrowFunction
+): ts.FunctionDeclaration {
+  return factory.createFunctionDeclaration(
+    fn.modifiers,
+    undefined,
     ident,
-    undefined,
-    undefined,
-    pureSpecializedFn
-  );
-
-  return factory.createVariableStatement(
-    undefined,
-    factory.createVariableDeclarationList([declaration], ts.NodeFlags.Const)
+    fn.typeParameters,
+    fn.parameters,
+    fn.type,
+    ts.isBlock(fn.body)
+      ? fn.body
+      : factory.createBlock([factory.createReturnStatement(fn.body)], true)
   );
 }
 

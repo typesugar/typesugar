@@ -914,8 +914,9 @@ class MacroTransformer {
     const newStatements: ts.Statement[] = [];
     let modified = false;
 
-    const prevSpecCache = this.specCache;
-    this.specCache = new SpecializationCache();
+    // One for the module: a copy made for a call inside a function goes to the
+    // top of it too, so the function doesn't make it again each time it runs.
+    if (ts.isSourceFile(node)) this.specCache = new SpecializationCache();
 
     // Track a pending `const x = seq` declaration that should be merged
     // with the following `seq: { ... } yield: { ... }` labeled block macro.
@@ -1425,7 +1426,7 @@ class MacroTransformer {
           }
           if (hoistedDecls.length > 0) {
             console.log(
-              `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to local scope`
+              `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to the top of the module`
             );
           }
         }
@@ -1433,32 +1434,7 @@ class MacroTransformer {
         this.ctx.fileBindingCache.logStats(this.ctx.sourceFile.fileName);
       }
       cleanedStatements = this.insertModuleAliases(cleanedStatements, hoistedDecls);
-    } else {
-      const hoistedDecls = this.specCache.getHoistedDeclarations();
-      if (hoistedDecls.length > 0) {
-        // Keep a function body's own "use strict" prologue first.
-        let prologueEnd = 0;
-        while (
-          prologueEnd < cleanedStatements.length &&
-          isDirectiveStatement(cleanedStatements[prologueEnd])
-        ) {
-          prologueEnd++;
-        }
-        cleanedStatements = [
-          ...cleanedStatements.slice(0, prologueEnd),
-          ...hoistedDecls,
-          ...cleanedStatements.slice(prologueEnd),
-        ];
-
-        if (this.verbose) {
-          console.log(
-            `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to local scope`
-          );
-        }
-      }
     }
-
-    this.specCache = prevSpecCache;
 
     if (ts.isSourceFile(node)) {
       cleanedStatements = eliminateDeadDerivedInstancesFn(

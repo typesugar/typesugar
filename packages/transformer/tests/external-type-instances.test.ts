@@ -88,7 +88,7 @@ describe("a hand-written @impl Clone<Feature> in instances.ts", () => {
     // implicit() auto-specialization inlines the instance into a copy of
     // `dup`, whose parameter keeps a type (it used to be a bare `a =>`, which
     // failed noImplicitAny in the expanded TypeScript).
-    expect(out).toMatch(/__typesugar___dup_\w+ = \/\*#__PURE__\*\/ \(a: Feature\): Feature =>/);
+    expect(out).toMatch(/function __typesugar___dup_\w+\(a: Feature\): Feature \{/);
     expect(out).toContain("export const viaSummon = cloneFeature.clone(sample)");
     expect(out).toContain("export const viaMethod = cloneFeature.clone(sample)");
     for (const k of ["viaSummon", "viaImplicit", "viaMethod"]) expect(m[k].label).toBe("hand");
@@ -328,9 +328,9 @@ export const t3 = tag(sample, 2);
     });
     const out = t.code["use.ts"].replace(/\s+/g, " ");
     // One copy per instantiation (tag(sample, 1) and tag(sample, 2) share one).
-    expect(out).toContain("= /*#__PURE__*/ (a: Feature, b: number): [ Feature, number ] =>");
-    expect(out).toContain("= /*#__PURE__*/ (a: Feature, b: string): [ Feature, string ] =>");
-    expect(out.match(/const __typesugar___tag_\w+ = /g)).toHaveLength(2);
+    expect(out).toContain("(a: Feature, b: number): [ Feature, number ] {");
+    expect(out).toContain("(a: Feature, b: string): [ Feature, string ] {");
+    expect(out.match(/function __typesugar___tag_\w+/g)).toHaveLength(2);
     expect([m.t1[1], m.t2[1], m.t3[1]]).toEqual([1, "x", 2]);
     expect(m.t1[0].label).toBe("hand");
   });
