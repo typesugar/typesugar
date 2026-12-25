@@ -78,6 +78,30 @@ describe("ts-patch entry point (default export)", () => {
     expect(added.some((d) => d.category === ts.DiagnosticCategory.Error)).toBe(true);
   });
 
+  it("leaves out information, on which tsc would fail: a skipped specialization (TS9602)", () => {
+    const file = path.join(dir, "skipped.ts");
+    fs.writeFileSync(
+      file,
+      `import { ordNumber, type Ord } from "@typesugar/std";
+const max = <A>(a: A, b: A, O: Ord<A>): A => (O.compare(a, b) < 0 ? b : a);
+export const m = max(1, 2, ordNumber);
+`
+    );
+    const program = ts.createProgram([file], options);
+    const added: ts.Diagnostic[] = [];
+    const extras = { ts, addDiagnostic: (d: ts.Diagnostic) => added.push(d) };
+    const factory = tsPatchEntry(program, {}, extras);
+    program.emit(undefined, () => {}, undefined, false, { before: [factory] });
+    expect(messages(added)).toBe("");
+
+    // A host of one file gets it in the result.
+    const result = ts.transform(program.getSourceFile(file)!, [macroTransformerFactory(program)]);
+    expect(result.diagnostics?.map((d) => [d.code, d.category])).toEqual([
+      [9602, ts.DiagnosticCategory.Suggestion],
+    ]);
+    result.dispose();
+  });
+
   it("rejects a program from a TypeScript that numbers types differently", () => {
     const program = ts.createProgram([mainPath], options);
     const old = { ...ts, version: "5.9.3", versionMajorMinor: "5.9" } as unknown as typeof ts;

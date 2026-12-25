@@ -19,8 +19,9 @@ function expand(code: string) {
   const r = transformCode(code, { fileName, transformerConfig: { cacheDir: false } });
   return {
     code: r.code,
-    warnings: r.diagnostics
-      .filter((d) => d.severity === "warning")
+    warnings: r.diagnostics.filter((d) => d.severity === "warning").map((d) => d.message),
+    information: r.diagnostics
+      .filter((d) => d.severity === "info")
       .map((d) => ({ message: d.message, text: code.slice(d.start, d.start + d.length) })),
     errors: r.diagnostics.filter((d) => d.severity === "error").map((d) => d.message),
   };
@@ -37,7 +38,8 @@ export const named = sortWith([3, 1, 2], ordNumber);
     expect(r.errors).toEqual([]);
     expect(r.code).toContain("export const viaImplicit = sortWith([3, 1, 2], ordNumber);");
     expect(r.code).toContain("export const named = sortWith([3, 1, 2], ordNumber);");
-    expect(r.warnings).toEqual([
+    expect(r.warnings).toEqual([]);
+    expect(r.information).toEqual([
       {
         message: expect.stringMatching(
           /\[TS9602\] Auto-specialization of sortWith skipped — instance 'ordNumber' is only visible as a declaration \(from a \.d\.ts\)/
@@ -51,7 +53,7 @@ export const named = sortWith([3, 1, 2], ordNumber);
     ]);
   });
 
-  it("implicit() with only the type imported: the instance is imported, and the same warning", () => {
+  it("implicit() with only the type imported: the instance is imported, and the same message", () => {
     const r = expand(`import { implicit } from "typesugar";
 import type { Ord } from "@typesugar/std";
 ${SORT}
@@ -59,14 +61,14 @@ export const viaImplicit = sortWith([3, 1, 2]);
 `);
     expect(r.errors).toEqual([]);
     expect(r.code).toMatch(/import \{ ordNumber \} from "@typesugar\/std";/);
-    expect(r.warnings.map((w) => w.message)).toEqual([
+    expect(r.information.map((w) => w.message)).toEqual([
       expect.stringMatching(
         /\[TS9602\] Auto-specialization of sortWith skipped — instance 'ordNumber'/
       ),
     ]);
   });
 
-  it("an instance in source is still specialized, with no warning", () => {
+  it("an instance in source is still specialized, with no message", () => {
     const r = expand(`import { implicit } from "typesugar";
 import type { Ord } from "@typesugar/std";
 /** @impl Ord<number> */
@@ -83,7 +85,7 @@ ${SORT}
 export const viaImplicit = sortWith([3, 1, 2]);
 `);
     expect(r.errors).toEqual([]);
-    expect(r.warnings).toEqual([]);
+    expect([...r.warnings, ...r.information]).toEqual([]);
     expect(r.code).toMatch(
       /export const viaImplicit = __typesugar___sortWith_\w+__\(\[3, 1, 2\]\);/
     );
@@ -100,24 +102,24 @@ export const eqTags: Eq<Set<string>> = eqSet(eqString);
 export const eqStock: Eq<Record<string, number>> = eqRecord(eqId);
 `);
     expect(r.errors).toEqual([]);
-    expect(r.warnings).toEqual([]);
+    expect([...r.warnings, ...r.information]).toEqual([]);
     expect(r.code).toContain("eqSet(eqString)");
   });
 
-  it("still warns in a function, which makes the instance at each call", () => {
+  it("still reports one in a function, which makes the instance at each call", () => {
     const r = expand(`import { eqSet, eqString } from "@typesugar/std";
 export function sameTags(a: Set<string>, b: Set<string>): boolean {
   return eqSet(eqString).equals(a, b);
 }
 `);
-    expect(r.warnings.map((w) => w.message)).toEqual([expect.stringContaining("TS9602")]);
+    expect(r.information.map((w) => w.message)).toEqual([expect.stringContaining("TS9602")]);
   });
 
-  it("still warns when an ordinary call passes the instance", () => {
+  it("still reports when an ordinary call passes the instance", () => {
     const r = expand(`import { eqString, type Eq } from "@typesugar/std";
 function same<A>(a: A, b: A, E: Eq<A>): boolean { return E.equals(a, b); }
 export const s = same("a", "b", eqString);
 `);
-    expect(r.warnings.map((w) => w.message)).toEqual([expect.stringContaining("TS9602")]);
+    expect(r.information.map((w) => w.message)).toEqual([expect.stringContaining("TS9602")]);
   });
 });

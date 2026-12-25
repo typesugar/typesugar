@@ -113,7 +113,7 @@ compiler.
 
 | Code | Severity | Message |
 | --- | --- | --- |
-| [TS9602](./TS9602.md) | Warning | `Auto-specialization of {fn} skipped — {reason}` |
+| [TS9602](./TS9602.md) | Info | `Auto-specialization of {fn} skipped — {reason}` |
 
 ## Import Resolution
 

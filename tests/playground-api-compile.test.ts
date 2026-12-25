@@ -141,3 +141,14 @@ export const n = o.map((x) => x + 1).getOrElse(() => 0);
     expect(r.diagnostics).toEqual([]);
   });
 });
+
+describe("playground api/compile: the list of problems", () => {
+  it("leaves out information, such as a skipped specialization (TS9602)", async () => {
+    const r = await compile(`import { ordNumber, type Ord } from "@typesugar/std";
+const max = <A>(a: A, b: A, O: Ord<A>): A => (O.compare(a, b) < 0 ? b : a);
+export const m = max(1, 2, ordNumber);
+`);
+    expect(r.code).toContain("max(1, 2, ordNumber)");
+    expect(r.diagnostics).toEqual([]);
+  });
+});
