@@ -34,7 +34,7 @@ import {
 } from "@typesugar/core";
 import { suggestedInstanceName } from "./derived-in-place.js";
 import { mayCaptureOtherTypes } from "./instance-capture.js";
-import { findShippedInstance } from "./instance-resolver.js";
+import { findShippedInstance, findShippedInstanceFunction } from "./instance-resolver.js";
 import { resolveTypeclassNameAt } from "./typeclass-identity.js";
 
 type DerivableDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
@@ -107,7 +107,9 @@ export type TryDerive = (
  *
  * - an instance an installed package exports for one of them: import it. The
  *   rest, if any, are reported again, with their own fix, once it is there.
- * - otherwise `@derive(TC)` on every type the project declares, and on the
+ * - a function an installed package exports that makes one for a container
+ *   (`eqSet` for `Set<string>`): the declaration to write, as help only.
+ * - with neither, `@derive(TC)` on every type the project declares, and on the
  *   types of their fields in turn; only when each can then be derived, so the
  *   fix doesn't just move the error.
  */
@@ -121,21 +123,36 @@ export function missingInstancesFix(
   const byModule = new Map<string, Set<string>>();
   let captures = false;
   const lines = new Set<string>();
+  const containers = new Map<string, ReadonlyArray<readonly [name: string, module: string]>>();
   for (const type of types) {
     const shipped = type && findShippedInstance(ctx, typeclass, type);
-    if (!shipped) continue;
+    if (!shipped) {
+      const made = type && containerInstance(ctx, typeclass, type);
+      if (made) containers.set(made.declaration, made.imports);
+      continue;
+    }
     captures ||= mayCaptureOtherTypes(ctx, typeclass, type, "file");
     const names = byModule.get(shipped.module);
     if (names) names.add(shipped.name);
     else byModule.set(shipped.module, new Set([shipped.name]));
     lines.add(
-      `${shipped.module} has a ${typeclass.name}<${ctx.typeChecker.typeToString(type)}> instance: ` +
+      `${shipped.module} has an instance for ${typeclass.name}<${ctx.typeChecker.typeToString(type)}>: ` +
         `import { ${shipped.name} } from "${shipped.module}"`
     );
   }
-  if (byModule.size === 0) return { fix: addDeriveFix(ctx, typeclass, types, tryDerive) };
+  if (containers.size > 0) {
+    const names = new Map<string, Set<string>>();
+    for (const [name, module] of [...containers.values()].flat()) {
+      names.set(module, (names.get(module) ?? new Set()).add(name));
+    }
+    const them = containers.size === 1 ? "an instance" : "instances";
+    lines.add(`Declare ${them} below the types named, or in a file this one imports:`);
+    for (const [m, own] of names) lines.add(`import { ${[...own].join(", ")} } from "${m}";`);
+    for (const declaration of containers.keys()) lines.add(declaration);
+  }
+  const help = [...lines].join("\n    ") || undefined;
+  if (byModule.size === 0) return { help, fix: addDeriveFix(ctx, typeclass, types, tryDerive) };
 
-  const help = [...lines].join("\n    ");
   const taken = topLevelNames(ctx.sourceFile);
   const edits: FixEdit[] = [];
   for (const [module, names] of byModule) {
@@ -158,6 +175,34 @@ export function missingInstancesFix(
       safe: !captures,
       edits,
     },
+  };
+}
+
+/**
+ * The declaration of an instance for a container type with the function a
+ * package ships for it: `Eq<Set<string>>` from `eqSet` and the instance for
+ * `string`, named when a package ships that too, else found by `summon`.
+ */
+function containerInstance(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  type: ts.Type
+): { declaration: string; imports: Array<readonly [name: string, module: string]> } | undefined {
+  const made = findShippedInstanceFunction(ctx, typeclass, type);
+  if (!made) return undefined;
+  const text = (t: ts.Type): string => ctx.typeChecker.typeToString(t);
+  const imports: Array<readonly [string, string]> = [[made.name, made.module]];
+  const parts = made.parts.map((part) => {
+    const shipped = findShippedInstance(ctx, typeclass, part);
+    imports.push(shipped ? [shipped.name, shipped.module] : ["summon", "typesugar"]);
+    return shipped?.name ?? `summon<${typeclass.name}<${text(part)}>>()`;
+  });
+  const name = suggestedInstanceName(typeclass.name, text(type));
+  return {
+    declaration:
+      `/** @impl */ export const ${name}: ${typeclass.name}<${text(type)}> = ` +
+      `${made.name}(${parts.join(", ")});`,
+    imports,
   };
 }
 

@@ -70,6 +70,10 @@ instructions — is preserved exactly.
 
 ## What the context tells an assistant
 
+An assistant reads `AGENTS.md` at the start of every session, so it is kept to about 4 KB: the
+commands, the rules and the forms. The skill, read only when it is needed, adds a symptom
+table, set-up detail, and custom instances and patterns.
+
 - **Setup invariants:** keep the bundler plugin and the tsconfig `plugins`
   entry; use `typesugar check` rather than bare `tsc --noEmit` (which sees
   pre-expansion code and reports artifacts that aren't real errors); never
@@ -77,10 +81,10 @@ instructions — is preserved exactly.
 - **The macro forms:** `comptime`, `/** @derive(...) */`,
   `@impl`/`summon`, companion access (`Point.Eq.equals(a, b)`), and that
   `match` is expression-based (`.then(value)`, not `.then(callback)`).
-- **The debugging loop:** `typesugar doctor` → `typesugar expand --diff` →
-  `typesugar check --json`, with `typesugar fix` for the errors that have a sure
-  fix and `typesugar explain TS9001` for what a code means, and that the expansion is ground truth — check it before
-  theorizing about a runtime bug.
+- **Instances:** they are found by scope, and a `Set`, `Map` or `Record` field needs one of
+  its own (`eqSet(eqString)`).
+- **The commands:** `typesugar check`, `expand`, `explain TS9001`, `fix` and `doctor`, and
+  to look at the expansion before theorizing about a runtime bug.
 - **Where to read more:** the [error catalog](/errors/) (one page per
   diagnostic) and the machine-readable docs below.
 

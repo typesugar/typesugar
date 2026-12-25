@@ -35,6 +35,7 @@ import {
   followTypeclassSymbol,
   instanceTypeclassRef,
   isSameTypeclass,
+  sameTypeclassRef,
   typeclassCacheKey,
   typeclassKeyName,
   typeclassRefOf,
@@ -1470,6 +1471,96 @@ export interface ShippedInstance {
 }
 
 /**
+ * The packages to search for an instance of `tc` to suggest: the typeclass's
+ * own, and the `@typesugar` packages in the program, each only when it resolves
+ * from this file.
+ */
+function shippingPackages(
+  ctx: MacroContext,
+  tc: TypeclassRef
+): Array<{ module: string; entry: ts.SourceFile; symbol: ts.Symbol }> {
+  const packages = new Set<string>();
+  const declFile = tc.symbol?.declarations?.[0]?.getSourceFile();
+  const home = declFile && packageNameOfSourceFile(declFile);
+  if (home) packages.add(home);
+  for (const sf of ctx.program.getSourceFiles()) {
+    const name = sf === ctx.sourceFile ? undefined : packageNameOfSourceFile(sf);
+    if (name?.startsWith("@typesugar/")) packages.add(name);
+  }
+  return [...packages].flatMap((module) => {
+    const entry = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+    const symbol =
+      entry && entry !== ctx.sourceFile && ctx.typeChecker.getSymbolAtLocation(entry);
+    return entry && symbol ? [{ module, entry, symbol }] : [];
+  });
+}
+
+/** A function that makes an instance for a container type from its parts' instances. */
+export interface ShippedInstanceFunction extends ShippedInstance {
+  /** The types whose instances it takes, in order: `string` for `eqSet` and `Set<string>`. */
+  parts: ts.Type[];
+}
+
+/**
+ * The function an installed package exports that makes an instance of `tc` for
+ * `forType` from the instances of its type arguments, for a diagnostic to name:
+ * `eqSet<A>(E: Eq<A>): Eq<Set<A>>` for `Eq<Set<string>>`. Typeclass and
+ * container are compared by symbol, as in {@link findShippedInstance}, and each
+ * parameter must be the instance for one of the function's type parameters.
+ * Undefined when none, or more than one, fits.
+ *
+ * It only words a suggestion: typesugar doesn't call such a function by itself.
+ */
+export function findShippedInstanceFunction(
+  ctx: MacroContext,
+  tc: TypeclassArg,
+  forType: ts.Type
+): ShippedInstanceFunction | undefined {
+  const ref = typeclassRefOf(tc);
+  const checker = ctx.typeChecker;
+  /** `A` of `Eq<A>`, when `type` is this typeclass's. */
+  const instanceOf = (type: ts.Type): ts.Type | undefined => {
+    const symbol = followTypeclassSymbol(checker, type.aliasSymbol ?? type.symbol);
+    const args = type.aliasTypeArguments ?? typeArgumentsOf(checker, type);
+    return symbol && args.length === 1 && sameTypeclassRef({ name: symbol.name, symbol }, ref)
+      ? args[0]
+      : undefined;
+  };
+  const partsOf = (fn: ts.Type): ts.Type[] | undefined => {
+    const [signature, ...others] = fn.getCallSignatures();
+    if (!signature?.typeParameters || others.length > 0) return undefined;
+    const made = instanceOf(signature.getReturnType());
+    if (!made || !isSameTypeIdentity(checker, forType, made)) return undefined;
+    const names = made.aliasTypeArguments ?? typeArgumentsOf(checker, made);
+    const args = forType.aliasTypeArguments ?? typeArgumentsOf(checker, forType);
+    const parts = signature.parameters.map((p) => {
+      const taken = instanceOf(checker.getTypeOfSymbol(p));
+      return taken && args[names.indexOf(taken)];
+    });
+    return parts.length > 0 && parts.every((t): t is ts.Type => t !== undefined)
+      ? parts
+      : undefined;
+  };
+  const found = new Map<ts.Symbol, ShippedInstanceFunction>();
+  for (const { module, symbol } of shippingPackages(ctx, ref)) {
+    for (const exported of checker.getExportsOfModule(symbol)) {
+      const target =
+        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+      if (!(target.flags & ts.SymbolFlags.Function) || found.has(target)) continue;
+      const parts = partsOf(checker.getTypeOfSymbol(target));
+      if (parts) found.set(target, { name: exported.name, module, parts });
+    }
+  }
+  return found.size === 1 ? found.values().next().value : undefined;
+}
+
+function typeArgumentsOf(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
+  return (type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference
+    ? checker.getTypeArguments(type as ts.TypeReference)
+    : [];
+}
+
+/**
  * The instance of `tc` for `forType` that an installed package exports and
  * this file does not import (`eqDate` of `@typesugar/std` for `Eq<Date>`), for
  * a diagnostic to name. Searched: the typeclass's own package, and the
@@ -1486,19 +1577,8 @@ export function findShippedInstance(
 ): ShippedInstance | undefined {
   const ref = typeclassRefOf(tc);
   const checker = ctx.typeChecker;
-  const packages = new Set<string>();
-  const declFile = ref.symbol?.declarations?.[0]?.getSourceFile();
-  const home = declFile && packageNameOfSourceFile(declFile);
-  if (home) packages.add(home);
-  for (const sf of ctx.program.getSourceFiles()) {
-    const name = sf === ctx.sourceFile ? undefined : packageNameOfSourceFile(sf);
-    if (name?.startsWith("@typesugar/")) packages.add(name);
-  }
   const found = new Map<ts.Node | string, ShippedInstance>();
-  for (const module of packages) {
-    const entry = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
-    const symbol = entry && entry !== ctx.sourceFile && checker.getSymbolAtLocation(entry);
-    if (!entry || !symbol) continue;
+  for (const { module, entry, symbol } of shippingPackages(ctx, ref)) {
     const matches = filterMatches(
       checker,
       scanner.scanModule(checker, symbol, entry.fileName, ctx.program, scanWarnings(ctx)),

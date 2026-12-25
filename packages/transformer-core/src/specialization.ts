@@ -1618,6 +1618,30 @@ function typeNodeRefsAny(typeNode: ts.TypeNode, names: ReadonlySet<string>): boo
 // Auto-specialization entry point
 // ---------------------------------------------------------------------------
 
+/** Is `type` an application of a known typeclass, such as `Eq<string>`? */
+function isTypeclassType(ctx: MacroContextImpl, type: ts.Type): boolean {
+  // The typeclass by declaration (PEP-060 item 13), not its name.
+  const symbol = followTypeclassSymbol(ctx.typeChecker, type.aliasSymbol ?? type.getSymbol());
+  return (
+    !!symbol && getOpMapForTypeclass(ctx.program, { name: symbol.name, symbol }) !== undefined
+  );
+}
+
+/**
+ * Does `call` make an instance from other instances (`eqSet(eqString)`)? It
+ * runs once, when the module loads, and is how an instance for a container
+ * type is written, so TS9602 on a package's function would only be noise.
+ */
+function makesInstance(ctx: MacroContextImpl, call: ts.CallExpression): boolean {
+  if (isSyntheticNode(call)) return false;
+  try {
+    return isTypeclassType(ctx, ctx.typeChecker.getTypeAtLocation(call));
+  } catch (error) {
+    warnCheckerFailure(ctx, call, "auto-specialization (the type a call returns)", error);
+    return false;
+  }
+}
+
 /**
  * Is `arg` an identifier for a value declared ONLY in .d.ts files (an instance
  * imported from a compiled package) that is a typeclass instance -- its
@@ -1652,12 +1676,9 @@ function isDeclarationOnlyTypeclassInstance(
       return true;
     }
     // ... or typed as a known typeclass (`Functor<OptionF>`).
-    const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
-    // The typeclass by declaration (PEP-060 item 13), not its name.
-    const tcSymbol = followTypeclassSymbol(checker, type.aliasSymbol ?? type.getSymbol());
-    return (
-      !!tcSymbol &&
-      getOpMapForTypeclass(ctx.program, { name: tcSymbol.name, symbol: tcSymbol }) !== undefined
+    return isTypeclassType(
+      ctx,
+      isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e)
     );
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (declaration-only instance check)", error);
@@ -2018,7 +2039,7 @@ export function tryAutoSpecialize(
     // readable method bodies, so it can never be inlined. Say so instead of
     // silently keeping dictionary passing (validate `nativeSchema`, fp
     // `optionFunctor`).
-    if (declarationOnlyArgs.length > 0 && !suppressWarnings) {
+    if (declarationOnlyArgs.length > 0 && !suppressWarnings && !makesInstance(ctx, node)) {
       const fn = ts.isIdentifier(node.expression)
         ? node.expression.text
         : ts.isPropertyAccessExpression(node.expression)
@@ -2046,12 +2067,13 @@ export function tryAutoSpecialize(
     warnCheckerFailure(ctx, node, `specializing the call to '${fnName}' (resolving its body)`, e)
   );
   if (!fnBody) {
-    if (!suppressWarnings) {
+    const imported = isImportedCallee(ctx.typeChecker, node.expression);
+    if (!suppressWarnings && !(imported && makesInstance(ctx, node))) {
       skippedSpecialization(
         ctx,
         node,
         fnName,
-        isImportedCallee(ctx.typeChecker, node.expression)
+        imported
           ? `the function is imported, and only a function declared in the same file is ` +
               `specialized (its body could reference that module's private helpers). ` +
               `The call keeps dictionary passing, which is correct.`
