@@ -142,7 +142,7 @@ export function eqArray<A>(E: Eq<A>): Eq<A[]> {
 }
 
 /**
- * {@link eqArray} for a \`readonly\` array.
+ * {@link eqArray} for a `readonly` array.
  *
  * @impl
  */
@@ -176,14 +176,17 @@ export function eqSet<A>(E: Eq<A>): Eq<Set<A>> {
   return makeEq((xs, ys) => {
     if (xs.size !== ys.size) return false;
     // An element in both sets pairs with itself; only the others need a search.
-    const inBoth = (x: A): boolean => xs.has(x) && ys.has(x) && E.equals(x, x);
-    const only = (s: Set<A>): A[] => [...s].filter((x) => !inBoth(x));
-    return samePairs(only(xs), only(ys), E.equals);
+    let left: A[] | undefined;
+    for (const x of xs) if (!ys.has(x) || !E.equals(x, x)) (left ??= []).push(x);
+    if (!left) return true;
+    const others: A[] = [];
+    for (const y of ys) if (!xs.has(y) || !E.equals(y, y)) others.push(y);
+    return samePairs(left, others, (x, y) => E.equals(x, y));
   });
 }
 
 /**
- * {@link eqSet} for a \`ReadonlySet\`.
+ * {@link eqSet} for a `ReadonlySet`.
  *
  * @impl
  */
@@ -201,19 +204,20 @@ export function eqReadonlySet<A>(E: Eq<A>): Eq<ReadonlySet<A>> {
 export function eqMap<K, V>(EK: Eq<K>, EV: Eq<V>): Eq<Map<K, V>> {
   return makeEq((xs, ys) => {
     if (xs.size !== ys.size) return false;
-    const inBoth = (k: K): boolean =>
+    // An entry in both maps pairs with itself; only the others need a search.
+    const isPaired = (k: K): boolean =>
       xs.has(k) && ys.has(k) && EK.equals(k, k) && EV.equals(xs.get(k)!, ys.get(k)!);
-    const only = (m: Map<K, V>): [K, V][] => [...m].filter(([k]) => !inBoth(k));
-    return samePairs(
-      only(xs),
-      only(ys),
-      ([k1, v1], [k2, v2]) => EK.equals(k1, k2) && EV.equals(v1, v2)
-    );
+    let left: [K, V][] | undefined;
+    for (const k of xs.keys()) if (!isPaired(k)) (left ??= []).push([k, xs.get(k)!]);
+    if (!left) return true;
+    const others: [K, V][] = [];
+    for (const k of ys.keys()) if (!isPaired(k)) others.push([k, ys.get(k)!]);
+    return samePairs(left, others, ([k1, v1], [k2, v2]) => EK.equals(k1, k2) && EV.equals(v1, v2));
   });
 }
 
 /**
- * {@link eqMap} for a \`ReadonlyMap\`.
+ * {@link eqMap} for a `ReadonlyMap`.
  *
  * @impl
  */
@@ -338,7 +342,7 @@ export function hashArray<A>(H: Hash<A>): Hash<A[]> {
 }
 
 /**
- * {@link hashArray} for a \`readonly\` array.
+ * {@link hashArray} for a `readonly` array.
  *
  * @impl
  */
@@ -370,7 +374,7 @@ export function hashSet<A>(H: Hash<A>): Hash<Set<A>> {
 }
 
 /**
- * {@link hashSet} for a \`ReadonlySet\`.
+ * {@link hashSet} for a `ReadonlySet`.
  *
  * @impl
  */
@@ -390,7 +394,7 @@ export function hashMap<K, V>(HK: Hash<K>, HV: Hash<V>): Hash<Map<K, V>> {
 }
 
 /**
- * {@link hashMap} for a \`ReadonlyMap\`.
+ * {@link hashMap} for a `ReadonlyMap`.
  *
  * @impl
  */
@@ -603,7 +607,7 @@ export function ordArray<A>(O: Ord<A>): Ord<A[]> {
 }
 
 /**
- * {@link ordArray} for a \`readonly\` array.
+ * {@link ordArray} for a `readonly` array.
  *
  * @impl
  */
@@ -659,7 +663,7 @@ export function semigroupArray<A>(): Semigroup<A[]> {
 }
 
 /**
- * {@link semigroupArray} for a \`readonly\` array.
+ * {@link semigroupArray} for a `readonly` array.
  *
  * @impl
  */
@@ -722,7 +726,7 @@ export function monoidArray<A>(): Monoid<A[]> {
 }
 
 /**
- * {@link monoidArray} for a \`readonly\` array.
+ * {@link monoidArray} for a `readonly` array.
  *
  * @impl
  */
@@ -1177,7 +1181,7 @@ export function cloneSet<A>(C: Clone<A>): Clone<Set<A>> {
 }
 
 /**
- * {@link cloneSet} for a \`ReadonlySet\`.
+ * {@link cloneSet} for a `ReadonlySet`.
  *
  * @impl
  */
@@ -1196,7 +1200,7 @@ export function cloneMap<K, V>(C: Clone<V>): Clone<Map<K, V>> {
 }
 
 /**
- * {@link cloneMap} for a \`ReadonlyMap\`.
+ * {@link cloneMap} for a `ReadonlyMap`.
  *
  * @impl
  */
@@ -1222,7 +1226,7 @@ export function cloneRecord<V, K extends string | number = string>(
 }
 
 /**
- * {@link cloneArray} for a \`readonly\` array.
+ * {@link cloneArray} for a `readonly` array.
  *
  * @impl
  */
@@ -1293,7 +1297,7 @@ export function debugArray<A>(D: Debug<A>): Debug<A[]> {
 }
 
 /**
- * {@link debugArray} for a \`readonly\` array.
+ * {@link debugArray} for a `readonly` array.
  *
  * @impl
  */
@@ -1377,7 +1381,7 @@ export function showArray<A>(S: Show<A>): Show<A[]> {
 }
 
 /**
- * {@link showArray} for a \`readonly\` array.
+ * {@link showArray} for a `readonly` array.
  *
  * @impl
  */
@@ -1475,7 +1479,7 @@ export function jsonArray<A>(J: Json<A>): Json<A[]> {
 }
 
 /**
- * {@link jsonArray} for a \`readonly\` array.
+ * {@link jsonArray} for a `readonly` array.
  *
  * @impl
  */
