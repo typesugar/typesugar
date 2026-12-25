@@ -1049,14 +1049,15 @@ function programOf(c: Case, n: number) {
       isBesideItsType: true,
     });
   }
-  if (/\bTill\b/.test(goal)) imports.push(`import type { Till } from "./till.js";`);
+  const isTillAsked = /\bTill\b/.test(goal);
+  if (isTillAsked) imports.push(`import type { Till } from "./till.js";`);
   if (goal === "Purse") imports.push(`import type { Purse } from "./purse.js";`);
   // Another `Purse` file also names `Till`, if an instance is written for it.
   const namesTill = c.instances.some(
     (i) =>
       /\bTill\b/.test(SHAPES[i.shape].head) && ["above", "below", "untagged"].includes(i.placement)
   );
-  if (goal === "Purse" && namesTill) imports.push(`import type { Till } from "./till.js";`);
+  if (!isTillAsked && namesTill) imports.push(`import type { Till } from "./till.js";`);
   for (const [name, place] of Object.entries(COMPANIONS)) {
     if (!goal.includes(name) || !DERIVES.includes(tc)) continue;
     const type = name === "Purse" ? "Till" : name;
