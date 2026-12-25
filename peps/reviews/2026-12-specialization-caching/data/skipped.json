@@ -1,15 +1,15 @@
 {
   "count": {
     "examples": {
-      "instance from a .d.ts": 12,
+      "instance from a .d.ts": 13,
       "its body calls X without its = implicit() argument, which the speciali": 4,
       "loop. Use Array methods or a recursive helper instead of loops": 1,
       "function imported": 1
     },
     "packages": {
-      "function body not resolvable. Declare it as a const arrow function or ": 2,
       "function imported": 4,
-      "instance from a .d.ts": 10
+      "instance from a .d.ts": 10,
+      "function body not resolvable. Declare it as a const arrow function or ": 1
     }
   },
   "hoisted": [
@@ -142,10 +142,17 @@
     },
     {
       "set": "examples",
-      "at": "packages/std/examples/showcase.ts:296",
+      "at": "packages/std/examples/showcase.ts:293",
       "fn": "genericSum",
       "reason": "instance 'numericNumber' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
       "source": "assert(genericSum([1, 2, 3, 4, 5], numericNumber) === 15);"
+    },
+    {
+      "set": "examples",
+      "at": "packages/std/examples/showcase.ts:667",
+      "fn": "largest",
+      "reason": "instance 'ordString' is only visible as a declaration (from a .d.ts), so its method bodies cannot be inlined; falling back to dictionary passing.",
+      "source": "assert(largest([\"apple\", \"banana\"]) === \"banana\"); // finds ordString"
     },
     {
       "set": "examples",
@@ -153,13 +160,6 @@
       "fn": "csvReport",
       "reason": "its body calls csvColumn() without its = implicit() argument, which the specialized copy could not pass on; falling back to dictionary passing.",
       "source": "const report = csvReport(\"Quantities\", [3, 1]);"
-    },
-    {
-      "set": "packages",
-      "at": "packages/contracts/src/prover/contradiction.ts:352",
-      "fn": "hasOwn",
-      "reason": "function body not resolvable. Declare it as a const arrow function or named function so its body can be resolved.",
-      "source": "if (callee.kind !== \"member\" || !Object.hasOwn(STRING_CALLS, callee.name)) return undefined;"
     },
     {
       "set": "packages",

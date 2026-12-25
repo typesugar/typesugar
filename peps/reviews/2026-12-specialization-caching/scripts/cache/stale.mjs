@@ -221,6 +221,22 @@ const cases = {
         "export const z = 1;\ndeclare global { interface Glob { b: number } }\n"
       ),
   ],
+  "a file of the project that starts to import a package that adds to a global type": [
+    (d) => {
+      project(
+        d,
+        `import "typesugar/required";\nimport { derived, type Eq } from "typesugar";\nconst e = derived<Eq<Glob>>();\nconst p = (b: number) => ({ a: 1, b } as unknown as Glob);\nconsole.log(e.equals(p(1), p(2)));\n`
+      );
+      write(`${d}/src/glob.d.ts`, "interface Glob { a: number }");
+      write(`${d}/src/other.ts`, "export const z = 1;\n");
+      pkg(
+        `${d}/node_modules/gdep`,
+        "gdep",
+        "export {};\ndeclare global { interface Glob { b: number } }"
+      );
+    },
+    (d) => write(`${d}/src/other.ts`, `import "gdep";\nexport const z = 1;\n`),
+  ],
   "a file that comptime looked for, now there": [
     (d) =>
       project(

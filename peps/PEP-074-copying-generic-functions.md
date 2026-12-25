@@ -25,7 +25,7 @@ const contains_number = (xs: number[], x: number) => xs.some((y) => y === x);
 contains_number(ids, 7);
 ```
 
-TS9602 reports most of the calls where it doesn't. This PEP asks which of those are worth copying. It recommends to
+Where it doesn't, `typesugar expand` and the editor usually say why (TS9602). This PEP asks which of those are worth copying. It recommends to
 
 1. **repair the copies made today**: one can give a wrong answer, and one for a call inside a function is slower than no copy;
 2. **copy functions with loops, `try`, `throw` and `let`**, which are refused by a check that isn't needed any more;
@@ -38,14 +38,14 @@ TS9602 reports most of the calls where it doesn't. This PEP asks which of those 
 
 The 114 programs here (the package sources and the examples) report 34 skipped calls and make 13 copies. TS9602 gives only the first reason, so the table lists everything in the way of each call. A few calls are skipped with no report, for example of a generator.
 
-| The called function                       | Calls | What stands in the way                                                           | After this PEP                 |
-| ----------------------------------------- | ----: | -------------------------------------------------------------------------------- | ------------------------------ |
-| Is in the same file                       |     1 | A loop                                                                           | Copied                         |
-| Is in the same file                       |     5 | A package's instance; one has a loop too                                         | Copied, and names the instance |
-| Is in the same file                       |     4 | Its body calls something without the `= implicit()` argument                     | As now                         |
-| Is in another file of the project         |    12 | The file. All but one have a loop or a `throw`, and 10 pass a package's instance | As now                         |
-| Is seen only as built files (`.d.ts`)     |    10 | Its body can't be read                                                           | As now                         |
-| Can't be found, as with `T.traverse(...)` |     2 |                                                                                  | As now                         |
+| The called function                   | Calls | What stands in the way                                                           | After this PEP                 |
+| ------------------------------------- | ----: | -------------------------------------------------------------------------------- | ------------------------------ |
+| Is in the same file                   |     1 | A loop                                                                           | Copied                         |
+| Is in the same file                   |     6 | A package's instance; one has a loop too                                         | Copied, and names the instance |
+| Is in the same file                   |     4 | Its body calls something without the `= implicit()` argument                     | As now                         |
+| Is in another file of the project     |    12 | The file. All but one have a loop or a `throw`, and 10 pass a package's instance | As now                         |
+| Is seen only as built files (`.d.ts`) |    10 | Its body can't be read                                                           | As now                         |
+| Can't be found: `T.traverse(...)`     |     1 |                                                                                  | As now                         |
 
 ### A copy helps when one function is used with types that differ
 
@@ -168,14 +168,14 @@ contains_number(ids, 7);
 
 The copy names the instance only when that means the same thing at every time and place. Otherwise the call passes it, as now:
 
-| Instance                                                                             | In the copy                                           |
-| ------------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| An import, or a top-level `const`                                                    | Named                                                 |
-| `std.eqNumber` or `Point.Eq`, where each step is an import, a namespace or a `const` | Named                                                 |
-| Filled in for `= implicit()`, so the file doesn't mention it                         | Named, by the import that typesugar adds for it today |
-| One whose name is also a local in the function's body                                | Named by an import under a fresh name                 |
-| An exported `let`, which its package may replace                                     | Passed                                                |
-| An expression, such as `eqSet(eqString)`                                             | Passed                                                |
+| Instance                                                                             | In the copy                                                                    |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| An import, or a top-level `const`                                                    | Named                                                                          |
+| `std.eqNumber` or `Point.Eq`, where each step is an import, a namespace or a `const` | Named                                                                          |
+| Filled in for `= implicit()`, so the file doesn't mention it                         | Named, by the import that typesugar adds for it today                          |
+| One whose name is also a local in the function's body                                | Named by an import under a fresh name. Passed, if it is a `const` of this file |
+| An exported `let`, which its package may replace                                     | Passed                                                                         |
+| An expression, such as `eqSet(eqString)`                                             | Passed                                                                         |
 
 ### 2. One copy in the module, for each instance and set of types
 
@@ -218,7 +218,7 @@ A check refuses them today, but the copy is a function with a body, where they a
 | -------------------------------- | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | **1. Repair the copies**         | M    | One copy after the imports. No copy of a function that is replaced. Types filled in. A package's `.ts` instance passed, until Wave 3. The guide: a section on mocks, and the wrong claims about sharing corrected. Tests: a call above the function's declaration, overloads, a name that means something else in the function | A copy can't have correct types in the check of expanded code. Then functions with such types aren't copied      |
 | **2. Loops and the rest**        | S    | Remove the check and its text in TS9602. Tests for each kind of statement, run with and without copies                                                                                                                                                                                                                         | Any program in the repository gives other output, or a new error in the check of expanded code                   |
-| **3. Name a package's instance** | M    | Copies for the five calls above, and the text of TS9602. The guide's advice to declare your own instance moves to a section of its own, for when the instance's own code matters                                                                                                                                               | The copies aren't at least twice as fast on `find` with std's `eqNumber` and `eqString`, measured on real output |
+| **3. Name a package's instance** | M    | Copies for the six calls above, and the text of TS9602. The guide's advice to declare your own instance moves to a section of its own, for when the instance's own code matters                                                                                                                                                | The copies aren't at least twice as fast on `find` with std's `eqNumber` and `eqString`, measured on real output |
 
 Nothing changes in the disk cache: a copy is part of its file's output ([PEP-075](PEP-075-one-cache.md)).
 
@@ -228,5 +228,5 @@ Nothing changes in the disk cache: a copy is part of its file's output ([PEP-075
 | ----------------------------------------------------------------------------------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **D1.** Does a package's code always stay in the package, also when it ships `.ts`? | Yes            | Your monorepo's `web` imports `eqPoint` from `@acme/points`, which resolves to source. Today `web`'s output contains the body of `eqPoint`. After: it calls `eqPoint`, before and after `points` is published |
 | **D2.** Are functions with loops, `try`, `throw` and `let` copied?                  | Yes            | `for (const x of xs) if (E.equals(x, t)) return x;` is copied as `xs.some(…)` is. Used for numbers and for strings, a copy was about 3 to 5 times as fast                                                     |
-| **D3.** Does your function get a copy that names a package's instance?              | Yes, last      | `contains(ids, 7, eqNumber)` with std's `eqNumber` calls a copy for numbers. The gain is that of D2. The case against: more output for calls that already work, and only five in this repository              |
+| **D3.** Does your function get a copy that names a package's instance?              | Yes, last      | `contains(ids, 7, eqNumber)` with std's `eqNumber` calls a copy for numbers. The gain is that of D2. The case against: more output for calls that already work, and only six in this repository               |
 | **D4.** Are functions from another file of the project copied?                      | No             | `import { contains } from "./lists"` and `contains(ids, 7, eqId)` keeps passing `eqId`                                                                                                                        |

@@ -16,9 +16,9 @@
 | packages/sql/examples/showcase.ts:249 | nullable | same package |  | package's instance |
 | packages/sql/examples/showcase.ts:255 | optional | same package |  | package's instance |
 | packages/sql/examples/showcase.ts:260 | arrayMeta | same package |  | package's instance |
-| packages/std/examples/showcase.ts:296 | genericSum | same file | let loop | package's instance |
+| packages/std/examples/showcase.ts:293 | genericSum | same file | let loop | package's instance |
+| packages/std/examples/showcase.ts:667 | largest | same file |  | package's instance |
 | packages/typeclass/examples/showcase.ts:92 | csvReport | same file |  | implicit argument |
-| packages/contracts/src/prover/contradiction.ts:352 | hasOwn | package typescript | no body | body not found |
 | packages/effect/src/macros/layer-graph.ts:209 | topoSortG | package @typesugar/graph | loop |  |
 | packages/fp/src/data/writer.ts:461 | pure | same file |  | package's instance |
 | packages/fp/src/laws/traverse.ts:59 | traverse | same package | no body | body not found |

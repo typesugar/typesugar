@@ -304,14 +304,14 @@
           tag: "files, imports, packages, macros, settings",
           wave: "Changed in Wave 2 (M)",
           today:
-            "Files, imports and directly imported packages are compared. Eleven of fifteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and a variable that <code>comptime</code> reads.",
+            "Files, imports and directly imported packages are compared. Twelve of sixteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and a variable that <code>comptime</code> reads.",
           prop: "Everything that the expansion read is compared, by one function for all hosts.",
           inputs: "The record beside the result.",
           outputs: "Yes, or expand again.",
           decisions:
             "D2: the time isn't recorded. <code>comptime(new Date())</code> keeps the time of the expansion.",
           checks:
-            "Fifteen changes, each followed by a run with the cache and one without: the same output.",
+            "Sixteen changes, each followed by a run with the cache and one without: the same output.",
         },
         {
           id: "result",

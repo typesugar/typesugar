@@ -1,6 +1,6 @@
 # Specialization and caching: measurements
 
-Evidence for [PEP-074](../../PEP-074-copying-generic-functions.md) and [PEP-075](../../PEP-075-one-cache.md). Measured on `main` at 4ae26240d on 25 December 2026, on an Apple M5 Pro with 18 cores and Node 22.23.2 and 26.15.0. Other work was running. Files with times record the machine's load, except those about `WeakMap`s.
+Evidence for [PEP-074](../../PEP-074-copying-generic-functions.md) and [PEP-075](../../PEP-075-one-cache.md). Measured on `main` at 4ae26240d on 25 December 2026, except the skipped calls, which are from 560e92cdf (with TS9602 as information), on an Apple M5 Pro with 18 cores and Node 22.23.2 and 26.15.0. Other work was running. Files with times record the machine's load, except those about `WeakMap`s.
 
 Build a checkout first (`pnpm install && pnpm build`). `<repo>` below is its path.
 
