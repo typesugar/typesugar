@@ -68,12 +68,20 @@ export function createChecker(
     (symbols) => api.process.batch(...symbols.map((s) => seven.getAliasedSymbol.gen(s))),
     questions
   );
+  const aliases = new InTheSameList(
+    "getImmediateAliasedSymbol",
+    (symbols) => api.process.batch(...symbols.map((s) => seven.getImmediateAliasedSymbol.gen(s))),
+    questions
+  );
   const members = new InTheSameList(
     "getTypeOfSymbol",
     (symbols) => seven.getTypeOfSymbol(symbols),
     questions
   );
-  const inTheSamePlace = new InTheSamePlace(api, seven, nodes, questions);
+  const inTheSamePlace = new InTheSamePlace(api, seven, nodes, questions, (symbols) => {
+    const found = [...new Set(symbols)].filter((s) => isA(s, SymbolFlags.Alias));
+    for (const list of [exported, aliases, members]) list.add(found);
+  });
   const counterpart = (node: ts.Node | undefined): Node7 | undefined => nodes.of(node);
 
   /** A question about a node; undefined for a node that 7 can't know. */
@@ -176,7 +184,10 @@ export function createChecker(
       exported.beforeAsking(sevenOf(symbol));
       return objects.symbol(of("getAliasedSymbol", symbol));
     },
-    getImmediateAliasedSymbol: symbolOf("getImmediateAliasedSymbol"),
+    getImmediateAliasedSymbol(symbol) {
+      aliases.beforeAsking(sevenOf(symbol));
+      return objects.symbol(of("getImmediateAliasedSymbol", symbol));
+    },
     getExportSymbolOfSymbol: symbolOf(
       "getExportSymbolOfSymbol"
     ) as ts.TypeChecker["getExportSymbolOfSymbol"],

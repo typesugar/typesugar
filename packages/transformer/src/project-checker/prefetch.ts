@@ -64,7 +64,9 @@ export class InTheSamePlace {
     private readonly api: Api,
     private readonly checker7: Sync.Checker,
     private readonly nodes: Nodes,
-    private readonly questions: Questions
+    private readonly questions: Questions,
+    /** For the symbols that names stand for, which are asked about next. */
+    private readonly found: (symbols: readonly Symbol7[]) => void
   ) {}
 
   /** `method` is about to be asked about `node`, a node of a file that macros work on. */
@@ -128,6 +130,7 @@ export class InTheSamePlace {
     const give = (method: Ahead, nodes: readonly Node7[], answers: readonly unknown[]) =>
       nodes.forEach((node, i) => questions.give(method, [node], answers[i]));
     give("getSymbolAtLocation", named, symbols as (Symbol7 | undefined)[]);
+    this.found((symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []));
     give("getTypeAtLocation", typed, types as Type7[]);
     give("getResolvedSignature", called, others);
     give("getContextualType", placed, others.slice(called.length));
@@ -164,7 +167,7 @@ export class InTheSameList {
   private readonly listOf = new Map<Symbol7, { readonly all: readonly Symbol7[]; asked: number }>();
 
   constructor(
-    private readonly method: "getAliasedSymbol" | "getTypeOfSymbol",
+    private readonly method: "getAliasedSymbol" | "getImmediateAliasedSymbol" | "getTypeOfSymbol",
     private readonly ask: (symbols: readonly Symbol7[]) => readonly unknown[],
     private readonly questions: Questions
   ) {}

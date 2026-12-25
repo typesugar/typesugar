@@ -328,7 +328,7 @@ export function extensionImportUses(
       try {
         const sym = checker.getSymbolAtLocation(ident);
         if (!sym) continue;
-        for (const prop of checker.getTypeOfSymbolAtLocation(sym, ident).getProperties()) {
+        for (const prop of checker.getTypeOfSymbol(sym).getProperties()) {
           candidates.add(prop.name);
         }
       } catch (error) {
@@ -1014,7 +1014,8 @@ export function checkImportedSymbolForExtension(
   const symbol = typeChecker.getSymbolAtLocation(ident);
   if (!symbol) return undefined;
 
-  const identType = typeChecker.getTypeOfSymbolAtLocation(symbol, ident);
+  // Where a name is declared nothing has narrowed its type.
+  const identType = typeChecker.getTypeOfSymbol(symbol);
   const fits = (sig: ts.Signature) =>
     (argumentCount === undefined || acceptsArgumentCount(sig, argumentCount)) &&
     receiverMatchesFirstParam(typeChecker, receiverType, sig, ident);
@@ -1041,7 +1042,7 @@ export function checkImportedSymbolForExtension(
   // `clamp` import.
   if (isGlobalAugmentationStub(prop)) return undefined;
 
-  const propType = typeChecker.getTypeOfSymbolAtLocation(prop, ident);
+  const propType = typeChecker.getTypeOfSymbol(prop);
   for (const sig of propType.getCallSignatures()) {
     if (fits(sig)) {
       return { methodName, forType: "", qualifier: ident.text };
@@ -1091,7 +1092,7 @@ function extensionTarget(
   if (!symbol) return undefined;
   if (ext.qualifier === undefined) return functionTarget(env, symbol, ident);
   if (!isInstance) return memberTarget(env, symbol, ident, ext.methodName);
-  const member = checker.getTypeOfSymbolAtLocation(symbol, ident).getProperty(ext.methodName);
+  const member = checker.getTypeOfSymbol(symbol).getProperty(ext.methodName);
   return member && functionTarget(env, member, ident);
 }
 
