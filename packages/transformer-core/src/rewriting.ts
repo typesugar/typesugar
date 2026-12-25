@@ -331,7 +331,6 @@ export function tryRewriteExtensionMethod(
     return undefined;
   }
 
-  const existingProp = receiverType.getProperty(methodName);
   const receiverText = ts.isIdentifier(receiver) ? receiver.text : null;
   /** An import's member called on that import itself (`X.m()` → `X.m(X)`) is never a rewrite. */
   const notOwnQualifier = (ext: StandaloneExtensionInfo | undefined) =>
@@ -368,11 +367,6 @@ export function tryRewriteExtensionMethod(
 
   // An extension found here replaces a member the receiver's type already
   // has (a `declare global` stub, Range's own `step` field).
-  if (existingProp && !localExt && !importExt && !shadowedExt) {
-    return undefined;
-  }
-
-  const typeName = ctx.typeChecker.typeToString(receiverType);
   const standaloneExt = localExt ?? importExt ?? shadowedExt;
   const viaImport = importExt !== undefined || shadowedViaImport;
   const shadowed = shadowedExt !== undefined;
@@ -385,6 +379,7 @@ export function tryRewriteExtensionMethod(
     const qual = standaloneExt.qualifier
       ? `${standaloneExt.qualifier}.${standaloneExt.methodName}`
       : standaloneExt.methodName;
+    const typeName = ctx.typeChecker.typeToString(receiverType);
     console.log(
       `[typesugar] Rewriting standalone extension: ${typeName}.${methodName}() → ${qual}(...)`
     );

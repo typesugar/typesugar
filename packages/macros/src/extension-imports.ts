@@ -120,6 +120,8 @@ export function findImportedExtensionMatches(
     let target: ExtensionTarget | undefined;
     let isInstance = false;
     try {
+      // Its members only count if it is an instance, which is a variable.
+      if (!optedIn && ident.text !== methodName && !isVariable(checker, ident)) return;
       ext = checkImportedSymbolForExtension(
         checker,
         ident,
@@ -1113,6 +1115,13 @@ function isDeclarationVisibleInstance(inst: ScannedInstance): boolean {
  * an opted-in import stays an ordinary extension object, and an import that
  * is not opted in provides nothing.
  */
+function isVariable(checker: ts.TypeChecker, ident: ts.Identifier): boolean {
+  const symbol = checker.getSymbolAtLocation(ident);
+  const target =
+    symbol && symbol.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(symbol) : symbol;
+  return !!target && (target.flags & ts.SymbolFlags.Variable) !== 0;
+}
+
 function importedInstances(
   env: ExtensionImportEnv,
   ident: ts.Identifier

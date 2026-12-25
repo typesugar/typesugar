@@ -154,6 +154,24 @@ export function tryResolveTypeclassMethod(
   const methodName = propAccess.name.text;
   const receiver = propAccess.expression;
 
+  // `extend(x).m()` with no instance above it and no extension. It asks for an
+  // instance, whatever is activated and whatever members `x` has.
+  const isExtend = isExtendFallbackCall(node);
+
+  const sfn = ctx.sourceFile.fileName;
+  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
+  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
+  const activatedForMethods =
+    definedTcs.size === 0
+      ? activatedMethods
+      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
+  if (activatedForMethods.size === 0 && !isExtend) return undefined;
+
+  const candidates = isExtend
+    ? getTypeclassesDeclaringMethod(ctx.program, methodName)
+    : getMethodCandidates(ctx.program, activatedForMethods, methodName);
+  if (candidates.length === 0) return undefined;
+
   // A call receiver that is itself an expression-macro invocation
   // (`someMacro(...).method(...)`) is never typeclass method sugar.
   if (ts.isCallExpression(receiver) && ts.isIdentifier(receiver.expression)) {
@@ -176,10 +194,6 @@ export function tryResolveTypeclassMethod(
     return undefined;
   }
 
-  // `extend(x).m()` with no instance above it and no extension. It asks for an
-  // instance, whatever is activated and whatever members `x` has.
-  const isExtend = isExtendFallbackCall(node);
-
   // If the receiver's type NATIVELY declares this method, leave the call alone
   // -- unless an in-scope extension forces the rewrite (e.g. the interface was
   // augmented to satisfy the type checker but has no real implementation).
@@ -201,20 +215,6 @@ export function tryResolveTypeclassMethod(
   if (existingProp && !forceRewrite && !isExtend) {
     return undefined;
   }
-
-  const sfn = ctx.sourceFile.fileName;
-  const activatedMethods = globalResolutionScope.getActivatedMethodSyntax(sfn);
-  const definedTcs = globalResolutionScope.getDefinedTypeclasses(sfn);
-  const activatedForMethods =
-    definedTcs.size === 0
-      ? activatedMethods
-      : new TypeclassRefSet([...activatedMethods, ...definedTcs]);
-  if (activatedForMethods.size === 0 && !isExtend) return undefined;
-
-  const candidates = isExtend
-    ? getTypeclassesDeclaringMethod(ctx.program, methodName)
-    : getMethodCandidates(ctx.program, activatedForMethods, methodName);
-  if (candidates.length === 0) return undefined;
 
   const views = receiverViews(ctx, receiver, receiverType);
   const typeName = ctx.typeChecker.typeToString(views[0].type);

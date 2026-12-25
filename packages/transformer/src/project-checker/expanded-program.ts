@@ -7,7 +7,7 @@
 
 import * as path from "node:path";
 import * as ts from "typescript";
-import { commentDirectives } from "@typesugar/core";
+import { commentDirectives, declaringFiles, forEachDescendant } from "@typesugar/core";
 import type {
   ErrorsIfOptional,
   ExpandedProgram,
@@ -58,6 +58,9 @@ export class ProgramOf7 implements ExpandedProgram {
   private diagnostics: Record<"syntactic" | "semantic", ByFile> | undefined;
   private hasPlaceless = false;
   private readonly variants: Partial<Record<"optional" | "erased", Variant>>;
+  /** The files whose errors an edit can have changed. Undefined if any error can be another. */
+  private affected: readonly string[] | undefined;
+  private globalsMissing: readonly string[] | undefined;
   /** The members that `errorsIfOptional` was last asked about. */
   private optional: readonly ts.TypeElement[] | undefined;
   private checker: ts.TypeChecker | undefined;
@@ -145,6 +148,43 @@ export class ProgramOf7 implements ExpandedProgram {
     if (changed.flatMap(texts).some((file) => file && declaresForOthers(file))) return;
     const same = unaffected(last.request.program, request.program, this.addedImports, isOther);
     this.known.takeFrom(last.known, same);
+    this.globalsMissing = last.globalsMissing;
+    const isSame = new Set(same.map((file) => file.fileName));
+    this.affected = this.names.filter((name) => !isSame.has(name));
+  }
+
+  /**
+   * Can there be an error of no file, when the last program had none? It is about a global type that
+   * some syntax needs and the project's `lib` doesn't have. To give them, 7 checks every file again.
+   */
+  private mayMissGlobals(): boolean {
+    if (!this.affected) return true;
+    const files = this.affected.flatMap((name) => this.file(name) ?? []);
+    return this.missing().some((name) => {
+      const isNeededIn = NEEDS.get(name);
+      return !isNeededIn || files.some(isNeededIn);
+    });
+  }
+
+  /** The global types that syntax can need, and that the standard library doesn't have here. */
+  private missing(): readonly string[] {
+    return (this.globalsMissing ??= [
+      [ts.SymbolFlags.Type, GLOBAL_TYPES] as const,
+      [ts.SymbolFlags.Value, GLOBAL_VALUES] as const,
+    ].flatMap(([meaning, names]) => {
+      const checker = this.program.getTypeChecker() as ts.TypeChecker & {
+        resolveName(
+          name: string,
+          at: ts.Node | undefined,
+          meaning: ts.SymbolFlags,
+          excludeGlobals: boolean
+        ): ts.Symbol | undefined;
+      };
+      return names.filter((name) => {
+        const symbol = checker.resolveName(name, undefined, meaning, false);
+        return !symbol || !declaringFiles(symbol).some(this.isLibrary);
+      });
+    }));
   }
 
   /** What the macros' output for a file of A imports, and the file doesn't. */
@@ -274,9 +314,6 @@ export class ProgramOf7 implements ExpandedProgram {
     const { request, seven } = this;
     const { program: A } = request;
     const files = this.names.map((name) => this.file(name, last)!);
-    const library = A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName;
-    const isLibrary = (file: ts.SourceFile) =>
-      path.dirname(file.fileName) === path.dirname(library ?? "");
     const found = (kind: "syntactic" | "semantic") => (file?: ts.SourceFile) => {
       const byFile = this.allDiagnostics()[kind];
       const list = file ? (byFile.get(file) ?? []) : [...byFile.values()].flat();
@@ -296,11 +333,12 @@ export class ProgramOf7 implements ExpandedProgram {
         const inA = A.getSourceFile(file.fileName);
         return inA ? A.isSourceFileFromExternalLibrary(inA) : this.isExternal(file.fileName);
       },
-      isSourceFileDefaultLibrary: isLibrary,
+      isSourceFileDefaultLibrary: this.isLibrary,
       getOptionsDiagnostics: () => this.optionsDiagnostics(),
       getGlobalDiagnostics: () => {
         const placeless = this.allDiagnostics().semantic.get(undefined) ?? [];
-        // It only has those that checking the files, above, has found.
+        if (placeless.length === 0 && !this.mayMissGlobals()) return [];
+        // It only has those that checking files finds: 7 checks all that it hasn't.
         const others = this.ask("checking the expanded program", () =>
           seven.getGlobalDiagnostics()
         );
@@ -319,6 +357,15 @@ export class ProgramOf7 implements ExpandedProgram {
     };
     return program as ts.Program;
   }
+
+  private readonly isLibrary = ({ fileName }: ts.SourceFile): boolean => {
+    const { program: A } = this.request;
+    this.libraryFolder ??= path.dirname(
+      A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName ?? ""
+    );
+    return path.dirname(fileName) === this.libraryFolder;
+  };
+  private libraryFolder: string | undefined;
 
   /** For a file that only a macro's import led to. */
   private isExternal(name: string): boolean {
@@ -509,6 +556,40 @@ export class ProgramOf7 implements ExpandedProgram {
       this.keep(what, file.fileName, () => converted.filter((d) => d.file === file))
     );
   };
+}
+
+/** What a checker looks for among the globals because of syntax, and gives an error of no file without. */
+const GLOBAL_VALUES = ["Promise", "Symbol"];
+const GLOBAL_TYPES = [
+  ...["Array", "Boolean", "CallableFunction", "Function", "IArguments", "NewableFunction"],
+  ...["Number", "Object", "RegExp", "String", "TemplateStringsArray", "SymbolConstructor"],
+  ...["Awaited", "Extract", "Omit", "Record"],
+  ...["ImportAttributes", "ImportCallOptions", "ImportMeta"],
+  ...["Promise", "PromiseConstructorLike", "PromiseLike"],
+  ...["Generator", "Iterable", "IterableIterator", "Iterator", "IteratorObject"],
+  ...["IteratorReturnResult", "IteratorYieldResult"],
+  ...["AsyncGenerator", "AsyncIterable", "AsyncIterableIterator", "AsyncIterator"],
+  ...["AsyncIteratorObject", "AsyncDisposable", "Disposable"],
+  ...["ClassAccessorDecoratorContext", "ClassAccessorDecoratorResult"],
+  ...["ClassAccessorDecoratorTarget", "ClassDecoratorContext", "ClassFieldDecoratorContext"],
+  ...["ClassGetterDecoratorContext", "ClassMethodDecoratorContext", "ClassSetterDecoratorContext"],
+  "TypedPropertyDescriptor",
+];
+/** For what only the newest `lib` has: whether a file has the syntax that needs it. */
+const NEEDS: ReadonlyMap<string, (file: ts.SourceFile) => boolean> = new Map([
+  ["AsyncDisposable", hasUsing],
+  ["Disposable", hasUsing],
+]);
+
+function hasUsing(file: ts.SourceFile): boolean {
+  if (!file.text.includes("using")) return false;
+  let isFound = false;
+  forEachDescendant(file, (node) => {
+    // `await using` has this flag too.
+    isFound ||= ts.isVariableDeclarationList(node) && (node.flags & ts.NodeFlags.Using) !== 0;
+    return !isFound;
+  });
+  return isFound;
 }
 
 const hasSameRequest = (before: ExpandedProgramRequest, now: ExpandedProgramRequest): boolean =>
