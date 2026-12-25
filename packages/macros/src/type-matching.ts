@@ -97,10 +97,20 @@ export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): bo
       return;
     }
     const own = checker.getSymbolAtLocation(param.name);
+    const isOwn = (node: ts.Node): boolean => {
+      const name = ts.isTypeReferenceNode(node) ? node.typeName : node;
+      return ts.isIdentifier(name) && checker.getSymbolAtLocation(name) === own;
+    };
+    const mentions = (node: ts.Node): boolean =>
+      isOwn(node) || !!ts.forEachChild(node, (child) => mentions(child) || undefined);
     const visit = (node: ts.Node, taken: boolean): void => {
-      if (ts.isIdentifier(node) && checker.getSymbolAtLocation(node) === own) {
+      if (ts.isIdentifier(node) && isOwn(node)) {
         if (taken) takes = true;
         else gives = true;
+      }
+      if (ts.isTypeReferenceNode(node) && !checker.isArrayType(checker.getTypeFromTypeNode(node))) {
+        // `Sink<A>` can be `(value: A) => void`, and then what it takes is given: so both.
+        for (const arg of node.typeArguments ?? []) visit(arg, !taken);
       }
       const flips = ts.isFunctionLike(node) ? new Set<ts.Node>(node.parameters) : undefined;
       ts.forEachChild(node, (child) => visit(child, flips?.has(child) ? !taken : taken));
@@ -109,6 +119,12 @@ export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): bo
     for (const member of members) visit(member, false);
     // `Ord<A> extends Eq<A>`: the base's members as well.
     for (const base of heritageClauses?.flatMap((h) => h.types) ?? []) {
+      const args = (base.typeArguments ?? []).filter((arg) => mentions(arg));
+      if (args.length === 0) continue;
+      if (args.length > 1 || base.typeArguments!.length > 1 || !isOwn(args[0])) {
+        gives = true;
+        return;
+      }
       let next = checker.getSymbolAtLocation(base.expression);
       if (next && next.flags & ts.SymbolFlags.Alias) next = checker.getAliasedSymbol(next);
       read(next, depth + 1);
@@ -331,7 +347,8 @@ export function matchHead(
 
 /** `string` and `V` of a type that is only `{ [key: string]: V }`. */
 function indexOf(checker: ts.TypeChecker, t: ts.Type): readonly ts.Type[] | undefined {
-  if (!hasNoName(t)) return undefined;
+  // Not an interface, which has a name. An alias of such a type is one too: `type Stock = { [sku: string]: number }`.
+  if (!t.symbol || !(t.symbol.flags & ts.SymbolFlags.TypeLiteral)) return undefined;
   const [index, ...more] = checker.getIndexInfosOfType(t);
   if (!index || more.length > 0 || t.getProperties().length > 0) return undefined;
   return [index.keyType, index.type];
