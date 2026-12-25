@@ -14,8 +14,9 @@ All paths share core infrastructure for caching and transformation.
 
 ## Caching Architecture
 
-A file's expansion is kept in two places. Before a result is used again, the file, the files
-it imports and the files its macros read are compared with what they were.
+A file's expansion is kept in two places, together with a record of what it rested on. Before a
+result is used again, everything in the record is compared with how it is now. A build with the
+cache therefore gives what a build without it gives, apart from the [known gaps](#what-the-cache-cant-see).
 
 | Cache                                   | Lasts        | Used by                                             |
 | --------------------------------------- | ------------ | --------------------------------------------------- |
@@ -24,15 +25,47 @@ it imports and the files its macros read are compared with what they were.
 
 A result is out of date when
 
-- the file changed;
-- a file it depends on changed;
+- the file, a file it imports, or a file its macros read has changed;
 - one of its imports leads to another file;
-- on disk only: typesugar's version, the compiler options, or a setting that typesugar itself
-  uses for the output (such as `contracts`) differ.
+- any file of the project declares or imports something new for all files, such as a member of a
+  global interface;
+- `comptime` asked for an environment variable, looked for a file or listed a folder, and the
+  answer is another one now;
+- a macro of the project's own, or of a linked package, has been rebuilt;
+- the package manager installed, removed or patched something;
+- the typesugar config, a `TYPESUGAR_*` variable, the compiler options, typesugar's or Node's
+  version, the platform, the time zone or the locale differs.
 
-The cache on disk doesn't notice some changes yet, such as a new value of an environment
-variable or of a setting that `config.when()` reads.
-[PEP-075](https://github.com/typesugar/typesugar/blob/main/peps/PEP-075-one-cache.md#the-disk-cache-can-be-wrong) lists them. Delete `.typesugar-cache` after one.
+The last three apply to every file, so the first build after an install expands everything again.
+
+### Files that aren't kept between runs
+
+Some values can't be compared, because they differ each time:
+
+```typescript
+const BUILT = comptime(() => new Date().toISOString());
+```
+
+A file is expanded again on every run if its macros read the time or a random number, write to
+the console, a file or a folder, or run into `comptime`'s time limit. The other files are still
+kept. During one run the file keeps its value until it, or something it rests on, changes: Vite's
+browser and server builds get the same `BUILT`. `new Date("2020-01-01")` doesn't read the time, so
+its file is kept. With `--verbose`, typesugar
+says which files it didn't keep, and why.
+
+Expanding even one file means that TypeScript reads the whole program, which is most of the work in
+a small project. Put such a value in a file of its own if the rest of the file is slow to expand.
+
+### What the cache can't see
+
+- **A macro that reads something with its own code**, for example with its own `fs` import or its own
+  `Date.now()`. Only reads through `comptime` and typesugar's own macros are seen. The macro's
+  author can report the read with [`ctx.addDependency` or `ctx.doNotCache`](./reference/macro-context.md#file-dependencies).
+- **A file in `node_modules` changed after the install**, by hand or by `patch-package`. A patch made
+  with `pnpm patch` or `yarn patch` is seen.
+
+Delete `.typesugar-cache` after such a change, or leave the cache off (`typesugar run` does by default).
+If you work on typesugar itself, leave it off as well: a rebuilt compiler has the same version.
 
 ### Content Hashing
 
@@ -105,8 +138,9 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 ```
 .typesugar-cache/
 └── transforms/
-    ├── manifest.json          # File → cache key mapping
-    └── <hash>.json            # Transform result entries
+    ├── manifest.json          # Which entry belongs to which file
+    ├── files.json             # What each file of the project says to all the others
+    └── <hash>.json            # A file's expansion, and what it rested on
 ```
 
 ### Gitignore Configuration
@@ -352,12 +386,14 @@ Solutions:
 
 ### Cache Invalidation Issues
 
-If the cache seems stale:
+If a file comes out as it was before a change, delete `.typesugar-cache`:
 
 ```bash
-# Clear all caches
 rm -rf .typesugar-cache
 ```
+
+Then see whether the change is one that [the cache can't see](#what-the-cache-cant-see). If it isn't,
+please report it: a stale result is a bug.
 
 ### Memory Usage
 

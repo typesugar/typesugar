@@ -276,14 +276,36 @@ describe("findings #3/#15: disk transform cache keys and contents", () => {
   it("deletes a file's superseded entry when it is rewritten", async () => {
     const { DiskTransformCache } = await import("../src/cache.js");
     const dir = path.join(tmp, "t");
-    const c = new DiskTransformCache(dir, { configKey: "k" });
-    c.set("/f.ts", "h1", [], {}, "code1", null);
-    c.set("/f.ts", "h2", [], {}, "code2", null);
+    const c = new DiskTransformCache(dir);
+    const made = (contentHash: string) => ({
+      code: "code",
+      sourceMap: null,
+      record: {
+        contentHash,
+        key: "k",
+        dependencies: {},
+        imports: [],
+        forAll: "",
+        installed: "",
+        answers: [],
+        notCacheable: [],
+      },
+    });
+    c.set("/f.ts", made("h1"));
+    c.set("/f.ts", made("h2"));
+    c.save();
     const entries = fs.readdirSync(dir).filter((f) => f !== "manifest.json");
     expect(entries).toHaveLength(1);
-    expect(
-      new DiskTransformCache(dir, { configKey: "other" }).get("/f.ts", "h2", () => undefined)
-    ).toBeUndefined();
+    const get = (key: string) =>
+      new DiskTransformCache(dir).get("/f.ts", "h2", {
+        key,
+        hashOf: () => undefined,
+        leadsTo: () => null,
+        project: () => ({ forAll: "", installed: "", texts: "" }),
+        answer: () => "",
+      });
+    expect(get("k")?.code).toBe("code");
+    expect(get("other")).toBeUndefined();
   });
 });
 

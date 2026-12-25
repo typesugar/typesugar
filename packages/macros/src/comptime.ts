@@ -41,7 +41,12 @@ import { MacroContext, ComptimeValue } from "@typesugar/core";
 import { MacroContextImpl } from "@typesugar/core";
 import { jsValueToExpression } from "@typesugar/core";
 import { TS9209 } from "@typesugar/core";
-import { isSyntheticNode, recordFileDependency } from "@typesugar/core";
+import {
+  isSyntheticNode,
+  recordAnswer,
+  recordFileDependency,
+  recordNotCacheable,
+} from "@typesugar/core";
 
 /**
  * Permissions that can be granted to comptime blocks.
@@ -157,6 +162,8 @@ const BRIDGED_PATH_FUNCTIONS = [
   "toNamespacedPath",
 ] as const;
 
+const WRITES_FILES = "files that comptime writes";
+
 function requireString(value: unknown, what: string): string {
   if (typeof value !== "string") {
     throw new TypeError(`comptime: ${what} must be a string, got ${typeof value}`);
@@ -251,11 +258,14 @@ function createHostOperations(
     },
     "fs.exists": (p) => {
       checkRead();
-      return nodeFs.existsSync(resolvePath(p));
+      const abs = resolvePath(p);
+      recordAnswer("exists", abs);
+      return nodeFs.existsSync(abs);
     },
     "fs.readdir": (p, withFileTypes) => {
       checkRead();
       const abs = resolvePath(p);
+      recordAnswer("list", abs);
       if (withFileTypes === true) {
         return nodeFs.readdirSync(abs, { withFileTypes: true }).map((d) => ({
           name: d.name,
@@ -268,11 +278,14 @@ function createHostOperations(
     },
     "fs.stat": (p) => {
       checkRead();
-      return statToData(nodeFs.statSync(resolvePath(p)));
+      const abs = resolvePath(p);
+      recordAnswer("stat", abs);
+      return statToData(nodeFs.statSync(abs));
     },
     "fs.writeFile": (p, payload, enc) => {
       checkWrite();
       const abs = resolvePath(p);
+      recordNotCacheable(WRITES_FILES);
       const data = payload as { text?: unknown; base64?: unknown } | null;
       if (data && typeof data.text === "string") {
         nodeFs.writeFileSync(abs, data.text, { encoding: validEncoding(enc) ?? "utf8" });
@@ -285,20 +298,28 @@ function createHostOperations(
     },
     "fs.mkdir": (p, recursive) => {
       checkWrite();
+      recordNotCacheable(WRITES_FILES);
       return nodeFs.mkdirSync(resolvePath(p), { recursive: recursive === true });
     },
     "env.get": (name) => {
       checkEnvRead();
-      return process.env[requireString(name, "environment variable name")];
+      const variable = requireString(name, "environment variable name");
+      recordAnswer("env", variable);
+      return process.env[variable];
     },
     "env.has": (name) => {
       checkEnvRead();
-      return requireString(name, "environment variable name") in process.env;
+      const variable = requireString(name, "environment variable name");
+      recordAnswer("env", variable);
+      return variable in process.env;
     },
     "env.keys": () => {
       checkEnvRead();
+      recordAnswer("envNames", "");
       return Object.keys(process.env);
     },
+    // The context's own clock and random numbers, which nothing asks again.
+    varies: (what) => recordNotCacheable(requireString(what, "reason")),
     "buffer.toString": (base64, enc) => {
       return Buffer.from(requireString(base64, "data"), "base64").toString(
         validEncoding(enc) ?? "utf8"
@@ -358,6 +379,8 @@ function createHostCall(ops: Record<string, (...args: unknown[]) => unknown>) {
 
 function createHostLog() {
   return (level: unknown, text: unknown): void => {
+    // A kept result would be silent the next time.
+    recordNotCacheable("what comptime prints");
     try {
       const msg = typeof text === "string" ? text : "";
       if (level === "warn") console.warn("[comptime]", msg);
@@ -440,11 +463,15 @@ const SANDBOX_BOOTSTRAP = String.raw`(function (hostCall, hostLog, init) {
     if (o && typeof o === "object" && typeof o.encoding === "string") return o.encoding;
     return null;
   }
+  function lastRead(d) {
+    varies("when a file was last read");
+    return d.atimeMs;
+  }
   function statObject(d) {
     return {
       size: d.size, mode: d.mode,
-      mtimeMs: d.mtimeMs, atimeMs: d.atimeMs, ctimeMs: d.ctimeMs, birthtimeMs: d.birthtimeMs,
-      mtime: new Date(d.mtimeMs), atime: new Date(d.atimeMs), ctime: new Date(d.ctimeMs), birthtime: new Date(d.birthtimeMs),
+      mtimeMs: d.mtimeMs, get atimeMs() { return lastRead(d); }, ctimeMs: d.ctimeMs, birthtimeMs: d.birthtimeMs,
+      mtime: new Date(d.mtimeMs), get atime() { return new Date(lastRead(d)); }, ctime: new Date(d.ctimeMs), birthtime: new Date(d.birthtimeMs),
       isFile: function () { return d.isFile; },
       isDirectory: function () { return d.isDirectory; },
       isSymbolicLink: function () { return d.isSymbolicLink; }
@@ -526,6 +553,56 @@ const SANDBOX_BOOTSTRAP = String.raw`(function (hostCall, hostLog, init) {
       try { hostLog(level, parts.join(" ")); } catch (_e) {}
     };
   });
+
+  // The clock and random numbers have another value on each run, so an expansion
+  // that reads one says so. The functions themselves stay what they were.
+  var TIME = "the time";
+  function varies(what) { call("varies", [what]); }
+  function watched(f, what, isRead) {
+    return new Proxy(f, {
+      apply: function (target, self, args) {
+        if (!isRead || isRead(args)) varies(what);
+        return Reflect.apply(target, self, args);
+      },
+      construct: function (target, args, newTarget) {
+        if (!isRead || isRead(args)) varies(what);
+        return Reflect.construct(target, args, newTarget);
+      }
+    });
+  }
+  function watch(object, name, what, isRead) {
+    var d = object && Object.getOwnPropertyDescriptor(object, name);
+    if (!d) return;
+    if (d.get) d.get = watchedGetter(d.get, what, isRead);
+    else d.value = watched(d.value, what, isRead);
+    defineProperty(object, name, d);
+  }
+  // Intl.DateTimeFormat.prototype.format is a getter that gives a bound function.
+  function watchedGetter(get, what, isRead) {
+    return function () { return watched(Reflect.apply(get, this, []), what, isRead); };
+  }
+  var noDate = function (args) { return args.length === 0 || args[0] === undefined; };
+  watch(Math, "random", "a random number");
+  watch(Date, "now", TIME);
+  var RealDate = Date;
+  g.Date = new Proxy(RealDate, {
+    // Date() ignores its arguments and gives the time as text.
+    apply: function (target, self, args) { varies(TIME); return Reflect.apply(target, self, args); },
+    construct: function (target, args, newTarget) {
+      if (args.length === 0) varies(TIME);
+      return Reflect.construct(target, args, newTarget);
+    }
+  });
+  defineProperty(RealDate.prototype, "constructor", { value: g.Date, writable: true, enumerable: false, configurable: true });
+  if (typeof Intl === "object") {
+    watch(Intl.DateTimeFormat.prototype, "format", TIME, noDate);
+    watch(Intl.DateTimeFormat.prototype, "formatToParts", TIME, noDate);
+  }
+  if (typeof Temporal === "object") {
+    Object.getOwnPropertyNames(Temporal.Now).forEach(function (name) {
+      watch(Temporal.Now, name, TIME);
+    });
+  }
 
   g.fs = fs;
   g.path = path;
@@ -923,6 +1000,10 @@ function evaluateViaVm(
     return jsValueToExpression(ctx, result, callExpr);
   } catch (error: unknown) {
     const thrown = describeThrown(error);
+    // How far it gets in the time it has depends on the machine and its load.
+    if ((error as { code?: unknown } | null)?.code === "ERR_SCRIPT_EXECUTION_TIMEOUT") {
+      recordNotCacheable("how long comptime takes");
+    }
     ctx
       .diagnostic(TS9209)
       .at(callExpr)

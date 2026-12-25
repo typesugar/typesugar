@@ -191,6 +191,12 @@ declaration emit dropped, read from the companion member's own `@impl
 import("…").X<T>` tag. Use it only when
 everything the derivation reads is written by the user, not by a macro.
 
+**What else an expansion reads is recorded too** (PEP-075), or a kept result would be used after it
+changed: a file (`ctx.addDependency`), whether a file is there, a folder's list or an environment
+variable (`recordAnswer`), every file of the project (`recordProjectRead`), and anything that can't be
+asked again, such as the time (`ctx.doNotCache`). A setting of the typesugar config needs nothing: the
+whole config is in the cache's key.
+
 If you add a new resolution/discovery mechanism, or add a new _consumer_ of
 an existing one (see: `findInstanceInScopeByName`, which didn't get the
 `getSynthesized` fix its sibling `resolveFromLocalScope` did, in the same

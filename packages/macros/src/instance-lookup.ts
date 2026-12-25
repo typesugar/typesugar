@@ -28,6 +28,7 @@ import {
   instancesInScope,
   isCompanionOfBlock,
   isNamedOnly,
+  recordHomeRead,
   isTypeMatch,
   isWorkingInstance,
   otherFits,
@@ -341,7 +342,9 @@ function homeModules(ctx: MacroContext, tc: TypeclassRef): readonly HomeModule[]
   const read = (specifier: string): HomeModule[] => {
     const file = resolveModuleInProgram(ctx.program, specifier, ctx.sourceFile);
     const module = file && ctx.typeChecker.getSymbolAtLocation(file);
-    return module ? [{ specifier, file, module }] : [];
+    if (!module) return [];
+    recordHomeRead(ctx, file);
+    return [{ specifier, file, module }];
   };
   const own = read(home);
   if (own.length > 0) return own;

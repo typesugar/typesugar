@@ -305,6 +305,15 @@ function watch(context: UnpluginBuildContext | undefined, file: string): void {
   }
 }
 
+/**
+ * Run the loader again in every build: the result rests on something that webpack and
+ * Rspack don't look at. typesugar's own cache says whether it is still the same.
+ */
+function neverKeep(context: UnpluginBuildContext | undefined): void {
+  const native = context?.getNativeBuildContext?.();
+  if (native && "loaderContext" in native) native.loaderContext?.cacheable?.(false);
+}
+
 export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined> = (
   options = {},
   meta
@@ -525,9 +534,8 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
           tsconfig: options?.tsconfig,
           include: patternKey(options?.include),
           exclude: patternKey(options?.exclude),
-          env: Object.entries(process.env)
-            .filter(([name]) => name.startsWith("TYPESUGAR_") && name !== "TYPESUGAR_PROFILE")
-            .sort(([a], [b]) => (a < b ? -1 : 1)),
+          // A project that doesn't load says so on its first file.
+          project: ensurePipeline()?.getCacheKey(),
         },
       });
       cache.version = `${cache.version ?? ""}|typesugar:${key}`;
@@ -645,6 +653,11 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
 
       for (const configFile of configTexts.keys()) this?.addWatchFile?.(configFile);
       const result = view.pipeline.transform(file);
+      if (isWebpack) {
+        for (const macroFile of result.macroFiles ?? []) watch(this, macroFile);
+        for (const missing of view.pipeline.missingFilesOf(file)) watch(this, missing);
+        if (result.restsOnMoreThanFiles) neverKeep(this);
+      }
 
       // Re-run when anything this file's expansion depends on changes.
       for (const dep of result.dependencies ?? []) {

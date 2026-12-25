@@ -129,6 +129,14 @@ export interface MacroContext {
    */
   addDependency(absolutePath: string): void;
 
+  /**
+   * Say that this expansion rests on something that has another value next time and
+   * that no `addDependency` describes: the time, a random number, the answer of a
+   * server. The file is then expanded on every run, also when a cache is on.
+   * @param reason - what it is, for the verbose log: `"the time"`
+   */
+  doNotCache(reason: string): void;
+
   // -------------------------------------------------------------------------
   // Compile-Time Evaluation
   // -------------------------------------------------------------------------

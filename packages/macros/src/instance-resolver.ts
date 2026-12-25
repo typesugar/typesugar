@@ -26,6 +26,7 @@ import {
   getOrCreateWeak,
   isSyntheticNode,
   packageNameOfSourceFile,
+  recordCrossFileRead,
   resolveModuleInProgram,
   splitTopLevelTypeArgs,
   TS9001,
@@ -1594,6 +1595,15 @@ export function isWorkingInstance(ctx: MacroContext, instance: ScopeInstance): b
 // ============================================================================
 
 /**
+ * Record that the file being expanded rests on what `home`, a module of a typeclass's package,
+ * exports: no import of the file has to lead there. An installed one changes only with its
+ * package, which a kept result is compared with anyway.
+ */
+export function recordHomeRead({ program }: MacroContext, home: ts.SourceFile): void {
+  if (!home.fileName.includes("/node_modules/")) recordCrossFileRead(program, home, "used");
+}
+
+/**
  * Where a typeclass's own instances are, when the file reaches the typeclass
  * through another module: `import type { Ord } from "typesugar"` names
  * `@typesugar/std`'s `Ord`, whose instances (`ordNumber`, ...) are exported
@@ -1632,6 +1642,7 @@ export function resolveFromTypeclassHome(
   // imports the package itself (`import type { Pretty } from "ns-lib"`);
   // its namespace re-exports never were.
   const imported = getImportMap(ctx).some((e) => e.resolvedPath === entry.fileName);
+  recordHomeRead(ctx, entry);
   const checker = ctx.typeChecker;
   const moduleSymbol = checker.getSymbolAtLocation(entry);
   if (!moduleSymbol) return { result: undefined, homePackage };

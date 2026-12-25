@@ -299,7 +299,7 @@ export default defineConfig({
 
 In watch mode and in dev servers, an edit to the tsconfig, a config it extends or the
 typesugar config file takes effect on the next build. Restart after creating a typesugar config
-file. With `diskCache` on, also delete the cache directory after an edit to the typesugar config.
+file. With `diskCache` on, [a few changes](../PERFORMANCE.md#what-the-cache-cant-see) go unnoticed.
 
 **Webpack** (CommonJS config) needs `.default`:
 

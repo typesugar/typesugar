@@ -28,6 +28,7 @@ function lookUp(name: string, tag = "gql") {
     sourceFile,
     program: { getCompilerOptions: () => ({}), getCurrentDirectory: () => project.directory },
     addDependency: (file: string) => dependencies.add(path.relative(project.directory, file)),
+    doNotCache: () => {},
   } as unknown as MacroContext;
   const site = new SchemaSite(ctx, statement.expression as ts.TaggedTemplateExpression);
   const found = findProject(site);
