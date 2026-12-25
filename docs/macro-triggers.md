@@ -451,7 +451,7 @@ When the transformer sees a call where an argument resolves to a registered inst
 
 **Requirements:**
 
-- The instance must be registered via `@impl` with method implementations
+- The instance must have an `@impl` tag and its method implementations
 - The instance's and the function's source must be visible to the compiler. An
   instance imported from a published package's compiled `.d.ts` (for example
   `optionFunctor` from `@typesugar/fp`'s dist) has no body to inline, so the call is
