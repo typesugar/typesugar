@@ -754,7 +754,7 @@ export const g = (r: Result<number, V>) => match(r).case(Ok(n)).then(1).case(Err
 
       // Round 4 of the #121 review: fields and members whose type doesn't
       // promise what the generated test checks.
-      it("a field that may be missing, a mapped generic, or no strictNullChecks needs a catch-all", () => {
+      it("a field that may be missing, or a mapped generic, needs a catch-all", () => {
         const r = transformAndRun(`${RESULT}
 class C { readonly kind = "c" as const; x: number | undefined; }
 type D = { kind: "d" };
@@ -767,14 +767,26 @@ export function p<T>(r: Result<number, Partial<T> & { tag: string }>) {
   return match(r).case(Ok(v)).then("ok").case(Err({ tag })).then("tag " + tag);
 }`);
         expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(3);
-        const loose = transformAndRun(
+      });
+
+      it("object payloads cover their variant without strictNullChecks; a null one is a MatchError", () => {
+        const r = transformAndRun(
           `${RESULT}
 type PE = { kind: "parse" } | { kind: "range"; value: number };
 export const f = (r: Result<number, PE>) =>
-  match(r).case(Ok(v)).then("ok").case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range");`,
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "parse" })).then("parse").case(Err({ kind: "range", value })).then("range " + value);
+export const g = (r: Result<number, PE>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "parse" })).then("parse");`,
           { strict: false }
         );
-        expect(loose.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+        // `g` leaves out "range".
+        expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(1);
+        const { ok, err } = r.exports.mk as Record<"ok" | "err", (x: unknown) => unknown>;
+        const f = r.exports.f as Fn;
+        expect(f(ok(1))).toBe("ok");
+        expect(f(err({ kind: "parse" }))).toBe("parse");
+        expect(f(err({ kind: "range", value: 2 }))).toBe("range 2");
+        expect(() => f(err(null))).toThrow(/Non-exhaustive match/);
       });
 
       // Round 5: the generated test checks `"x" in v`. A field whose type
@@ -859,7 +871,6 @@ export const f = (s: S) =>
           {
             fileName: path.resolve(here, "__match_f19_tree_strict.ts"),
             strictOutput: true,
-            // Nested object patterns count only under strictNullChecks.
             compilerOptions: { strict: true, types: [] },
           }
         );
@@ -879,7 +890,6 @@ export const g = (t: T) =>
           {
             fileName: path.resolve(here, "__match_f19_strict.ts"),
             strictOutput: true,
-            // Nested object patterns count only under strictNullChecks.
             compilerOptions: { strict: true, types: [] },
           }
         );

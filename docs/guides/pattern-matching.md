@@ -660,8 +660,8 @@ switch idiom.
 The label without the import is an ordinary JavaScript label on a plain switch, and the
 transformer warns (TS9224). Plain `tsc` accepts the literal form as written (a labelled
 switch is valid JavaScript; under `allowUnusedLabels: false` it reports TS7028). Names bound
-by destructuring cases are undeclared to plain `tsc` (TS2304), as in the chain; the
-editor plugin and `typesugar check` don't report them.
+by destructuring cases are undeclared to plain `tsc`, as [in the chain](#editors-and-tools-that-read-unexpanded-source);
+the editor plugin and `typesugar check` don't report them.
 
 ---
 
@@ -690,7 +690,9 @@ error TS9226: [typesugar] [TS9226] Non-exhaustive match — missing cases: "blue
 | `unknown`                                    | Requires `_` or `.else()`           |
 | `any`, a type parameter                      | Not checked: add `_` or `.else()`   |
 
-Objects in extractors and fields count only under `strictNullChecks`, and only fields the type requires: a field typed `T | undefined` may be missing at run time (a class field with no initializer), so it needs a catch-all. A numeric enum counts as its members, as in TypeScript's own `switch` checks, although any `number` can be assigned to one.
+Objects in extractors and fields count only through fields the type requires: a field typed `T | undefined` may be missing at run time (a class field with no initializer), so it needs a catch-all. A numeric enum counts as its members, as in TypeScript's own `switch` checks, although any `number` can be assigned to one.
+
+Without `strictNullChecks`, TypeScript drops `null` and `undefined` from every type, one written `| null` included, so the check can't ask for a case for them. An object pattern on a field then covers its variant, but keeps its test: when the field is `null`, `match()` throws `MatchError` and a `match: switch` takes no case. Add `.else()` or a `default:` where a field can be `null`.
 
 ### The `.else()` Escape Hatch
 
@@ -1063,6 +1065,13 @@ match(shape)
   .then(w * h);
 ```
 
+A variable that holds such a match without a type of its own (`const rows = match(b)…`), or a
+function that returns one, is `any` before expansion. Most of its uses in the same file, and of what
+is made from it, are checked in the expansion. An argument of another macro
+(`assert(rows.length > 0)`) isn't, nor an instance of a class with such a field, nor another file's
+use. Declare the type of what you export, or run `typesugar check --check=expanded`, which checks
+the whole expansion.
+
 A pattern variable that is also the name of an outer declaration (the enclosing function,
 a variable of yours, a DOM global such as `name`) is that declaration to TypeScript before
 expansion: in `function len(s: Seg) { return match(s).case({ kind: "line", len }).then(len + 1)… }`,
@@ -1082,8 +1091,9 @@ written**. For them `@typesugar/std` types the chain, so that:
   is `… | undefined`;
 - after an arm whose result may be `null` or `undefined`, the next `.case()` is "possibly
   null" (TS2531 / TS18047) to plain `tsc`. Put that arm last, or end with `.else()`;
-- names bound by a pattern are undeclared identifiers to plain `tsc` (TS2304), whatever the
-  types say. Exhaustiveness is checked only by the macro.
+- names bound by a pattern are undeclared identifiers to plain `tsc` (TS2304, or a code such as
+  TS2552 when the name resembles a global), and so is the wildcard `_`. A callback on such a
+  name has an implicitly `any` parameter (TS7006). Exhaustiveness is checked only by the macro.
 
 So code that plain `tsc` must accept should use literal arms and `.else()`. Check code with
 binding patterns with `typesugar check`, and check a library's public types against its

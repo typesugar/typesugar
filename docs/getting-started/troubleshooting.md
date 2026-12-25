@@ -425,8 +425,11 @@ npx typesugar build --verbose
 ### See Expanded Code
 
 ```bash
-# Full expanded file
+# The statements the macros changed or added
 npx typesugar expand src/main.ts
+
+# The whole expanded file
+npx typesugar expand src/main.ts --full
 
 # With diff
 npx typesugar expand src/main.ts --diff

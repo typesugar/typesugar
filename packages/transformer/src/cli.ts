@@ -7,7 +7,7 @@
  *   typesugar build [--project tsconfig.json] [--verbose]
  *   typesugar watch [--project tsconfig.json] [--verbose]
  *   typesugar check [--project tsconfig.json] [--verbose]
- *   typesugar expand <file> [--diff] [--ast]
+ *   typesugar expand <file> [--full] [--diff] [--ast] [--js]
  *   typesugar run <file> [--verbose]
  *   typesugar init [--verbose]
  *   typesugar doctor [--verbose]
@@ -40,7 +40,7 @@ import {
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
-import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
+import { expandedCheckRegions, filterExpandedDiagnostics } from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -82,13 +82,14 @@ import {
 import {
   TransformationPipeline,
   createPipeline,
-  formatExpansions,
   transpileExpanded,
   macroTransformerFactory,
   saveExpansionCache,
   getExpansionCacheStats,
   TransformerState,
+  type TransformDiagnostic,
 } from "./pipeline.js";
+import { formatChangedStatements, formatExpansions } from "./expansion-view.js";
 import {
   checkExpandedProgram,
   copyCompilerOptions,
@@ -129,6 +130,8 @@ interface CliOptions {
   project: string;
   verbose: boolean;
   file?: string;
+  /** expand: print the whole file, not only what the macros changed. */
+  full?: boolean;
   diff?: boolean;
   ast?: boolean;
   js?: boolean;
@@ -258,6 +261,7 @@ function parseArgs(args: string[]): CliOptions {
   let verbose = false;
   let file: string | undefined;
   let diff = false;
+  let full = false;
   let ast = false;
   let js = false;
   let cache: boolean | string | undefined;
@@ -280,6 +284,8 @@ function parseArgs(args: string[]): CliOptions {
       verbose = true;
     } else if (arg === "--diff") {
       diff = true;
+    } else if (arg === "--full") {
+      full = true;
     } else if (arg === "--ast") {
       ast = true;
     } else if (arg === "--js") {
@@ -363,6 +369,7 @@ function parseArgs(args: string[]): CliOptions {
     verbose: verbose && contractsReport !== "json",
     file,
     diff,
+    full,
     ast,
     js,
     cache,
@@ -395,7 +402,7 @@ COMMANDS:
                      Exits non-zero on diagnostics — use this as your CI gate.
   fix                Apply the fixes typesugar is sure of (typesugar fix --help)
   explain [code]     What an error code means, such as TS9001 (offline)
-  expand <file>      Show macro-expanded output for a file
+  expand <file>      Show what the macros made of a file
   run <file>         Compile and execute a file with macro expansion
   init               Interactive setup wizard for existing projects
   doctor             Diagnose configuration issues
@@ -441,7 +448,9 @@ INIT OPTIONS:
   --no-ai                Skip AI-assistant context entirely
 
 EXPAND OPTIONS:
-  --diff                 Show unified diff between original and expanded
+                         Without options: the statements the macros changed or added
+  --full                 Show the whole expanded file
+  --diff                 Show what each changed statement was and what it became
   --ast                  Show expanded AST as JSON
   --js                   Show transpiled JavaScript (portable output)
 
@@ -466,7 +475,7 @@ EXAMPLES:
   typesugar fix --dry-run                      # Show the fixes as a diff
   typesugar explain TS9001
   typesugar expand src/main.ts
-  typesugar expand src/main.ts --diff
+  typesugar expand src/main.ts --full
   typesugar run examples/showcase.ts
   typesugar run examples/showcase.ts --cache   # Cache for repeated runs
   typesugar init
@@ -924,7 +933,7 @@ function build(options: CliOptions): void {
       expandedMode ||
       options.emitExpanded !== undefined ||
       diagnosticSetsFile !== undefined ||
-      expandedCheckRegions(suppressed, program).size > 0;
+      expandedCheckRegions(suppressed, program).files.size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
     for (const [f, file] of expandProgramSources(program, transformerFactory, { print, after })) {
       expandedSources.set(f, file);
@@ -1054,7 +1063,7 @@ function build(options: CliOptions): void {
     const blindSpots = expandedCheckRegions(suppressed, program);
     // Changed by the macros or not: a file that only uses a value another
     // file's comprehension makes has a blind spot too.
-    const expandedCheckFiles = new Set(blindSpots.keys());
+    const expandedCheckFiles = blindSpots.files;
     if (expandedCheckFiles.size > 0) {
       profiler.start("cli.build.strictTypecheck");
       const startedAt = performance.now();
@@ -1073,7 +1082,7 @@ function build(options: CliOptions): void {
           ensureTypeRewriteProviders();
           return filterExpandedDiagnostics(ds, p);
         },
-        keepAtProgramPosition: (d) => inBlindSpot(d, blindSpots),
+        keepAtProgramPosition: (d) => blindSpots.covers(d),
       });
       strictDiagnostics = result.diagnostics;
       profiler.end("cli.build.strictTypecheck");
@@ -1324,7 +1333,7 @@ function watch(options: CliOptions): void {
     // Files no longer in the program have no expansion that counts.
     const input = new Map([...sources].filter(([f]) => program.getSourceFile(f)));
     // Changed by the macros or not, as in `build`.
-    const files = blindSpots ? new Set(blindSpots.keys()) : undefined;
+    const files = blindSpots?.files;
     if (files && files.size === 0) return [];
     // Every other file as this program read it (preprocessed), so the
     // expanded program reuses its SourceFiles.
@@ -1346,7 +1355,7 @@ function watch(options: CliOptions): void {
                 getDiagnosticSuppressionRules().length === 0
                   ? ds
                   : filterExpandedDiagnostics(ds, p),
-              keepAtProgramPosition: (d: ts.Diagnostic) => inBlindSpot(d, blindSpots),
+              keepAtProgramPosition: (d: ts.Diagnostic) => blindSpots.covers(d),
             }
           : {
               macroDiagnostics: macroDiagnostics.filter((d) => d.file),
@@ -1719,10 +1728,19 @@ function syntaxTreeToJson(node: ts.Node): unknown {
   return out;
 }
 
+/** Where `d` is, as `file(line,column)`; `text` is the source of `file`, the file transformed. */
+function placeOf(d: TransformDiagnostic, file: string, text: string): string {
+  const source = d.file === file ? text : ts.sys.readFile(d.file);
+  if (source === undefined) return d.file;
+  const before = source.slice(0, d.start);
+  const column = d.start - before.lastIndexOf("\n");
+  return `${d.file}(${before.split("\n").length},${column})`;
+}
+
 function expand(options: CliOptions): void {
   if (!options.file) {
     console.error("Error: expand command requires a file argument");
-    console.error("Usage: typesugar expand <file> [--diff] [--ast] [--js]");
+    console.error("Usage: typesugar expand <file> [--full] [--diff] [--ast] [--js]");
     process.exit(1);
   }
 
@@ -1805,19 +1823,20 @@ function expand(options: CliOptions): void {
   if (result.diagnostics.length > 0) {
     for (const d of result.diagnostics) {
       const prefix = d.severity === "error" ? "error" : "warning";
-      console.error(`${d.file}:${d.start}: ${prefix}: ${d.message}`);
+      console.error(`${placeOf(d, filePath, result.original)}: ${prefix}: ${d.message}`);
       if (d.code === TS9706.code) process.exitCode = 1;
     }
   }
 
   if (options.diff) {
-    // Use formatExpansions for a clean focused diff
-    const diffOutput = formatExpansions(result);
-    console.log(diffOutput);
+    console.log(formatExpansions(result, 3, filePath));
   } else if (options.js && result.js) {
     console.log(result.js);
-  } else {
+  } else if (options.full) {
     console.log(result.code);
+  } else {
+    const failed = result.diagnostics.some((d) => d.severity === "error");
+    console.log(formatChangedStatements(result, filePath, failed));
   }
 }
 
@@ -1864,16 +1883,7 @@ async function run(options: CliOptions): Promise<void> {
   const expandForRun = (file: string): string => {
     const result = pipeline.transform(file);
     for (const d of result.diagnostics) {
-      let loc = `${d.file}`;
-      try {
-        const text = result.original;
-        const before = text.slice(0, d.start);
-        const line = before.split("\n").length;
-        const col = d.start - before.lastIndexOf("\n");
-        loc = `${d.file}(${line},${col})`;
-      } catch {
-        // Fall back to the bare file name
-      }
+      const loc = placeOf(d, file, result.original);
       const prefix = d.severity === "error" ? "error" : "warning";
       console.error(`${loc}: ${prefix}${d.code ? ` TS${d.code}` : ""}: ${d.message}`);
       if (d.severity === "error") macroErrorCount++;

@@ -169,11 +169,16 @@ export function emitDeclarations(files: Files): Files {
 }
 
 /**
- * Execute transformed modules. Relative imports resolve within `code`;
- * anything else resolves to an empty module, so a stray runtime import of a
- * compile-time package shows up as `undefined` rather than crashing the loader.
+ * Execute transformed modules. Relative imports resolve within `code`, and
+ * `packages` gives the packages the output may import at run time. Anything
+ * else resolves to an empty module, so a stray runtime import of a compile-time
+ * package shows up as `undefined` rather than crashing the loader.
  */
-export function run(code: Files, entry: string): Record<string, any> {
+export function run(
+  code: Files,
+  entry: string,
+  packages: Record<string, object> = {}
+): Record<string, any> {
   const cache = new Map<string, { exports: Record<string, any> }>();
   const load = (name: string): Record<string, any> => {
     const hit = cache.get(name);
@@ -189,7 +194,7 @@ export function run(code: Files, entry: string): Record<string, any> {
         if (code[key] === undefined) throw new Error(`test loader: no module ${spec}`);
         return load(key);
       }
-      return {};
+      return packages[spec] ?? {};
     };
     new Function("module", "exports", "require", js)(mod, mod.exports, req);
     return mod.exports;
