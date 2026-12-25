@@ -30,7 +30,10 @@ interface Bindings {
 
 const bindingsOfFiles = new WeakMap<ts.SourceFile, Bindings>();
 
-/** The declaration in its file, or the import, that `name` stands for where it is used. */
+/**
+ * The declaration in its file, or the import, that `name` stands for where it is used. An import
+ * may not be what the name is used as: the file doesn't say whether it is a value or a type.
+ */
 export function bindingOf(name: ts.Identifier): Binding | undefined {
   if (isSyntheticNode(name)) return undefined;
   const file = name.getSourceFile() as ts.SourceFile | undefined;

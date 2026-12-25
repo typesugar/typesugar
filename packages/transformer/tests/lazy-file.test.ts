@@ -171,6 +171,11 @@ it("asks for a name's symbol where any other place would give the same", () => {
   const folder = path.join(root, "packages/transformer/src/project-checker");
   const files = fs.readdirSync(folder).map((f) => path.join(folder, f));
   const text = `import * as ns from "typescript";
+import { type Api as Range, startApi } from "./api.js";
+import type { Nodes } from "./nodes.js";
+export const range = new Range(), range2 = [Range, Nodes, startApi];
+export let typed: Range | Nodes | startApi, typed2: Range | Nodes | startApi | typeof Nodes;
+export interface A extends Nodes { a: 1 } export class B extends Nodes {} export class C extends Range {}
 export class P { constructor(readonly name: string, other: number) { console.log(name, other, this.name); } }
 export function f({ a, b: c = 1 }: { a: string; b?: number }, ...rest: ns.Node[]) {
   let a2 = a; { const a2 = c; console.log(a2, { a2 }); }
@@ -186,6 +191,10 @@ export { f as g, N }; export default P;
     false
   );
   const checker = program.getTypeChecker();
+  const { statements } = program.getSourceFile(extra)!;
+  const [value] = statements.filter(ts.isVariableStatement)[0].declarationList.declarations;
+  const global = checker.getSymbolAtLocation((value.initializer as ts.NewExpression).expression);
+  expect(global?.valueDeclaration?.getSourceFile().fileName).toMatch(/lib\.dom\.d\.ts$/);
   let moved = 0;
   for (const name of [extra, ...files]) {
     const visit = (node: ts.Node): void => {
