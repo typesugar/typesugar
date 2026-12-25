@@ -45,7 +45,6 @@ import type {
   SourcePosition,
 
   // Caching
-  PreprocessedCacheEntry,
   TransformCacheEntry,
 } from "../src/index.js";
 
@@ -72,7 +71,6 @@ import {
   // Caching
   TransformCache,
   DependencyGraph,
-  createTransformCache,
   hashContent,
 } from "../src/index.js";
 
@@ -292,17 +290,7 @@ assert(!updatedDeps.has("types.ts"));
 assert(updatedDeps.has("utils.ts"));
 
 // TransformCache wraps the dependency graph with content-addressed storage
-const cache = createTransformCache();
-typeAssert<Extends<typeof cache, TransformCache>>();
-
-// Cache entries for preprocessed and transformed files, keyed by content hash
-// PreprocessedCacheEntry: { code, map, original, contentHash }
-typeAssert<
-  Extends<
-    PreprocessedCacheEntry,
-    { code: string; map: RawSourceMap | null; original: string; contentHash: string }
-  >
->();
+const cache = new TransformCache();
 
 // TransformCacheEntry: { result, contentHash, dependencies, dependencyHashes }
 typeAssert<

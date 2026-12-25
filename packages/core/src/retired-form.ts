@@ -59,7 +59,6 @@ export function defineRetiredDecorator({
     description: `Removed: ${retired.instead}`,
     validTargets: ["interface", "class", "type", "function", "method", "property"],
     form: "retired",
-    cacheable: false,
     expand(ctx, decorator, target) {
       reportRetiredForm(ctx, decorator, { form: `\`@${name}\``, ...retired });
       return target;

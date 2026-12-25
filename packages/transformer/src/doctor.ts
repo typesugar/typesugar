@@ -905,7 +905,6 @@ export function tryMacroExpansion(cwd: string, verbose: boolean): DiagnosticChec
     const macroErrors: string[] = [];
     const factory = macroTransformerFactory(program, {
       verbose,
-      cacheDir: false,
       onDiagnostic: (d) => {
         if (d.category === ts.DiagnosticCategory.Error) {
           macroErrors.push(ts.flattenDiagnosticMessageText(d.messageText, " "));

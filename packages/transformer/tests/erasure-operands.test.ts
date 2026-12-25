@@ -45,7 +45,6 @@ function expand(body: string): { code: string; strict: string[] } {
   const r = transformCode(`import { Box, Pick2, Poly } from "./box.js";\n${body}\n`, {
     fileName: path.join(dir, "use.ts"),
     strictOutput: true,
-    transformerConfig: { cacheDir: false },
   });
   return {
     code: r.code,

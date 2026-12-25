@@ -84,8 +84,6 @@ import {
   createPipeline,
   transpileExpanded,
   macroTransformerFactory,
-  saveExpansionCache,
-  getExpansionCacheStats,
   TransformerState,
   type TransformDiagnostic,
 } from "./pipeline.js";
@@ -1191,7 +1189,6 @@ function build(options: CliOptions): void {
   profiler.end("cli.build.total");
 
   stopIfUnanswered(...programs);
-  saveExpansionCache();
 
   if (options.verbose || errorCount > 0) {
     const fileCount = config.fileNames.length;
@@ -1210,14 +1207,6 @@ function build(options: CliOptions): void {
     console.error(
       `🧊 ${retired} removed ${forms}: \`typesugar fix --code TS9232\` rewrites ${them} where it can.`
     );
-  }
-
-  // Print cache stats if verbose
-  if (options.verbose) {
-    const stats = getExpansionCacheStats();
-    if (stats) {
-      console.log(`🧊 ${stats}`);
-    }
   }
 
   // Print profiling report if enabled
