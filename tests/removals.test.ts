@@ -1,15 +1,13 @@
 /**
  * Temporary code says which release it goes in (`remove-in 0.7.0: …`), and the
- * release step holds that release until it is gone. See scripts/check-removals.mjs.
- *
- * Whether something is due isn't checked here: that would fail every pull
- * request opened after a release. The release step checks it.
+ * release step stops at that version until it is gone. See scripts/check-removals.mjs.
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DIAGNOSTIC_CATALOG } from "../packages/core/src/diagnostics.js";
+import { effectDiagnostics } from "../packages/effect/src/diagnostics.js";
 import {
   findMarkers,
   isDue,
@@ -36,14 +34,28 @@ describe("this repository's temporary code", () => {
     expect(markers.filter((m) => !m.version)).toEqual([]);
   });
 
+  // The release step stops at a due marker, but a release pull request that was
+  // open before the marker came can still be merged. This then fails on `main`,
+  // and nothing is published until CI passes there.
+  it("has nothing left that is due in the version released already", () => {
+    const release = releaseVersion(root);
+    expect(markers.filter((m) => m.version && isDue(m.version, release))).toEqual([]);
+  });
+
   it("dates every @deprecated in the packages", () => {
-    const sources = execFileSync("git", ["ls-files", "packages/*/src/*.ts"], {
-      cwd: root,
-      encoding: "utf-8",
-    });
+    const sources = execFileSync(
+      "git",
+      ["ls-files", "packages/*/src/**", "packages/*/templates/**"],
+      {
+        cwd: root,
+        encoding: "utf-8",
+      }
+    );
     const undated = sources
       .split("\n")
-      .filter((file) => file && !file.endsWith(".test.ts") && fs.existsSync(path.join(root, file)))
+      .filter(
+        (file) => /(?<!\.test)\.[cm]?tsx?$/.test(file) && fs.existsSync(path.join(root, file))
+      )
       .flatMap((file) =>
         undatedDeprecations(fs.readFileSync(path.join(root, file), "utf-8")).map(
           (line: number) => `${file}:${line}`
@@ -54,10 +66,13 @@ describe("this repository's temporary code", () => {
 
   it("dates every diagnostic that says it is about a change between releases", () => {
     const passing =
-      /\bdeprecated\b|\b(later|next) release\b|\bfor (one|a) release\b|\btypesugar 0\.\d/i;
-    const undated = [...DIAGNOSTIC_CATALOG.values()]
-      .filter((d) => passing.test(d.messageTemplate + "\n" + d.explanation))
-      .map((d) => `TS${d.code}`)
+      /\bdeprecated\b|\b(later|next|future) (release|version)\b|\bfor (one|a) release\b|\bwill be removed\b|\btypesugar 0\.\d/i;
+    const undated = [
+      ...[...DIAGNOSTIC_CATALOG.values()].map((d) => [`TS${d.code}`, d] as const),
+      ...Object.entries(effectDiagnostics),
+    ]
+      .filter(([, d]) => passing.test(d.messageTemplate + "\n" + d.explanation))
+      .map(([code]) => code)
       .filter((code) => !markers.some((m) => m.what.includes(code)));
     expect(undated, HOW + ", naming the code").toEqual([]);
   });
@@ -73,6 +88,7 @@ describe("the check", () => {
       "// nothing to remove in 0.7.0",
       "// remove-in 0.7: too short",
       "// remove-in 0.7.0:",
+      "// Remove in v0.7.0: spelt another way",
     ].join("\n");
     expect(markersIn(text)).toEqual([
       { line: 1, version: "0.7.0", what: "TS9054 and its page" },
@@ -81,6 +97,7 @@ describe("the check", () => {
       { line: 4, version: "never", what: "other tools read it" },
       { line: 6, version: undefined, what: "// remove-in 0.7: too short" },
       { line: 7, version: undefined, what: "// remove-in 0.7.0:" },
+      { line: 8, version: undefined, what: "// Remove in v0.7.0: spelt another way" },
     ]);
   });
 
@@ -112,6 +129,7 @@ describe("the check", () => {
       "/** What `@deprecated` does. */",
     ].join("\n");
     expect(undatedDeprecations(text)).toEqual([1, 8]);
+    expect(undatedDeprecations(text.replaceAll("\n", "\r\n"))).toEqual([1, 8]);
   });
 
   it("takes the release from the packages that lead", () => {

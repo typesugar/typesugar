@@ -435,7 +435,7 @@ Incorrect:
   seeAlso: "https://typesugar.org/errors/TS9008",
 };
 
-// remove-in 1.0.0: TS9009, and the derivation in place by `summon` and `implicit()` that it warns about
+// remove-in 2.0.0: TS9009, and the derivation in place by `summon` and `implicit()` that it warns about
 export const TS9009: DiagnosticDescriptor = {
   code: 9009,
   severity: "warning",

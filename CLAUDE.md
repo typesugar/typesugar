@@ -324,10 +324,14 @@ names the release it must be gone from.
   Otherwise mark each part.
 - `remove-in never: <why>` is for a `@deprecated` that isn't on its way out.
 
-`pnpm run version` fails when the version it makes reaches a marker, so there is no release pull request until the code
-is gone. Moving a marker to a later version is allowed; say why in that pull request. `node scripts/check-removals.mjs`
-lists them all. `tests/removals.test.ts` fails on a `@deprecated` without a marker, and on a diagnostic that calls
-itself deprecated, or speaks of a later release or "typesugar 0.x", when no marker names its code.
+`pnpm run version` fails when the version it makes reaches a marker, so no release pull request is opened or updated
+until the code is gone. Moving a marker to a later version is allowed; say why in that pull request.
+`node scripts/check-removals.mjs` lists them all.
+
+`tests/removals.test.ts` fails on a marker that is due in the version released already, on a `@deprecated` without a
+marker, and on a diagnostic that calls itself deprecated, or speaks of a later release or "typesugar 0.x", when no
+marker names its code. It reads a diagnostic's message and explanation, not the notes and help added where it is
+reported.
 
 ## Calling the type checker on macro-generated nodes
 

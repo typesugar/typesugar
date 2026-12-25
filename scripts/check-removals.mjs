@@ -10,11 +10,13 @@
  * `git grep "remove-in 0.7.0"` finds all of it.
  *
  * `pnpm run version` runs this after `changeset version`. When the new version
- * is 0.7.0 or later and such code is still there, that step fails, so there is
- * no release pull request until the code is gone or its marker is moved.
+ * is 0.7.0 or later and such code is still there, that step fails, and no release
+ * pull request is opened or updated until the code is gone or its marker is moved.
  *
- * tests/removals.test.ts checks on every pull request that each marker can be
- * read, and that whatever says it is deprecated has one.
+ * tests/removals.test.ts checks on every pull request that no marker is due in
+ * the version that is released already, which also stops a publish from `main`
+ * after an older release pull request was merged. It checks that each marker can
+ * be read, and that whatever says it is deprecated has one, too.
  *
  * Usage:
  *   node scripts/check-removals.mjs   # list the markers; exit 1 if one is due, or can't be read
@@ -27,14 +29,17 @@ import { pathToFileURL } from "node:url";
 
 /** Where the marker is described, not used: the rule, plans, records and this check. */
 const DESCRIBES_IT =
-  /^([^/]+\.md|peps\/.*|\.changeset\/.*|(.*\/)?CHANGELOG\.md|scripts\/check-removals\.mjs|tests\/removals\.test\.ts)$/;
+  /^((AGENTS|CLAUDE)\.md|peps\/.*|\.changeset\/.*|(.*\/)?CHANGELOG\.md|scripts\/check-removals\.mjs|tests\/removals\.test\.ts)$/;
 
 const MARKER = /\bremove-in (\d+\.\d+\.\d+|never): (\S.*?)\s*(?:\*\/|-->)?\s*$/;
 
+/** What was meant as a marker, however it is spelt: `Remove in v0.7.0: …`. */
+const MEANT = /\bremove-in\b|\bremove[-_ ]in[ :]+v?\d[\d.]*\s*:/i;
+
 /** The markers in `text`. One that can't be read has no `version`. */
 export function markersIn(text) {
-  return text.split("\n").flatMap((line, i) => {
-    if (!/\bremove-in\b/.test(line)) return [];
+  return text.split(/\r?\n/).flatMap((line, i) => {
+    if (!MEANT.test(line)) return [];
     const [, version, what] = MARKER.exec(line) ?? [];
     return [{ line: i + 1, version, what: what ?? line.trim() }];
   });
@@ -52,8 +57,10 @@ export function isDue(version, release) {
 /** The lines of `text` with a `@deprecated` whose comment, or the `//` lines right above it, has no marker. */
 export function undatedDeprecations(text) {
   const undated = [];
-  for (const comment of text.matchAll(/(?:^[ \t]*\/\/.*\n)*[ \t]*\/\*\*(?:[^*]|\*(?!\/))*\*\//gm)) {
-    const tag = /(?:\/\*\*|^[ \t]*\*)[ \t]*@deprecated\b/m.exec(comment[0]);
+  for (const comment of text.matchAll(
+    /(?:^[ \t]*\/\/.*\r?\n)*[ \t]*\/\*\*(?:[^*]|\*(?!\/))*\*\//gm
+  )) {
+    const tag = /(?<![`\w])@deprecated\b/.exec(comment[0]);
     if (!tag || markersIn(comment[0]).some((m) => m.version)) continue;
     const upToTag = text.slice(0, comment.index + tag.index + tag[0].length);
     undated.push(upToTag.split("\n").length);

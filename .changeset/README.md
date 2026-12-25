@@ -34,8 +34,8 @@ When PRs with changesets are merged to `main`, the release workflow:
 1. Creates a "Version Packages" PR that batches pending changesets
 2. When that PR is merged, publishes to npm automatically
 
-Step 1 fails, and there is no "Version Packages" PR, when code marked `remove-in <version>` is still there and the new
-version has reached it. The log lists what to remove.
+Step 1 fails when code marked `remove-in <version>` is still there and the new version has reached it. The log lists
+what to remove. A "Version Packages" PR that is already open isn't updated: don't merge it.
 
 ### Skipping Releases
 

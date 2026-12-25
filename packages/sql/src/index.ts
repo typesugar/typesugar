@@ -107,6 +107,7 @@ export type {
 // `./macros` entry (PEP-050), not in this runtime `.` entry.
 
 // Legacy Meta exports (deprecated - use typeclasses.ts)
+// remove-in 1.0.0: the Legacy* types
 export type {
   Get as LegacyGet,
   Put as LegacyPut,
