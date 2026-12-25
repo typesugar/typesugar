@@ -17,6 +17,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as ts from "typescript";
 import { fileURLToPath } from "url";
 import { emitDeclarations } from "../src/declarations.js";
 
@@ -322,5 +323,64 @@ describe("declarations keep an @opaque type the source infers", () => {
     const result = emitDeclarations({ cwd: dir, declarationDir: "dts" });
     expect(result.diagnostics.map((d) => d.code)).toEqual([]);
     expectOpaqueDeclarations(read(dir, "dts/index.d.ts"), read(dir, "dts/unnamed.d.ts"));
+  });
+});
+
+describe("removeComments and the @impl tags of the .d.ts files (TS9013)", () => {
+  const INSTANCES = {
+    "src/a.ts": `import type { Clone, Eq } from "@typesugar/std";
+import { derived } from "typesugar";
+/** @derive(Eq) */
+export interface Money { cents: number }
+const eqDay: Eq<Date> = { equals: (a, b) => +a === +b, notEquals: (a, b) => +a !== +b };
+/** @impl */
+const eqTime: Eq<Date> = eqDay;
+export { eqTime as eqHour };
+export const cloneMoney = derived<Clone<Money>>();
+/** @impl */
+const own: Eq<string[]> = { equals: () => true, notEquals: () => false };
+export const usesOwn = own.equals([], []);
+/** Says @impl, and isn't tagged. */
+export const plain: Eq<number[]> = { equals: () => true, notEquals: () => false };
+`,
+    "src/index.ts": `export * from "./a.js";\n`,
+  };
+  const MESSAGE =
+    "removeComments drops the @impl tags of 3 exported instances from the .d.ts files, ";
+  const NOTES =
+    "  = note: A project that installs this package won't find them\n" +
+    "  = help: Turn removeComments off, and let the bundler or minifier remove comments from " +
+    "the JavaScript";
+
+  it("emitDeclarations() warns once, with their number", () => {
+    const dir = makeProject({ removeComments: true }, INSTANCES);
+    const result = emitDeclarations({ cwd: dir, declarationDir: "dts" });
+    expect(read(dir, "dts/a.d.ts")).not.toContain("@impl");
+    expect(result.errorCount).toBe(0);
+    expect(result.diagnostics.map((d) => [d.code, d.category])).toEqual([
+      [9013, ts.DiagnosticCategory.Warning],
+    ]);
+    const message = String(result.diagnostics[0].messageText);
+    expect(message).toMatch(/(Money\.Eq|eqHour|cloneMoney) first\n/);
+    expect(message).toContain(MESSAGE);
+    expect(message.endsWith(NOTES)).toBe(true);
+  });
+
+  it("doesn't warn without removeComments, nor without an exported instance", () => {
+    const kept = makeProject({}, INSTANCES);
+    const { diagnostics } = emitDeclarations({ cwd: kept, declarationDir: "dts" });
+    expect(diagnostics.map((d) => d.code)).toEqual([]);
+    expect(read(kept, "dts/a.d.ts").match(/@impl/g)?.length).toBeGreaterThanOrEqual(3);
+    const none = makeProject({ removeComments: true }, { "src/index.ts": LIBRARY });
+    expect(emitDeclarations({ cwd: none, declarationDir: "dts" }).diagnostics).toEqual([]);
+  });
+
+  it.skipIf(!hasBuild)("typesugar build warns, and check doesn't", () => {
+    const dir = makeProject({ removeComments: true, declaration: true, outDir: "out" }, INSTANCES);
+    const built = runCli(["build"], dir);
+    expect(built.status).toBe(0);
+    expect(built.output.match(/removeComments drops/g)).toHaveLength(1);
+    expect(built.output).toContain(MESSAGE);
+    expect(runCli(["check"], dir)).toEqual({ status: 0, output: "" });
   });
 });

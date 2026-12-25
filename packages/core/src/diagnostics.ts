@@ -521,6 +521,21 @@ The two are compared as types. Another spelling of one type agrees with it:
   seeAlso: "https://typesugar.org/errors/TS9012",
 };
 
+export const TS9013: DiagnosticDescriptor = {
+  code: 9013,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate:
+    "removeComments drops the @impl tags of {count} from the .d.ts files, {first} first",
+  explanation: `The compiler option \`removeComments\` also removes the comments of the \`.d.ts\`
+files, and with them the \`@impl\` tags. A project that installs the package then
+doesn't find its instances.
+
+Turn \`removeComments\` off in the tsconfig that builds the package. A bundler or a
+minifier can still remove the comments from the JavaScript.`,
+  seeAlso: "https://typesugar.org/errors/TS9013",
+};
+
 // Coherence Checking (9050-9059)
 
 export const TS9050: DiagnosticDescriptor = {
@@ -2052,6 +2067,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9010, TS9010],
   [9011, TS9011],
   [9012, TS9012],
+  [9013, TS9013],
 
   // Coherence Checking (9050-9059)
   [9050, TS9050],
