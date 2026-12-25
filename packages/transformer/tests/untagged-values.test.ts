@@ -98,6 +98,28 @@ describe("one value without a tag is named", () => {
   });
 });
 
+// `eqSet` fits and needs an `Eq<Item>`. The constant for the whole set was used before.
+describe("one for a container whose elements have no instance is named", () => {
+  const eqItems = `const eqItems: Eq<Set<Item>> = ${EQ};\n`;
+  const uses = {
+    "by summon": "export const eq = summon<Eq<Set<Item>>>();",
+    "by implicit()":
+      "function same(a: Set<Item>, E: Eq<Set<Item>> = implicit()) { return E.equals(a, a); }\nexport const s = same(new Set());",
+    "by @derive": "/** @derive(Eq) */ export interface Box { items: Set<Item> }",
+    "by derived()": "interface Box { items: Set<Item> }\nexport const eqBox = derived<Eq<Box>>();",
+    "further in": "export const eq = summon<Eq<Map<string, Set<Item>>>>();",
+  };
+  it.each(Object.entries(uses))("%s", (_, use) => {
+    const [message, ...others] = said(eqItems + use);
+    expect(others).toEqual([]);
+    expect(message).toContain("which needs Eq<Item>");
+    expect(message).toContain(
+      "note: eqItems (main.ts:5) is an Eq<Set<Item>>, but has no @impl tag"
+    );
+    expect(message).toContain("help: Add /** @impl */ above it");
+  });
+});
+
 describe("two or more", () => {
   it("names them all, and leaves the choice", () => {
     expect(said(`${byName}const byLength: Eq<Item> = ${EQ};\n${SUMMON}`)).toMatchInlineSnapshot(`

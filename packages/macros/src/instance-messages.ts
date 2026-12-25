@@ -350,8 +350,17 @@ export function failureText(
       break;
   }
   if (isField) return { notes };
-  const untagged = untaggedText(ctx, sought);
+  const untagged = untaggedOnTheWay(ctx, failure);
   return { ...untagged, notes: [...notes, ...untagged.notes] };
+}
+
+/** {@link untaggedText} for what was asked, or else for the first of its needs that has any. */
+function untaggedOnTheWay(ctx: MacroContext, { sought, steps }: Failure): FailureText {
+  for (const step of steps) {
+    const text = untaggedText(ctx, step.sought);
+    if (text.notes.length > 0) return text;
+  }
+  return untaggedText(ctx, sought);
 }
 
 /** The values that would be the instance if they had a tag. */
@@ -432,7 +441,11 @@ export function fieldsRemedy(
     failures.filter(({ failure }) => failure.why !== "missing")
   );
   if (ends.help) return { notes: [], help: ends.help };
-  const texts = types.map((type) => (type ? untaggedText(ctx, { typeclass, type }) : undefined));
+  const texts = types.map((type) => {
+    const way = failures.find(({ failure }) => failure.sought.type === type)?.failure;
+    if (way) return untaggedOnTheWay(ctx, way);
+    return type && untaggedText(ctx, { typeclass, type });
+  });
   const notes = [...new Set(texts.flatMap((t) => t?.notes ?? []))];
   const helps = [...new Set(texts.flatMap((t) => t?.help ?? []))];
   const rest = types.filter((_, i) => !texts[i]?.help);
