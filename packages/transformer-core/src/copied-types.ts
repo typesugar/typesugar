@@ -279,10 +279,14 @@ function changesWith(
   const isKeys = !!constraint && isKeyOf(constraint);
   const isIt = (n: ts.TypeNode): boolean =>
     ts.isTypeReferenceNode(n) && checker.getSymbolAtLocation(n.typeName) === typeParameter;
-  const hasIt = (e: ts.Expression): boolean =>
-    checker.getTypeAtLocation(e).symbol === typeParameter;
+  // `A`, and `A | null` or what is left of it after a test (`A & {}`).
+  const isOfIt = (t: ts.Type): boolean =>
+    t.isUnionOrIntersection() ? t.types.some(isOfIt) : t.symbol === typeParameter;
+  const hasIt = (e: ts.Expression): boolean => isOfIt(checker.getTypeAtLocation(e));
   const isObject = !!(type.flags & ts.TypeFlags.Object) && !checker.isArrayLikeType(type);
-  const isWide = type.isUnion() || !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+  const isBoolean = !!(type.flags & ts.TypeFlags.Boolean);
+  const isWide =
+    (type.isUnion() && !isBoolean) || !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
   const isShared = type.isUnion() || !!(type.flags & ts.TypeFlags.Never);
 
   const isComputed = (n: ts.Node): boolean => {
@@ -294,7 +298,15 @@ function changesWith(
   };
   const isTested = (n: ts.Node): boolean => {
     if (isWide) return false;
-    if (ts.isTypeOfExpression(n)) return hasIt(n.expression);
+    if (ts.isTypeOfExpression(n)) {
+      // `return typeof x` narrows nothing.
+      const { parent } = n;
+      return (ts.isBinaryExpression(parent) || ts.isSwitchStatement(parent)) && hasIt(n.expression);
+    }
+    if (ts.isCallExpression(n)) {
+      const signature = n.arguments.some(hasIt) && checker.getResolvedSignature(n);
+      return !!signature && !!checker.getTypePredicateOfSignature(signature);
+    }
     if (!ts.isBinaryExpression(n)) return false;
     const { kind } = n.operatorToken;
     if (kind === ts.SyntaxKind.InstanceOfKeyword) return hasIt(n.left);

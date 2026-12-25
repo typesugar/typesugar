@@ -1324,9 +1324,10 @@ function withoutParens(expr: ts.Expression): ts.Expression {
   return expr;
 }
 
-/** Can `arg` be left out of a call that doesn't read it? */
-function hasNoEffect(arg: ts.Expression): boolean {
-  return !ts.isSpreadElement(arg) && classifyArgument(arg) !== "effectful";
+/** A literal, a function or a name: evaluating it does nothing, unlike `o.v`, which may be a getter. */
+function isPlainValue(arg: ts.Expression): boolean {
+  const kind = classifyArgument(arg);
+  return kind === "literal" || kind === "pure" || ts.isIdentifier(unwrapParens(arg));
 }
 
 function classifyArgument(arg: ts.Expression): ArgClass {
@@ -2668,8 +2669,15 @@ function inlineFromNode(
   }
 
   // `equals: () => true`: what it doesn't take, and does nothing, isn't passed.
+  // Parameters and arguments only line up without a rest and a spread.
   const taken = fn.parameters.length;
-  if (callArgs.length > taken && callArgs.slice(taken).every(hasNoEffect)) {
+  if (
+    callArgs.length > taken &&
+    !fn.parameters.some((p) => p.dotDotDotToken) &&
+    !callArgs.some(ts.isSpreadElement)
+  ) {
+    // `m(x, next())`: the body applied to both would be an error in TypeScript.
+    if (!callArgs.slice(taken).every(isPlainValue)) return undefined;
     callArgs = callArgs.slice(0, taken);
   }
 

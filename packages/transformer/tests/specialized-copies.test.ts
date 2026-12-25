@@ -336,6 +336,13 @@ export const r = upd<{ a?: number; b?: number }, "a" | "b">({}, { a: 1 }, eqId) 
       `function size<A>(x: A, E: Eq<A>): number { return typeof x === "string" ? x.length : E.equals(x, x) ? 1 : 0; }
 export const r = size(5, eqId) === 1;`,
     ],
+    [
+      "asks a type guard",
+      "it tests which type a value of 'A' has",
+      `const isText = (x: unknown): x is string => typeof x === "string";
+function size<A>(x: A | null, E: Eq<A>): number { return isText(x) ? x.length : x !== null && E.equals(x, x) ? 1 : 0; }
+export const r = size(5, eqId) === 1;`,
+    ],
   ])("aren't written for a function that %s", (_, reason, source) => {
     const r = expand(source);
     expect(copies(r.code)).toEqual([]);
@@ -348,6 +355,28 @@ export const r = size(5, eqId) === 1;`,
 export const r = first(1, 1, "n", eqId);`);
     expect(copies(r.code)).toHaveLength(1);
     expect(r.exports.r).toBe(true);
+  });
+
+  it("are written for a function that only gives the name of a type", () => {
+    const r =
+      expand(`function kind<A>(x: A, E: Eq<A>): string { return E.equals(x, x) ? typeof x : ""; }
+export const r = kind(1, eqId);`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.r).toBe("number");
+  });
+
+  it("don't lose an argument to a rest parameter or a spread", () => {
+    const r = expand(`/** @typeclass */
+interface M<A> { m(...xs: A[]): number }
+/** @impl M<number> */
+const rest: M<number> = { m: (a, b = 9, ...more) => more.length };
+/** @impl M<number> */
+const first: M<number> = { m: (a) => a };
+const o = { reads: 0, get v() { return ++this.reads; } };
+function four<A>(a: A, T: M<A>): number { return T.m(a, a, a, a); }
+function spread<A>(a: A, T: M<A>): number { return T.m(...[], a); }
+export const all = [four(1, rest), rest.m(1, 2, 3, 4), spread(5, first), first.m(...[], 5), first.m(1, o.v), o.reads];`);
+    expect(r.exports.all).toEqual([2, 2, 5, 5, 1, 1]);
   });
 
   it("fit a method with fewer parameters than its typeclass", () => {
