@@ -789,6 +789,20 @@ export const g = (r: Result<number, PE>) =>
         expect(() => f(err(null))).toThrow(/Non-exhaustive match/);
       });
 
+      it("a field typed undefined or void may be missing, without strictNullChecks too", () => {
+        const source = `${RESULT}
+type U = { kind: "a"; x: undefined; at: { y: number } } | { kind: "b" };
+type V = { kind: "a"; x: void | { z: number }; at: { y: number } } | { kind: "b" };
+export const f = (r: Result<number, U>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "a", x, at: { y } })).then("a").case(Err({ kind: "b" })).then("b");
+export const g = (r: Result<number, V>) =>
+  match(r).case(Ok(v)).then("ok").case(Err({ kind: "a", x, at: { y } })).then("a").case(Err({ kind: "b" })).then("b");`;
+        for (const strict of [true, false]) {
+          const r = transformAndRun(source, { strict });
+          expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(2);
+        }
+      });
+
       // Round 5: the generated test checks `"x" in v`. A field whose type
       // admits undefined may be unset unless it is declared where it is
       // always set; a class field with no initializer need not be assigned
