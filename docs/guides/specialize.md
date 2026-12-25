@@ -309,8 +309,11 @@ written there:
   [Which instances are recognized](#which-instances-are-recognized));
 - the function can be given another value later: it is declared with `let`, or
   something assigns to it. A `const` can't;
-- the function has overloads, or its declared type is a type guard
-  (`const isIn: Guard = (x, E) => …`).
+- the function has overloads, or a declared type that is a type guard or has type
+  parameters of its own (`const same: Same = (x, y, E) => …`). Annotate the function
+  itself instead;
+- the function asks which type a value has (`typeof x === "string"`, `x instanceof Date`),
+  or uses a type computed from its type parameter that differs for the call's type.
 
 A call with a spread before the instance (`f(...args, showNumber)`, or `f(...args)`
 when `= implicit()` fills it in) falls back too, and isn't reported.

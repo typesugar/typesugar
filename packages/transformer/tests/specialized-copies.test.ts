@@ -316,6 +316,50 @@ export const all = [plain(eqId, 1, 1), rest(eqId, 2, 2)];`);
     expect(r.exports.all).toEqual([true, true]);
   });
 
+  it.each([
+    [
+      "returns something its declared type calls void",
+      "declared type says 'void'",
+      `const check: (x: number, E: Eq<number>) => void = (x, E) => E.equals(x, 1);
+function run(): void { return check(1, eqId); }
+export const r = run() === undefined;`,
+    ],
+    [
+      "maps the keys of another type parameter",
+      "computed from 'K'",
+      `function upd<A, K extends keyof A>(o: A, p: { [P in K]: A[P] }, E: Eq<number>): number { return E.equals(1, 1) ? Object.keys(p).length : 0; }
+export const r = upd<{ a?: number; b?: number }, "a" | "b">({}, { a: 1 }, eqId) === 1;`,
+    ],
+    [
+      "tests the type of a value",
+      "it tests which type a value of 'A' has",
+      `function size<A>(x: A, E: Eq<A>): number { return typeof x === "string" ? x.length : E.equals(x, x) ? 1 : 0; }
+export const r = size(5, eqId) === 1;`,
+    ],
+  ])("aren't written for a function that %s", (_, reason, source) => {
+    const r = expand(source);
+    expect(copies(r.code)).toEqual([]);
+    expect(r.hints).toContain(reason);
+  });
+
+  it("are written in a conditional type that has one answer for them", () => {
+    const r =
+      expand(`function first<A>(x: A, y: A, tag: A extends string ? "s" : "n", E: Eq<A>): boolean { return !!tag && E.equals(x, y); }
+export const r = first(1, 1, "n", eqId);`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.r).toBe(true);
+  });
+
+  it("fit a method with fewer parameters than its typeclass", () => {
+    const r = expand(`/** @impl Eq<boolean> */
+const eqAll: Eq<boolean> = { equals: () => true };
+function same<A>(x: A, y: A, E: Eq<A>): boolean { return E.equals(x, y); }
+export const r = same(true, false, eqAll);`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.code).toMatch(/return true;|=> true/);
+    expect(r.exports.r).toBe(true);
+  });
+
   it("are the literal types where the function gives them back", () => {
     const r = expand(`type One = 1 | 2;
 /** @impl Eq<One> */

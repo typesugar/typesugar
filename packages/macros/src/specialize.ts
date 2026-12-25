@@ -1324,6 +1324,11 @@ function withoutParens(expr: ts.Expression): ts.Expression {
   return expr;
 }
 
+/** Can `arg` be left out of a call that doesn't read it? */
+function hasNoEffect(arg: ts.Expression): boolean {
+  return !ts.isSpreadElement(arg) && classifyArgument(arg) !== "effectful";
+}
+
 function classifyArgument(arg: ts.Expression): ArgClass {
   const e = unwrapParens(arg);
   if (readAtCallTime.has(e)) return "effectful";
@@ -2660,6 +2665,12 @@ function inlineFromNode(
   // index; the IIFE drops it and evaluates every argument.
   if (fn.parameters.some(isThisParameter)) {
     return isInlineableShape(body) ? applyAsIIFE(ctx, fn, callArgs) : undefined;
+  }
+
+  // `equals: () => true`: what it doesn't take, and does nothing, isn't passed.
+  const taken = fn.parameters.length;
+  if (callArgs.length > taken && callArgs.slice(taken).every(hasNoEffect)) {
+    callArgs = callArgs.slice(0, taken);
   }
 
   // An object-literal argument read only as `p.name` (an operator chain:

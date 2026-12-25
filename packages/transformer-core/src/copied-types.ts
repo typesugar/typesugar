@@ -103,7 +103,7 @@ export function typesOfCopy(
   const typeArguments = new Map<ts.Symbol, ts.TypeNode>();
   const parameters = new Map<ts.ParameterDeclaration, { type: ts.TypeNode; optional: boolean }>();
   let returnType: ts.TypeNode | undefined;
-  let computed: string | undefined;
+  let changed: string | undefined;
 
   if (named.size > 0) {
     if (!isOwnSignature) {
@@ -122,10 +122,8 @@ export function typesOfCopy(
       // share the copy, where nothing can tell the difference.
       const widens = !call!.typeArguments && onlyTakes(checker, fn, declared, symbol, leftOut);
       const written = widens ? checker.getBaseTypeOfLiteralType(type) : type;
-      if (computesWith(checker, fn, symbol, written)) {
-        computed ??= declared.name.text;
-        return;
-      }
+      changed ??= changesWith(checker, fn, declared, symbol, written);
+      if (changed) return;
       const node = write(written);
       if (node) typeArguments.set(symbol, node);
     });
@@ -150,13 +148,20 @@ export function typesOfCopy(
         parameters.set(p, { type, optional: !p.initializer && !!declared?.questionToken });
       }
     }
-    // A function given the type `() => void` may return something.
     const returned = checker.getReturnTypeOfSignature(signature);
-    if (!fn.type && !(returned.flags & ts.TypeFlags.Void)) returnType = write(returned);
+    if (!fn.type) {
+      const own = checker.getSignatureFromDeclaration(fn);
+      const nothing = ts.TypeFlags.Void | ts.TypeFlags.Undefined;
+      if (
+        returned.flags & ts.TypeFlags.Void &&
+        !(own && checker.getReturnTypeOfSignature(own).flags & nothing)
+      ) {
+        return "it returns something, and its declared type says 'void'";
+      }
+      returnType = write(returned);
+    }
   }
-  if (computed) {
-    return `its types are computed from '${computed}', which gives another type for the one at the call`;
-  }
+  if (changed) return changed;
   if (unwritable) {
     return `the type '${unwritable}' can't be written at the top of the module, where a copy goes`;
   }
@@ -256,29 +261,60 @@ function onlyTakes(
 }
 
 /**
- * Does a type in `fn` say something else once `type` is written for its type
- * parameter? `A extends string ? X : Y` asks each member of a union `A`, but a
- * written union as a whole; `{ [K in keyof A]: … }` maps an array `A` to an
- * array, but a written one to an object.
+ * Why something in `fn` has another type once `type` is written for its type
+ * parameter, or undefined. `A extends string ? X : Y` asks each member of a
+ * union `A`, but a written union as a whole; `{ [K in keyof A]: … }` maps an
+ * array `A` to an array and keeps an optional property, but not so when what
+ * it maps is written out; and after `typeof x === "string"`, a `number` is
+ * `never` where an `A` was `A & string`.
  */
-function computesWith(
+function changesWith(
   checker: ts.TypeChecker,
   fn: CopiedFunction,
+  declared: ts.TypeParameterDeclaration,
   typeParameter: ts.Symbol,
   type: ts.Type
-): boolean {
+): string | undefined {
+  const { constraint } = declared;
+  const isKeys = !!constraint && isKeyOf(constraint);
   const isIt = (n: ts.TypeNode): boolean =>
     ts.isTypeReferenceNode(n) && checker.getSymbolAtLocation(n.typeName) === typeParameter;
+  const hasIt = (e: ts.Expression): boolean =>
+    checker.getTypeAtLocation(e).symbol === typeParameter;
   const isObject = !!(type.flags & ts.TypeFlags.Object) && !checker.isArrayLikeType(type);
-  const visit = (n: ts.Node): boolean => {
-    if (ts.isConditionalTypeNode(n) && isIt(n.checkType) && !isObject) return true;
-    if (ts.isMappedTypeNode(n) && !isObject) {
-      const keys = n.typeParameter.constraint;
-      if (keys && ts.isTypeOperatorNode(keys) && isIt(keys.type)) return true;
-    }
-    return ts.forEachChild(n, visit) ?? false;
+  const isWide = type.isUnion() || !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown));
+  const isShared = type.isUnion() || !!(type.flags & ts.TypeFlags.Never);
+
+  const isComputed = (n: ts.Node): boolean => {
+    if (ts.isConditionalTypeNode(n)) return isShared && isIt(n.checkType);
+    if (!ts.isMappedTypeNode(n)) return false;
+    const keys = n.typeParameter.constraint;
+    if (!keys) return false;
+    return isKeyOf(keys) ? !isObject && isIt(keys.type) : isKeys && isIt(keys);
   };
-  return ts.forEachChild(fn, visit) ?? false;
+  const isTested = (n: ts.Node): boolean => {
+    if (isWide) return false;
+    if (ts.isTypeOfExpression(n)) return hasIt(n.expression);
+    if (!ts.isBinaryExpression(n)) return false;
+    const { kind } = n.operatorToken;
+    if (kind === ts.SyntaxKind.InstanceOfKeyword) return hasIt(n.left);
+    return kind === ts.SyntaxKind.InKeyword && hasIt(n.right);
+  };
+  const visit = (n: ts.Node): string | undefined => {
+    if (isComputed(n)) {
+      return `its types are computed from '${declared.name.text}', which gives another type for the one at the call`;
+    }
+    if (isTested(n)) {
+      return `it tests which type a value of '${declared.name.text}' has, which a copy for one type can't`;
+    }
+    return ts.forEachChild(n, visit);
+  };
+  return ts.forEachChild(fn, visit);
+}
+
+/** Is it `keyof T`? */
+function isKeyOf(n: ts.TypeNode): n is ts.TypeOperatorNode {
+  return ts.isTypeOperatorNode(n) && n.operator === ts.SyntaxKind.KeyOfKeyword;
 }
 
 /**

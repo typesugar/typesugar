@@ -46,6 +46,7 @@ import {
 
 import {
   MacroContextImpl,
+  canonicalSymbol,
   globalResolutionScope,
   isInOptedOutScope,
   isSyntheticNode,
@@ -1599,12 +1600,11 @@ function instanceIdentity(ctx: MacroContextImpl, arg: ts.Expression, fallback: s
   const filledIn = isSyntheticNode(e);
   if (!filledIn || implicitFillInTarget(e) || ts.isIdentifier(e)) {
     try {
-      let sym = filledIn
+      const sym = filledIn
         ? (implicitFillInTarget(e) ??
           ctx.typeChecker.resolveName(fallback, ctx.sourceFile, ts.SymbolFlags.Value, false))
         : ctx.typeChecker.getSymbolAtLocation(e);
-      if (sym && sym.flags & ts.SymbolFlags.Alias) sym = ctx.typeChecker.getAliasedSymbol(sym);
-      if (sym) return `#${stableSymbolId(sym)}`;
+      if (sym) return `#${stableSymbolId(canonicalSymbol(ctx.typeChecker, sym))}`;
     } catch (error) {
       // Never share a cache entry by bare name when the identity is unknown:
       // two different same-named instances would get one specialization.
