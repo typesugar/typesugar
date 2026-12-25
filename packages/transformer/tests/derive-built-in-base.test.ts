@@ -93,4 +93,31 @@ type Partly = Partial<Tea>;
 type Both = Tea & { cups: number };`);
     expect(errors).toEqual([]);
   });
+
+  it("isn't refused where a mapped type leaves none of its methods", () => {
+    const { errors, code } = transform(`type Flags<T> = { [K in keyof T]: boolean };
+/** @derive(Eq, Clone) */ interface Box extends Pick<Map<string, number>, "size"> { id: number }
+/** @derive(Eq) */ type Sized = Omit<Set<string>, keyof Pick<Set<string>, Exclude<keyof Set<string>, "size">>> & { id: number };
+/** @derive(Eq) */ interface Has extends Flags<Pick<Map<string, number>, "get" | "size">> { id: number }
+const box: Box = { id: 1, size: 2 };
+export const answers = [
+  summon<Eq<Box>>().equals(box, { id: 1, size: 3 }),
+  summon<Eq<Box>>().equals(box, summon<Clone<Box>>().clone(box)),
+  summon<Eq<Sized>>().equals({ id: 1, size: 2 }, { id: 1, size: 3 }),
+  summon<Eq<Has>>().equals({ id: 1, get: true, size: true }, { id: 1, get: false, size: true }),
+];`);
+    expect(errors).toEqual([]);
+    const { answers } = run(code, "main.ts", { "@typesugar/std": std }) as any;
+    expect(answers).toEqual([false, true, false, false]);
+  });
+
+  it("is refused where one is left", () => {
+    const { errors } = transform(`/** @derive(Eq) */
+interface Box extends Pick<Map<string, number>, "size" | "get"> { id: number }
+/** @derive(Eq) */
+interface Some extends Partial<Map<string, number>> { id: number }`);
+    expect(errors).toHaveLength(2);
+    expect(errors[0]).toContain("Box is a Map<string, number> underneath");
+    expect(errors[1]).toContain("Some is a Map<string, number> underneath");
+  });
 });

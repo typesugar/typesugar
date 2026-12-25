@@ -172,7 +172,8 @@ export function builtinUnder(program: ts.Program, type: ts.Type, depth = 0): ts.
   if (type.isIntersection()) return type.types.map(under).find((t) => t !== undefined);
   const { objectFlags } = type as ts.ObjectType;
   if (objectFlags & ts.ObjectFlags.Mapped) {
-    const source = mappedTypeSource(checker, type);
+    // `Pick<DOMRect, "x" | "y">` keeps no method, so nothing is out of a derive's reach.
+    const source = keepsMethod(checker, type) ? mappedTypeSource(checker, type) : undefined;
     return source && under(source);
   }
   const declared =
@@ -182,6 +183,20 @@ export function builtinUnder(program: ts.Program, type: ts.Type, depth = 0): ts.
     .getBaseTypes(declared)
     .map(under)
     .find((t) => t !== undefined);
+}
+
+/** Does the mapped type `type` still have one of the methods of the type it maps? */
+function keepsMethod(checker: ts.TypeChecker, type: ts.Type): boolean {
+  // The checker calls each property of a mapped type a property. One that was
+  // a method may have another type: `{ [K in keyof T]: boolean }`.
+  const isMethod = (d: ts.Declaration) => ts.isMethodSignature(d) || ts.isMethodDeclaration(d);
+  return type
+    .getProperties()
+    .some(
+      (p) =>
+        p.declarations?.some(isMethod) &&
+        checker.getNonNullableType(checker.getTypeOfSymbol(p)).getCallSignatures().length > 0
+    );
 }
 
 /**
