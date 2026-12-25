@@ -58,6 +58,7 @@ function subjectsOf(node: ts.Node): readonly ts.Node[] {
     return p.initializer ? [node, p.initializer] : [node];
   }
   if (ts.isBinaryExpression(p) && p.left === node) return [node, p.right];
+  if (ts.isCaseClause(p) && p.expression === node) return [node, p.parent.parent.expression];
   if (ts.isJsxOpeningElement(p) || ts.isJsxSelfClosingElement(p)) return [p.attributes];
   return [node];
 }
@@ -73,13 +74,15 @@ function argumentsOf(callee: ts.Node): readonly ts.Expression[] {
 function holdsAny(node: ts.Node, checker: ts.TypeChecker): boolean {
   if (ts.isTypeNode(node) || ts.isBlock(node)) return false;
   if (ts.isStatement(node) || ts.isSourceFile(node)) return false;
-  if ((ts.isExpression(node) || ts.isBindingName(node)) && !isCallee(node)) {
-    if (isMadeWithAny(checker.getTypeAtLocation(node), checker)) return true;
+  if (ts.isExpression(node) || ts.isBindingName(node)) {
+    const type = checker.getTypeAtLocation(node);
+    // Of the function of a call, what the call gives counts, not its signature.
+    if (isCallee(node) ? type.flags & ts.TypeFlags.Any : isMadeWithAny(type, checker)) return true;
   }
   return ts.forEachChild(node, (child) => holdsAny(child, checker) || undefined) ?? false;
 }
 
-/** The function of a call: only what the call gives counts, not its signature. */
+/** Is `node` the function of a call? */
 function isCallee(node: ts.Node): boolean {
   const p = node.parent;
   return !!p && (ts.isCallExpression(p) || ts.isNewExpression(p)) && p.expression === node;

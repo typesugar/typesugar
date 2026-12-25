@@ -76,6 +76,23 @@ function* yielded(b: Block) {
 export const fromYielded = (b: Block): string[] =>
   [...yielded(b)].map((url) => url.trim() + url./*!TS2551*/toUpperCas());
 
+export function calledItself(b: Block): string {
+  const url = match(b).case({ kind: "link", url }).then(url).else("");
+  const text = match(b).case({ kind: "link", url: u }).then(u).else("");
+  return /*!TS2349*/url() + /*!TS2349*/text() + text.trim();
+}
+
+export function switchedOn(b: Block): number {
+  switch (returned(b)) {
+    case "":
+      return 0;
+    case /*!TS2678*/5:
+      return 1;
+    default:
+      return 2;
+  }
+}
+
 export function passedOn(b: Block): number {
   const link = match(b).case({ kind: "link", url }).then({ url }).else({ url: "" });
   const count: number = link.url.length;

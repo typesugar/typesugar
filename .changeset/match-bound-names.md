@@ -13,4 +13,4 @@
 
 The arms are still checked in the expansion, against the types the names have there, so a real error in one is still reported.
 
-`typesugar check` also finds errors it used to miss. A variable that holds a `match` without a type of its own, and a function that returns one, were `any`, so `rows.size` on an array passed in the rest of the file. Those uses are now checked in the expansion too. Uses in another file, or in an argument of another macro such as `assert`, still need `--check=expanded`.
+`typesugar check` also finds errors it used to miss. A variable that holds a `match` without a type of its own, and a function that returns one, were `any`, so `rows.size` on an array passed in the rest of the file. Most of those uses are now checked in the expansion too. Uses in another file, or in an argument of another macro such as `assert`, still need `--check=expanded`.
