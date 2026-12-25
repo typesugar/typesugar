@@ -32,7 +32,7 @@ import * as ts from "typescript";
 import type { ExpandedCheckFile } from "@typesugar/transformer-core";
 import {
   expandedCheckRegions,
-  inBlindSpot,
+  type BlindSpots,
   mapExpandedDiagnostics,
   typecheckExpandedProgram,
 } from "./strict-check.js";
@@ -136,7 +136,7 @@ function serializeB(
     expanded: ReadonlyMap<string, ExpandedCheckFile>;
     projectDir: string;
     toWritten: (d: ts.Diagnostic) => ts.Diagnostic | undefined;
-    regions: ReadonlyMap<string, ReadonlyArray<[number, number]>>;
+    regions: BlindSpots;
   }
 ): SerializedDiagnostic[] {
   const { mapped, unmapped, generated } = mapExpandedDiagnostics(raw, params);
@@ -151,7 +151,7 @@ function serializeB(
     if (failed) extra.mappingFailure = true;
     if (generated.has(d)) extra.generated = true;
     // `d` is positioned in A's text, which the regions refer to.
-    if (inBlindSpot(d, params.regions)) extra.blindSpot = true;
+    if (params.regions.covers(d)) extra.blindSpot = true;
     out.push(serializeDiagnostic(site, params.projectDir, extra));
   }
   for (const d of unmapped) out.push(serializeDiagnostic(d, params.projectDir, { unmapped: true }));
