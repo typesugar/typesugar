@@ -999,6 +999,8 @@ function plain(answer: string): string {
       .replace(/TS9053 (\S+) is used, not (in place|\S+)/g, "$1 not $2")
       .replace(/^no instance: .*?(?:needs )?(\w+<(?:(?! needs ).)*>)(?= \||$)/, "no $1")
       .replace(/ \| no @impl on \S+/g, "")
+      // remove-in 0.7.0: this line, with TS9054, which says what typesugar 0.5 used
+      .replace(/ \| TS9054 (?:0\.5\.0 used \S+|\w+(?:, \w+)*)/g, "")
   );
 }
 
