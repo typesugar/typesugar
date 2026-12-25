@@ -11,7 +11,7 @@ import type { Questions } from "./questions.js";
 const ONE_IN = 16;
 const isEnough = (asked: number, all: number): boolean => asked === Math.ceil(all / ONE_IN) + 1;
 
-/** What is asked about most nodes of a kind, if about any. */
+/** What is asked about most nodes in a place, if about any. */
 const METHODS = [
   "getSymbolAtLocation",
   "getTypeAtLocation",
@@ -19,6 +19,8 @@ const METHODS = [
   "getContextualType",
 ] as const;
 type Ahead = (typeof METHODS)[number];
+const ofEach = <T>(what: (method: Ahead) => T): Record<Ahead, T> =>
+  Object.fromEntries(METHODS.map((method) => [method, what(method)])) as Record<Ahead, T>;
 
 const isAhead = (method: string): method is Ahead =>
   (METHODS as readonly string[]).includes(method);
@@ -36,19 +38,24 @@ interface Habit {
  * By method and place, for the whole process: which questions the macros in use ask. It only
  * decides which are sent together.
  */
-const habits = new Map<Ahead, Map<string, Habit>>(METHODS.map((method) => [method, new Map()]));
+const habits = ofEach(() => new Map<number, Habit>());
 
-function habitOf(method: Ahead, place: string): Habit {
-  const known = habits.get(method)!;
-  let habit = known.get(place);
-  if (!habit) known.set(place, (habit = { asked: 0, all: 0 }));
+function habitOf(method: Ahead, place: Place): Habit {
+  const known = habits[method];
+  let habit = known.get(place.number);
+  if (!habit) known.set(place.number, (habit = { asked: 0, all: 0 }));
   return habit;
 }
 
+/** The nodes of one file that stand in the same place. */
+interface Place {
+  readonly number: number;
+  readonly nodes: ts.Node[];
+  readonly asked: Record<Ahead, Set<ts.Node>>;
+}
+
 interface AskedFile {
-  readonly nodes: ReadonlyMap<string, readonly ts.Node[]>;
-  /** What was asked about, by method and place. */
-  readonly asked: ReadonlyMap<Ahead, Map<string, Set<Node7>>>;
+  readonly places: Map<number, Place>;
   count: number;
 }
 
@@ -58,67 +65,67 @@ interface AskedFile {
  * asked about in one message. Where that was so in other files, the places come together.
  */
 export class InTheSamePlace {
-  private readonly files = new Map<ts.SourceFile, AskedFile>();
+  /** Undefined for a file that macros don't work on. */
+  private readonly files = new Map<ts.SourceFile, AskedFile | undefined>();
 
   constructor(
     private readonly api: Api,
     private readonly checker7: Sync.Checker,
     private readonly nodes: Nodes,
     private readonly questions: Questions,
+    private readonly isWorkedOn: (file: ts.SourceFile) => boolean,
     /** For the symbols that names stand for, which are asked about next. */
     private readonly found: (symbols: readonly Symbol7[]) => void
   ) {}
 
-  /** `method` is about to be asked about `node`, a node of a file that macros work on. */
+  /** `method` is about to be asked about `node`. */
   beforeAsking(method: string, node: ts.Node, node7: Node7): void {
     if (!isAhead(method)) return;
-    const file = node.getSourceFile();
-    let known = this.files.get(file);
-    if (!known) {
-      known = { nodes: nodesByPlace(file), asked: askedNone(), count: 0 };
-      this.files.set(file, known);
-    }
-    const place = placeOf(node);
-    const all = known.nodes.get(place);
-    if (!all) return;
-    const byPlace = known.asked.get(method)!;
-    let asked = byPlace.get(place);
-    if (!asked) byPlace.set(place, (asked = new Set()));
-    if (asked.has(node7)) return;
-    asked.add(node7);
-    known.count += 1;
-    if (known.count === BEFORE_THE_USUAL) this.askTheUsual(known);
-    else if (known.count > BEFORE_THE_USUAL) habitOf(method, place).asked += 1;
-    if (this.questions.has(method, [node7]) || !isEnough(asked.size, all.length)) return;
-    this.ask([[method, all]]);
+    const file = this.fileOf(node);
+    const place = file?.places.get(placeOf(node));
+    const asked = place?.asked[method];
+    if (!file || !place || !asked || asked.has(node)) return;
+    asked.add(node);
+    file.count += 1;
+    if (file.count === BEFORE_THE_USUAL) this.askTheUsual(file);
+    else if (file.count > BEFORE_THE_USUAL) habitOf(method, place).asked += 1;
+    if (!isEnough(asked.size, place.nodes.length) || this.questions.has(method, [node7])) return;
+    this.ask({ ...ofEach(() => []), [method]: place.nodes });
   }
 
-  private askTheUsual({ nodes, asked }: AskedFile): void {
-    const usual = METHODS.map((method) => {
-      const places = [...nodes].filter(([place, { length }]) => {
+  private fileOf(node: ts.Node): AskedFile | undefined {
+    const file = node.getSourceFile();
+    if (!this.files.has(file)) {
+      const places = this.isWorkedOn(file) ? placesIn(file) : undefined;
+      this.files.set(file, places && { places, count: 0 });
+    }
+    return this.files.get(file);
+  }
+
+  private askTheUsual({ places }: AskedFile): void {
+    const usual = ofEach((method) =>
+      [...places.values()].flatMap((place) => {
         const habit = habitOf(method, place);
         const isUsual = habit.asked * 2 > habit.all;
-        habit.all += length;
-        habit.asked += asked.get(method)!.get(place)?.size ?? 0;
-        return isUsual;
-      });
-      return [method, places.flatMap(([, all]) => all)] as const;
-    });
+        habit.all += place.nodes.length;
+        habit.asked += place.asked[method].size;
+        return isUsual ? place.nodes : [];
+      })
+    );
     this.ask(usual);
   }
 
-  private ask(about: readonly (readonly [Ahead, readonly ts.Node[]])[]): void {
+  private ask(about: Record<Ahead, readonly ts.Node[]>): void {
     const { api, checker7, questions } = this;
-    const unknown = (method: Ahead) => {
-      const [, nodes = []] = about.find(([m]) => m === method) ?? [];
-      const all = nodes.flatMap((node) => this.nodes.of(node) ?? []);
-      return all.filter((node) => !questions.has(method, [node]));
-    };
-    const named = unknown("getSymbolAtLocation");
-    const typed = unknown("getTypeAtLocation");
-    const called = unknown("getResolvedSignature");
-    const placed = unknown("getContextualType");
-    if (named.length + typed.length + called.length + placed.length === 0) return;
+    const unknown = ofEach((method) =>
+      about[method].flatMap((node) => {
+        const node7 = this.nodes.of(node);
+        return node7 && !questions.has(method, [node7]) ? [node7] : [];
+      })
+    );
+    const { getSymbolAtLocation: named, getTypeAtLocation: typed } = unknown;
+    const { getResolvedSignature: called, getContextualType: placed } = unknown;
+    if (METHODS.every((method) => unknown[method].length === 0)) return;
     const [symbols, types, ...others] = questions.send("the usual questions about a file", () =>
       api.process.batch(
         checker7.getSymbolAtLocation.gen(named),
@@ -127,36 +134,36 @@ export class InTheSamePlace {
         ...placed.map((node) => checker7.getContextualType.gen(node as Ast.Expression))
       )
     );
-    const give = (method: Ahead, nodes: readonly Node7[], answers: readonly unknown[]) =>
-      nodes.forEach((node, i) => questions.give(method, [node], answers[i]));
-    give("getSymbolAtLocation", named, symbols as (Symbol7 | undefined)[]);
+    const give = (method: Ahead, answers: readonly unknown[]) =>
+      unknown[method].forEach((node, i) => questions.give(method, [node], answers[i]));
+    give("getSymbolAtLocation", symbols as (Symbol7 | undefined)[]);
+    give("getTypeAtLocation", types as Type7[]);
+    give("getResolvedSignature", others);
+    give("getContextualType", others.slice(called.length));
     this.found((symbols as (Symbol7 | undefined)[]).flatMap((symbol) => symbol ?? []));
-    give("getTypeAtLocation", typed, types as Type7[]);
-    give("getResolvedSignature", called, others);
-    give("getContextualType", placed, others.slice(called.length));
   }
 }
 
-const askedNone = (): AskedFile["asked"] => new Map(METHODS.map((method) => [method, new Map()]));
-
-function nodesByPlace(file: ts.SourceFile): Map<string, ts.Node[]> {
-  const found = new Map<string, ts.Node[]>();
+function placesIn(file: ts.SourceFile): Map<number, Place> {
+  const places = new Map<number, Place>();
   const visit = (node: ts.Node): void => {
-    const place = placeOf(node);
-    const same = found.get(place);
-    if (same) same.push(node);
-    else found.set(place, [node]);
+    const number = placeOf(node);
+    const place = places.get(number);
+    if (place) place.nodes.push(node);
+    else places.set(number, { number, nodes: [node], asked: ofEach(() => new Set()) });
     ts.forEachChild(node, visit);
   };
   ts.forEachChild(file, visit);
-  return found;
+  return places;
 }
 
 const ROLES = ["name", "expression", "left", "initializer", "typeName"];
 
-function placeOf(node: ts.Node): string {
+/** The kind of a node, that of its parent, and which part of the parent it is, in one number. */
+function placeOf(node: ts.Node): number {
   const parent = node.parent as (ts.Node & Record<string, unknown>) | undefined;
-  return `${node.kind} ${parent?.kind} ${ROLES.find((role) => parent?.[role] === node)}`;
+  const role = ROLES.findIndex((role) => parent?.[role] === node) + 1;
+  return (node.kind * 1000 + (parent?.kind ?? 0)) * 10 + role;
 }
 
 /**

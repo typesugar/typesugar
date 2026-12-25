@@ -78,7 +78,8 @@ export function createChecker(
     (symbols) => seven.getTypeOfSymbol(symbols),
     questions
   );
-  const inTheSamePlace = new InTheSamePlace(api, seven, nodes, questions, (symbols) => {
+  const isWorkedOn = (file: ts.SourceFile) => asksAhead && isProjectSource(program, file);
+  const inTheSamePlace = new InTheSamePlace(api, seven, nodes, questions, isWorkedOn, (symbols) => {
     const found = [...new Set(symbols)].filter((s) => isA(s, SymbolFlags.Alias));
     for (const list of [exported, aliases, members]) list.add(found);
   });
@@ -88,10 +89,7 @@ export function createChecker(
   const at = <T>(method: Method, node: ts.Node): T | undefined => {
     const node7 = counterpart(node);
     if (!node7) return undefined;
-    const parsed = ts.getParseTreeNode(node)!;
-    if (asksAhead && isProjectSource(program, parsed.getSourceFile())) {
-      inTheSamePlace.beforeAsking(method, parsed, node7);
-    }
+    inTheSamePlace.beforeAsking(method, ts.getParseTreeNode(node)!, node7);
     return ask<T>(method, node7);
   };
   const typeAt = (method: Method, node: ts.Node) => objects.type(at<Type7>(method, node));

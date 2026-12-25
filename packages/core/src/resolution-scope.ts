@@ -519,22 +519,13 @@ export function hasInlineOptOut(
   // Synthetic nodes have no source position — no comment to check
   if (isSyntheticNode(node)) return false;
 
-  const nodeStart = node.getStart(sourceFile);
+  if (!mentionsOptOut(sourceFile)) return false;
+
+  // The line this node is on
+  const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
   const lineStarts = sourceFile.getLineStarts();
-
-  // Find the line this node is on
-  let lineIndex = 0;
-  for (let i = 0; i < lineStarts.length; i++) {
-    if (lineStarts[i] <= nodeStart) {
-      lineIndex = i;
-    } else {
-      break;
-    }
-  }
-
-  const lineStart = lineStarts[lineIndex];
-  const lineEnd =
-    lineIndex + 1 < lineStarts.length ? lineStarts[lineIndex + 1] : sourceFile.getEnd();
+  const lineStart = lineStarts[line];
+  const lineEnd = lineStarts[line + 1] ?? sourceFile.getEnd();
 
   // Only COMMENT text on the line counts: a marker inside a string literal
   // (`log("// @ts-no-typesugar")`) is not an opt-out.
@@ -554,6 +545,18 @@ export function hasInlineOptOut(
   }
 
   return comments.some((c) => c.includes("@ts-no-typesugar"));
+}
+
+const optOutMentioned = new WeakMap<ts.SourceFile, boolean>();
+
+/** Is the marker anywhere in the file? Asked of every node, and hardly any file has it. */
+function mentionsOptOut(sourceFile: ts.SourceFile): boolean {
+  let isMentioned = optOutMentioned.get(sourceFile);
+  if (isMentioned === undefined) {
+    isMentioned = sourceFile.text.includes("@ts-no-typesugar");
+    optOutMentioned.set(sourceFile, isMentioned);
+  }
+  return isMentioned;
 }
 
 /** `@ts-no-typesugar` not followed by `-all`/a word char or by a feature name. */
