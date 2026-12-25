@@ -11,14 +11,10 @@ import { describe, expect, it } from "vitest";
 import { answersOf, derivedAnswersOf, goalFiles } from "./instance-goals.js";
 import { transformAll } from "./external-types-harness.js";
 
-/** What the upgrade warnings add comes later in Wave 1. */
-const withoutLater = (answer: string): string => answer.replace(/ \| TS9054.*/, "");
-
 describe.each(["summon", "implicit"] as const)("%s finds the instance", (use) => {
   it.each(goalFiles)("of each goal in %s.ts", (file) => {
     const answers = answersOf(file, use);
-    const list = (of: "actual" | "expected") =>
-      answers.map((a) => `${a.goal}: ${withoutLater(a[of])}`);
+    const list = (of: "actual" | "expected") => answers.map((a) => `${a.goal}: ${a[of]}`);
     expect(list("actual")).toEqual(list("expected"));
   });
 });
@@ -26,8 +22,7 @@ describe.each(["summon", "implicit"] as const)("%s finds the instance", (use) =>
 describe("a derive finds the instance", () => {
   it.each(goalFiles)("of each field in %s.ts", (file) => {
     const answers = derivedAnswersOf(file);
-    const list = (of: "actual" | "expected") =>
-      answers.map((a) => `${a.goal}: ${withoutLater(a[of])}`);
+    const list = (of: "actual" | "expected") => answers.map((a) => `${a.goal}: ${a[of]}`);
     expect(list("actual")).toEqual(list("expected"));
   });
 });

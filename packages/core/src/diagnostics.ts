@@ -902,16 +902,15 @@ field named in the message there is no {typeclass} instance in scope, and
 combines primitives, arrays and tuples inline, and everything else through an
 instance.
 
-Give the field's type an instance, in scope where \`derived<...>()\` is
-written, and it is used for that field. Each such field needs one:
+Give the field's type an instance, with an \`@impl\` tag and in scope where
+\`derived<...>()\` is written, and it is used for that field. Each such field needs one:
 
-  \`export const eqGeometry: Eq<Geometry> = { ... };\`
-  \`export const eqProperties: Eq<GeoJsonProperties> = { ... };\`
+  \`/** @impl */ export const eqGeometry: Eq<Geometry> = { ... };\`
+  \`/** @impl */ export const eqProperties: Eq<GeoJsonProperties> = { ... };\`
   \`export const eqFeature = derived<Eq<Feature>>();\`   // compares each field with its instance
 
 or derive one for it first (\`derived<{typeclass}<FieldType>>()\`, or \`@derive\` on
-a type you own), or write the whole instance by hand with
-\`/** @impl {typeclass}<{type}> */\`.`,
+a type you own), or write the whole instance by hand, with \`/** @impl */\` above it.`,
   seeAlso: "https://typesugar.org/errors/TS9107",
 };
 

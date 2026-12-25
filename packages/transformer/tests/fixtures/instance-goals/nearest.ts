@@ -31,7 +31,7 @@ interface Goals {
   e: Eq<Pair<Date, string>>; // => eqPairText(eqDate)
   f: Eq<Pair<number, string>>; // => eqNumberText
   g: Eq<Row<string, string>>; // => TS9052 eqRowRight and eqRowLeft both fit: Eq<Row<string, string>>
-  h: Eq<Row<number, string>>; // => eqRowRight(eqNumber)
+  h: Eq<Row<number, string>>; // => eqRowRight(eqNumber) | TS9054 0.5.0 used eqNumberText
   i: Eq<Deep<Set<string>>>; // => eqDeepSet(eqString)
   j: Eq<Deep<Set<Money>>>; // => eqDeepMoney
   k: Eq<Deep<Set<Set<Money>>>>; // => no instance: Eq<Deep<Set<Set<Money>>>> needs Eq<Set<Money>> needs Eq<Money>

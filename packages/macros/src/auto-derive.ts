@@ -112,8 +112,10 @@ import {
   UndecidableField,
   usesOwn,
   noteFirstDerived,
+  notePrevious,
   withFieldUses,
   type AmbiguousField,
+  type FieldChange,
   type FieldUse,
   type FieldLookup,
   type OwnInstance,
@@ -222,6 +224,8 @@ export interface DerivationResult {
   failures?: readonly FieldFailure[];
   /** The instances that the fields use. None are listed when the instance comes from a cache. */
   fieldUses?: readonly FieldUse[];
+  /** The fields that 0.5.0 handled by another instance. */
+  fieldChanges?: readonly FieldChange[];
 }
 
 // ============================================================================
@@ -703,8 +707,8 @@ export function tryDeriveViaGeneric(
     }
   };
   try {
-    const { result, uses } = withFieldUses(derive, takesApartFor(ref));
-    if (result.expression) result.fieldUses = uses;
+    const { result, uses, changes } = withFieldUses(derive, takesApartFor(ref));
+    if (result.expression) Object.assign(result, { fieldUses: uses, fieldChanges: changes });
     else {
       for (const reason of new Set(deriveState.passedOver)) {
         result.trace.push({
@@ -2059,12 +2063,15 @@ function fieldInstanceRef(
   };
   const use = (resolved: ResolvedInstance): string => {
     if (probe) return resolved.localName ?? resolved.exportName;
-    return refText(ctx, recordFound(ctx, ref, base, resolved, inPlace));
+    const now = recordFound(ctx, ref, base, resolved, inPlace);
+    notePrevious(ctx, { typeclass: ref, type: base }, { now });
+    return refText(ctx, now);
   };
   try {
     const r = resolveInstance(ctx, ref, base);
     if (!r) {
       const own = companion();
+      if (!probe) notePrevious(ctx, { typeclass: ref, type: base }, { nowText: own });
       if (own) return own;
       noteNearInstances(ctx, ref, base);
       if (!exact) deriveState.lacking = base;

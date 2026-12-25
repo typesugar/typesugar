@@ -108,9 +108,10 @@ import {
   type ResolutionTrace,
 } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
-import type { AmbiguousField, FieldUse } from "./field-instances.js";
-import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
+import type { AmbiguousField } from "./field-instances.js";
+import { reportAmbiguousField, reportFieldUses, type FieldReport } from "./field-warnings.js";
 import { declareInstanceFix, summonToDerivedFix } from "./instance-fixes.js";
+import { reportOtherInstance, reportOtherUse } from "./previous-answers.js";
 import {
   globalResolutionScope,
   cloneNodeDeep,
@@ -2652,15 +2653,17 @@ export function summonInstanceExpression(
       if (!isAliased)
         allTypes = [typeName, ...rest.map((t) => ctx.typeChecker.typeToString(t))].join(", ");
       const wanted = [forType, ...rest].map((type): WantedArgument => ({ type, by: "written" }));
-      const result = findForArguments(ctx, typeclass, wanted, [forType], errorNode, {
-        exclude: initializedDeclarationName(errorNode),
-        target: ctx.typeChecker.getTypeFromTypeNode(typeArg),
-      });
+      const exclude = initializedDeclarationName(errorNode);
+      const target = ctx.typeChecker.getTypeFromTypeNode(typeArg);
+      const options = { exclude, target };
+      const result = findForArguments(ctx, typeclass, wanted, [forType], errorNode, options);
       const { found, failure } = result;
       if (result.ambiguous) return undefined;
+      const known = found ? reportBroughtInParts(ctx, errorNode, found, result.without) : [];
+      // remove-in 0.7.0: this call, with TS9054, and what `reportBroughtInParts` gives for it
+      reportOtherInstance(ctx, errorNode, { typeclass, wanted, result, known, ...options });
       if (result.reference) return result.reference();
       if (found) {
-        reportBroughtInParts(ctx, errorNode, found, result.without);
         return buildFound(ctx, found, errorNode);
       }
       const asked = { typeclass, type: forType, rest };
@@ -2740,7 +2743,7 @@ export function summonInstanceExpression(
   if (derivationResult.expression) {
     if (!isSyntheticNode(innerType)) {
       const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
-      reportFieldUses(ctx, errorNode, typeclass, type, derivationResult.fieldUses ?? []);
+      reportFieldUses(ctx, errorNode, typeclass, type, derivationResult);
     }
     // Deprecated (TS9009): summon will find instances only. The instance
     // belongs in a declaration, `derived<TC<T>>()`, which other files find.
@@ -2841,7 +2844,7 @@ export function summonInstanceExpression(
     builder.help(helpText);
   }
 
-  builder.fix(remedy.fix).emit();
+  builder.fix(lacksTag.fix ?? remedy.fix).emit();
   return undefined;
 }
 
@@ -3170,7 +3173,7 @@ function derivedInstanceExpression(
   }
   if (result.expression) {
     const type = aliased?.concrete ?? ctx.typeChecker.getTypeFromTypeNode(innerType);
-    reportFieldUses(ctx, callExpr, typeclass, type, result.fieldUses ?? []);
+    reportFieldUses(ctx, callExpr, typeclass, type, result);
     // As @derive's companion const: the initializer needs no parentheses.
     let expr = result.expression;
     while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
@@ -3208,8 +3211,9 @@ function derivedInstanceExpression(
     builder
       .fix(remedy.fix)
       .help(
-        `${remedy.help ? `${remedy.help}\n    Or: ` : ""}Put a ${tcName}<${f.type}> instance in scope here (declare one, or derived<${tcName}<${f.type}>>() ` +
-          `when it can be derived), or write ${tcName}<${typeText}> by hand with /** @impl ${tcName}<${typeText}> */.`
+        remedy.help ??
+          `Declare an instance of ${tcName}<${f.type}> here, or export const … = derived<${tcName}<${f.type}>>() if it can be derived`,
+        `Or write the instance of ${tcName}<${typeText}> by hand, with /** @impl */ above it`
       )
       .emit();
     return undefined;
@@ -3408,7 +3412,14 @@ export const extendMacro = defineExpressionMacro({
     // directly (`inst.method(value, ...args)`, built with ts.factory): there is
     // no runtime `TC.summon` to dispatch through.
     if (valueType) {
-      for (const candidate of getTypeclassesDeclaringMethod(ctx.program, methodName)) {
+      const candidates = getTypeclassesDeclaringMethod(ctx.program, methodName);
+      // remove-in 0.7.0: this call, with TS9054
+      reportOtherUse(ctx, callExpr, callExpr, {
+        text: `${methodName}()`,
+        candidates,
+        types: valueType.flags & ts.TypeFlags.TypeParameter ? [] : [valueType],
+      });
+      for (const candidate of candidates) {
         // The candidate typeclass by identity; its name only for the message.
         const tcName = candidate.typeclass.name;
         const r = resolveInstance(ctx, candidate.typeclass, valueType);
@@ -3649,7 +3660,7 @@ export interface GenericDeriveExpansion {
   member?: DeriveMember;
   registryEntry: InstanceInfo;
   /** The instances that the fields use, for {@link reportFieldUses}. */
-  fieldUses: readonly FieldUse[];
+  fields: FieldReport;
 }
 
 /** An instance derived for a type in a function: `Local.Eq` is `name` "Eq" and its value. */
@@ -3956,7 +3967,7 @@ export function tryExpandGenericDerive(
       companionPath: `${typeName}.${deriveName}`,
       derived: true,
     },
-    fieldUses: result.fieldUses ?? [],
+    fields: result,
   };
 }
 

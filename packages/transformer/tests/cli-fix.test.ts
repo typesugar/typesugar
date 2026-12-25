@@ -53,19 +53,25 @@ function makeProject(files: Record<string, string>, options: object = {}): strin
   return dir;
 }
 
-/** Installs a package in the project, beside those of the repository. */
-function addPackage(dir: string, name: string, files: Record<string, string>): void {
+/** Installs a package in the project, beside those of the repository or in place of one. */
+function addPackage(
+  dir: string,
+  name: string,
+  files: Record<string, string>,
+  version = "1.0.0"
+): void {
   const [installed, own] = [repoRoot, dir].map((root) => path.join(root, "node_modules"));
   fs.unlinkSync(own);
   const scope = path.dirname(name);
-  for (const at of [".", scope]) {
+  for (const at of new Set([".", scope])) {
     fs.mkdirSync(path.join(own, at), { recursive: true });
     for (const entry of fs.readdirSync(path.join(installed, at))) {
-      if (entry === scope || entry.startsWith(".")) continue;
+      const isOwn = [scope, path.normalize(name)].includes(path.join(at, entry));
+      if (isOwn || entry.startsWith(".")) continue;
       fs.symlinkSync(fs.realpathSync(path.join(installed, at, entry)), path.join(own, at, entry));
     }
   }
-  const main = { name, version: "1.0.0", type: "module", main: "index.js", types: "index.d.ts" };
+  const main = { name, version, type: "module", main: "index.js", types: "index.d.ts" };
   write(own, `${name}/package.json`, JSON.stringify(main));
   for (const [rel, text] of Object.entries(files)) write(own, `${name}/${rel}`, text);
 }
@@ -1153,5 +1159,121 @@ describe.skipIf(!hasBuild)("typesugar explain", { timeout: TIMEOUT }, () => {
     const { status, stderr } = await cli(nowhere, "explain", "TS2304");
     expect(status).toBe(1);
     expect(stderr).toContain("TS2304");
+  });
+});
+
+describe("values without an @impl tag (PEP-073)", () => {
+  // remove-in 0.7.0: this test, with TS9054
+  it("tags those of a project that was written for 0.5.0, which then does what it did", async () => {
+    const dir = makeProject({
+      "src/money.ts": `import "typesugar/required";
+import { derive } from "typesugar";
+import type { Eq } from "@typesugar/std";
+
+/** @derive(Eq) */
+export interface Money { cents: number; currency: string }
+export class Item { constructor(readonly name: string, readonly price: number) {} }
+export const eqItem: Eq<Item> = {
+  equals: (a, b) => a.name === b.name,
+  notEquals: (a, b) => a.name !== b.name,
+};
+`,
+      "src/main.ts": `import "typesugar/required";
+import "@typesugar/std/syntax/do";
+import "@typesugar/std/syntax/eq/ops";
+import { derive, extend, implicit, summon } from "typesugar";
+import { eqString, match, type Destructure, type Eq, type FlatMap, type Show } from "@typesugar/std";
+import { Item, type Money } from "./money.js";
+
+const eqAs = <A>(key: (a: A) => unknown): Eq<A> => ({
+  equals: (a, b) => key(a) === key(b),
+  notEquals: (a, b) => key(a) !== key(b),
+});
+const caseless: Eq<string> = eqAs((text) => text.toLowerCase());
+const eqCents: Eq<Money> = eqAs((money) => money.cents);
+const showItem: Show<Item> = { show: (item) => \`<\${item.name}>\` };
+
+class Box<A> {
+  constructor(readonly value: A) {}
+  map<B>(f: (a: A) => B): Box<B> { return new Box(f(this.value)); }
+  flatMap<B>(f: (a: A) => Box<B>): Box<B> { return f(this.value); }
+}
+const flatMapBox: FlatMap<Box<unknown>> = {} as FlatMap<Box<unknown>>;
+const destructureBox: Destructure<typeof Box, Box<number> | string, number> = {
+  extract: (box) => (box instanceof Box ? box.value : undefined),
+};
+
+/** @derive(Eq) */
+interface Line { item: Item; total: Money }
+
+const same = <A>(a: A, b: A, E: Eq<A> = implicit()): boolean => E.equals(a, b);
+const tea = new Item("tea", 1), dearTea = new Item("tea", 2);
+const aud: Money = { cents: 100, currency: "AUD" }, nzd: Money = { cents: 100, currency: "NZD" };
+
+console.log("summon", summon<Eq<string>>().equals("A", "a"), summon<Eq<Money>>().equals(aud, nzd));
+console.log("implicit", same("A" as string, "a"), same(aud, nzd));
+console.log("operators", tea === dearTea, tea !== dearTea, aud === nzd);
+console.log("method", extend(tea).show());
+console.log("derived", summon<Eq<Line>>().equals({ item: tea, total: aud }, { item: dearTea, total: nzd }));
+console.log("seq", seq: { a << new Box(1); b << new Box(a + 1); } yield: a + b);
+console.log("match", match(new Box(7) as Box<number> | string).case(Box(n)).then(n).else(0));
+`,
+    });
+    const before = [read(dir, "src/money.ts"), read(dir, "src/main.ts")].join("\n");
+    const { document, output } = await fixAndRun(dir, "src/main.ts");
+    // What the published 0.5.0 prints for the project as it was.
+    expect(output).toBe(`summon true true
+implicit true true
+operators true false true
+method <tea>
+derived true
+seq _Box { value: 3 }
+match 7
+`);
+    expect(new Set(document.applied.map((a) => a.id))).toEqual(new Set(["add-impl-tag"]));
+    const after = [read(dir, "src/money.ts"), read(dir, "src/main.ts")].join("\n");
+    expect(after.replace(/^\/\*\* @impl \*\/\n/gm, "")).toBe(before);
+    expect(after.match(/^\/\*\* @impl \*\/\n(export )?const \w+/gm)).toHaveLength(6);
+  });
+
+  it("leaves the choice between two of them, and a package as it is", async () => {
+    const dir = makeProject({
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport type { Eq } from "@typesugar/std";\n` +
+        `import { type Tick } from "clock";\nexport interface Item { name: string; run: () => void }\n` +
+        `const byName: Eq<Item> = { equals: (a, b) => a.name === b.name, notEquals: (a, b) => a.name !== b.name };\n` +
+        `const never: Eq<Item> = { equals: () => false, notEquals: () => true };\n` +
+        `export const all = [byName, never], one = summon<Eq<Item>>(), two = summon<Eq<Tick>>();\n`,
+    });
+    addPackage(dir, "clock", {
+      "index.d.ts":
+        `import type { Eq } from "@typesugar/std";\nexport interface Tick { at: number; run: () => void }\n` +
+        `export declare const eqTick: Eq<Tick>;\n`,
+      "index.js": `export const eqTick = {};\n`,
+    });
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.help, d.fixes])).toEqual([
+      ["TS9001", "Tag the one to use: write /** @impl */ above it", []],
+      ["TS9001", "Declare it here: /** @impl */ const myEqTick: Eq<Tick> = eqTick;", []],
+    ]);
+  });
+
+  it("says to update a package of typesugar's own from before the tag", async () => {
+    const dir = makeProject({
+      "src/main.ts":
+        `import "typesugar/required";\nimport { summon } from "typesugar";\nimport { eqDate, type Eq } from "@typesugar/std";\n` +
+        `export const all = [eqDate, summon<Eq<Date>>()];\n`,
+    });
+    const std = {
+      "index.d.ts":
+        `/** @typeclass */\nexport interface Eq<A> { equals(a: A, b: A): boolean; notEquals(a: A, b: A): boolean }\n` +
+        `export declare const eqDate: Eq<Date>;\n`,
+      "index.js": `export const eqDate = {};\n`,
+    };
+    addPackage(dir, "@typesugar/std", std, "0.5.0");
+    const { document } = await cliJson(dir, "check");
+    expect(document.diagnostics.map((d) => [d.code, d.help, d.fixes])).toEqual([
+      ["TS9001", "Update @typesugar/std to its latest version", []],
+    ]);
   });
 });

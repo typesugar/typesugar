@@ -1,0 +1,228 @@
+// remove-in 0.7.0: this file, with TS9054
+/**
+ * TS9054 for a use that gets another instance than typesugar 0.5 gave it, or none
+ * (PEP-073, "Moving to the tag"). What 0.5 used was read off the published 0.5.0.
+ * `instance-goals.test.ts` has more types, by the names of the instances only.
+ */
+import { describe, expect, it } from "vitest";
+import { transformAll, type Files } from "./external-types-harness.js";
+
+const EQ = "{ equals: () => true, notEquals: () => false }";
+const MODULES: Files = {
+  "money.ts": `import type { Eq } from "@typesugar/std";
+/** @derive(Eq) */ export interface Money { cents: number }`,
+  "node_modules/old-library/index.d.ts": `import type { Eq } from "@typesugar/std";
+export declare const oldClose: Eq<number>;`,
+  "node_modules/old-library/package.json": `{"name":"old-library","version":"1.0.0","types":"index.d.ts"}`,
+};
+const HEAD = `import { derive, extend, implicit, summon } from "typesugar";
+import "@typesugar/std/syntax/eq/ops";
+import "@typesugar/std/syntax/show";
+import { eqDate, eqSet, eqString, type Eq, type Show } from "@typesugar/std";
+import type { Money } from "./money.js";
+interface Box { v: number }
+declare const box: Box, other: Box, a: Money, b: Money;
+export { derive, extend, implicit, summon, eqDate, eqSet, eqString, type Eq, type Show, type Money };
+`;
+
+/** The warnings of `code` in `main.ts`. */
+function said(code: string): string[] {
+  const t = transformAll({ ...MODULES, "main.ts": HEAD + code }, ["money.ts", "main.ts"]);
+  return t.diagnostics["main.ts"].filter((d) => !d.startsWith("info"));
+}
+
+const CASELESS = `const caseless: Eq<string> = ${EQ};\n`;
+const MINE = `const eqMine: Eq<Money> = ${EQ};\n`;
+const BOX = `const eqBox: Eq<Box> = ${EQ};\n`;
+
+describe("summon and implicit()", () => {
+  it("a value of the file gave way to an instance that is imported by name", () => {
+    expect(said(`${CASELESS}export const eq = summon<Eq<string>>();`)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This Eq<string> is now eqString. typesugar 0.5 used caseless
+        = note: caseless (main.ts:9) has no @impl tag
+        = help: To use it, add /** @impl */ above it
+        = help: To keep eqString, declare: /** @impl */ const myEqString: Eq<string> = eqString;",
+      ]
+    `);
+    expect(
+      said(
+        `${CASELESS}function same(x: string, E: Eq<string> = implicit()) { return E.equals(x, x); }\nexport const s = same("");`
+      )
+    ).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This Eq<string> is now eqString. typesugar 0.5 used caseless
+        = note: caseless (main.ts:9) has no @impl tag
+        = help: To use it, add /** @impl */ above it
+        = help: To keep eqString, declare: /** @impl */ const myEqString: Eq<string> = eqString;",
+      ]
+    `);
+  });
+
+  it("to the one that the type derives", () => {
+    expect(said(`${MINE}export const eq = summon<Eq<Money>>();`)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This Eq<Money> is now Money.Eq. typesugar 0.5 used eqMine
+        = note: eqMine (main.ts:9) has no @impl tag
+        = help: To use it, add /** @impl */ above it
+        = help: To keep Money.Eq, declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
+      ]
+    `);
+  });
+
+  it("to one that covers the type", () => {
+    const code = `enum Color { Red, Blue }\nconst close: Eq<number> = ${EQ};\nexport const eq = summon<Eq<Color>>();`;
+    expect(said(code)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This Eq<Color> is now eqNumber. typesugar 0.5 used close
+        = note: close (main.ts:10) has no @impl tag
+        = help: To use it, add /** @impl */ above it
+        = help: To keep eqNumber, declare: /** @impl */ const eqColor: Eq<Color> = eqNumber;",
+      ]
+    `);
+  });
+
+  it("to one that is built, which has no name to import", () => {
+    const code = `const eqDays: Eq<Set<Date>> = ${EQ};\nexport const eq = summon<Eq<Set<Date>>>();`;
+    expect(said(code)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This Eq<Set<Date>> is now eqSet(eqDate). typesugar 0.5 used eqDays
+        = note: eqDays (main.ts:9) has no @impl tag
+        = help: To use it, add /** @impl */ above it
+        = help: To keep eqSet(eqDate), declare: /** @impl */ const eqSetDate: Eq<Set<Date>> = eqSet(eqDate);",
+      ]
+    `);
+  });
+
+  it("a value of a package can't be given a tag", () => {
+    const code = `import { oldClose } from "old-library";\nexport { oldClose };\nexport const eq = summon<Eq<number>>();`;
+    expect(said(code)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This Eq<number> is now eqNumber. typesugar 0.5 used oldClose
+        = note: oldClose in "old-library" has no @impl tag, and only its author can add one
+        = help: To use it here, declare: /** @impl */ const myEqNumber: Eq<number> = oldClose;
+        = help: To keep eqNumber, import it by name",
+      ]
+    `);
+  });
+
+  it("an instance with a tag that isn't the best match any more", () => {
+    const code = `interface Pair<A, B> { a: A; b: B }
+interface Row<A, B> { a: A; b: B }
+/** @impl */ const eqPair: Eq<Pair<number, string>> = ${EQ};
+/** @impl */ function eqRow<A>(E: Eq<A>): Eq<Row<A, string>> { return ${EQ}; }
+export const eq = summon<Eq<Row<number, string>>>();`;
+    expect(said(code)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This Eq<Row<number, string>> is now eqRow(eqNumber). typesugar 0.5 used eqPair
+        = note: eqRow is for Row<A, string>. The best match wins, however it was imported
+        = help: To use eqPair here, declare: /** @impl */ const eqRowNumberString: Eq<Row<number, string>> = eqPair;
+        = help: To keep eqRow(eqNumber), declare: /** @impl */ const eqRowNumberString: Eq<Row<number, string>> = eqRow(eqNumber);",
+      ]
+    `);
+  });
+});
+
+describe("operators and methods", () => {
+  it("an operator that now compares references", () => {
+    expect(said(`${BOX}export const same = box === other, not = box !== other;`))
+      .toMatchInlineSnapshot(`
+        [
+          "warning: [TS9054] This === now compares references. typesugar 0.5 used eqBox
+          = note: eqBox (main.ts:9) has no @impl tag
+          = help: To use it, add /** @impl */ above it
+          = help: If it is meant to compare references, write Object.is(box, other)",
+          "warning: [TS9054] This !== now compares references. typesugar 0.5 used eqBox
+          = note: eqBox (main.ts:9) has no @impl tag
+          = help: To use it, add /** @impl */ above it
+          = help: If it is meant to compare references, write !Object.is(box, other)",
+        ]
+      `);
+  });
+
+  it("an operator that now uses the instance of the type", () => {
+    expect(said(`${MINE}export const same = a === b;`)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This === now uses Money.Eq. typesugar 0.5 used eqMine
+        = note: eqMine (main.ts:9) has no @impl tag
+        = help: To use it, add /** @impl */ above it
+        = help: To keep Money.Eq, declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
+      ]
+    `);
+  });
+
+  it("an operator in a generic function, with a constant that is declared there", () => {
+    const code = `export function same<A>(make: () => Eq<A>, x: A, y: A): boolean {
+  const E: Eq<A> = make();
+  return x === y;
+}`;
+    expect(said(code)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This === now compares references. typesugar 0.5 used E
+        = note: E (main.ts:10) has no @impl tag
+        = help: To use it, add /** @impl */ above it
+        = help: If it is meant to compare references, write Object.is(x, y)",
+      ]
+    `);
+  });
+
+  it("a method, and extend()", () => {
+    const code = `const showBox: Show<Box> = { show: () => "box" };\nexport const text = box.show(), more = extend(box).show();`;
+    expect(said(code)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] This show() now has no instance. typesugar 0.5 used showBox
+        = note: showBox (main.ts:9) has no @impl tag
+        = help: To use it, add /** @impl */ above it",
+        "warning: [TS9054] This show() now has no instance. typesugar 0.5 used showBox
+        = note: showBox (main.ts:9) has no @impl tag
+        = help: To use it, add /** @impl */ above it",
+      ]
+    `);
+  });
+});
+
+describe("derived fields", () => {
+  it("one warning for the type", () => {
+    const code = `${MINE}/** @impl */ ${CASELESS}/** @derive(Eq) */ export interface Bill { total: Money; paid: Money; name: string }`;
+    expect(said(code)).toMatchInlineSnapshot(`
+      [
+        "warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
+        = note: \`total\` and \`paid\` are now compared by Money.Eq. It used eqMine
+        = note: eqMine (main.ts:9) has no @impl tag
+        = help: To keep the new comparison, do nothing. This warning goes in a later release
+        = help: To go back to ===, remove the @impl tag from caseless
+        = help: To use eqMine, add /** @impl */ above it
+        = help: To keep Money.Eq, declare: /** @impl */ const eqMoney: Eq<Money> = Money.Eq;",
+      ]
+    `);
+  });
+});
+
+describe("no warning", () => {
+  it.each([
+    [
+      "for a value beside a tagged one of the file: 0.5 called them ambiguous",
+      `${BOX}/** @impl */ const eqBox2: Eq<Box> = { equals: () => false, notEquals: () => true };
+export const eq = summon<Eq<Box>>(), same = box === other;`,
+    ],
+    [
+      "for two values without a tag",
+      `${BOX}const eqBox2: Eq<Box> = { equals: () => false, notEquals: () => true };\nexport const same = box === other;`,
+    ],
+    [
+      "once the instance to keep is declared",
+      `${CASELESS}/** @impl */ const eqText: Eq<string> = eqString;\nexport const eq = summon<Eq<string>>();`,
+    ],
+    [
+      "for a constant that only names the instance that is used",
+      `const eqText: Eq<string> = eqString;\nexport const eq = summon<Eq<string>>();`,
+    ],
+    ["for Object.is", `${BOX}export const same = Object.is(box, other);`],
+    [
+      "for a parameter, which needs no tag",
+      `export const same = <A>(E: Eq<A>, x: A, y: A): boolean => x === y;`,
+    ],
+  ])("%s", (_, code) => {
+    expect(said(code)).toEqual([]);
+  });
+});

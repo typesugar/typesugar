@@ -10,7 +10,7 @@ import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { TS9053, TS9109, topLevelNames } from "@typesugar/core";
 import { reportFieldChanges } from "./field-changes.js";
-import type { AmbiguousField, FieldUse } from "./field-instances.js";
+import type { AmbiguousField, FieldChange, FieldUse } from "./field-instances.js";
 import { foundText, nameOf, type PlacedInstance } from "./instance-lookup.js";
 import {
   betterMatchNote,
@@ -101,13 +101,16 @@ export function byInstance(uses: readonly FieldUse[]): FieldUse[][] {
 }
 
 /** The fields of `uses`: `` `a`, `b` and `c` ``. */
-export function fieldNames(uses: readonly FieldUse[]): { names: string; isOne: boolean } {
+export function fieldNames(uses: readonly { readonly field: string }[]): {
+  names: string;
+  isOne: boolean;
+} {
   const all = [...new Set(uses.map((u) => `\`${u.field}\``))];
   return { names: listed(all), isOne: all.length === 1 };
 }
 
 /** `` `a` and `b` are``. */
-export function fieldsAre(uses: readonly FieldUse[]): string {
+export function fieldsAre(uses: readonly { readonly field: string }[]): string {
   const { names, isOne } = fieldNames(uses);
   return `${names} ${isOne ? "is" : "are"}`;
 }
@@ -130,13 +133,19 @@ function isFirstReport(ctx: MacroContext, typeclass: TypeclassRef, type: ts.Type
   return true;
 }
 
+/** What a derivation says of the instances that its fields use. */
+export interface FieldReport {
+  readonly fieldUses?: readonly FieldUse[];
+  readonly fieldChanges?: readonly FieldChange[];
+}
+
 /** The warnings for a derived instance of `typeclass` for `type`: once in a file. */
 export function reportFieldUses(
   ctx: MacroContext,
   at: ts.Node,
   typeclass: TypeclassRef,
   type: ts.Type,
-  uses: readonly FieldUse[]
+  { fieldUses: uses = [], fieldChanges = [] }: FieldReport
 ): void {
   if (!isFirstReport(ctx, typeclass, type)) return;
   const broughtIn = uses.filter((u) => u.instead);
@@ -150,7 +159,7 @@ export function reportFieldUses(
     }
   }
   // remove-in 0.7.0: this call, with TS9054 for derived fields
-  reportFieldChanges(ctx, at, typeclass, uses);
+  reportFieldChanges(ctx, at, typeclass, uses, fieldChanges);
   reportHashApart(ctx, at, typeclass, type, uses);
 }
 

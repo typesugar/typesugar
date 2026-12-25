@@ -51,6 +51,7 @@ import {
   type Without,
 } from "./instance-lookup.js";
 import { isSameReference } from "./one-type.js";
+import { previousInstance } from "./previous-answers.js";
 import {
   goalOf,
   isSameType,
@@ -129,6 +130,17 @@ export interface FieldUse {
   readonly parts: readonly BroughtIn[];
 }
 
+// remove-in 0.7.0: this, `changes` and `notePrevious`, with TS9054
+/** A field that 0.5.0 handled by another instance than it is now. */
+export interface FieldChange {
+  readonly field: string;
+  readonly type: ts.Type;
+  readonly previous: PlacedInstance;
+  readonly now?: Found;
+  /** For one that isn't found by the lookup of instances: `Money.Eq`. */
+  readonly nowText?: string;
+}
+
 export interface InsteadOf {
   readonly found: Found;
   readonly instance: PlacedInstance;
@@ -152,6 +164,7 @@ export interface TakesApart {
 const progress = sharedAcrossBuilds("fieldInstances@2", () => ({
   field: "",
   uses: [] as FieldUse[],
+  changes: [] as FieldChange[],
   /** 0.5.0 refused to derive the type ({@link noteFirstDerived}). */
   isFirst: false,
   /** Above 0, only what the derive does in place is asked for. */
@@ -172,11 +185,12 @@ const progress = sharedAcrossBuilds("fieldInstances@2", () => ({
 export function withFieldUses<T>(
   derivation: () => T,
   apart?: TakesApart
-): { result: T; uses: readonly FieldUse[] } {
+): { result: T; uses: readonly FieldUse[]; changes: readonly FieldChange[] } {
   const outer = { ...progress };
   const fresh = {
     field: "",
     uses: [],
+    changes: [],
     isFirst: false,
     steps: [],
     levels: 0,
@@ -187,7 +201,8 @@ export function withFieldUses<T>(
   try {
     const result = derivation();
     const isNew = !progress.isFirst;
-    return { result, uses: progress.uses.map((u) => ({ ...u, isNew: u.isNew && isNew })) };
+    const uses = progress.uses.map((u) => ({ ...u, isNew: u.isNew && isNew }));
+    return { result, uses, changes: progress.changes };
   } finally {
     Object.assign(progress, outer);
   }
@@ -648,12 +663,28 @@ export function fieldInstance(
   const written = optional ? all.filter((m) => !(m.flags & ts.TypeFlags.Undefined)) : all;
   const goal = written.length === all.length ? goalOf(t) : goalOfSome(written);
   const found = winnerFor(ctx, tc, goal, t, skipsStd);
+  if (!probe) notePrevious(ctx, { typeclass: tc, type: goal.type ?? t }, { now: found, skipsStd });
   if (!found) {
     progress.missed = nothingFits(ctx, { typeclass: tc, type: t }, progress.steps);
     return undefined;
   }
   if (!probe) recordUse(ctx, tc, t, found, goal, { isNew: false, inPlace });
   return found;
+}
+
+/** Notes what 0.5.0 used for a field, if that is another instance than `now`. */
+export function notePrevious(
+  ctx: MacroContext,
+  sought: InstanceType,
+  { now, nowText, skipsStd = false }: Pick<FieldChange, "now" | "nowText"> & FieldLookup
+): void {
+  const { field, changes } = progress;
+  if (progress.without) return;
+  const previous = previousInstance(ctx, sought, now);
+  // Of std's own, the derive does the same in place.
+  if (!previous || (!now && skipsStd && previous.isStd)) return;
+  if (changes.some((c) => c.field === field && c.previous.identity === previous.identity)) return;
+  changes.push({ field, type: sought.type, previous, now, nowText });
 }
 
 /** Why {@link fieldInstance} found none for `type`, when that was the last it was asked for. */

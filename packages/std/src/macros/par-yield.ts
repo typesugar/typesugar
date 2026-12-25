@@ -92,6 +92,7 @@ import {
   STD_FLATMAP,
   STD_PAR_COMBINE,
   isAmbiguousDoNotationInstance,
+  reportOtherInDo,
   type DoNotationMeta,
 } from "@typesugar/macros";
 import { getStdParCombineBuilder } from "../typeclasses/par-combine.js";
@@ -230,9 +231,20 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
     );
     // Two instances in scope: reported there; no fallback, no further error.
     if (isAmbiguousDoNotationInstance(found)) return undefined;
+    const inferred = typeConstructorName;
     // Found by type: go on as the brand the instance is declared for.
     if (found?.brand) typeConstructorName = found.brand;
     const scoped = found ?? resolveStdDoFallback(ctx, "ParCombine", typeConstructorName);
+    // remove-in 0.7.0: this and its calls, with TS9054
+    const reportOther = (typeclass: typeof STD_FLATMAP, now: typeof scoped): boolean =>
+      reportOtherInDo(ctx, firstBind.effect, {
+        text: `${label}:`,
+        typeclass,
+        brand: inferred,
+        valueType: bindType,
+        now,
+      });
+    const isReported = reportOther(STD_PAR_COMBINE, scoped);
     if (!scoped) {
       // No ParCombine instance. A brand whose FlatMap instance is STATIC
       // style (fp's Option/Either/IO/List — the values carry no methods, so
@@ -249,6 +261,7 @@ export const parYieldMacro: LabeledBlockMacro = defineLabeledBlockMacro({
       if (isAmbiguousDoNotationInstance(flatMapFound)) return undefined;
       if (flatMapFound?.brand) typeConstructorName = flatMapFound.brand;
       const flatMap = flatMapFound ?? resolveStdDoFallback(ctx, "FlatMap", typeConstructorName);
+      if (!isReported) reportOther(STD_FLATMAP, flatMap);
       if (flatMap?.doMeta?.style === "static" && flatMap.doMeta.receiver) {
         const meta = importSelfReceiver(ctx, flatMap, flatMap.doMeta, typeConstructorName);
         return checked(buildFlatMapParCombine(ctx, steps, returnExpr, meta), meta);

@@ -18,7 +18,12 @@ import {
 } from "@typesugar/core";
 import { freeInstanceName } from "./derived-in-place.js";
 import type { InstanceType } from "./generic-instance.js";
-import { missingInstancesFix, ownedDeclaration, type TryDerive } from "./instance-fixes.js";
+import {
+  addTagFix,
+  missingInstancesFix,
+  ownedDeclaration,
+  type TryDerive,
+} from "./instance-fixes.js";
 import {
   isTakenApart,
   broughtIn,
@@ -27,6 +32,7 @@ import {
   isDefaultExport,
   nameOf,
   newSearch,
+  placed,
   untaggedInstances,
   type BroughtIn,
   type Failure,
@@ -35,6 +41,7 @@ import {
   type PlacedInstance,
   type Step,
 } from "./instance-lookup.js";
+import { doInstanceWithoutTags } from "./instance-resolver.js";
 import type { DerivationResult } from "./auto-derive.js";
 import type { FieldFailure } from "./field-instances.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
@@ -53,15 +60,17 @@ export function declarationOf(
   ctx: MacroContext,
   typeclass: Pick<TypeclassRef, "name">,
   type: string,
-  value: string
+  value: string,
+  /** Names that the message uses for something else. */
+  taken: readonly string[] = [value]
 ): string {
   let name = freeInstanceName(ctx, typeclass.name, type);
-  if (name === value) name = `my${name[0].toUpperCase()}${name.slice(1)}`;
+  if (taken.includes(name)) name = `my${name[0].toUpperCase()}${name.slice(1)}`;
   return `/** @impl */ const ${name}: ${typeclass.name}<${type}> = ${value};`;
 }
 
 /** Where a declaration is: `main.ts:3`. */
-function lineOf(origin: ts.Node): string {
+export function lineOf(origin: ts.Node): string {
   const file = origin.getSourceFile();
   const { line } = file.getLineAndCharacterOfPosition(origin.getStart(file));
   return `${file.fileName.replace(/^.*[\\/]/, "")}:${line + 1}`;
@@ -182,21 +191,24 @@ function importByName(
 
 /**
  * TS9053, for `summon` and `implicit()`: once for each instance that `found` is made of. `left`
- * is what the lookup left out.
+ * is what the lookup left out. Gives the instances that the warnings name as the others.
  */
 export function reportBroughtInParts(
   ctx: MacroContext,
   at: ts.Node,
   found: Found,
   left?: Without
-): void {
+): readonly PlacedInstance["identity"][] {
   const reported = new Set<PlacedInstance["identity"]>();
+  const others: PlacedInstance["identity"][] = [];
   const searchWithout = (without: Without) => newSearch({ without: eitherOf(left, without) });
   for (const part of broughtIn(ctx, found, searchWithout)) {
     const { identity } = part.found.instance;
     if (!reported.has(identity)) reportBroughtInPart(ctx, at, part);
     reported.add(identity);
+    if (!isTakenApart(part.instead)) others.push(part.instead.instance.identity);
   }
+  return others;
 }
 
 export function reportBroughtInPart(
@@ -265,6 +277,7 @@ export interface FailureText {
   readonly notes: readonly string[];
   /** What to do about it, if this says it all. */
   readonly help?: string;
+  readonly fix?: DiagnosticFix;
 }
 
 /** Why there is no instance, for TS9001: the way to what failed, and that. */
@@ -321,14 +334,41 @@ export function failureText(
   }
   if (isField) return { notes };
   const untagged = untaggedText(ctx, sought);
-  return { notes: [...notes, ...untagged.notes], help: untagged.help };
+  return { ...untagged, notes: [...notes, ...untagged.notes] };
 }
 
 /** The values that would be the instance if they had a tag. */
 export function untaggedText(ctx: MacroContext, sought: InstanceType): FailureText {
-  const all = untaggedInstances(ctx, sought);
+  const type = ctx.typeChecker.typeToString(sought.type);
+  const declare = (i: PlacedInstance): string =>
+    `Declare it here: ${declarationOf(ctx, sought.typeclass, type, nameOf(i))}`;
+  return lacksTagText(ctx, untaggedInstances(ctx, sought), soughtText(ctx, sought), declare);
+}
+
+/**
+ * {@link untaggedText} for the `FlatMap` or the `ParCombine` of `brand` that a comprehension needs.
+ * Another constant would lack its `@do-methods`, so there is nothing to declare.
+ */
+export function untaggedDoText(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  brand: string,
+  valueType?: ts.Type
+): FailureText {
+  const instance = doInstanceWithoutTags(ctx, typeclass, brand, valueType);
+  const all = instance
+    ? [placed(ctx, typeclass, { detectedVia: "type-annotation", ...instance })]
+    : [];
+  return lacksTagText(ctx, all, `${typeclass.name}<${brand}>`, () => undefined);
+}
+
+function lacksTagText(
+  ctx: MacroContext,
+  all: readonly PlacedInstance[],
+  what: string,
+  declare: (instance: PlacedInstance) => string | undefined
+): FailureText {
   if (all.length === 0) return { notes: [] };
-  const what = soughtText(ctx, sought);
   const old = all.map((i) => oldPackageOf(ctx, i));
   const outdated = old.find((o) => o !== undefined);
   const notes = all.map((i, at) => {
@@ -343,16 +383,17 @@ export function untaggedText(ctx: MacroContext, sought: InstanceType): FailureTe
   });
   const [only, ...more] = all;
   const { origin } = only.resolved;
+  const isTagMissing = !outdated && more.length === 0 && !!origin && isOfProject(ctx, origin);
   const help = outdated
     ? `Update ${outdated.name} to its latest version`
     : more.length > 0
       ? "Tag the one to use: write /** @impl */ above it"
-      : origin && isOfProject(ctx, origin)
+      : isTagMissing
         ? "Add /** @impl */ above it"
         : only.resolved.generic
           ? undefined
-          : `Declare it here: ${declarationOf(ctx, sought.typeclass, ctx.typeChecker.typeToString(sought.type), nameOf(only))}`;
-  return { notes, help };
+          : declare(only);
+  return { notes, help, fix: isTagMissing ? addTagFix(only) : undefined };
 }
 
 /** What to say of a derivation that lacks instances for `types`: first those that lack only a tag. */
@@ -362,7 +403,7 @@ export function fieldsRemedy(
   types: readonly (ts.Type | undefined)[],
   derive: (typeclass: TypeclassRef) => TryDerive | undefined,
   failures: readonly FieldFailure[] = []
-): FailureText & { readonly fix?: DiagnosticFix } {
+): FailureText {
   // A generic instance can need one of another typeclass.
   const other = failures.find(({ failure: f }) => !sameTypeclassRef(f.sought.typeclass, typeclass));
   if (other) {
@@ -386,7 +427,22 @@ export function fieldsRemedy(
     tryDerive
   );
   if (helps.length === 0) return { notes, help, fix };
-  return { notes, help: [...helps, ...(help ? [help] : [])].join("\n    ") };
+  return {
+    notes,
+    help: [...helps, ...(help ? [help] : [])].join("\n    "),
+    fix: allOf(texts.flatMap((t) => t?.fix ?? [])),
+  };
+}
+
+/** `fixes` of one kind as one. */
+export function allOf(fixes: readonly DiagnosticFix[]): DiagnosticFix | undefined {
+  const [first, ...others] = new Map(fixes.map((f) => [JSON.stringify(f), f])).values();
+  if (!first || others.length === 0) return first;
+  return {
+    ...first,
+    description: [first, ...others].map((f) => f.description).join(", and "),
+    edits: [first, ...others].flatMap((f) => f.edits),
+  };
 }
 
 /** What a derivation says of the fields that have no instance: for each, the way to what is missing. */
@@ -438,13 +494,13 @@ function declareHelp(
 
 const article = (word: string): string => (/^[AEIOU]/.test(word) ? "an" : "a");
 
-function isOfProject({ program }: MacroContext, origin: ts.Node): boolean {
+export function isOfProject({ program }: MacroContext, origin: ts.Node): boolean {
   const file = origin.getSourceFile();
   return !file.isDeclarationFile && !program.isSourceFileFromExternalLibrary(file);
 }
 
 /** The package of typesugar's own that declares the instance, if it is from before its instances had tags. */
-function oldPackageOf(
+export function oldPackageOf(
   { program, sourceFile }: MacroContext,
   { resolved }: PlacedInstance
 ): { name: string; version: string } | undefined {
@@ -498,7 +554,7 @@ export function reportFailure(
   for (const note of [...text.notes, ...notes]) builder.note(note);
   builder
     .help(text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass)))
-    .fix(remedy.fix)
+    .fix(text.fix ?? remedy.fix)
     .emit();
 }
 

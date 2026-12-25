@@ -7,7 +7,7 @@
 import * as ts from "typescript";
 import type { MacroContext } from "@typesugar/core";
 import { isSyntheticNode, TS9054 } from "@typesugar/core";
-import type { FieldUse } from "./field-instances.js";
+import type { FieldChange, FieldUse } from "./field-instances.js";
 import {
   byInstance,
   declareShipped,
@@ -15,7 +15,9 @@ import {
   handledBy,
   isComparedWhole,
 } from "./field-warnings.js";
-import { nameOf } from "./instance-lookup.js";
+import { foundText, nameOf } from "./instance-lookup.js";
+import { allOf } from "./instance-messages.js";
+import { changeText, type ChangeText } from "./previous-answers.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
 
 /** One warning for the derive at `at`, for all the fields that have changed. */
@@ -23,36 +25,89 @@ export function reportFieldChanges(
   ctx: MacroContext,
   at: ts.Node,
   typeclass: TypeclassRef,
-  uses: readonly FieldUse[]
+  uses: readonly FieldUse[],
+  others: readonly FieldChange[]
 ): void {
   // TS9053 names the instance of the others already.
   const changed = uses.filter((u) => u.isNew && !u.instead);
-  if (changed.length === 0) return;
   const groups = byInstance(changed);
   const by = handledBy(typeclass);
-  const builder = ctx
-    .diagnostic(TS9054)
-    .at(at)
-    .withArgs({
-      subject: fieldsAre(groups[0]),
-      answer: `${by} ${nameOf(groups[0][0].instance)}`,
-      before: "ignored it",
-    });
-  for (const group of groups.slice(1)) {
-    builder.note(
-      `${fieldsAre(group)} now ${by} ${nameOf(group[0].instance)}, which it ignored too`
-    );
-  }
+  const replaced = replacedInstances(ctx, typeclass, uses, others, groups.length);
+  const [first, ...rest] = [
+    ...groups.map((group) => {
+      const answer = `${by} ${nameOf(group[0].instance)}`;
+      const text = `${fieldsAre(group)} now ${answer}, which it ignored too`;
+      return { subject: fieldsAre(group), answer, before: "ignored it", text };
+    }),
+    ...replaced.map(({ fields, answer, before }) => {
+      const subject = fieldsAre(fields);
+      return { subject, answer, before, text: `${subject} now ${answer}. It ${before}` };
+    }),
+  ];
+  if (!first) return;
+  const { subject, answer, before } = first;
+  const builder = ctx.diagnostic(TS9054).at(at).withArgs({ subject, answer, before });
+  for (const { text } of rest) builder.note(text);
+  for (const note of new Set(replaced.flatMap((r) => r.change.notes))) builder.note(note);
   const isJson = typeclass.name === "Json";
   if (isJson) builder.note("JSON stored by an earlier version may no longer be read back");
 
   const form = isJson ? "form" : typeclass.name === "Eq" ? "comparison" : "behavior";
   const helps = [
-    `To keep the new ${form}, do nothing. This warning goes in a later release`,
+    ...(groups.length > 0
+      ? [`To keep the new ${form}, do nothing. This warning goes in a later release`]
+      : []),
     ...groups.flatMap((group) => declareAbove(ctx, at, typeclass, group[0]) ?? []),
     ...groups.flatMap((group) => goBack(ctx, typeclass, group) ?? []),
+    ...new Set(replaced.flatMap((r) => r.change.helps)),
   ];
-  builder.help(...helps).emit();
+  builder
+    .help(...helps)
+    .fix(allOf(replaced.flatMap((r) => r.change.fix ?? [])))
+    .emit();
+}
+
+/** Fields that 0.5.0 handled by one instance, and what handles them now. */
+interface Replaced {
+  readonly fields: readonly FieldChange[];
+  readonly answer: string;
+  readonly before: string;
+  readonly change: ChangeText;
+}
+
+/** `changes` by what was used and what is, without those that TS9053 has told of. */
+function replacedInstances(
+  ctx: MacroContext,
+  typeclass: TypeclassRef,
+  uses: readonly FieldUse[],
+  changes: readonly FieldChange[],
+  /** How many other changes the message tells of. */
+  others: number
+): Replaced[] {
+  const groups = new Map<string, FieldChange[]>();
+  for (const change of changes) {
+    const use = uses.find((u) => u.field === change.field);
+    const { instead } = use ?? {};
+    if (typeof instead === "object" && instead.instance.identity === change.previous.identity) {
+      continue;
+    }
+    // One for `A | null` gave way to that for `A`.
+    const now = change.now ?? use?.found;
+    if (now?.instance.identity === change.previous.identity) continue;
+    const by = now ? foundText(now) : (change.nowText ?? "the derive itself");
+    const key = `${by}\0${nameOf(change.previous)}`;
+    groups.set(key, [...(groups.get(key) ?? []), { ...change, now }]);
+  }
+  const isAlone = groups.size + others === 1;
+  return [...groups].map(([key, fields]) => {
+    const [{ type, previous, now, nowText }] = fields;
+    return {
+      fields,
+      answer: `${handledBy(typeclass)} ${key.split("\0")[0]}`,
+      before: `used ${nameOf(previous)}`,
+      change: changeText(ctx, { typeclass, type }, previous, now, { nowText, isAlone }),
+    };
+  });
 }
 
 /**

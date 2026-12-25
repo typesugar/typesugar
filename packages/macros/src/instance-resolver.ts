@@ -108,6 +108,8 @@ export interface ResolvedInstance {
   declaredFor?: ts.Type;
   /** The declaration the instance comes from ({@link ScannedInstance.origin}). */
   origin?: ts.Node;
+  /** How it was found, for one that was scanned. */
+  detectedVia?: ScannedInstance["detectedVia"];
   /**
    * The instance is a value bound in scope at the use site, a generic
    * function's dictionary (`c: Calc<A>`), not a declared instance: its
@@ -365,6 +367,52 @@ export function isDefaultInstantiation(
 }
 
 // ============================================================================
+// Which values count
+// ============================================================================
+
+let isTagNeeded = true;
+
+/**
+ * Runs `ask` as if a type annotation were enough for an instance, as it was in
+ * typesugar 0.5: to say what lacks a tag, and for TS9054.
+ */
+export function withoutTags<T>(ask: () => T): T {
+  const outer = isTagNeeded;
+  isTagNeeded = false;
+  try {
+    return ask();
+  } finally {
+    isTagNeeded = outer;
+  }
+}
+
+const untagged = new WeakMap<ts.Program, Map<string, boolean>>();
+
+/** Does the file, or a module that it imports, have an instance of `tc` that lacks only the tag? */
+export function hasUntagged(ctx: MacroContext, tc: TypeclassRef): boolean {
+  const { typeChecker, sourceFile, program } = ctx;
+  const byFile = getOrCreateWeak(untagged, program, () => new Map<string, boolean>());
+  const key = `${sourceFile.fileName}\0${typeclassCacheKey(tc)}`;
+  const known = byFile.get(key);
+  if (known !== undefined) return known;
+  const warn = scanWarnings(ctx);
+  const lacksTag = (all: readonly ScannedInstance[]): boolean =>
+    all.some((i) => !isAutomatic(i) && isSameTypeclass(i, tc));
+  const has =
+    lacksTag(defaultScanner.scanLocalFile(typeChecker, sourceFile, program, warn)) ||
+    importedModules(ctx).some(({ entry, module }) =>
+      lacksTag(defaultScanner.scanModule(typeChecker, module, entry.resolvedPath, program, warn))
+    );
+  byFile.set(key, has);
+  return has;
+}
+
+/** Can the lookups of one instance use `inst`? A generic one is only for `findInstance`, so far. */
+function isCandidate(inst: ScannedInstance): boolean {
+  return !inst.generic && (!isTagNeeded || isAutomatic(inst));
+}
+
+// ============================================================================
 // Resolver
 // ============================================================================
 
@@ -618,7 +666,8 @@ export function resolveDictionaryInScope(
       whole = whole.parent;
     }
     // A parameter was asked for as an instance; a constant is one only with a tag.
-    if (!ts.isParameter(whole) && (whole.getEnd() > start || !implTagOf(whole))) continue;
+    if (!ts.isParameter(whole) && (whole.getEnd() > start || (isTagNeeded && !implTagOf(whole))))
+      continue;
     if (
       isDictionaryType(checker, checker.getTypeOfSymbolAtLocation(symbol, useSite), ref, typeParam)
     ) {
@@ -1680,8 +1729,7 @@ function filterMatches(
   const results: ResolvedInstance[] = [];
 
   for (const inst of scanned) {
-    // A generic one is only for `findInstance` (instance-lookup.ts), so far.
-    if (!isAutomatic(inst) || inst.generic || !isSameTypeclass(inst, ref)) continue;
+    if (!isCandidate(inst) || !isSameTypeclass(inst, ref)) continue;
 
     // `identityOnly`: only an instance declared for this very type (by
     // symbol), not one that serves it as well.
@@ -1701,6 +1749,7 @@ function filterMatches(
       sameTypeIdentity,
       declaredFor: inst.forType,
       origin: inst.origin,
+      detectedVia: inst.detectedVia,
     });
   }
 
@@ -1730,7 +1779,11 @@ export function findInstanceForArguments(
   /** A constant of the file that isn't to be used: the one that the instance is for. */
   exclude?: string
 ): {
-  found?: { readonly name: string; reference(): ts.Expression };
+  found?: {
+    readonly name: string;
+    readonly resolved: ResolvedInstance;
+    reference(): ts.Expression;
+  };
   ambiguous?: true;
   unread: readonly ScannedInstance[];
 } {
@@ -1787,15 +1840,39 @@ export function findInstanceForArguments(
   if (!hit) return { unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
-    reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
+    if (isTagNeeded) {
+      reportAmbiguousScopeHits(ctx, at, tc.name, names.join(", "), hit.ambiguous);
+    }
     return { ambiguous: true, unread: [] };
   }
   const { exportName } = hit.instance;
+  const resolved = resolvedHit(ctx, tc, hit);
   const reference = () =>
     hit.specifier
       ? buildImportedReference(ctx, exportName, hit.specifier)
       : buildModuleReferenceAt(ctx, exportName, at);
-  return { found: { name: exportName, reference }, unread: [] };
+  return { found: { name: exportName, resolved, reference }, unread: [] };
+}
+
+/** A hit of {@link findScannedInScope}, as the other lookups give one. */
+function resolvedHit(
+  { typeChecker }: MacroContext,
+  { name: typeclassName }: TypeclassRef,
+  { instance, specifier }: ScopeHit
+): ResolvedInstance {
+  const { exportName, forTypeString, sourceModule, origin, detectedVia } = instance;
+  return {
+    kind: "resolved",
+    typeclassName,
+    forType: instance.forType ?? typeChecker.getAnyType(),
+    forTypeString,
+    exportName,
+    sourceModule,
+    source: specifier ? "module-scan" : "local-scope",
+    importSpecifier: specifier,
+    origin,
+    detectedVia,
+  };
 }
 
 /** What is known of the types an instance's typeclass is applied to. */
@@ -2016,7 +2093,7 @@ function findScannedInScope(
   const live = (scanned: readonly ScannedInstance[]): ScannedInstance[] =>
     dropFailedDerivations(
       ctx,
-      scanned.filter((inst) => isAutomatic(inst) && !inst.generic && match(inst))
+      scanned.filter((inst) => isCandidate(inst) && match(inst))
     );
   // Local file (includes non-exported @impl values). Also check
   // instances synthesized during THIS transform pass (e.g. a `@derive(Eq)`
@@ -2167,6 +2244,7 @@ export interface ResolvedDoNotationInstance {
    * `@impl FlatMap<Result>`): callers continue with this brand.
    */
   brand?: string;
+  readonly resolved: ResolvedInstance;
 }
 
 /**
@@ -2236,6 +2314,20 @@ export function isAmbiguousDoNotationInstance(
   return r === AMBIGUOUS_DO_NOTATION_INSTANCE;
 }
 
+/** What {@link resolveDoNotationInstance} would find if a value without a tag were an instance. */
+export function doInstanceWithoutTags(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  brand: string,
+  valueType?: ts.Type
+): ResolvedInstance | undefined {
+  if (!hasUntagged(ctx, tc)) return undefined;
+  const result = withoutTags(() =>
+    resolveDoNotationInstanceCached(ctx, tc, brand, defaultScanner, valueType)
+  );
+  return result && !("ambiguous" in result) ? result.resolved : undefined;
+}
+
 function resolveDoNotationInstanceCached(
   ctx: MacroContext,
   tc: TypeclassRef,
@@ -2257,7 +2349,7 @@ function resolveDoNotationInstanceCached(
   // The typeclass is keyed by its declaration when it has one (a per-program
   // id, like the type's), else by (module, name).
   const tcKey = tc.symbol ? typeclassCacheKey(tc) : `${tc.module ?? ""}:${tc.name}`;
-  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}`;
+  const cacheKey = `${ctx.sourceFile.fileName}::${tcKey}:${brand}:${isTagNeeded}`;
   // The type-based match depends on the bind's type too: by identity.
   let byType = cache.get(cacheKey);
   if (!byType) cache.set(cacheKey, (byType = new Map()));
@@ -2305,6 +2397,7 @@ function resolveDoNotationInstanceUncached(
     specifier: hit.exported ? hit.specifier : undefined,
     doMeta: hit.instance.doMeta,
     brand: byName ? undefined : baseTypeName(hit.instance.forTypeString),
+    resolved: resolvedHit(ctx, tc, hit),
   };
 }
 

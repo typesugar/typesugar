@@ -101,6 +101,7 @@ import { BindingTypes } from "./binding-types.js";
 import { reportUnfilledDefaults } from "./unfilled-implicits.js";
 import type { ScannedInstance } from "./instance-scanner.js";
 import { tryDeriveForFix, tryDeriveViaGeneric } from "./auto-derive.js";
+import { reportOtherInstance } from "./previous-answers.js";
 import { declareInstanceFix, instanceTypeNodeAt, type TryDerive } from "./instance-fixes.js";
 import {
   calledName,
@@ -924,13 +925,15 @@ export function transformImplicitsCall(
           : [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
       const result = findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
       if (result.ambiguous) return undefined;
+      const { found } = result;
+      const known = found ? reportBroughtInParts(ctx, callExpr, found, result.without) : [];
+      // remove-in 0.7.0: this call, with TS9054
+      reportOtherInstance(ctx, callExpr, { typeclass, wanted, result, known, target });
       ({ failure, unread = [] } = result);
       // Hygienic at the call: a parameter or local named like the instance
       // must not capture the fill-in (PR #119 review).
-      if (result.found) {
-        reportBroughtInParts(ctx, callExpr, result.found, result.without);
-        instanceExpr = buildFound(ctx, result.found, callExpr);
-      } else instanceExpr = result.reference?.();
+      if (found) instanceExpr = buildFound(ctx, found, callExpr);
+      else instanceExpr = result.reference?.();
     } catch (e) {
       ctx.reportWarning(
         callExpr,
@@ -966,8 +969,7 @@ export function transformImplicitsCall(
       return undefined;
     }
     if (derivationResult.expression) {
-      const { fieldUses = [] } = derivationResult;
-      reportFieldUses(ctx, callExpr, typeclass, concreteTsType, fieldUses);
+      reportFieldUses(ctx, callExpr, typeclass, concreteTsType, derivationResult);
       const derived = derivationResult.expression;
       const fix = (): DiagnosticFix | undefined => {
         const instance = instanceTypeNodeAt(ctx, callExpr, typeclass, concreteTsType);
@@ -1061,7 +1063,7 @@ export function transformImplicitsCall(
         builder.help(help);
       }
 
-      builder.fix(remedy.fix).emit();
+      builder.fix(lacksTag.fix ?? remedy.fix).emit();
       return undefined;
     }
   }

@@ -145,6 +145,15 @@ export function saidOf(
       more.push(`TS9053 ${brought[1]} is used, not ${brought[2].replace(/\(.*/, "")}`);
       continue;
     }
+    // remove-in 0.7.0: this, with TS9054
+    if (message.startsWith("[TS9054]")) {
+      for (const [, used] of message.matchAll(/ used (\S+)$/gm))
+        more.push(`TS9054 0.5.0 used ${used}`);
+      const ignored = [...message.matchAll(/^.*(?:0\.5 ignored it|which it ignored too)$/gm)];
+      const fields = ignored.flatMap(([l]) => [...l.matchAll(/`(\w+)`/g)].map((m) => m[1]));
+      if (fields.length > 0) more.push(`TS9054 ${fields.join(", ")}`);
+      continue;
+    }
     const copied = /'([^']+)' is .* so it is copied by reference/.exec(message);
     if (copied) more.push(`${copied[1]} is copied by reference`);
     const missing =

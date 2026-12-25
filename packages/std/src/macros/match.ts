@@ -46,6 +46,7 @@ import { warnConstantNames } from "./match-constant-names.js";
 import { missingChainArmsFix } from "./match-missing-fix.js";
 import {
   extractorErrorReported,
+  untaggedExtractor,
   nodeCache,
   resolveExtractor,
   SELF_PAYLOAD,
@@ -220,8 +221,11 @@ function typeConstructorProblem(pattern: ts.CallExpression): string | undefined 
   const name = callee.text;
   // Already an error: don't add a second one.
   if (extractorContext && extractorErrorReported(extractorContext, callee)) return undefined;
+  const untagged = extractorContext && untaggedExtractor(extractorContext, callee);
   const noInstance =
-    `no Destructure instance for ${name} is in scope, so ${name}(...) is a type test ` +
+    `no Destructure instance for ${name} is in scope` +
+    (untagged ? ` (${untagged} has no /** @impl */ tag), so` : `, so`) +
+    ` ${name}(...) is a type test ` +
     `(\`value instanceof ${name}\`) that binds the whole value to one name`;
   // How to give `name` an instance: @derive(Destructure) takes an interface,
   // object type or union, not a class (whose instance is written by hand).

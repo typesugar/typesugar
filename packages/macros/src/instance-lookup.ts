@@ -415,6 +415,20 @@ function coveringOf(
   });
 }
 
+/** How well `instance` fits `sought`, if it does. */
+export function fitOf(
+  ctx: MacroContext,
+  { typeclass, type }: InstanceType,
+  instance: PlacedInstance
+): Fit | undefined {
+  const goal = goalOf(type);
+  const [fitting] = [
+    ...exactOf(ctx, goal, [instance]),
+    ...coveringOf(ctx, typeclass, goal, [instance]),
+  ];
+  return fitting?.fit;
+}
+
 /** What keeps an instance out of a lookup for `goal`. */
 export type Without = (instance: PlacedInstance, goal: Goal) => boolean;
 
@@ -602,7 +616,8 @@ export interface ForArguments {
   readonly found?: Found;
   /** What was left out in looking for `found`. */
   readonly without?: Without;
-  /** For one that was compared by all of its type arguments: how to name it. */
+  /** One that was compared by all of its type arguments, and how to name it. */
+  readonly whole?: ResolvedInstance;
   readonly reference?: () => ts.Expression;
   /** Two fit equally well, which has been reported. */
   readonly ambiguous?: true;
@@ -632,7 +647,7 @@ export function findForArguments(
   let unread: readonly ScannedInstance[] = [];
   if (rest.length > 0) {
     const { found, ...other } = whole();
-    if (found) return { reference: found.reference };
+    if (found) return { reference: found.reference, whole: found.resolved };
     if (other.ambiguous) return other;
     unread = other.unread;
   }
@@ -648,7 +663,7 @@ export function findForArguments(
   }
   if (rest.length > 0) return { failure, unread };
   const { found, ...other } = whole();
-  return found ? { reference: found.reference } : { failure, ...other };
+  return found ? { reference: found.reference, whole: found.resolved } : { failure, ...other };
 }
 
 /** {@link findInstance}, for what a derive needs too. `steps` is the way that led to `sought`. */

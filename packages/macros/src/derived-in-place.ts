@@ -55,7 +55,11 @@ export function warnDerivedInPlace(
   typeName: string,
   isInstanceInitializer: boolean,
   fix?: () => DiagnosticFix | undefined,
-  untagged: () => { notes: readonly string[]; help?: string } = () => ({ notes: [] })
+  untagged: () => {
+    readonly notes: readonly string[];
+    readonly help?: string;
+    readonly fix?: DiagnosticFix;
+  } = () => ({ notes: [] })
 ): void {
   let warned = derivedInPlaceWarned.get(ctx);
   if (!warned) {
@@ -70,11 +74,11 @@ export function warnDerivedInPlace(
     .diagnostic(TS9009)
     .at(node)
     .withArgs({ typeclass: typeclassName, type: typeName });
-  const { notes, help } = untagged();
+  const { notes, help, fix: tag } = untagged();
   for (const note of notes) builder.note(note);
   if (help) {
     // One that lacks a tag was probably meant, and is to be used, not a copy.
-    builder.help(help).emit();
+    builder.help(help).fix(tag).emit();
     return;
   }
   builder

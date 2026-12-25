@@ -15,6 +15,7 @@ import * as ts from "typescript";
 import {
   resolveInstance,
   reportNearInstance,
+  reportOtherUse,
   isExtendFallbackCall,
   getTypeclassesDeclaringMethod,
   getMethodCandidates,
@@ -260,12 +261,27 @@ export function tryResolveTypeclassMethod(
     }
   }
 
+  const types = views.map((v) => v.type).filter((t) => isExtend || !isBuiltinMethodReceiver(t));
+  // remove-in 0.7.0: this and its calls, with TS9054
+  const reportChange = (): void => {
+    if (isExtend) return; // `extend` has done it
+    reportOtherUse(ctx, node, node, {
+      text: `${methodName}()`,
+      candidates,
+      // A generic function's own instance is for operators only.
+      types: types
+        .filter((t) => !(t.flags & ts.TypeFlags.TypeParameter))
+        .flatMap((t) => [...new Set([t, widenLiteralType(ctx.typeChecker, t)])]),
+    });
+  };
   if (!matched) {
-    const types = views.map((v) => v.type).filter((t) => isExtend || !isBuiltinMethodReceiver(t));
     const use = isExtend ? `extend(...).${methodName}()` : `'.${methodName}()'`;
-    reportNearInstance(ctx, node, `${use} on '${typeName}'`, candidates, types);
+    if (!reportNearInstance(ctx, node, `${use} on '${typeName}'`, candidates, types)) {
+      reportChange();
+    }
     return undefined;
   }
+  reportChange();
 
   const factory = ctx.factory;
 

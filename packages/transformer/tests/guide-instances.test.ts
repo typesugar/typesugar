@@ -38,7 +38,10 @@ function answers(code: string): { said: string[]; written: string[]; actual: str
   expect(typecheck(t.code)).toEqual([]);
   const output = t.code["main.ts"].replace(/\((\w+) \?\?= ([^;]*?\))\)(?=[;,.)])/g, "$2");
   return {
-    said: t.diagnostics["main.ts"].filter((d) => !d.startsWith("info")),
+    said: t.diagnostics["main.ts"].filter(
+      // remove-in 0.7.0: TS9054, which the example without a tag gets in this release
+      (d) => !d.startsWith("info") && !d.includes("[TS9054]")
+    ),
     written: calls.map((c) => c.says),
     actual: calls.map((c) => new RegExp(`const answer${c.at} = (.*);`).exec(output)![1]),
   };

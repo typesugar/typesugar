@@ -16,6 +16,7 @@ import {
   resolveInstance,
   reportNearInstance,
   resolveOperatorInstance,
+  reportOtherUse,
   resolveDictionaryInScope,
   companionAssignedBefore,
   scanWarnings,
@@ -1222,6 +1223,17 @@ export function tryRewriteTypeclassOperator(
     };
   }
 
+  // remove-in 0.7.0: this and its calls, with TS9054
+  const reportChange = (): void =>
+    reportOtherUse(ctx, node.operatorToken, node, {
+      text: opString,
+      candidates,
+      types: [leftType, ...typesToTry()],
+      ...nativeComparison(node),
+      fits: (candidate, { forType }) =>
+        !candidates[candidate].rightOperandIsSelf ||
+        ctx.typeChecker.isTypeAssignableTo(rightType, forType),
+    });
   if (!matched) {
     if (
       reportDerivedWithoutInstance(ctx, node, opString, typeName, candidates, [
@@ -1234,6 +1246,7 @@ export function tryRewriteTypeclassOperator(
     const use = `'${opString}' on '${typeName}'`;
     const types = [leftType, ...typesToTry()];
     if (reportNearInstance(ctx, node.operatorToken, use, candidates, types, node)) return undefined;
+    reportChange();
     return hintIfInactiveMatch();
   }
 
@@ -1269,6 +1282,7 @@ export function tryRewriteTypeclassOperator(
     }
   }
 
+  reportChange();
   if (verbose) {
     console.log(
       `[typesugar] Rewriting operator: ${typeName} ${opString} → ` +
@@ -1402,6 +1416,30 @@ function reportDerivedWithoutInstance(
     }
   }
   return false;
+}
+
+// remove-in 0.7.0: this, with TS9054
+/** What `===` and its kind do without an instance, and how to write that on purpose. */
+function nativeComparison({ operatorToken, left, right }: ts.BinaryExpression): {
+  native?: string;
+  keep?: string;
+} {
+  const { kind } = operatorToken;
+  const isNot =
+    kind === ts.SyntaxKind.ExclamationEqualsEqualsToken ||
+    kind === ts.SyntaxKind.ExclamationEqualsToken;
+  if (
+    !isNot &&
+    kind !== ts.SyntaxKind.EqualsEqualsEqualsToken &&
+    kind !== ts.SyntaxKind.EqualsEqualsToken
+  ) {
+    return {};
+  }
+  const same = `${isNot ? "!" : ""}Object.is(${left.getText()}, ${right.getText()})`;
+  return {
+    native: "compares references",
+    keep: `If it is meant to compare references, write ${same}`,
+  };
 }
 
 /** Operators whose native result on a nullish operand is a boolean, never a throw. */
@@ -1665,9 +1703,13 @@ export function tryRewriteTypeclassUnaryOperator(
     }
     matched = { typeclass: candidate.typeclass, method: candidate.method, resolved: result };
   }
+  // remove-in 0.7.0: this and its calls, with TS9054
+  const reportChange = (): void =>
+    reportOtherUse(ctx, node, node, { text: opString, candidates, types: [operandType] });
   if (!matched) {
     const use = `'${opString}' on '${typeName}'`;
     if (reportNearInstance(ctx, node, use, candidates, [operandType])) return undefined;
+    reportChange();
     if (!mayHint) return undefined;
     let inactive: { typeclass: TypeclassRef; method: string } | undefined;
     try {
@@ -1689,6 +1731,7 @@ export function tryRewriteTypeclassUnaryOperator(
     return undefined;
   }
 
+  reportChange();
   if (verbose) {
     console.log(
       `[typesugar] Rewriting unary operator: ${opString}${typeName} → ` +

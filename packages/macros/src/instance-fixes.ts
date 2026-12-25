@@ -16,6 +16,7 @@ import {
   importEdit,
   importSpecifierOf,
   indentAt,
+  jsDocTagEdit,
   isSyntheticNode,
   newLineOf,
   printFixNode,
@@ -34,6 +35,7 @@ import {
 } from "@typesugar/core";
 import { suggestedInstanceName } from "./derived-in-place.js";
 import { mayCaptureOtherTypes } from "./instance-capture.js";
+import { nameOf, type PlacedInstance } from "./instance-lookup.js";
 import { findShippedInstance } from "./instance-resolver.js";
 import { resolveTypeclassNameAt } from "./typeclass-identity.js";
 
@@ -210,6 +212,25 @@ function addDeriveFix(
     safe: !captures,
     edits,
   };
+}
+
+/** Gives the value that `instance` is a tag. Undefined if the tag would go to another value too. */
+export function addTagFix(instance: PlacedInstance): DiagnosticFix | undefined {
+  const { origin } = instance.resolved;
+  if (!origin || isSyntheticNode(origin)) return undefined;
+  const parent = ts.isVariableDeclaration(origin) ? origin.parent : undefined;
+  const list = parent && ts.isVariableDeclarationList(parent) ? parent : undefined;
+  if (list && list.declarations.length > 1) return undefined;
+  const edit = jsDocTagEdit(origin.getSourceFile(), list ? list.parent : origin, ["@impl"]);
+  return (
+    edit && {
+      id: "add-impl-tag",
+      description: `Add /** @impl */ to ${nameOf(instance)}`,
+      preferred: true,
+      safe: true,
+      edits: [edit],
+    }
+  );
 }
 
 /** Is the import `specifier` used anywhere but at `except`? */
