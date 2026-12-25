@@ -58,10 +58,17 @@ import type { DiagnosticFix, MacroContext } from "@typesugar/core";
 import { TS9001 } from "@typesugar/core";
 import { getSuggestionsForTypeclass } from "@typesugar/core";
 import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
-import { buildFound, findInstance, foundText, isFound, nameOf } from "./instance-lookup.js";
-import type { Failure, Found } from "./instance-lookup.js";
 import {
+  buildFound,
+  findForArguments,
+  findInstance,
+  foundText,
+  isFound,
   isOnlyMissing,
+  nameOf,
+} from "./instance-lookup.js";
+import type { Failure } from "./instance-lookup.js";
+import {
   reportBroughtInParts,
   fieldsRemedy,
   reportFailure,
@@ -73,7 +80,6 @@ import {
   sameTypeclassRef,
   type TypeclassRef,
   findInstanceForArguments,
-  restArgumentsFit,
   findNearInstances,
 } from "./instance-resolver.js";
 import {
@@ -905,43 +911,20 @@ export function transformImplicitsCall(
     let unread: readonly ScannedInstance[] = [];
     let failure: Failure | undefined;
     try {
-      const lookUp = (t: ts.Type): Found | undefined => {
-        const found = findInstance(ctx, typeclass, t, { useSite: callExpr });
-        if (!isFound(found)) {
-          if (!failure || isOnlyMissing(failure)) failure = found;
-          return undefined;
-        }
-        // It compared the first type argument only.
-        const { resolved } = found.instance;
-        return rest.length === 0 || restArgumentsFit(ctx, typeclass, resolved, rest, target)
-          ? found
-          : undefined;
-      };
-      const findForArguments = (): boolean => {
-        const result = findInstanceForArguments(ctx, typeclass, wanted, callExpr, target);
-        if (result.ambiguous) return false;
-        instanceExpr = result.found?.reference();
-        unread = result.unread;
-        return true;
-      };
-      // The whole of `Conv<number, string>` comes before a match by its first type.
-      if (rest.length > 0 && !findForArguments()) return undefined;
-      let found = instanceExpr ? undefined : lookUp(concreteTsType);
       // Literal arguments infer a literal type (`max(3, 7)`: `A` is `3 | 7`),
-      // which no instance is declared for: retry with its base type
-      // (`number`), widened by the checker (by the type's flags, not its
-      // text), as method syntax widens a literal receiver.
-      if (!found && !instanceExpr && (!failure || isOnlyMissing(failure))) {
-        const widened = ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType);
-        if (widened !== concreteTsType) found = lookUp(widened);
-      }
+      // which no instance is declared for: then its base type (`number`),
+      // widened by the checker (by the type's flags, not its text), as method
+      // syntax widens a literal receiver.
+      const types = [concreteTsType, ctx.typeChecker.getBaseTypeOfLiteralType(concreteTsType)];
+      const result = findForArguments(ctx, typeclass, wanted, types, callExpr, { target });
+      if (result.ambiguous) return undefined;
+      ({ failure, unread = [] } = result);
       // Hygienic at the call: a parameter or local named like the instance
       // must not capture the fill-in (PR #119 review).
-      if (found) {
-        reportBroughtInParts(ctx, callExpr, found);
-        instanceExpr = buildFound(ctx, found, callExpr);
-      }
-      if (!instanceExpr && rest.length === 0 && !findForArguments()) return undefined;
+      if (result.found) {
+        reportBroughtInParts(ctx, callExpr, result.found);
+        instanceExpr = buildFound(ctx, result.found, callExpr);
+      } else instanceExpr = result.reference?.();
     } catch (e) {
       ctx.reportWarning(
         callExpr,

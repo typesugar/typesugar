@@ -17,7 +17,12 @@ import {
 } from "@typesugar/core";
 import { freeInstanceName } from "./derived-in-place.js";
 import type { InstanceType } from "./generic-instance.js";
-import { missingInstancesFix, ownedDeclaration, type DeriveForFix } from "./instance-fixes.js";
+import {
+  missingInstancesFix,
+  ownedDeclaration,
+  type DeriveForFix,
+  type TryDerive,
+} from "./instance-fixes.js";
 import {
   broughtIn,
   foundText,
@@ -362,11 +367,6 @@ function oldPackageOf(
 // A lookup that failed, as a whole
 // ============================================================================
 
-/** Could deriving the type give what `failure` didn't find? Not if something was found, and can't be used. */
-export function isOnlyMissing({ why, steps }: Failure): boolean {
-  return why === "missing" && steps.length === 0;
-}
-
 /**
  * The error for a lookup that `asked` for an instance at `at`: TS9052, or
  * TS9001 with the way to what is missing. `notes` come last. `derive` is what
@@ -402,17 +402,22 @@ export function reportFailure(
     });
   for (const note of [...text.notes, ...notes]) builder.note(note);
   builder
-    .help(text.help ?? remedy.help ?? deriveHelp(ctx, sought))
+    .help(text.help ?? remedy.help ?? deriveHelp(ctx, sought, derive(typeclass)?.tryDerive))
     .fix(remedy.fix)
     .emit();
 }
 
 /** What to add for a type that has no instance: a `@derive`, or an instance written by hand. */
-function deriveHelp(ctx: MacroContext, sought: InstanceType): string {
+function deriveHelp(
+  ctx: MacroContext,
+  sought: InstanceType,
+  tryDerive: TryDerive | undefined
+): string {
   const { typeclass, type } = sought;
   const text = ctx.typeChecker.typeToString(type);
   const declaration = ownedDeclaration(ctx, type);
-  if (declaration?.name) {
+  // An empty list: nothing is missing, and it still can't be derived.
+  if (declaration?.name && tryDerive && tryDerive(type, declaration)?.length !== 0) {
     return `Add /** @derive(${typeclass.name}) */ to ${text} (${lineOf(declaration.name)})`;
   }
   const what = soughtText(ctx, sought);

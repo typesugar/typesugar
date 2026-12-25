@@ -23,10 +23,12 @@ import {
   asScopeInstances,
   buildInstanceReferenceAt,
   companionAssignedBefore,
+  findInstanceForArguments,
   importedModules,
   instancesInScope,
   isTypeMatch,
   isWorkingInstance,
+  restArgumentsFit,
   scanWarnings,
   type ResolvedInstance,
   type ScopeInstance,
@@ -38,6 +40,7 @@ import {
   type ScannedInstance,
 } from "./instance-scanner.js";
 import type { InstanceType } from "./generic-instance.js";
+import type { WantedArgument } from "./type-arguments.js";
 import {
   aliasUsesOf,
   bindingsFor,
@@ -179,6 +182,8 @@ interface Pool {
   readonly all: readonly PlacedInstance[];
   readonly exact: Map<ts.Type, readonly Fitting[]>;
   readonly covering: Map<ts.Type, readonly Fitting[]>;
+  /** {@link companionsOf} a type that fit it: only in `near`. */
+  readonly companions: Map<ts.Type, readonly Fitting[]>;
 }
 
 /** The instances of one typeclass that a file has. */
@@ -206,6 +211,7 @@ function poolsOf(ctx: MacroContext, tc: TypeclassRef): Pools {
     all: all.map((i) => placed(ctx, tc, i)),
     exact: new Map(),
     covering: new Map(),
+    companions: new Map(),
   });
   let home: Pool | undefined;
   let namespaced: readonly PlacedInstance[] | undefined;
@@ -381,15 +387,16 @@ export function fittingInstances(
     return found;
   };
   const inPools = (some: readonly Pool[]): readonly Fitting[] => {
-    const exact = some.flatMap((p) =>
-      known(p.exact, () => {
-        const own = exactOf(ctx, goal, p.all);
-        const isSettled = own.some((f) => f.instance.place < 4 && !f.instance.resolved.generic);
-        if (p !== near || isSettled || !type) return own;
-        return [...own, ...exactOf(ctx, goal, companionsOf(ctx, tc, type))];
-      })
+    const exact = some.flatMap((p) => known(p.exact, () => exactOf(ctx, goal, p.all)));
+    // Any other instance for the type itself is nearer than its own companion.
+    const isSettled = usable(exact).some(
+      ({ instance: { place, resolved } }) => place < 4 && !resolved.generic
     );
-    const isExact = usable(exact);
+    const companions =
+      isSettled || !type
+        ? []
+        : known(near.companions, () => exactOf(ctx, goal, companionsOf(ctx, tc, type)));
+    const isExact = usable([...exact, ...companions]);
     if (isExact.length > 0) return isExact;
     return usable(some.flatMap((p) => known(p.covering, () => coveringOf(ctx, tc, goal, p.all))));
   };
@@ -464,6 +471,11 @@ export function isFound(result: Found | Failure): result is Found {
   return "needs" in result;
 }
 
+/** Could deriving the type give what `failure` didn't find? Not if something was found, and can't be used. */
+export function isOnlyMissing({ why, steps }: Failure): boolean {
+  return why === "missing" && steps.length === 0;
+}
+
 export interface LookupOptions {
   /** A constant of the file that isn't to be used: the one that the instance is for. */
   readonly exclude?: string;
@@ -481,15 +493,94 @@ export function findInstance(
   { exclude, useSite }: LookupOptions = {}
 ): Found | Failure {
   const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
-  const found = resolve(ctx, { typeclass: tc, type }, exclude ? without : () => false);
+  const found = resolve(
+    ctx,
+    { typeclass: tc, type },
+    { without: exclude ? without : () => false, known: new Map() }
+  );
   return (isFound(found) && useSite && tooEarly(ctx, found, useSite)) || found;
 }
 
+/** What {@link findForArguments} found, or why it found nothing. */
+export interface ForArguments {
+  readonly found?: Found;
+  /** For one that was compared by all of its type arguments: how to name it. */
+  readonly reference?: () => ts.Expression;
+  /** Two fit equally well, which has been reported. */
+  readonly ambiguous?: true;
+  /** Why nothing fits the first argument. */
+  readonly failure?: Failure;
+  /** The instances that would need a type annotation to be compared. */
+  readonly unread?: readonly ScannedInstance[];
+}
+
+/**
+ * The instance of `tc` for all the types that it is applied to: `summon` and
+ * `implicit()` both ask this. The whole of `Conv<number, string>` comes before
+ * a match by its first type, which is all that {@link findInstance} compares.
+ * `types` are those to try for the first: `"a"` and then `string` for an
+ * argument `"a"`.
+ */
+export function findForArguments(
+  ctx: MacroContext,
+  tc: TypeclassRef,
+  wanted: readonly WantedArgument[],
+  types: readonly ts.Type[],
+  at: ts.Node,
+  { exclude, target }: { readonly exclude?: string; readonly target?: ts.Type } = {}
+): ForArguments {
+  const rest = wanted.slice(1);
+  const whole = () => findInstanceForArguments(ctx, tc, wanted, at, target, exclude);
+  let unread: readonly ScannedInstance[] = [];
+  if (rest.length > 0) {
+    const { found, ...other } = whole();
+    if (found) return { reference: found.reference };
+    if (other.ambiguous) return other;
+    unread = other.unread;
+  }
+  let failure: Failure | undefined;
+  for (const type of new Set(types)) {
+    const found = findInstance(ctx, tc, type, { exclude, useSite: at });
+    if (isFound(found)) {
+      if (restArgumentsFit(ctx, tc, found.instance.resolved, rest, target)) return { found };
+      continue;
+    }
+    failure = found;
+    if (!isOnlyMissing(found)) return { failure, unread };
+  }
+  if (rest.length > 0) return { failure, unread };
+  const { found, ...other } = whole();
+  return found ? { reference: found.reference } : { failure, ...other };
+}
+
+/** How the lookup for one use is made. */
+interface Search {
+  readonly without: Without;
+  /** What it has found so far, by the type: `Map<T, T>` needs an `Eq<T>` twice. */
+  readonly known: Map<ts.Type, Found[]>;
+}
+
+/** The instance for `sought`, and those it needs. `steps` is the way that led to `sought`. */
 function resolve(
   ctx: MacroContext,
   sought: InstanceType,
-  without: Without,
+  search: Search,
   steps: readonly Step[] = []
+): Found | Failure {
+  const { known } = search;
+  const all = known.get(sought.type) ?? [];
+  const before = all.find((f) => sameTypeclassRef(f.sought.typeclass, sought.typeclass));
+  if (before) return before;
+  const found = resolveNew(ctx, sought, search, steps);
+  if (isFound(found)) known.set(sought.type, [...(known.get(sought.type) ?? []), found]);
+  return found;
+}
+
+function resolveNew(
+  ctx: MacroContext,
+  sought: InstanceType,
+  search: Search,
+  steps: readonly Step[]
 ): Found | Failure {
   const { typeChecker: checker } = ctx;
   const { typeclass, type } = sought;
@@ -498,7 +589,7 @@ function resolve(
   if (steps.some(isAgain)) return { why: "loop", sought, steps };
   if (steps.length >= MOST_LEVELS) return { why: "endless", sought, steps };
 
-  const fitting = fittingInstances(ctx, typeclass, goalOf(type), { without });
+  const fitting = fittingInstances(ctx, typeclass, goalOf(type), search);
   if (fitting.length === 0) {
     const end = unfollowedAlias(ctx, sought);
     return end ? { why: "alias", end, sought, steps } : { why: "missing", sought, steps };
@@ -512,7 +603,7 @@ function resolve(
   const needs: Found[] = [];
   for (const need of generic?.needs ?? []) {
     const next = { typeclass: need.typeclass, type: bound!.get(need.type)! };
-    const found = resolve(ctx, next, without, [...steps, { sought, by: instance, needs: next }]);
+    const found = resolve(ctx, next, search, [...steps, { sought, by: instance, needs: next }]);
     if (!isFound(found)) return found;
     needs.push(found);
   }
@@ -539,7 +630,8 @@ function tooEarly(
   ctx: MacroContext,
   { sought, instance, needs }: Found,
   useSite: ts.Node,
-  steps: readonly Step[] = []
+  steps: readonly Step[] = [],
+  seen = new Set<Found>()
 ): Failure | undefined {
   const { origin } = instance.resolved;
   if (
@@ -552,10 +644,10 @@ function tooEarly(
       : { why: "missing", sought, steps };
   }
   for (const need of needs) {
-    const early = tooEarly(ctx, need, useSite, [
-      ...steps,
-      { sought, by: instance, needs: need.sought },
-    ]);
+    if (seen.has(need)) continue;
+    seen.add(need);
+    const way = [...steps, { sought, by: instance, needs: need.sought }];
+    const early = tooEarly(ctx, need, useSite, way, seen);
     if (early) return early;
   }
   return undefined;
@@ -655,18 +747,23 @@ export interface BroughtIn {
  * its own type (`eqColor` with `Color`) is expected: only another for that
  * very type counts then.
  */
-export function broughtIn(ctx: MacroContext, found: Found, parent?: Found): BroughtIn[] {
+export function broughtIn(
+  ctx: MacroContext,
+  found: Found,
+  parent?: Found,
+  seen = new Set<Found>()
+): BroughtIn[] {
+  if (seen.has(found)) return [];
+  seen.add(found);
   const { sought, instance, needs } = found;
-  const rest = needs.flatMap((need) => broughtIn(ctx, need, found));
+  const rest = needs.flatMap((need) => broughtIn(ctx, need, found, seen));
   if (instance.place !== 3) return rest;
   const goal = goalOf(sought.type);
   const isExpected = comesWithItsType(instance, goal);
   const isSame = (other: Goal): boolean => isExpected && other.type === sought.type;
-  const instead = resolve(
-    ctx,
-    sought,
-    (i, other) => i.place === 3 && (isSame(other) || !comesWithItsType(i, other))
-  );
+  const without: Without = (i, other) =>
+    i.place === 3 && (isSame(other) || !comesWithItsType(i, other));
+  const instead = resolve(ctx, sought, { without, known: new Map() });
   const isOther =
     isFound(instead) &&
     instead.instance.identity !== instance.identity &&

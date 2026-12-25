@@ -1796,7 +1796,9 @@ export function findInstanceForArguments(
   tc: TypeclassRef,
   wanted: readonly WantedArgument[],
   at: ts.Node,
-  target?: ts.Type
+  target?: ts.Type,
+  /** A constant of the file that isn't to be used: the one that the instance is for. */
+  exclude?: string
 ): {
   found?: { readonly name: string; reference(): ts.Expression };
   ambiguous?: true;
@@ -1814,6 +1816,8 @@ export function findInstanceForArguments(
   const find = (types: readonly WantedArgument[], exact: boolean) => {
     const hit = findScannedInScope(ctx, (inst) => {
       if (!isSameTypeclass(inst, tc) || (inst.forType && types.length === 1)) return false;
+      if (inst.exportName === exclude && inst.origin?.getSourceFile() === ctx.sourceFile)
+        return false;
       const own = argumentsOf(inst);
       if (!own) return false;
       const fits = (type: WantedArgument, i: number) =>

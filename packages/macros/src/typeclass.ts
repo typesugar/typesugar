@@ -86,9 +86,8 @@ import { rewrittenSyntax } from "./rewritten-syntax.js";
 import { derivedCallOf, implTagOf } from "./instance-scanner.js";
 import { readGenericInstance } from "./generic-instance.js";
 import { typeclassArguments } from "./type-arguments.js";
-import { buildFound, findInstance, isFound } from "./instance-lookup.js";
+import { buildFound, findForArguments, isOnlyMissing } from "./instance-lookup.js";
 import {
-  isOnlyMissing,
   reportBroughtInParts,
   fieldsRemedy,
   reportFailure,
@@ -154,6 +153,7 @@ import {
   buildInstanceReference,
   buildInstanceReferenceAt,
 } from "./instance-resolver.js";
+import type { WantedArgument } from "./type-arguments.js";
 import { setDerivedCallCheck } from "./derived-call-check.js";
 // Circular by design (typeclass-index seeds from this module's STANDARD_TYPECLASS_DEFS);
 // only referenced inside macro `expand` bodies, so the binding is resolved at call time.
@@ -2626,22 +2626,29 @@ export function summonInstanceExpression(
       const forType = summonTargetType(ctx, innerType);
       // The typeclass by identity: an instance of another module's
       // same-named typeclass is not one of this one (PEP-060 item 13).
-      const found = findInstance(ctx, typeclass, forType, {
-        exclude: initializedDeclarationName(errorNode),
-        useSite: errorNode,
+      const wanted = innerTypeArgs.map((node, n): WantedArgument => {
+        const type = n === 0 ? forType : ctx.typeChecker.getTypeFromTypeNode(node);
+        return { type, by: "call" };
       });
-      if (isFound(found)) {
+      const result = findForArguments(ctx, typeclass, wanted, [forType], errorNode, {
+        exclude: initializedDeclarationName(errorNode),
+        target: ctx.typeChecker.getTypeFromTypeNode(typeArg),
+      });
+      const { found, failure } = result;
+      if (result.ambiguous) return undefined;
+      if (result.reference) return result.reference();
+      if (found) {
         reportBroughtInParts(ctx, errorNode, found);
         return buildFound(ctx, found, errorNode);
       }
-      if (!isOnlyMissing(found)) {
+      const asked = { typeclass, type: forType };
+      if (failure && !isOnlyMissing(failure)) {
         const { tryDeriveForFix } =
           require("./auto-derive.js") as typeof import("./auto-derive.js");
-        const asked = { typeclass, type: forType };
-        reportFailure(ctx, errorNode, asked, found, (tc) => tryDeriveForFix(ctx, tc));
+        reportFailure(ctx, errorNode, asked, failure, (tc) => tryDeriveForFix(ctx, tc));
         return undefined;
       }
-      untagged = () => untaggedText(ctx, found.sought);
+      untagged = () => untaggedText(ctx, failure?.sought ?? asked);
     } catch (e) {
       ctx.reportWarning(
         errorNode,
