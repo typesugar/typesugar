@@ -46,6 +46,8 @@ import {
   cloneNodeDeep,
   defineAttributeMacro,
   isSyntheticNode,
+  recordFileDependency,
+  recordProjectRead,
 } from "@typesugar/core";
 import { registerSynthesizedTypeConstructor } from "@typesugar/std/macros";
 
@@ -178,6 +180,7 @@ export function serviceTagKey(
   };
   const file = absolute(fileName);
   const pkg = nearestNamedPackage(file);
+  if (!pkg) recordProjectRead();
   const root = pkg?.root ?? commonDirectory([file, ...ownSourceFiles(program).map(absolute)]);
   const module = file
     .slice(root.length)
@@ -204,6 +207,7 @@ function nearestNamedPackage(file: string): { name: string; root: string } | und
   if (typeof sys?.fileExists !== "function") return undefined;
   for (let root = directoryOf(file); ; root = directoryOf(root)) {
     const packageJson = `${root}/package.json`;
+    recordFileDependency(packageJson);
     if (sys.fileExists(packageJson)) {
       try {
         const { name } = JSON.parse(sys.readFile(packageJson) ?? "{}") as { name?: unknown };

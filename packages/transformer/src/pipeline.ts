@@ -9,6 +9,7 @@ import * as ts from "typescript";
 import * as path from "path";
 import {
   globalExpansionTracker,
+  answerNow,
   collectFileDependencies,
   hashFileOnDisk,
   settledFileStamp,
@@ -61,7 +62,9 @@ import {
   type OriginSpan,
 } from "@typesugar/transformer-core";
 import {
+  installedMacroFiles,
   isScannedFile,
+  linkedMacroFiles,
   loadMacroPackages,
   loadMacroPackagesFromFile,
   UnapprovedMacroPackagesError,
@@ -95,17 +98,29 @@ import {
   IdentityPositionMapper,
   type PositionMapper,
 } from "./position-mapper.js";
+import { TransformCache, hashContent, DiskTransformCache, initHasher } from "./cache.js";
 import {
-  TransformCache,
-  hashContent,
-  DiskTransformCache,
-  initHasher,
   computeCacheConfigKey,
+  installListsFor,
+  installListsOf,
+  isInstalled,
+  isInstallList,
   leadToTheSame,
+  manifestOf,
+  apartFromDependencies,
+  type CurrentState,
+  type ResultRecord,
   type LeadsTo,
+  type ProjectState,
   type ResolvedImport,
-} from "./cache.js";
-import { declaresForOthers, filesForAll, moduleSpecifiersIn } from "./module-graph.js";
+} from "./result-record.js";
+import { ProjectFiles, type FileFacts } from "./project-files.js";
+import {
+  declaresForOthers,
+  jsxRuntimeOf,
+  filesForAll,
+  moduleSpecifiersIn,
+} from "./module-graph.js";
 import type { PreprocessResult } from "./arrow-comprehension-preprocess.js";
 import {
   attachDiagnosticData,
@@ -703,6 +718,14 @@ export interface TransformResult {
    * program.
    */
   readFiles?: Set<string>;
+  /** The files of the project's own macro packages, and linked ones, that were loaded. */
+  macroFiles?: Set<string>;
+  /**
+   * The expansion also rests on something that is in neither `dependencies` nor
+   * `macroFiles`, such as an environment variable or the time. A host that keeps results
+   * and compares only files asks again for this one.
+   */
+  restsOnMoreThanFiles?: boolean;
   /** Individual expansion records (populated when trackExpansions is enabled) */
   expansions?: ExpansionRecord[];
   /**
@@ -1301,10 +1324,23 @@ export class TransformationPipeline {
   private readonly failedIn = new WeakMap<TransformResult, WeakRef<ts.Program>>();
   private cache: TransformCache;
   private diskCache: DiskTransformCache | null = null;
+  /** What the project's files say to files that don't import them. Made on first use. */
+  private projectFiles: ProjectFiles | undefined;
+  /** What {@link ProjectFiles} knows of each file, for the disk cache to keep. */
+  private projectFacts = new Map<string, FileFacts>();
+  /** The key and the project as the Program holds them. */
+  private held: { readonly key: string; readonly project: ProjectState } | undefined;
+  /**
+   * The hashes of macro packages' files, asked for once: a process loads a macro once, so
+   * expanding again after an edit to it would give the same.
+   */
+  private readonly bytes = new Map<string, string>();
   /** Whose checker the disk cache's entries are made with ({@link checkerKey}). */
   private checkerInKey: string | undefined;
   private verbose: boolean;
   private transformerConfig: MacroTransformerConfig;
+  /** What of it changes the output. */
+  private configInKey: MacroTransformerConfig;
   private customReadFile: (fileName: string) => string | undefined;
   private fileNames: string[];
   /** Content hash cache for dependency validation */
@@ -1336,6 +1372,8 @@ export class TransformationPipeline {
       trackExpansions: true, // Always track — needed for CodeLens, inlay hints, expand preview
       ...options.transformerConfig,
     };
+    const { verbose: _verbose, ...configInKey } = this.transformerConfig;
+    this.configInKey = configInKey;
     this.customReadFile = options.readFile ?? ts.sys.readFile;
     this.fileNames = fileNames;
 
@@ -1353,28 +1391,7 @@ export class TransformationPipeline {
       if (options.projectChecker) {
         this.checkerInKey = checkerKey(compilerOptions, setting("checker"));
       }
-      // Key on everything besides file contents that changes the output
-      // (review finding #3/#15): typesugar version, compiler options, cfg
-      // config. Kind "expanded-ts": this cache stores expanded TypeScript,
-      // never emitted JS, so a host storing JS must use another kind.
-      this.diskCache = new DiskTransformCache(cacheDir, {
-        configKey: computeCacheConfigKey({
-          compilerOptions,
-          cfgConfig: this.transformerConfig.cfgConfig,
-          kind: "expanded-ts",
-          // Entries carry their diagnostics, TS9705 among them.
-          extra: {
-            missingGuard:
-              !!this.transformerConfig.warnMissingGuard && setting("requiredGuard") !== "off",
-            // Which checks are emitted, removed or stripped.
-            contracts: setting("contracts"),
-            // Undefined, and so not in the key, for TypeScript 6's.
-            checker: this.checkerInKey,
-            // Whose macros an entry can be from. Only an expansion reports an unapproved package.
-            macroPackages: setting("security.allowedMacroPackages"),
-          },
-        }),
-      });
+      this.diskCache = new DiskTransformCache(cacheDir);
       if (this.verbose) {
         console.log(`[typesugar] Disk cache enabled at ${cacheDir}`);
       }
@@ -1455,11 +1472,12 @@ export class TransformationPipeline {
     const hashStart = PROFILING_ENABLED ? performance.now() : 0;
     const contentHash = hashContent(original);
     const hashMs = PROFILING_ENABLED ? performance.now() - hashStart : 0;
-    this.contentHashes.set(normalizedFileName, contentHash);
+    this.noteHash(normalizedFileName, contentHash);
 
     // Check cache with dependency validation
     const cacheCheckStart = PROFILING_ENABLED ? performance.now() : 0;
-    const cached = this.checkCache(normalizedFileName, contentHash);
+    const now = this.now();
+    const cached = this.checkCache(normalizedFileName, contentHash, now);
     const cacheCheckMs = PROFILING_ENABLED ? performance.now() - cacheCheckStart : 0;
 
     if (cached) {
@@ -1473,21 +1491,9 @@ export class TransformationPipeline {
     // Check disk cache if in-memory missed
     if (this.diskCache) {
       // Read again, as in checkCache: nobody reports an edited declaration file.
-      const diskCached = this.diskCache.get(
-        normalizedFileName,
-        contentHash,
-        (dep, stored) => this.currentDependencyHash(dep, stored),
-        this.leadsTo
-      );
+      const diskCached = this.diskCache.get(normalizedFileName, contentHash, now);
       if (diskCached) {
-        // Restore dependencies from disk cache
-        const dependencies = new Set(diskCached.dependencies);
-        const { imports } = diskCached;
-        const readHashes = new Map(
-          Object.entries(diskCached.dependencyHashes).filter(([, hash]) =>
-            hash.startsWith(READ_FILE_HASH_PREFIX)
-          )
-        );
+        const { record } = diskCached;
         // Parse source map from JSON string
         const sourceMap: RawSourceMap | null = diskCached.sourceMap
           ? (JSON.parse(diskCached.sourceMap) as RawSourceMap)
@@ -1512,8 +1518,13 @@ export class TransformationPipeline {
           // Replay the diagnostics recorded with the entry -- a cache hit
           // must not silently drop a macro error (review finding #15).
           diagnostics: (diskCached.diagnostics ?? []) as TransformDiagnostic[],
-          dependencies,
-          readFiles: new Set(readHashes.keys()),
+          dependencies: new Set(Object.keys(record.dependencies)),
+          readFiles: new Set(
+            Object.entries(record.dependencies)
+              .filter(([, hash]) => hash.startsWith(READ_FILE_HASH_PREFIX))
+              .map(([file]) => file)
+          ),
+          ...apartFromDependencies(record),
           ...(diskCached.expectedErrors ? { expectedErrors: diskCached.expectedErrors } : {}),
           ...(diskCached.unerasable ? { unerasable: diskCached.unerasable } : {}),
         };
@@ -1524,21 +1535,24 @@ export class TransformationPipeline {
         }
 
         // Populate in-memory cache (don't write back to disk)
-        this.cacheResult(
-          normalizedFileName,
-          result,
-          contentHash,
-          dependencies,
-          imports,
-          false,
-          readHashes
-        );
+        this.cache.setTransformed(normalizedFileName, { result, record });
         if (this.verbose) {
           console.log(`[typesugar] Disk cache hit for ${normalizedFileName}`);
         }
         profiler.end("transform");
         return result;
       }
+    }
+
+    // The Program was made when what every file rests on was something else.
+    if (this.program && this.held) {
+      const isOtherKey = this.held.key !== now.key;
+      const { forAll, installed } = now.project();
+      const { project } = this.held;
+      if (isOtherKey || project.forAll !== forAll || project.installed !== installed) {
+        this.resetProgram();
+      }
+      if (isOtherKey) this.oldProgram = null;
     }
 
     // Ensure program exists (lazy creation)
@@ -1687,6 +1701,9 @@ export class TransformationPipeline {
         failed,
       },
       files: macroReadFiles,
+      answers,
+      ofWholeProject,
+      notCacheable,
     } = collectFileDependencies(
       () => this.runMacroTransformer(sourceFile, codeForTransform),
       // Hashed as the macro is about to read it: hashed any later, a save in
@@ -1712,6 +1729,25 @@ export class TransformationPipeline {
     // dependencies too: editing one re-expands this file (PEP-067 Wave 1).
     // Added after the block above, which is about files of the Program.
     for (const file of macroReadFiles) dependencies.add(file);
+    // Where no package manager's list says what is installed.
+    for (const manifest of this.unlistedPackages()) dependencies.add(manifest);
+    for (const file of this.linkedBehindInstalled()) dependencies.add(file);
+
+    const record: ResultRecord = {
+      contentHash,
+      key: this.held!.key,
+      dependencies: this.hashesOf(dependencies, readHashes),
+      imports,
+      forAll: this.held!.project.forAll,
+      installed: this.held!.project.installed,
+      ...(ofWholeProject ? { projectTexts: this.held!.project.texts } : {}),
+      // A macro package is loaded once, so its files are hashed as they were then.
+      answers: [
+        ...answers,
+        ...[...linkedMacroFiles()].map(([file, hash]) => ["bytes", file, hash] as const),
+      ],
+      notCacheable,
+    };
 
     // Macro diagnostics are positioned in `codeForTransform` (after the HKT
     // and comprehension rewrites, which shift text: +6 chars per `F<A>`,
@@ -1767,6 +1803,7 @@ export class TransformationPipeline {
       diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
       dependencies,
       readFiles: macroReadFiles,
+      ...apartFromDependencies(record),
       expansions,
       ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
       ...(unerasable ? { unerasable } : {}),
@@ -1784,11 +1821,8 @@ export class TransformationPipeline {
     this.cacheResult(
       normalizedFileName,
       result,
-      contentHash,
-      dependencies,
-      imports,
-      failed === undefined && checkerKeyOf(this.program) === this.checkerInKey,
-      readHashes
+      record,
+      failed === undefined && checkerKeyOf(this.program) === this.checkerInKey
     );
 
     const totalMs = PROFILING_ENABLED ? performance.now() - transformStart : 0;
@@ -1840,6 +1874,7 @@ export class TransformationPipeline {
     const normalizedFileName = path.normalize(fileName);
     this.host.invalidate(normalizedFileName);
     this.contentHashes.delete(normalizedFileName);
+    this.projectFiles?.forget();
     this.outOfProject?.invalidate(normalizedFileName);
 
     // Invalidate this file and all files that depend on it
@@ -1872,6 +1907,7 @@ export class TransformationPipeline {
     const normalized = path.normalize(fileName);
     if (this.fileNames.includes(normalized)) return;
     this.fileNames = [...this.fileNames, normalized];
+    this.projectFiles?.forget();
     this.resetProgram();
   }
 
@@ -1891,6 +1927,7 @@ export class TransformationPipeline {
     this.host.invalidateAll();
     this.cache.clear();
     this.contentHashes.clear();
+    this.projectFiles?.forget();
     // Save old program for incremental recompilation
     this.oldProgram = this.program;
     this.program = null;
@@ -1908,6 +1945,7 @@ export class TransformationPipeline {
     const normalizedFileName = path.normalize(fileName);
     this.host.invalidate(normalizedFileName);
     this.contentHashes.delete(normalizedFileName);
+    this.projectFiles?.forget();
     this.cache.invalidate(normalizedFileName);
     // Reset program and transformer factory — the factory captures a reference
     // to the program at creation time, so it must be recreated when the program changes.
@@ -1955,6 +1993,9 @@ export class TransformationPipeline {
     // Save disk transform cache if enabled
     if (this.diskCache) {
       this.diskCache.save();
+      if (this.projectFacts.size > 0) {
+        this.diskCache.saveFacts(this.now().key, this.projectFacts);
+      }
       if (this.verbose) {
         console.log(`[typesugar] ${this.diskCache.getStatsString()}`);
       }
@@ -2351,12 +2392,18 @@ export class TransformationPipeline {
           `[typesugar] Creating TypeScript program with ${this.fileNames.length} files (${mode})`
         );
       }
+      const key = this.now().key;
+      // Before the Program reads the files, so that an edit in between makes the record
+      // too old, not too new. Without a disk cache nothing was kept that this could match,
+      // and then the Program's own files save parsing them here.
+      const before = this.diskCache ? this.project() : undefined;
       // Pass old program for incremental compilation (reuses unchanged ASTs)
       this.program = inProject(this.compilerOptions.configFilePath, () =>
         this.host.createProgram(this.fileNames, this.oldProgram ?? undefined)
       );
       // Typeclass identity reads package.json through this host (PEP-060 item 13).
       registerProgramHost(this.program, this.host);
+      this.held = { key, project: before ?? this.project() };
       if (this.options.projectChecker) {
         this.withProjectConfig(() => useProjectChecker(this.program!));
       }
@@ -2656,38 +2703,171 @@ export class TransformationPipeline {
     }
   }
 
-  private checkCache(fileName: string, contentHash: string): TransformResult | null {
-    // Check if cache is valid with dependency validation
+  private checkCache(
+    fileName: string,
+    contentHash: string,
+    now: CurrentState
+  ): TransformResult | null {
+    const old = this.cache.getTransformed(fileName);
+    if (!old) return null;
     // Dependency hashes are re-read from the file system/reader rather than
     // taken from `contentHashes`: an edited dependency that nobody reported
     // via invalidate() (an editor buffer, a file outside the watcher) must
     // still invalidate its dependents (review findings #7/#17).
-    const isValid = this.cache.isTransformedValid(
-      fileName,
-      contentHash,
-      (dep, stored) => this.currentDependencyHash(dep, stored),
-      this.leadsTo
-    );
-
-    if (!isValid) {
+    if (!this.cache.holds(fileName, contentHash, now)) {
       // A stale entry means something this file's output depends on
       // changed; the Program still holds the old ASTs/types for it.
-      const old = this.cache.getTransformed(fileName);
-      if (old) {
-        this.resetProgram();
-        // TypeScript would take over where the package's import led.
-        const isUpgraded = [...old.dependencyHashes].some(
-          ([dep, hash]) => isManifest(dep) && this.currentDependencyHash(dep, hash) !== hash
+      this.resetProgram();
+      // TypeScript would take over where the package's import led.
+      const isUpgraded =
+        old.record.key !== now.key ||
+        old.record.installed !== now.project().installed ||
+        Object.entries(old.record.dependencies).some(
+          ([dep, hash]) =>
+            (isManifest(dep) || isInstallList(dep)) &&
+            this.currentDependencyHash(dep, hash) !== hash
         );
-        if (isUpgraded) this.oldProgram = null;
-      }
+      if (isUpgraded) this.oldProgram = null;
       return null;
     }
-
-    const result = this.cache.getTransformed(fileName)?.result;
-    if (result?.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
+    const { result } = old;
+    if (result.failed !== undefined && this.failedIn.get(result)?.deref() !== this.program)
       return null;
-    return result ?? null;
+    return result;
+  }
+
+  /** How things are now, for a record to be compared with. Its key is taken once. */
+  private now(): CurrentState {
+    let loaded: ReadonlyMap<string, string> | undefined;
+    return this.withProjectConfig(() => ({
+      key: this.currentKey(),
+      hashOf: (dep, stored) => this.currentDependencyHash(dep, stored),
+      leadsTo: this.leadsTo,
+      project: () => this.project(),
+      answer: (question, name) => {
+        if (question !== "bytes") return answerNow(question, name);
+        // A macro stays as it was loaded, whatever is in its file now.
+        loaded ??= linkedMacroFiles();
+        let hash = loaded.get(name) ?? this.bytes.get(name);
+        if (hash === undefined) this.bytes.set(name, (hash = answerNow(question, name)));
+        return hash;
+      },
+    }));
+  }
+
+  /**
+   * The key of everything besides file contents that changes the output
+   * (review finding #3/#15). Kind "expanded-ts": what is kept is expanded TypeScript,
+   * never emitted JS, so a host storing JS must use another kind.
+   */
+  private currentKey(): string {
+    return computeCacheConfigKey({
+      compilerOptions: this.compilerOptions,
+      settings: typesugarConfig.getAll(),
+      kind: "expanded-ts",
+      extra: {
+        transformerConfig: this.configInKey,
+        // Undefined, and so not in the key, for TypeScript 6's.
+        checker: this.checkerInKey,
+      },
+    });
+  }
+
+  /**
+   * A key for a host that keeps results between processes by its own means, such as
+   * webpack's cache: it changes with whatever every file's result rests on.
+   */
+  getCacheKey(): string {
+    const { forAll, installed } = this.project();
+    return `${this.now().key}-${forAll}-${installed}`;
+  }
+
+  /**
+   * Files that aren't there, and would change what an import that `fileName` rests on leads
+   * to: for a host that keeps its result and doesn't resolve imports as TypeScript does,
+   * such as webpack for `import type`.
+   */
+  missingFilesOf(fileName: string): ReadonlySet<string> {
+    const { record } = this.cache.getTransformed(path.normalize(fileName)) ?? {};
+    return new Set(
+      (record?.imports ?? []).flatMap(([file, specifier, , mode]) =>
+        this.host.placesBefore(file, specifier, mode ?? undefined)
+      )
+    );
+  }
+
+  private project(): ProjectState {
+    if (!this.projectFiles) {
+      if (this.diskCache) this.projectFacts = this.diskCache.loadFacts(this.now().key);
+      this.projectFiles = new ProjectFiles(
+        {
+          folder: this.projectFolder(),
+          roots: () => this.fileNames,
+          hashOf: (file) => this.currentHash(file),
+          formatOf: (file) =>
+            ts.getImpliedNodeFormatForFile(file, undefined, this.host, this.compilerOptions),
+          parse: (file) => {
+            const held = this.program?.getSourceFile(file);
+            const isCurrent = held && hashOfHeld(held) === this.currentHash(file);
+            return isCurrent ? held : this.readSourceFile(file);
+          },
+          specifiersIn: (file) => this.specifiersIn(file),
+          leadsTo: (file, spec, mode) => {
+            const given = this.host.resolutionGiven(file, spec, mode);
+            return given ? pathOf(given.module) : this.leadsTo(file, spec, mode);
+          },
+          typesForAll: () => this.host.typesForAll(this.projectFolder()),
+        },
+        this.projectFacts
+      );
+    }
+    return this.projectFiles.state();
+  }
+
+  /**
+   * The manifest of every package that the Program or a macro package has a file of and
+   * that no package manager's list has.
+   */
+  private unlistedPackages(): ReadonlySet<string> {
+    const { program } = this;
+    if (!program) return new Set();
+    const manifestsOf = (files: readonly string[]): string[] =>
+      [...new Set(files.flatMap((file) => manifestOf(path.normalize(file)) ?? []))].filter(
+        (manifest) => installListsOf(manifest).length === 0
+      );
+    let inProgram = manifestsIn.get(program);
+    if (!inProgram) {
+      inProgram = new Set(manifestsOf(program.getSourceFiles().map((f) => f.fileName)));
+      manifestsIn.set(program, inProgram);
+    }
+    return new Set([...inProgram, ...manifestsOf(installedMacroFiles())]);
+  }
+
+  /**
+   * The files of a linked package that only an installed one imports, and the lists of what
+   * is installed for it: no import of the project's files leads there.
+   */
+  private linkedBehindInstalled(): ReadonlySet<string> {
+    const { program } = this;
+    if (!program) return new Set();
+    let found = linkedIn.get(program);
+    if (!found) {
+      this.project();
+      const files = program
+        .getSourceFiles()
+        .filter((f) => !program.isSourceFileDefaultLibrary(f))
+        .map((f) => path.normalize(f.fileName))
+        .filter((f) => !isInstalled(f) && !this.projectFiles!.has(f) && this.currentHash(f));
+      const folders = new Set(files.map((f) => path.dirname(f)));
+      found = new Set([...files, ...installListsFor(folders)]);
+      linkedIn.set(program, found);
+    }
+    return found;
+  }
+
+  private projectFolder(): string {
+    const { configFilePath } = this.compilerOptions;
+    return typeof configFilePath === "string" ? path.dirname(configFilePath) : process.cwd();
   }
 
   /**
@@ -2707,60 +2887,49 @@ export class TransformationPipeline {
     }
   }
 
+  private hashesOf(
+    dependencies: ReadonlySet<string>,
+    /** Of the files that macros read: their hashes, taken no later than the read. */
+    readHashes: ReadonlyMap<string, string>
+  ): Record<string, string> {
+    // One that has gone since matches no hash, so the result isn't used again.
+    return Object.fromEntries(
+      [...dependencies].map((dep) => [dep, readHashes.get(dep) ?? this.getContentHash(dep) ?? ""])
+    );
+  }
+
   private cacheResult(
     fileName: string,
     result: TransformResult,
-    contentHash: string,
-    dependencies: Set<string>,
-    imports: readonly ResolvedImport[],
-    writeToDisk: boolean = true,
-    /** Of the files that macros read: their hashes, taken no later than the read. */
-    readHashes: ReadonlyMap<string, string> = new Map()
+    record: ResultRecord,
+    canBeOnDisk: boolean
   ): void {
-    // Compute dependency hashes for validation
-    const dependencyHashes = new Map<string, string>();
-    for (const dep of dependencies) {
-      // One that has gone since matches no hash, so the result isn't used again.
-      dependencyHashes.set(dep, readHashes.get(dep) ?? this.getContentHash(dep) ?? "");
+    this.cache.setTransformed(fileName, { result, record });
+    const { notCacheable } = record;
+    if (this.verbose && notCacheable.length > 0) {
+      console.log(`[typesugar] ${fileName} isn't cached: it rests on ${notCacheable.join(", ")}`);
     }
 
-    this.cache.setTransformed(fileName, {
-      result,
-      contentHash,
-      dependencies,
-      dependencyHashes,
-      imports,
-    });
-
-    // Write to disk cache if enabled and this is a fresh transform. Not a
-    // result with a diagnostic about what an entry's dependencies don't list:
+    // Not a result with a diagnostic about what an entry's dependencies don't list:
     // the files that lead to a guard (TS9705), or a macro package's (TS9704, TS9707).
     const isOfOtherFiles = result.diagnostics.some(
       ({ code }) => code === TS9705.code || code === TS9704.code || code === TS9707.code
     );
-    if (writeToDisk && this.diskCache && !isOfOtherFiles) {
-      const depHashRecord: Record<string, string> = {};
-      for (const [dep, hash] of dependencyHashes) {
-        depHashRecord[dep] = hash;
-      }
-      this.diskCache.set(
-        fileName,
-        contentHash,
-        Array.from(dependencies),
-        depHashRecord,
-        result.code,
-        result.sourceMap,
-        result.diagnostics,
-        result.checked && {
-          code: result.checked.code,
-          sourceMap: result.checked.sourceMap,
-          erasedReads: result.checked.erasedReads,
-        },
-        result.expectedErrors,
-        imports,
-        result.unerasable
-      );
-    }
+    if (!this.diskCache || !canBeOnDisk || notCacheable.length > 0 || isOfOtherFiles) return;
+    const { checked } = result;
+    this.diskCache.set(fileName, {
+      code: result.code,
+      sourceMap: result.sourceMap ? JSON.stringify(result.sourceMap) : null,
+      checked: checked && {
+        code: checked.code,
+        sourceMap: checked.sourceMap,
+        erasedReads: checked.erasedReads,
+      },
+      record,
+      diagnostics: result.diagnostics,
+      expectedErrors: result.expectedErrors,
+      unerasable: result.unerasable,
+    });
   }
 
   /**
@@ -2792,26 +2961,34 @@ export class TransformationPipeline {
     // Check cache first
     const cached = this.contentHashes.get(fileName);
     if (cached && !fresh) return cached;
-    // Many files may each depend on all the others, so one that is as it was
-    // isn't read again for every one of them.
-    const stamp = fresh ? this.stampOf(fileName) : undefined;
-    if (cached && stamp !== undefined && this.hashed.get(fileName) === `${stamp} ${cached}`) {
-      return cached;
-    }
-
-    // Compute and cache
-    const content = this.customReadFile(fileName);
-    if (content === undefined) return undefined;
-
-    const hash = hashContent(content);
-    this.contentHashes.set(fileName, hash);
-    if (stamp === undefined) this.hashed.delete(fileName);
-    else this.hashed.set(fileName, `${stamp} ${hash}`);
+    const hash = this.currentHash(fileName);
+    if (hash !== undefined) this.noteHash(fileName, hash);
     return hash;
   }
 
+  /**
+   * The file's hash now, without a note of it in `contentHashes`. Many files may each
+   * depend on all the others, so one that is as it was isn't read again for each of them.
+   */
+  private currentHash(fileName: string): string | undefined {
+    const stamp = this.stampOf(fileName);
+    const known = this.hashed.get(fileName);
+    if (stamp !== undefined && known?.stamp === stamp) return known.hash;
+    const content = this.customReadFile(fileName);
+    if (content === undefined) return undefined;
+    const hash = hashContent(content);
+    if (stamp === undefined) this.hashed.delete(fileName);
+    else this.hashed.set(fileName, { stamp, hash });
+    return hash;
+  }
+
+  private noteHash(fileName: string, hash: string): void {
+    this.projectFiles?.note(fileName, hash);
+    this.contentHashes.set(fileName, hash);
+  }
+
   /** The {@link stampOf} and the hash of each file as last read afresh. */
-  private readonly hashed = new Map<string, string>();
+  private readonly hashed = new Map<string, { readonly stamp: string; readonly hash: string }>();
 
   /**
    * The {@link settledFileStamp}. A host's own `readFile` (an editor's buffers)
@@ -3010,6 +3187,8 @@ export class TransformationPipeline {
     return this.host.getSourceFile(file, {
       languageVersion: options.target ?? ts.ScriptTarget.Latest,
       impliedNodeFormat: ts.getImpliedNodeFormatForFile(file, undefined, this.host, options),
+      // The host keeps the file, and a Program may be given it later.
+      setExternalModuleIndicator: moduleIndicatorOf(options),
     });
   }
 
@@ -3024,6 +3203,11 @@ export class TransformationPipeline {
         const { text } = literal;
         const mode = ts.getModeForUsageLocation(sf, literal, this.compilerOptions);
         byKey.set(importKey(text, mode), { text, mode, target: relativeTarget(sf.fileName, text) });
+      }
+      const jsx = jsxRuntimeOf(sf, this.compilerOptions);
+      if (jsx) {
+        const mode = sf.impliedNodeFormat;
+        byKey.set(importKey(jsx, mode), { text: jsx, mode, target: undefined });
       }
       this.specifiers.set(sf, (found = [...byKey.values()]));
     }
@@ -3077,6 +3261,22 @@ interface Behind {
 
 const behindAllOf = new WeakMap<ts.Program, Behind>();
 
+/** {@link TransformationPipeline.linkedBehindInstalled} */
+const linkedIn = new WeakMap<ts.Program, ReadonlySet<string>>();
+const manifestsIn = new WeakMap<ts.Program, ReadonlySet<string>>();
+
+/** How a Program with these options tells a module from a script (`moduleDetection`). */
+const moduleIndicatorOf = (
+  options: ts.CompilerOptions
+): ts.CreateSourceFileOptions["setExternalModuleIndicator"] =>
+  (
+    ts as {
+      getSetExternalModuleIndicator?: (
+        options: ts.CompilerOptions
+      ) => ts.CreateSourceFileOptions["setExternalModuleIndicator"];
+    }
+  ).getSetExternalModuleIndicator?.(options);
+
 const heldHashes = new WeakMap<ts.SourceFile, string>();
 /** The hash of the text a Program holds: another one than the file's if it was rewritten for it. */
 function hashOfHeld(file: ts.SourceFile): string {
@@ -3088,9 +3288,6 @@ function hashOfHeld(file: ts.SourceFile): string {
 const pathOf = (module: ts.ResolvedModule | undefined): string | null =>
   module ? path.normalize(module.resolvedFileName) : null;
 
-/** Is `file` in a folder named `node_modules`? */
-const isInstalled = (file: string): boolean => /[\\/]node_modules[\\/]/.test(file);
-
 /**
  * Is this a file of the project, and not of an installed package? One of a
  * workspace package is: its `node_modules` entry is a link to where it is edited.
@@ -3099,13 +3296,6 @@ const isProjectFile = (module: ts.ResolvedModule | undefined): boolean =>
   module !== undefined && !isInstalled(pathOf(module)!);
 
 const isManifest = (file: string): boolean => path.basename(file) === "package.json";
-
-/** The `package.json` of the installed package that `file` is in, if it is in one. */
-const manifestOf = (file: string | null): string | undefined => {
-  const [, folder] =
-    /^(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(file ?? "") ?? [];
-  return folder && path.join(folder, "package.json");
-};
 
 /**
  * What a relative import names, before the extension; undefined for a package or a

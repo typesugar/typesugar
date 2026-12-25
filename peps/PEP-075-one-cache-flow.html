@@ -287,7 +287,7 @@
           wave: "Changed in Wave 2 (M)",
           today:
             "The key also lists some settings one by one. One that isn't listed is missed: <code>TYPESUGAR_CFG_*</code> is.",
-          prop: "Only what applies to every file. Settings are recorded where they are read.",
+          prop: "Only what applies to every file. The whole typesugar config and the TYPESUGAR_* variables are in it.",
           inputs: "The file's text, typesugar's version, the compiler options.",
           outputs: "A stored result, or none.",
           decisions: "None.",
@@ -343,12 +343,11 @@
           wave: "Changed in Wave 2 (M)",
           today:
             "Three separate records: files that macros read, facts from other files, and imports.",
-          prop: "One record, written where the read happens. If one is of the clock or a random number, the result is returned and not stored.",
+          prop: "One record, written where the read happens. If one is of the clock or a random number, the result is kept for this run only.",
           inputs: "The file, in its program.",
           outputs: "A result, and its record if it is stored.",
           decisions: "None.",
-          checks:
-            "A setting read by <code>cfg()</code> or <code>config.when</code> is in the record.",
+          checks: "An environment variable that <code>comptime</code> reads is in the record.",
         },
         {
           id: "memory",
