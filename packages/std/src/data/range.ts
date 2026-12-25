@@ -32,6 +32,8 @@ import { EQ_ORD, GT, LT, makeOrd, ordNumber } from "../typeclasses/index.js";
 /**
  * Eq instance for Range.
  * Two ranges are equal if they have the same start, end, stride and inclusive flag.
+ *
+ * @impl
  */
 export const eqRange: Eq<Range> = {
   equals: (a, b) =>
@@ -43,6 +45,8 @@ export const eqRange: Eq<Range> = {
 /**
  * Ord instance for Range.
  * Compares lexicographically by: start, end, stride (each as `ordNumber` does), inclusive.
+ *
+ * @impl
  */
 export const ordRange: Ord<Range> = makeOrd(
   (a, b) =>

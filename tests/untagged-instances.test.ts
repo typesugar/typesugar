@@ -1,0 +1,301 @@
+/**
+ * Every constant of our packages that the engine takes for an instance by its
+ * annotation has an `@impl` tag (PEP-073), or is listed here with a reason.
+ *
+ * The engine's own scanner finds them, so a constant can't be missed for where
+ * its typeclass is declared or how that is documented. The scanner takes any
+ * `Name<T>` for a typeclass; the types of ours that aren't one are listed too,
+ * by declaration, and those of libraries (`ReadonlySet<string>`) are left out.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as ts from "typescript";
+import { isJSDocTagAtLineStart } from "@typesugar/core";
+import { InstanceScanner } from "@typesugar/macros";
+import { TransformationPipeline } from "@typesugar/transformer";
+import { beforeAll, describe, expect, it } from "vitest";
+
+const root = path.resolve(__dirname, "..");
+
+type Reasons = Record<string, string>;
+const each = (file: string, names: string, reason: string): Reasons =>
+  Object.fromEntries(names.split(" ").map((name) => [`${file}#${name}`, reason]));
+
+/** Constants with no tag on purpose: nothing should use them unless they are passed. */
+const PASSED_ONLY: Reasons = {
+  ...each(
+    "packages/std/src/specialize/index.ts",
+    "stdFlatMapArray stdFlatMapPromise stdFlatMapIterable stdFlatMapAsyncIterable",
+    "second names for flatMapArray and the others, to pass to a generic function"
+  ),
+  "packages/fp/src/data/writer.ts#LogWriterMonoid":
+    "the Monoid<string[]> that LogWriter passes to Writer; std's monoidArray is the one for arrays",
+  "packages/fp/src/laws/traverse.ts#idApplicative":
+    "an Applicative<any> that the traverse laws pass; as an instance it would fit every type",
+  "packages/graph/src/algorithms.ts#numberMonoid":
+    "the default weight of shortest paths, passed; std's monoidNumber is the one for numbers",
+  // Not exported: what the companions `Get.string`, `Put.string` and `Meta.string` hold.
+  ...["get", "put", "meta"]
+    .map((kind) =>
+      each(
+        "packages/sql/src/typeclasses.ts",
+        "String Number Int Bigint Boolean Date DateOnly Uuid Json Buffer"
+          .split(" ")
+          .map((type) => `_${kind}${type}`)
+          .join(" "),
+        "private to the file, which passes them to its companion objects"
+      )
+    )
+    .reduce((all, some) => ({ ...all, ...some })),
+};
+
+/** Types of ours with one type argument that aren't typeclasses. */
+const NOT_TYPECLASSES: Reasons = {
+  "packages/fp/src/data/list.ts#List": "data",
+  "packages/fp/src/data/option.ts#Option": "data",
+  "packages/fp/src/internal/combine-many.ts#Combine": "a function",
+  "packages/parser/src/types.ts#Parser": "a parser",
+};
+
+const HOW =
+  "An instance needs a tag to be used. Write /** @impl */ above the constant. In " +
+  "tests/untagged-instances.test.ts, give the reason in PASSED_ONLY if it is only ever passed by " +
+  "hand, or in NOT_TYPECLASSES if its type isn't a typeclass.";
+
+/** A file that is only in this test: what has to be found, and what doesn't. */
+const PROBE = "packages/std/src/untagged-probe.ts";
+const PROBE_TEXT = `
+import type { Eq as Same } from "./typeclasses/index.js";
+interface P { n: number }
+interface Plain<A> { a: A }
+export const renamed: Same<P> = null!;
+export const ofAnyInterface: Plain<P> = null!;
+const notExported: Same<P> = null!;
+/** Prose that says @impl isn't a tag. */
+export const prose: Same<P> = null!;
+/** @impl */
+export const tagged: Same<P> = null!;
+/** @impl Same<P> */
+export const longTagged: Same<P> = null!;
+export const ofALibraryType: ReadonlySet<P> = null!;
+export function inside() { const local: Same<P> = null!; return local; }
+`;
+
+function sources(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const at = path.join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sources(at);
+    return /\.tsx?$/.test(entry.name) && !/\.(test|d)\.tsx?$/.test(entry.name) ? [at] : [];
+  });
+}
+
+/** Each package's exports by their source, so that an import is the declaration and not a copy in `dist`. */
+function sourcePaths(packages: readonly string[]): Record<string, string[]> {
+  const paths: Record<string, string[]> = {};
+  for (const dir of packages) {
+    const { name, exports = {} } = JSON.parse(
+      fs.readFileSync(path.join(dir, "package.json"), "utf-8")
+    );
+    for (const key of Object.keys(exports)) {
+      const entry = path.join(dir, "src", key);
+      const file = [`${entry}.ts`, path.join(entry, "index.ts")].find((f) => fs.existsSync(f));
+      if (file) paths[path.posix.join(name, key)] = [file];
+    }
+  }
+  return paths;
+}
+
+interface Found {
+  /** `<file>#<name>`. */
+  id: string;
+  name: string;
+  /** The typeclass and its argument, as the scanner reads them. */
+  typeclass: string;
+  argument: string;
+  /** The typeclass's declaration, as `<file>#<name>`. */
+  declared: string;
+  tagged: boolean;
+  /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
+  imports: string[];
+  /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
+  importedAs: string;
+}
+
+function instanceConstants(): Found[] {
+  const packages = fs
+    .readdirSync(path.join(root, "packages"))
+    .map((name) => path.join(root, "packages", name))
+    .filter((dir) => fs.existsSync(path.join(dir, "package.json")));
+  const files = packages
+    .map((dir) => path.join(dir, "src"))
+    .filter((dir) => fs.existsSync(dir))
+    .flatMap(sources);
+  const probe = path.join(root, PROBE);
+  const options: ts.CompilerOptions = {
+    target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    strict: true,
+    noEmit: true,
+    skipLibCheck: true,
+    types: [],
+    paths: sourcePaths(packages),
+  };
+  const host = ts.createCompilerHost(options, true);
+  const { fileExists, readFile, getSourceFile } = host;
+  host.fileExists = (f) => f === probe || fileExists(f);
+  host.readFile = (f) => (f === probe ? PROBE_TEXT : readFile(f));
+  host.getSourceFile = (f, target, ...rest) =>
+    f === probe
+      ? ts.createSourceFile(f, PROBE_TEXT, target, true)
+      : getSourceFile(f, target, ...rest);
+  const program = ts.createProgram([...files, probe], options, host);
+  const checker = program.getTypeChecker();
+  const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
+  const scanner = new InstanceScanner();
+  /** The name that the package `dir` exports `is` under. */
+  const exportedName = (dir: string, is: (symbol: ts.Symbol) => boolean): string | undefined => {
+    const index = program.getSourceFile(path.join(root, "packages", dir, "src/index.ts"));
+    const module = index && checker.getSymbolAtLocation(index);
+    return (module ? checker.getExportsOfModule(module) : []).find((e) =>
+      is(e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e)
+    )?.name;
+  };
+
+  return [...files, probe].flatMap((file) =>
+    scanner
+      .scanLocalFile(checker, program.getSourceFile(file)!, program)
+      .flatMap(({ typeclass, typeclassName, forTypeString, exportName, origin }) => {
+        const typeclassFile = typeclass?.declarations?.[0]?.getSourceFile();
+        const annotated = origin && ts.isVariableDeclaration(origin) && origin.type;
+        if (
+          !annotated ||
+          !typeclassFile ||
+          !/^packages\/[^/]+\/src\//.test(relative(typeclassFile.fileName))
+        ) {
+          return [];
+        }
+        const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
+        const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
+        const ownArgument = exportedName(from, (symbol) => symbol.name === forTypeString);
+        return {
+          id: `${relative(file)}#${exportName}`,
+          name: exportName,
+          typeclass: typeclassName,
+          argument: forTypeString,
+          declared: `${relative(typeclassFile.fileName)}#${typeclassName}`,
+          tagged: ts
+            .getJSDocTags(origin)
+            .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
+          importedAs,
+          imports: [
+            `import type { ${importedAs} } from "@typesugar/${home}";`,
+            ...(ownArgument ? [`import type { ${ownArgument} } from "@typesugar/${from}";`] : []),
+          ],
+        };
+      })
+  );
+}
+
+/** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
+function summoned(pkg: string, constants: readonly Found[]) {
+  // The tag type of a do-notation instance isn't exported, so it is read off the constant.
+  const type = ({ name, importedAs, argument }: Found) =>
+    argument.startsWith("_")
+      ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
+      : `${importedAs}<${argument}>`;
+  const text = [
+    `import { summon } from "typesugar";`,
+    `import "${pkg}";`,
+    ...new Set(constants.flatMap(({ imports }) => imports)),
+    ...constants.map((c, i) => `export const got${i} = summon<${type(c)}>();`),
+  ].join("\n");
+  const file = path.join(root, "tests/__summon.ts");
+  const { code, diagnostics } = new TransformationPipeline(
+    {
+      target: ts.ScriptTarget.ESNext,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      strict: true,
+      skipLibCheck: true,
+      types: ["node"], // sql has an instance for Buffer
+    },
+    [file],
+    {
+      readFile: (f: string) => (f === file ? text : ts.sys.readFile(f)),
+      fileExists: (f: string) => f === file || ts.sys.fileExists(f),
+    }
+  ).transform(file);
+  return {
+    errors: [...new Set(diagnostics.map((d) => d.message))],
+    found: Object.fromEntries(
+      constants.map(({ name }, i) => [name, new RegExp(`got${i} = (\\w+);`).exec(code)?.[1]])
+    ),
+  };
+}
+
+describe("the instances that typesugar's packages declare", () => {
+  let all: Found[];
+  let ours: Found[];
+  beforeAll(() => {
+    all = instanceConstants();
+    ours = all.filter(
+      ({ id, declared }) => !id.startsWith(`${PROBE}#`) && !Object.hasOwn(NOT_TYPECLASSES, declared)
+    );
+  }, 120_000);
+
+  it("have an @impl tag, or a reason to have none", () => {
+    const missing = ours
+      .filter(({ id, tagged }) => !tagged && !(id in PASSED_ONLY))
+      .map(({ id, typeclass, argument }) => `${id}: ${typeclass}<${argument}>`);
+    expect(missing, HOW).toEqual([]);
+  });
+
+  it("are untagged where PASSED_ONLY says so", () => {
+    const untagged = new Set(ours.filter(({ tagged }) => !tagged).map(({ id }) => id));
+    const stale = Object.keys(PASSED_ONLY).filter((id) => !untagged.has(id));
+    expect(stale, "Tagged by now, renamed or gone: take it out of PASSED_ONLY").toEqual([]);
+    const types = new Set(all.map(({ declared }) => declared));
+    expect(Object.keys(NOT_TYPECLASSES).filter((type) => !types.has(type))).toEqual([]);
+  });
+
+  it("are found by the engine's rule", () => {
+    const probed = all.filter(({ id }) => id.startsWith(`${PROBE}#`));
+    const names = (tagged: boolean) =>
+      probed.filter((f) => f.tagged === tagged).map(({ name }) => name);
+    expect(names(false)).toEqual(["renamed", "ofAnyInterface", "notExported", "prose"]);
+    expect(names(true)).toEqual(["tagged", "longTagged"]);
+  });
+
+  /** Two for one type, which `summon` refuses to choose from. The file imports the one it means by name. */
+  const TWO_FOR_ONE_TYPE: Record<string, string[]> = {
+    sql: [
+      "string: stringMeta, uuidMeta",
+      "number: intMeta, numberMeta",
+      "Date: dateMeta, dateOnlyMeta",
+    ],
+  };
+
+  it.each([
+    ["std", 71],
+    ["sql", 10],
+    ["effect", 6],
+  ])("are what summon gives for their type, from %s as it is built", (pkg, atLeast) => {
+    const tagged = ours.filter((f) => f.tagged && f.id.startsWith(`packages/${pkg}/src/`));
+    expect(tagged.length).toBeGreaterThanOrEqual(atLeast);
+    const { errors, found } = summoned(`@typesugar/${pkg}`, tagged);
+    const twice = TWO_FOR_ONE_TYPE[pkg] ?? [];
+    expect(errors).toEqual(
+      twice.map((two) => {
+        const [type, names] = two.split(": ");
+        return expect.stringContaining(`instance for '${type}': ${names} are all in scope`);
+      })
+    );
+    const ambiguous = twice.flatMap((two) => two.split(": ")[1].split(", "));
+    expect(found).toEqual(
+      Object.fromEntries(
+        tagged.map(({ name }) => [name, ambiguous.includes(name) ? undefined : name])
+      )
+    );
+  });
+});

@@ -184,9 +184,9 @@ infers the effect's type-constructor brand, then resolves an instance visible
 from the file: top-level `@impl` declarations in the file itself
 (exported or not), then the exports of every imported module (side-effect
 imports and re-exports included). An instance's declared type matches brand
-`B` under three spellings: `B` itself (`@impl FlatMap<Effect>`), the HKT-tag
-convention `BF` (`@impl FlatMap<OptionF>`), and the phantom-tag convention
-`_BTag` (std's `flatMapArray: FlatMap<_ArrayTag>` annotations). The std
+`B` under three spellings: `B` itself (`@impl FlatMap<Task>`), the HKT-tag
+convention `BF` (`@impl FlatMap<OptionF>`, `FlatMap<EffectF>`), and the phantom-tag convention
+`_BTag` (std's `/** @impl */ flatMapArray: FlatMap<_ArrayTag>`). The std
 builtin instances are re-exported by the `@typesugar/std/syntax/do` marker, so
 the label-activation import doubles as the instance provider;
 `@typesugar/effect/syntax/do` does the same for Effect. Optional `@do-methods`
