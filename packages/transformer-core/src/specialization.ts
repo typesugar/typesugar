@@ -2795,8 +2795,6 @@ export interface StatementTemps {
  */
 export function evaluatedFirstOnceIn(anchor: ts.Statement, node: ts.Node): boolean {
   if (isSyntheticNode(node)) return false;
-  // `p?.equals(mk())`: `mk()` isn't run when there is no `p`.
-  if (node.flags & ts.NodeFlags.OptionalChain) return false;
   let child: ts.Node = node;
   for (let parent = node.parent; parent; child = parent, parent = parent.parent) {
     if (ts.isParenthesizedExpression(parent)) continue;

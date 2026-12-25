@@ -11,7 +11,7 @@
  */
 
 import * as ts from "typescript";
-import { isShortCircuitUndefined } from "./checker-internals.js";
+import { withoutShortCircuit } from "./checker-internals.js";
 
 /** A step of a chain: a member read, or a call. */
 export type ChainLink =
@@ -73,20 +73,4 @@ export function questionOf(e: ts.Expression): ChainLink | undefined {
 export function linkedType(checker: ts.TypeChecker, link: ChainLink, type: ts.Type): ts.Type {
   if (link.questionDotToken) return checker.getNonNullableType(type);
   return link.flags & ts.NodeFlags.OptionalChain ? withoutShortCircuit(checker, type) : type;
-}
-
-function constituents(type: ts.Type): readonly ts.Type[] {
-  return type.isUnion() ? type.types : [type];
-}
-
-/** `type` without a short circuit's `undefined`; a real `null`/`undefined` stays. */
-function withoutShortCircuit(checker: ts.TypeChecker, type: ts.Type): ts.Type {
-  const parts = constituents(type);
-  if (!parts.some((t) => isShortCircuitUndefined(checker, t))) return type;
-  const real = parts.some(
-    (t) =>
-      t.flags & ts.TypeFlags.Null ||
-      (t.flags & ts.TypeFlags.Undefined && !isShortCircuitUndefined(checker, t))
-  );
-  return real ? type : checker.getNonNullableType(type);
 }

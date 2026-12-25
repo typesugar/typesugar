@@ -663,12 +663,9 @@ class MacroTransformer {
     for (let i = spine.length - 1; i >= 0; i--) {
       const level = spine[i];
       const right = ts.visitNode(level.right, visitor, ts.isExpression)!;
-      result = chainsOf(this.ctx).finishComparison(
-        level,
-        finishExponent(
-          this.ctx.factory,
-          this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
-        )
+      result = finishExponent(
+        this.ctx.factory,
+        this.ctx.factory.updateBinaryExpression(level, result, level.operatorToken, right)
       );
     }
     return result;
@@ -696,7 +693,7 @@ class MacroTransformer {
       // PEP-060 item 3 policy 2: the expanded-program check places an error
       // only in this output at `node` (origin-tags.ts).
       tagMacroOutput(transformed, node, invocationName(node));
-      return transformed;
+      return chainsOf(this.ctx).finishCall(node, transformed);
     }
 
     const visited = ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);

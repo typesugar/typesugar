@@ -585,7 +585,7 @@ nameOr(user, "nobody"); // "nobody"
 
 Where the test can't be written, the call is an error ([TS9233](../errors/TS9233.md)): a missing value that
 is the same as one that is there (an `Option<User> | null`, whose `None` is `null`), or a method called through
-parentheses around the chain.
+parentheses around the chain. typesugar knows the first from the types, so `strictNullChecks` has to be on.
 
 ## When to Use `extend()`
 

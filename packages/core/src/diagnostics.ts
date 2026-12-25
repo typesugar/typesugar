@@ -1555,8 +1555,13 @@ do something else without a word:
      boss?.map((u) => u.name);          // undefined, None or a name
 
    Use the other one of null and undefined for a missing value, or None alone.
-   The same goes for an Option<string | undefined> | undefined, and for
-   box?.value.k on a Box<User | null> | null.
+   Only None alone will do for an Option<string | undefined>, which can be
+   either one itself. A box?.value.k on a Box<User | null> | null is the same.
+
+   The types decide this. They don't say that a value can be missing or null
+   with strictNullChecks off, for an element past the end of an array (without
+   noUncheckedIndexedAccess), and in a function for any T, called with a T that
+   can be null or undefined. There is no error there.
 
 2. A method called through parentheses around the chain. They end the chain, and
    the method would lose its object:

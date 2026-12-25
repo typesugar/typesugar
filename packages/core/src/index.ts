@@ -220,6 +220,7 @@ export { getOrCreateWeak } from "./weak-cache.js";
 export {
   arrayTypeOf,
   booleanLiteralValue,
+  hasStrictNullChecks,
   hasUnknownKeys,
   isComputedReadonly,
   mappedTypeSource,

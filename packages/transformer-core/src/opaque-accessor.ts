@@ -228,11 +228,8 @@ export function tryEraseOpaqueAccessor(
     console.log(`[typesugar] Accessor erasure: ${entry.typeName}.${node.name.text} -> ${to}`);
   }
   if (erasure.needsTest) chainsOf(ctx).cutAt(node);
-  const isInTestedChain = chainsOf(ctx).isCut(questionOf(node));
   const read = (receiver: ts.Expression): ts.Expression =>
-    isInTestedChain
-      ? f.createPropertyAccessExpression(receiver, node.name)
-      : f.updatePropertyAccessExpression(node, receiver, node.name);
+    f.updatePropertyAccessExpression(node, receiver, node.name);
   // What a macro made of such code has its type outside it too:
   // `const z = match(l).case({ b }).then(b)`.
   const isUnsure = erasure.isNarrowed || generatedScopesOf(ctx).hidesVariable(ctx.typeChecker);

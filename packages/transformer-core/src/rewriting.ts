@@ -2249,22 +2249,13 @@ export function tryRewriteOpaqueMethodCall(
     );
     if (result) {
       const callee = node.expression;
-      const typeArguments = visitTypeArguments(node, visit);
-      const { factory: f } = ctx;
-      // In a chain, the test in front has the `?.`.
       const written = (): ts.Expression =>
-        node.flags & ts.NodeFlags.OptionalChain
-          ? f.createCallExpression(
-              f.createPropertyAccessExpression(visitedReceiver, callee.name),
-              typeArguments,
-              visitedArgs
-            )
-          : f.updateCallExpression(
-              node,
-              f.updatePropertyAccessExpression(callee, visitedReceiver, callee.name),
-              typeArguments,
-              visitedArgs
-            );
+        ctx.factory.updateCallExpression(
+          node,
+          ctx.factory.updatePropertyAccessExpression(callee, visitedReceiver, callee.name),
+          visitTypeArguments(node, visit),
+          visitedArgs
+        );
       return preserveSourceMap(
         eraseTo(ctx.factory, result, written, { isRead: true, isUnsure }),
         node

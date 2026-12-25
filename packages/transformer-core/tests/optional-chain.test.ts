@@ -11,9 +11,19 @@ import { describe, it, expect } from "vitest";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import * as ts from "typescript";
-import { defineExpressionMacro, filterDiagnostics, globalRegistry } from "@typesugar/core";
+import {
+  HygieneContext,
+  MacroContextImpl,
+  defineExpressionMacro,
+  filterDiagnostics,
+  globalRegistry,
+  globalResolutionScope,
+  registerTypeRewriteProvider,
+  scanImportsForScope,
+} from "@typesugar/core";
 import { registerAllDiagnosticSuppressionRules } from "@typesugar/macros";
 import { transformCode } from "../src/transform.js";
+import { MacroTransformer } from "../src/transformer.js";
 
 registerAllDiagnosticSuppressionRules();
 
@@ -195,7 +205,7 @@ const CASES: Record<string, string> = {
   "a missing plain link throws": `return (it as User | undefined)?.boss!.name.length;`,
   "?. of the call itself": `return it?.friend().label?.();`,
   "?. of the call alone": `return it && it.label?.();`,
-  "a call of a member that may be missing": `return it?.run?.(1)?.label();`,
+  "a call of a member that may be missing": `return [it?.run?.(1)?.label(), it?.run?.(2)?.friend().label()];`,
   "a member called with this": `
     const o = { mark: "o", get(this: { mark: string }, x: string) { return user(this.mark + x); } } as
       { mark: string; get?: (x: string) => User };
@@ -205,8 +215,22 @@ const CASES: Record<string, string> = {
     const o = it && { in: { mark: it.name, get(x: string) { return user(this.mark + x); } } as { mark: string; get?: (x: string) => User } };
     const make = () => say("make", o);
     return [o?.in.get?.("a").label(), make()?.in.get?.(say("arg", "b")).label()];`,
+  "a call of super": `
+    class A { t = "T"; get u() { return say("get", it); } m?(x: string): User; }
+    A.prototype.m = function (this: A, x: string) { return user(this.t + x); };
+    class B extends A { go() { return [super.u?.label(super.u?.name), super.m?.("q").label()]; } }
+    return new B().go();`,
+  "?. of a call that a method follows": `
+    if (it) it.name.length + it.friend?.()?.label().length;
+    return [it?.friend().friend?.().label(), it?.friend?.().chief?.()?.label()];`,
   "a call that could take a missing one": `return [it?.orAnyone(), it?.chief()?.orAnyone()];`,
   "an element": `const all = [it]; let i = 0; return [all[i++]?.label(), i, all[0]?.label(), all[5]?.label()];`,
+  "an element with an index that changes": `
+    const all = [it, undefined, user("Ed")]; const by: { [k: string]: { u?: User }[] } = { a: [{ u: it }] };
+    const seen: unknown[] = [];
+    for (let i = 0; i < 4; i++) seen.push(all[i]?.label());
+    for (const k in by) for (let x = 0; x < 1; x++) seen.push(by[k][x].u?.label(), by[k]?.[x]?.u?.label());
+    return seen;`,
   "an element after it": `return it?.label()[say("key", 0)];`,
   "in its own arguments": `return it?.label(it?.label(none?.label()));`,
   "in the arguments of another": `return none?.label(it?.friend().label());`,
@@ -224,10 +248,28 @@ const CASES: Record<string, string> = {
   negated: `return !it?.isNamed("Ann");`,
   "narrowed in the arguments": `return it?.label(it.name);`,
   "an arrow": `return [it, undefined].map((u) => u?.label());`,
+  "an arrow with a comment before its body": `
+    const f = (u: User | undefined) => // Its label.
+      say("f", u)?.label();
+    return [f(it), f(undefined)];`,
   "an arrow with a call before it": `const f = (u: User | undefined) => say("f", u); return [it, undefined].map((u) => f(u)?.label(f(u)?.label()));`,
   "a default parameter": `const f = (u = it, l = say("u", u)?.label()) => l; return [f(), f(user("Ed"))];`,
   "a class field": `class K { static s = say("s", it)?.label(); l = say("k", it)?.label(); } return [K.s, new K().l];`,
   "a loop": `const seen = []; for (let u = it; u; u = say("up", u)?.chief()) seen.push(u.name); return seen;`,
+  "an assignment that is tested": `
+    const queue = [it, user("Ed"), undefined, it]; const seen: unknown[] = []; let u: User | undefined;
+    while ((u = queue.shift())?.label()) seen.push(u.name);
+    return seen;`,
+  "a value with a ! and the end of a comma": `
+    const seen: unknown[] = [];
+    if (it!?.kind() === "admin") seen.push(it.name);
+    if ((say("a", 1), it)?.kind() === "guest") seen.push(it.name);
+    if (it!.boss!?.kind() === "guest") seen.push(it!.boss!.name);
+    return seen;`,
+  "a promise as a condition": `
+    const seen: unknown[] = [none?.later(1) ? "yes" : "no", (it?.later(2) && 1) || 2, !it?.friend().later(3)];
+    if (it?.later(4)) seen.push(it.name);
+    return seen;`,
   "a while condition": `let n = 0; let u = it; while (say("w", u)?.isNamed("Ann") && n++ < 2) u = u?.friend().boss; return n;`,
   "a switch": `switch (it?.label()) { case "Ann!": return 1; case undefined: return 2; default: return say("d", it)?.label(); }`,
   "a template and a spread": "return [`${it?.label()}`, ...(it?.label() ?? [])];",
@@ -307,6 +349,136 @@ describe("?. before an extension call is the ?. of JavaScript", () => {
     }
   });
 
+  /** As with ts-patch: the tree itself is emitted, and TypeScript writes `?.` for an older target. */
+  it.each(
+    Object.entries({
+      ...CASES,
+      "links with a ! further on": `return it?.friend().boss!.boss!.friend()!.label()!.length;`,
+    })
+  )("emitted for ES2019: %s", async (_name, body) => {
+    const target = ts.ScriptTarget.ES2019;
+    const options = { ...base, target, lib: ["lib.esnext.d.ts"], noEmit: false };
+    const program = programOf({ [MAIN]: EXTENSIONS + both(body) }, options);
+    let code = "";
+    const write: ts.WriteFileCallback = (_fn, text) => (code = text);
+    program.emit(program.getSourceFile(MAIN), write, undefined, false, {
+      before: [
+        (context) => (file) => {
+          const checker = program.getTypeChecker();
+          const hygiene = new HygieneContext();
+          const { factory } = context;
+          const ctx = new MacroContextImpl(program, checker, file, factory, context, hygiene);
+          scanImportsForScope(file, globalResolutionScope, program);
+          return new MacroTransformer(ctx, false).visit(file) as ts.SourceFile;
+        },
+      ],
+    });
+    expect(code).not.toContain("?.");
+    expect(await outOf(code)).toEqual(await outOf(METHODS + both(body)));
+  });
+
+  /** The type guards: `check` without `--strict` doesn't narrow by an extension's, with or without a `?.`. */
+  it.each(
+    Object.entries({
+      "a condition": `if (it?.isLed()) return it.boss.name; return none?.isLed() ? none.boss.name : 0;`,
+      "compared with true": `return it?.isLed() === true ? it.boss.name : 0;`,
+      "compared with false": `if (it?.isLed() !== true) return [it?.name]; return it.boss.name;`,
+      "after another link": `const o = it && { in: it }; return o?.in.isLed() ? o.in.boss.name : 0;`,
+      "an assertion": `it?.mustBeLed(); return it?.boss;`,
+    })
+  )("a type guard: %s", async (_name, body) => {
+    const led = `type Led = User & { boss: User };\n`;
+    const ordinary = `${METHODS.replace(
+      /\n}\nconst user/,
+      `
+  isLed(): this is Led { return say("isLed", !!this.boss); }
+  mustBeLed(): asserts this is Led { if (!this.boss) throw new RangeError(); }
+}
+const user`
+    )}${led}${both(body)}`;
+    const extended = `${EXTENSIONS}${led}/** @extension */
+function isLed(self: User): self is Led { return say("isLed", !!self.boss); }
+/** @extension */
+function mustBeLed(self: User): asserts self is Led { if (!self.boss) throw new RangeError(); }
+${both(body)}`;
+    expect(errorsOf(programOf({ [MAIN]: ordinary }, base), MAIN)).toEqual([]);
+    const { code, errors, strictErrors } = expand({ [MAIN]: extended });
+    expect(await outOf(code)).toEqual(await outOf(ordinary));
+    expect([errors, strictErrors]).toEqual([[], []]);
+  });
+
+  /** Extensions of types that no class can be. */
+  it.each(
+    Object.entries({
+      "a value that may be null": {
+        head: `/** @extension */ function orNobody(self: User | null): string { return say("orNobody", self ? self.name : "nobody"); }`,
+        body: `const o = it && { m: none }; return [o?.m.orNobody(), say("o", o)?.m.orNobody().length];`,
+        plain: `const o = it && { m: none }; return [o && orNobody(o.m), say("o", o) && orNobody(o!.m).length];`,
+        // As for `m.orNobody()` with no `?.`.
+        errorsLeft: ["TS18047 o?.m", `TS2531 say("o", o)?.m`],
+      },
+      "a value of any type": {
+        head: `/** @extension */ function shown(self: unknown): string { return say("shown", typeof self); }`,
+        body: `const x: unknown = it; const f = <T,>(t: T) => t?.shown(); return [f(it), f(0), say("x", it)?.shown()];`,
+        plain: `const f = <T,>(t: T) => t == null ? undefined : shown(t); return [f(it), f(0), say("x", it) && shown(it)];`,
+      },
+      "a generic one, on its own result": {
+        head: `/** @extension */ function firstOf<T>(self: readonly T[]): T | undefined { return say("first", self[0]); }`,
+        body: `const us = it ? [{ in: it }] : []; return [us.firstOf()?.in.label(), us.firstOf()?.in.boss?.label()];`,
+        plain: `const us = it ? [{ in: it }] : []; const a = firstOf(us), l = a && label(a.in); const b = firstOf(us)?.in.boss; return [l, b && label(b)];`,
+      },
+      "a member with a name that every value has": {
+        head: `interface Named { readonly name: string; constructor?: undefined }
+/** @extension */ function first(self: Named): string { return say("first", self.name[0]); }`,
+        body: `const n: Named | undefined = it && { name: it.name, constructor: undefined }; return n?.first() === "A" ? n.name : 0;`,
+        plain: `const n: Named | undefined = it && { name: it.name, constructor: undefined }; return n && first(n) === "A" ? n.name : 0;`,
+      },
+    })
+  )("%s", async (_name, { head, body, plain, ...known }) => {
+    const text = `${EXTENSIONS}${head}\n`;
+    const { code, ...left } = expand({ [MAIN]: text + both(body) });
+    expect(await outOf(code)).toEqual(await outOf(text + both(plain)));
+    expect(left).toMatchObject({ ...NO_ERRORS, ...known });
+  });
+
+  /** Where the ordinary method's program has an error, so has this one: one, and the same. */
+  it.each<[string, string, ts.CompilerOptions?]>([
+    ["a missing result", `export const f = (u?: User): string => u?.label();`],
+    ["a wrong argument", `export const f = (u?: User) => u?.friend().label(1);`],
+    ["a wrong member of the result", `export const f = (u?: User) => u?.label().nope;`],
+    ["a use of what may be missing", `export const f = (u?: User) => u?.label() + u.name;`],
+    ["a comparison that is never true", `export const f = (u?: User) => u?.kind() === "nope";`],
+    ["an unawaited promise", `export const f = (u: User) => { if (u.later(1)) return 1; };`],
+    [
+      "a missing object before it",
+      `export const f = (m: { u?: User }[]) => m[0].u?.label();`,
+      { noUncheckedIndexedAccess: true },
+    ],
+  ])("an error: %s", (_name, body, more) => {
+    const expected = errorsOf(programOf({ [MAIN]: METHODS + body }, { ...base, ...more }), MAIN);
+    expect(expected).toHaveLength(1);
+    const { strictErrors } = expand({ [MAIN]: EXTENSIONS + body }, more);
+    expect(strictErrors.map((e) => e.replace(/ .*/, ""))).toEqual([expected[0].replace(/ .*/, "")]);
+  });
+
+  it.each([true, false])("the declarations, with strict: %s", (strict) => {
+    const body = `export const kind = (u: User | undefined) => u?.kind();
+export const size = (us: User[]) => us[0]?.label().length;
+export const next = (u?: User) => u?.friend().chief()?.tools().next;
+export const both = (u: User) => [u?.kind(), u.boss?.isNamed("a")] as const;
+export const late = async (u?: User) => await u?.later(1);`;
+    const declarations = (text: string): string => {
+      const options = { ...base, strict, noEmit: false, declaration: true };
+      const program = programOf({ [MAIN]: text }, options);
+      let out = "";
+      const write: ts.WriteFileCallback = (_fn, content) => (out = content);
+      program.emit(program.getSourceFile(MAIN), write, undefined, true);
+      return out.slice(out.indexOf("export declare const kind"));
+    };
+    const { checked } = expand({ [MAIN]: EXTENSIONS + body }, { strict });
+    expect(declarations(checked)).toBe(declarations(METHODS + body));
+  });
+
   it("whatever the call becomes: a member of an object, of a namespace, a typeclass's method", async () => {
     const library = `export interface User { readonly name: string }
 export const log: string[] = [];
@@ -326,14 +498,18 @@ import { UserOps } from "./users.js";
 import * as Users from "./users.js";
 /** @derive(Eq) */
 export interface P { readonly n: number }
-const run = (u?: User, p?: P) => [u?.label(mark()), u?.label("?").shout(), u?.name.shout(), p?.equals({ n: Number(mark() === "!") })];
+/** @extension */
+function same<A>(self: A, other: () => A, E: Eq<A>): boolean { return E.equals(self, other()); }
+const run = (u?: User, p?: P) => [
+  u?.label(mark()), u?.label("?").shout(), u?.name.shout(), p?.equals({ n: Number(mark() === "!") }), p?.same(() => ({ n: mark().length }), P.Eq),
+];
 export const out = [run({ name: "ann" }, { n: 2 }), log.splice(0), run(), log.splice(0)];
 `,
     });
     expect(await outOf(code, { "./users.js": library })).toEqual([
-      ["ann!", "ANN?", "ANN", false],
-      ["mark", "label", "label", "mark"],
-      [undefined, undefined, undefined, undefined],
+      ["ann!", "ANN?", "ANN", false, false],
+      ["mark", "label", "label", "mark", "mark"],
+      [undefined, undefined, undefined, undefined, undefined],
       [],
     ]);
     expect(left).toMatchObject(NO_ERRORS);
@@ -360,6 +536,11 @@ export class Box<A> {
   size(): number { return String(this.value).length; }
 }
 export const box = <A,>(a: A): Box<A> => new Box(a);
+export class Held<A> {
+  constructor(private readonly it: A | null) {}
+  get(other: A): A { return this.it === null ? other : this.it; }
+}
+export const held = <A,>(a: A | null): Held<A> => new Held(a);
 `;
 
 /** The same, where `Nothing` is `null` and a box is what is in it. */
@@ -381,9 +562,14 @@ export const Nothing: Maybe<never> = null as any;
 export interface Box<A> { readonly value: A; size(): number; }
 export function size<A>(b: Box<A>): number { return String(b).length; }
 export const box = <A,>(a: A): Box<A> => a as any;
+type Nullable<A> = A | null;
+/** @opaque Nullable<A> */
+export interface Held<A> { get(other: A): A }
+export function get<A>(h: Held<A>, other: A): A { const v: any = h; return v === null ? other : v; }
+export const held = <A,>(a: A | null): Held<A> => a as any;
 `;
 
-const MAYBE_USE = `import { type Maybe, type Box, Just, Nothing, box } from "./maybe.js";
+const MAYBE_USE = `import { type Maybe, type Box, type Held, Just, Nothing, box, held } from "./maybe.js";
 const log: string[] = [];
 const say = <T,>(what: string, value: T): T => { log.push(what); return value; };
 interface P { readonly n: number; readonly in?: P; twice?(): number }
@@ -424,6 +610,9 @@ const ERASED_CASES: Record<string, string> = {
   "a value and a method of its own": `return [b?.value.twice?.(), b?.value.in?.twice?.(), say("b", b)?.value.twice?.()];`,
   "a value that may be null": `return [c?.value?.n, c?.value === null ? 1 : 2];`,
   "a value told null": `return c?.value!.n;`,
+  "a type whose tag names another": `
+    const h = it === undefined ? undefined : held<number>(it.has(() => true) ? 1 : null);
+    return [h?.get(say("arg", 9)), say("h", h)?.get(8)];`,
   "an arrow run again in its own chain": `
     const f = (m: Maybe<P> | undefined): number | undefined => say("f", m)?.filter((p) => !p.in || f(Just(p.in)) === 5).or({ n: 9 }).n;
     return f(it);`,
@@ -433,14 +622,37 @@ const ERASED_CASES: Record<string, string> = {
     return g(it);`,
 };
 
+/** Has `Maybe`'s methods inlined until what it returns is called. */
+function inlineMaybe(): () => void {
+  return registerTypeRewriteProvider({
+    name: "test: Maybe, inlined",
+    derive: (declaration) =>
+      declaration.getSourceFile().fileName === MAYBE && declaration.name.text === "Maybe"
+        ? {
+            typeName: "Maybe",
+            underlyingTypeText: "A | null",
+            sourceModule: "./maybe.js",
+            declarationFile: MAYBE,
+            methods: new Map(["map", "filter", "or", "has"].map((name) => [name, name])),
+            methodInlines: new Map([
+              ["map", { kind: "null-check-apply" }],
+              ["filter", { kind: "null-check-predicate" }],
+              ["or", { kind: "null-coalesce-value" }],
+            ]),
+            transparent: true,
+          }
+        : undefined,
+  });
+}
+
 /** `body` with the class and with the erased type, both run and checked. */
-async function erasedAgainstClass(body: string) {
+async function erasedAgainstClass(body: string, more: ts.CompilerOptions = {}) {
   const use = MAYBE_USE + body;
   const ordinary = { [MAYBE]: MAYBE_CLASS, [MAIN]: use };
   const erased = { [MAYBE]: MAYBE_ERASED, [MAIN]: use };
   expect(errorsOf(programOf(ordinary, base), MAIN)).toEqual([]);
   const expected = await outOf(use, { "./maybe.js": MAYBE_CLASS });
-  const { code, errorsLeft, errors, strictErrors } = expand(erased);
+  const { code, errorsLeft, errors, strictErrors } = expand(erased, more);
   const actual = await outOf(code, { "./maybe.js": MAYBE_ERASED });
   return { expected, actual, code, left: { errorsLeft, errors, strictErrors } };
 }
@@ -450,6 +662,61 @@ describe("?. before a member of an @opaque type is the ?. of JavaScript", () => 
     const { expected, actual, left } = await erasedAgainstClass(erasedBoth(body));
     expect(actual).toEqual(expected);
     expect(left).toEqual(NO_ERRORS);
+  });
+
+  /** As the playground has them: `m != null ? f(m) : null` for `m.map(f)`. */
+  it.each(Object.entries(ERASED_CASES))(
+    "with methods that are inlined: %s",
+    async (_name, body) => {
+      const called = await erasedAgainstClass(erasedBoth(body));
+      const stop = inlineMaybe();
+      try {
+        const { expected, actual, code, left } = await erasedAgainstClass(erasedBoth(body));
+        expect(actual).toEqual(expected);
+        expect(left).toEqual(NO_ERRORS);
+        if (/\.(map|filter|or)\(/.test(body)) expect(code).not.toBe(called.code);
+      } finally {
+        stop();
+      }
+    }
+  );
+
+  it("without strictNullChecks, where the types don't say what is null", async () => {
+    for (const name of ["two methods", "a type whose tag names another"]) {
+      const body = erasedBoth(ERASED_CASES[name]);
+      const { expected, actual, left } = await erasedAgainstClass(body, { strict: false });
+      expect(actual).toEqual(expected);
+      expect(left).toEqual(NO_ERRORS);
+    }
+  });
+
+  it("and of an @adt type, where a variant is null", async () => {
+    const shapes = `import "typesugar";
+export interface Circle { readonly radius: number }
+export interface Square { readonly side: number }
+export interface Empty {}
+/** @adt { Empty: null } */
+export type Shape = Circle | Square | Empty;
+export function area(s: Shape): number {
+  return s === null ? 0 : "side" in s ? s.side ** 2 : 3 * (s as Circle).radius ** 2;
+}
+export function same(s: Shape): Shape { return s; }
+export const empty: Shape = null as any;
+`;
+    const use = `import { type Shape, empty } from "./shapes.js";
+/** @extension */
+import { area, same } from "./shapes.js";
+const areas = (s: Shape | undefined, t: Shape | string | undefined) =>
+  [s?.area(), s?.same().area(), typeof t === "string" ? t : t?.area()];
+export const out = [areas({ side: 2 }, { radius: 1 }), areas(empty, empty), areas(undefined, undefined)];
+`;
+    const { code, ...left } = expand({ [path.join(DIR, "shapes.ts")]: shapes, [MAIN]: use });
+    expect(await outOf(code, { "./shapes.js": shapes })).toEqual([
+      [4, 4, 3],
+      [0, 0, 0],
+      [undefined, undefined, undefined],
+    ]);
+    expect(left).toMatchObject(NO_ERRORS);
   });
 });
 
@@ -472,6 +739,12 @@ describe("a ?. that can't be kept is an error", () => {
       MISSING,
     ],
     [
+      "after a chain that can be cut short, for a value that is undefined",
+      `/** @extension */ function firstMaybe(self: P): Maybe<number | undefined> { return Just(self.n); }
+export const f = (p?: P) => p?.firstMaybe()?.or(1);`,
+      MISSING,
+    ],
+    [
       "a value that can be null",
       `export const f = (b: Box<P | null> | null) => b?.value;`,
       MISSING,
@@ -491,6 +764,23 @@ describe("a ?. that can't be kept is an error", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("[TS9233]");
     expect(errors[0]).toContain(why);
+  });
+
+  it("whose advice is one that works", () => {
+    const helpFor = (type: string): string | undefined => {
+      const files = {
+        [MAYBE]: MAYBE_ERASED,
+        [MAIN]: `${MAYBE_USE}export const f = (m: ${type}) => m?.or(1);`,
+      };
+      const program = programOf(files, base);
+      const { diagnostics } = transformCode(files[MAIN], { program, fileName: MAIN });
+      return diagnostics.find((d) => d.message.includes("[TS9233]"))?.message;
+    };
+    expect(helpFor("Maybe<number> | null")).toContain("use 'undefined' for a missing one");
+    expect(helpFor("Maybe<number> | undefined")).toBeUndefined();
+    expect(helpFor("Maybe<number | undefined> | undefined")).toContain(
+      "use the type's own empty value alone"
+    );
   });
 
   it("but not where null and undefined are taken as the same", () => {
@@ -577,6 +867,20 @@ export const out = [0, 1].map((i) => __testTwice(users[i]?.label(__testTwice(use
       [label, label],
       [undefined, undefined],
     ]);
+  });
+
+  it("isn't written in the copy of a function for an instance: that calls the function", async () => {
+    const { code, errors, strictErrors } = expand({
+      [MAIN]: `import type { Eq } from "@typesugar/std";
+${EXTENSIONS}const eqNumber: Eq<number> = { equals: (a, b) => a === b, notEquals: (a, b) => a !== b };
+function labelOf<A>(a: A, b: A, o: { readonly in: User } | undefined, E: Eq<A>): string | undefined {
+  return E.equals(a, b) ? o?.in.label() : "other";
+}
+export const out = [labelOf(1, 1, { in: user("Ann") }, eqNumber), labelOf(1, 1, undefined, eqNumber), labelOf(1, 2, undefined, eqNumber)];`,
+    });
+    expect([errors, strictErrors]).toEqual([[], []]);
+    expect(code).toContain("labelOf(1, 1, undefined, eqNumber)");
+    expect(await outOf(code)).toEqual(["Ann!", undefined, "other"]);
   });
 
   it("leaves a chain without a rewritten call as it is", () => {
