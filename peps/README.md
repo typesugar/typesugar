@@ -82,4 +82,4 @@ _Implemented_ / _Complete_ / _Done_ (shipped) · _Superseded_ / _Withdrawn_
 | [072](PEP-072-macros-on-typescript-7.md)                | Macros on TypeScript 7.1's Type Checker                       | Accepted (D1–D3); Waves 1 and 2 built                                        |
 | [073](PEP-073-generic-instances.md)                     | Generic Instances                                             | Draft (all eight questions decided)                                          |
 | [074](PEP-074-copying-generic-functions.md)             | What typesugar Copies When It Specializes a Call              | Accepted; not built yet                                                      |
-| [075](PEP-075-one-cache.md)                             | One Cache, and One Record of What a Result Depends On         | Accepted; not built yet                                                      |
+| [075](PEP-075-one-cache.md)                             | One Cache, and One Record of What a Result Depends On         | Accepted; Wave 1 built (#321)                                                |
