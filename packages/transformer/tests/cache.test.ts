@@ -150,31 +150,6 @@ describe("TransformCache", () => {
     cache = new TransformCache({ maxSize: 5 });
   });
 
-  describe("preprocessed cache", () => {
-    it("stores and retrieves preprocessed entries", () => {
-      cache.setPreprocessed("test.ts", {
-        code: "const x = 1;",
-        map: null,
-        contentHash: "hash123",
-      });
-
-      const entry = cache.getPreprocessed("test.ts");
-      expect(entry).toBeDefined();
-      expect(entry?.code).toBe("const x = 1;");
-    });
-
-    it("validates by content hash", () => {
-      cache.setPreprocessed("test.ts", {
-        code: "const x = 1;",
-        map: null,
-        contentHash: "hash123",
-      });
-
-      expect(cache.isPreprocessedValid("test.ts", "hash123")).toBe(true);
-      expect(cache.isPreprocessedValid("test.ts", "different")).toBe(false);
-    });
-  });
-
   describe("transformed cache", () => {
     it("stores and retrieves transformed entries", () => {
       const result = makeResult("transformed code");
@@ -348,11 +323,6 @@ describe("TransformCache", () => {
 
   describe("cache stats", () => {
     it("reports cache statistics", () => {
-      cache.setPreprocessed("a.ts", {
-        code: "code",
-        map: null,
-        contentHash: "hash",
-      });
       cache.setTransformed("b.ts", {
         result: makeResult(),
         contentHash: "hash",
@@ -363,21 +333,13 @@ describe("TransformCache", () => {
 
       const stats = cache.getStats();
 
-      expect(stats.preprocessedCount).toBe(1);
       expect(stats.transformedCount).toBe(1);
-      // accessOrderLength tracks preprocessed entries separately from transformed
-      // so it should reflect transformed count
       expect(stats.accessOrderLength).toBeGreaterThanOrEqual(1);
     });
   });
 
   describe("clear", () => {
     it("clears all caches", () => {
-      cache.setPreprocessed("a.ts", {
-        code: "code",
-        map: null,
-        contentHash: "hash",
-      });
       cache.setTransformed("b.ts", {
         result: makeResult(),
         contentHash: "hash",
@@ -388,7 +350,6 @@ describe("TransformCache", () => {
 
       cache.clear();
 
-      expect(cache.getPreprocessed("a.ts")).toBeUndefined();
       expect(cache.getTransformed("b.ts")).toBeUndefined();
     });
   });

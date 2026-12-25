@@ -97,7 +97,6 @@ const config: MacroTransformerConfig = {
   trackExpansions: true,
 
   // Disk cache for macro expansions (false disables it)
-  cacheDir: false,
 };
 
 console.log("Transformer config:", config);

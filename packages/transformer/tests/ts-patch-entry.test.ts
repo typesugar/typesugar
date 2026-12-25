@@ -136,7 +136,7 @@ export const m = max(1, 2, ordNumber);
 
   it("TransformerState collects macro diagnostics across emits (watch mode)", () => {
     const program = ts.createProgram([mainPath], options);
-    const state = new TransformerState({ cacheDir: false });
+    const state = new TransformerState();
     const factory = macroTransformerFactory(program, {}, state);
     program.emit(undefined, () => {}, undefined, false, { before: [factory] });
 

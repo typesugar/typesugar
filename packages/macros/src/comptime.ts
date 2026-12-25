@@ -696,7 +696,6 @@ export const comptimeMacro = defineExpressionMacro({
   name: "comptime",
   module: "typesugar",
   description: "Evaluate an expression at compile time",
-  cacheable: false, // Can read files/env, results depend on execution context
 
   expand(
     ctx: MacroContext,

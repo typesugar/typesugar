@@ -14,61 +14,20 @@ All paths share core infrastructure for caching and transformation.
 
 ## Caching Architecture
 
-### Four-Layer Cache Hierarchy
+A file's expansion is kept in two places. Both compare the file's text and everything it
+depends on before they use a result again.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│ L1: In-Memory Preprocessor Cache                                │
-│     • Caches preprocessed code (HKT F<A> rewriting)             │
-│     • Key: file content hash                                    │
-│     • Invalidates on file content change                        │
-└─────────────────────────────────────────────────────────────────┘
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ L2: In-Memory Transform Cache                                   │
-│     • Caches full transform results with source maps            │
-│     • Key: file content hash + dependency hashes                │
-│     • Invalidates on file OR dependency change, and when an     │
-│       import leads to another file                              │
-└─────────────────────────────────────────────────────────────────┘
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ L3: Disk Transform Cache (.typesugar-cache/transforms/)         │
-│     • Content-addressable storage for transform results         │
-│     • Persists across process restarts                          │
-│     • Key: SHA256(file + deps + version)                        │
-│     • Manifest file for fast startup                            │
-└─────────────────────────────────────────────────────────────────┘
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│ L4: Macro Expansion Cache (.typesugar-cache/expansions-<key>/)  │
-│     • Caches the result of an expression macro that is          │
-│       registered with `cacheable: true`. None of typesugar's    │
-│       own macros is                                             │
-│     • Key: SHA256(macro name + file path + text of the call)    │
-│     • Reused across builds                                      │
-└─────────────────────────────────────────────────────────────────┘
-```
+| Cache                                   | Lasts        | Used by                                             |
+| --------------------------------------- | ------------ | --------------------------------------------------- |
+| In memory                               | One process  | The bundler plugins and the pipeline API            |
+| On disk, `.typesugar-cache/transforms/` | Between runs | The same, with `diskCache`; `typesugar run --cache` |
 
-### Cache Hit Flow
+A result is out of date when
 
-```
-File Changed? ──No──> L1 Hit? ──Yes──> L2 Hit? ──Yes──> Return cached
-     │                  │                │
-     │                  │                No
-     │                  │                ▼
-     │                  │         Check L3 Disk Cache
-     │                  │                │
-     │                  No               │
-     │                  ▼                │
-     │            Preprocess ◄───────────┘
-     │                  │
-     Yes                ▼
-     └───────────> Transform
-                       │
-                       ▼
-                  Update L1, L2, L3, L4 Caches
-```
+- the file changed;
+- a file it depends on changed;
+- one of its imports leads to another file;
+- on disk only: typesugar's version, the compiler options or the configuration differ.
 
 ### Content Hashing
 
@@ -90,7 +49,7 @@ The fallback DJB2 hash is automatically used if xxhash isn't initialized.
 
 ### Enabling Disk Cache
 
-The disk cache (L3) saves work where files are transformed one at a time: in the bundler plugins, the
+The disk cache saves work where files are transformed one at a time: in the bundler plugins, the
 pipeline API and `typesugar run`. `typesugar build`, `check` and `watch` don't use it. They
 type-check the whole program, and that takes most of their time, whether the macros' output is on
 disk or not. Use `typesugar watch` while you work, and Turborepo or Nx to skip the packages that
@@ -140,11 +99,9 @@ const pipeline = new TransformationPipeline(compilerOptions, fileNames, {
 
 ```
 .typesugar-cache/
-├── transforms/
-│   ├── manifest.json          # File → cache key mapping
-│   └── <hash>.json            # Transform result entries
-└── expansions-<key>/          # One per typesugar version and configuration
-    └── expansions.json        # Results of macros registered with `cacheable: true`
+└── transforms/
+    ├── manifest.json          # File → cache key mapping
+    └── <hash>.json            # Transform result entries
 ```
 
 ### Gitignore Configuration
@@ -191,7 +148,6 @@ const factory = macroTransformerFactory(program, { verbose }, state);
 Components preserved across rebuilds:
 
 - `HygieneContext` — identifier conflict tracking
-- `MacroExpansionCache` — macro expansion results
 - `loadedPrograms` — programs with loaded macro packages
 
 ## Checking the Expanded Program

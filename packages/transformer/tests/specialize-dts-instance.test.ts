@@ -16,7 +16,7 @@ const SORT = `function sortWith<T>(items: T[], ord: Ord<T> = implicit()): T[] {
 `;
 
 function expand(code: string) {
-  const r = transformCode(code, { fileName, transformerConfig: { cacheDir: false } });
+  const r = transformCode(code, { fileName });
   return {
     code: r.code,
     warnings: r.diagnostics.filter((d) => d.severity === "warning").map((d) => d.message),

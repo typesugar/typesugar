@@ -94,7 +94,6 @@ import {
   type ResolvedInstance,
 } from "./instance-resolver.js";
 import {
-  hasOwnInstances,
   inField,
   inPlaceOnly,
   isAmbiguousField,
@@ -392,12 +391,7 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  * - `mirrorTypes`: the field and variant types behind each Generic mirror.
  * - `scopeDependence`: incremented whenever a derivation's code depends on the
  *   requesting file's SCOPE (an instance resolved from scope or an import
- *   injected). Scope-dependent output is never written to the disk cache,
- *   whose key is structural only.
- * - `structureDependence`: incremented when the output depends on more than
- *   the top-level field type text in the disk-cache key (a nested type's
- *   structure, an alias's target). Such output is not written to the disk
- *   cache.
+ *   injected). Scope-dependent output is not cached.
  * - `lambdaDepth`: nesting depth of generated element lambdas, for fresh
  *   index names.
  * - `passedOver`: for the error of the derivation in progress, why it didn't
@@ -411,7 +405,6 @@ const derivationStore = sharedAcrossBuilds("derivations@3", () => ({
   strategies: new Map<string, GenericDerivation>(),
   mirrorTypes: new WeakMap<GenericMeta, MirrorTypes>(),
   scopeDependence: 0,
-  structureDependence: 0,
   lambdaDepth: 0,
   passedOver: [] as string[],
   lacking: undefined as ts.Type | undefined,
@@ -456,21 +449,7 @@ function registerBuiltinDerivation(name: string, strategy: GenericDerivation): v
   const key = strategyKey(STD_MODULE, name);
   if (genericDerivations.has(key)) return;
   genericDerivations.set(key, strategy);
-  ownBuiltins.add(strategy);
 }
-
-/**
- * The built-in strategies THIS copy registered. Only their output goes
- * through the disk cache: its key names the typeclass and the type, not the
- * strategy, so output from a strategy a package registered (or another
- * version's built-in) would outlive an upgrade or removal of that package.
- * Per copy on purpose (review of #124). The cost: only the copy that loaded
- * first owns the built-ins, so when the OTHER copy derives (a `./macros`
- * entry calling into derivation through the CJS build, or a host that
- * require()s this package before the ESM transformer imports it) its
- * derivations skip the disk cache. Speed only; the output is the same.
- */
-const ownBuiltins = new WeakSet<GenericDerivation>();
 
 /**
  * The Generic derivation strategy for a typeclass: by its declaration's
@@ -512,13 +491,6 @@ export function hasGenericDerivation(typeclass: TypeclassRef | TypeclassKey): bo
 // live same-pass `getSynthesized` side-table, so a `@derive(Eq)` companion
 // generated earlier in the same pass is visible to a later derivation.
 // ============================================================================
-
-/**
- * Salt for the L2 disk-cache key: bump whenever a built-in strategy's output
- * shape changes, so persisted derivations from an older version (e.g. an
- * `Ord` instance with only `compare`) are never served again.
- */
-const DERIVATION_OUTPUT_FORMAT = 9;
 
 interface DerivationCaches {
   /** Keyed by the type's symbol, or by the concrete type when one was given. */
@@ -623,10 +595,8 @@ function declKey(sym: ts.Symbol | undefined, typeName: string): string {
  * 2. Check all element types have the required instances
  * 3. Invoke the derivation strategy to generate the instance code
  *
- * Results are cached at two levels:
- * - L1: in-memory, per program, keyed by (requesting file, TC, declaration)
- * - L2: disk-backed `ctx.expansionCache` — structural fingerprint plus type
- *   name and declaring file; only scope-INDEPENDENT output is stored
+ * Results are kept in memory, per program, by requesting file, typeclass and
+ * declaration.
  *
  * @param ctx - The macro context
  * @param typeclass - The typeclass to derive, by identity when the caller resolved it ("Show" is a bare name)
@@ -1073,54 +1043,8 @@ function deriveViaGeneric(
 
   trace.push(genericMetaAttempt);
 
-  // L2: disk cache keyed by structure PLUS the type's name and declaring
-  // file (the generated code embeds the type name, e.g. `Point(...)`).
-  // Nor does the key say which instances are in scope for primitives and arrays.
-  const diskCache =
-    ownBuiltins.has(strategy) && !hasOwnInstances(ctx, typeclass) ? ctx.expansionCache : undefined;
-  const declFile = typeSymbol?.declarations?.[0]?.getSourceFile().fileName ?? "";
-  const diskKey = diskCache
-    ? diskCache.computeStructuralKey(
-        typeclassName,
-        JSON.stringify({
-          format: DERIVATION_OUTPUT_FORMAT,
-          typeName,
-          declFile,
-          kind: meta.kind,
-          fieldNames: meta.fieldNames,
-          fieldTypes: meta.fieldTypes,
-          // Optionality changes the output (Json's fromJson rejects a missing
-          // REQUIRED field), so it must be part of the key.
-          optional: mirrorTypes.get(meta)?.optional,
-          // Hash guards every field when types don't say what can be null.
-          nullsHidden: nullsHidden(ctx),
-          discriminant: meta.discriminant,
-          variants: meta.variants?.map((v, i) => ({
-            tag: v.tag,
-            typeName: v.typeName,
-            shape: types?.variantTypes && shapeText(ctx, types.variantTypes[i]),
-          })),
-          shape: types && shapeText(ctx, types.self),
-        })
-      )
-    : undefined;
-  if (diskCache && diskKey) {
-    const diskCached = diskCache.get(diskKey);
-    if (diskCached !== undefined) {
-      caches.derivation.set(memKey, diskCached);
-      trace.push({
-        step: "cache-lookup",
-        target: `${typeclassName}<${typeName}>`,
-        result: "found",
-        reason: "disk cache hit",
-      });
-      return { expression: parseDerivedExpression(ctx, diskCached), trace };
-    }
-  }
-
   // Generate the derivation code
   const before = deriveState.scopeDependence;
-  const beforeStructure = deriveState.structureDependence;
   const outerInstances = deriveState.instanceNames;
   const instances = (deriveState.instanceNames = new Map<string, ResolvedInstance>());
   let code: string | null;
@@ -1130,9 +1054,6 @@ function deriveViaGeneric(
     deriveState.instanceNames = outerInstances;
   }
   const dependsOnScope = deriveState.scopeDependence !== before;
-  // Output that depends on nested types' structure isn't determined by the
-  // disk-cache key (top-level field type TEXT): in memory only.
-  const dependsOnStructure = deriveState.structureDependence !== beforeStructure;
   if (!code) {
     trace.push({
       step: "code-generation",
@@ -1174,7 +1095,6 @@ function deriveViaGeneric(
   // reference without re-registering its import.
   if (!dependsOnScope) {
     caches.derivation.set(memKey, code);
-    if (diskCache && diskKey && !dependsOnStructure) diskCache.set(diskKey, code);
   }
 
   trace.push({
@@ -1368,19 +1288,6 @@ function functionProperties(ctx: MacroContext, type: ts.Type): DataProperty[] {
 function unlistedFunctions(ctx: MacroContext, meta: GenericMeta): DataProperty[] {
   const types = mirrorTypes.get(meta);
   return types ? functionProperties(ctx, types.self) : [];
-}
-
-/** Everything a type declares, as text for a cache key. */
-function shapeText(ctx: MacroContext, type: ts.Type): string {
-  const checker = ctx.typeChecker;
-  return JSON.stringify([
-    type
-      .getProperties()
-      .map((p) => [p.name, p.flags, checker.typeToString(checker.getTypeOfSymbol(p))]),
-    checker
-      .getIndexInfosOfType(type)
-      .map((i) => [checker.typeToString(i.keyType), checker.typeToString(i.type)]),
-  ]);
 }
 
 /** Why {@link extractMetaFromSymbol} gives nothing for a type. */
@@ -3517,7 +3424,6 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
           : `...(${acc} && { ${objKey(name)}: ${c} })`
       );
     });
-    if (parts.length > 1) deriveState.structureDependence++;
     return `({ clone: (a: ${typeName}): ${typeName} => ({ ${parts.join(", ")} }) })`;
   }
 
@@ -3552,13 +3458,9 @@ function deriveClone(ctx: MacroContext, typeName: string, meta: GenericMeta): st
     g.helpers.splice(g.helpers.indexOf(own), 1);
     member = own.fn;
   }
-  const code =
-    g.helpers.length > 0
-      ? `(() => { ${g.helpers.map((h) => `const ${h.name} = ${h.fn};`).join(" ")} return { clone: ${member} }; })()`
-      : `({ clone: ${member} })`;
-  if (code !== `({ clone: (a: ${typeName}): ${typeName} => ({ ...a }) })`)
-    deriveState.structureDependence++;
-  return code;
+  return g.helpers.length > 0
+    ? `(() => { ${g.helpers.map((h) => `const ${h.name} = ${h.fn};`).join(" ")} return { clone: ${member} }; })()`
+    : `({ clone: ${member} })`;
 }
 
 registerBuiltinDerivation("Clone", {
@@ -3779,10 +3681,6 @@ function jsonConverts(g: JsonGen, t: ts.Type): boolean {
       );
       isWhole = false;
       break;
-    }
-    // An output that depends on more than the text of the field's type isn't cached on disk.
-    if (next !== g.root && (next.aliasSymbol || !isPrimitiveLike(next))) {
-      deriveState.structureDependence++;
     }
     if (writesItself(ctx, next)) continue;
     const container = jsonContainer(ctx, next);
@@ -4948,8 +4846,6 @@ function showPlain(ctx: MacroContext, t: ts.Type, x: string): string | null {
     const fn = primitiveShowExpr(primitiveKindOf(base));
     shown = fn && `${fn}(${x})`;
   }
-  // The cache's key has the field's text, which doesn't say this.
-  deriveState.structureDependence++;
   return shown && nullable ? `(${x} == null ? String(${x}) : ${shown})` : shown;
 }
 
@@ -4992,8 +4888,6 @@ function hashExprOf(
       if (hash) return hash;
       // A literal, a brand or an enum: std's `Hash<string>` serves it too.
       const { base, nullable } = splitNullable(ctx, u);
-      // The cache's key has the field's text, which doesn't say this.
-      deriveState.structureDependence++;
       const kind = primitiveKindOf(base);
       // `Array.from` doesn't see that a brand of `string` is iterable.
       const inner = primitiveHashExpr(kind, kind === "string" ? `String(${x})` : x, false);

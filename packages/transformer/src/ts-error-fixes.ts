@@ -1,7 +1,7 @@
 /**
  * Fixes for errors TypeScript itself reports where the answer is typesugar's:
- * a typesugar name used without its import. Shared by `check --json`,
- * `typesugar fix` and the editor.
+ * a typesugar name used without its import, an option that typesugar no longer
+ * has. Shared by `check --json`, `typesugar fix` and the editor.
  *
  * Works on the text as written (`sourceFile`, parsed with parent pointers):
  * which name the error is about is read from the node at its position, never
@@ -9,7 +9,12 @@
  */
 
 import * as ts from "typescript";
-import { addImportFixes, topLevelNames, type DiagnosticFix } from "@typesugar/core";
+import {
+  addImportFixes,
+  packageNameOfFile,
+  topLevelNames,
+  type DiagnosticFix,
+} from "@typesugar/core";
 import { hasGenericDerivation, resolveTypeclassNameAt } from "@typesugar/macros";
 
 /** "Cannot find name 'x'", and the same with a spelling suggestion. */
@@ -19,10 +24,21 @@ const CANNOT_FIND_NAME_DID_YOU_MEAN = 2552;
 /** "'X' only refers to a type, but is being used as a value here." */
 const TYPE_USED_AS_VALUE = 2693;
 
+// remove-in 0.7.0: REMOVED_OPTIONS, and removedOptionFix with its test and row in cli.md
+/** "Object literal may only specify known properties, and 'x' does not exist in type 'T'." */
+const UNKNOWN_PROPERTY = 2353;
+
+/** Options that did nothing and are gone, with the package whose types had them. */
+const REMOVED_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ["cacheable", "@typesugar/core"],
+  ["cacheDir", "@typesugar/transformer"],
+]);
+
 /** The TypeScript error codes {@link tsErrorFixes} knows. */
 export const FIXABLE_TS_CODES: ReadonlySet<number> = new Set([
   CANNOT_FIND_NAME,
   CANNOT_FIND_NAME_DID_YOU_MEAN,
+  UNKNOWN_PROPERTY,
 ]);
 
 /** Parse a file as written for {@link tsErrorFixes}, which needs parent pointers. */
@@ -39,6 +55,7 @@ export function tsErrorFixes(
 ): DiagnosticFix[] {
   const node = nodeStartingAt(sourceFile, start);
   if (!node) return [];
+  if (code === UNKNOWN_PROPERTY) return removedOptionFix(sourceFile, node, program);
   return code === CANNOT_FIND_NAME || code === CANNOT_FIND_NAME_DID_YOU_MEAN
     ? missingImportFixes(sourceFile, node, program)
     : [];
@@ -88,6 +105,72 @@ function nodeStartingAt(sourceFile: ts.SourceFile, pos: number): ts.Node | undef
   };
   visit(sourceFile);
   return found;
+}
+
+/** Delete an option of {@link REMOVED_OPTIONS}, with the comments that are only about it. */
+function removedOptionFix(
+  sourceFile: ts.SourceFile,
+  name: ts.Node,
+  program: ts.Program
+): DiagnosticFix[] {
+  const option = name.parent;
+  if (!ts.isIdentifier(name) || !ts.isPropertyAssignment(option) || option.name !== name) return [];
+  const owner = REMOVED_OPTIONS.get(name.text);
+  // Deleting `cacheable: log()` would delete the call.
+  if (!owner || !hasNoEffect(option.initializer)) return [];
+  // Whose option it is goes by where the other options of the type are declared.
+  const file = program.getSourceFile(sourceFile.fileName);
+  if (file?.text !== sourceFile.text) return [];
+  const literal = nodeStartingAt(file, option.getStart(sourceFile))?.parent.parent;
+  if (!literal || !ts.isObjectLiteralExpression(literal)) return [];
+  const known = program.getTypeChecker().getContextualType(literal)?.getProperties() ?? [];
+  const isTheirs = known.some((p) =>
+    p.declarations?.some((d) => packageNameOfFile(d.getSourceFile().fileName) === owner)
+  );
+  if (!isTheirs) return [];
+  return [
+    {
+      id: "remove-option",
+      description: `Remove \`${name.text}\`, which typesugar no longer has`,
+      preferred: true,
+      safe: true,
+      edits: [removeOptionEdit(sourceFile, option)],
+    },
+  ];
+}
+
+function hasNoEffect(value: ts.Expression): boolean {
+  return (
+    ts.isLiteralExpression(value) ||
+    value.kind === ts.SyntaxKind.TrueKeyword ||
+    value.kind === ts.SyntaxKind.FalseKeyword ||
+    ts.isIdentifier(value)
+  );
+}
+
+/** The whole lines of `option` when it has them to itself, else the option and one comma. */
+function removeOptionEdit(sourceFile: ts.SourceFile, option: ts.PropertyAssignment) {
+  const { text, fileName } = sourceFile;
+  const comma = /^\s*,/.exec(text.slice(option.end));
+  const end = option.end + (comma?.[0].length ?? 0);
+  const comments = ts.getLeadingCommentRanges(text, option.pos) ?? [];
+  const start = comments[0]?.pos ?? option.getStart(sourceFile);
+  const lineStart = text.lastIndexOf("\n", start - 1) + 1;
+  const trailing = ts.getTrailingCommentRanges(text, end) ?? [];
+  const restOfLine = /^[^\S\n]*(\r?\n|$)/.exec(text.slice(trailing.at(-1)?.end ?? end));
+  if (restOfLine && text.slice(lineStart, start).trim() === "") {
+    const lineEnd = (trailing.at(-1)?.end ?? end) + restOfLine[0].length;
+    return { file: fileName, start: lineStart, end: lineEnd, newText: "" };
+  }
+  const { properties } = option.parent;
+  const next = properties[properties.indexOf(option) + 1];
+  const previous = properties[properties.indexOf(option) - 1];
+  // `{ a, cacheDir: false }` loses the comma before it, `{ cacheDir: false, a }` the one after.
+  if (!next && previous) {
+    return { file: fileName, start: previous.end, end: comma ? end : option.end, newText: "" };
+  }
+  const until = next ? next.getStart(sourceFile) : end;
+  return { file: fileName, start: option.getStart(sourceFile), end: until, newText: "" };
 }
 
 function missingImportFixes(

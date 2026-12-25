@@ -77,13 +77,6 @@ interface MacroTransformerConfig {
 
   /** Enable expansion tracking for source maps and diagnostics */
   trackExpansions?: boolean;
-
-  /**
-   * Directory for the disk-backed macro expansion cache.
-   * Set to `false` to disable caching entirely.
-   * Defaults to `.typesugar-cache`.
-   */
-  cacheDir?: string | false;
 }
 ```
 
@@ -99,8 +92,7 @@ see [Publishing Macros](https://typesugar.org/writing-macros/publishing-macros#g
     "plugins": [
       {
         "transform": "@typesugar/transformer",
-        "verbose": true,
-        "cacheDir": ".typesugar-cache"
+        "verbose": true
       }
     ]
   }

@@ -577,16 +577,6 @@ export function usesOwn(
   );
 }
 
-/**
- * Is there anything in scope that {@link ownInstance} could use for some type?
- * If not, what a derive makes of these types depends on the types alone.
- */
-export function hasOwnInstances(ctx: MacroContext, tc: TypeclassRef): boolean {
-  return instancesInScope(ctx, tc).some(
-    (i) => isTagged(i) && isHandledInPlace(ctx, i.forType) && !fieldInstance(ctx, tc, i).isStd
-  );
-}
-
 /** Runs `ask` as if there were no instances that {@link ownInstance} could use. */
 export function inPlaceOnly<T>(ask: () => T): T {
   progress.inPlaceOnly++;
