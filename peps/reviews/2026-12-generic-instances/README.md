@@ -164,7 +164,7 @@ node untagged.mjs <repo> --list std=packages/std/src guides=docs
 | Turf, neverthrow, dinero and remeda forks (13 branches) |                         0 | neverthrow 4, dinero 1 on each branch that has any |                         0 |
 
 - **Left untagged**, because they are only passed: `stdFlatMapArray` and three others like it in std, `LogWriterMonoid` and `idApplicative` in fp, `numberMonoid` in `graph`. fp's six inside functions are what `getEq` and the like return.
-- **This count misses 44** that the engine's own scanner takes for instances (122, not 78), because their interfaces have no `@typeclass` and aren't in a `typeclasses` directory: 40 in `sql`, 30 of them not exported, and four in `effect`.
+- **This count misses 44** that the engine's own scanner takes for instances (122, not 78), because their interfaces have no `@typeclass` and aren't in a `typeclasses` directory: 40 in `sql`, 30 of them not exported, and four in `effect`. The 14 exported ones get the tag, which makes 85.
 - **std's 75** include 20 whose interface has no `@typeclass`: eight for `Bounded`, `Enum` and `Floating`, eight for `FlatMap` and four for `ParCombine`.
 - **The guides' three**: `docs/guides/typeclasses.md:275` gets the tag. `docs/guides/graph.md:151` and `:156` are passed.
 - **Long tags** (`--long` lists them; `agrees.mjs` compares each with the checker's type of the annotation, or of the value if there is none). The packages, examples and templates have 70. The guides have one that disagrees, on purpose: `docs/errors/TS9004.md:45`.

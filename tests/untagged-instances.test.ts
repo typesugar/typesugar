@@ -49,25 +49,6 @@ const PASSED_ONLY: Reasons = {
     .reduce((all, some) => ({ ...all, ...some })),
 };
 
-/**
- * Instances that are used by their annotation and have no tag yet: with one, a
- * call that passes them would warn (TS9602), as they are not typeclasses that
- * the engine knows. They need a tag before an annotation stops being enough
- * (PEP-073 Wave 1).
- */
-const NOT_TAGGED_YET: Reasons = {
-  ...each(
-    "packages/sql/src/meta.ts",
-    "stringMeta numberMeta intMeta bigintMeta booleanMeta dateMeta dateOnlyMeta uuidMeta jsonMeta bufferMeta",
-    "instances of LegacyMeta"
-  ),
-  ...each(
-    "packages/effect/src/instances.ts",
-    "chunkFunctor chunkFoldable effectOptionFunctor effectOptionMonad",
-    "instances of effect's own Functor, Foldable and Monad"
-  ),
-};
-
 /** Types of ours with one type argument that aren't typeclasses. */
 const NOT_TYPECLASSES: Reasons = {
   "packages/fp/src/data/list.ts#List": "data",
@@ -134,6 +115,10 @@ interface Found {
   /** The typeclass's declaration, as `<file>#<name>`. */
   declared: string;
   tagged: boolean;
+  /** The typeclass, and the argument if its package exports it, as `import type { … }` lines. */
+  imports: string[];
+  /** The typeclass's name in those: sql exports its older `Meta` as `LegacyMeta`. */
+  importedAs: string;
 }
 
 function instanceConstants(): Found[] {
@@ -168,6 +153,14 @@ function instanceConstants(): Found[] {
   const checker = program.getTypeChecker();
   const relative = (file: string) => path.relative(root, file).split(path.sep).join("/");
   const scanner = new InstanceScanner();
+  /** The name that the package `dir` exports `is` under. */
+  const exportedName = (dir: string, is: (symbol: ts.Symbol) => boolean): string | undefined => {
+    const index = program.getSourceFile(path.join(root, "packages", dir, "src/index.ts"));
+    const module = index && checker.getSymbolAtLocation(index);
+    return (module ? checker.getExportsOfModule(module) : []).find((e) =>
+      is(e.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(e) : e)
+    )?.name;
+  };
 
   return [...files, probe].flatMap((file) =>
     scanner
@@ -182,6 +175,9 @@ function instanceConstants(): Found[] {
         ) {
           return [];
         }
+        const [from, home] = [file, typeclassFile.fileName].map((f) => relative(f).split("/")[1]);
+        const importedAs = exportedName(home, (symbol) => symbol === typeclass) ?? typeclassName;
+        const ownArgument = exportedName(from, (symbol) => symbol.name === forTypeString);
         return {
           id: `${relative(file)}#${exportName}`,
           name: exportName,
@@ -191,25 +187,30 @@ function instanceConstants(): Found[] {
           tagged: ts
             .getJSDocTags(origin)
             .some((tag) => tag.tagName.text === "impl" && isJSDocTagAtLineStart(tag)),
+          importedAs,
+          imports: [
+            `import type { ${importedAs} } from "@typesugar/${home}";`,
+            ...(ownArgument ? [`import type { ${ownArgument} } from "@typesugar/${from}";`] : []),
+          ],
         };
       })
   );
 }
 
-/** What `summon` gives for each constant's type in a project that has std installed as it is built. */
-function summoned(constants: readonly Found[]): Record<string, string | undefined> {
-  // A do-notation instance's tag type isn't exported, so it is read off the constant.
-  const type = ({ name, typeclass, argument }: Found) =>
+/** What `summon` gives for each constant's type in a project that has `pkg` installed as it is built. */
+function summoned(pkg: string, constants: readonly Found[]) {
+  // The tag type of a do-notation instance isn't exported, so it is read off the constant.
+  const type = ({ name, importedAs, argument }: Found) =>
     argument.startsWith("_")
-      ? `${typeclass}<typeof import("@typesugar/std").${name} extends ${typeclass}<infer F> ? F : never>`
-      : `${typeclass}<${argument}>`;
-  const typeclasses = [...new Set(constants.map(({ typeclass }) => typeclass))];
+      ? `${importedAs}<typeof import("${pkg}").${name} extends ${importedAs}<infer F> ? F : never>`
+      : `${importedAs}<${argument}>`;
   const text = [
     `import { summon } from "typesugar";`,
-    `import type { ${typeclasses.join(", ")}, Range } from "@typesugar/std";`,
+    `import "${pkg}";`,
+    ...new Set(constants.flatMap(({ imports }) => imports)),
     ...constants.map((c, i) => `export const got${i} = summon<${type(c)}>();`),
   ].join("\n");
-  const file = path.join(root, "tests/__summon-std.ts");
+  const file = path.join(root, "tests/__summon.ts");
   const { code, diagnostics } = new TransformationPipeline(
     {
       target: ts.ScriptTarget.ESNext,
@@ -217,7 +218,7 @@ function summoned(constants: readonly Found[]): Record<string, string | undefine
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       strict: true,
       skipLibCheck: true,
-      types: [],
+      types: ["node"], // sql has an instance for Buffer
     },
     [file],
     {
@@ -225,10 +226,12 @@ function summoned(constants: readonly Found[]): Record<string, string | undefine
       fileExists: (f: string) => f === file || ts.sys.fileExists(f),
     }
   ).transform(file);
-  expect(diagnostics.map((d) => d.message)).toEqual([]);
-  return Object.fromEntries(
-    constants.map(({ name }, i) => [name, new RegExp(`got${i} = (.*);`).exec(code)?.[1]])
-  );
+  return {
+    errors: [...new Set(diagnostics.map((d) => d.message))],
+    found: Object.fromEntries(
+      constants.map(({ name }, i) => [name, new RegExp(`got${i} = (\\w+);`).exec(code)?.[1]])
+    ),
+  };
 }
 
 describe("the instances that typesugar's packages declare", () => {
@@ -243,16 +246,15 @@ describe("the instances that typesugar's packages declare", () => {
 
   it("have an @impl tag, or a reason to have none", () => {
     const missing = ours
-      .filter(({ id, tagged }) => !tagged && !(id in PASSED_ONLY) && !(id in NOT_TAGGED_YET))
+      .filter(({ id, tagged }) => !tagged && !(id in PASSED_ONLY))
       .map(({ id, typeclass, argument }) => `${id}: ${typeclass}<${argument}>`);
     expect(missing, HOW).toEqual([]);
   });
 
-  it("are untagged where a list says so", () => {
+  it("are untagged where PASSED_ONLY says so", () => {
     const untagged = new Set(ours.filter(({ tagged }) => !tagged).map(({ id }) => id));
-    const listed = Object.keys({ ...PASSED_ONLY, ...NOT_TAGGED_YET });
-    const stale = listed.filter((id) => !untagged.has(id));
-    expect(stale, "Tagged by now, renamed or gone: take it out of its list").toEqual([]);
+    const stale = Object.keys(PASSED_ONLY).filter((id) => !untagged.has(id));
+    expect(stale, "Tagged by now, renamed or gone: take it out of PASSED_ONLY").toEqual([]);
     const types = new Set(all.map(({ declared }) => declared));
     expect(Object.keys(NOT_TYPECLASSES).filter((type) => !types.has(type))).toEqual([]);
   });
@@ -265,9 +267,35 @@ describe("the instances that typesugar's packages declare", () => {
     expect(names(true)).toEqual(["tagged", "longTagged"]);
   });
 
-  it("are what summon gives for their type, from std as it is built", () => {
-    const std = ours.filter(({ id, tagged }) => tagged && id.startsWith("packages/std/src/"));
-    expect(std.length).toBeGreaterThan(70);
-    expect(summoned(std)).toEqual(Object.fromEntries(std.map(({ name }) => [name, name])));
+  /** Two for one type, which `summon` refuses to choose from. The file imports the one it means by name. */
+  const TWO_FOR_ONE_TYPE: Record<string, string[]> = {
+    sql: [
+      "string: stringMeta, uuidMeta",
+      "number: intMeta, numberMeta",
+      "Date: dateMeta, dateOnlyMeta",
+    ],
+  };
+
+  it.each([
+    ["std", 71],
+    ["sql", 10],
+    ["effect", 6],
+  ])("are what summon gives for their type, from %s as it is built", (pkg, atLeast) => {
+    const tagged = ours.filter((f) => f.tagged && f.id.startsWith(`packages/${pkg}/src/`));
+    expect(tagged.length).toBeGreaterThanOrEqual(atLeast);
+    const { errors, found } = summoned(`@typesugar/${pkg}`, tagged);
+    const twice = TWO_FOR_ONE_TYPE[pkg] ?? [];
+    expect(errors).toEqual(
+      twice.map((two) => {
+        const [type, names] = two.split(": ");
+        return expect.stringContaining(`instance for '${type}': ${names} are all in scope`);
+      })
+    );
+    const ambiguous = twice.flatMap((two) => two.split(": ")[1].split(", "));
+    expect(found).toEqual(
+      Object.fromEntries(
+        tagged.map(({ name }) => [name, ambiguous.includes(name) ? undefined : name])
+      )
+    );
   });
 });
