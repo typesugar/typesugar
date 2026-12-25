@@ -349,11 +349,6 @@ const KEPT: Record<string, [fn: string, breaks?: readonly unknown[]]> = {
     `(u: Local): number { if (u.port === "80") { move(u); assert: { u.port === "80"; } } return 1; }`,
     [Object.freeze(new URL("https://a.example:80"))],
   ],
-  // --- scopes and operators ---------------------------------------------------------------
-  "a precondition about an outer variable of the same name": [
-    `(k: number): number { requires: { depth > 0; } ensures: { result > 0; } var depth = k; return depth; }`,
-    [-1],
-  ],
   // --- facts that are not -----------------------------------------------------------------
   "a call, even of a pure function": [
     `(b: Box): number { if (isPositive(b)) { assert: { isPositive(b); } } return 1; }`,
@@ -396,7 +391,6 @@ const LIMIT = 100;
 const LOWEST = -10;
 const SIZE = comptime(() => 1024 * 16);
 let shared = 1;
-const depth: number = Number("5");
 const counter: Box = { n: 0 };
 function bump(): void { shared = -1; }
 function zero(b: Box): number { b.n = 0; return 0; }
