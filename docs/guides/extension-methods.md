@@ -470,9 +470,12 @@ If the next call in the chain then matches neither a member nor an extension (an
 extension that needs `number[]` after a call whose result is known only as an array), the
 transformer reports an error instead of leaving a call that would fail at run time.
 
-**A value keeps its own methods.** The value may be what the calls before it were given: the first
-receiver, one of its elements or properties, or an argument. When that has a method of the extension's
-name, the call stays as written, with a warning.
+**A value keeps its own methods.** After a `!`, a property, an element or an `await`, the value may be
+what the calls before it were given: the first receiver, one of its elements or properties, or an
+argument. When that has a method of the extension's name, the call stays as written, so the value's own
+method runs. There is a warning where typesugar can't tell which of them the value is, as the call fails
+at run time if it is one without the method. The same goes for a result that is declared as a type
+parameter: `items.firstOf()`, which returns `A | undefined`.
 
 ```typescript
 import { clone, first } from "remeda";
@@ -489,13 +492,26 @@ class Money {
 ```
 
 A field that isn't a function is no such method: `chart.omit(["id"]).values()` calls the extension,
-though `chart` has a field `values`. Nor is a method of a class, where the result is declared as
-`Omit` or `Pick`: that object has only the fields.
+though `chart` has a field `values`.
 
-typesugar doesn't work out which fields are left. When a field `keys` of `form` is a function,
-`form.omit(["keys"]).keys()` stays as written, warns, and fails at run time. Where the result type is a
-conditional type (remeda's `omit` and `pick`), the methods of a class count too. An annotation settles
-it: `const rest: Rest = form.omit(["keys"])`.
+**The result of an extension call itself goes by its declared type,** as it does for TypeScript. The
+extension runs, without a warning, on a value that has a method of that name at run time, when the
+declared type doesn't show the method:
+
+- `Omit<T, K>`, `Pick<T, K>` or another mapped or conditional type: `new Money(5).pick(["clone"]).clone()`
+  and `order.prop("price").clone()` with remeda's `prop` call the extension. After a `!` the call stays as
+  written and warns.
+- a wider type than the value has. A property, an element or an awaited promise of the result goes by its
+  declared type too: when `"a".toTeam().owner` is declared as `{ id: number }`,
+  `"a".toTeam().owner.label()` calls an extension `label` for that type, though the owner may have a
+  `label` of its own.
+- the type parameter of a function around the call: in `function f<T extends HasId>(v: T[])`,
+  `v.firstOf()!.label()` calls the extension.
+- another overload than the first one that fits, or a callback that returns an object with that method
+- a variable set from such a call and then given another kind of value (`st = { ...st, name }` keeps the
+  type)
+
+To call the value's own method, annotate it: `const copy: Money = money.pick(["amount", "clone"])`.
 
 **Where the type can't be told,** the call stays as written too, with a warning when an extension of
 that name is in scope. That is the case for:
@@ -511,11 +527,14 @@ There is no warning here for a name that a built-in type (an array, a string, a 
 a promise) has a method of, such as `map` or `values`: most likely, the value has it itself. Nor for a
 class field that is only set in the constructor, or for what a generator yields.
 
-**The result of an extension call itself,** with no `!`, property or `await` after it, is otherwise
-taken to be what the extension declares. A variable set from one keeps that type when it is given
-another value (`st = { ...st, name }`). Where the value is something else after all, the extension
-runs without a warning: another overload was called, a callback returned an object with a method of
-that name, or the variable holds another kind of value.
+Two more things keep a call as written:
+
+- An object with a field of the method's name, when the type of that field is made of type parameters
+  (`Record<"clone", T[K]>`) and what the call was given has a method or holds a function: the field may be
+  that function, so the call stays as written, with a warning.
+- A chain of more than a few hundred calls, which is too deep for the stack. The limit is about 150 calls
+  when many of them have a `!` or an index after them, or nest the type deeper. Near the limit the type
+  can't be told, which is a warning; beyond it there is an error.
 
 **Two extensions of one name** can both fit, and which one is meant can depend on the part of the type
 that isn't known: a `total(self: number[])` declared in the file and an imported

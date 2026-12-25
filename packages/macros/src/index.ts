@@ -322,7 +322,7 @@ export {
   type ExtensionImportEnv,
   type ImportedExtensionMatch,
 } from "./extension-imports.js";
-export type { KnownType } from "./call-result.js";
+export { isArray, isRead, type KnownType, type Value } from "./call-result.js";
 export {
   isMadeWithSugar,
   sugaredReceiverType,

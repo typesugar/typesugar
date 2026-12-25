@@ -40,7 +40,10 @@ import {
   isExtendFallbackCall,
   isMadeWithSugar,
   sugaredReceiverType,
+  isArray,
+  isRead,
   type KnownType,
+  type Value,
   type MethodCall,
   type RewrittenCall,
   type SugaredType,
@@ -433,7 +436,9 @@ export function tryRewriteExtensionMethod(
     return preserveSourceMap(visited, node);
   } catch (error) {
     ctx.reportError(node, `Extension method rewrite failed: ${error}`);
-    return undefined;
+    // Not undefined: the parts would be visited again, and in a chain that is too long for the stack
+    // that is twice as often for each call.
+    return node;
   }
 }
 
@@ -455,15 +460,17 @@ function warnOtherExtension(
   const count = rewrittenArgumentCount(node);
   const nameOf = (ext: StandaloneExtensionInfo): string =>
     ext.qualifier ? `${ext.qualifier}.${methodName}` : methodName;
+  // `any` would accept every one of them.
+  const isKnown = ({ type, isPart }: Value): boolean => !isPart && ctx.isTypeReliable(type);
   /** The one that a receiver of `type` is for, in the order of the rewrite: this file's own first. */
-  const extensionFor = ({
-    type,
-    parameters,
-  }: Pick<KnownType, "type" | "parameters">): StandaloneExtensionInfo | undefined => {
+  const extensionFor = ({ type, parameters }: Value): StandaloneExtensionInfo | undefined => {
     const standsFor: TypeArguments = {
       get(parameter) {
-        const known = parameters?.get(parameter);
-        return known && !known.isOpen ? known.couldBe.map((value) => value.type) : undefined;
+        const known = parameters?.values.get(parameter);
+        // Without `undefined`: `T & Tag` has none of it.
+        return known?.every(isKnown)
+          ? known.map(({ type }) => ctx.typeChecker.getNonNullableType(type))
+          : undefined;
       },
     };
     const env = { ...extensionImportEnv(ctx), standsFor };
@@ -476,13 +483,26 @@ function warnOtherExtension(
       imported.filter(({ ext }) => isImportExtensionInScopeAt(ctx.typeChecker, location, ext))
     ).match?.ext;
   };
-  const others = [
-    extensionFor(receiver),
-    // `any` would accept every one of them.
-    ...(receiver.couldBe ?? [])
-      .filter(({ type, isGuess }) => !isGuess && ctx.isTypeReliable(type))
-      .map(extensionFor),
-  ];
+  const { couldBe = [], isDirect } = receiver;
+  const others = [extensionFor(receiver), ...couldBe.filter(isKnown).map(extensionFor)];
+  // `Many<B>`, a class that is an array: the match looks no further than its name.
+  const { typeChecker: checker } = ctx;
+  const isKnownForm =
+    isArray(checker, receiver.type) ||
+    !receiver.parameters ||
+    !checker.getIndexTypeOfType(receiver.type, ts.IndexKind.Number);
+  const isAllRead = (receiver.couldBe ?? [receiver]).every((value) => isRead(checker, value));
+  if (!isDirect && !(isKnownForm && isAllRead)) {
+    // Nothing says that it is not for one of the others.
+    const env = extensionImportEnv(ctx);
+    const type = checker.getAnyType();
+    others.push(
+      ...[
+        ...findLocalExtensionMatches(env, location, methodName, type, count),
+        ...findImportedExtensionMatches(env, methodName, type, count),
+      ].map(({ ext }) => ext)
+    );
+  }
   const other = others.find((ext) => ext !== undefined && nameOf(ext) !== nameOf(chosen));
   if (!other) return;
   ctx.reportWarning(
@@ -523,7 +543,7 @@ export function reportUnrewrittenSugaredReceiverCall(
     return;
   }
   if (ctx.isTypeReliable(written)) return;
-  const { type, couldBe, isOpen, isDirect } = sugaredReceiverTypeOf(
+  const { type, couldBe, isDirect } = sugaredReceiverTypeOf(
     ctx,
     resolveExtensionFromImports,
     node as MethodCall
@@ -531,7 +551,7 @@ export function reportUnrewrittenSugaredReceiverCall(
   if (!type) return;
   let has = hasMethod(checker, type, methodName);
   // `users.firstOf()!`: the type is what the value is at least.
-  if (has === "no" && !isDirect && (isOpen || couldBe?.length)) has = "unknown";
+  if (has === "no" && !isDirect && couldBe) has = "unknown";
   if (has === "unknown") {
     warnUnknownReceiver(ctx, resolveExtensionFromImports, node, written, { unknown: receiver });
   }

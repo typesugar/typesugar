@@ -151,6 +151,11 @@ type First<T extends readonly unknown[]> = T extends readonly [infer F, ...unkno
 export function head<T extends readonly unknown[]>(self: T): First<T> { return self[0] as First<T>; }
 export function take<T extends readonly unknown[]>(self: T, n: number): T[number][] { return self.slice(0, n); }
 export function chunk<T extends readonly unknown[]>(self: T, n: number): T[number][][] { return [[...self]]; }
+/** Its elements are read in more than one way, as those of remeda's \`drop\`. */
+type Drop<T extends readonly unknown[], N extends number> = N extends 0 ? [First<T>, ...T[number][]] : T[number][];
+export function drop<T extends readonly unknown[], N extends number>(self: T, n: N): Drop<T, N> { return self.slice(n) as any; }
+export function partition<T>(self: readonly T[], f: (a: T) => boolean): [T[], T[]] { return [self.filter(f), []]; }
+export function sortBy<T extends readonly unknown[]>(self: T, f: (a: T[number]) => unknown): { -readonly [K in keyof T]: T[number] } { return [...self] as any; }
 export function same<A>(self: A): A[] { return [self]; }
 export function pair<A, B>(self: A, b: B): [A, B] { return [self, b]; }
 export function omit<T extends object, K extends keyof T>(self: T, keys: readonly K[]): Omit<T, K> {
@@ -170,6 +175,17 @@ export function valueOf_<T>(self: T): T extends { value: infer V } ? V : never {
 /** A class that only the type of the result names. */
 export function bought<T>(self: T): T extends HasId ? Money : T { return new Money(1) as any; }
 export function prop<T extends object, K extends keyof T>(self: T, k: K): T[K] { return self[k]; }
+/** The value itself, or one with that method, though the type says \`Omit\` or \`Pick\`. */
+export function hide<T, K extends keyof T>(self: T, key: K): Omit<T, K> { return self; }
+export function pick<T, K extends keyof T>(self: T, keys: readonly K[]): Pick<T, K> { return Object.fromEntries(keys.map((k) => [k, self[k]])) as Pick<T, K>; }
+/** An array of a class of its own, in a mapped type. */
+export class Wallet extends Array<Money> { clone(): string { return "own"; } }
+export function frozen<T extends readonly unknown[]>(self: T): Readonly<T> { return self; }
+export function castAll<A>(self: A | readonly A[]): A[] { return Array.isArray(self) ? self : [self as A]; }
+/** What a function, a class or an object takes. */
+export function argOf<F>(self: F, v: unknown): F extends (x: infer X) => unknown ? X : never { return v as any; }
+export function argOfNew<C>(self: C, v: unknown): C extends new (x: infer X) => unknown ? X : never { return v as any; }
+export function itemOf<S>(self: S, v: unknown): S extends { add(x: infer X): void } ? X : never { return v as any; }
 /** Members under names that the call gives. */
 export function fromNames<K extends string, V>(self: readonly K[], f: (k: K) => V): Record<K, V> { return Object.fromEntries(self.map((k) => [k, f(k)])) as Record<K, V>; }
 export function getters<T extends object>(self: T): { [K in keyof T as \`x\${string & K}\`]: () => T[K] } { return Object.fromEntries(Object.entries(self).map(([k, v]) => ["x" + k, () => v])) as any; }
@@ -331,6 +347,16 @@ log(${expr});`
     expect(logged).toEqual([value]);
   });
 
+  it.each([
+    [`const n = [1, 2].mapAll(inc)[0];`, `n.twice()`, 4],
+    [``, `[1, 2].firstOf()!.twice()`, 2],
+    [`const n = [1].firstOf();`, `n!.twice()`, 2],
+  ])("what a type parameter stands for: %s %s", (body, expr, value) => {
+    const { logged, diagnostics } = run(`${body}\nlog(${expr});`);
+    expect(diagnostics).toEqual([]);
+    expect(logged).toEqual([value]);
+  });
+
   it("the value of a promise", () => {
     const { code, diagnostics } = run(
       `export async function f() { const t = await "a".load(); return [t.name.shout(), (await "b".load()).name.shout()]; }`
@@ -367,10 +393,6 @@ describe("a receiver whose type can't be told", () => {
   const it_ = "the value it is called on";
 
   it.each([
-    // The value of a type parameter, which the public checker API can't infer.
-    [`const n = [1, 2].mapAll(inc)[0]; export const f = () => n.twice();`, "'n'", "twice"],
-    [`export const f = () => [1, 2].firstOf()!.twice();`, it_, "twice"],
-    [`export const f = () => { const n = [1].firstOf(); return n!.twice(); };`, it_, "twice"],
     // Two overloads that return different types.
     [
       `export const f = () => "a".toTeam().people.reduce((s: string) => s, "").shout();`,
@@ -401,26 +423,51 @@ const items = [new Item(1)];
 const same = (i: Item) => i;
 `;
     it.each([
-      `items.firstOf()!`,
-      `items.byId(1)!`,
-      `items.mapAll(same).at(0)!`,
-      `items.mapAll(same).find((i: Item) => i.id === 1)!`,
       `items.held().pluck("item")[0]`,
-      `items.held().value.item`,
       `items.held().only()`,
-      `items.held().frozen().item`,
-      `items.boxed().first!`,
       `items.mergeAll({ n: 1 })`,
-      `items.freezeFirst()`,
-      `items.elementOf()`,
       `new Item(1).withTag("t")`,
-      `items.freezeFirst().withTag("t")`,
       `items.held().withTag("t").value.item`,
     ])("%s", (expr) => {
       const { logged, diagnostics } = run(`${ITEMS}log(${expr}.label());`);
       expect(logged).toEqual(["own 1"]);
       expect(diagnostics).toEqual([warning(it_, "label")]);
     });
+
+    it.each([
+      `items.firstOf()!`,
+      `items.byId(1)!`,
+      `items.mapAll(same).at(0)!`,
+      `items.mapAll(same).find((i: Item) => i.id === 1)!`,
+      `items.held().value.item`,
+      `items.held().frozen().item`,
+      `items.boxed().first!`,
+    ])("without a warning where its type is known: %s", (expr) => {
+      const { logged, diagnostics } = run(`${ITEMS}log(${expr}.label());`);
+      expect(logged).toEqual(["own 1"]);
+      expect(diagnostics).toEqual([]);
+    });
+
+    it("with an error where what an extension's result is declared as lacks it", () => {
+      const { logged, diagnostics } = run(`${ITEMS}log(items.freezeFirst().withTag("t").label());`);
+      expect(logged).toEqual(["own 1"]);
+      expect(diagnostics).toEqual([
+        expect.stringMatching(/^error: .*'label' is not a method of 'A & \{ tag: string; \}'/),
+      ]);
+    });
+
+    it.each([`items.freezeFirst()`, `items.elementOf()`])(
+      "but not where only extensions made the value, which goes by its declared type: %s",
+      (expr) => {
+        const { logged, diagnostics } = run(`${ITEMS}log(${expr}.label());`);
+        expect(logged).toEqual(["extension 1"]);
+        expect(diagnostics).toEqual([]);
+        // An element, a property or what is left after `!` keeps its own.
+        const other = run(`${ITEMS}log(${expr}!.label());`);
+        expect(other.logged).toEqual(["own 1"]);
+        expect(other.diagnostics).toEqual([warning(it_, "label")]);
+      }
+    );
 
     it("a promise's value", () => {
       const { code, diagnostics } = run(
@@ -446,7 +493,6 @@ import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, gro
       `[new Tagged()].head()!`,
       `[{ owner: new Tagged() }].head()!.owner`,
       `[new Tagged()].sortBy((t) => t.id).head()!`,
-      `[new Tagged()].sortBy((t) => t.id).firstTagged("t")`,
       `[new Tagged()].sortBy((t) => t.id).slice(0).firstTagged("t")`,
       `[new Tagged()].chunk(2)[0].firstOf()!`,
       `({ owner: new Tagged() }).omit(["id" as never]).owner`,
@@ -481,9 +527,8 @@ import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, gro
       // Another object than what it is made from.
       [`[new Tagged()].groupBy((t) => "k").tagOf()`, "extension"],
       [`[new Tagged()].sortBy((t) => t.id).tagOf()`, "extension"],
-      // An object with some of its fields, which has no method of its class.
-      [`new Tagged().omit(["id"]).tagOf()`, "extension"],
-      [`new Tagged().withTag("t").omit(["id"]).tagOf()`, "extension"],
+      // The result of an extension goes by its declared type: a `Few<T>` says nothing of its elements.
+      [`[new Tagged()].sortBy((t) => t.id).firstTagged("t").tagOf()`, "extension"],
       // Values that have no such method.
       [`({ id: 1 }).mapOne((h) => h).tagOf()`, "extension"],
       [`({ item: { id: 1 } }).mapOne((h) => h.item).tagOf()`, "extension"],
@@ -508,6 +553,26 @@ import { Tagged, tagOf, decode, prop, mapOne, resolveBy, head, sortBy, omit, gro
       expect(logged).toEqual([1, 2]);
       expect(diagnostics).toEqual([]);
     });
+  });
+
+  it.each([
+    [`new Money(1).omit(["id"])`, `clone`],
+    [`new Money(1).hide("id")`, `clone`],
+    [`new Money(1).pick(["clone"])`, `clone`],
+    [`form.omit(["entries"])`, `entries`],
+    [`form.omit(["id"])`, `entries`],
+    [`form.same().take(1).firstOf()`, `entries`],
+    [`new Map([["a", 1]]).omit(["size"])`, `entries`],
+    [`[1, 2].omit(["length"])`, `entries`],
+  ])("the result of an extension itself goes by its declared type: %s.%s()", (expr, method) => {
+    const { logged, diagnostics } = run(`
+import { Money, clone, entries, omit, hide, pick, same, take } from "./parts";
+const form = { id: 1, entries: () => "own" };
+log(${expr}.${method}());
+const v = ${expr};
+log(v.${method}());`);
+    expect(logged).toEqual(["extension", "extension"]);
+    expect(diagnostics).toEqual([]);
   });
 
   it.each([
@@ -551,7 +616,7 @@ log(${expr});`);
 
   describe("where a part of the type says nothing of its methods", () => {
     const PARTS_HEAD = `
-import { Money, clone, entries, size, head, take, chunk, same, pair, omit, headOf, withMoney, tagged, sure, wrapped, valueOf_, bought, prop, fromNames, getters, xname, type Nest } from "./parts";
+import { Money, Wallet, clone, entries, size, head, take, chunk, drop, same, pair, omit, hide, pick, frozen, castAll, argOf, argOfNew, itemOf, headOf, withMoney, tagged, sure, wrapped, valueOf_, bought, prop, fromNames, getters, xname, type Nest } from "./parts";
 const ms = [new Money(1), new Money(2)];
 const plain = [{ id: 1 }];
 const grid = [[1, 2], [3]];
@@ -569,6 +634,15 @@ const grid = [[1, 2], [3]];
       `plain.mapAll((p) => p).headOf(ms.mapAll((m) => m))!`,
       // A copy without the methods, and the thing itself.
       `ms[0].pair(ms[0].omit([])).head()!`,
+      // `Omit` and `Pick` don't say what the object has.
+      `ms[0].hide("id")!`,
+      `ms[0].pick(["clone"])!`,
+      `ms[0].pick(["id", "clone"])!`,
+      `new Wallet().frozen()!`,
+      `(ms as { id: number } | Money[]).castAll().firstOf()!`,
+      `((m: Money) => m.id).argOf(ms[0])!`,
+      `(class { constructor(readonly m: Money) {} }).argOfNew(ms[0])!`,
+      `new Set<Money>().itemOf(ms[0])!`,
       // A type that stands beside the type parameter.
       `plain.withMoney().firstOf()!`,
       `plain.withMoney().head()!`,
@@ -621,6 +695,35 @@ const grid = [[1, 2], [3]];
       expect(diagnostics).toEqual([]);
     });
 
+    // The types of these nest, and were read once more for each call around them.
+    it.each([
+      [["drop(0)"], 100],
+      [["drop(1)"], 100],
+      [
+        [
+          "drop(0)",
+          "chunk(1)",
+          "partition(() => true)",
+          "sortBy(() => 0)",
+          "drop(1)",
+          "chunk(2)[0]!",
+        ],
+        60,
+      ],
+      // Too long for the stack: an error, and no second try for each call.
+      [["partition(() => true)[0]!"], 250],
+    ])(
+      "a long chain takes no longer by the call: %j, %d calls",
+      (steps, count) => {
+        const calls = Array.from({ length: count }, (_, i) => `.${steps[i % steps.length]}`);
+        const { code } = transform(
+          `import { drop, chunk, partition, sortBy } from "./parts";\nexport const c = [1, 2]${calls.join("")};`
+        );
+        expect(code).toContain(`${steps[0].split("(")[0]}(`);
+      },
+      10_000
+    );
+
     it("a type that is made of itself ends", () => {
       const { diagnostics } = run(`${PARTS_HEAD}export const f = (n: Nest[]) => n.head()!.size();`);
       expect(diagnostics).toEqual([warning(it_, "size")]);
@@ -639,41 +742,16 @@ const grid = [[1, 2], [3]];
     });
   });
 
-  describe("a name that built-in types have a method of", () => {
-    const FORM = `
-import { entries, omit, sure, take, type Money } from "./parts";
+  it("a name that built-in types have a method of is a warning where the extension takes the type", () => {
+    const { logged, diagnostics } = run(`
+import { entries, same } from "./parts";
 interface Form { id: number; entries: () => string }
-const form: Form = { id: 1, entries: () => "own" };
-`;
-    it.each([
-      `form.omit(["entries"])`,
-      `form.omit(["id"])`,
-      `(form as Form | undefined).same().firstOf()`,
-      `form.same().take(1).firstOf()`,
-    ])("is a warning where only extensions made the value, and one takes it: %s", (expr) => {
-      const { code, diagnostics } = run(
-        `${FORM}import { same } from "./parts";\nexport const f = () => ${expr}.entries();`
-      );
-      expect(code).toMatch(/\)\.entries\(\)/);
-      expect(diagnostics).toEqual([warning(it_, "entries")]);
-    });
-
-    it("also from a variable", () => {
-      const { diagnostics } = run(
-        `${FORM}const rest = form.omit(["entries"]);\nexport const f = () => rest.entries();`
-      );
-      expect(diagnostics).toEqual([warning("'rest'", "entries")]);
-    });
-
-    it.each([
-      `new Map([["a", 1]]).omit(["size"])`,
-      `[1, 2].omit(["length"])`,
-      `new Set([1]).omit(["size"])`,
-    ])("the fields of a %s have no method of it", (expr) => {
-      const { logged, diagnostics } = run(`${FORM}log(${expr}.entries());`);
-      expect(logged).toEqual(["extension"]);
-      expect(diagnostics).toEqual([]);
-    });
+const form = { id: 1, entries: () => "own" } as Form | undefined;
+log(form.same().firstOf().entries());
+const first = form.same().firstOf();
+log(first.entries());`);
+    expect(logged).toEqual(["own", "own"]);
+    expect(diagnostics).toEqual([warning(it_, "entries"), warning("'first'", "entries")]);
   });
 
   it.each([

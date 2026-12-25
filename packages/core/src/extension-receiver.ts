@@ -141,7 +141,14 @@ export function inferredFrom(
   if (param.flags & ts.TypeFlags.TypeParameter) return [[param, arg]];
   const next = (p: ts.Type | undefined, a: ts.Type | undefined) =>
     p && a ? inferredFrom(checker, p, a, depth + 1) : [];
+  if (param.isUnion() && arg.isUnion()) {
+    // `A | undefined`, given `User | undefined`: the `A` is a `User`.
+    const others = arg.types.filter((part) => !param.types.includes(part));
+    if (others.length < arg.types.length) return others.flatMap((part) => next(param, part));
+  }
   if (param.isUnionOrIntersection()) return param.types.flatMap((part) => next(part, arg));
+  // `readonly A[]`, given `User[] | Money[]`: each of them shows an `A`.
+  if (arg.isUnion()) return arg.types.flatMap((part) => next(param, part));
   if (isReferenceType(param) && isReferenceType(arg) && param.target === arg.target) {
     const args = checker.getTypeArguments(arg);
     return checker.getTypeArguments(param).flatMap((p, i) => next(p, args[i]));
@@ -207,6 +214,7 @@ function matchesErased(
   if (recv.isUnion()) return recv.types.every((t) => next(t, param));
   if (param.isUnion()) return param.types.some((t) => next(recv, t));
   if (param.isIntersection()) return param.types.every((t) => next(recv, t));
+  if (recv.isIntersection()) return recv.types.some((t) => next(t, param));
 
   if (checker.isArrayType(param)) {
     const recvIsArray = checker.isArrayType(recv);

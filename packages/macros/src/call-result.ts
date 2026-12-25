@@ -5,15 +5,14 @@
  * program.
  *
  * So the type parameters stay in the type (`B[]`), with what they stand for
- * beside it (`KnownType.parameters`). Where the value itself is made of one
- * (`A & { id: number }`, `Omit<T, K>`, `T[K]`, `First<T>`), the type is what the
- * value is at least. What else it could be is `couldBe`: a value has the methods
- * of its own type, whatever its declaration says, and an extension must not
- * replace one of those without a word.
+ * beside it (`TypeParameters`). Only the plain forms are read: a type with none in it,
+ * `T`, a union or intersection of these, and as an array's elements or an object's member
+ * (`T[]`, `{ v: T }`), when that is read. Of any other form (`Omit<T, K>`, `T[K]`,
+ * `First<T>`), nothing is worked out. Its value may be any part of what the type parameters
+ * stand for, or of a type that the declaration names (`Value.isPart`).
  *
- * The rule that keeps this right: nothing with a type parameter in it that isn't
- * known goes into `couldBe`, as such a type shows no methods. The value is
- * `isOpen` then, and so it is wherever a type isn't one of the forms that are read here.
+ * An extension must not replace a method of the value itself without a word, so
+ * all of that counts when a method is called on such a value.
  */
 
 import * as ts from "typescript";
@@ -23,89 +22,93 @@ import {
   inferredFrom,
   isErrorType,
   isPrimitive,
-  mappedTypeSource,
 } from "@typesugar/core";
 import type { MethodCall, SugaredType } from "./sugared-types.js";
 
-/** A type, with what the type parameters that are left in it stand for. */
-interface BoundType {
+/** What a value could be. */
+export interface Value {
+  /** `any`: nothing is known of it. */
   type: ts.Type;
+  /** Those that are left in `type`. */
   parameters?: TypeParameters;
+  /**
+   * It may be any part of this instead: a field, an element, what a function takes or returns. Set
+   * as well for what only another overload than the likeliest returns.
+   */
+  isPart?: boolean;
 }
 
-/** One of the types that a value could have. */
-export interface Candidate extends BoundType {
-  /**
-   * The value is only an object with some of the fields of `type` (`Omit<T, K>`),
-   * which has none of the methods of its class.
-   */
-  isCopy?: boolean;
-  /**
-   * The value could be this ("itself"), or any part of it, but nothing says so: `T extends { value:
-   * infer V } ? V : never`. Where programs rely on the type (`KnownType.isDirect`), it doesn't count.
-   */
-  isGuess?: "itself" | "any part";
-}
-
-/** What is known of the type parameters of the function that a call calls. */
-export type TypeParameters = ReadonlyMap<ts.Type, Values>;
-
-/** What a value could be; `isOpen`: or something that is not among them. */
-interface Values {
-  couldBe: readonly Candidate[];
-  isOpen: boolean;
+/** The type parameters of the function that a call calls. */
+export interface TypeParameters {
+  /** What each stands for. */
+  values: ReadonlyMap<ts.Type, readonly Value[]>;
+  /** The types that the declaration of what the function returns names. */
+  named: readonly ts.Type[];
 }
 
 /** The type of a value, and what is not said by it. */
-export interface KnownType extends BoundType {
-  /** Set when `type` is only what the value is at least. The value may be one of these. */
-  couldBe?: readonly Candidate[];
-  /** The value could also be something that is not in `couldBe`. */
-  isOpen?: boolean;
-  /** It is an array, and its elements may be more than `type` and `couldBe` say. */
-  hasOpenElements?: boolean;
+export interface KnownType {
+  /** What the value is at least. */
+  type: ts.Type;
+  parameters?: TypeParameters;
+  /** Set when it may be more than `type` says: it is one of these. */
+  couldBe?: readonly Value[];
   /**
    * It has this type from TypeScript, or from imported extensions and typeclass
    * methods alone (`users.sortBy(f).chunk(2)`), not from a part of what
-   * they returned. Programs rely on that type, so an extension is called on such a value
-   * even where `isOpen` is set.
+   * they returned. Programs rely on that type.
    */
   isDirect?: boolean;
 }
 
 /**
- * What `call` returns, when it calls `sig` with `receiver` before its own arguments. It may be
- * one of the `others` that it calls: overloads that take the receiver and as many arguments.
+ * What `call` returns, when it calls the first of `signatures` with `receiver` before its own
+ * arguments. It may be one of the others that it calls: overloads that take as many arguments.
  */
 export function resultOfCall(
   checker: ts.TypeChecker,
   call: MethodCall,
-  [sig, ...others]: readonly ts.Signature[],
+  signatures: readonly ts.Signature[],
   receiver: KnownType,
   typeOf: (arg: ts.Expression) => SugaredType
 ): SugaredType {
-  const returned = checker.getReturnTypeOfSignature(sig);
-  const type = eraseGenericReturnType(checker, returned);
-  if (!type || type.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Never)) {
-    return { unknown: call, isAny: isDeclaredAny(returned) };
+  const returned = checker.getReturnTypeOfSignature(signatures[0]);
+  const all = signatures.map((sig, i): Value => {
+    const parameters = typeArguments(checker, call, sig, receiver, typeOf);
+    return { type: checker.getReturnTypeOfSignature(sig), parameters, isPart: i > 0 };
+  });
+  const isSaid = all.every(({ type }) => type === returned) && !isUninferred(checker, returned);
+  const known: SugaredType | undefined = isSaid
+    ? all[0]
+    : typeOfValues(
+        checker,
+        returned,
+        all.flatMap((v) => valuesOf(checker, call, v)),
+        all[0].parameters
+      );
+  const isAny = isDeclaredAny(returned);
+  return known && !isAny ? known : { unknown: call, isAny };
+}
+
+/** The type of a value that is declared as `declared`, a type with type parameters, and is one of `couldBe`. */
+export function typeOfValues(
+  checker: ts.TypeChecker,
+  declared: ts.Type,
+  couldBe: readonly Value[],
+  parameters = couldBe[0]?.parameters
+): KnownType | undefined {
+  const type = eraseGenericReturnType(checker, declared);
+  if (
+    type &&
+    !(type.flags & (ts.TypeFlags.TypeParameter | ts.TypeFlags.Any | ts.TypeFlags.Never))
+  ) {
+    return { type, parameters, couldBe };
   }
-  const more = others
-    .map((other) => checker.getReturnTypeOfSignature(other))
-    .filter((other) => other !== returned)
-    .map((other) => eraseGenericReturnType(checker, other));
-  const parameters = typeArguments(checker, call, sig, receiver, typeOf);
-  const made = isUninferred(checker, returned)
-    ? valuesOf(checker, call, { type: returned, parameters })
-    : undefined;
-  if (!made && more.length === 0) return { type, parameters };
-  const { couldBe = [], isOpen = false } = made ?? {};
-  if (!isArray(checker, type) || !more.every((other) => other && isArray(checker, other))) {
-    return { type, parameters, couldBe, isOpen: isOpen || more.length > 0 };
-  }
-  // An array has the methods of an array, whatever its elements are.
-  const arrays = couldBe.filter((other) => isArray(checker, other.type));
-  const hasOpenElements = isOpen || arrays.length === 0 || more.length > 0;
-  return { type, parameters, couldBe: arrays, hasOpenElements };
+  // A `T`: its constraint says too little to call an extension by.
+  const [one, ...others] = couldBe;
+  if (!one || others.length > 0 || one.isPart || one.type.flags & ts.TypeFlags.Any)
+    return undefined;
+  return { type: one.type, parameters: one.parameters, isDirect: false };
 }
 
 export function isArray(checker: ts.TypeChecker, type: ts.Type): boolean {
@@ -126,6 +129,37 @@ export function isUninferred(checker: ts.TypeChecker, type: ts.Type): boolean {
     : (type.flags & ts.TypeFlags.InstantiableNonPrimitive) !== 0 || hasUnknownKeys(checker, type);
 }
 
+/** Is nothing left open of `value`, and of its elements if it is an array? */
+export function isRead(checker: ts.TypeChecker, value: Value, depth = 0): boolean {
+  const { type, parameters, isPart } = value;
+  if (isPart || type.flags & ts.TypeFlags.Any || depth > 8) return false;
+  const areRead = (types: readonly ts.Type[]): boolean =>
+    types.every((part) => isRead(checker, { type: part, parameters }, depth + 1));
+  if (type.isUnionOrIntersection()) return areRead(type.types);
+  if (isArray(checker, type)) return areRead(checker.getTypeArguments(type as ts.TypeReference));
+  const known = parameters?.values.get(type);
+  if (known) return known.every((v) => isRead(checker, v, depth + 1));
+  // `keyof T` is a primitive, whatever `T` is.
+  return !(type.flags & ts.TypeFlags.Instantiable) && !isUninferred(checker, type);
+}
+
+/** What a value of the type `from` could be, by its outermost form alone. */
+export function valuesOf(checker: ts.TypeChecker, call: ts.Node, from: Value): readonly Value[] {
+  const { type, parameters, isPart } = from;
+  if (!isUninferred(checker, type)) return [from];
+  if (type.isUnionOrIntersection()) {
+    const values = type.types.flatMap((part) => valuesOf(checker, call, { ...from, type: part }));
+    if (type.isUnion()) return values;
+    // `T & Tag` has none of the `undefined` of `T`.
+    return values.map((v) => ({ ...v, type: checker.getNonNullableType(v.type) }));
+  }
+  if (!(type.flags & ts.TypeFlags.TypeParameter)) return [{ ...from, isPart: true }];
+  const known = parameters?.values.get(type);
+  if (known) return isPart ? known.map((value) => ({ ...value, isPart })) : known;
+  // That of the function around the call goes by its declaration, as everywhere in it.
+  return [isDeclaredAround(type, call) ? from : { type: checker.getAnyType() }];
+}
+
 function typeArguments(
   checker: ts.TypeChecker,
   call: MethodCall,
@@ -133,231 +167,86 @@ function typeArguments(
   receiver: KnownType,
   typeOf: (arg: ts.Expression) => SugaredType
 ): TypeParameters {
+  const values = new Map<ts.Type, Value[]>();
+  const add = (parameter: ts.Type, ...found: readonly Value[]): void => {
+    const known = values.get(parameter);
+    if (!known) values.set(parameter, [...found]);
+    else known.push(...found.filter((v) => !known.some((other) => isSame(v, other))));
+  };
   const declared = sig.getTypeParameters() ?? [];
-  const { typeArguments: written } = call;
-  const found = new Map<ts.Type, { couldBe: Candidate[]; isOpen: boolean }>();
-  const add = (parameter: ts.Type, { couldBe, isOpen }: Values): void => {
-    const known = found.get(parameter);
-    if (!known) found.set(parameter, { couldBe: [...couldBe], isOpen });
-    else {
-      known.couldBe.push(...couldBe);
-      known.isOpen ||= isOpen;
-    }
-  };
-  const allOf = (): TypeParameters =>
-    new Map(declared.map((p) => [p, found.get(p) ?? { couldBe: [], isOpen: true }]));
-  if (written && written.length > 0) {
-    written.forEach((node, i) => {
-      if (!declared[i]) return;
-      add(declared[i], valuesOf(checker, call, { type: checker.getTypeFromTypeNode(node) }));
-    });
-    return allOf();
-  }
+  const written = sig.declaration && ts.isFunctionLike(sig.declaration) && sig.declaration.type;
+  const named = written ? typesNamedIn(checker, written) : [checker.getAnyType()];
+  const all: TypeParameters = { values, named };
+  const unknown: Value = { type: checker.getAnyType() };
+  /** `T` in `f: (a: T) => U`: what the function takes says something of `T` only if nothing else does. */
+  const taken: Array<[parameter: ts.Type, value: Value]> = [];
 
-  /** Add what a parameter of the type `declared` shows when it is given `value`. */
-  const inferFrom = (declared: ts.Type, value: KnownType, isAll = true): void => {
-    const { type, parameters, couldBe } = value;
-    for (const [parameter, part] of inferredFrom(checker, declared, type)) {
-      // What `(x) => x.item` returns is `any` only because `x` has no type here.
-      const isAny = (part.flags & ts.TypeFlags.Any) !== 0;
-      const shown = isAny
-        ? { couldBe: [], isOpen: true }
-        : valuesOf(checker, call, { type: part, parameters });
-      let isOpen = shown.isOpen || !isAll || value.isOpen === true;
-      const all = [shown.couldBe];
-      if (part === type) {
-        all.push(couldBe ?? []);
-        isOpen ||= value.hasOpenElements === true;
-      } else if (couldBe && value.hasOpenElements === false) {
-        // The arrays that it could be say more of the elements.
-        const elements = couldBe.flatMap((other) =>
-          inferredFrom(checker, declared, other.type)
-            .filter(([p]) => p === parameter)
-            .map(([, t]) => ({ ...other, type: t, isCopy: false }))
-        );
-        for (const element of elements) {
-          const values = valuesOf(checker, call, element);
-          all.push(values.couldBe);
-          isOpen ||= values.isOpen;
-        }
-        isOpen ||= elements.length === 0;
-      } else if (couldBe && !isPrimitive(part)) {
-        // A part of what the value is at least is no more than that.
-        isOpen = true;
+  /** Add what a parameter of the type `param` shows when it is given `value`. */
+  const inferFrom = (param: ts.Type, value: KnownType, isAll = true): void => {
+    const all: readonly Value[] = value.couldBe ?? [value];
+    for (const given of all) {
+      const found = given.isPart ? [] : inferredFrom(checker, param, given.type);
+      for (const [parameter, type] of found) {
+        if (!isAll) add(parameter, unknown);
+        else add(parameter, ...valuesOf(checker, call, { ...given, type }));
       }
-      add(parameter, { couldBe: all.flat(), isOpen });
+      // `self: Partial<T>` is not read: `T` may have any part of what it is given.
+      const others = declared.filter((parameter) => !found.some(([p]) => p === parameter));
+      for (const parameter of others) {
+        const use = useOf(checker, param, parameter);
+        if (use === "taken") taken.push([parameter, { ...given, isPart: true }]);
+        else if (use) add(parameter, { ...given, isPart: true });
+      }
     }
   };
 
-  const [self, ...others] = sig.getParameters().map((param) => ({
-    type: checker.getTypeOfSymbolAtLocation(param, call),
-    isRest: isRestParameter(param),
-  }));
-  if (self) inferFrom(self.type, receiver);
-  const last = others.at(-1);
-  for (const [i, arg] of call.arguments.entries()) {
-    const param = others[i] ?? last;
-    if (!param || (i >= others.length && !param.isRest)) break;
-    if (ts.isSpreadElement(arg)) {
-      declared.forEach((parameter) => add(parameter, { couldBe: [], isOpen: true }));
-      break;
+  if (call.typeArguments?.length) {
+    call.typeArguments.forEach((node, i) => {
+      const type = checker.getTypeFromTypeNode(node);
+      if (declared[i]) add(declared[i], ...valuesOf(checker, call, { type }));
+    });
+  } else {
+    const [self, ...others] = sig.getParameters().map((param) => ({
+      type: checker.getTypeOfSymbolAtLocation(param, call),
+      isRest: isRestParameter(param),
+    }));
+    if (self) inferFrom(self.type, receiver);
+    const last = others.at(-1);
+    for (const [i, arg] of call.arguments.entries()) {
+      const param = others[i] ?? last;
+      if (!param || (i >= others.length && !param.isRest)) break;
+      if (ts.isSpreadElement(arg)) {
+        declared.forEach((parameter) => add(parameter, unknown));
+        break;
+      }
+      // `...others: B[]` takes a `B` each time; `...others: B` has all of them in `B`.
+      const isElement = param.isRest && isArray(checker, param.type);
+      const paramType = isElement
+        ? checker.getIndexTypeOfType(param.type, ts.IndexKind.Number)!
+        : param.type;
+      const type = checker.getTypeAtLocation(arg);
+      // `u.merge(u.pick(["a"]))`: sugar in an argument has no type either.
+      const value: SugaredType = isErrorType(type) ? typeOf(arg) : { type };
+      if (value.type) inferFrom(paramType, value, isElement || !param.isRest);
+      else declared.forEach((p) => useOf(checker, paramType, p) && add(p, unknown));
     }
-    // `...others: B[]` takes a `B` each time; `...others: B` has all of them in `B`.
-    const isElement = param.isRest && isArray(checker, param.type);
-    const paramType = isElement
-      ? checker.getIndexTypeOfType(param.type, ts.IndexKind.Number)!
-      : param.type;
-    const type = checker.getTypeAtLocation(arg);
-    // `u.merge(u.pick(["a"]))`: sugar in an argument has no type either.
-    const value: SugaredType = isErrorType(type) ? typeOf(arg) : { type };
-    if (value.type) inferFrom(paramType, value, isElement || !param.isRest);
   }
-  return allOf();
+  for (const [parameter, value] of taken.filter(([p]) => !values.has(p))) add(parameter, value);
+  // `U = T`, which nothing shows.
+  for (const parameter of declared) {
+    if (values.has(parameter)) continue;
+    const type = checker.getDefaultFromTypeParameter(parameter);
+    add(parameter, ...(type ? valuesOf(checker, call, { type, parameters: all }) : [unknown]));
+  }
+  return all;
+}
+
+function isSame(a: Value, b: Value): boolean {
+  return a.type === b.type && a.parameters === b.parameters && !a.isPart === !b.isPart;
 }
 
 function isRestParameter({ valueDeclaration: decl }: ts.Symbol): boolean {
   return decl !== undefined && ts.isParameter(decl) && decl.dotDotDotToken !== undefined;
-}
-
-/**
- * What a value of the type `from` could be, by its outermost form alone: a
- * `T` that is inside an object, an array or a record is no part of what methods it has.
- */
-function valuesOf(checker: ts.TypeChecker, call: MethodCall, from: Candidate): Values {
-  const couldBe: Candidate[] = [];
-  let isOpen = false;
-  const open = (): void => void (isOpen = true);
-  const add = (value: Candidate): void => {
-    const { type, parameters, isGuess } = value;
-    const i = couldBe.findIndex(
-      (other) => other.type === type && other.parameters === parameters && other.isGuess === isGuess
-    );
-    if (i < 0) couldBe.push(value);
-    // One that has all of the methods counts, whatever a copy lacks.
-    else if (!value.isCopy) couldBe[i] = value;
-  };
-  const addAll = (values: Values, { isCopy, isGuess }: Candidate): void => {
-    for (const value of values.couldBe) {
-      add({ ...value, isCopy: isCopy || value.isCopy, isGuess: isGuess || value.isGuess });
-    }
-    if (values.isOpen) open();
-  };
-
-  /** `isObject`: it is one that a mapped type makes, with the members of a value of this type. */
-  const visit = (value: Candidate, isObject = false): void => {
-    const { type, parameters } = value;
-    if (!isUninferred(checker, type)) return add(value);
-    if (type.isUnionOrIntersection()) {
-      return type.types.forEach((part) => visit({ ...value, type: part }, isObject));
-    }
-    if (type.flags & ts.TypeFlags.TypeParameter) {
-      const known = parameters?.get(type);
-      if (known) addAll(known, value);
-      // That of the function around the call goes by its declaration, as everywhere in it.
-      else if (isDeclaredAround(type, call)) add(value);
-      else open();
-      return;
-    }
-    if (isMapped(type)) return visitMapped(value);
-    if (type.flags & ts.TypeFlags.IndexedAccess) return visitAccess(value);
-    // `BoundedPartial<Record<K, T[]>>`: a mapped type, whichever way the condition goes.
-    const bounds = partsOf(checker.getBaseConstraintOfType(type));
-    if (bounds.length > 0 && bounds.every((b) => isMapped(b) && isUninferred(checker, b))) {
-      return bounds.forEach((bound) => visit({ ...value, type: bound }, isObject));
-    }
-    visitUnknown(value, isObject);
-  };
-
-  /** An object that a mapped type makes has the members of its source, or some of them. */
-  const visitMapped = (value: Candidate): void => {
-    const source = mappedTypeSource(value.type);
-    const members = source === undefined ? undefined : membersOf(value.type);
-    // A record has the members that its keys name: a method of any name, if it holds functions.
-    if (!members) return mayHoldFunctions(value) ? open() : undefined;
-    if (hasOtherMembers(checker, value.type)) open();
-    const isCopy = value.isCopy || members === "some members";
-    if (source) visit({ ...value, type: source, isCopy }, true);
-    else visitUnknown({ ...value, isCopy }, true);
-  };
-
-  const mayHoldFunctions = ({ type, parameters }: Candidate): boolean => {
-    const held = memberTypes(checker, type);
-    const values = held.map((t) => valuesOf(checker, call, { type: t, parameters }));
-    return (
-      held.length === 0 ||
-      values.some(({ couldBe, isOpen }) => isOpen || couldBe.some(({ type: t }) => mayBeCalled(t)))
-    );
-  };
-
-  /** `T[K]`: that property of what `T` stands for, or any of them if `K` isn't known. */
-  const visitAccess = (value: Candidate): void => {
-    const { objectType, indexType } = value.type as ts.IndexedAccessType;
-    const { parameters } = value;
-    const objects = valuesOf(checker, call, { type: objectType, parameters });
-    if (objects.isOpen) open();
-    const key = parameters?.get(indexType);
-    const keys = key?.isOpen ? [] : (key?.couldBe.map(({ type }) => type) ?? [indexType]);
-    const isNumber = keys.length > 0 && keys.every((k) => k.flags & ts.TypeFlags.NumberLike);
-    const names = namesIn(keys);
-    for (const object of objects.couldBe) {
-      // A part of a part of something is a part of it.
-      if (object.isGuess) add(object);
-      else
-        for (const { type, ...rest } of eachOf(object)) {
-          const found = names
-            ? names.map((name) => memberType(checker, type, name))
-            : isNumber
-              ? [elementOf(checker, type)]
-              : [...memberTypes(checker, type), elementOf(checker, type)].filter((t) => t);
-          if (found.length === 0) open();
-          for (const t of found) {
-            if (t) visit({ ...rest, type: t, isCopy: value.isCopy });
-            else open();
-          }
-        }
-    }
-  };
-
-  /**
-   * `First<T>`, `Prop<T, K>`: most likely what it is made with, or an element of it, or the
-   * property that a key names. Not such a property in an object that is made with that key
-   * (`Simplify<Omit<T, K> & Record<K, V>>`, `isObject`). The checker can't be asked what such a
-   * type comes to, so any other part of what it is made with, and the types that it names, are guesses.
-   */
-  const visitUnknown = (value: Candidate, isObject: boolean): void => {
-    if (!value.parameters) return open();
-    const all = [...value.parameters.values()];
-    if (all.some((known) => known.isOpen)) open();
-    for (const type of typesNamedIn(checker, value.type)) add({ type, isGuess: "itself" });
-    const parts = all.flatMap((known) => known.couldBe).flatMap(eachOf);
-    const names = parts.flatMap(({ type }) => namesIn([type]) ?? []);
-    for (const part of parts) {
-      add({ ...part, isGuess: "any part" });
-      if (part.isGuess) continue;
-      const isCopy = value.isCopy || part.isCopy;
-      visit({ ...part, type: elementOf(checker, part.type) ?? part.type, isCopy });
-      if (isObject) continue;
-      for (const name of names) {
-        const type = memberType(checker, part.type, name);
-        if (type) visit({ ...part, type, isCopy: false });
-      }
-    }
-  };
-
-  visit(from);
-  return { couldBe, isOpen };
-}
-
-function mayBeCalled(type: ts.Type): boolean {
-  return partsOf(type).some(
-    (part) =>
-      part.getCallSignatures().length > 0 ||
-      (part.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0
-  );
-}
-
-function eachOf(value: Candidate): Candidate[] {
-  return value.type.isUnion() ? value.type.types.map((type) => ({ ...value, type })) : [value];
 }
 
 /** Is the type parameter `type` one of a function or class that `node` is in? */
@@ -368,44 +257,17 @@ function isDeclaredAround(type: ts.Type, node: ts.Node): boolean {
   return ts.findAncestor(node, (n) => (owners as ts.Node[]).includes(n)) !== undefined;
 }
 
-/** By its members: `ReorderedArray<T>` with an array for `T` is no array type to the checker. */
-function elementOf(checker: ts.TypeChecker, type: ts.Type): ts.Type | undefined {
-  if (isPrimitive(type)) return undefined;
-  const known = checker.getApparentType(type);
-  return checker.getPropertyOfType(known, "length")
-    ? checker.getIndexTypeOfType(known, ts.IndexKind.Number)
-    : undefined;
-}
-
-/** The type of the property `name`, or what an index signature says of it. */
-function memberType(checker: ts.TypeChecker, type: ts.Type, name: string): ts.Type | undefined {
-  const known = checker.getApparentType(type);
-  const property = checker.getPropertyOfType(known, name);
-  if (property) return checker.getTypeOfSymbol(property);
-  const element = /^\d+$/.test(name)
-    ? checker.getIndexTypeOfType(known, ts.IndexKind.Number)
-    : undefined;
-  return element ?? checker.getIndexTypeOfType(known, ts.IndexKind.String);
-}
-
-/** Those of all the properties, and what an index signature says of others. */
-function memberTypes(checker: ts.TypeChecker, type: ts.Type): ts.Type[] {
-  const known = checker.getApparentType(type);
-  const other = checker.getIndexTypeOfType(known, ts.IndexKind.String);
-  const own = checker.getPropertiesOfType(known).map((p) => checker.getTypeOfSymbol(p));
-  return other ? [...own, other] : own;
-}
-
-/** How many types a value may consist of for {@link hasWithin} to look at them all. */
+/** How many types a value may consist of for {@link isAnyPart} to look at them all. */
 const MAX_PARTS = 1000;
 
-/** Is `has` true of `value`, or of anything that it consists of: a field, an element, a result? */
-export function hasWithin(
+/** Is `has` true of `value`, or of any part of it when it may be one? */
+export function isAnyPart(
   checker: ts.TypeChecker,
-  value: BoundType,
-  has: (type: ts.Type) => boolean
+  value: Value,
+  has: (value: Value) => boolean
 ): boolean {
-  const all: BoundType[] = [];
+  if (!value.isPart) return has(value);
+  const all: Value[] = [];
   const seen = new Map<ts.Type, Set<TypeParameters | undefined>>();
   const add = (parameters: TypeParameters | undefined, ...types: readonly ts.Type[]): void => {
     for (const type of types) {
@@ -417,37 +279,76 @@ export function hasWithin(
     }
   };
   add(value.parameters, value.type);
-  for (const { type, parameters } of all) {
+  for (const part of all) {
+    const { type, parameters } = part;
     if (all.length > MAX_PARTS) return true;
-    const known = parameters?.get(type);
-    if (known) {
-      if (known.isOpen) return true;
-      known.couldBe.forEach((other) => add(other.parameters, other.type));
-    } else if (type.isUnionOrIntersection()) add(parameters, ...type.types);
-    else if (has(type)) return true;
+    const known = parameters?.values.get(type);
+    if (known) known.forEach((other) => add(other.parameters, other.type));
+    else if (type.isUnionOrIntersection()) add(parameters, ...type.types);
+    else if (isUninferred(checker, type)) {
+      if (parameters) add(parameters, ...parameters.values.keys(), ...parameters.named);
+      else {
+        // Of a function around the call, or of a method of the value: its declaration says what it is.
+        const constraint = checker.getBaseConstraintOfType(type);
+        if (constraint && !isUninferred(checker, constraint)) add(undefined, constraint);
+        else if (!(type.flags & ts.TypeFlags.TypeParameter)) return true;
+      }
+    } else if (has(part)) return true;
     else if (isPrimitive(type)) continue;
-    else if (type.flags & ts.TypeFlags.IndexedAccess) {
-      add(parameters, (type as ts.IndexedAccessType).objectType);
-    } else if (type.flags & ts.TypeFlags.Conditional) {
-      if (typesNamedIn(checker, type).some(has)) return true;
-      add(parameters, ...(parameters?.keys() ?? []));
-    } else if (isArray(checker, type)) {
+    else if (isArray(checker, type)) {
       add(parameters, ...checker.getTypeArguments(type as ts.TypeReference));
     } else {
-      const results = type.getCallSignatures().map((sig) => sig.getReturnType());
-      add(parameters, ...memberTypes(checker, type), ...results);
+      const signatures = [...type.getCallSignatures(), ...type.getConstructSignatures()];
+      // What a function takes, and no part of it: what the functions of JavaScript itself take
+      // leads to `any`.
+      const taken = signatures
+        .flatMap((sig) => sig.getParameters())
+        .map((param) => checker.getTypeOfSymbol(param))
+        .flatMap((t) => (t.isUnionOrIntersection() ? t.types : [t]))
+        .filter((t) => !(t.flags & ts.TypeFlags.Any));
+      if (taken.some((t) => has({ type: t, parameters }))) return true;
+      const results = signatures.map((sig) => sig.getReturnType());
+      const members = checker
+        .getPropertiesOfType(checker.getApparentType(type))
+        .map((member) => checker.getTypeOfSymbol(member));
+      const other = checker.getIndexTypeOfType(type, ts.IndexKind.String);
+      add(parameters, ...members, ...(other ? [other] : []), ...results);
     }
   }
   return false;
 }
 
-/** What a conditional type can come to without its being given it: classes, arrays and so on that it names. */
-function typesNamedIn(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[] {
-  if (!(type.flags & ts.TypeFlags.Conditional)) return [];
-  const { node: root } = (type as ts.ConditionalType).root;
+/** Is the type parameter `parameter` in `type`? "taken": only in what a function takes. */
+function useOf(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  parameter: ts.Type,
+  depth = 0
+): "given" | "taken" | undefined {
+  if (type === parameter || depth > 5) return "given";
+  if (isPrimitive(type) || type.flags & ts.TypeFlags.TypeParameter) return undefined;
+  const useIn = (types: readonly ts.Type[]): "given" | "taken" | undefined => {
+    const uses = types.map((t) => useOf(checker, t, parameter, depth + 1));
+    return uses.includes("given") ? "given" : uses.find((use) => use);
+  };
+  if (type.isUnionOrIntersection()) return useIn(type.types);
+  if (isUninferred(checker, type)) return "given";
+  if ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Reference) {
+    return useIn(checker.getTypeArguments(type as ts.TypeReference));
+  }
+  const signatures = [...type.getCallSignatures(), ...type.getConstructSignatures()];
+  const typesOf = (symbols: readonly ts.Symbol[]) =>
+    symbols.map((symbol) => checker.getTypeOfSymbol(symbol));
+  const members = typesOf(checker.getPropertiesOfType(type));
+  const use = useIn([...signatures.map((sig) => sig.getReturnType()), ...members]);
+  return use ?? (useIn(signatures.flatMap((s) => typesOf(s.getParameters()))) && "taken");
+}
+
+/** The types that `written` names, also through the type aliases that it uses. */
+function typesNamedIn(checker: ts.TypeChecker, written: ts.TypeNode): readonly ts.Type[] {
   let found = namedTypes.get(checker);
   if (!found) namedTypes.set(checker, (found = new Map()));
-  const known = found.get(root);
+  const known = found.get(written);
   if (known) return known;
   const types = new Set<ts.Type>();
   const seen = new Set<ts.Node>();
@@ -458,16 +359,16 @@ function typesNamedIn(checker: ts.TypeChecker, type: ts.Type): readonly ts.Type[
     aliases.forEach((alias) => visit(alias.type));
     if (aliases.length === 0 && ts.isTypeNode(node)) {
       const named = checker.getTypeFromTypeNode(node);
-      if (named.flags & ts.TypeFlags.Object) types.add(named);
+      if (named.flags & (ts.TypeFlags.Object | ts.TypeFlags.Any)) types.add(named);
     }
     ts.forEachChild(node, visit);
   };
-  visit(root);
-  found.set(root, [...types]);
+  visit(written);
+  found.set(written, [...types]);
   return [...types];
 }
 
-/** By the conditional type as written. The types are a checker's own. */
+/** By the type as written. The types are a checker's own. */
 const namedTypes = new WeakMap<ts.TypeChecker, Map<ts.Node, readonly ts.Type[]>>();
 
 function aliasesOf(checker: ts.TypeChecker, name: ts.EntityName): ts.TypeAliasDeclaration[] {
@@ -475,53 +376,4 @@ function aliasesOf(checker: ts.TypeChecker, name: ts.EntityName): ts.TypeAliasDe
   const isImport = symbol && symbol.flags & ts.SymbolFlags.Alias;
   const target = isImport ? checker.getAliasedSymbol(symbol) : symbol;
   return (target?.declarations ?? []).filter(ts.isTypeAliasDeclaration);
-}
-
-function isMapped(type: ts.Type): boolean {
-  return (
-    (type.flags & ts.TypeFlags.Object) !== 0 &&
-    ((type as ts.ObjectType).objectFlags & ts.ObjectFlags.Mapped) !== 0
-  );
-}
-
-/** Which members of its source an object has: of `Readonly<T>`, or of `Pick<T, K>`. */
-type MadeAs = "all members" | "some members";
-
-/** The members of its source that a mapped type has as they are (`T[P]`), if not others by their names. */
-function membersOf(mapped: ts.Type): MadeAs | undefined {
-  const declaration = mapped.symbol?.declarations?.[0];
-  if (!declaration || !ts.isMappedTypeNode(declaration)) return "all members";
-  const reads = (node: ts.Node): boolean =>
-    ts.isIndexedAccessTypeNode(node) || (ts.forEachChild(node, reads) ?? false);
-  if (declaration.type && !reads(declaration.type)) return undefined;
-  const { constraint } = declaration.typeParameter;
-  const isAll = constraint && ts.isTypeOperatorNode(constraint) && !declaration.nameType;
-  return isAll ? "all members" : "some members";
-}
-
-/** Has it members that its source doesn't: under other names (`as `get${K}``), or functions that it declares? */
-function hasOtherMembers(checker: ts.TypeChecker, mapped: ts.Type): boolean {
-  const declaration = mapped.symbol?.declarations?.[0];
-  if (!declaration || !ts.isMappedTypeNode(declaration)) return false;
-  const { nameType, typeParameter, type } = declaration;
-  const makes = (node: ts.Node): boolean =>
-    ts.isFunctionTypeNode(node) || (ts.forEachChild(node, makes) ?? false);
-  const key = checker.getTypeAtLocation(typeParameter);
-  const isFilter =
-    !nameType || checker.isTypeAssignableTo(checker.getTypeFromTypeNode(nameType), key);
-  return !isFilter || (type !== undefined && makes(type));
-}
-
-function partsOf(type: ts.Type | undefined): readonly ts.Type[] {
-  if (!type) return [];
-  return type.isUnionOrIntersection() ? type.types.flatMap(partsOf) : [type];
-}
-
-/** The property names that `types` consist of, if they are nothing else. */
-function namesIn(types: readonly ts.Type[]): readonly string[] | undefined {
-  const parts = types.flatMap(partsOf);
-  const names = parts.flatMap((type) =>
-    type.isStringLiteral() || type.isNumberLiteral() ? String(type.value) : []
-  );
-  return names.length > 0 && names.length === parts.length ? names : undefined;
 }
