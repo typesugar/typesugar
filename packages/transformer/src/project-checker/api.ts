@@ -4,6 +4,7 @@
  * whatever version the project has.
  */
 
+import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import type * as Ast from "typescript-7/ast";
 import type * as Fs from "typescript-7/fs";
@@ -54,13 +55,35 @@ export function startApi(typescript: RunnableTypeScript, folder: string): Api | 
   }
   const other = differentFlag(modules.sync);
   if (other) return `TypeScript ${version}, whose ${other} isn't the one typesugar knows`;
-  const api = {
-    ...modules,
-    process: withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder })),
-    version,
-  };
+  let process: Sync.API | undefined;
+  try {
+    fs.accessSync(tsc, fs.constants.X_OK);
+    process = withLessCollection(() => new modules.sync.API({ tsserverPath: tsc, cwd: folder }));
+    askNothing(process); // One that ends at once is only noticed here.
+  } catch (error) {
+    process?.close();
+    return `TypeScript ${version}, which can't be started (${messageOf(error)})`;
+  }
+  const api = { ...modules, process, version };
   running.set(key, api);
   return api;
+}
+
+/** A message to the process, for whether an answer comes. */
+const askNothing = (process: Sync.API): unknown => process.parseCommandLine([]);
+
+/**
+ * After a question that failed: has the process ended, or lost count of its answers? What the
+ * API throws doesn't tell that from a fault that the process reports and lives on after.
+ */
+export function stopIfEnded(api: Api): boolean {
+  try {
+    askNothing(api.process);
+    return false;
+  } catch {
+    stopApi(api);
+    return true;
+  }
 }
 
 /** Ends the process of `api`: the next program gets another. */

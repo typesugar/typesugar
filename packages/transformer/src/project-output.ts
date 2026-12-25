@@ -43,13 +43,12 @@ function javaScriptOf(
   });
 }
 
-/** The errors about those that couldn't be written. */
+/** The errors about those that couldn't be written. With `emitBOM` their text starts with the mark. */
 export const writeOutputs = (
   host: ts.CompilerHost,
-  bom: boolean,
   outputs: readonly OutputOf7[]
 ): ts.Diagnostic[] =>
-  outputs.flatMap(({ fileName, text }) => writeOutput(host, fileName, text, bom));
+  outputs.flatMap(({ fileName, text }) => writeOutput(host, fileName, text, false));
 
 export function writeOutput(
   host: ts.CompilerHost,

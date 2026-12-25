@@ -2100,7 +2100,10 @@ export class TransformationPipeline {
   private programMaker(): ReturnType<typeof projectProgramMaker> {
     const { configFilePath } = this.compilerOptions;
     this.maker ??= {
-      with7: typeof configFilePath === "string" ? projectProgramMaker(configFilePath) : undefined,
+      with7:
+        typeof configFilePath === "string"
+          ? projectProgramMaker(configFilePath, { noEmit: true })
+          : undefined,
     };
     return this.maker.with7;
   }

@@ -1,4 +1,4 @@
-import { messageOf } from "./api.js";
+import { type Api, messageOf, stopApi, stopIfEnded } from "./api.js";
 
 /**
  * What the project's checker could not answer. It never becomes `undefined` or
@@ -30,10 +30,9 @@ export class Failures {
    */
   private asking: string | undefined;
 
-  /** `lost` is called when the process can't be asked anything more. */
+  /** `api` is stopped when it can't be asked anything more: the next program gets another. */
   constructor(
-    private readonly version: string,
-    private readonly lost: () => void = () => {},
+    private readonly api: Api,
     private readonly wording = MACROS
   ) {}
 
@@ -54,12 +53,13 @@ export class Failures {
     } catch (error) {
       if (error instanceof RangeError) throw this.interrupted();
       this.asking = undefined;
-      throw this.record(`${what} failed (${messageOf(error)})`);
+      const failed = stopIfEnded(this.api) ? "ended its process" : "failed";
+      throw this.record(`${what} ${failed} (${messageOf(error)})`);
     }
   }
 
   private interrupted(): ProjectCheckerError {
-    this.lost();
+    stopApi(this.api);
     return this.record(`the stack ran out during ${this.asking}`);
   }
 
@@ -67,7 +67,7 @@ export class Failures {
   record(what: string): ProjectCheckerError {
     const { couldNot, advice } = this.wording;
     const error = new ProjectCheckerError(
-      `TypeScript ${this.version}${couldNot}: ${what}. ${advice}`
+      `TypeScript ${this.api.version}${couldNot}: ${what}. ${advice}`
     );
     this.kept ??= error;
     return error;

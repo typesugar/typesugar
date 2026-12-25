@@ -139,8 +139,8 @@ From Wave 2 on, a CI job should run the check corpus against `typescript@next`, 
 
 Compared with TypeScript 6's `--check=expanded` on the corpus, the examples, fourteen of typesugar's own packages and the remeda, neverthrow and dinero ports:
 
-- **Errors.** 7.1 loses none and adds none. In the corpus four differ in wording, order or column, and one does in neverthrow.
-- **JavaScript** is the same, except that 7.1 leaves out a redundant `export {}` in a file with an import.
+- **Errors.** These projects get the same errors from both. In the corpus four differ in wording, order or column, and one does in neverthrow.
+- **JavaScript** does the same. The text can differ: 7.1 leaves out a redundant `export {}` in a file with an import and an import used only for a `const enum`, keeps the `/** @impl … */` comments in a companion that `@derive` makes, and puts its helpers in another order.
 - **`.d.ts`.** Seven files differ, each in how 7.1 prints a type.
 - **Source maps** lead where TypeScript 6's do or, in a few places, to the text as written where they led to a line near it. Generated names in `sql` templates move.
 - **`watch`.** An edit takes this long, against the default `watch` on 6.0:
@@ -153,6 +153,8 @@ Compared with TypeScript 6's `--check=expanded` on the corpus, the examples, fou
 | `fp-domain`, writing | 403 ms    | 398 ms    | 370 ms   | 380 ms   |
 
 An edited file, and each file that imports it, directly or not, is expanded again. 7.1 gets only the texts that changed.
+
+7.1's API writes whatever it is asked for, so typesugar leaves out what `tsc` doesn't write: an output that would replace a file of the project (TS5055), and one that two files share (TS5056). If the process of 7.1 has ended since the last check, typesugar starts another. If it ends during one, that run fails with TS9706 and the next starts another.
 
 ## Newer language features
 

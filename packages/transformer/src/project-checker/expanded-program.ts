@@ -30,6 +30,8 @@ export interface OutputOf7 {
   readonly sourceFileName: string | undefined;
 }
 
+type ByFile = Map<ts.SourceFile | undefined, ts.Diagnostic[]>;
+
 export class ProgramOf7 implements ExpandedProgram {
   readonly program: ts.Program;
   /** Where 7 doesn't read the disk. What it was once given stays, whatever the disk has. */
@@ -40,7 +42,7 @@ export class ProgramOf7 implements ExpandedProgram {
   private readonly files = new Map<string, ts.SourceFile | undefined>();
   private readonly snapshot: Sync.Snapshot;
   private readonly seven: Sync.Program;
-  private diagnostics: Map<string, ts.Diagnostic[]> | undefined;
+  private diagnostics: Record<"syntactic" | "semantic", ByFile> | undefined;
   private checker: ts.TypeChecker | undefined;
 
   constructor(
@@ -86,7 +88,8 @@ export class ProgramOf7 implements ExpandedProgram {
     const isKnown = new Set<string>();
     for (;;) {
       for (const [name, text] of changed) this.texts.set(name, text);
-      this.names = snapshot.getProjects()[0].program.getSourceFileNames();
+      const { program } = snapshot.getProjects()[0];
+      this.names = this.ask("listing the files", () => program.getSourceFileNames());
       // A macro can add an import of a file that A doesn't have.
       const added = this.names.filter((name) => !A.getSourceFile(name) && !isKnown.has(name));
       for (const name of added) isKnown.add(name);
@@ -192,10 +195,14 @@ export class ProgramOf7 implements ExpandedProgram {
     const { request, seven } = this;
     const { program: A } = request;
     const files = this.names.map((name) => this.file(name, last)!);
-    const all = new Set(files);
     const library = A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName;
     const isLibrary = (file: ts.SourceFile) =>
       path.dirname(file.fileName) === path.dirname(library ?? "");
+    const found = (kind: "syntactic" | "semantic") => (file?: ts.SourceFile) => {
+      const byFile = this.allDiagnostics()[kind];
+      const list = file ? (byFile.get(file) ?? []) : [...byFile.values()].flat();
+      return list as ts.DiagnosticWithLocation[]; // `getGlobalDiagnostics` has the others.
+    };
     const program: Partial<ts.Program> & {
       getSourceFileByPath(path: ts.Path): ts.SourceFile | undefined;
     } = {
@@ -206,43 +213,54 @@ export class ProgramOf7 implements ExpandedProgram {
       getSourceFile: (name) => (this.byName.has(canonical(name)) ? this.file(name) : undefined),
       getSourceFileByPath: (name) =>
         this.byName.has(canonical(name)) ? this.file(name) : undefined,
-      isSourceFileFromExternalLibrary(file) {
+      isSourceFileFromExternalLibrary: (file) => {
         const inA = A.getSourceFile(file.fileName);
-        return inA
-          ? A.isSourceFileFromExternalLibrary(inA)
-          : file.fileName.includes("node_modules");
+        return inA ? A.isSourceFileFromExternalLibrary(inA) : this.isExternal(file.fileName);
       },
       isSourceFileDefaultLibrary: isLibrary,
       getOptionsDiagnostics: () => this.optionsDiagnostics(),
-      // `getProgramDiagnostics` has these.
-      getGlobalDiagnostics: () => [],
-      getSyntacticDiagnostics: () => [],
-      getSemanticDiagnostics: (file) => {
-        const found = this.allDiagnostics();
-        if (!file) return [...found.values()].flat();
-        return all.has(file) ? (found.get(file.fileName) ?? []) : [];
+      getGlobalDiagnostics: () => {
+        const placeless = this.allDiagnostics().semantic.get(undefined) ?? [];
+        // It only has those that checking the files, above, has found.
+        const others = this.ask("checking the expanded program", () =>
+          seven.getGlobalDiagnostics()
+        );
+        return [...placeless, ...others.map(this.convert)];
       },
+      getSyntacticDiagnostics: found("syntactic"),
+      getSemanticDiagnostics: found("semantic"),
       getTypeChecker: () =>
         (this.checker ??= createChecker(program as ts.Program, this.api, seven, this.failures)),
     };
     return program as ts.Program;
   }
 
+  /** For a file that only a macro's import led to. */
+  private isExternal(name: string): boolean {
+    const { seven } = this;
+    const file = this.ask("reading a file", () => seven.getSourceFile(name));
+    return (
+      !!file && this.ask("asking about a file", () => seven.isSourceFileFromExternalLibrary(file))
+    );
+  }
+
   /** By file. What `tsc` reports: with the errors in the declarations, if the project wants them. */
-  private allDiagnostics(): ReadonlyMap<string, ts.Diagnostic[]> {
-    if (this.diagnostics) return this.diagnostics;
+  private allDiagnostics(): Record<"syntactic" | "semantic", ByFile> {
     const { seven, options } = this;
-    const found = this.ask("checking the expanded program", () => [
-      ...seven.getSyntacticDiagnostics(),
-      ...seven.getSemanticDiagnostics(),
-      ...(options.declaration || options.composite ? seven.getDeclarationDiagnostics() : []),
-    ]);
-    this.diagnostics = new Map();
-    for (const d of found.map(this.convert)) {
-      const name = d.file!.fileName;
-      this.diagnostics.set(name, [...(this.diagnostics.get(name) ?? []), d]);
-    }
-    return this.diagnostics;
+    const byFile = (ask: () => readonly Sync.Diagnostic[]): ByFile => {
+      const files: ByFile = new Map();
+      for (const d of this.ask("checking the expanded program", ask).map(this.convert)) {
+        files.set(d.file, [...(files.get(d.file) ?? []), d]);
+      }
+      return files;
+    };
+    return (this.diagnostics ??= {
+      syntactic: byFile(() => seven.getSyntacticDiagnostics()),
+      semantic: byFile(() => [
+        ...seven.getSemanticDiagnostics(),
+        ...(options.declaration || options.composite ? seven.getDeclarationDiagnostics() : []),
+      ]),
+    });
   }
 
   /** The files that `tsc` writes something for. */
@@ -255,8 +273,9 @@ export class ProgramOf7 implements ExpandedProgram {
   /** The errors in them are among the program's. */
   declarations(): OutputOf7[] {
     const { seven } = this;
-    return this.output(
-      this.ask("writing declarations", () => seven.getDeclarationEmit(this.written()))
+    const files = this.written().filter((name) => !name.endsWith(".json")); // 7 would write an empty one
+    return this.writable(
+      this.outputs(files, "writing declarations", (names) => seven.getDeclarationEmit(names))
     );
   }
 
@@ -273,21 +292,51 @@ export class ProgramOf7 implements ExpandedProgram {
       else texts.set(name, text);
     }
     const write = (program: Sync.Program, files: string[]) =>
-      files.length === 0
-        ? []
-        : this.output(this.ask("writing JavaScript", () => program.getJavaScriptEmit(files)));
-    return [
+      this.outputs(files, "writing JavaScript", (names) => program.getJavaScriptEmit(names));
+    return this.writable([
       ...write(this.seven, same),
       ...(texts.size > 0 ? this.inChanged(texts, (other) => write(other, [...texts.keys()])) : []),
-    ];
+    ]);
   }
 
-  private output({ outputFiles }: Sync.EmitOutput): OutputOf7[] {
-    return [...outputFiles].map(([fileName, { text, sourceFileName }]) => ({
-      fileName,
-      text: text.replaceAll(HIDDEN, DIRECTIVE),
-      sourceFileName,
-    }));
+  /** What `emit` makes of `files`, with every output of each. */
+  private outputs(
+    files: readonly string[],
+    what: string,
+    emit: (files: readonly string[]) => Sync.EmitOutput
+  ): OutputOf7[] {
+    const write = (names: readonly string[]): OutputOf7[] =>
+      [...this.ask(what, () => emit(names)).outputFiles].map(
+        ([fileName, { text, sourceFileName }]) => ({
+          fileName,
+          // With `emitBOM`, 7's source maps start with the mark too. They are JSON, which can't.
+          text: (fileName.endsWith(".map") ? text.replace(/^\uFEFF/, "") : text).replaceAll(
+            HIDDEN,
+            DIRECTIVE
+          ),
+          sourceFileName,
+        })
+      );
+    if (files.length === 0) return [];
+    const outputs = write(files);
+    // Where two files have the same output, the answer only has the last one's.
+    const sources = new Set(outputs.map((o) => canonical(o.sourceFileName ?? "")));
+    const others = files.filter((name) => !sources.has(canonical(name)));
+    return [...outputs, ...others.flatMap((name) => write([name]))];
+  }
+
+  /**
+   * Without those that `tsc` doesn't write: what would replace a file of the program (TS5055),
+   * and what two files would write (TS5056). 7's API gives them all.
+   */
+  private writable(outputs: readonly OutputOf7[]): OutputOf7[] {
+    const sources = new Map<string, Set<string | undefined>>();
+    for (const { fileName, sourceFileName } of outputs) {
+      const name = canonical(fileName);
+      sources.set(name, (sources.get(name) ?? new Set()).add(sourceFileName));
+    }
+    const isBlocked = (name: string) => this.byName.has(name) || (sources.get(name)?.size ?? 0) > 1;
+    return outputs.filter(({ fileName }) => !isBlocked(canonical(fileName).replace(/\.map$/, "")));
   }
 
   private optionsDiagnostics(): ts.Diagnostic[] {
@@ -299,12 +348,17 @@ export class ProgramOf7 implements ExpandedProgram {
     const snapshot = this.ask("opening the project", () =>
       api.process.createSnapshot({ openProjects: [configFile] })
     );
-    const placed = snapshot.getProjects()[0].program.getProgramDiagnostics();
-    return found.map((d) =>
-      this.convert(
-        (isPlaceless(d) && placed.find((p) => p.code === d.code && p.text === d.text)) || d
-      )
-    );
+    try {
+      const { program } = snapshot.getProjects()[0];
+      const placed = this.ask("checking the options", () => program.getProgramDiagnostics());
+      return found.map((d) =>
+        this.convert(
+          (isPlaceless(d) && placed.find((p) => p.code === d.code && p.text === d.text)) || d
+        )
+      );
+    } finally {
+      snapshot.dispose();
+    }
   }
 
   private readonly convert = (d: Sync.Diagnostic): ts.Diagnostic => {
@@ -428,8 +482,8 @@ function before(edits: readonly Edit[], pos: number): number {
 }
 
 const DIRECTIVE = "@ts-";
-/** Nothing to TypeScript, and as long. */
-const HIDDEN = "@ts~";
+/** Nothing to TypeScript, as long, and with a character that no source has (one for private use). */
+const HIDDEN = "@ts\uE0A7";
 
 /** The text with directives that do nothing. */
 function withoutDirectives(file: ts.SourceFile): string {

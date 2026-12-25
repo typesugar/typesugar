@@ -48,7 +48,8 @@ JavaScript and the `.d.ts` files. So does a bundler plugin with [`strict`](../re
   `--check=expanded`. In a project on TypeScript 6 that is still an option.
 - A file with no macro can use syntax that TypeScript 6 doesn't know, such as `import source`.
 - `typesugar fix`, `expand` and the editor check with TypeScript 6.
-- On 7.0, or if the project's TypeScript can't be started, typesugar checks with TypeScript 6 and says so.
+- On 7.0, or if the project's TypeScript can't be started, typesugar checks with TypeScript 6 and says so. It can't
+  be when its package for your platform is missing, such as after `npm install --omit=optional`.
 
 Whichever you have, check your code with `npx typesugar check`: `tsc` reports errors on typesugar's
 operators and extension methods. A few other errors can also differ between 6 and 7.

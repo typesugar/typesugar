@@ -489,7 +489,14 @@ export function checkExpandedProgram(
     // Every file, as getPreEmitDiagnostics (which skips declaration files
     // under skipLibCheck itself), or only the files asked for.
     if (!inScope(sf.fileName)) continue;
-    const ds = [...B.getSyntacticDiagnostics(sf), ...B.getSemanticDiagnostics(sf)];
+    const syntax = B.getSyntacticDiagnostics(sf);
+    let ds = [...syntax, ...B.getSemanticDiagnostics(sf)];
+    if (params.makeProgram && syntax.length > 0 && lookup(sf.fileName) === undefined) {
+      // As written: policy 6, with the syntax that the project's TypeScript knows.
+      syntaxBroken.add(key(sf.fileName));
+      raw.push(...syntax);
+      ds = ds.slice(syntax.length);
+    }
     if (syntaxBroken.has(key(sf.fileName))) {
       for (const d of ds) dropped.push({ diagnostic: d, reason: "syntax-error-in-file" });
       continue;

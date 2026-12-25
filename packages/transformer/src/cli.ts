@@ -73,6 +73,7 @@ import {
   type OutputOf7,
   type ProgramOf7,
   ProjectCheckerError,
+  onlyDeclarations,
   projectProgramMaker,
   unansweredByProject,
   useProjectChecker,
@@ -746,7 +747,8 @@ function build(options: CliOptions): void {
   const measureSkipSourceCheck = process.env.TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK === "1";
   // A project with TypeScript 7.1 is checked by that, which only sees the expanded code.
   const makeProgram = projectProgramMaker(options.project, {
-    ...(options.emitDeclarationOnly ? { declaration: true } : {}),
+    ...(options.command === "check" ? { noEmit: true } : {}),
+    ...(options.emitDeclarationOnly ? onlyDeclarations : {}),
     ...(options.declarationDir ? { declarationDir: path.resolve(options.declarationDir) } : {}),
   });
   if (measureSkipSourceCheck || makeProgram) options = { ...options, check: "expanded" };
@@ -1050,7 +1052,7 @@ function build(options: CliOptions): void {
       profiler.start("cli.build.emit");
       const kinds = { declarations: emitDeclarations, javaScript: !declarationOnly };
       const outputs = outputsOf(program7, kinds, expandedSources, texts);
-      emitGlobal.push(...writeOutputs(host, projectOptions.emitBOM === true, outputs));
+      emitGlobal.push(...writeOutputs(host, outputs));
       profiler.end("cli.build.emit");
     }
     allDiagnostics = dedupeDiagnostics([
@@ -1537,7 +1539,7 @@ function watch(options: CliOptions): void {
       ({ fileName, text }) => outputs.get(fileName) !== text
     );
     const unwritten = changed.flatMap((output) => {
-      const errors = writeOutputs(expandedHost, projectOptions.emitBOM === true, [output]);
+      const errors = writeOutputs(expandedHost, [output]);
       if (errors.length === 0) outputs.set(output.fileName, output.text);
       return errors;
     });

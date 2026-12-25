@@ -36,7 +36,7 @@ import { commonDirectory } from "./macro-loader.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
-import { type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
+import { onlyDeclarations, type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
 import { filterByRules } from "./strict-check.js";
 import { WrittenTexts } from "./written-texts.js";
 import {
@@ -361,7 +361,7 @@ function emitProjectDeclarations(
 
   // As `typesugar build`: a project's TypeScript 7.1 checks the expanded code, and writes.
   const makeProgram = projectProgramMaker(project, {
-    declaration: true,
+    ...onlyDeclarations,
     declarationDir,
     ...(options.rootDir !== undefined && { rootDir: options.rootDir }),
   });
@@ -384,7 +384,7 @@ function emitProjectDeclarations(
     const result = resultOf(diagnostics);
     if (result.errorCount > 0) return result;
     for (const { fileName, text, sourceFileName } of program7!.declarations()) {
-      write(fileName, text, options.emitBOM === true, sourceFileName);
+      write(fileName, text, false, sourceFileName);
     }
     return result;
   }

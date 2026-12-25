@@ -10,7 +10,7 @@
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { SourceMap } from "node:module";
+import { createRequire, SourceMap } from "node:module";
 import * as path from "node:path";
 import { cliProjects, CLI_TIMEOUT, found, hasBuild, linkPackagesWith7 } from "./cli-project.js";
 import { createPipeline } from "../src/pipeline.js";
@@ -43,7 +43,12 @@ export interface Named extends Vec { name: string }
 export const isSame = (a: Named, b: Named) => summon<Eq<Named>>().equals(a, b);
 `,
       },
-      { module: "ESNext", moduleResolution: "Bundler", allowArbitraryExtensions: true }
+      {
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        allowArbitraryExtensions: true,
+        lib: ["ESNext", "DOM"],
+      }
     );
     fs.writeFileSync(path.join(dir, "add.wasm"), Buffer.from("\0asm\x01\0\0\0", "latin1"));
     expect((await cli("build")).output).toBe("");
@@ -147,44 +152,179 @@ const plain = comptime(() => 5) + list.length; const marked = "here";
     }
   });
 
-  it("has one with an API that can't be used checked by TypeScript 6, and says so", async () => {
-    const { dir, cli } = make({ "app.ts": "export const a: string = 1;\n" });
+  it("doesn't write over the project's own files, nor what two of them would write", async () => {
+    const js = "export const one = 1;\n";
+    const { dir, cli } = make(
+      {
+        "j.js": js,
+        "app.ts": `import { one } from "./j.js";\nexport const two = one + 1;\n`,
+        "same.ts": "export const a = 1;\n",
+        "same.tsx": "export const b = 1;\n",
+      },
+      { allowJs: true, outDir: undefined, rootDir: undefined, jsx: "preserve", sourceMap: true }
+    );
+    const jsx = make(
+      { "same.ts": "export const a = 1;\n", "same.tsx": "export const b = 1;\n" },
+      { jsx: "react-jsx", types: [], declaration: true }
+    );
+    const [inPlace, twice] = await Promise.all([cli("build"), jsx.cli("build")]);
+    expect(inPlace.output).toMatch(/TS5055/);
+    expect(fs.readFileSync(path.join(dir, "j.js"), "utf8")).toBe(js);
+    expect(fs.existsSync(path.join(dir, "j.js.map"))).toBe(false);
+    expect(fs.existsSync(path.join(dir, "app.js"))).toBe(true);
+    expect(twice.output).toMatch(/TS5056/);
+    expect(fs.existsSync(path.join(jsx.dir, "out"))).toBe(false);
+  });
+
+  it("reports an error that is in no file, and those of a file that doesn't parse alone", async () => {
+    const generator = "export function* count() { yield 1; }\n";
+    const old = make({ "app.ts": generator }, { lib: ["ES5"], types: [] });
+    const broken = make({ "app.ts": `const a: string = 1;\nconst b = ;\nexport { a, b };\n` });
+    const [lost, unparsed] = await Promise.all([old.cli("check"), broken.cli("check")]);
+    expect(lost.output).toMatch(/error TS2318: .*'IterableIterator'|error TS2318: .*'Generator'/);
+    expect(found(unparsed.output)).toEqual(["app.ts(2,11) TS1109"]);
+  });
+
+  it("holds the options against what the command writes", async () => {
+    const texts = { "src/app.ts": `import { a } from "./a.ts";\nexport const b = a;\n` };
+    const options = { allowImportingTsExtensions: true, declaration: true, rootDir: undefined };
+    const { dir, cli } = make({}, options, ["src/app.ts"]);
+    fs.mkdirSync(path.join(dir, "src"));
+    fs.writeFileSync(path.join(dir, "src/app.ts"), texts["src/app.ts"]);
+    fs.writeFileSync(path.join(dir, "src/a.ts"), "export const a = 1;\n");
+    const [check, build] = await Promise.all([cli("check"), cli("build")]);
+    expect(check.output).not.toMatch(/error/);
+    expect(build.output).toMatch(/TS5096/);
+    fs.rmSync(path.join(dir, "out"), { recursive: true, force: true });
+    const only = await cli("build", "--emitDeclarationOnly");
+    expect(only.output).not.toMatch(/TS5096/);
+  });
+
+  it("writes JSON, a byte order mark and a string with any text as tsc does", async () => {
+    const { dir, cli } = make(
+      {
+        "d.json": `{ "a": 1 }\n`,
+        "app.ts": `import d from "./d.json" with { type: "json" };\nexport const text = "a@ts~b" + d.a;\n`,
+      },
+      { resolveJsonModule: true, declaration: true, emitBOM: true, sourceMap: true }
+    );
+    expect((await cli("build")).output).toBe("");
+    expect(fs.readdirSync(path.join(dir, "out")).sort()).toEqual([
+      "app.d.ts",
+      "app.js",
+      "app.js.map",
+      "d.json",
+    ]);
+    const out = (name: string) => fs.readFileSync(path.join(dir, "out", name), "utf8");
+    expect(out("app.js")).toMatch(/^\uFEFF[^\uFEFF]/);
+    expect(out("app.d.ts")).toMatch(/^\uFEFF[^\uFEFF]/);
+    expect(out("app.js")).toContain(`"a@ts~b"`);
+    expect(JSON.parse(out("app.js.map")).sources).toEqual(["../app.ts"]);
+  });
+
+  /** A `typescript` in `dir` of its own: the project's files, and a platform package if `tsc` is given. */
+  function installOther(dir: string, change: object, tsc?: (file: string) => void): void {
     const installed = path.join(dir, "node_modules/typescript");
     const real = fs.realpathSync(installed);
     fs.unlinkSync(installed);
     fs.mkdirSync(installed);
     for (const name of fs.readdirSync(real)) {
-      if (name !== "package.json")
-        fs.symlinkSync(path.join(real, name), path.join(installed, name));
+      if (name === "package.json" || name === "node_modules") continue;
+      fs.symlinkSync(path.join(real, name), path.join(installed, name));
     }
     const manifest = JSON.parse(fs.readFileSync(path.join(real, "package.json"), "utf8"));
-    const old = { ...manifest, version: "7.0.2" };
-    fs.writeFileSync(path.join(installed, "package.json"), JSON.stringify(old));
-    const { output } = await cli("check");
-    expect(output).toMatch(/Checking with TypeScript 6\S+: the project has TypeScript 7\.0\.2/);
-    expect(found(output)).toEqual(["app.ts(1,14) TS2322"]);
-  });
+    fs.writeFileSync(
+      path.join(installed, "package.json"),
+      JSON.stringify({ ...manifest, ...change })
+    );
+    if (!tsc) return;
+    const name = `@typescript/typescript-${process.platform}-${process.arch}`;
+    const platform = path.dirname(
+      createRequire(path.join(real, "package.json")).resolve(`${name}/package.json`)
+    );
+    const copy = path.join(installed, "node_modules", name);
+    fs.mkdirSync(path.join(copy, "lib"), { recursive: true });
+    fs.copyFileSync(path.join(platform, "package.json"), path.join(copy, "package.json"));
+    for (const file of fs.readdirSync(path.join(platform, "lib"))) {
+      const [from, to] = [platform, copy].map((folder) => path.join(folder, "lib", file));
+      if (/^tsc(\.exe)?$/.test(file)) tsc(to);
+      else fs.symlinkSync(from, to);
+    }
+  }
+
+  const script = (text: string) => (file: string) => fs.writeFileSync(file, text, { mode: 0o755 });
+  const isPosix = process.platform !== "win32";
+  it.each([
+    [
+      "an API that can't be used",
+      { version: "7.0.2" },
+      script(""),
+      /TypeScript 7\.0\.2, which can't be asked/,
+    ],
+    [
+      "no package for this machine",
+      { name: "other" },
+      undefined,
+      /TypeScript 7\S+ without its package for/,
+    ],
+    [
+      "a tsc that isn't a program",
+      {},
+      (file: string) => fs.writeFileSync(file, "", { mode: 0o644 }),
+      /can't be started \(EACCES/,
+    ],
+    ["a tsc that ends at once", {}, script("#!/bin/sh\nexit 3\n"), /can't be started \(/],
+  ] as const)(
+    "has one with %s checked by TypeScript 6, and says so",
+    async (_, change, tsc, why) => {
+      if (!isPosix && tsc) return;
+      const { dir, cli } = make({ "app.ts": "export const a: string = 1;\n" });
+      installOther(dir, change, tsc);
+      const { output } = await cli("check");
+      expect(output).toMatch(/Checking with TypeScript 6\S+: the project has /);
+      expect(output).toMatch(why);
+      expect(found(output)).toEqual(["app.ts(1,14) TS2322"]);
+    }
+  );
 });
+
+/** Ends the TypeScript processes that this one has started, and waits until they have. */
+function endProcesses(): void {
+  const { stdout } = spawnSync("ps", ["-Ao", "pid=,ppid=,comm="], { encoding: "utf8" });
+  const pids = stdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(([, parent, name]) => Number(parent) === process.pid && /tsc$/.test(name))
+    .map(([pid]) => Number(pid));
+  expect(pids.length).toBeGreaterThan(0);
+  for (const pid of pids) process.kill(pid, "SIGKILL");
+  spawnSync("sleep", ["0.2"]);
+}
 
 describe("a bundler plugin's check with TypeScript 7.1", { timeout: CLI_TIMEOUT }, () => {
   afterEach(stopApis);
   afterAll(stopApis);
 
-  it("sees each edit, and starts again when the process has ended", () => {
-    const { dir, write } = make({
-      "app.ts": `import { one } from "./one.js";\nexport const a: number = one;\n`,
-      "one.ts": "export const one = 1;\n",
-    });
-    const pipeline = createPipeline(path.join(dir, "tsconfig.json"), { strict: "incremental" });
-    const codes = () => pipeline.strictTypecheck().map((d) => d.code);
-    expect(codes()).toEqual([]);
-    write("one.ts", "export const one = `1`;\n");
-    pipeline.invalidate(path.join(dir, "one.ts"));
-    expect(codes()).toEqual([2322]);
-    stopApis();
-    expect(codes()).toEqual([2322]);
-    write("one.ts", "export const one = 2;\n");
-    pipeline.invalidate(path.join(dir, "one.ts"));
-    expect(codes()).toEqual([]);
-  });
+  it.skipIf(process.platform === "win32")(
+    "sees each edit, and starts again when the process has ended",
+    () => {
+      const { dir, write } = make({
+        "app.ts": `import { one } from "./one.js";\nexport const a: number = one;\n`,
+        "one.ts": "export const one = 1;\n",
+      });
+      const pipeline = createPipeline(path.join(dir, "tsconfig.json"), { strict: "incremental" });
+      const codes = () => pipeline.strictTypecheck().map((d) => d.code);
+      expect(codes()).toEqual([]);
+      write("one.ts", "export const one = `1`;\n");
+      pipeline.invalidate(path.join(dir, "one.ts"));
+      expect(codes()).toEqual([2322]);
+      // As when the system ends it. Nothing tells the API.
+      endProcesses();
+      expect(codes()).toEqual([2322]);
+      endProcesses();
+      write("one.ts", "export const one = 2;\n");
+      pipeline.invalidate(path.join(dir, "one.ts"));
+      expect(codes()).toEqual([]);
+    }
+  );
 });
