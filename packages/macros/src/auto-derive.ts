@@ -2064,15 +2064,14 @@ function refText(ctx: MacroContext, found: Found, probe = false): string {
  * the text that `write` gives.
  */
 function writeApart(ctx: MacroContext, tc: TypeclassKey, write: () => string): ts.Expression {
-  const { lambdaDepth, instanceNames } = deriveState;
-  const instances = new Map<string, ResolvedInstance>();
-  Object.assign(deriveState, { lambdaDepth: 0, instanceNames: instances });
+  const { instanceNames } = deriveState;
+  const instances = (deriveState.instanceNames = new Map<string, ResolvedInstance>());
   try {
     const code = parseDerivedExpression(ctx, write());
     refuseHiddenInstance(ctx, fieldTypeclassRef(tc), code, instances);
     return ts.isParenthesizedExpression(code) ? code.expression : code;
   } finally {
-    Object.assign(deriveState, { lambdaDepth, instanceNames });
+    deriveState.instanceNames = instanceNames;
   }
 }
 

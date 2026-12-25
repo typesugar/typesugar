@@ -191,6 +191,102 @@ console.log(Other.Eq.equals(other(1), other(1)), Other.Eq.equals(other(1), other
     expect(printed(code, ["main.js"])).toEqual(["true false\ntrue false"]);
   });
 
+  it("is one for a type and an alias of it", () => {
+    const code = expand({
+      "main.ts": `import type { Eq } from "typesugar";
+type Name = string | null;
+/** @derive(Eq) */
+export interface P { a: Set<Name>; b: Set<string | null> }
+`,
+    });
+    expect(declared(code["main.ts"])).toEqual([
+      expect.stringMatching(/^function \w+\(\): Eq<Name> \{$/),
+      expect.stringMatching(/^var \w+: Eq<Set<Name>> \| undefined;$/),
+    ]);
+  });
+
+  // `mine` can't be used in its own value, so the imported one is, there only.
+  it("is another for the same type made of another instance", () => {
+    const code = expand({
+      "coin.ts": `import type { Eq } from "typesugar";
+export interface Coin { n: number; id: number }
+/** @impl */ export const eqCoin: Eq<Coin> = { equals: (a, b) => a.n === b.n, notEquals: (a, b) => a.n !== b.n };
+`,
+      "main.ts": `import { summon, type Eq } from "typesugar";
+import { eqCoin, type Coin } from "./coin.js";
+interface Box<A> { value: A }
+/** @impl */ function eqBox<A>(E: Eq<A>): Eq<Box<A>> { return { equals: (a, b) => E.equals(a.value, b.value), notEquals: (a, b) => !E.equals(a.value, b.value) }; }
+const withId = (e: Eq<Box<Coin>>): Eq<Coin> => ({ equals: (a, b) => a.id === b.id && e.equals({ value: a }, { value: b }), notEquals: () => false });
+/** @impl */ const mine: Eq<Coin> = withId(summon<Eq<Box<Coin>>>());
+const [a, b]: Coin[] = [{ n: 1, id: 1 }, { n: 1, id: 2 }];
+console.log(summon<Eq<Box<Coin>>>().equals({ value: a }, { value: b }), eqCoin === (mine as unknown));
+`,
+    });
+    expect(printed(code, ["main.js"])).toEqual(["false false"]);
+  });
+
+  it("is a let in the function whose type parameter it is for", () => {
+    const code = expand({
+      "main.ts": `import { summon, type Eq } from "typesugar";
+interface Tag<T> { of: T; id: number }
+/** @impl */ function eqTag<T>(): Eq<Tag<T>> { return { equals: (a, b) => a.id === b.id, notEquals: (a, b) => a.id !== b.id }; }
+function same<T>(a: Tag<T>, b: Tag<T>): boolean { if (a.id < 0) return false; return summon<Eq<Tag<T>>>().equals(a, b); }
+const itself = <T>(a: Tag<T>): boolean => summon<Eq<Tag<T>>>().equals(a, a);
+console.log(same({ of: 1, id: 1 }, { of: 2, id: 1 }), same({ of: "a", id: 1 }, { of: "a", id: 2 }), itself({ of: 1, id: 1 }));
+`,
+    });
+    expect(code["main.ts"].match(/(var|let) eqTag\w+: .*? \| undefined/g)).toEqual([
+      expect.stringMatching(/^let eqTag\w+: Eq<Tag<T>> \| undefined$/),
+    ]);
+    expect(printed(code, ["main.js"])).toEqual(["true false true"]);
+  });
+
+  // The checker writes `any` for the rest of such a type.
+  it("isn't there for a type without an end that has no name there", () => {
+    const code = expand({
+      "main.ts": `import { summon, type Eq } from "typesugar";
+interface Tag<T> { of: T; id: number }
+/** @impl */ function eqTag<T>(): Eq<Tag<T>> { return { equals: (a, b) => a.id === b.id, notEquals: (a, b) => a.id !== b.id }; }
+function make() {
+  type Tree = [string, Tree | null];
+  const tag: Tag<Tree> = { of: ["a", null], id: 1 };
+  return tag;
+}
+console.log(summon<Eq<ReturnType<typeof make>>>().equals(make(), make()));
+`,
+    });
+    expect(code["main.ts"]).not.toMatch(/\bany\b/);
+    expect(printed(code, ["main.js"])).toEqual(["true"]);
+  });
+
+  // `Clone` writes the fields of `P` in their order, and those of `b` in place.
+  it("isn't left behind by a derive that fails", () => {
+    const { code, diagnostics } = transformAll({
+      "main.ts": `import type { Clone } from "@typesugar/std";
+class Box<A> { constructor(readonly value: A) {} }
+/** @impl */ function cloneBox<A>(C: Clone<A>): Clone<Box<A>> { return { clone: (b) => new Box(C.clone(b.value)) }; }
+/** @derive(Clone) */
+export interface P { a: Box<number>; b: { run: Box<() => void> } }
+/** @derive(Clone) */
+export interface Q { a: Box<string> }
+`,
+    });
+    expect(diagnostics["main.ts"].join("\n")).toMatch(/TS9106.*'P'/);
+    expect(code["main.ts"].match(/^var .*/gm)).toEqual([
+      "var cloneBox_cloneString: Clone<Box<string>> | undefined;",
+    ]);
+  });
+
+  it("is declared again when the same program transforms the file again", () => {
+    const main = `import type { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface P { a: Set<number> }
+`;
+    const { code } = transformAll({ "main.ts": main }, ["main.ts", "main.ts"]);
+    expect(declared(code["main.ts"])).toEqual(["var eqSet_eqNumber: Eq<Set<number>> | undefined;"]);
+    expect(typecheck(code)).toEqual([]);
+  });
+
   it("isn't there for a type of a switch clause without braces", () => {
     const code = expand({
       "main.ts": `import { summon, type Eq } from "typesugar";
@@ -228,6 +324,42 @@ console.log(P.Eq.equals(p(null, 1), p(null, 1)), P.Eq.equals(p(null, 1), p("null
     });
     const functions = declared(code["main.ts"]).filter((line) => line.startsWith("function"));
     expect(functions).toEqual(["function eq_string_or_null(): Eq<string | null> {"]);
+    expect(printed(code, ["main.js"])).toEqual(["true false false"]);
+  });
+
+  // Its type is written outside the block, and its code uses what the block declares.
+  it("gets it in the block that declares an instance it uses", () => {
+    const code = expand({
+      "main.ts": `import { summon, type Eq } from "typesugar";
+import type { Clone } from "@typesugar/std";
+type Made = ReturnType<typeof make>;
+type Maybe = Made | null;
+interface Wrap { made: Made }
+interface Bag { by: { [name: string]: Made } }
+class Box<A> { constructor(readonly value: A) {} }
+/** @impl */ function cloneBox<A>(C: Clone<A>): Clone<Box<A>> { return { clone: (b) => new Box(C.clone(b.value)) }; }
+function make() {
+  /** @derive(Eq, Clone) */
+  interface Coin { when: Date }
+  const coin: Coin = { when: new Date(0) };
+  if (coin.when) {
+    /** @derive(Eq) */
+    interface P { a: Set<Maybe> }
+    /** @derive(Clone) */
+    interface Q { wrap: Box<Wrap | null>; bag: Box<Bag> }
+    const p = (): P => ({ a: new Set([coin, null]) });
+    const q: Q = { wrap: new Box<Wrap | null>({ made: coin }), bag: new Box<Bag>({ by: { a: coin } }) };
+    const copy = summon<Clone<Q>>().clone(q);
+    console.log(summon<Eq<P>>().equals(p(), p()), Object.is(copy.wrap.value!.made, coin), Object.is(copy.bag.value.by.a, coin));
+  }
+  return coin;
+}
+make();
+`,
+    });
+    const main = code["main.ts"];
+    const top = main.split("\n").filter((line) => /^(var|let|function) /.test(line));
+    expect(top).toEqual([expect.stringContaining("function make()")]);
     expect(printed(code, ["main.js"])).toEqual(["true false false"]);
   });
 });

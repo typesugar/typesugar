@@ -62,6 +62,24 @@ export const same = [2, 3].map((n) => eqNode.equals(node(1, node(2)), node(1, no
   });
 });
 
+describe("a type whose parts go on without an end", () => {
+  const end = /After 32 levels it still needs another: the type has no end/;
+  const refusal = (tc: string, types: string): string =>
+    expanded(`${types}
+/** @derive(${tc}) */
+export interface P { a: Grow<string> }
+`).said;
+
+  it("is refused if they are handled in place", () => {
+    const types = "type Grow<A> = [A, Grow<A[]> | null];";
+    for (const tc of ["Eq", "Clone"]) expect(refusal(tc, types), tc).toMatch(end);
+  });
+
+  it("is refused if each is in a container of the one before", () => {
+    expect(refusal("Clone", "interface Grow<A> { a: A; next: Set<Grow<A[]>> }")).toMatch(end);
+  });
+});
+
 describe("an instance declared below its use", () => {
   it("can be used in a function that runs later, and in a derive", () => {
     const { same } = ran(`export const isSame = (a: Set<Late>, b: Set<Late>) =>

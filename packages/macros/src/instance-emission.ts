@@ -7,7 +7,7 @@
  * matter in a function, and files that import each other can load from each end.
  *
  * The variable is declared at the start of the file, or of the innermost block
- * that declares something it uses.
+ * that declares a type it is for.
  */
 
 import * as ts from "typescript";
@@ -15,7 +15,6 @@ import type { MacroContext } from "@typesugar/core";
 import {
   getOrCreateWeak,
   importOf,
-  isSyntheticNode,
   isTypeNodeNameableAt,
   typeToPortableTypeNode,
 } from "@typesugar/core";
@@ -169,23 +168,22 @@ function keyOf(ctx: MacroContext, part: Part): string {
 // ============================================================================
 
 /**
- * Of the blocks around `within`, the innermost that declares something that
- * `part` uses: a type, or an instance derived for one. The file if none does,
- * undefined for a `switch` clause. A type of another block can be used here too
+ * Of the blocks around `within`, the innermost that declares a type that `part`
+ * or one of its needs is for. The file if none does, undefined for a `switch`
+ * clause. A type of another block can be used here too
  * (`ReturnType<typeof make>`), and a variable of that block can't.
  */
-function containerOf(
-  { sourceFile }: MacroContext,
-  part: Part,
-  { within }: UseSite
-): Container | undefined {
+function containerOf(ctx: MacroContext, part: Part, { within }: UseSite): Container | undefined {
+  const { sourceFile } = ctx;
   const around = new Set<ts.Node>();
   // A call that a macro wrote has no parent: the one that it was made from has.
-  for (let n = within && ts.getOriginalNode(within); n; n = n.parent) around.add(n);
+  for (let n = within && ts.getOriginalNode(within); n && !ts.isSourceFile(n); n = n.parent) {
+    around.add(n);
+  }
   let innermost: ts.Node = sourceFile;
   let depth = 0;
-  const declaredBy = (declaration: ts.Node): void => {
-    if (declaration.getSourceFile() !== sourceFile) return;
+  for (const declaration of around.size > 0 ? declarationsIn(ctx, part) : []) {
+    if (declaration.getSourceFile() !== sourceFile) continue;
     const blocks: ts.Node[] = [];
     for (let n = declaration.parent; n && !ts.isSourceFile(n); n = n.parent) {
       if (ts.isBlock(n) || ts.isModuleBlock(n) || ts.isCaseOrDefaultClause(n)) blocks.push(n);
@@ -196,38 +194,42 @@ function containerOf(
     }
     const shared = blocks.filter((block) => around.has(block));
     if (shared.length > depth) [innermost, depth] = [shared[0], shared.length];
-  };
-  const visit = (p: Part): void => {
-    for (const d of declarationsIn(p.sought.type)) declaredBy(d);
-    if (isTakenApart(p)) return;
-    const { origin } = p.instance.resolved;
-    if (origin && !isSyntheticNode(origin)) declaredBy(origin);
-    p.needs.forEach(visit);
-  };
-  visit(part);
+  }
   return ts.isSourceFile(innermost) || ts.isBlock(innermost) || ts.isModuleBlock(innermost)
     ? innermost
     : undefined;
 }
 
-/** The declarations of the types that `type` is written with. */
-function declarationsIn(type: ts.Type): ts.Declaration[] {
+/**
+ * The declarations of the types that `part` and its needs are for, and of what
+ * those are made of, behind an alias too. For a type that is taken apart, whose
+ * code uses the instances of its fields, also those of its fields.
+ */
+function declarationsIn(ctx: MacroContext, part: Part): Set<ts.Declaration> {
+  const { typeChecker: checker } = ctx;
   const seen = new Set<ts.Type>();
-  const out: ts.Declaration[] = [];
+  const out = new Set<ts.Declaration>();
+  const add = (symbol: ts.Symbol | undefined): void =>
+    symbol?.declarations?.forEach((d) => out.add(d));
   const visit = (t: ts.Type, depth: number): void => {
     if (seen.has(t) || depth > 20) return;
     seen.add(t);
-    const symbol = t.aliasSymbol ?? t.symbol;
-    out.push(...(symbol?.declarations ?? []));
-    if (t.aliasSymbol) {
-      t.aliasTypeArguments?.forEach((a) => visit(a, depth + 1));
-      return;
-    }
-    if (t.isUnionOrIntersection()) t.types.forEach((m) => visit(m, depth + 1));
-    const { typeArguments } = t as ts.TypeReference;
-    typeArguments?.forEach((a) => visit(a, depth + 1));
+    const next = (inner: ts.Type): void => visit(inner, depth + 1);
+    add(t.aliasSymbol);
+    add(t.symbol);
+    t.aliasTypeArguments?.forEach(next);
+    if (t.isUnionOrIntersection()) t.types.forEach(next);
+    (t as ts.TypeReference).typeArguments?.forEach(next);
+    // A type of a declaration file can't be made of this file's.
+    const isProjects = !t.symbol?.declarations?.every((d) => d.getSourceFile().isDeclarationFile);
+    if (!isTakenApart(part) || !(t.flags & ts.TypeFlags.Object) || !isProjects) return;
+    for (const field of t.getProperties()) next(checker.getTypeOfSymbol(field));
+    for (const { type } of checker.getIndexInfosOfType(t)) next(type);
   };
-  visit(type, 0);
+  visit(part.sought.type, 0);
+  if (!isTakenApart(part)) {
+    for (const need of part.needs) declarationsIn(ctx, need).forEach((d) => out.add(d));
+  }
   return out;
 }
 
