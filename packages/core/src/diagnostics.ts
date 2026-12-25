@@ -1706,19 +1706,24 @@ export const TS9706: DiagnosticDescriptor = {
   severity: "error",
   category: DiagnosticCategory.Internal,
   messageTemplate: "TypeScript {version}'s type checker couldn't answer a macro: {reason}",
-  explanation: `typesugar's configuration has \`checker: "project"\`, so macros ask the type checker of the
-project's own TypeScript. It couldn't answer one question, and typesugar doesn't guess: a
-macro would generate wrong code from a wrong answer. What was written for this run may be
-incomplete.
+  explanation: `In a project on TypeScript 7.1 or later, typesugar asks the project's own TypeScript to check the
+expanded code and, with \`checker: "project"\` in typesugar's configuration, to answer macros.
+It couldn't do one of these, and typesugar doesn't guess: a macro would generate wrong code from
+a wrong answer. What was written for this run may be incomplete.
+
+For the check of the expanded code, the message is "TypeScript {version} couldn't check the
+expanded code: {reason}".
 
 The usual reasons are:
-- a macro uses a part of TypeScript 6's checker that TypeScript 7 doesn't have
 - TypeScript 7's process ended, for example because the machine ran out of memory
+- a macro uses a part of TypeScript 6's checker that TypeScript 7 doesn't have
 - the two versions read a file differently
 
 Solutions:
-1. Remove \`checker: "project"\` from typesugar's configuration: macros then ask TypeScript 6
-2. Report it at https://github.com/typesugar/typesugar/issues, with the message`,
+1. If it happened to a macro, remove \`checker: "project"\` from typesugar's configuration: macros
+   then ask TypeScript 6
+2. Run the command again, and report it at https://github.com/typesugar/typesugar/issues, with the
+   message, if it comes back`,
   seeAlso: "https://typesugar.org/errors/TS9706",
 };
 

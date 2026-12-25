@@ -271,15 +271,15 @@ export default defineConfig({
 
 **Options:**
 
-| Option      | Type                                          | Default             | Description                                                                                                                           |
-| ----------- | --------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `tsconfig`  | string                                        | auto-detected       | Path to tsconfig.json, relative to the project root (default: searched for upward from it)                                            |
-| `include`   | `RegExp \| string \| Array<RegExp \| string>` | `/\.[cm]?[jt]sx?$/` | Files to transform (see matching rules below)                                                                                         |
-| `exclude`   | same as `include`                             | none                | Files to skip                                                                                                                         |
-| `verbose`   | boolean                                       | `false`             | Enable verbose logging                                                                                                                |
-| `diskCache` | boolean \| string                             | `false`             | Disk-backed transform cache; a string sets its directory                                                                              |
-| `strict`    | boolean \| `"incremental"`                    | `false`             | Type-check the expanded output at build end and fail the build on errors (experimental). `"incremental"` re-checks only changed files |
-| `cfgConfig` | `Record<string, unknown>`                     | `{}`                | Conditions for `cfg()` / `@cfgAttr`                                                                                                   |
+| Option      | Type                                          | Default             | Description                                                                                                                                                                                                                 |
+| ----------- | --------------------------------------------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tsconfig`  | string                                        | auto-detected       | Path to tsconfig.json, relative to the project root (default: searched for upward from it)                                                                                                                                  |
+| `include`   | `RegExp \| string \| Array<RegExp \| string>` | `/\.[cm]?[jt]sx?$/` | Files to transform (see matching rules below)                                                                                                                                                                               |
+| `exclude`   | same as `include`                             | none                | Files to skip                                                                                                                                                                                                               |
+| `verbose`   | boolean                                       | `false`             | Enable verbose logging                                                                                                                                                                                                      |
+| `diskCache` | boolean \| string                             | `false`             | Disk-backed transform cache; a string sets its directory                                                                                                                                                                    |
+| `strict`    | boolean \| `"incremental"`                    | `false`             | Type-check the expanded output at build end and fail the build on errors (experimental). `"incremental"` re-checks only changed files. Uses the project's own TypeScript from 7.1, which decides itself what to check again |
+| `cfgConfig` | `Record<string, unknown>`                     | `{}`                | Conditions for `cfg()` / `@cfgAttr`                                                                                                                                                                                         |
 
 **How `include` / `exclude` match:**
 
