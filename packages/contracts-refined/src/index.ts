@@ -1,3 +1,4 @@
+// remove-in 1.0.0: this package
 /**
  * @typesugar/contracts-refined (deprecated)
  *
