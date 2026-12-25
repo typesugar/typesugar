@@ -3,7 +3,7 @@
 import * as path from "node:path";
 import * as ts from "typescript";
 import type { ExpandedCheckFile } from "@typesugar/transformer-core";
-import { hasInlineMap, isSourceMap, mapInlineThrough, mapThrough } from "./output-maps.js";
+import { isSourceMap, mapInlineThrough, mapThrough } from "./output-maps.js";
 import type { OutputOf7, ProgramOf7 } from "./project-checker/index.js";
 import type { WrittenTexts } from "./written-texts.js";
 
@@ -28,8 +28,8 @@ function javaScriptOf(
   const outputs = program7.javaScript((f) => expanded.get(path.resolve(f))?.erased?.text);
   return outputs.map((output) => {
     const { fileName, text, sourceFileName: source } = output;
-    const [isMap, isMapped] = [isSourceMap(fileName), hasInlineMap(text)];
-    if (!source || !(isMap || isMapped)) return output;
+    const isMap = isSourceMap(fileName);
+    if (!source || !(isMap || program7.request.options.inlineSourceMap)) return output;
     const file = expanded.get(path.resolve(source));
     const written = texts.of(source);
     if (!file && !written) return output;

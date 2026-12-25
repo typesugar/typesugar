@@ -5,12 +5,10 @@
 
 import { composeSourceMapChain, type RawSourceMap } from "./source-map-utils.js";
 
-const INLINE = /^\/\/# sourceMappingURL=data:application\/json;base64,([\w+/=]+)\s*$/m;
+/** Only what ends the text: a string in it can have such a line too. */
+const INLINE = /^\/\/# sourceMappingURL=data:application\/json;base64,([\w+/=]+)\s*(?![^])/m;
 
 export const isSourceMap = (fileName: string): boolean => /\.[cm]?jsx?\.map$/.test(fileName);
-
-/** Does the JavaScript hold its own map (`inlineSourceMap`)? */
-export const hasInlineMap = (javaScript: string): boolean => INLINE.test(javaScript);
 
 /**
  * `map` through `layers`, the text it leads to first. A file has one source, which keeps the
@@ -27,7 +25,7 @@ export function mapThrough(
   return JSON.stringify({ ...parsed, mappings, ...sourcesContent });
 }
 
-/** {@link mapThrough}, for a map in the JavaScript itself. */
+/** {@link mapThrough}, for a map in the JavaScript itself (`inlineSourceMap`). */
 export const mapInlineThrough = (
   javaScript: string,
   ...how: [layers: readonly (RawSourceMap | null)[], written: string]
