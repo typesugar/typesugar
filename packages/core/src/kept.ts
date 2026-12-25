@@ -8,6 +8,7 @@
  */
 
 import type * as ts from "typescript";
+import { sharedAcrossBuilds } from "./shared-state.js";
 
 /**
  * Gives `find()`, or what it gave before an edit. `find` has to be about `fileName` and what that
@@ -16,7 +17,8 @@ import type * as ts from "typescript";
  */
 export type Keep = <T>(what: string, fileName: string, find: () => T) => T;
 
-const keepers = new WeakMap<ts.Program, Keep>();
+// Macros are loaded as CommonJS, and ask the core of that build.
+const keepers = sharedAcrossBuilds("keepers@1", () => new WeakMap<ts.Program, Keep>());
 
 /** For who makes programs one after another, and knows which files an edit changes something for. */
 export function registerKeep(program: ts.Program, keep: Keep): void {

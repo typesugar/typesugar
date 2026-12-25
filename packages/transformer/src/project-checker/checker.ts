@@ -13,7 +13,7 @@ import type { Api, Node7, Signature7, Sync, Symbol7, Type7 } from "./api.js";
 import { Failures } from "./failure.js";
 import { Nodes } from "./nodes.js";
 import { isLocalSymbol, Objects, refusingUnknown, sevenOf } from "./objects.js";
-import { Exported, InTheSamePlace } from "./prefetch.js";
+import { InTheSameList, InTheSamePlace } from "./prefetch.js";
 import { meaningIn } from "./printed-names.js";
 import { Questions } from "./questions.js";
 import { Scope } from "./scope.js";
@@ -62,7 +62,17 @@ export function createChecker(
       (seven[method] as unknown as (...of: unknown[]) => T)(...about)
     );
 
-  const exported = new Exported(api, seven, questions);
+  const isA = (symbol: Symbol7, flag: ts.SymbolFlags) => ((symbol.flags as number) & flag) !== 0;
+  const exported = new InTheSameList(
+    "getAliasedSymbol",
+    (symbols) => api.process.batch(...symbols.map((s) => seven.getAliasedSymbol.gen(s))),
+    questions
+  );
+  const members = new InTheSameList(
+    "getTypeOfSymbol",
+    (symbols) => seven.getTypeOfSymbol(symbols),
+    questions
+  );
   const inTheSamePlace = new InTheSamePlace(api, seven, nodes, questions);
   const counterpart = (node: ts.Node | undefined): Node7 | undefined => nodes.of(node);
 
@@ -155,8 +165,11 @@ export function createChecker(
       const node7 = counterpart(node);
       return node7 ? objects.type(of("getTypeOfSymbolAtLocation", symbol, node7))! : errorType();
     },
-    getTypeOfSymbol: (symbol) =>
-      isLocalSymbol(symbol) ? errorType() : objects.type(of("getTypeOfSymbol", symbol))!,
+    getTypeOfSymbol(symbol) {
+      if (isLocalSymbol(symbol)) return errorType();
+      members.beforeAsking(sevenOf(symbol));
+      return objects.type(of("getTypeOfSymbol", symbol))!;
+    },
     getDeclaredTypeOfSymbol: (symbol) =>
       isLocalSymbol(symbol) ? errorType() : objects.type(of("getDeclaredTypeOfSymbol", symbol))!,
     getAliasedSymbol(symbol) {
@@ -170,7 +183,7 @@ export function createChecker(
     getMergedSymbol: symbolOf("getMergedSymbol") as ts.TypeChecker["getMergedSymbol"],
     getExportsOfModule(symbol) {
       const symbols = of<readonly Symbol7[]>("getExportsOfModule", symbol);
-      exported.add(symbols);
+      exported.add(symbols.filter((s) => isA(s, SymbolFlags.Alias)));
       return objects.symbols(symbols);
     },
     tryGetMemberInModuleExports: (name, symbol) =>
@@ -183,7 +196,11 @@ export function createChecker(
     getAmbientModules: () => objects.symbols(ask("getAmbientModules")),
 
     // Of a type
-    getPropertiesOfType: (type) => properties.of(type),
+    getPropertiesOfType(type) {
+      const symbols = of<readonly Symbol7[]>("getPropertiesOfType", type);
+      members.add(symbols.filter((s) => !isA(s, SymbolFlags.Method)));
+      return objects.symbols(symbols);
+    },
     getPropertyOfType: (type, name) => properties.named(type, name),
     getPrivateIdentifierPropertyOfType(type, name, node) {
       const node7 = counterpart(node);

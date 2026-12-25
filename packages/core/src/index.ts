@@ -222,6 +222,7 @@ export {
   booleanLiteralValue,
   declarationsWithCode,
   declaringFileOf,
+  declaredOnceAt,
   declaringFiles,
   declaresGlobals,
   hasUnknownKeys,

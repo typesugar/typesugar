@@ -295,6 +295,10 @@ class ProjectSymbol {
     const files = this.seven.declarations.map((d) => this.owner.nodes.fileOf(d));
     return keep(this, "declaringFiles", files);
   }
+  /** See `declaredOnceAt` there. */
+  get declarationPlaces(): readonly number[] {
+    return this.seven.declarations.map((d) => d.index);
+  }
   get valueDeclaration(): ts.Declaration | undefined {
     const { valueDeclaration: handle } = this.seven;
     const node = handle && (this.owner.nodes.from(handle) as ts.Declaration);

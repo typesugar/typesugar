@@ -30,6 +30,7 @@
 
 import * as ts from "typescript";
 import {
+  declaredOnceAt,
   declaringFileOf,
   declaringFiles,
   declaresGlobals,
@@ -38,6 +39,7 @@ import {
   isErrorType,
   isFrozenType,
   isSyntheticNode,
+  keepFor,
   packageNameOfFile,
   recordUncheckedRoute,
   refinedBrandOf,
@@ -191,13 +193,15 @@ class RefinedTypes {
   heldBy(type: ts.Type, levels = 1): ts.Type | undefined {
     const known = (this.held[levels] ??= new Map());
     if (!known.has(type)) {
-      known.set(
-        type,
-        this.oneOf(type) ??
+      let held: ts.Type | undefined;
+      const find = () =>
+        (held =
+          this.oneOf(type) ??
           (levels > 0 && !this.isOnlyLibrary(type)
             ? firstOf(this.partsOf(type), (part) => this.heldBy(part.type, levels - 1))
-            : undefined)
-      );
+            : undefined));
+      const isSome = this.saidOnceOf(type, `holds a refined type ${levels} deep`, () => !!find());
+      known.set(type, isSome ? (held ?? find()) : undefined);
     }
     return known.get(type);
   }
@@ -210,6 +214,18 @@ class RefinedTypes {
     );
     if (itself || levels === 0 || this.isOnlyLibrary(type)) return itself;
     return firstOf(this.partsOf(type), (part) => this.frozenIn(part.type, levels - 1));
+  }
+
+  /**
+   * `find()`, or what it said before an edit that the file declaring `type` can't see: for a type
+   * with one declaration, and nothing filled in, which says all there is to know.
+   */
+  private saidOnceOf(type: ts.Type, what: string, find: () => boolean): boolean {
+    const isDeclared = !type.aliasSymbol && type.isClassOrInterface() && !type.typeParameters;
+    const declared = isDeclared ? declaredOnceAt(type.symbol) : undefined;
+    if (!declared) return find();
+    const { file, place } = declared;
+    return keepFor(this.program)(`${what}: the type at ${place}`, file.fileName, find);
   }
 
   /** Is `type` one the standard library declares, with nothing filled in (`Date`, `HTMLElement`)? */
@@ -314,10 +330,11 @@ class RefinedTypes {
   mayHoldAny(type: ts.Type): boolean {
     let holds = this.holdsAny.get(type);
     if (holds === undefined) {
-      holds =
+      const find = () =>
         membersOf(type).some(isAny) ||
         firstOf(this.partsOf(type), (part) => membersOf(part.type).some(isAny) || undefined) ===
           true;
+      holds = this.saidOnceOf(type, "may hold any", find);
       this.holdsAny.set(type, holds);
     }
     return holds;

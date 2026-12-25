@@ -3,7 +3,7 @@
  */
 
 import * as ts from "typescript";
-import type { Api, Node7, Signature7, Symbol7, Sync, Type7 } from "./api.js";
+import type { Api, Ast, Node7, Signature7, Symbol7, Sync, Type7 } from "./api.js";
 import type { Nodes } from "./nodes.js";
 import type { Questions } from "./questions.js";
 
@@ -12,7 +12,12 @@ const ONE_IN = 16;
 const isEnough = (asked: number, all: number): boolean => asked === Math.ceil(all / ONE_IN) + 1;
 
 /** What is asked about most nodes of a kind, if about any. */
-const METHODS = ["getSymbolAtLocation", "getTypeAtLocation", "getResolvedSignature"] as const;
+const METHODS = [
+  "getSymbolAtLocation",
+  "getTypeAtLocation",
+  "getResolvedSignature",
+  "getContextualType",
+] as const;
 type Ahead = (typeof METHODS)[number];
 
 const isAhead = (method: string): method is Ahead =>
@@ -65,12 +70,11 @@ export class InTheSamePlace {
     method: Ahead,
     about: readonly Node7[]
   ): readonly (Symbol7 | Type7 | Signature7 | undefined)[] {
-    if (method !== "getResolvedSignature") return this.checker7[method](about);
-    const questions = about.map((node) =>
-      this.checker7.getResolvedSignature.gen(
-        node as Parameters<Sync.Checker["getResolvedSignature"]>[0]
-      )
-    );
+    const { checker7 } = this;
+    if (method === "getSymbolAtLocation" || method === "getTypeAtLocation") {
+      return checker7[method](about);
+    }
+    const questions = about.map((node) => checker7[method].gen(node as Ast.CallExpression));
     return this.api.process.batch(...questions);
   }
 }
@@ -95,36 +99,32 @@ function placeOf(node: ts.Node): string {
   return `${node.kind} ${parent?.kind} ${ROLES.find((role) => parent?.[role] === node)}`;
 }
 
-const isAlias = (symbol: Symbol7): boolean =>
-  ((symbol.flags as number) & ts.SymbolFlags.Alias) !== 0;
-
 /**
- * What the exports of a module stand for. Whoever looks at many looks at them all (the scan for
- * instances), and a package has hundreds.
+ * The symbols of a list, the exports of a module or the properties of a type: whoever asks what
+ * many of them stand for, or their types, asks it of them all, and a package has hundreds.
  */
-export class Exported {
+export class InTheSameList {
   private readonly listOf = new Map<Symbol7, { readonly all: readonly Symbol7[]; asked: number }>();
 
   constructor(
-    private readonly api: Api,
-    private readonly checker7: Sync.Checker,
+    private readonly method: "getAliasedSymbol" | "getTypeOfSymbol",
+    private readonly ask: (symbols: readonly Symbol7[]) => readonly unknown[],
     private readonly questions: Questions
   ) {}
 
   add(symbols: readonly Symbol7[]): void {
-    const list = { all: symbols.filter(isAlias), asked: 0 };
-    for (const symbol of list.all) if (!this.listOf.has(symbol)) this.listOf.set(symbol, list);
+    const list = { all: symbols, asked: 0 };
+    for (const symbol of symbols) if (!this.listOf.has(symbol)) this.listOf.set(symbol, list);
   }
 
-  /** `symbol` is about to be asked for what it stands for. */
+  /** `symbol` is about to be asked about. */
   beforeAsking(symbol: Symbol7): void {
+    const { method, questions } = this;
     const list = this.listOf.get(symbol);
-    if (!list || this.questions.has("getAliasedSymbol", [symbol])) return;
+    if (!list || questions.has(method, [symbol])) return;
     if (!isEnough(++list.asked, list.all.length)) return;
-    const others = list.all.filter((s) => !this.questions.has("getAliasedSymbol", [s]));
-    const targets = this.questions.send("getAliasedSymbol", () =>
-      this.api.process.batch(...others.map((s) => this.checker7.getAliasedSymbol.gen(s)))
-    );
-    others.forEach((s, i) => this.questions.give("getAliasedSymbol", [s], targets[i]));
+    const others = list.all.filter((s) => !questions.has(method, [s]));
+    const answers = questions.send(method, () => this.ask(others));
+    others.forEach((s, i) => questions.give(method, [s], answers[i]));
   }
 }

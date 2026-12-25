@@ -60,6 +60,20 @@ export function declaringFiles(symbol: ts.Symbol): readonly ts.SourceFile[] {
   return known ?? (symbol.declarations ?? []).map((d) => d.getSourceFile());
 }
 
+/**
+ * The file that `symbol` is declared in and the place there, if it has one declaration. Like
+ * {@link declaringFiles}, it doesn't need the file to be parsed.
+ */
+export function declaredOnceAt(
+  symbol: ts.Symbol
+): { readonly file: ts.SourceFile; readonly place: number } | undefined {
+  const files = declaringFiles(symbol);
+  if (files.length !== 1) return undefined;
+  const { declarationPlaces } = symbol as { declarationPlaces?: readonly number[] };
+  const place = declarationPlaces?.[0] ?? symbol.declarations?.[0].pos;
+  return place === undefined ? undefined : { file: files[0], place };
+}
+
 /** Does `file` declare anything for every file: is it a script, or has it a `declare global`? */
 export function declaresGlobals(file: ts.SourceFile): boolean {
   if (!ts.isExternalModule(file)) return true;
