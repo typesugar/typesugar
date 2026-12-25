@@ -60,6 +60,8 @@ function expand(files: Files, order = Object.keys(files), effect?: string): Expa
   const roots = [...project.keys()];
   const key = [effect, ...roots].join("\n");
   const options = effect ? { ...OPTIONS, paths: { ...OPTIONS.paths, effect: [effect] } } : OPTIONS;
+  // One at a time: each holds a program of `effect`, and all of them together 2 GB.
+  if (!pipelines.has(key)) pipelines.clear();
   const pipeline = pipelines.get(key) ?? new TransformationPipeline(options, roots, host);
   // Each holds a program: together they were near the 2 GB a test process may use.
   if (!pipelines.has(key)) pipelines.clear();

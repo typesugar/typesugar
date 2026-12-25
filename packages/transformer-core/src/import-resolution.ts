@@ -1272,7 +1272,7 @@ function recordNamespaceQualifier(
 export { checkImportedSymbolForExtension, isGlobalAugmentationStub } from "@typesugar/macros";
 
 /** The shared decision's environment for this transform: its checker, program and warnings. */
-function extensionImportEnv(ctx: MacroContextImpl): ExtensionImportEnv {
+export function extensionImportEnv(ctx: MacroContextImpl): ExtensionImportEnv {
   return {
     checker: ctx.typeChecker,
     program: ctx.program,
