@@ -123,7 +123,7 @@ Each wave goes into `main` as one or more pull requests with changesets, and upd
 | Wave 1: other people's macro packages get that TypeScript 6                       | [#254](https://github.com/typesugar/typesugar/pull/254) |
 | Wave 1: a project on 7 is checked with its own library files, targets and options | [#255](https://github.com/typesugar/typesugar/pull/255) |
 | Wave 1: `init`, `doctor`, the templates and the docs                              | [#257](https://github.com/typesugar/typesugar/pull/257) |
-| Wave 2: the project's 7.1 checks and writes                                       | #WAVE2                                                  |
+| Wave 2: the project's 7.1 checks and writes                                       | [#307](https://github.com/typesugar/typesugar/pull/307) |
 | Wave 4: `erasableSyntaxOnly`                                                      | [#258](https://github.com/typesugar/typesugar/pull/258) |
 | Wave 4: functions with `using`                                                    | [#259](https://github.com/typesugar/typesugar/pull/259) |
 | Wave 4: `isolatedDeclarations`                                                    | [#240](https://github.com/typesugar/typesugar/pull/240) |
