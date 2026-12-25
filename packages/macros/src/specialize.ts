@@ -2640,9 +2640,10 @@ function inlineFromNode(
   options: InlineOptions | undefined,
   writesAt: WritesAt
 ): ts.Expression | undefined {
-  const fn = asInlineableFunction(methodNode);
-  const body = fn?.body;
-  if (!fn || !body) return undefined;
+  const written = asInlineableFunction(methodNode);
+  const body = written?.body;
+  if (!written || !body) return undefined;
+  let fn: InlineableFunction = written;
 
   // Receiver/activation-dependent bodies can't move to the call site in any
   // form. An `async` one that only awaits is applied in place as an async
@@ -2652,8 +2653,12 @@ function inlineFromNode(
     const asyncOnly =
       fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) &&
       !methodDependsOnReceiverExceptAsync(fn);
-    return asyncOnly ? applyAsIIFE(ctx, fn, callArgs) : undefined;
+    return asyncOnly
+      ? applyAsIIFE(ctx, withEveryArgument(ctx, fn, body, callArgs), callArgs)
+      : undefined;
   }
+
+  fn = withEveryArgument(ctx, fn, body, callArgs);
 
   // Below, arguments move into the body. One that throws after a `using` would close what that
   // holds, although the call never ran.
@@ -2771,6 +2776,45 @@ function inlineFromNode(
 
   // Substitute parameters in the expression body
   return substituteParamRefs(ctx, cleanBody, names, callArgs) as ts.Expression;
+}
+
+/** What an arrow in place of `fn` keeps of its modifiers. */
+const asyncOf = (ctx: MacroContext, fn: InlineableFunction): ts.Modifier[] | undefined =>
+  fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
+    ? [ctx.factory.createModifier(ts.SyntaxKind.AsyncKeyword)]
+    : undefined;
+
+/**
+ * `fn` with a parameter for every argument. An instance's method may have fewer
+ * than its typeclass gives it (`equals: () => true`); applied in place, it would
+ * be a function called with too many arguments, which TypeScript refuses. The
+ * arguments are still evaluated, unless they have no effect.
+ */
+function withEveryArgument(
+  ctx: MacroContext,
+  fn: InlineableFunction,
+  body: ts.ConciseBody,
+  callArgs: readonly ts.Expression[]
+): InlineableFunction {
+  if (typeof (ctx as Partial<MacroContext>).generateUniqueName !== "function") return fn;
+  if (fn.parameters.some((p) => p.dotDotDotToken)) return fn;
+  const f = ctx.factory;
+  const taken = fn.parameters.filter((p) => !isThisParameter(p)).length;
+  const parameter = (rest?: ts.DotDotDotToken): ts.ParameterDeclaration =>
+    f.createParameterDeclaration(undefined, rest, ctx.generateUniqueName("unused"));
+  // How many a spread holds isn't known.
+  const more = callArgs.some(ts.isSpreadElement)
+    ? [parameter(f.createToken(ts.SyntaxKind.DotDotDotToken))]
+    : callArgs.slice(taken).map(() => parameter());
+  if (more.length === 0) return fn;
+  return f.createArrowFunction(
+    asyncOf(ctx, fn),
+    undefined,
+    [...fn.parameters, ...more],
+    undefined,
+    f.createToken(ts.SyntaxKind.EqualsGreaterThanToken),
+    body
+  );
 }
 
 /**
@@ -2948,9 +2992,7 @@ function applyAsIIFE(
     );
   return applyArrow(
     ctx,
-    fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword)
-      ? [f.createModifier(ts.SyntaxKind.AsyncKeyword)]
-      : undefined,
+    asyncOf(ctx, fn),
     params,
     stripCommentsDeep(cloneNodeDeep(fn.body)),
     callArgs.map((a) => cloneNodeDeep(a))
