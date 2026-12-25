@@ -1658,7 +1658,8 @@ function watch(options: CliOptions): void {
     }
     const errors = errorsInProject(configErrors, configPath);
     const builder = origCreateProgram(rootNames, programOptions, hostObj, oldProgram, errors);
-    useProjectChecker(builder.getProgram(), { last: oldProgram?.getProgram() });
+    // Not `oldProgram`'s: one read from a .tsbuildinfo has none.
+    useProjectChecker(builder.getProgram(), { last: currentProgram });
     return builder;
   };
 
