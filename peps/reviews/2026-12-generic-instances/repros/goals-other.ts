@@ -19,28 +19,28 @@ interface Sub<A, B extends A> { a: A; b: B }
 /** @derive(Eq) */ interface Box<T> { value: T }
 /** @derive(Eq) */ interface Tagged<Tag, T> { value: T }
 interface Goals {
-  a: Eq<Option<string>>; // => eqOption(eqString) | first use
-  b: Eq<Either<string, Set<number>>>; // => eqEither(eqString, eqSet(eqNumber)) | first use
-  c: Eq<[string, number]>; // => eqTuple(eqString, eqNumber) | first use
-  d: Eq<[key: string, count: number]>; // => eqTuple(eqString, eqNumber) | first use
-  e: Eq<Case<number>>; // => eqCase(eqNumber) | first use
-  f: Eq<Case<Set<number>>>; // => eqCaseSet(eqNumber) | first use
-  g: Eq<Named<"x">>; // => eqNamed() | first use
+  a: Eq<Option<string>>; // => eqOption(eqString)
+  b: Eq<Either<string, Set<number>>>; // => eqEither(eqString, eqSet(eqNumber))
+  c: Eq<[string, number]>; // => eqTuple(eqString, eqNumber)
+  d: Eq<[key: string, count: number]>; // => eqTuple(eqString, eqNumber)
+  e: Eq<Case<number>>; // => eqCase(eqNumber)
+  f: Eq<Case<Set<number>>>; // => eqCaseSet(eqNumber)
+  g: Eq<Named<"x">>; // => eqNamed()
   h: Eq<Set<string>>; // => eqTags
-  i: Eq<Same<string, string>>; // => eqSame(eqString) | first use
+  i: Eq<Same<string, string>>; // => eqSame(eqString)
   j: Eq<Same<string, number>>; // => no instance: Eq<Same<string, number>>
-  k: Eq<Sub<string, "a">>; // => eqSub(eqString) | first use
-  l: Eq<Set<Option<Case<Date>>>>; // => eqSet(eqOption(eqCase(eqDate))) | first use
-  m: Eq<Set<Money>>; // => eqSet(Money.Eq) | first use
-  n: Eq<Set<number>>; // => eqSet(eqNumber) | constant
-  o: Eq<Set<Tree>>; // => eqSet(Tree.Eq) | first use
-  p: Eq<Box<Set<number>>>; // => Box.Eq(eqSet(eqNumber)) | first use
-  q: Eq<Tagged<"km", number>>; // => Tagged.Eq(eqNumber) | first use
+  k: Eq<Sub<string, "a">>; // => eqSub(eqString)
+  l: Eq<Set<Option<Case<Date>>>>; // => eqSet(eqOption(eqCase(eqDate)))
+  m: Eq<Set<Money>>; // => eqSet(Money.Eq)
+  n: Eq<Set<number>>; // => eqSet(eqNumber)
+  o: Eq<Set<Tree>>; // => eqSet(Tree.Eq)
+  p: Eq<Box<Set<number>>>; // => Box.Eq(eqSet(eqNumber))
+  q: Eq<Tagged<"km", number>>; // => Tagged.Eq(eqNumber)
 }
 export function inside(): void {
   /** @derive(Eq) */ interface Local { a: string }
   interface Goals {
-    a: Eq<Set<Local>>; // => eqSet(Local.Eq) | first use, in inside()
-    b: Eq<Map<string, Set<Local>>>; // => eqMap(eqString, eqSet(Local.Eq)) | first use, in inside()
+    a: Eq<Set<Local>>; // => eqSet(Local.Eq) | in inside()
+    b: Eq<Map<string, Set<Local>>>; // => eqMap(eqString, eqSet(Local.Eq)) | in inside()
   }
 }

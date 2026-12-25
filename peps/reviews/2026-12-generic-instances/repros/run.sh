@@ -18,15 +18,9 @@ if ls cases/"$only"*.ts > /dev/null 2>&1; then
   cat ./*.log | sed "s|$(pwd -P)/||g"
 fi
 if wants goals; then
-  all="std other refused scanned named own barrel home nearest covers derived settled lists ambiguous text apart used"
-  tagged="eqSet eqMap eqRecord eqArray hashMap hashSet hashArray ordArray cloneArray jsonArray"
-  match() { node match.mjs $2 "goals-$1.ts" $tagged > "$1$2.goals" 2>&1 || true; }
-  for goals in $all; do match "$goals" "" & done; match covers --own-first & match apart --take-apart & wait
-  # The other goals don't change with either option.
-  for goals in $all; do match "$goals" "--own-first --take-apart" & done; wait
+  all=$(ls goals-*.ts | sed 's/goals-//; s/\.ts//'); tagged="eqSet eqMap eqRecord eqArray hashMap hashSet hashArray ordArray cloneArray jsonArray"
+  for goals in $all; do node match.mjs "goals-$goals.ts" $tagged > "$goals.goals" 2>&1 & done; wait
   for goals in $all; do echo "######## goals-$goals"; cat "$goals.goals"; done
-  for goals in covers--own-first apart--take-apart; do echo "######## goals-$goals"; cat "$goals.goals"; done
-  echo "######## Wrong with both options: $(cat ./*"--own-first --take-apart.goals" | grep -c '^WRONG' || true)"
   echo "######## goals-kit: std can't be imported, kit can"
   store=$(mktemp -d); project=$(mktemp -d); trap 'rm -rf "$work" "$store" "$project"' EXIT
   mkdir -p "$store/node_modules" "$project/node_modules"; cp -R kit/package "$store/node_modules/kit"; ln -s "$modules/@typesugar" "$store/node_modules/@typesugar"
@@ -39,6 +33,7 @@ if wants output; then
   node_modules/.bin/tsc --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck --rootDir . --outDir out emitted.ts literal.ts $(find cycle -name '*.ts')
   cp cycle/run.mjs out/cycle/; node out/emitted.js
   for kind in eager first-use; do for end in a b; do echo -n "$kind, "; node out/cycle/run.mjs "./$kind" $end; done; done
+  for kind in const let var; do echo "called before the module runs, $kind: $(node "out/cycle/hoisted/$kind/tags.js" 2>&1 | grep -E '^(true|false|[A-Za-z]*Error)')"; done
   for kind in constant first-use; do echo "through a barrel, $kind: $(node "out/cycle/barrel/$kind/main.js" 2>&1 | grep -E '^(true|false|[A-Za-z]*Error)')"; done
 fi
 if wants strict; then

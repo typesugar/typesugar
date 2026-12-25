@@ -2,13 +2,13 @@
 import type { Clone, Eq } from "@typesugar/std";
 import type { Cell, Open, Unit } from "./scope/phantom.js";
 interface Goals {
-  a: Eq<Tagged<"km", number>>; // => Tagged.Eq(eqNumber) | first use
-  b: Clone<Tagged<"km", number>>; // => Tagged.Clone(cloneNumber) | first use
-  c: Eq<Phantom<"km">>; // => Phantom.Eq() | first use
-  d: Eq<Through<"km", Date>>; // => Through.Eq(eqDate) | first use
-  e: Eq<Sub<string, Date>>; // => Sub.Eq(eqString, eqDate) | first use
-  f: Eq<Tree<Set<string>>>; // => Tree.Eq(eqSet(eqString)) | first use
-  g: Eq<Tagged<"km", Tagged<"m", number>>>; // => Tagged.Eq(Tagged.Eq(eqNumber)) | first use
+  a: Eq<Tagged<"km", number>>; // => Tagged.Eq(eqNumber)
+  b: Clone<Tagged<"km", number>>; // => Tagged.Clone(cloneNumber)
+  c: Eq<Phantom<"km">>; // => Phantom.Eq()
+  d: Eq<Through<"km", Date>>; // => Through.Eq(eqDate)
+  e: Eq<Sub<string, Date>>; // => Sub.Eq(eqString, eqDate)
+  f: Eq<Tree<Set<string>>>; // => Tree.Eq(eqSet(eqString))
+  g: Eq<Tagged<"km", Tagged<"m", number>>>; // => Tagged.Eq(Tagged.Eq(eqNumber))
 }
 /** @derive(Eq, Clone) */ interface Tagged<Unit, T> { value: T } // => Eq (eqT) => value: eqT; Clone (cloneT) => value: cloneT
 /** @derive(Eq) */ interface Phantom<Tag> { value: number } // => () => value: in place

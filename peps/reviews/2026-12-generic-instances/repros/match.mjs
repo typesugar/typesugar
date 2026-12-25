@@ -1,13 +1,10 @@
 // Prototype of PEP-073's matching. Finds concrete and generic instances in a file and in the modules it imports,
 // matches them to goals through the checker, and prints the expression to emit, or the error.
-//   node match.mjs [--own-first] [--take-apart] <goals file> [name of an exported function to treat as tagged]...
+//   node match.mjs <goals file> [name of an exported function to treat as tagged]...
 // A goal is a member of an interface called Goals, or a type with a @derive. `// => text` after it is the answer it must give.
-// The two options are the answers the PEP recommends to its open questions; `// own first => ` and `// taken apart => `
-// give the answer with one of them, where it differs.
 import ts from "typescript";
 import path from "node:path";
-const [file, ...heads] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
-const OWN_FIRST = process.argv.includes("--own-first"), TAKE_APART = process.argv.includes("--take-apart");
+const [file, ...heads] = process.argv.slice(2);
 const TAGGED = new Set(heads); // stands in for the @impl tag, which std's functions don't have yet
 const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, skipLibCheck: true, noEmit: true, types: [] };
 const program = ts.createProgram([path.resolve(file)], options);
@@ -21,17 +18,15 @@ const text = (t) => checker.typeToString(t);
 const tags = (d, name) => ts.getJSDocTags(d).filter((t) => t.tagName.text === name);
 /** The typeclass a name means at a declaration, through re-exports and `type Eq<A> = std.Eq<A>`. */
 const typeclassAt = (name, d) => { const s = unalias(checker.resolveName(name, d, S.Type | S.Alias, false)); return s && s.flags & S.TypeAlias ? checker.getDeclaredTypeOfSymbol(s).symbol : s; };
+const isNullish = (t) => !!(t.flags & (T.Null | T.Undefined));
 const show = ({ tc, arg }) => `${tc.name}<${text(arg)}>`;
 /** The package a file is in, by its folder in node_modules: undefined for the project's own. */
 const packageOf = (d) => d.getSourceFile().fileName.match(/.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//)?.[1];
-const fileOf = (module) => module.declarations?.find(ts.isSourceFile);
 const some = (node, test) => test(node) || !!ts.forEachChild(node, (c) => some(c, test) || undefined);
 
 // ---- instances in scope, each with its distance: 1 the file, 2 a name it imports, 3 another export of a module it imports,
-// 4 the package that declares the typeclass, or the module that declares the type. A concrete instance has no parameters.
-// `isDirect`: the import that brings it names a package, so it is ready before the file runs. Through a module of the
-// project, which may import the file, it might not be, wherever it was declared.
-const PLACES = ["", "file", "import", "other export", "home"];
+// 4 the package that declares the typeclass, whichever import brings it, or the module that declares the type. A concrete
+// instance has no parameters.
 const instances = [];
 const applied = (t) => (isRef(t) && t.symbol && tags(t.symbol.declarations[0], "typeclass").length ? { tc: t.symbol, arg: checker.getTypeArguments(t)[0] } : undefined);
 const mentions = (t, p) => t === p || (t.aliasTypeArguments ?? []).some((a) => mentions(a, p)) || (isRef(t) && checker.getTypeArguments(t).some((a) => a !== t && mentions(a, p)));
@@ -42,6 +37,8 @@ function declarationFault(head, params, needs) {
   if (!head) return "it doesn't return a typeclass applied to a type";
   if (params.includes(head.arg)) return `${text(head.arg)} alone would fit every type`;
   if (!head.arg.aliasTypeArguments && !isRef(head.arg)) return `${text(head.arg)} has no name of its own`;
+  // `Maybe<string> | undefined` is one flat union, in which the checker no longer has the `Maybe`.
+  if (head.arg.isUnion() && head.arg.types.some(isNullish)) return `${text(head.arg)} has a null or undefined that an optional field hides`;
   for (const n of needs) {
     if (!n) return "a parameter isn't a typeclass instance";
     if (!params.includes(n.arg)) return `it needs ${show(n)}, which isn't for one of its own type parameters`;
@@ -54,10 +51,11 @@ function declarationFault(head, params, needs) {
 }
 function scan(sym, near, module) {
   for (const d of unalias(sym).declarations ?? []) {
-    const from = { name: sym.name, near, module, isDirect: !!packageOf(fileOf(module) ?? module), home: packageOf(d), origin: d };
+    const from = { name: sym.name, module, home: packageOf(d), origin: d };
+    const at = (head) => ({ ...head, near: near === 3 && from.home && from.home === packageOf(head.tc.declarations[0]) ? 4 : near });
     if (ts.isVariableDeclaration(d) && d.type) {
       const head = applied(checker.getTypeFromTypeNode(d.type));
-      if (head) instances.push({ ...from, ...head, params: [], needs: [] });
+      if (head) instances.push({ ...from, ...at(head), params: [], needs: [] });
     } else if (ts.isFunctionDeclaration(d) && (TAGGED.has(sym.name) || tags(d, "impl").length)) {
       const signature = checker.getSignatureFromDeclaration(d);
       const head = applied(checker.getReturnTypeOfSignature(signature));
@@ -65,7 +63,7 @@ function scan(sym, near, module) {
       const needs = signature.getParameters().map((p) => applied(checker.getTypeOfSymbol(p)));
       const fault = declarationFault(head, params, needs);
       if (fault) near === 1 && console.log(`TS9012 ${sym.name}: ${fault}`); // reported where it is declared
-      else instances.push({ ...from, params, needs, ...head, isFunction: true });
+      else instances.push({ ...from, params, needs, ...at(head), isFunction: true });
     }
   }
 }
@@ -99,7 +97,8 @@ function searchHome(tc) {
   const own = moduleOf(home), found = own ? [[home, own]] : [...packages].map((p) => [`${p}/instances`, moduleOf(`${p}/instances`)]);
   for (const [name, m] of found) if (m && !searched.has(m)) {
     if (!own) console.log(`${home} can't be imported here: instances come from ${name}`);
-    for (const e of checker.getExportsOfModule(m)) scan(e, 4, m);
+    // Only another way to the instances that the typeclass's package declares: anything else there isn't its default.
+    for (const e of checker.getExportsOfModule(m)) if (unalias(e).declarations?.some((d) => packageOf(d) === home)) scan(e, 4, m);
   }
 }
 
@@ -143,6 +142,35 @@ const nameOfType = (t) => (t.flags & T.Object && t.symbol && !(t.symbol.flags & 
 const isBoth = (a, b) => checker.isTypeAssignableTo(a, b) && checker.isTypeAssignableTo(b, a);
 /** One type: the same to the checker, or the same fields where at most one of the two has a name of its own. */
 const isOne = (a, b) => a === b || (!primitiveOf(a) && !primitiveOf(b) && (nameOfType(a) === nameOfType(b) || !nameOfType(a) || !nameOfType(b)) && isBoth(a, b));
+/** The generic aliases a type is written as: `type Outcome = Either<string, number>` is `Outcome` and `Either<string, number>`.
+ * An argument that is one of the alias's own parameters is known, and so is one without any. `Later<T> = Either<Error, T[]>`
+ * would need a new type, so it stops there: `end` is the alias not reached. */
+const followed = new Map();
+function aliasesOf(type) {
+  if (!type.aliasSymbol) return { steps: [] };
+  if (followed.has(type)) return followed.get(type);
+  const steps = [];
+  let symbol = type.aliasSymbol, args = type.aliasTypeArguments ?? [], end;
+  while (symbol) {
+    steps.push({ symbol, args });
+    const d = symbol.declarations.find(ts.isTypeAliasDeclaration);
+    if (!d) break;
+    const own = (d.typeParameters ?? []).map((p) => checker.getSymbolAtLocation(p.name));
+    let node = d.type;
+    while (ts.isParenthesizedTypeNode(node)) node = node.type;
+    const next = ts.isTypeReferenceNode(node) ? unalias(checker.getSymbolAtLocation(node.typeName)) : undefined;
+    if (!next || !(next.flags & S.TypeAlias)) break;
+    const given = [...(node.typeArguments ?? []), ...(next.declarations.find(ts.isTypeAliasDeclaration).typeParameters ?? []).slice(node.typeArguments?.length ?? 0).map((p) => p.default)];
+    const known = given.map((n) => {
+      const t = checker.getTypeFromTypeNode(n), at = own.indexOf(t.symbol);
+      return at >= 0 && t.flags & T.TypeParameter ? args[at] : some(n, (x) => ts.isIdentifier(x) && own.includes(checker.getSymbolAtLocation(x))) ? undefined : t;
+    });
+    if (known.includes(undefined)) { end = next; break; }
+    symbol = next; args = known;
+  }
+  followed.set(type, { steps, end });
+  return followed.get(type);
+}
 function match(head, goal, params, bound) {
   if (params.includes(head)) {
     if (bound.has(head)) return bound.get(head) === goal;
@@ -151,7 +179,8 @@ function match(head, goal, params, bound) {
   }
   if (head === goal) return true;
   const all = (a, b) => a.length === b.length && a.every((h, i) => match(h, b[i], params, bound));
-  if (head.aliasSymbol && head.aliasSymbol === goal.aliasSymbol) return all(head.aliasTypeArguments ?? [], goal.aliasTypeArguments ?? []);
+  const same = head.aliasSymbol && aliasesOf(goal).steps.find((a) => a.symbol === head.aliasSymbol);
+  if (same && params.some((p) => mentions(head, p))) return all(head.aliasTypeArguments ?? [], same.args);
   if (isRef(head) && isRef(goal) && (head.target === goal.target || isSameTuple(head, goal))) return all(checker.getTypeArguments(head), checker.getTypeArguments(goal));
   if (!params.some((p) => mentions(head, p))) return isOne(head, goal);
   // An index signature is what `Record<K, V>` means when K is string or number.
@@ -213,21 +242,21 @@ function companionsOf(tc, arg) {
     if (!companions.get(d).has(tc)) {
       const { type, params } = paramsOf(symbol), at = reached.get(symbol) ?? { near: scopeOf(d) && d.getSourceFile() === sf ? 1 : 4, module: checker.getSymbolAtLocation(d.getSourceFile()) };
       const needs = params.filter((_, i) => isUsed(symbol, i)).map((p) => ({ tc, arg: p }));
-      companions.get(d).set(tc, { name: key, tc, arg: type, params, needs, near: at.near, module: at.module, origin: d, member: tc, home: packageOf(d), isDirect: !!packageOf(fileOf(at.module) ?? at.module), scope: scopeOf(d), isFunction: params.length > 0 });
+      companions.get(d).set(tc, { name: key, tc, arg: type, params, needs, near: at.near, module: at.module, origin: d, member: tc, home: packageOf(d), scope: scopeOf(d), isFunction: params.length > 0 });
     }
     found.push(companions.get(d).get(tc));
   }
   return found;
 }
-/** The one that wins: the nearest, then the more specific, which is the one whose head all the others fit too. */
+/** The one that wins. First the best match: one for the type itself over one for another type that it covers, then the more
+ * specific, whose head the other fits too, and not the reverse. Of those that nothing beats, the nearest. */
 function choose(found, chain) {
-  if (OWN_FIRST && found.some((f) => f.isOwn)) found = found.filter((f) => f.isOwn);
-  const near = Math.min(...found.map((f) => f.i.near));
-  const best = found.filter((f, n) => f.i.near === near && found.findIndex((g) => g.i.origin === f.i.origin && g.i.near === near) === n);
-  const beats = (a, b) => a === b || (!!fits(b.i, a.i.arg) && !fits(a.i, b.i.arg));
-  const winner = best.find((a) => best.every((b) => beats(a, b)));
-  if (!winner) fail(`TS9052 ${best.filter((a) => !best.some((b) => a !== b && beats(b, a))).map((b) => b.i.name).join(" and ")} both fit`, chain);
-  return winner;
+  found = found.filter((f, n) => !found.some((g, m) => g.i.origin === f.i.origin && (g.i.near < f.i.near || (g.i.near === f.i.near && m < n))));
+  const beats = (a, b) => (a.isOwn !== b.isOwn ? a.isOwn : !!fits(b.i, a.i.arg) && !fits(a.i, b.i.arg));
+  const best = found.filter((f) => !found.some((g) => g !== f && beats(g, f)));
+  const near = Math.min(...best.map((f) => f.i.near)), nearest = best.filter((f) => f.i.near === near);
+  if (nearest.length > 1) fail(`TS9052 ${nearest.map((f) => f.i.name).join(" and ")} both fit`, chain);
+  return nearest[0];
 }
 function resolve(goal, chain, warn) {
   const { tc, arg } = goal;
@@ -241,45 +270,50 @@ function resolve(goal, chain, warn) {
   known.set(key, (known.get(key) ?? new Map()).set(arg, answer));
   return answer;
 }
+/** Whether the module that exports the instance declares the type too, so that an import of the type brings it. */
+const isBeside = (i, arg) => [arg.aliasSymbol, arg.symbol].some((s) => s?.declarations?.some((d) => d.getSourceFile() === i.origin.getSourceFile()));
 function find(goal, chain, warn) {
   const { tc, arg } = goal;
   searchHome(tc);
-  const found = [...instances, ...companionsOf(tc, arg)].filter((i) => i.tc === tc && !(without && i.near === 3 && i.module === without)).map((i) => fits(i, arg)).filter(Boolean);
-  if (!found.length) return taken(goal, chain, warn) ?? fail("no instance", chain);
-  const { i, bound } = choose(found, chain);
+  const found = [...instances, ...companionsOf(tc, arg)].filter((i) => i.tc === tc && !(i.near === 3 && (without === "all" || (without && !isBeside(i, arg))))).map((i) => fits(i, arg)).filter(Boolean);
+  if (!found.length) {
+    const { end } = aliasesOf(arg);
+    if (end && instances.some((i) => i.tc === tc && i.arg.aliasSymbol === end)) fail(`${text(arg)} can't be followed to ${end.name}`, chain);
+    return taken(goal, chain, warn) ?? fail("no instance", chain);
+  }
+  const { i, bound, isOwn } = choose(found, chain);
   const args = i.needs.map((n) => resolve({ tc: n.tc, arg: bound.get(n.arg) ?? n.arg, below: true }, chain, warn));
-  // An import made for something else decided it, if the answer would be another without that module's other exports. The
-  // module that declares the type, or the typeclass, isn't something else.
-  const beside = [arg.aliasSymbol, arg.symbol].some((s) => s?.declarations?.some((d) => d.getSourceFile() === i.origin.getSourceFile()));
-  if (i.near === 3 && !without && !beside && i.home !== packageOf(tc.declarations[0])) {
+  // Nobody asked for it by name. A warning, if the answer would be another without what comes in that way. For one that
+  // comes with the type, only if that other is for the type too: `eqColor` may quietly beat an `Eq<number>`.
+  if (!without && i.near === 3) {
     const [before, had] = [known, steps];
-    known = new Map(); without = i.module;
+    known = new Map(); without = isBeside(i, arg) ? "all" : "others";
     let other;
-    try { const o = find(goal, chain.slice(0, -1).concat(goal), () => {}); other = o.i !== undefined && o.i.origin === i.origin ? undefined : o.name; } catch (e) { if (!(e instanceof Failure)) throw e; }
+    try { other = find(goal, chain.slice(0, -1).concat(goal), () => {}); } catch (e) { if (!(e instanceof Failure)) throw e; }
+    if (other && other.i?.origin !== i.origin && (without === "others" || other.isOwn)) warn(`TS9053 ${i.name} is used, not ${other.name}`);
     known = before; without = undefined; steps = had;
-    if (other) warn(`TS9053 ${i.name} is used, not ${other}`);
   }
   return {
-    i, name: i.name, text: i.isFunction ? `${i.name}(${args.map((a) => a.text).join(", ")})` : i.name,
-    isDirect: i.isDirect && args.every((a) => a.isDirect), scopes: [...(i.scope ? [i.scope] : []), ...args.flatMap((a) => a.scopes)], isBuilt: i.isFunction,
+    i, isOwn, name: i.name, text: i.isFunction ? `${i.name}(${args.map((a) => a.text).join(", ")})` : i.name,
+    scopes: [...(i.scope ? [i.scope] : []), ...args.flatMap((a) => a.scopes)],
     isStd: i.home === packageOf(tc.declarations[0]) && args.every((a) => a.isStd),
   };
 }
 
-// ---- a derive. Each field's type is a goal. Where nothing fits it, the derive takes the type apart, as it does today: a
-// primitive, a `| null`, a union of primitives, a tuple. With --take-apart, a requirement below a field too.
+// ---- a derive. Each field's type is a goal. What nothing fits, at any depth, the derive takes apart: a primitive, a `| null`,
+// a union of primitives, a tuple, and for Clone, Debug and Json an object.
+const TAKES_OBJECTS = new Set(["Clone", "Debug", "Json"]); // on 0.5.0
 let deriving = false;
-const isNullish = (t) => !!(t.flags & (T.Null | T.Undefined));
 function taken(goal, chain, warn) {
-  if (!deriving || (goal.below && !TAKE_APART)) return;
-  const { tc, arg, below } = goal, done = (text, isStd, scopes = []) => ({ name: "the derive's own way", text, isDirect: true, scopes, isStd });
+  if (!deriving) return;
+  const { tc, arg, below } = goal, done = (text, isStd, scopes = []) => ({ name: "the derive's own way", text, scopes, isStd });
   if (primitiveOf(arg)) return done("in place", true);
   let parts;
   if (arg.isUnion()) {
     parts = arg.types.filter((t) => !isNullish(t));
     if (!parts.every(primitiveOf)) parts = arg.types.some(isNullish) ? [checker.getNonNullableType(arg)] : undefined;
   } else if (checker.isTupleType(arg)) parts = checker.getTypeArguments(arg);
-  if (!parts) return;
+  if (!parts) return arg.flags & T.Object && TAKES_OBJECTS.has(tc.name) ? done("in place", true) : undefined;
   const all = parts.map((t) => resolve({ tc, arg: t, below }, chain, warn));
   const own = all.filter((a) => !a.isStd);
   return done(!own.length ? "in place" : all.length === 1 ? all[0].text : `[${all.map((a) => (a.isStd ? "in place" : a.text)).join(", ")}]`, !own.length, all.flatMap((a) => a.scopes));
@@ -289,13 +323,16 @@ function fields(d, tc) {
   const symbol = checker.getSymbolAtLocation(d.name), { type, params } = paramsOf(symbol);
   const said = [], told = new Set(), warn = (w) => told.add(w);
   known = new Map(); deriving = true;
-  const own = params.filter((_, i) => isUsed(symbol, i)).map((p) => ({ name: `${tc.name.toLowerCase()}${p.symbol.name}`, tc, arg: p, params: [], needs: [], near: 0, module: sf, origin: p.symbol.declarations[0], isDirect: false, home: undefined, isParam: true }));
+  const own = params.filter((_, i) => isUsed(symbol, i)).map((p) => ({ name: `${tc.name.toLowerCase()}${p.symbol.name}`, tc, arg: p, params: [], needs: [], near: 0, module: sf, origin: p.symbol.declarations[0], home: undefined }));
   instances.push(...own);
   const answers = new Map();
   try {
     for (const p of checker.getPropertiesOfType(type)) {
-      const t = checker.getTypeOfSymbol(p), present = p.flags & S.Optional && t.isUnion() ? t.types.filter((u) => !(u.flags & T.Undefined)) : [t];
-      const optional = present.length === 1 ? present[0] : checker.getNonNullableType(t);
+      // An optional field's goal is the type written for it, not the union that `?` makes of it.
+      const written = p.flags & S.Optional && p.valueDeclaration?.type, t = checker.getTypeOfSymbol(p);
+      const isOpen = written && some(written, (n) => ts.isIdentifier(n) && checker.getSymbolAtLocation(n)?.flags & S.TypeParameter && !params.some((q) => q.symbol === checker.getSymbolAtLocation(n)));
+      const present = p.flags & S.Optional && t.isUnion() ? t.types.filter((u) => !(u.flags & T.Undefined)) : [t];
+      const optional = written && !isOpen ? checker.getTypeFromTypeNode(written) : present.length === 1 ? present[0] : checker.getNonNullableType(t);
       const a = resolve({ tc, arg: optional }, [], warn);
       answers.set(p.name, a);
       said.push(`${p.name}: ${a.isStd && (primitiveOf(optional) || checker.isArrayType(optional) || checker.isTupleType(optional)) ? "in place" : a.text}`);
@@ -313,8 +350,7 @@ for (const m of goals) { const a = applied(checker.getTypeFromTypeNode(m.type));
 const scanned = calls, start = process.hrtime.bigint();
 let wrong = 0, derived = 0;
 function report(node, label, answer) {
-  const line = sf.text.slice(node.end, sf.text.indexOf("\n", node.end)), given = (mark) => line.split(`// ${mark}=> `)[1]?.split(" // ")[0].trim();
-  const want = (OWN_FIRST ? given("own first ") : undefined) ?? (TAKE_APART ? given("taken apart ") : undefined) ?? given("");
+  const want = sf.text.slice(node.end, sf.text.indexOf("\n", node.end)).split("// => ")[1]?.trim();
   const ok = want === undefined || want === answer;
   if (!ok) wrong++;
   console.log(ok ? "ok   " : "WRONG", label.padEnd(44), answer, ok ? "" : `\n      expected ${want}`);
@@ -326,7 +362,7 @@ for (const m of goals) {
   try {
     const a = resolve(applied(checker.getTypeFromTypeNode(m.type)), [], (w) => warnings.push(w));
     const inner = a.scopes.filter((s) => !ts.isSourceFile(s)).sort((x, y) => y.pos - x.pos)[0];
-    answer = a.text + (a.isBuilt ? (a.isDirect ? " | constant" : ` | first use${inner ? `, in ${inner.parent.name.text}()` : ""}`) : "");
+    answer = a.text + (inner ? ` | in ${inner.parent.name.text}()` : "");
   } catch (e) { if (!(e instanceof Failure)) throw e; answer = e.message; }
   report(m, m.type.getText(), [answer, ...new Set(warnings)].join(" | "));
 }

@@ -1,5 +1,5 @@
 import { eqSet, eqString, type Eq } from "./barrel.js";
-let eqSet_eqString: Eq<Set<string>> | undefined;
+var eqSet_eqString: Eq<Set<string>> | undefined;
 export interface P { tags: Set<string> }
 export namespace P {
   export const Eq = { equals: (a: P, b: P): boolean => (eqSet_eqString ??= eqSet(eqString)).equals(a.tags, b.tags) };

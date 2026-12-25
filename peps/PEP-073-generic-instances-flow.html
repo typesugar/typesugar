@@ -235,7 +235,7 @@
       <svg
         viewBox="0 0 870 660"
         role="img"
-        aria-label="Flow from a goal such as Eq of Set of string, through concrete instances, generic instances, matching, choosing and requirements, to one shared constant in the output, with errors on the right"
+        aria-label="Flow from a goal such as Eq of Set of string, through concrete instances, generic instances, matching, choosing and requirements, to one shared variable in the output, with errors on the right"
       >
         <defs>
           <marker
@@ -284,13 +284,13 @@
           h: 54,
           fill: "--w3",
           title: "Take the field apart",
-          tag: "string | null, [A, B]",
+          tag: `string | null, [A, B], at any depth`,
           wave: "Changed in Wave 0 (M)",
           today: `A derive compares a primitive with <code>===</code>, and takes a tuple, an array or <code>string | null</code> apart, without asking for an instance first.`,
-          prop: `Only a field that nothing fits. The parts are new goals, so an instance in scope for a part is used. A type below a field, such as the <code>string | null</code> in <code>(string | null)[]</code>, is an error by the rules as decided. That is open question Q2.`,
-          inputs: "The type of a field that no instance fits.",
-          outputs: "A goal for each part, or a comparison in place.",
-          decisions: "Q2 is open: take apart a type below a field too (recommended), or refuse it.",
+          prop: `What nothing fits, wherever it is in the field's type: the <code>string | null</code> in <code>(string | null)[]</code> too. The parts are new goals, so an instance in scope for a part is used. <code>summon</code> and <code>implicit()</code> don't do this: they only find instances.`,
+          inputs: `A field's type, or a type inside it, that no instance fits.`,
+          outputs: `A goal for each part, or a comparison in place. Inside a container, a function that builds the instance.`,
+          decisions: `D7: a type inside a container is taken apart as a field of that type is.`,
           checks: `<code>[string, number, boolean, string]</code> in a file with its own <code>Eq&lt;string&gt;</code> uses it for the first and last elements.`,
         },
         {
@@ -311,7 +311,7 @@
           outputs: "A head and its requirements, or TS9012.",
           decisions: `D1: the tag.`,
           checks:
-            "Seven declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
+            "Nine declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
         },
         {
           id: "generic",
@@ -324,10 +324,10 @@
           tag: `file, imports, their exports, home`,
           wave: "Wave 1 (L)",
           today: `The first three places, for concrete instances. <code>summon</code> and <code>implicit()</code> also look in the typeclass's package; derives and operators don't. Functions are skipped: "an instance is a value: a variable".`,
-          prop: `One rule for every use: the file, the names it imports, the other exports of those modules, the package that declares the typeclass. Concrete and generic instances are collected together. A type's own companion is found through the type.`,
+          prop: `One rule for every use: the file, the names it imports, the other exports of those modules, the package that declares the typeclass. What that package declares is always the farthest, unless imported by name. Concrete and generic instances are collected together. A type's own companion is found through the type.`,
           inputs: `The file's own declarations; the exports of the modules it imports; the exports of the typeclass's package.`,
           outputs: `<code>eqArray</code>, <code>eqSet</code>, <code>eqMap</code> and others, each with how near it is.`,
-          decisions: `D2: one rule, operators included. Where the typeclass's package can't be imported, as with pnpm, the <code>/instances</code> entry of a package the file imports stands for it. D5: from Wave 4, <code>Box.Eq</code> is a generic instance too, with one instance for each type parameter that the fields use.`,
+          decisions: `D2: one rule, operators included. Where the typeclass's package can't be imported, as with pnpm, the <code>/instances</code> entry of a package the file imports is another path to the same instances. D5: from Wave 4, <code>Box.Eq</code> is a generic instance too, with one instance for each type parameter that the fields use.`,
           checks:
             "<code>typesugar check</code> asks the type checker at most 10% more questions: 11,344 today on <code>fp-domain</code>.",
         },
@@ -342,11 +342,11 @@
           tag: "Set<A> against Set<string>: A = string",
           wave: "Wave 1 (L)",
           today: "No such step. A type is compared whole, with one instance's type.",
-          prop: `Walks both types together through the checker. The same <code>Set</code> symbol on both sides, so <code>A</code> is <code>string</code>. Aliases, <code>Record</code> and tuples (whatever their labels) match by what they are, never by their printed names. <code>Eq&lt;string&gt;</code> also covers a literal, an enum or a brand of strings.`,
+          prop: `Walks both types together through the checker. The same <code>Set</code> symbol on both sides, so <code>A</code> is <code>string</code>. Aliases (followed to the alias they name), <code>Record</code> and tuples (whatever their labels) match by what they are, never by their printed names. <code>Eq&lt;string&gt;</code> also covers a literal, an enum or a brand of strings.`,
           inputs: "One head and the goal.",
           outputs: "What each type parameter stands for, or no match.",
           decisions: "None.",
-          checks: `The prototype gives the expected answer on 92 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
+          checks: `The prototype gives the expected answer on 116 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
         },
         {
           id: "choose",
@@ -356,15 +356,15 @@
           h: 54,
           fill: "--w2",
           title: "Choose one",
-          tag: `nearest, then most specific`,
+          tag: `best match, then nearest`,
           wave: "Wave 1 (L)",
           today:
             'Two concrete instances: <code>summon</code> says "Ambiguous", with no code of its own. A derive says "lacks Eq".',
-          prop: `The nearest wins, concrete or generic. At one distance the more specific head wins. If neither is more specific, TS9052 names both. TS9053 warns if the winner came with an import made for something else and another would be used without it.`,
+          prop: `The best match wins: the type's own instance over one that only covers it, the more specific head over the more general. If neither matches better, the nearest. If they are equally near, TS9052 names both. TS9053 warns if the winner came with an import made for something else and another would be used without it.`,
           inputs: "The instances that match.",
           outputs: "One instance, or TS9052.",
-          decisions: `D3: nearest, then specific, then an error. The winner is final: if it lacks a requirement, the next one isn't tried. Q1 is open: may a nearer instance for another type, which only covers this one, beat the type's own?`,
-          checks: `<code>Eq&lt;Pair&lt;A, string&gt;&gt;</code> beats <code>Eq&lt;Pair&lt;A, B&gt;&gt;</code> in the same file. <code>Eq&lt;Row&lt;A, string&gt;&gt;</code> and <code>Eq&lt;Row&lt;string, B&gt;&gt;</code> on <code>Row&lt;string, string&gt;</code> is an error that names both.`,
+          decisions: `D3: match, then distance, then an error. The winner is final: if it lacks a requirement, the next one isn't tried. To settle it for one type, declare the exact instance in the file.`,
+          checks: `An exact <code>Eq&lt;Set&lt;string&gt;&gt;</code> from an import made for something else beats the file's own <code>Eq&lt;Set&lt;A&gt;&gt;</code>, with TS9053. <code>Eq&lt;Row&lt;A, string&gt;&gt;</code> and <code>Eq&lt;Row&lt;string, B&gt;&gt;</code> on <code>Row&lt;string, string&gt;</code> is an error that names both.`,
         },
         {
           id: "needs",
@@ -392,16 +392,15 @@
           h: 54,
           fill: "--w3",
           title: "Emit one variable",
-          tag: "a constant, or filled on first use",
+          tag: `filled on first use`,
           wave: "Wave 1 (L)",
           today:
             "The user writes <code>const eqTags: Eq&lt;Set&lt;string&gt;&gt; = eqSet(eqString)</code> for each type, and gets two warnings.",
-          prop: "From packages only, each imported directly: a <code>/*#__PURE__*/</code> constant after the imports. From anything in the project, or through it: <code>let eqSet_B</code>, filled on first use as <code>(eqSet_B ??= eqSet(B.Eq))</code>, in the innermost block that declares what it uses. Neither is exported.",
+          prop: `<code>var eqSet_eqString</code> at the start of the module, filled where it is used: <code>(eqSet_eqString ??= eqSet(eqString))</code>. If it uses something declared in a block, a <code>let</code> at the start of that block. Not exported.`,
           inputs: "The instance and its requirements.",
           outputs: "One variable, shared by every use.",
           decisions: "None.",
-          checks:
-            "Two files whose types hold sets of each other load from either end. With constants, both ends throw. So does a constant made from <code>eqSet</code> through a barrel that re-exports the file. The two forms cost the same at run time, within the noise.",
+          checks: `Files that import each other work whichever loads first. A constant throws there, and <code>let</code> throws if the other file calls a function of this one while loading. Filling on first use costs the same at run time as a constant, within the noise.`,
         },
         {
           id: "out",
@@ -411,7 +410,7 @@
           h: 54,
           fill: "--today",
           title: "Emitted code",
-          tag: "eqSet_eqString.equals(a.tags, b.tags)",
+          tag: `(eqSet_eqString ??= eqSet(eqString)).equals(…)`,
           wave: "Output",
           today: "With a hand-written instance: <code>eqTags.equals(a.tags, b.tags)</code>.",
           prop: "The same call on the variable. No lookup at run time. The <code>.d.ts</code> shows <code>Product.Eq</code> as today.",

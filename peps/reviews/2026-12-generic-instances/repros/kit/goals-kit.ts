@@ -2,6 +2,6 @@
 import type { Eq } from "kit";
 interface Goals {
   a: Eq<Date>; // => eqDate
-  b: Eq<Set<string>>; // => eqSet(eqString) | constant
+  b: Eq<Set<string>>; // => eqSet(eqString)
 }
 /** @derive(Eq) */ interface Product { name: string; days: Set<Date> } // => name: in place, days: eqSet(eqDate)

@@ -1,6 +1,6 @@
 import { eqSet, type Eq } from "@typesugar/std";
 import { A } from "./a.js";
-let eqSet_A: Eq<Set<A>> | undefined;
+var eqSet_A: Eq<Set<A>> | undefined;
 export interface B { n: number; as: Set<A> }
 export namespace B {
   export const Eq = {

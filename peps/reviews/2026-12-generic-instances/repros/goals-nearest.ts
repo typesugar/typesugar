@@ -1,4 +1,4 @@
-// The nearest wins, whether it is concrete or generic. At one distance, the more specific head wins.
+// The best match wins: the more specific head. The nearest, if neither matches better.
 import type { Eq } from "@typesugar/std";
 import { helper, type Case } from "./scope/near.js";
 interface Money { amount: number }
@@ -24,20 +24,20 @@ interface Twice<A> { v: A }
 /** @impl Eq<Named<A>> */ declare function eqNamedText<A extends string>(): Eq<Named<A>>;
 /** @impl Eq<Twice<A[]>> */ declare function eqTwiceList<A>(E: Eq<A>): Eq<Twice<A[]>>;
 interface Goals {
-  a: Eq<Case<number>>; // => eqCase(eqNumber) | first use
+  a: Eq<Case<number>>; // => eqCaseOfNumber | TS9053 eqCaseOfNumber is used, not eqCase
   b: Eq<Set<string>>; // => eqTags | TS9053 eqTags is used, not eqSet
-  c: Eq<Set<number>>; // => eqSet(eqNumber) | constant
-  d: Eq<Pair<number, number>>; // => eqPairOf(eqNumber, eqNumber) | first use
-  e: Eq<Pair<Date, string>>; // => eqPairText(eqDate) | first use
+  c: Eq<Set<number>>; // => eqSet(eqNumber)
+  d: Eq<Pair<number, number>>; // => eqPairOf(eqNumber, eqNumber)
+  e: Eq<Pair<Date, string>>; // => eqPairText(eqDate)
   f: Eq<Pair<number, string>>; // => eqNumberText
   g: Eq<Row<string, string>>; // => TS9052 eqRowRight and eqRowLeft both fit: Eq<Row<string, string>>
-  h: Eq<Row<number, string>>; // => eqRowRight(eqNumber) | first use
-  i: Eq<Deep<Set<string>>>; // => eqDeepSet(eqString) | first use
+  h: Eq<Row<number, string>>; // => eqRowRight(eqNumber)
+  i: Eq<Deep<Set<string>>>; // => eqDeepSet(eqString)
   j: Eq<Deep<Set<Money>>>; // => eqDeepMoney
   k: Eq<Deep<Set<Set<Money>>>>; // => no instance: Eq<Deep<Set<Set<Money>>>> needs Eq<Set<Money>> needs Eq<Money>
   l: Eq<Tag<string>>; // => TS9052 eqTagOne and eqTagTwo both fit: Eq<Tag<string>>
-  m: Eq<Named<"x">>; // => eqNamedText() | first use
-  n: Eq<Named<number>>; // => eqNamed() | first use
+  m: Eq<Named<"x">>; // => eqNamedText()
+  n: Eq<Named<number>>; // => eqNamed()
   o: Eq<Case<Money>>; // => no instance: Eq<Case<Money>> needs Eq<Money>
   p: Eq<Twice<Money[]>>; // => no instance: Eq<Twice<Money[]>> needs Eq<Money>
 }
