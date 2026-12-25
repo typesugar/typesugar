@@ -1,8 +1,8 @@
 /**
- * A `requires:` or `ensures:` that reads a variable of the function. The check
- * of a `requires:` moved above the variable's declaration and threw a
+ * A `requires:` or `ensures:` that uses what its function declares. The check
+ * of a `requires:` moved above a variable's declaration and threw a
  * ReferenceError at every call, and that of an `ensures:` ran outside the
- * variable's scope, where the same name could be another variable. `check`
+ * function's own scope, where the same name could be something else. `check`
  * reported neither.
  */
 
@@ -37,15 +37,35 @@ export function shadowed(n: number): number { const limit = 1; ensures: result <
 export function before(xs: number[]): number { const size = xs.length; ensures: (r) => { r > old(size); } return size + 1; }
 export const outer = limit;
 `,
-  "through.ts": `${HEADER}
-export function f(n: number): number {
-  const least = 0;
-  requires: isOk(n);
-  /** @pure */
-  function isOk(x: number): boolean { const own = x; return own > least && isOk2(x); }
-  /** @pure */
-  function isOk2(x: number): boolean { return x === 0 || isOk(x - 1); }
+  "functions.ts": `${HEADER}
+/** @pure */ function isOk(x: number): boolean { return x > 0; }
+export function hoisted(n: number): number { requires: isMine(n); return n;
+  /** @pure */ function isMine(x: number): boolean { return x > 0; }
+}
+export function shadowed(n: number): number { ensures: isOk(result); return n;
+  /** @pure */ function isOk(x: number): boolean { return x > 100; }
+}
+export function overloaded(n: number): number { const limit = 1; requires: isMine(n); return n;
+  function isMine(x: string): boolean; function isMine(x: number): boolean;
+  /** @pure */ function isMine(x: unknown): boolean { return Number(x) > limit; }
+}
+export function instantiated(n: number): number {
+  /** @pure */ const isMine = <T,>(x: T): boolean => !!x;
+  requires: (isMine<number>)(n);
   return n;
+}
+export const outer = isOk(1);
+`,
+  "invariant.ts": `${HEADER}import { invariant } from "@typesugar/contracts";
+const cap: number = 100;
+@invariant((self: { n: number }) => self.n >= 0)
+export class A {
+  n = 1;
+  add(k: number): number { ensures: result < cap; var cap: any = 3; this.n += k; return this.n; }
+  set(k: number): void { requires: isOk(k); const least = 3; this.n = k;
+    /** @pure */ function isOk(x: number): boolean { return x > least; }
+  }
+  fine(k: number): number { const was = this.n; requires: k < cap; this.n = k; ensures: result >= 1; return k * was; }
 }
 `,
   "fine.ts": `${HEADER}
@@ -56,9 +76,12 @@ export function arrow(n: number): number { const r = 0; ensures: (r) => { r > 1;
 export function outer(n: number): number { const twice = n * 2; requires: n < limit; return twice; }
 export function callback(xs: number[]): number { const x = 1; requires: xs.every((x) => { const y = x; return y > 0; }); return x; }
 export function field(p: Point): number { const x = 1; requires: p.x > 0; return x; }
-export function helper(n: number): number { const least = 1; requires: isOk(n); return n + least;
-  /** @pure */
-  function isOk(x: number): boolean { const least = 0; return x > least; }
+/** @pure */ function isPositive(x: number): boolean { const least = 0; return x > least; }
+export function helper(n: number): number { const least = 1; requires: isPositive(n); ensures: isPositive(result); return n + least; }
+export function nested(limit: number): (n: number) => number {
+  const most = limit - 1;
+  return inner;
+  function inner(n: number): number { requires: n < most; return n; }
 }
 export function typed(n: unknown): number { interface Own { n: number } requires: typeof (n as Own) === "number"; return 1; }
 export function asserted(n: number): number { const twice = n * 2; assert: twice > 0; return n; }
@@ -72,20 +95,20 @@ beforeAll(() => {
 });
 afterAll(() => project.dispose());
 
-/** Each error as `label: name`, and the function it is read through. */
-function reads(file: string): string[] {
+/** Each error as the label and the name it uses. */
+function uses(file: string): string[] {
   return project.transform(file).errors.map((message) => {
     const found =
-      /`(requires|ensures):` is checked .* can't read `(\w+)`, which the function declares(?: \(`(\w+)` reads it\))?\./.exec(
+      /`(requires|ensures):` is checked .* so it can't use `(\w+)`, which the function declares\./.exec(
         message
       );
-    return found ? found.slice(1).filter(Boolean).join(" ") : message;
+    return found ? found.slice(1).join(" ") : message;
   });
 }
 
-describe("a contract that reads a variable of its function", () => {
+describe("a contract that uses what its function declares", () => {
   it("is an error in `requires:`, wherever the variable is declared", () => {
-    expect(reads("requires.ts")).toEqual([
+    expect(uses("requires.ts")).toEqual([
       "requires twice",
       "requires most",
       "requires size",
@@ -98,18 +121,44 @@ describe("a contract that reads a variable of its function", () => {
   });
 
   it("is an error in `ensures:`, also where the name is another variable outside", () => {
-    expect(reads("ensures.ts")).toEqual(["ensures least", "ensures limit", "ensures size"]);
+    expect(uses("ensures.ts")).toEqual(["ensures least", "ensures limit", "ensures size"]);
   });
 
-  it("is an error through a function that the body declares", () => {
-    expect(reads("through.ts")).toEqual(["requires least isOk"]);
+  it("is an error for a function of its own, overloaded ones too", () => {
+    expect(uses("functions.ts")).toEqual([
+      "requires isMine",
+      "ensures isOk",
+      "requires isMine",
+      "requires isMine",
+    ]);
+  });
+
+  it("is an error in a method of an `@invariant` class, whose body is made anew", () => {
+    expect(uses("invariant.ts")).toEqual(["ensures cap", "requires isOk"]);
+    const { A } = project.load("invariant.ts");
+    expect(new A().fine(2)).toBe(2);
+    expect(() => new A().fine(100)).toThrow(PreconditionError);
+    expect(() => new A().fine(0)).toThrow(PostconditionError);
+    expect(() => new A().fine(-1)).toThrow("Invariant failed");
   });
 
   it("says when the block is checked and what to write instead", () => {
-    expect(project.transform("requires.ts").errors[0]).toBe(
+    const [requires] = project.transform("requires.ts").errors;
+    expect(requires).toBe(
       "[typesugar] `requires:` is checked when the function is called, before its own statements run, so it " +
-        "can't read `twice`, which the function declares. Write the condition with the " +
+        "can't use `twice`, which the function declares. Write the condition with the " +
         "parameters, or check it after `twice` is declared, with `assert:`."
+    );
+    const [ensures] = project.transform("ensures.ts").errors;
+    expect(ensures).toBe(
+      "[typesugar] `ensures:` is checked once the function has its result, outside its own statements, so it " +
+        "can't use `least`, which the function declares. Write the condition with the parameters and " +
+        "the result, or check the value with `assert:` before the function returns it."
+    );
+    const [own] = project.transform("functions.ts").errors;
+    expect(own).toBe(
+      "[typesugar] `requires:` is checked outside the function's own statements, so it can't use `isMine`, " +
+        "which the function declares. Declare `isMine` outside the function."
     );
   });
 
@@ -122,7 +171,7 @@ describe("a contract that reads a variable of its function", () => {
   });
 });
 
-describe("a contract that only shares a name with a variable of its function", () => {
+describe("a contract that only shares a name with something of its function", () => {
   it("is no error, and is checked", () => {
     expect(project.transform("fine.ts").errors).toEqual([]);
     const fine = project.load("fine.ts");
@@ -134,6 +183,7 @@ describe("a contract that only shares a name with a variable of its function", (
     expect(() => fine.field({ x: 0 })).toThrow(PreconditionError);
     expect(fine.helper(1)).toBe(2);
     expect(() => fine.helper(0)).toThrow(PreconditionError);
+    expect(() => fine.nested(5)(4)).toThrow(PreconditionError);
     expect(() => fine.typed("")).toThrow(PreconditionError);
     expect(() => fine.asserted(0)).toThrow("Assertion failed: twice > 0");
     expect(() => fine.param(1, 0)).toThrow(PostconditionError);
