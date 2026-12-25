@@ -306,8 +306,6 @@ export class FileBindingCache {
   private moduleAliases = new Map<ts.Symbol, { alias: string; symbol: ts.Symbol; at?: ts.Node }>();
   /** What {@link declareOnce} made, for each block. */
   private readonly onceDeclarations = new WeakMap<ts.Node, Map<string, OnceDeclaration>>();
-  /** How often {@link declareOnce} was asked: an expansion that did can't be used from a cache. */
-  onceUses = 0;
 
   /** Optional verbose logging */
   private verbose: boolean;
@@ -800,7 +798,6 @@ export class FileBindingCache {
     label: string,
     declare: (name: string) => ts.Statement
   ): ts.Identifier {
-    this.onceUses++;
     const entries = getOrCreateWeak(
       this.onceDeclarations,
       container,

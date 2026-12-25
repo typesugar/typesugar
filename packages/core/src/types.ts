@@ -4,7 +4,6 @@
 
 import type { OptOutFeature } from "./resolution-scope.js";
 import * as ts from "typescript";
-import type { MacroExpansionCache } from "./cache.js";
 
 // ============================================================================
 // Macro Kinds
@@ -42,9 +41,6 @@ export interface MacroContext {
 
   /** Hygiene context for scoped identifier generation */
   hygiene: HygieneContext;
-
-  /** Optional expansion cache for macro result caching */
-  expansionCache?: MacroExpansionCache;
 
   // -------------------------------------------------------------------------
   // Node Creation Utilities
@@ -344,19 +340,6 @@ export interface MacroDefinitionBase {
    * to ensure the typeclass companion namespace exists before derivation runs.
    */
   expandAfter?: string[];
-
-  /**
-   * Opt in to the expression-macro expansion cache (default: not cached).
-   *
-   * Set `true` only when the expansion is a pure function of the call-site
-   * TEXT: no type-checker queries, no files/env/config, no `ensureImport`,
-   * `generateUniqueName` or registry writes. The cache key is the macro name,
-   * the call text and the source file path, so anything else the expansion
-   * depends on would be served stale. As a backstop the transformer still
-   * skips storing an expansion that reported a diagnostic, queued an import,
-   * or whose arguments were rewritten by a nested expansion.
-   */
-  cacheable?: boolean;
 }
 
 /** Expression macro - transforms expressions */

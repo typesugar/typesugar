@@ -47,9 +47,6 @@ export const collectTypesMacro = defineExpressionMacro({
   module: "typesugar",
   description:
     "Collect all exported types matching a glob pattern across the project at compile time.",
-  // Output depends on the whole program and on the calling file's location,
-  // not on the call text — never serve it from the expansion cache.
-  cacheable: false,
 
   expand(
     ctx: MacroContext,
@@ -299,7 +296,6 @@ export const moduleIndexMacro = defineExpressionMacro({
   module: "typesugar",
   description: "Get a compile-time index of all modules and their exported symbols in the project.",
   // Depends on the whole program and the calling file's location.
-  cacheable: false,
 
   expand(
     ctx: MacroContext,

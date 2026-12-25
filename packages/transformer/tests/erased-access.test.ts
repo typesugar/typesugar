@@ -99,7 +99,6 @@ function expand(body: string, strict = true, extra: ts.CompilerOptions = {}): Ex
   const expansion = transformCode(text, {
     fileName: file,
     compilerOptions: options,
-    transformerConfig: { cacheDir: false },
   });
   const { code, checked = { code, erasedReads: undefined } } = expansion;
   const result = checkExpandedProgram({

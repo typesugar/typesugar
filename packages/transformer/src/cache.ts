@@ -1,10 +1,6 @@
 /**
- * TransformCache - Layered caching with dependency tracking
- *
- * Three-level cache for optimal performance:
- * - L1: Preprocessor results (fast, invalidate on file content change)
- * - L2: Full transform results (slower, invalidate on dependency change)
- * - L3: ts.Program instance (expensive, invalidate on tsconfig or file add/remove)
+ * What the pipeline keeps of a file's expansion: in memory for one process
+ * ({@link TransformCache}), and on disk between runs ({@link DiskTransformCache}).
  */
 
 import type * as ts from "typescript";
@@ -50,23 +46,6 @@ export function hashContent(content: string): string {
     hash = hash & hash;
   }
   return hash.toString(36);
-}
-
-/**
- * Check if the fast hasher is initialized.
- */
-export function isHasherInitialized(): boolean {
-  return xxhashApi !== null;
-}
-
-/**
- * Preprocessor cache entry
- */
-export interface PreprocessedCacheEntry {
-  code: string;
-  map: RawSourceMap | null;
-  original: string;
-  contentHash: string;
 }
 
 /** An import: the file it is in, its specifier, the file it leads to, if any, and its module format. */
@@ -203,13 +182,10 @@ export class DependencyGraph {
 }
 
 /**
- * TransformCache - Three-level cache for transformation results
+ * The expansions of one process, with what each of them depends on
  */
 export class TransformCache {
-  /** L1: Preprocessor results (keyed by file name) */
-  private preprocessed = new Map<string, PreprocessedCacheEntry>();
-
-  /** L2: Full transform results (keyed by file name) */
+  /** Transform results (keyed by file name) */
   private transformed = new Map<string, TransformCacheEntry>();
 
   /** Dependency graph for invalidation tracking */
@@ -226,43 +202,11 @@ export class TransformCache {
   }
 
   // ---------------------------------------------------------------------------
-  // L1: Preprocessor cache
+  // Transform results
   // ---------------------------------------------------------------------------
 
   /**
-   * Get preprocessed content from L1 cache
-   */
-  getPreprocessed(fileName: string): PreprocessedCacheEntry | undefined {
-    const entry = this.preprocessed.get(fileName);
-    if (entry) {
-      this.recordAccess(fileName);
-    }
-    return entry;
-  }
-
-  /**
-   * Set preprocessed content in L1 cache
-   */
-  setPreprocessed(fileName: string, entry: PreprocessedCacheEntry): void {
-    this.preprocessed.set(fileName, entry);
-    this.recordAccess(fileName);
-    this.evictIfNeeded();
-  }
-
-  /**
-   * Check if L1 cache is valid for a file
-   */
-  isPreprocessedValid(fileName: string, currentContentHash: string): boolean {
-    const entry = this.preprocessed.get(fileName);
-    return entry !== undefined && entry.contentHash === currentContentHash;
-  }
-
-  // ---------------------------------------------------------------------------
-  // L2: Transform cache
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Get transform result from L2 cache
+   * Get transform result from the cache
    */
   getTransformed(fileName: string): TransformCacheEntry | undefined {
     const entry = this.transformed.get(fileName);
@@ -273,7 +217,7 @@ export class TransformCache {
   }
 
   /**
-   * Set transform result in L2 cache
+   * Set transform result in the cache
    */
   setTransformed(fileName: string, entry: TransformCacheEntry): void {
     this.transformed.set(fileName, entry);
@@ -283,7 +227,7 @@ export class TransformCache {
   }
 
   /**
-   * Check if L2 cache is valid for a file
+   * Check if the cache is valid for a file
    *
    * Validates:
    * 1. Content hash hasn't changed
@@ -317,7 +261,6 @@ export class TransformCache {
    * Invalidate cache for a single file
    */
   invalidate(fileName: string): void {
-    this.preprocessed.delete(fileName);
     this.transformed.delete(fileName);
 
     // Also invalidate dependents
@@ -340,7 +283,6 @@ export class TransformCache {
    * Clear all caches
    */
   clear(): void {
-    this.preprocessed.clear();
     this.transformed.clear();
     this.depGraph.clear();
     this.accessOrder = [];
@@ -349,13 +291,6 @@ export class TransformCache {
   // ---------------------------------------------------------------------------
   // Dependency tracking
   // ---------------------------------------------------------------------------
-
-  /**
-   * Update dependencies for a file
-   */
-  updateDependencies(fileName: string, dependencies: Set<string>): void {
-    this.depGraph.setDependencies(fileName, dependencies);
-  }
 
   /**
    * Get all files that depend on the given file
@@ -379,12 +314,10 @@ export class TransformCache {
    * Get cache statistics
    */
   getStats(): {
-    preprocessedCount: number;
     transformedCount: number;
     accessOrderLength: number;
   } {
     return {
-      preprocessedCount: this.preprocessed.size,
       transformedCount: this.transformed.size,
       accessOrderLength: this.accessOrder.length,
     };
@@ -406,19 +339,11 @@ export class TransformCache {
     while (this.accessOrder.length > this.maxSize) {
       const oldest = this.accessOrder.shift();
       if (oldest) {
-        this.preprocessed.delete(oldest);
         this.transformed.delete(oldest);
         this.depGraph.remove(oldest);
       }
     }
   }
-}
-
-/**
- * Create a new transform cache with default options
- */
-export function createTransformCache(options?: { maxSize?: number }): TransformCache {
-  return new TransformCache(options);
 }
 
 // =============================================================================

@@ -315,19 +315,6 @@ When a conflict is detected, `safeRef` generates an aliased import that the tran
 
 Note that quasiquote splices are not hygienic: `ident()` and `raw()` both insert the name verbatim. Use `ctx.generateUniqueName()` (introduced-name hygiene above) for temporaries.
 
-### Expansion Cache
-
-The `MacroExpansionCache` provides disk-backed caching for incremental builds:
-
-```typescript
-const cache = new MacroExpansionCache(cacheDir);
-const key = MacroExpansionCache.computeKey(macroName, sourceText, argTexts);
-const cached = cache.get(key);
-if (!cached) {
-  cache.set(key, expandedText);
-}
-```
-
 ---
 
 ## 4. Quasiquoting (`packages/macros/src/quote.ts`)
@@ -654,13 +641,7 @@ pipeline("myMacro", "my-module")
 Records macro expansions for source maps and debugging:
 
 ```typescript
-globalExpansionTracker.recordExpansion(
-  macroName,
-  originalNode,
-  sourceFile,
-  expandedText,
-  fromCache
-);
+globalExpansionTracker.recordExpansion(macroName, originalNode, sourceFile, expandedText);
 globalExpansionTracker.generateReport(); // human-readable summary
 globalExpansionTracker.toJSON(); // machine-readable format
 ```
@@ -859,25 +840,6 @@ This section documents known limitations and planned enhancements.
 4. Consider a "flatten" pass that converts control flow to expression form where possible
 
 **Complexity:** High — requires sophisticated AST analysis and transformation.
-
-### Incremental Caching Improvements
-
-**Current State:** `MacroExpansionCache` provides basic disk-backed caching for macro expansions. The cache key is computed from source text and arguments.
-
-**Limitations:**
-
-1. **Memory pressure** — Large projects may load many cached entries into memory
-2. **Invalidation granularity** — File-level invalidation; changing one function invalidates the entire file's cache
-3. **Cross-file dependencies** — No tracking of macro dependencies on other files
-
-**Proposed Improvements:**
-
-1. Implement lazy loading with LRU eviction for cache entries
-2. Add AST-level cache keys for finer-grained invalidation
-3. Track macro dependencies using the module graph
-4. Explore incremental compilation integration with TypeScript's watch mode
-
-**Complexity:** Medium to High — depends on scope of improvements.
 
 ### Macro Debugging Experience
 

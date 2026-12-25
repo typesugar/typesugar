@@ -401,9 +401,6 @@ export {
 // Re-export markPure and CreateMacroContextOptions from context
 export { markPure, type CreateMacroContextOptions } from "./context.js";
 
-// Macro Expansion Cache
-export { MacroExpansionCache } from "./cache.js";
-
 // Macro Composition Pipeline
 export {
   pipeline,

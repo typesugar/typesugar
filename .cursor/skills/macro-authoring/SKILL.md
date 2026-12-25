@@ -102,16 +102,13 @@ Three-tier reference resolution (O(1) conflict detection):
 - Tier 1: Import map — safe if from same module
 - Tier 2: Local declarations — conflict if declared at file level
 
-## Expansion Tracking & Caching
+## Expansion Tracking
 
-Source: `packages/core/src/source-map.ts`, `packages/core/src/cache.ts`.
+Source: `packages/core/src/source-map.ts`.
 
 ```typescript
 import { globalExpansionTracker } from "@typesugar/core";
-globalExpansionTracker.recordExpansion(macroName, originalNode, sourceFile, expandedText, fromCache);
-
-import { MacroExpansionCache } from "@typesugar/core";
-const cache = new MacroExpansionCache(cacheDir);
+globalExpansionTracker.recordExpansion(macroName, originalNode, sourceFile, expandedText);
 ```
 
 ## Configuration

@@ -537,7 +537,7 @@ ${eq("Callback", "a === b", "eqCallback")}/** @derive(Eq) */ interface F { done:
       fs.writeFileSync(at(f), `import type { Eq } from "typesugar";\n${text}\n`);
     }
     const names = Object.keys(files).map(at);
-    const pipeline = new TransformationPipeline(compilerOptions, names, { cacheDir: false });
+    const pipeline = new TransformationPipeline(compilerOptions, names);
     return Object.keys(files).flatMap((f) =>
       pipeline
         .transform(at(f))
@@ -646,9 +646,7 @@ console.log(User.Eq.equals(user, user), Group.Eq.equals({ by: { id: 1 } }, { by:
     };
     expect(errorsIn("same-name", files)).toEqual([]);
     const at = (f: string) => path.join(dir, "same-name", f);
-    const pipeline = new TransformationPipeline(compilerOptions, Object.keys(files).map(at), {
-      cacheDir: false,
-    });
+    const pipeline = new TransformationPipeline(compilerOptions, Object.keys(files).map(at), {});
     for (const f of Object.keys(files)) {
       const { outputText } = ts.transpileModule(pipeline.transform(at(f)).code, {
         compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

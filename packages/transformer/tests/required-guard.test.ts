@@ -46,7 +46,7 @@ function transform(
       ...options,
     },
     Object.keys(files).map((f) => path.join(dir, f)),
-    { cacheDir: false, diskCache: cache, transformerConfig: { warnMissingGuard: warn } }
+    { diskCache: cache, transformerConfig: { warnMissingGuard: warn } }
   );
   const result = pipeline.transform(path.join(dir, "main.ts"));
   pipeline.cleanup();
@@ -205,7 +205,7 @@ describe("TS9705", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const reported: ts.Diagnostic[] = [];
     const extras = { ts, addDiagnostic: (d: ts.Diagnostic) => void reported.push(d) };
-    const factory = tsPatchTransformer(program, { cacheDir: false }, extras as never);
+    const factory = tsPatchTransformer(program, undefined, extras as never);
     ts.transform(program.getSourceFile(main)!, [factory]);
     expect(reported.filter((d) => d.code === 9705)).toEqual([]);
     expect(warn.mock.calls.flat().join("\n")).toContain("TS9705");

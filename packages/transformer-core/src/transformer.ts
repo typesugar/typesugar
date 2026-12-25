@@ -42,7 +42,6 @@ import {
   labeledStatementsIn,
   preserveSourceMap,
   ExpansionTracker,
-  MacroExpansionCache,
   isRemoveExpression,
   getRemoveComment,
   TS9222,
@@ -264,78 +263,8 @@ class MacroTransformer {
   constructor(
     private ctx: MacroContextImpl,
     private verbose: boolean,
-    private expansionTracker?: ExpansionTracker,
-    private expansionCache?: MacroExpansionCache
+    private expansionTracker?: ExpansionTracker
   ) {}
-
-  // ---------------------------------------------------------------------------
-  // Expansion cache helpers
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Expression-macro caching is OPT-IN: only macros that declare
-   * `cacheable: true` (pure functions of their call-site text) are cached.
-   * It used to be default-on, which served type-, file- and config-dependent
-   * expansions (`fieldNames<User>()`, `includeStr`, `cfg`) across files and
-   * across builds.
-   */
-  private isMacroCacheable(macro: MacroDefinition): boolean {
-    return macro.cacheable === true;
-  }
-
-  /** Snapshot of same-pass side-effect counters, taken before an expansion. */
-  private sideEffectSnapshot(): readonly number[] {
-    return [
-      this.ctx.getDiagnostics().length,
-      this.ctx.fileBindingCache.getPendingImports().length,
-      this.ctx.fileBindingCache.onceUses,
-    ];
-  }
-
-  /** Has nothing that {@link sideEffectSnapshot} counts happened since `before`? */
-  private isPureSince(before: readonly number[]): boolean {
-    return this.sideEffectSnapshot().every((count, i) => count === before[i]);
-  }
-
-  private computeCallSiteCacheKey(
-    macroName: string,
-    node: ts.Node,
-    args: readonly ts.Node[]
-  ): string | undefined {
-    if (!this.expansionCache) return undefined;
-    try {
-      const sourceText = node.getText(this.ctx.sourceFile);
-      const argTexts = args.map((a) => a.getText(this.ctx.sourceFile));
-      return this.expansionCache.computeKey(
-        macroName,
-        sourceText,
-        argTexts,
-        this.ctx.sourceFile.fileName
-      );
-    } catch {
-      return undefined;
-    }
-  }
-
-  private getCachedExpression(cacheKey: string): ts.Expression | undefined {
-    if (!this.expansionCache) return undefined;
-    const cached = this.expansionCache.get(cacheKey);
-    if (cached === undefined) return undefined;
-    try {
-      return this.ctx.parseExpression(cached);
-    } catch {
-      this.expansionCache.invalidate(cacheKey);
-      return undefined;
-    }
-  }
-
-  private cacheExpression(cacheKey: string, result: ts.Node): void {
-    if (!this.expansionCache) return;
-    const printed = this.printNodeSafe(result);
-    if (printed) {
-      this.expansionCache.set(cacheKey, printed);
-    }
-  }
 
   private printNodeSafe(node: ts.Node): string | undefined {
     try {
@@ -2105,39 +2034,7 @@ class MacroTransformer {
       console.log(`[typesugar] Expanding expression macro: ${macroName}`);
     }
 
-    const cacheKey = this.isMacroCacheable(macro)
-      ? this.computeCallSiteCacheKey(macroName, node, Array.from(node.arguments))
-      : undefined;
-
-    if (cacheKey) {
-      const cached = this.getCachedExpression(cacheKey);
-      if (cached) {
-        if (this.verbose) {
-          console.log(`[typesugar] Cache hit for macro: ${macroName}`);
-        }
-        if (this.expansionTracker) {
-          const expandedText = this.printNodeSafe(cached);
-          if (expandedText) {
-            this.expansionTracker.recordExpansion(
-              macroName,
-              node,
-              this.ctx.sourceFile,
-              expandedText,
-              true
-            );
-          }
-        }
-        // Cached results are already fully expanded (visited), so no need to
-        // re-visit. Re-visiting would fail because parseExpression strips
-        // positions, making all nodes synthetic — the visitor skips macro
-        // expansion on synthetic nodes.
-        return preserveSourceMap(cached, node);
-      }
-    }
-
     try {
-      const before = cacheKey ? this.sideEffectSnapshot() : undefined;
-
       // `expandArgumentsFirst` macros (assert()) get their arguments already
       // expanded, and their result is NOT visited again: the arguments in it
       // are done, and a second visit could re-run a rewrite that kept its
@@ -2169,9 +2066,6 @@ class MacroTransformer {
             );
           }
         }
-        if (cacheKey && before && !argsChanged && this.isPureSince(before)) {
-          this.cacheExpression(cacheKey, result);
-        }
         return preserveSourceMap(result, node);
       }
 
@@ -2192,20 +2086,6 @@ class MacroTransformer {
         return ts.visitEachChild(node, this.visit.bind(this), this.ctx.transformContext);
       }
       const visited = ts.visitNode(result, this.visit.bind(this)) as ts.Expression;
-
-      // Store in the expansion cache AFTER visiting, so nested macros are
-      // fully expanded. On a cache hit, the stored (printed) text is re-parsed
-      // with synthetic positions, and synthetic nodes skip macro expansion in
-      // the visitor -- so a cache hit must not need re-visiting either.
-      //
-      // A cache hit replays only the printed text, never side effects, so do
-      // not store an expansion that (a) reported a diagnostic, (b) queued an
-      // import or used `declareOnce`, or (c) had its subtree rewritten while visiting -- a nested
-      // macro / extension / implicit rewrite in the arguments may depend on
-      // types or state that the call-site text does not capture.
-      if (cacheKey && before && visited === result && this.isPureSince(before)) {
-        this.cacheExpression(cacheKey, visited);
-      }
 
       return preserveSourceMap(visited, node);
     } catch (error) {

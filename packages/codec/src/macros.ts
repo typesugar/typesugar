@@ -851,7 +851,6 @@ export const codecMacro = defineAttributeMacro({
 export const codecSchemaMacro = defineExpressionMacro({
   name: "codecSchema",
   module: "@typesugar/codec",
-  cacheable: false, // reads the type's declaration
   description: "Generate a versioned schema for a type, with defaults that are expressions",
   expand(ctx, callExpr, args) {
     const fail = (at: ts.Node, message: string): ts.Expression => {
