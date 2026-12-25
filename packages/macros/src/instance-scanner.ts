@@ -509,6 +509,10 @@ export class InstanceScanner {
       }
     }
 
+    // An instance is a variable, or in a namespace or a type's companions. The declarations of
+    // anything else aren't read, for which their file may have to be parsed (PEP-072).
+    const { Variable, Type, Namespace } = ts.SymbolFlags;
+    if (!(resolvedSym.flags & (Variable | Type | Namespace))) return results;
     const declarations = resolvedSym.getDeclarations();
     if (!declarations || declarations.length === 0) return results;
 

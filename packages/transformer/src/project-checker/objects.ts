@@ -358,6 +358,10 @@ class ProjectSignature {
     const { declaration: handle } = this.seven;
     return handle && this.owner.nodes.fileOf(handle);
   }
+  /** See `hasRestParameter` there. */
+  get hasRestParameter(): boolean {
+    return this.seven.hasRestParameter;
+  }
   get parameters(): ts.Symbol[] {
     return keep(this, "parameters", this.objects.symbols(this.fetch("getParameters")));
   }

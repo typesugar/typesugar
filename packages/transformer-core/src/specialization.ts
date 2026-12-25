@@ -12,6 +12,7 @@ import { keptConstructorsOf } from "./rewriting.js";
 
 import {
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   getPrimitiveIntrinsicMethods,
   SpecializationCache,
   createHoistedSpecialization,
@@ -838,7 +839,9 @@ function methodsForResolvedDeclaration(
       return undefined;
     }
   }
-  if (isDeclaredOnlyInDefaultLib(target)) return undefined;
+  if (!declaringFiles(target).some((file) => mayHaveInstanceMethods(ctx.program, file))) {
+    return undefined;
+  }
   for (const decl of target.declarations ?? []) {
     const entry = getInstanceMethodsForDeclaration(ctx.program, decl);
     if (entry) return entry;

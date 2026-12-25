@@ -121,6 +121,7 @@ export {
   // Internal: registerInstanceMethodsFromAST is used by @impl macro, not public API
   registerInstanceMethodsFromAST,
   getInstanceMethodsForDeclaration,
+  mayHaveInstanceMethods,
   extractMethodsFromObjectLiteral,
   getPrimitiveIntrinsicMethods,
   classifyInlineFailure,

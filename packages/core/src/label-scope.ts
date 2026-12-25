@@ -33,7 +33,7 @@
  */
 
 import * as ts from "typescript";
-import { declaringFiles } from "./checker-internals.js";
+import { declaringFiles, fileOfModule } from "./checker-internals.js";
 import { globalRegistry } from "./registry.js";
 import { labelsOfMacro, type LabelMacro, type MacroRegistry } from "./types.js";
 import { packageNameOfSourceFile } from "./typeclass-ref.js";
@@ -174,9 +174,7 @@ function syntaxModuleLabels(
   registry: MacroRegistry
 ): FoundLabel[] | undefined {
   const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
-  const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
-    ts.isSourceFile(d)
-  );
+  const moduleFile = fileOfModule(moduleSymbol);
   if (!moduleSymbol || !moduleFile) return undefined;
 
   const version = (registry as { version?: number }).version;

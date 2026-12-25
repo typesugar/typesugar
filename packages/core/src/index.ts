@@ -222,6 +222,8 @@ export {
   booleanLiteralValue,
   declarationsWithCode,
   declaringFileOf,
+  fileOfModule,
+  hasRestParameter,
   declaredOnceAt,
   declaringFiles,
   declaresGlobals,

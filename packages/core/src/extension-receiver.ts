@@ -14,6 +14,7 @@
  */
 
 import * as ts from "typescript";
+import { hasRestParameter } from "./checker-internals.js";
 
 /**
  * Can `receiverType` be passed as the first argument of `sig`?
@@ -37,7 +38,8 @@ export function receiverMatchesFirstParam(
   // A rest first parameter (`join(...paths: string[])`) is not a receiver
   // slot: its array type would swallow an array receiver, turning
   // `xs.join("/")` into node:path's `join(xs, "/")`.
-  const decl = params[0].valueDeclaration;
+  const decl =
+    params.length === 1 && hasRestParameter(sig) ? params[0].valueDeclaration : undefined;
   if (decl && ts.isParameter(decl) && decl.dotDotDotToken) return false;
   const paramType = checker.getTypeOfSymbolAtLocation(params[0], location);
   if (checker.isTypeAssignableTo(receiverType, paramType)) return true;
@@ -61,9 +63,12 @@ export function rewrittenArgumentCount(call: ts.CallExpression): number | undefi
  * parameters may be left out; a rest parameter takes any number.
  */
 export function acceptsArgumentCount(sig: ts.Signature, count: number): boolean {
+  const params = sig.getParameters();
+  // Whether one can be left out is in its declaration, which is only read if that matters (PEP-072).
+  if (!hasRestParameter(sig) && count >= params.length) return count === params.length;
   let required = 0;
   let max = 0;
-  for (const param of sig.getParameters()) {
+  for (const param of params) {
     const decl = param.valueDeclaration;
     if (decl && ts.isParameter(decl)) {
       if (decl.dotDotDotToken) return count >= required;

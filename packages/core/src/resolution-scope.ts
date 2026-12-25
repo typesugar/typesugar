@@ -10,6 +10,7 @@
  */
 
 import { sharedAcrossBuilds } from "./shared-state.js";
+import { fileOfModule } from "./checker-internals.js";
 import * as ts from "typescript";
 import { config, ResolutionMode } from "./config.js";
 import { getSyntaxMarkerFallback } from "./syntax-marker-fallback.js";
@@ -353,9 +354,7 @@ function readSyntaxActivationMarkers(
   // Resolve the imported module via the checker (respects the program's module
   // resolution — works for on-disk and virtual/in-memory hosts alike).
   const moduleSymbol = checker.getSymbolAtLocation(moduleSpecifier);
-  const moduleFile = moduleSymbol?.declarations?.find((d): d is ts.SourceFile =>
-    ts.isSourceFile(d)
-  );
+  const moduleFile = fileOfModule(moduleSymbol);
   if (!moduleSymbol || !moduleFile) return empty;
 
   let perChecker = markerCache.get(checker);

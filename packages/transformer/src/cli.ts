@@ -1513,6 +1513,7 @@ function watch(options: CliOptions): void {
       (file) => ts.transform(file, transformers, projectOptions).dispose(),
       ({ fileName }) => expandedSources.has(path.resolve(fileName))
     );
+    stopIfUnanswered(program);
     const isLive = ([name]: [string, unknown]) => program.getSourceFile(name) !== undefined;
     const expanded = new Map([...expandedSources].filter(isLive));
     let program7: ProgramOf7 | undefined;
@@ -1538,6 +1539,7 @@ function watch(options: CliOptions): void {
         ...result.diagnostics,
       ])
     );
+    stopIfUnanswered(program);
     const hasErrors = found.some((d) => d.category === ts.DiagnosticCategory.Error);
     if (projectOptions.noEmit || (holdsOutput && hasErrors)) return found;
     const changed = outputsOf(program7!, kinds, expanded, texts).filter(

@@ -98,6 +98,28 @@ export function declaringFileOf(signature: ts.Signature): ts.SourceFile | undefi
 }
 
 /**
+ * Is the last parameter of `signature` a `...rest`? Like {@link declaringFileOf}, it doesn't need
+ * the file to be parsed, as the parameter's declaration does.
+ */
+export function hasRestParameter(signature: ts.Signature): boolean {
+  const HAS_REST_PARAMETER = 1;
+  const known = signature as { hasRestParameter?: boolean };
+  if (known.hasRestParameter !== undefined) return known.hasRestParameter;
+  return ((signature as { flags?: number }).flags! & HAS_REST_PARAMETER) !== 0;
+}
+
+/**
+ * The file that is the module `symbol`. Undefined for a `declare module "fs"`, whose file isn't
+ * parsed to learn that when it is a script.
+ */
+export function fileOfModule(symbol: ts.Symbol | undefined): ts.SourceFile | undefined {
+  if (!symbol) return undefined;
+  const isScript = (f: ts.SourceFile) => f.isDeclarationFile && !ts.isExternalModule(f);
+  if (declaringFiles(symbol).every(isScript)) return undefined;
+  return symbol.declarations?.find(ts.isSourceFile);
+}
+
+/**
  * Is `property` readonly because the checker computed it so: a member of a
  * mapped, union, intersected or spread type, of a tuple or of an `as const` value? Its
  * declaration, if it has one, need not say so. False for a property that isn't

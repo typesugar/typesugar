@@ -854,26 +854,34 @@ interface ModuleExport {
  * Exports only: a method is not one, whatever its name and wherever it is
  * declared. And only other packages': a package's own function that shares a
  * macro's name, reached by a relative import, is that function.
+ *
+ * Of those that `isWanted`. A declaration is only read to see if it is one (PEP-072).
  */
 function packageExportsOf(
   typeChecker: ts.TypeChecker,
   sourceFile: ts.SourceFile,
-  symbol: ts.Symbol
+  symbol: ts.Symbol,
+  isWanted: (from: ModuleExport) => boolean
 ): ModuleExport[] {
   const own = resolveModuleSpecifier(sourceFile.fileName);
   const out: ModuleExport[] = [];
   const seen = new Set<ts.Symbol>();
   for (let s: ts.Symbol | undefined = symbol; s && !seen.has(s); ) {
     seen.add(s);
-    // Their declarations are only read if they can be exports (PEP-072).
+    const { name } = s;
+    const wantedFrom = (file: ts.SourceFile): ModuleExport | undefined => {
+      if (!ts.isExternalModule(file)) return undefined;
+      const module = resolveModuleSpecifier(file.fileName);
+      const from = module && module !== own ? { module, name } : undefined;
+      return from && isWanted(from) ? from : undefined;
+    };
     const { Alias, Function, Variable } = ts.SymbolFlags;
-    const isExport =
-      (s.flags & (Alias | Function | Variable)) !== 0 &&
-      declaringFiles(s).some(ts.isExternalModule);
-    for (const decl of (isExport && s.getDeclarations()) || []) {
-      if (!isModuleExport(decl)) continue;
-      const module = resolveModuleSpecifier(decl.getSourceFile().fileName);
-      if (module && module !== own) out.push({ module, name: s.name });
+    const isExport = (s.flags & (Alias | Function | Variable)) !== 0;
+    if (isExport && declaringFiles(s).some(wantedFrom)) {
+      for (const decl of s.getDeclarations() ?? []) {
+        const from = isModuleExport(decl) && wantedFrom(decl.getSourceFile());
+        if (from) out.push(from);
+      }
     }
     s = s.flags & ts.SymbolFlags.Alias ? typeChecker.getImmediateAliasedSymbol(s) : undefined;
   }
@@ -1112,8 +1120,12 @@ function macroReexportedAs(
   const declaredFor = (m: MacroDefinition): boolean =>
     declaringModules.length === 0 ||
     declaringModules.some((d) => d === m.module || STUB_PACKAGES.has(d));
-  for (const from of packageExportsOf(typeChecker, sourceFile, symbol)) {
-    const candidates = candidatesFor(from.name, kind).filter(declaredFor);
+  const candidatesOf = (from: ModuleExport) => candidatesFor(from.name, kind).filter(declaredFor);
+  const mayBeMacro = (from: ModuleExport) =>
+    candidatesOf(from).length > 0 ||
+    globalRegistry.getByModuleExport(from.module, from.name, kind) !== undefined;
+  for (const from of packageExportsOf(typeChecker, sourceFile, symbol, mayBeMacro)) {
+    const candidates = candidatesOf(from);
     const found = macroImportedFrom(
       sourceFile,
       macroName,

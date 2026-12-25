@@ -462,6 +462,8 @@ export interface DictMethod {
  * be read.
  */
 const instanceMethodsByDeclaration = new WeakMap<ts.Program, WeakMap<ts.Node, DictMethodMap>>();
+/** The files of those declarations; undefined for one that a macro made. */
+const filesWithInstanceMethods = new WeakMap<ts.Program, Set<ts.SourceFile | undefined>>();
 
 /**
  * Register a typeclass instance's methods for specialization using AST nodes.
@@ -477,8 +479,24 @@ export function registerInstanceMethodsFromAST(
 ): void {
   let entries = instanceMethodsByDeclaration.get(program);
   if (!entries) instanceMethodsByDeclaration.set(program, (entries = new WeakMap()));
-  if (methods.size > 0) entries.set(ts.getOriginalNode(declaration), { brand, methods });
-  else entries.delete(ts.getOriginalNode(declaration));
+  const original = ts.getOriginalNode(declaration);
+  if (methods.size === 0) {
+    entries.delete(original);
+    return;
+  }
+  entries.set(original, { brand, methods });
+  let files = filesWithInstanceMethods.get(program);
+  if (!files) filesWithInstanceMethods.set(program, (files = new Set()));
+  files.add(original.getSourceFile() as ts.SourceFile | undefined);
+}
+
+/**
+ * Can {@link getInstanceMethodsForDeclaration} have something for a declaration in `file`? To ask
+ * before the declaration is read, which can need the file to be parsed (PEP-072).
+ */
+export function mayHaveInstanceMethods(program: ts.Program, file: ts.SourceFile): boolean {
+  const files = filesWithInstanceMethods.get(program);
+  return files !== undefined && (files.has(file) || files.has(undefined));
 }
 
 /**

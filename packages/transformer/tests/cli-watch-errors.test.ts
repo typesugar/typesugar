@@ -394,6 +394,26 @@ export const same = summon<Eq<Shape>>();
     90_000
   );
 
+  it("only that TypeScript 7.1 couldn't answer a macro, and writes nothing, until an edit mends it", async () => {
+    begin({}, { asks7: true });
+    const spread = (result: string) => `${GUARD}import "@typesugar/contracts/syntax";
+export function all(x: Set<number>): Set<number> {
+  ensures: { [...${result}].every((v) => v > 0); }
+  return x;
+}
+`;
+    write("spread.ts", spread("result"));
+    watch = new Watch();
+    expect(await watch.settled()).toEqual({ found: ["TS9706"], errors: 1 });
+    expect(outputs()).toEqual({});
+
+    write("spread.ts", spread("(result as Set<number>)"));
+    const mended = await watch.settled();
+    expect(codes(mended)).toEqual(expect.arrayContaining([IMPURE, NAME]));
+    expect(mended).toEqual(await check());
+    expect(Object.keys(outputs())).toContain("spread.js");
+  }, 60_000);
+
   it.each([true, false])(
     "in a process that goes on from a .tsbuildinfo (contracts proved: %s)",
     async (proved) => {
