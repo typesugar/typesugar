@@ -68,8 +68,8 @@ function askAliases(
 }
 
 /**
- * What the exports of a module stand for: whoever looks at a second one looks at them all
- * (the scan for instances), and a package has hundreds.
+ * What the exports of a module stand for. Whoever looks at many looks at them all (the scan for
+ * instances), and a package has hundreds: from one in sixteen on, the others come in one message.
  */
 export class Exported {
   private readonly listOf = new Map<Symbol7, { readonly all: readonly Symbol7[]; asked: number }>();
@@ -88,7 +88,8 @@ export class Exported {
   /** `symbol` is about to be asked for what it stands for. */
   beforeAsking(symbol: Symbol7): void {
     const list = this.listOf.get(symbol);
-    if (!list || this.questions.has("getAliasedSymbol", [symbol]) || ++list.asked !== 2) return;
+    if (!list || this.questions.has("getAliasedSymbol", [symbol])) return;
+    if (++list.asked !== Math.ceil(list.all.length / 16) + 1) return;
     const others = list.all.filter((s) => !this.questions.has("getAliasedSymbol", [s]));
     askAliases(others, this.api, this.checker7, this.questions);
   }
