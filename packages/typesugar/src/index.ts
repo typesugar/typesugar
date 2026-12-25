@@ -48,6 +48,7 @@ export function defineConfig(cfg: TypesugarConfig): TypesugarConfig {
   return cfg;
 }
 
+// remove-in 1.0.0: registerAllMacros
 /**
  * @deprecated No-op. Macros are registered by the transformer, which loads
  * macro packages itself; importing "typesugar" no longer registers them.

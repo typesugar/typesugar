@@ -219,6 +219,7 @@ export function getContractConfig(): ContractConfig {
   return defaultConfig;
 }
 
+// remove-in 1.0.0: setContractConfig
 /**
  * Set contract configuration programmatically.
  * This updates the unified config system.

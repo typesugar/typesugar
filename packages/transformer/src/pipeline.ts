@@ -846,6 +846,7 @@ export interface PipelineOptions {
    * - `false` / `undefined`: No strict typecheck
    */
   strict?: boolean | "incremental";
+  // remove-in 1.0.0: preserveBlankLines
   /**
    * Preserve original formatting in the output.
    *
@@ -1314,6 +1315,7 @@ export function transpileExpanded(
 ): {
   outputText: string;
   sourceMapText?: string;
+  // remove-in 1.0.0: fixMap
   /**
    * @deprecated Always null. The legacy companion-const regex rewrite this
    * described (`const X: Record<string, any> = {}` → `var X = {}`) was
@@ -3485,6 +3487,7 @@ function typecheckOutput(
     }));
 }
 
+// remove-in 1.0.0: restoreBlankLines
 /**
  * Restore blank lines that TypeScript's printer strips.
  *
