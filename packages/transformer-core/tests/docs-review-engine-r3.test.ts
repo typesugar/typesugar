@@ -484,7 +484,7 @@ describe("= implicit() calls are filled in and then specialized (docs guides-c #
       expect(result.code).not.toMatch(/__typesugar___sortTwice_/);
       expect(
         result.diagnostics.some(
-          (d) => d.severity === "warning" && /TS9602.*sortTwice.*implicit\(\)/.test(d.message)
+          (d) => d.severity === "info" && /TS9602.*sortTwice.*implicit\(\)/.test(d.message)
         )
       ).toBe(true);
       expect(run(result.code, { typesugar: { implicit: () => undefined } })).toEqual([[1, 2, 3]]);
@@ -522,24 +522,50 @@ describe("auto-specialization of a .d.ts-only instance says why it was skipped",
     ].join("\n");
   const ts9602 = (r: TransformCodeResult) => r.diagnostics.filter((d) => /TS9602/.test(d.message));
 
-  it("warns TS9602 naming the instance when it is only a declaration", () => {
+  it("reports TS9602 naming the instance when it is only a declaration", () => {
     const result = transform(SRC("prettyNum"), FAKE_INST);
-    const warns = ts9602(result);
-    expect(warns).toHaveLength(1);
-    expect(warns[0].message).toMatch(/render/);
-    expect(warns[0].message).toMatch(/prettyNum/);
-    expect(warns[0].message).toMatch(/\.d\.ts/);
+    const reported = ts9602(result);
+    expect(reported).toHaveLength(1);
+    expect(reported[0].message).toMatch(/render/);
+    expect(reported[0].message).toMatch(/prettyNum/);
+    expect(reported[0].message).toMatch(/\.d\.ts/);
     expect(result.code).toContain("render(1, prettyNum)");
   });
 
-  it("does not warn for a declaration-only value whose type is not a typeclass", () => {
+  it("reports nothing for a declaration-only value whose type is not a typeclass", () => {
     const result = transform(SRC("notAnInstance"), FAKE_INST);
     expect(ts9602(result)).toEqual([]);
+  });
+
+  it.each([
+    ["any", "declare function log(...xs: any[]): void;", "log(prettyNum);"],
+    ["unknown", "declare function log(x: unknown): void;", "log(prettyNum);"],
+    ["T", "declare function id<T>(x: T): T;", "id(prettyNum);"],
+    ["object", "", "Object.hasOwn(prettyNum, 'pretty');"],
+    ["optional", "declare function log(x?: unknown): void;", "log(prettyNum);"],
+    ["T, with a body", "function id<T>(x: T): T { for (;;) return x; }", "id(prettyNum);"],
+    [
+      "T, with a body and an instance in source",
+      "const own: Pretty<number> = { pretty: String }; function id<T>(x: T): T { for (;;) return x; }",
+      "id(own);",
+    ],
+  ])("reports nothing for a parameter that takes no instance: %s", (_, declaration, call) => {
+    const code = `import { prettyNum, type Pretty } from "fakeinst";\n${declaration}\n${call}`;
+    expect(ts9602(transform(code, FAKE_INST))).toEqual([]);
+  });
+
+  it.each([
+    ["optional", "(P?: Pretty<number>) => string"],
+    ["one method of it", "(P: { pretty(a: number): string }) => string"],
+    ["a constrained T", "<P extends Pretty<number>>(p: P) => string"],
+  ])("reports a parameter that takes one: %s", (_, type) => {
+    const code = `import { prettyNum, type Pretty } from "fakeinst";\ndeclare const f: ${type};\nf(prettyNum);`;
+    expect(ts9602(transform(code, FAKE_INST))).toHaveLength(1);
   });
 });
 
 describe("a .d.ts instance marked /** @impl */ (validate nativeSchema)", () => {
-  it("warns TS9602 even when its declared type is not itself a typeclass", () => {
+  it("reports TS9602 even when its declared type is not itself a typeclass", () => {
     const files = fakePackage("fakeval", {
       "index.d.ts": [
         "export interface Schema<F> { parse(s: F, d: unknown): unknown }",

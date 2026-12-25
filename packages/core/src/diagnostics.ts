@@ -52,7 +52,12 @@ export interface DiagnosticDescriptor {
   /** Unique error code in range 9001-9999 */
   readonly code: number;
 
-  /** Default severity (can be overridden per-emit) */
+  /**
+   * Default severity (can be overridden per-emit). A `warning` means that the
+   * user should change something. `info` asks for no change: `typesugar expand`
+   * prints it and the editor shows it as a hint; a build, a check, a run and a
+   * bundler leave it out.
+   */
   readonly severity: "error" | "warning" | "info";
 
   /** Category for filtering and grouping */
@@ -1688,21 +1693,22 @@ Incorrect:
 
 export const TS9602: DiagnosticDescriptor = {
   code: 9602,
-  severity: "warning",
+  severity: "info",
   category: DiagnosticCategory.MacroExpansion,
   messageTemplate: "Auto-specialization of {fn} skipped — {reason}",
   explanation: `A call that passes a typeclass instance (explicitly, or filled in by
 = implicit()) is normally specialized: the function body is copied with the
 instance's methods inlined, so no dictionary is passed at run time. When the
 transformer can't do that soundly, the call keeps dictionary passing. The
-result is correct, just not zero-cost, and this warning makes the cost visible.
+result is correct, just not zero-cost. Nothing has to change: typesugar expand
+prints this, and the editor shows it as a hint at the call.
 
 Reasons:
 - The instance is only visible as a declaration (it comes from a package's
   .d.ts, passed explicitly or found by = implicit()), so its method bodies
   can't be inlined. For a hot path, declare the instance in your own source.
   A call that makes an instance from others, such as eqSet(eqString), is not
-  warned about outside a function, where it runs once.
+  reported outside a function, where it runs once.
 - The function is imported: only a function declared in the same file is
   specialized, since its body could use helpers private to its own module.
 - The function body can't be resolved: declare the function as a const arrow
@@ -1722,9 +1728,12 @@ Reasons:
   import type or a type specifier). The call goes through the instance
   instead of inlining it.
 
-Opt-outs (same line before the call, or a comment line directly above):
-  // @no-specialize        keep dictionary passing, no specialization
-  // @no-specialize-warn   keep specializing, but don't warn when skipped`,
+Only a call whose parameter takes an instance (ord: Ord<A>) is reported, not
+console.log(ordNumber).
+
+To opt a call out of specialization, write this before it on the same line, or
+on a comment line directly above:
+  // @no-specialize`,
   seeAlso: "https://typesugar.org/errors/TS9602",
 };
 

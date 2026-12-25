@@ -95,7 +95,7 @@ export function isAutomatic(fix: { preferred: boolean; safe: boolean }): boolean
   return fix.preferred && fix.safe;
 }
 
-function severityOf(d: ts.Diagnostic): JsonDiagnostic["severity"] {
+export function severityOf(d: ts.Diagnostic): JsonDiagnostic["severity"] {
   if (d.category === ts.DiagnosticCategory.Error) return "error";
   return d.category === ts.DiagnosticCategory.Warning ? "warning" : "info";
 }

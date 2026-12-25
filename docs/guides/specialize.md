@@ -73,10 +73,9 @@ same way as the `num.add(a, b)` it stands for.
   no method bodies to inline. That covers the instances `@typesugar/std`,
   `@typesugar/fp` and `@typesugar/effect` ship (`ordNumber`, `eqString`,
   `optionFunctor`, ...) and a library's `@derive` companions (`Point.Eq`).
-  The call keeps dictionary passing, which is correct, and warns
-  [TS9602](/errors/TS9602) so the
-  cost is visible. A call that makes an instance from others
-  (`const eqTags = eqSet(eqString)`) doesn't warn outside a function: it runs once, when the module loads. For a hot path, declare the instance in your own source
+  The call keeps dictionary passing, which is correct
+  ([how to see such calls](#when-specialization-is-skipped)). A call that makes an instance from others
+  (`const eqTags = eqSet(eqString)`) isn't reported outside a function: it runs once, when the module loads. For a hot path, declare the instance in your own source
   (`/** @impl Ord<number> */ const numberOrd = { ... }`, or
   `derived<Eq<Point>>()` for a type you don't own).
 
@@ -85,7 +84,7 @@ where every name it uses resolves, at your call site, to the same declaration
 it does in the instance's module. A body that references its own module's
 local helpers or imports is not inlined (the identifiers wouldn't exist at
 your call site): that call goes through the instance, which is always
-correct, just not zero-cost, and warns TS9602 naming the identifier
+correct, just not zero-cost, and TS9602 names the identifier
 (`the method's body uses 'compareNumber', which is not in scope here`). A
 name the body uses as a value must be a value at your call site: a class you
 import only as a type (`import type { Pt }`, `import { isPt, type Pt }`, or
@@ -160,21 +159,21 @@ __typesugar___sortWith_number_0__([3, 1, 2]);
 
 The same fallbacks and opt-outs apply as for an explicit call. In
 particular, an instance `= implicit()` finds in a package's `.d.ts` is passed
-but not inlined, with the same TS9602 warning:
+but not inlined:
 
 ```typescript
 import { type Ord } from "@typesugar/std";
 
 sortWith([3, 1, 2]);
 // Compiles to sortWith([3, 1, 2], ordNumber), with `import { ordNumber } from
-// "@typesugar/std"` added, and warns TS9602: 'ordNumber' is only visible as a
+// "@typesugar/std"` added. TS9602 says why: 'ordNumber' is only visible as a
 // declaration (from a .d.ts)
 ```
 
 There is one extra fallback. Suppose a function's body calls another
 `= implicit()` function without passing the dictionary, and relies on its own
 dictionary being passed along (propagated). A call to that outer function is
-not specialized. It keeps dictionary passing and warns TS9602:
+not specialized. It keeps dictionary passing (TS9602):
 
 ```typescript
 function sortTwice<T>(items: T[], ord: Ord<T> = implicit()): T[] {
@@ -260,10 +259,16 @@ To wrap every method of a service at once, rather than writing
 
 ## When Specialization Is Skipped
 
-The transformer only inlines what it can prove sound. A call falls back to
-dictionary passing — semantically identical, just not inlined — and emits a
-[TS9602](/errors/TS9602) warning
-when the function body:
+The transformer only inlines what it can prove sound. Any other call falls back to
+dictionary passing: semantically identical, just not inlined. You don't have to
+change anything, so `build`, `check` and the bundler plugins say nothing.
+
+To see which calls fell back, and why, run `npx typesugar expand src/file.ts`, or
+look for the hint that the editor shows at the call. Both give the reason as
+[TS9602](/errors/TS9602). They report a call whose parameter takes an instance
+(`ord: Ord<A>`), not `console.log(ordNumber)`.
+
+A call falls back when the function body:
 
 - can't be resolved (e.g. the function comes from an untyped/dynamic source —
   declare it as a `const` arrow function or a named `function`);
@@ -285,15 +290,15 @@ and when an instance method's body uses a name that isn't in scope at the call
 site (see [Which instances are recognized](#which-instances-are-recognized)).
 
 A call with a spread before the instance (`f(...args, showNumber)`, or `f(...args)`
-when `= implicit()` fills it in) falls back too, without a warning.
+when `= implicit()` fills it in) falls back too, and isn't reported.
 
-Under a label (`seq: { … }`, and also an ordinary one such as `outer:` on a loop), a call falls back,
-with the warning, when the function has a parameter whose type the copy can't be given, such as
+Under a label (`seq: { … }`, and also an ordinary one such as `outer:` on a loop), a call falls back
+when the function has a parameter whose type the copy can't be given, such as
 `o: { v: A }`. `a: A` and `xs: A[]` are fine.
 
-It also warns TS9602 when the instance itself is only a declaration (from a
-package's `.d.ts`; see [Which instances are recognized](#which-instances-are-recognized)),
-unless the call makes an instance itself (`eqSet(eqString)`) and isn't in a function.
+So does a call whose instance is only a declaration (from a
+package's `.d.ts`; see [Which instances are recognized](#which-instances-are-recognized)).
+It isn't reported when it makes an instance itself (`eqSet(eqString)`) outside a function.
 
 Result-returning functions get one extra trick: **return-type-driven
 specialization** rewrites `ok()`/`err()` constructors when a function returning
@@ -338,9 +343,6 @@ const slow = sortWith([3, 1, 2], numberOrd); // keeps dictionary passing
 
 const alsoSlow = /* @no-specialize */ sortWith([3, 1, 2], numberOrd);
 ```
-
-To keep specialization but silence a TS9602 skip warning, use
-`// @no-specialize-warn` in the same positions.
 
 The file/function/line-level [opt-out directives](/guides/opt-out)
 (`"use no typesugar"`, `// @ts-no-typesugar`) also disable specialization

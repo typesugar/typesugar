@@ -343,3 +343,35 @@ describe("quick fixes from the data typesugar fix uses", () => {
     expect(quickFix(src, 2304, "Eq")).toBe(src.replace("{ summon }", "{ summon, type Eq }"));
   });
 });
+
+describe("information from macros (a skipped specialization, TS9602)", () => {
+  const file = path.join(VDIR, "skipped.ts");
+  const call = "max(1, 2, ordNumber)";
+  const code = `import { ordNumber, type Ord } from "@typesugar/std";
+import { fieldNames } from "@typesugar/macros";
+export const names = fieldNames<{ id: number; name: string }>();
+const max = <A>(a: A, b: A, O: Ord<A>): A => (O.compare(a, b) < 0 ? b : a);
+export const m = ${call};
+`;
+  const about = (ds: readonly ts.Diagnostic[]) => ds.filter((d) => d.code === 9602);
+
+  it("is a suggestion at the call as written, and no warning", () => {
+    const { proxy } = createProject(new Map([[file, code]]));
+    expect(about(proxy.getSemanticDiagnostics(file))).toEqual([]);
+    const [hint, ...rest] = about(proxy.getSuggestionDiagnostics(file));
+    expect(rest).toEqual([]);
+    expect(hint.category).toBe(ts.DiagnosticCategory.Suggestion);
+    expect(code.slice(hint.start!, hint.start! + hint.length!)).toBe(call);
+  });
+
+  it("is there whichever is asked for first, from one transform", () => {
+    const { proxy, logger } = createProject(new Map([[file, code]]));
+    const transforms = () =>
+      logger.info.mock.calls.filter(([m]) => /\] Transformed .*skipped\.ts/.test(m)).length;
+    expect(about(proxy.getSuggestionDiagnostics(file))).toHaveLength(1);
+    expect(transforms()).toBe(1);
+    proxy.getSemanticDiagnostics(file);
+    expect(about(proxy.getSuggestionDiagnostics(file))).toHaveLength(1);
+    expect(transforms()).toBe(1);
+  });
+});
