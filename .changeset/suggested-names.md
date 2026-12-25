@@ -2,4 +2,4 @@
 "@typesugar/macros": patch
 ---
 
-`typesugar check` and the editor no longer report "Cannot find name 'radius'. Did you mean 'radii'?" (TS2552, TS2662, TS2663) on a name that a macro declares: a name bound in a `match()` or `match: switch` pattern, `result` in `ensures:`, or a constructor from `@derive(Destructure)`. It happened when a similar name, or a class member of the same name, was in scope.
+`typesugar check` and the editor now report "Cannot find name 'Circle'" when a constructor from `@derive(Destructure)` is written where a type goes (`let c: Circle`). The constructor is a value, so the name is no type. Before, only `typesugar check --check=expanded` reported it.

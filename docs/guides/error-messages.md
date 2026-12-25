@@ -31,10 +31,7 @@ src/palette.ts(15,17): error TS9001: [typesugar] [TS9001] No instance found for 
   = note: resolution trace for Eq<Point>:
   = note:   1. explicit-instance: Eq<Point> — not found — no @impl value for this type in scope
   = note:   2. auto-derive via Generic: Eq<Point> — FAILED — see child attempts
-  = note:     derivation-strategy: Eq — ok
   = note:     generic-meta: GenericMeta for Point: { x: number, y: number, color: Color } — FAILED — one or more fields lack required instance
-  = note:       field-check: field `x`: number — ok — number has Eq
-  = note:       field-check: field `y`: number — ok — number has Eq
   = note:       field-check: field `color`: Color — FAILED — Color lacks Eq
   = help: Add @derive(Eq) to Color, or provide an instance: /** @impl Eq<Color> */
 ```
@@ -119,11 +116,33 @@ error TS9106: [typesugar] [TS9106] Cannot derive Eq for 'UserProfile'
   = note: resolution trace for Eq<UserProfile>:
   1. derivation-strategy: Eq — ok
   2. generic-meta: GenericMeta for UserProfile: { id: number, metadata: unknown } — FAILED — one or more fields lack required instance
-    field-check: field `id`: number — ok — number has Eq
     field-check: field `metadata`: unknown — FAILED — unknown lacks Eq
 ```
 
 Use a concrete type instead of `unknown`, or provide the instance by hand.
+
+A field whose type is a `Set`, a `Map`, a `Record` or another container needs an instance made
+from the one for its contents. The error gives the declarations to write, when the package that
+declares the typeclass has a function for the container:
+
+```typescript
+/** @derive(Eq) */
+interface Post {
+  id: number;
+  tags: Set<string>;
+}
+```
+
+```
+error TS9106: [typesugar] [TS9106] Cannot derive Eq for 'Post'
+  = note: resolution trace for Eq<Post>:
+  1. derivation-strategy: Eq — ok
+  2. generic-meta: GenericMeta for Post: { id: number, tags: Set<string> } — FAILED — one or more fields lack required instance
+    field-check: field `tags`: Set<string> — FAILED — Set<string> lacks Eq
+  = help: Declare instances below the types named, or in a file this one imports:
+    import { eqSet, eqString } from "@typesugar/std";
+    /** @impl */ export const eqSetString: Eq<Set<string>> = eqSet(eqString);
+```
 
 ### Non-Exhaustive Match (Pattern Matching)
 
@@ -274,22 +293,19 @@ const r2 = processItems(boxMapper, { v: 2 }); // no warning
 
 ## Explaining a Code
 
-There is no `--explain` CLI flag. Every code has a page in the
-[Error Code Reference](/errors/) — `/errors/TS9001` and so on — with the explanation, causes and
-fixes. Codes marked _reserved_ there are defined but not emitted by the compiler yet.
+`npx typesugar explain TS9001` prints a code's explanation, causes and fixes, without a network.
+Every code also has a page in the [Error Code Reference](/errors/), `/errors/TS9001` and so on,
+with a worked example. Codes marked _reserved_ there are defined but not emitted by the compiler yet.
 
 ## Resolution Traces
 
-When typeclass resolution fails (e.g., `summon<Eq<Point>>()` can't find an instance), the error includes a resolution trace showing exactly what was tried and why each path failed (this is the trace from the example at the top of the page):
+When typeclass resolution fails (e.g., `summon<Eq<Point>>()` can't find an instance), the error includes a resolution trace: what was tried, and why each path failed. Under a path that failed, only the parts that failed are listed, so a type with thirty fields shows the one without an instance (this is the trace from the example at the top of the page):
 
 ```
 = note: resolution trace for Eq<Point>:
 = note:   1. explicit-instance: Eq<Point> — not found — no @impl value for this type in scope
 = note:   2. auto-derive via Generic: Eq<Point> — FAILED — see child attempts
-= note:     derivation-strategy: Eq — ok
 = note:     generic-meta: GenericMeta for Point: { x: number, y: number, color: Color } — FAILED — one or more fields lack required instance
-= note:       field-check: field `x`: number — ok — number has Eq
-= note:       field-check: field `y`: number — ok — number has Eq
 = note:       field-check: field `color`: Color — FAILED — Color lacks Eq
 = help: Add @derive(Eq) to Color, or provide an instance: /** @impl Eq<Color> */
 ```
