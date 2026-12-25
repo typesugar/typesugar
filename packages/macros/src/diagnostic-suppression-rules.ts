@@ -3763,13 +3763,20 @@ export function createOperatorOverloadRule(): DiagnosticSuppressionRule {
  * operator's result, whatever the operands), so the value of a rewritten
  * operator that returns the instance type (`numericRational.mul(a, b)`, a
  * `Rational`) fails where a `Rational` is expected:
- * `rationalToString(a * b)` (TS2345), `const p: Rational = a * b`, `return
- * a * b` (TS2322). Suppressed only when the value is such an operator
- * expression -- or a same-file `const` with no annotation bound to one
+ * `rationalToString(a * b)` (TS2345), and `const p: Rational = a * b`, `return
+ * a * b`, `{ total: a * b }`, `(x) => x * x` or anywhere else a value goes
+ * (TS2322, valueAssignedAt). Suppressed only when the value is such an operator
+ * expression -- or a conditional with one as a branch, or a same-file `const` with no annotation bound to one
  * (`const product = a * b; rationalToString(product)`), whose type is its
  * initializer's -- the operator is rewritten (operatorRewriteResult, the
  * rewrite's own decision), and its rewritten type is assignable to the
  * target.
+ *
+ * In a literal, an arrow body or an argument, TypeScript reports the first
+ * part that doesn't fit and stops, so a missing field or a wrong later
+ * argument goes unsaid once this error is dropped: `typesugar check`/`build`
+ * check those places in the expansion (strict-check.ts BLIND_SPOT_RULES). The
+ * editor doesn't.
  *
  * tsc reports only the FIRST failing argument of a call, so suppressing the
  * TS2345 on `g(a * b, 5)`'s `a * b` would hide `5`'s error: the later
@@ -3802,23 +3809,25 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
       }
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
       if (!node) return false;
-      const value = assignedValueExpression(node, diagnostic.code);
+      const value = diagnostic.code === 2322 ? valueAssignedAt(node) : argumentContaining(node);
       if (!value) return false;
       const { activated, tracker } = operatorActivation(program, sourceFile);
       if (activated.size === 0) return false;
       const ctx = { typeChecker: checker, program, sourceFile } as unknown as MacroContext;
       const hooks = filterChainHooks(sourceFile, tracker, "RewrittenOperatorResult");
       try {
-        const rewritten =
-          rewrittenOperandType(ctx, value, activated, hooks) ??
-          // `f(a * b)` with `f(x: number): string; f(x: Rational): Rational`:
-          // TypeScript picked the `number` overload; the rewritten argument
-          // picks another, whose return type is the call's (review 7).
-          overloadReturnTypeWithRewrittenArguments(ctx, value, activated, hooks);
-        if (!rewritten) return false;
-        const types = extractAssignmentTypes(node, checker);
-        if (!types) return false;
-        return checker.isTypeAssignableTo(rewritten, types.targetType);
+        if (diagnostic.code === 2322) {
+          const target = checker.getContextualType(value);
+          return !!target && fitsAsRewritten(ctx, value, target, activated, hooks) === "rewritten";
+        }
+        // The parameter's type here (for a rest parameter, its element's);
+        // for a generic one, as TypeScript inferred it.
+        const contextual = checker.getContextualType(value);
+        const target =
+          contextual && !containsTypeParameter(contextual)
+            ? contextual
+            : extractAssignmentTypes(node, checker)?.targetType;
+        return !!target && fitsAsRewritten(ctx, value, target, activated, hooks) === "rewritten";
       } catch (e) {
         reportCheckerFailure("RewrittenOperatorResult", e);
         return false;
@@ -3836,7 +3845,7 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
         return [];
       }
       const node = findNodeAtPosition(sourceFile, diagnostic.start, diagnostic.length);
-      const value = node && assignedValueExpression(node, 2345);
+      const value = node && argumentContaining(node);
       const call = value?.parent;
       if (!value || !call || !(ts.isCallExpression(call) || ts.isNewExpression(call))) return [];
       const args = call.arguments ?? ts.factory.createNodeArray<ts.Expression>();
@@ -3857,9 +3866,12 @@ export function createRewrittenOperatorResultRule(): DiagnosticSuppressionRule {
         if (isSyntheticNode(arg)) continue;
         const target = checker.getContextualType(arg);
         if (!target || containsTypeParameter(target)) continue;
-        const actual =
-          rewrittenOperandType(ctx, arg, activated, hooks) ?? checker.getTypeAtLocation(arg);
-        if (!checker.isTypeAssignableTo(actual, target)) {
+        if (!fitsAsRewritten(ctx, arg, target, activated, hooks)) {
+          // `{ amount: a * b }`, `() => a * b`: as written, TypeScript has a
+          // `number` inside it. Judged in the expansion (see above).
+          if (isLiteralOrFunction(arg) && containsRewritten(ctx, arg, activated, hooks)) continue;
+          const actual =
+            rewrittenOperandType(ctx, arg, activated, hooks) ?? checker.getTypeAtLocation(arg);
           return [
             expandedCodeError(
               sourceFile,
@@ -4202,39 +4214,155 @@ function rewrittenValueMisuse(
       )
     : expandedCodeError(
         sourceFile,
-        outer,
+        // On a field's name, where TypeScript reports it on the expanded code.
+        ts.isPropertyAssignment(parent) ? parent.name : outer,
         2322,
         `Type '${checker.typeToString(R)}' is not assignable to type '${checker.typeToString(target)}'.`,
         note
       );
 }
 
-/**
- * The expression whose value a TS2322/TS2345 at `node` is about: the call
- * argument containing it (TS2345), or a variable's initializer, an
- * assignment's right side, a return value (TS2322).
- */
-function assignedValueExpression(node: ts.Node, code: number): ts.Expression | undefined {
+/** The call argument that a TS2345 at `node` is about. */
+function argumentContaining(node: ts.Node): ts.Expression | undefined {
   for (let cur: ts.Node | undefined = node, i = 0; cur && i < 10; cur = cur.parent, i++) {
-    if (code === 2345) {
-      const parent: ts.Node | undefined = cur.parent;
-      if (
-        parent &&
-        (ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
-        parent.arguments?.includes(cur as ts.Expression)
-      ) {
-        return cur as ts.Expression;
-      }
-      continue;
+    const parent: ts.Node | undefined = cur.parent;
+    if (
+      parent &&
+      (ts.isCallExpression(parent) || ts.isNewExpression(parent)) &&
+      parent.arguments?.includes(cur as ts.Expression)
+    ) {
+      return cur as ts.Expression;
     }
-    if (ts.isVariableDeclaration(cur)) return cur.initializer;
-    if (ts.isReturnStatement(cur)) return cur.expression;
-    if (ts.isBinaryExpression(cur) && cur.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      return cur.right;
-    }
-    if (ts.isStatement(cur)) return undefined;
   }
   return undefined;
+}
+
+/**
+ * The expression whose value a TS2322 at `node` is about. TypeScript reports
+ * it on what receives the value (a variable's or a field's name, an
+ * assignment's left side, a `return`) or, for an array element, an arrow
+ * function's body, a `yield` and a branch of a returned conditional, on the
+ * value itself. The nearest receiver decides: in `const o: T = { p: a * b }`
+ * the error on `p` is about `a * b`, not about the object.
+ */
+function valueAssignedAt(node: ts.Node): ts.Expression | undefined {
+  let cur = node;
+  // From the value itself, out to where it goes.
+  while (
+    ts.isParenthesizedExpression(cur.parent) ||
+    (ts.isConditionalExpression(cur.parent) && cur.parent.condition !== cur)
+  ) {
+    cur = cur.parent;
+  }
+  // On the whole of these, not on a part.
+  if (ts.isReturnStatement(cur)) return cur.expression;
+  if (ts.isParameter(cur)) return cur.initializer;
+  if (ts.isJsxExpression(cur)) return cur.expression;
+  const to = cur.parent;
+  if (!to) return undefined;
+  if (
+    ts.isVariableDeclaration(to) ||
+    ts.isPropertyAssignment(to) ||
+    ts.isPropertyDeclaration(to) ||
+    ts.isParameter(to)
+  ) {
+    return to.name === cur || to.initializer === cur ? to.initializer : undefined;
+  }
+  if (ts.isShorthandPropertyAssignment(to)) return to.name;
+  if (ts.isBindingElement(to)) return to.name === cur ? to.initializer : undefined;
+  if (ts.isJsxAttribute(to)) {
+    const given = to.initializer;
+    return to.name === cur && given && ts.isJsxExpression(given) ? given.expression : undefined;
+  }
+  if (ts.isJsxExpression(to)) return to.expression;
+  if (ts.isBinaryExpression(to) && to.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+    return to.right;
+  }
+  if (ts.isReturnStatement(to) || ts.isYieldExpression(to)) return to.expression;
+  if (ts.isArrayLiteralExpression(to)) return cur as ts.Expression;
+  // Not the arrow that wraps a label's value: its body isn't the user's.
+  if (ts.isArrowFunction(to) && to.body === cur && !isLabelValueWrapper(to)) {
+    return cur as ts.Expression;
+  }
+  return undefined;
+}
+
+/** An object or array literal, or a function expression: typed from the parts in it. */
+function isLiteralOrFunction(e: ts.Expression): boolean {
+  while (ts.isParenthesizedExpression(e)) e = e.expression;
+  return (
+    ts.isObjectLiteralExpression(e) ||
+    ts.isArrayLiteralExpression(e) ||
+    ts.isArrowFunction(e) ||
+    ts.isFunctionExpression(e)
+  );
+}
+
+/** Is there an operator in `node` that the transform rewrites? */
+function containsRewritten(
+  ctx: MacroContext,
+  node: ts.Node,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): boolean {
+  if (
+    ts.isBinaryExpression(node) &&
+    operatorRewriteResult(ctx, node, activated, hooks) !== undefined
+  ) {
+    return true;
+  }
+  return !!ts.forEachChild(node, (n) => containsRewritten(ctx, n, activated, hooks) || undefined);
+}
+
+/**
+ * Does `value`, typed as the expanded code has it, fit `target`? "rewritten"
+ * when it does and a rewritten operator gives its type (or that of a branch
+ * of a conditional, or a side of `??` or `||`), so that TypeScript's own error, about the `number` it
+ * sees, is wrong; "as-written" when it does without one; false when it
+ * doesn't. By assignability, through the checker.
+ */
+function fitsAsRewritten(
+  ctx: MacroContext,
+  value: ts.Expression,
+  target: ts.Type,
+  activated: TypeclassRefSet,
+  hooks: OperatorChainHooks
+): "rewritten" | "as-written" | false {
+  while (ts.isParenthesizedExpression(value)) value = value.expression;
+  if (ts.isConditionalExpression(value)) {
+    const whenTrue = fitsAsRewritten(ctx, value.whenTrue, target, activated, hooks);
+    const whenFalse = fitsAsRewritten(ctx, value.whenFalse, target, activated, hooks);
+    if (!whenTrue || !whenFalse) return false;
+    return whenTrue === "rewritten" || whenFalse === "rewritten" ? "rewritten" : "as-written";
+  }
+  if (
+    ts.isBinaryExpression(value) &&
+    (value.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+      value.operatorToken.kind === ts.SyntaxKind.BarBarToken) &&
+    !isSyntheticNode(value.left)
+  ) {
+    const { typeChecker } = ctx;
+    const right = fitsAsRewritten(ctx, value.right, target, activated, hooks);
+    if (!right) return false;
+    if (fitsAsRewritten(ctx, value.left, target, activated, hooks) === "rewritten") {
+      return "rewritten";
+    }
+    // The left side is the value only when it isn't null or undefined.
+    const left = typeChecker.getNonNullableType(typeChecker.getTypeAtLocation(value.left));
+    return typeChecker.isTypeAssignableTo(left, target) && right;
+  }
+  const rewritten =
+    rewrittenOperandType(ctx, value, activated, hooks) ??
+    // `f(a * b)` with `f(x: number): string; f(x: Rational): Rational`:
+    // TypeScript picked the `number` overload; the rewritten argument
+    // picks another, whose return type is the call's (review 7).
+    overloadReturnTypeWithRewrittenArguments(ctx, value, activated, hooks);
+  if (!rewritten && isSyntheticNode(value)) return false;
+  const checker = ctx.typeChecker;
+  if (!checker.isTypeAssignableTo(rewritten ?? checker.getTypeAtLocation(value), target)) {
+    return false;
+  }
+  return rewritten ? "rewritten" : "as-written";
 }
 
 /**
