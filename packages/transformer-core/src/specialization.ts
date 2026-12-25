@@ -1622,9 +1622,7 @@ function typeNodeRefsAny(typeNode: ts.TypeNode, names: ReadonlySet<string>): boo
 function isTypeclassType(ctx: MacroContextImpl, type: ts.Type): boolean {
   // The typeclass by declaration (PEP-060 item 13), not its name.
   const symbol = followTypeclassSymbol(ctx.typeChecker, type.aliasSymbol ?? type.getSymbol());
-  return (
-    !!symbol && getOpMapForTypeclass(ctx.program, { name: symbol.name, symbol }) !== undefined
-  );
+  return !!symbol && getOpMapForTypeclass(ctx.program, { name: symbol.name, symbol }) !== undefined;
 }
 
 /**

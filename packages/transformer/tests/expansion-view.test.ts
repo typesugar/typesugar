@@ -120,7 +120,8 @@ describe("formatExpansions", () => {
   it("keeps the given number of unchanged lines around a change in a long statement", () => {
     const fn = (n: string) =>
       `function f() {\n${["a()", "b()", "c()", n, "d()", "e()"].map((l) => `    ${l};\n`).join("")}}\n`;
-    expect(formatExpansions({ original: fn("comptime(1)"), code: fn("1") }, 1)).toBe(`@@ lines 1-8 @@
+    expect(formatExpansions({ original: fn("comptime(1)"), code: fn("1") }, 1))
+      .toBe(`@@ lines 1-8 @@
 ···
       c();
 -     comptime(1);

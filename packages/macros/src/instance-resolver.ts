@@ -1489,8 +1489,7 @@ function shippingPackages(
   }
   return [...packages].flatMap((module) => {
     const entry = resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
-    const symbol =
-      entry && entry !== ctx.sourceFile && ctx.typeChecker.getSymbolAtLocation(entry);
+    const symbol = entry && entry !== ctx.sourceFile && ctx.typeChecker.getSymbolAtLocation(entry);
     return entry && symbol ? [{ module, entry, symbol }] : [];
   });
 }
