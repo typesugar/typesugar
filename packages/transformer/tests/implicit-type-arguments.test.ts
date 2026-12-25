@@ -661,8 +661,8 @@ export const r = [a, b];
       "main.ts": `${wide}export const r: string | null | undefined = conv(1);\n`,
     });
     expect(t.errors).toHaveLength(1);
-    expect(t.errors[0]).toContain(
-      "Ambiguous Conv instance for 'number, string | null | undefined'"
+    expect(t.errors[0]).toMatch(
+      /TS9052.*Two instances fit Conv<number, string \| null \| undefined> equally well/
     );
   });
 

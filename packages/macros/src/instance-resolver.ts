@@ -65,6 +65,7 @@ import {
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
 import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
+import type { Fit } from "./type-matching.js";
 import {
   instanceArgumentFits,
   withDefaultArguments,
@@ -1465,6 +1466,7 @@ export interface ScopeInstance extends ResolvedInstance {
   readonly writtenType?: ts.Type;
   /** A function that makes the instance: then `forType` is its head ({@link ScannedInstance.generic}). */
   readonly generic?: ScannedInstance["generic"];
+  readonly tagArguments?: ScannedInstance["tagArguments"];
 }
 
 /** `scanned` as what a file has of `ref`: `entry` is the import that brings it. */
@@ -1495,6 +1497,7 @@ export function asScopeInstances(
       detectedVia: inst.detectedVia,
       writtenType: inst.writtenType,
       generic: inst.generic,
+      tagArguments: inst.tagArguments,
     };
   });
 }
@@ -1844,15 +1847,8 @@ export function findInstanceForArguments(
     const { exported } = (isAmbiguous(hit) ? hit.ambiguous[0] : hit) ?? {};
     return exported === false ? undefined : hit;
   };
-  // A literal argument infers a literal type, which instances rarely name. An
-  // open type is not widened: an instance for "b" doesn't give an "a". Nor is a
-  // written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
-  const widened = wanted.map(({ type, by }) => ({
-    type:
-      type && by !== "nothing" && by !== "written" ? checker.getBaseTypeOfLiteralType(type) : type,
-    by,
-  }));
-  const hit = find(wanted, true) ?? find(widened, true) ?? find(widened, false);
+  const wide = wanted.map((type) => widened(checker, type));
+  const hit = find(wanted, true) ?? find(wide, true) ?? find(wide, false);
   if (!hit) return { unread: [...unread] };
   if (isAmbiguous(hit)) {
     const names = wanted.map((t) => (t.type ? checker.typeToString(t.type) : "unknown"));
@@ -1903,7 +1899,7 @@ interface InstanceArguments {
 function instanceArguments(
   checker: ts.TypeChecker,
   tc: TypeclassRef,
-  { forType, tagArguments, origin }: ScannedInstance,
+  { forType, tagArguments, origin }: Pick<ScannedInstance, "forType" | "tagArguments" | "origin">,
   count: number,
   target: ts.Type | undefined
 ): InstanceArguments | undefined {
@@ -1926,29 +1922,48 @@ function instanceArguments(
 }
 
 /**
- * Do the second and later type arguments of `resolved`, which was found by its
- * first, serve for `rest`? Yes when its declaration doesn't give them.
+ * How well `instance`, which fits the first of the `wanted` types, fits each of
+ * the others: 3 for the type itself, 2 for the base type of a literal that the
+ * call has, 1 for one that serves for it. Undefined if one of them doesn't fit.
+ * Its declaration may not give them: then nothing speaks against it.
  */
-export function restArgumentsFit(
-  ctx: Pick<MacroContext, "typeChecker">,
+export function otherFits(
+  { typeChecker: checker }: Pick<MacroContext, "typeChecker">,
   tc: TypeclassRef,
-  { origin }: ResolvedInstance,
-  rest: readonly WantedArgument[],
+  instance: ScopeInstance,
+  wanted: readonly WantedArgument[],
   target: ts.Type | undefined
-): boolean {
-  const checker = ctx.typeChecker;
-  if (rest.length === 0 || !origin || isSyntheticNode(origin)) return true;
-  const value = checker.getTypeAtLocation(origin);
-  const [, ...own] = typeclassArguments(checker, value, tc);
-  const uses = () => typeParameterUses(checker, tc, value, target);
-  return own.every(
-    (type, i) =>
-      !rest[i] ||
-      instanceArgumentFits(checker, [type], () => uses()[i + 1], rest[i], {
-        exact: false,
+): readonly Fit[] | undefined {
+  const { origin } = instance;
+  const own =
+    origin && !isSyntheticNode(origin)
+      ? instanceArguments(checker, tc, instance, wanted.length, target)
+      : undefined;
+  if (!own) return wanted.slice(1).map(() => 1);
+  const fits: Fit[] = [];
+  for (let i = 1; i < wanted.length; i++) {
+    const isFor = (type: WantedArgument, exact: boolean): boolean =>
+      instanceArgumentFits(checker, own.read[i], () => own.uses()[i], type, {
+        exact,
         first: false,
-      })
-  );
+      });
+    const wide = widened(checker, wanted[i]);
+    if (isFor(wanted[i], true)) fits.push(3);
+    else if (isFor(wide, true)) fits.push(2);
+    else if (isFor(wide, false) || isFor(wanted[i], false)) fits.push(1);
+    else return undefined;
+  }
+  return fits;
+}
+
+/**
+ * A literal argument infers a literal type, which instances rarely name. An
+ * open type is not widened: an instance for "b" doesn't give an "a". Nor is a
+ * written one: `Conv<Date, string>` isn't a `Conv<Date, "a">`.
+ */
+function widened(checker: ts.TypeChecker, { type, by }: WantedArgument): WantedArgument {
+  const isOpen = by === "nothing" || by === "written";
+  return { type: type && !isOpen ? checker.getBaseTypeOfLiteralType(type) : type, by };
 }
 
 /**

@@ -27,7 +27,7 @@ import {
   instancesInScope,
   isTypeMatch,
   isWorkingInstance,
-  restArgumentsFit,
+  otherFits,
   scanWarnings,
   type ResolvedInstance,
   type ScopeInstance,
@@ -38,7 +38,7 @@ import {
   isAutomatic,
   type ScannedInstance,
 } from "./instance-scanner.js";
-import type { InstanceType } from "./generic-instance.js";
+import type { InstanceType, OtherTypes } from "./generic-instance.js";
 import type { WantedArgument } from "./type-arguments.js";
 import {
   aliasUsesOf,
@@ -186,6 +186,24 @@ export function placed(
 export interface Fitting {
   readonly instance: PlacedInstance;
   readonly fit: Fit;
+  /** How well it fits the other types of a typeclass that is applied to several. */
+  readonly otherFits?: readonly Fit[];
+}
+
+/** How well something fits, for each type. */
+type Fits = Pick<Fitting, "fit" | "otherFits">;
+
+const fitsOf = ({ fit, otherFits = [] }: Fits): readonly Fit[] => [fit, ...otherFits];
+
+/** Is `a` at least as good for every type, and better for one? */
+export function fitsBetter(a: Fits, b: Fits): boolean {
+  const [x, y] = [fitsOf(a), fitsOf(b)];
+  return x.every((fit, i) => fit >= y[i]) && x.some((fit, i) => fit > y[i]);
+}
+
+/** Is it for the types themselves? */
+export function isExactFit(fits: Fits): boolean {
+  return fitsOf(fits).every((fit) => fit === 3);
 }
 
 /** Some instances of one typeclass, and which of them fit the types asked for so far. */
@@ -421,18 +439,27 @@ function coveringOf(
   });
 }
 
-/** How well `instance` fits `sought`, if it does. */
-export function fitOf(
+/** `instance` with how well it fits `sought`, if it does. */
+export function fittingFor(
   ctx: MacroContext,
-  { typeclass, type }: InstanceType,
+  { typeclass, type, others }: InstanceType,
   instance: PlacedInstance
-): Fit | undefined {
+): Fitting | undefined {
   const goal = goalOf(type);
-  const [fitting] = [
+  const fitting = [
     ...exactOf(ctx, goal, [instance]),
     ...coveringOf(ctx, typeclass, goal, [instance]),
   ];
-  return fitting?.fit;
+  return forOthers(fitting, others)[0];
+}
+
+/** Those that fit the other types too. */
+function forOthers(fitting: readonly Fitting[], others?: OtherTypes): readonly Fitting[] {
+  if (!others) return fitting;
+  return fitting.flatMap((f) => {
+    const otherFits = others.fitsOf(f.instance.resolved);
+    return otherFits ? [{ ...f, otherFits }] : [];
+  });
 }
 
 /** What keeps an instance out of a lookup for `goal`. */
@@ -443,19 +470,26 @@ export interface Where {
   readonly without?: Without;
   /** Not in the typeclass's package. */
   readonly nearOnly?: boolean;
+  /** The other types that `tc` is applied to. */
+  readonly others?: OtherTypes;
 }
 
-/** The instances of `tc` that fit `goal`: only those for the type itself, if there are any. */
+/**
+ * The instances of `tc` that fit `goal`: only those for the type itself, if there are any. Not
+ * where there are other types: one that only covers this type can be better for those.
+ */
 export function fittingInstances(
   ctx: MacroContext,
   tc: TypeclassRef,
   goal: Goal,
-  { without, nearOnly = false }: Where = {}
+  { without, nearOnly = false, others }: Where = {}
 ): readonly Fitting[] {
   const { near, home, namespaced } = poolsOf(ctx, tc);
   const { type } = goal;
   const usable = (all: readonly Fitting[]): readonly Fitting[] =>
-    all.filter(({ instance: i }) => !without?.(i, goal) && isWorkingInstance(ctx, i.resolved));
+    forOthers(all, others).filter(
+      ({ instance: i }) => !without?.(i, goal) && isWorkingInstance(ctx, i.resolved)
+    );
   const known = (all: Pool["exact"], find: () => readonly Fitting[]): readonly Fitting[] => {
     const found = (type && all.get(type)) ?? find();
     if (type) all.set(type, found);
@@ -472,29 +506,36 @@ export function fittingInstances(
         ? []
         : known(near.companions, () => exactOf(ctx, goal, companionsOf(ctx, tc, type)));
     const isExact = usable([...exact, ...companions]);
-    if (isExact.length > 0) return isExact;
-    return usable(some.flatMap((p) => known(p.covering, () => coveringOf(ctx, tc, goal, p.all))));
+    if (isExact.length > 0 && !others) return isExact;
+    const covering = some.flatMap((p) => known(p.covering, () => coveringOf(ctx, tc, goal, p.all)));
+    return [...isExact, ...usable(covering)];
   };
   const found = inPools(nearOnly ? [near] : [near, home()]);
   if (found.length > 0 || nearOnly) return found;
   const own = usable(exactOf(ctx, goal, namespaced()));
-  return own.length > 0 ? own : usable(coveringOf(ctx, tc, goal, namespaced()));
+  if (own.length > 0 && !others) return own;
+  return [...own, ...usable(coveringOf(ctx, tc, goal, namespaced()))];
 }
 
 /**
- * The best match, then the nearest. With a `tie`, those are equally good and
- * equally near, and `best` is only the first.
+ * The best match, then the nearest. One is a better match if it is at least as
+ * good for every type that the typeclass is applied to, and better for one.
+ * With a `tie`, none is, those are equally near, and `best` is only the first.
  */
 export function choose(
   { typeChecker: checker }: MacroContext,
   fitting: readonly Fitting[]
 ): { best: Fitting; tie?: readonly PlacedInstance[] } {
-  const fit = Math.max(...fitting.map((f) => f.fit));
   const heads = new Map(fitting.map((f) => [f, headOf(f.instance.resolved)]));
   const isBeaten = (f: Fitting): boolean =>
-    f.fit < fit ||
-    (!!f.instance.resolved.generic &&
-      fitting.some((o) => o !== f && isMoreSpecific(checker, heads.get(o)!, heads.get(f)!)));
+    fitting.some(
+      (o) =>
+        fitsBetter(o, f) ||
+        (o !== f &&
+          !!f.instance.resolved.generic &&
+          !fitsBetter(f, o) &&
+          isMoreSpecific(checker, heads.get(o)!, heads.get(f)!))
+    );
   const matching = fitting.filter((f) => !isBeaten(f));
   const place = Math.min(...matching.map((f) => f.instance.place));
   const nearest = matching.filter((f) => f.instance.place === place);
@@ -511,10 +552,8 @@ export function choose(
 // ============================================================================
 
 /** The instance that a use gets, with one for each parameter of a generic one. */
-export interface Found {
+export interface Found extends Fitting {
   readonly sought: InstanceType;
-  readonly instance: PlacedInstance;
-  readonly fit: Fit;
   readonly needs: readonly Part[];
 }
 
@@ -578,6 +617,8 @@ export interface LookupOptions {
   readonly without?: Without;
   /** Where the instance is read, if that is where it is written. */
   readonly useSite?: ts.Node;
+  /** The other types that the typeclass is applied to. */
+  readonly others?: OtherTypes;
 }
 
 /** How a lookup is made. */
@@ -611,9 +652,9 @@ export function findInstance(
   ctx: MacroContext,
   tc: TypeclassRef,
   type: ts.Type,
-  { without, useSite }: LookupOptions = {}
+  { without, useSite, others }: LookupOptions = {}
 ): Found | Failure {
-  const found = lookUp(ctx, { typeclass: tc, type }, newSearch({ without }));
+  const found = lookUp(ctx, { typeclass: tc, type, others }, newSearch({ without }));
   return (isFound(found) && useSite && tooEarly(ctx, found, useSite)) || found;
 }
 
@@ -635,10 +676,9 @@ export interface ForArguments {
 
 /**
  * The instance of `tc` for all the types that it is applied to: `summon` and
- * `implicit()` both ask this. The whole of `Conv<number, string>` comes before
- * a match by its first type, which is all that {@link findInstance} compares.
- * `types` are those to try for the first: `"a"` and then `string` for an
- * argument `"a"`.
+ * `implicit()` both ask this. `types` are those to try for the first: `"a"` and
+ * then `string` for an argument `"a"`. Last come the instances that have no
+ * type to compare, only a tag that is more than a name.
  */
 export function findForArguments(
   ctx: MacroContext,
@@ -648,27 +688,22 @@ export function findForArguments(
   at: ts.Node,
   { exclude, target }: { readonly exclude?: string; readonly target?: ts.Type } = {}
 ): ForArguments {
-  const rest = wanted.slice(1);
-  const whole = () => findInstanceForArguments(ctx, tc, wanted, at, target, exclude);
-  let unread: readonly ScannedInstance[] = [];
-  if (rest.length > 0) {
-    const { found, ...other } = whole();
-    if (found) return { reference: found.reference, whole: found.resolved };
-    if (other.ambiguous) return other;
-    unread = other.unread;
-  }
+  const others: OtherTypes | undefined =
+    wanted.length > 1
+      ? {
+          types: wanted.slice(1).map((w) => w.type),
+          fitsOf: (instance) => otherFits(ctx, tc, instance, wanted, target),
+        }
+      : undefined;
+  const without: Without = ({ place, resolved }) => place === 1 && resolved.exportName === exclude;
   let failure: Failure | undefined;
   for (const type of new Set(types)) {
-    const without: Without = ({ place, resolved }, goal) =>
-      (place === 1 && resolved.exportName === exclude) ||
-      (goal.type === type && !restArgumentsFit(ctx, tc, resolved, rest, target));
-    const found = findInstance(ctx, tc, type, { without, useSite: at });
+    const found = findInstance(ctx, tc, type, { without, useSite: at, others });
     if (isFound(found)) return { found, without };
     failure = found;
-    if (!isOnlyMissing(found)) return { failure, unread };
+    if (!isOnlyMissing(found)) return { failure };
   }
-  if (rest.length > 0) return { failure, unread };
-  const { found, ...other } = whole();
+  const { found, ...other } = findInstanceForArguments(ctx, tc, wanted, at, target, exclude);
   return found ? { reference: found.reference, whole: found.resolved } : { failure, ...other };
 }
 
@@ -694,13 +729,14 @@ function lookUpNew(
   search: Search,
   steps: readonly Step[]
 ): Found | Failure {
-  const { typeclass, type } = sought;
+  const { typeclass, type, others } = sought;
   const unending = unendingFailure(ctx, sought, steps);
   if (unending) return unending;
-  const fitting = fittingInstances(ctx, typeclass, goalOf(type), search);
+  const { without } = search;
+  const fitting = fittingInstances(ctx, typeclass, goalOf(type), { without, others });
   if (fitting.length === 0) return nothingFits(ctx, sought, steps);
   const { best, tie } = choose(ctx, fitting);
-  if (tie) return { why: "ambiguous", candidates: tie, covers: best.fit < 3, sought, steps };
+  if (tie) return { why: "ambiguous", candidates: tie, covers: !isExactFit(best), sought, steps };
   return withNeeds(ctx, sought, best, search, steps);
 }
 
@@ -733,10 +769,11 @@ export function nothingFits(
 export function withNeeds(
   ctx: MacroContext,
   sought: InstanceType,
-  { instance, fit }: Fitting,
+  fitting: Fitting,
   search: Search,
   steps: readonly Step[] = []
 ): Found | Failure {
+  const { instance } = fitting;
   const { generic } = instance.resolved;
   const bound = generic && bindingsFor(ctx.typeChecker, headOf(instance.resolved), sought.type);
   const needs: Part[] = [];
@@ -747,7 +784,7 @@ export function withNeeds(
     if (isFailure(need)) return need;
     needs.push(need);
   }
-  return { sought, instance, fit, needs };
+  return { ...fitting, sought, needs };
 }
 
 /** {@link lookUp}, for a requirement: what nothing fits, a derive may take apart. */
@@ -826,7 +863,7 @@ export function foundText(part: Part): string {
  */
 export function untaggedInstances(ctx: MacroContext, sought: InstanceType): PlacedInstance[] {
   const { typeChecker: checker, program, sourceFile } = ctx;
-  const { typeclass: tc, type } = sought;
+  const { typeclass: tc, type, others } = sought;
   const warn = scanWarnings(ctx);
   const scan = instanceScanner;
   const lacksTag = (i: ScannedInstance): boolean => !isAutomatic(i);
@@ -867,7 +904,7 @@ export function untaggedInstances(ctx: MacroContext, sought: InstanceType): Plac
     const serves =
       exactOf(ctx, goal, [instance]).length > 0 ||
       (!generic && !!forType && isTypeMatch(checker, type, forType, warn));
-    if (!serves) continue;
+    if (!serves || (others && !others.fitsOf(instance.resolved))) continue;
     if (!found.has(origin ?? exportName)) found.set(origin ?? exportName, instance);
   }
   return [...found.values()];
@@ -912,7 +949,7 @@ export function broughtIn(
     !isFailure(instead) &&
     (isTakenApart(instead)
       ? !isExpected
-      : instead.instance.identity !== instance.identity && (!isExpected || instead.fit === 3));
+      : instead.instance.identity !== instance.identity && (!isExpected || isExactFit(instead)));
   return isOther ? [{ found, instead, parent }, ...rest] : rest;
 }
 

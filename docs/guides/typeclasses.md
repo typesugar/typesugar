@@ -159,7 +159,7 @@ The type is the one TypeScript infers for the call, wherever it comes from: an a
 
 When TypeScript infers a literal type from the arguments (`max(3, 7)` with `max<A>(a: A, b: A, O: Ord<A> = implicit())` makes `A` the type `3 | 7`), the instance is looked up for its base type, so `Ord<number>` fills `O`.
 
-A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, an instance for exactly the types of the call comes first. Otherwise its first type must be the same, and the others must fit how the typeclass uses them: what the instance returns must be what the call needs, and it must take what the call passes. A `Convert<string, string[]>` serves a call that needs a `string[] | null`. A typeclass that both returns and takes the type needs the same one. Two that fit equally well are an error.
+A typeclass with several type parameters is matched on all of them. For `convert<A, B>(a: A, C: Convert<A, B> = implicit()): B`, the instance has to fit the first type as it would in a typeclass with one, and the others by how the typeclass uses them: what the instance returns must be what the call needs, and it must take what the call passes. A `Convert<string, string[]>` serves a call that needs a `string[] | null`. A typeclass that both returns and takes the type needs the same one. [Which instance is used](#which-instance) decides between several.
 
 An `@impl` tag is a comment, and only names and literals are read from it (`Show<Item>`, `Unit<number, "km">`). Annotate an instance for any other type:
 
@@ -289,7 +289,7 @@ error TS9001: No instance found for `Eq<Map<string, Set<Money>>>`
 
 `summon`, `= implicit()` and the fields of a derived `Eq` or `Clone` choose by one rule:
 
-1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one.
+1. **The best match for the type.** One for the type itself comes before one for a wider type. A more specific one comes before a more general one. With several types, `Convert<A, B>`, one is better if it is at least as good for every type and better for one.
 2. **Then the nearest**: one in the file, one that the file imports by name (a default import too), one that comes with another import, and last those of the package that declares the typeclass. A type's own `Money.Eq` is as near as the name `Money` is.
 3. **Two that are equal in both are an error**, [TS9052](/errors/TS9052), which names them.
 

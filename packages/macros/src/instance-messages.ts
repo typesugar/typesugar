@@ -28,6 +28,7 @@ import {
   isTakenApart,
   broughtIn,
   eitherOf,
+  fitsBetter,
   foundText,
   isDefaultExport,
   nameOf,
@@ -47,8 +48,18 @@ import type { FieldFailure } from "./field-instances.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 /** `Eq<Set<Money>>`. */
-export function soughtText(ctx: MacroContext, { typeclass, type }: InstanceType): string {
-  return `${typeclass.name}<${ctx.typeChecker.typeToString(type)}>`;
+export function soughtText(ctx: MacroContext, sought: InstanceType): string {
+  return `${sought.typeclass.name}<${typesText(ctx, sought)}>`;
+}
+
+/** All that the typeclass is applied to: `Metres, string`. */
+export function typesText(
+  { typeChecker }: MacroContext,
+  { type, others }: Pick<InstanceType, "type" | "others">
+): string {
+  return [type, ...(others?.types ?? [])]
+    .map((t) => (t ? typeChecker.typeToString(t) : "unknown"))
+    .join(", ");
 }
 
 // ============================================================================
@@ -219,7 +230,7 @@ export function reportBroughtInPart(
 ): void {
   const { instance, sought } = found;
   const what = soughtText(ctx, sought);
-  const type = ctx.typeChecker.typeToString(sought.type);
+  const type = typesText(ctx, sought);
   const isApart = isTakenApart(instead);
   const other = isApart ? "one that the derive writes" : foundText(instead);
   const isBetter = isApart || isBetterMatch(found, instead);
@@ -253,8 +264,12 @@ export function reportBroughtInPart(
 }
 
 /** Why `found` won, where the match decided. */
-export function betterMatchNote({ typeChecker }: MacroContext, { instance, fit }: Found): string {
+export function betterMatchNote({ typeChecker }: MacroContext, found: Found): string {
+  const { instance, fit, otherFits } = found;
   const { generic, forType } = instance.resolved;
+  if (otherFits) {
+    return `${nameOf(instance)} fits all the types at least as well, and one better. The best match wins, however it was imported`;
+  }
   return (
     `${nameOf(instance)} is for ${fit === 3 && !generic ? "exactly " : ""}` +
     `${typeChecker.typeToString(forType)}. The best match wins, however it was imported`
@@ -265,7 +280,9 @@ export function betterMatchNote({ typeChecker }: MacroContext, { instance, fit }
 export function isBetterMatch(found: Found, instead: Found): boolean {
   const { instance: a } = found;
   const { instance: b } = instead;
-  return found.fit > instead.fit || (a.place >= b.place && a.place !== 4) || !!b.resolved.generic;
+  return (
+    fitsBetter(found, instead) || (a.place >= b.place && a.place !== 4) || !!b.resolved.generic
+  );
 }
 
 // ============================================================================
@@ -339,7 +356,7 @@ export function failureText(
 
 /** The values that would be the instance if they had a tag. */
 export function untaggedText(ctx: MacroContext, sought: InstanceType): FailureText {
-  const type = ctx.typeChecker.typeToString(sought.type);
+  const type = typesText(ctx, sought);
   const declare = (i: PlacedInstance): string =>
     `Declare it here: ${declarationOf(ctx, sought.typeclass, type, nameOf(i))}`;
   return lacksTagText(ctx, untaggedInstances(ctx, sought), soughtText(ctx, sought), declare);
@@ -530,10 +547,9 @@ export function reportFailure(
   notes: readonly string[] = []
 ): void {
   const { sought, steps } = failure;
-  const type = ctx.typeChecker.typeToString(sought.type);
   if (failure.why === "ambiguous") {
     const all = [...stepNotes(ctx, steps), ...notes];
-    reportAmbiguous(ctx, at, sought.typeclass, type, failure.candidates, all);
+    reportAmbiguous(ctx, at, sought.typeclass, typesText(ctx, sought), failure.candidates, all);
     return;
   }
   const text = failureText(ctx, failure);

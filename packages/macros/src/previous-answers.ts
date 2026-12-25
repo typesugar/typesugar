@@ -18,7 +18,7 @@ import type { InstanceType } from "./generic-instance.js";
 import { addTagFix } from "./instance-fixes.js";
 import {
   choose,
-  fitOf,
+  fittingFor,
   isNearest,
   foundText,
   nameOf,
@@ -182,12 +182,9 @@ function winsWithTag(
   previous: PlacedInstance,
   now: Found
 ): boolean {
-  const fit = fitOf(ctx, sought, previous);
-  if (!fit) return false;
-  // `choose` compares instances that fit equally well: an `Eq<number[]>` for a `Color[]` isn't
-  // more specific than `eqArray`, which is for the type itself.
-  if (fit !== now.fit) return fit > now.fit;
-  const { best, tie } = choose(ctx, [{ instance: previous, fit }, now]);
+  const fitting = fittingFor(ctx, sought, previous);
+  if (!fitting) return false;
+  const { best, tie } = choose(ctx, [fitting, now]);
   return !tie && best.instance === previous;
 }
 

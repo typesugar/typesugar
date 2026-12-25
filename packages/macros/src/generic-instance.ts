@@ -8,7 +8,8 @@
  */
 
 import * as ts from "typescript";
-import { constraintOf, hasParameter, membersOf } from "./type-matching.js";
+import type { ScopeInstance } from "./instance-resolver.js";
+import { constraintOf, hasParameter, membersOf, type Fit } from "./type-matching.js";
 import { argumentsFor } from "./tag-agreement.js";
 import { isTypeReference, typeclassArguments } from "./type-arguments.js";
 import {
@@ -18,10 +19,20 @@ import {
   type TypeclassRef,
 } from "./typeclass-identity.js";
 
-/** A typeclass applied to one type: what a generic instance makes, or needs. */
+/** A typeclass applied to a type: what a use asks for, or what a generic instance makes or needs. */
 export interface InstanceType {
   readonly typeclass: TypeclassRef;
   readonly type: ts.Type;
+  /** For a use of a typeclass that is applied to several types. */
+  readonly others?: OtherTypes;
+}
+
+/** The second and later types of `Conv<Metres, string>`. */
+export interface OtherTypes {
+  /** Undefined for one that the call doesn't say. */
+  readonly types: readonly (ts.Type | undefined)[];
+  /** How well `instance` fits each of them, if it fits them all. */
+  readonly fitsOf: (instance: ScopeInstance) => readonly Fit[] | undefined;
 }
 
 export interface GenericInstance {

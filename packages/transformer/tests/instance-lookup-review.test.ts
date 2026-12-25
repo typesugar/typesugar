@@ -160,6 +160,63 @@ export { helper };
 });
 
 describe("a typeclass of two types", () => {
+  const UNITS = `/** @typeclass */ export interface Conv<A, B> { conv(a: A): B }
+export interface Metres { value: number }
+export interface Feet { value: number }
+`;
+  const SAME = "{ conv: (a) => a }";
+  /** What `summon` and `implicit()` give for `Conv<Metres, Metres>`, beside the instances `near`, and `far` in another module. */
+  const both = (near: string, far: string) =>
+    mainOf({
+      "units.ts": UNITS,
+      "far.ts": `import type { Conv, Metres, Feet } from "./units.js";
+export const other = 1;
+${far}`,
+      "main.ts": `import { implicit, summon } from "typesugar";
+import type { Conv, Metres, Feet } from "./units.js";
+import { other } from "./far.js";
+${near}
+export const summoned = summon<Conv<Metres, Metres>>();
+const ask = (c: Conv<Metres, Metres> = implicit()) => c;
+export const asked = ask();
+export { other };
+`,
+    });
+
+  it("isn't decided by the first of them", () => {
+    const { said } = both(
+      `/** @impl */ const toFeet: Conv<Metres, Feet> = ${SAME};
+/** @impl */ const toMetres: Conv<Feet, Metres> = ${SAME};`,
+      ""
+    );
+    expect(
+      said.match(/\[TS9052\] Two instances fit Conv<Metres, Metres> equally well/g)
+    ).toHaveLength(2);
+  });
+
+  it("takes the nearest of those that none is better than", () => {
+    const { code, said } = both(
+      `/** @impl */ const toMetres: Conv<Feet, Metres> = ${SAME};`,
+      `/** @impl */ export const toFeet: Conv<Metres, Feet> = ${SAME};`
+    );
+    expect(said).not.toMatch(/TS90/);
+    expect(code).toContain("summoned = toMetres");
+    expect(code).toContain("asked = ask(toMetres)");
+  });
+
+  it("takes one that is better for one type and as good for the other, with a warning if it is further", () => {
+    const { code, said } = both(
+      `/** @impl */ const toFeet: Conv<Metres, Feet> = ${SAME};`,
+      `/** @impl */ export const exact: Conv<Metres, Metres> = ${SAME};`
+    );
+    expect(code).toContain("summoned = exact");
+    expect(code).toContain("asked = ask(exact)");
+    expect(
+      said.match(/\[TS9053\] This Conv<Metres, Metres> is exact, .*, not toFeet/g)
+    ).toHaveLength(2);
+    expect(said).toContain("Conv<Metres, Metres> = toFeet;");
+  });
+
   const CONV = `/** @typeclass */ interface Conv<A, B> { conv(a: A): B }
 /** @impl */ const filled: Conv<string, boolean> = { conv: (a) => a !== "" };
 `;
