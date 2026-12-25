@@ -291,7 +291,7 @@
           inputs: `A field's type, or a type inside it, that no instance fits.`,
           outputs: `A goal for each part, or a comparison in place. Inside a container, a function that builds the instance.`,
           decisions: `D7: a type inside a container is taken apart as a field of that type is.`,
-          checks: `<code>[string, number, boolean, string]</code> in a file with its own <code>Eq&lt;string&gt;</code> uses it for the first and last elements. TS9054 says so for one release. A class inside a <code>Set</code> is copied by reference, with a warning, as today.`,
+          checks: `<code>[string, number, boolean, string]</code> in a file with its own <code>Eq&lt;string&gt;</code> uses it for the first and last elements. TS9054, a temporary warning, says so, and that nothing has to be done. A class inside a <code>Set</code> is copied by reference, with a warning, as today.`,
         },
         {
           id: "declare",
@@ -305,13 +305,13 @@
           wave: "Wave 1 (L)",
           today:
             'On a function it is ignored with a warning: "not supported on a function declaration". <code>eqSet</code> is a plain function that people call by hand. On a constant it is optional: the type annotation is enough.',
-          prop: "The bare tag makes either one an instance, and reads the type that is written: the annotation, or the return type. On a function that is the head, <code>Eq&lt;Set&lt;A&gt;&gt;</code>; its parameters give the requirements, <code>Eq&lt;A&gt;</code>. A long tag, <code>@impl Eq&lt;Point&gt;</code>, has to agree with a typeclass annotation, by what the names declare. A derive and <code>derived</code> need no tag.",
+          prop: "The bare tag makes either one an instance, and reads the type that is written: the annotation, or the return type. On a function that is the head, <code>Eq&lt;Set&lt;A&gt;&gt;</code>; its parameters give the requirements, <code>Eq&lt;A&gt;</code>. A long tag, <code>@impl Eq&lt;Point&gt;</code>, has to agree with the checker's type of what is beside it, the annotation or the value, where that is a typeclass applied to something. A derive and <code>derived</code> need no tag.",
           inputs:
             "<code>/** @impl */ export function eqSet&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;Set&lt;A&gt;&gt;</code>",
           outputs: "A head and its requirements, or TS9012.",
           decisions: `D1: the tag. D8: no tag, no automatic use, and the short tag on functions too.`,
           checks:
-            "15 declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
+            "17 declarations that can't be instances give TS9012, such as <code>eqReverse&lt;A&gt;(E: Eq&lt;A&gt;): Eq&lt;A&gt;</code> and a head of <code>Eq&lt;{ v: A }&gt;</code>.",
         },
         {
           id: "untagged",
@@ -328,7 +328,7 @@
           inputs: `A typed constant, a function that returns an instance, or a library's constant from before the tag was needed.`,
           outputs: `Nothing by itself. A note in "no instance" messages.`,
           decisions: `D8. An <code>Eq&lt;A&gt;</code> parameter of a generic function needs no tag: this PEP's proposal.`,
-          checks: `TS9054 warns, for one release, wherever 0.5.0 used such a constant and the answer is now another, one imported by name included. Declaring the one you want in the file ends it. The packages have 78 such constants; 71 get the tag before the rule changes. A library built with <code>removeComments</code> loses its tags: TS9013 warns its author.`,
+          checks: `TS9054 warns wherever 0.5.0 used such a constant and the answer is now another, one imported by name included. Declaring the one you want in the file ends it, or importing it by name if the old one is a package's. A <code>remove-in</code> marker makes the warning go after one release. The packages have 78 such constants; 71 get the tag in Wave 0's first pull request, before any lookup changes. A library built with <code>removeComments</code> loses its tags: TS9013 warns its author.`,
         },
         {
           id: "generic",
@@ -363,7 +363,7 @@
           inputs: "One head and the goal.",
           outputs: "What each type parameter stands for, or no match.",
           decisions: "None.",
-          checks: `The prototype gives the expected answer on 149 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
+          checks: `The prototype gives the expected answer on 157 goals. It makes no new types, so it can run on TypeScript 7.1's checker.`,
         },
         {
           id: "choose",

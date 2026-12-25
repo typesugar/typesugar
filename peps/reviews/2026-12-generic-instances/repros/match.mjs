@@ -1,12 +1,11 @@
 // Prototype of PEP-073's matching. Finds concrete and generic instances in a file and in the modules it imports,
 // matches them to goals through the checker, and prints the expression to emit, or the error.
-//   node match.mjs <goals file> [name of an exported function to treat as tagged]...
+//   node match.mjs <goals file>
 // A goal is a member of an interface called Goals, or a type with a @derive. `// => text` after it is the answer it must give.
 import ts from "typescript";
 import path from "node:path";
 import { agreement } from "./agrees.mjs";
-const [file, ...heads] = process.argv.slice(2);
-const TAGGED = new Set(heads); // stands in for the @impl tag, which std's functions don't have yet
+const [file] = process.argv.slice(2);
 const options = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, strict: true, skipLibCheck: true, noEmit: true, types: [] };
 const program = ts.createProgram([path.resolve(file)], options);
 let calls = 0;
@@ -38,10 +37,23 @@ const constraintNode = (p) => p.symbol.declarations.find(ts.isTypeParameterDecla
 const names = (node, p) => some(node, (n) => ts.isIdentifier(n) && checker.getSymbolAtLocation(n) === p.symbol);
 const agrees = agreement(program, checker, (s) => !!s?.declarations && tags(s.declarations[0], "typeclass").length > 0);
 /** The `@impl` tag of a declaration. A bare one reads the written type. A long one has to name that same type. */
-function tagOf(d, written) {
+function tagOf(d, type) {
   const tag = tags(d, "impl")[0], long = tag && ts.getTextOfJSDocComment(tag.comment)?.trim();
-  return { tag, wrong: long && !agrees(long, written, written) ? long : undefined };
+  return { tag, long, wrong: long && agrees(long, type, d) === "differs" ? long : undefined };
 }
+/** The instance that a constant stands for: `const eqText: Eq<string> = eqString` is `eqString`, by its declaration, and
+ * `= Money.Eq` is the companion that a derive makes. For the warnings, the two are one instance. */
+function standsFor(d, tc) {
+  const value = ts.isVariableDeclaration(d) ? d.initializer : undefined;
+  if (!value || !(ts.isIdentifier(value) || ts.isPropertyAccessExpression(value))) return { origin: d };
+  const next = unalias(checker.getSymbolAtLocation(value))?.declarations?.find(ts.isVariableDeclaration);
+  if (next) return next === d ? { origin: d } : standsFor(next, tc);
+  if (!ts.isPropertyAccessExpression(value) || !ts.isIdentifier(value.expression)) return { origin: d };
+  const type = unalias(checker.resolveName(value.expression.text, d, S.Type | S.Alias, false));
+  const made = type?.declarations?.find((t) => tags(t, "derive").some((g) => (ts.getTextOfJSDocComment(g.comment)?.match(/\w+/g) ?? []).some((n) => n === value.name.text && typeclassAt(n, t) === tc)));
+  return made ? { origin: made, member: tc } : { origin: d };
+}
+const isSameInstance = (a, b) => !!a && !!b && (a.is ?? a).origin === (b.is ?? b).origin && (a.is ?? a).member === (b.is ?? b).member;
 /** A tag on the declaration that is one slip away from `@impl`: `@imp`, `@Impl`, `@ipml`. */
 function misspelt(d) {
   const isNear = (name) => {
@@ -55,8 +67,6 @@ function misspelt(d) {
   };
   return ts.getJSDocTags(d).map((t) => t.tagName.text).find(isNear);
 }
-/** typesugar's own published constants have no tag yet, as its functions don't: they count as tagged. */
-const isOurs = (d) => packageOf(d)?.startsWith("@typesugar/");
 const isDerivedCall = (d) => !!d.initializer && ts.isCallExpression(d.initializer) && unalias(checker.getSymbolAtLocation(d.initializer.expression))?.name === "derived";
 function declarationFault(head, params, needs) {
   if (!head) return "it doesn't return a typeclass applied to a type";
@@ -80,17 +90,21 @@ function scan(sym, near, module) {
     const refuse = (fault) => near === 1 && console.log(`TS9012 ${sym.name}: ${fault}`); // reported where it is declared
     const at = (head) => ({ ...head, near: near === 3 && from.home && from.home === packageOf(head.tc.declarations[0]) ? 4 : near });
     const written = d.type ?? (ts.isVariableDeclaration(d) && isDerivedCall(d) ? d.initializer.typeArguments?.[0] : undefined);
-    if (ts.isVariableDeclaration(d) && !written && tags(d, "impl").some((t) => !t.comment)) refuse("nothing beside the tag says for which type");
+    if (ts.isVariableDeclaration(d) && !written) {
+      const { tag, long, wrong } = tagOf(d, checker.getTypeAtLocation(d.name));
+      if (tag && !long) refuse("nothing beside the tag says for which type");
+      if (wrong) refuse(`the tag says ${wrong}, the value is ${text(checker.getTypeAtLocation(d.name))}`);
+    }
     if (ts.isVariableDeclaration(d) && written) {
-      const head = applied(checker.getTypeFromTypeNode(written));
-      const { tag, wrong } = tagOf(d, written);
+      const type = checker.getTypeFromTypeNode(written), head = applied(type);
+      const { tag, wrong } = tagOf(d, type);
       if (head && wrong) refuse(`the tag says ${wrong}, the annotation ${written.getText()}`);
-      else if (head) (tag || isOurs(d) || isDerivedCall(d) ? instances : untagged).push({ ...from, ...at(head), params: [], needs: [] });
+      else if (head) (tag || isDerivedCall(d) ? instances : untagged).push({ ...from, is: standsFor(d, head.tc), ...at(head), params: [], needs: [] });
     } else if (ts.isFunctionDeclaration(d)) {
-      const isTagged = TAGGED.has(sym.name) || tags(d, "impl").length > 0;
+      const isTagged = tags(d, "impl").length > 0;
       if (!d.type) { if (isTagged) refuse("it has no written return type"); continue; }
-      const { wrong } = tagOf(d, d.type);
       const signature = checker.getSignatureFromDeclaration(d);
+      const { wrong } = tagOf(d, checker.getReturnTypeOfSignature(signature));
       const head = applied(checker.getReturnTypeOfSignature(signature));
       const params = signature.getTypeParameters() ?? [];
       const needs = signature.getParameters().map((p) => applied(checker.getTypeOfSymbol(p)));
@@ -302,7 +316,7 @@ function resolve(goal, chain, warn) {
   const answer = find(goal, [...chain, goal], warn);
   // An upgrade check: 0.5.0 used an instance here, and the answer is now another.
   const was = !without && !goal.below && usedBefore(goal);
-  if (was && !(answer.i?.origin === was.origin && answer.i.member === was.member)) warn(`TS9054 0.5.0 used ${was.name}`);
+  if (was && !isSameInstance(answer.i, was)) warn(`TS9054 0.5.0 used ${was.name}`);
   known.set(key, (known.get(key) ?? new Map()).set(arg, answer));
   return answer;
 }
@@ -339,7 +353,7 @@ function find(goal, chain, warn) {
     return taken(goal, chain, warn) ?? fail("no instance", chain, withoutTag(goal));
   }
   const { i, bound, isOwn } = choose(found, chain);
-  const isStd = i.home === packageOf(tc.declarations[0]), inPlace = deriving && isStd && checker.isArrayType(arg);
+  const isStd = packageOf(i.is?.origin ?? i.origin) === packageOf(tc.declarations[0]), inPlace = deriving && isStd && checker.isArrayType(arg);
   const args = i.needs.map((n) => resolve({ tc: n.tc, arg: bound.get(n.arg) ?? n.arg, below: !inPlace || goal.below }, chain, warn));
   // Nobody asked for it by name. A warning, if the answer would be another without what comes in that way. For one that
   // comes with the type, only if that other is for the type too: `eqColor` may quietly beat an `Eq<number>`.
@@ -348,7 +362,7 @@ function find(goal, chain, warn) {
     known = new Map(); without = isBeside(i, arg) ? "all" : "others";
     let other;
     try { other = find(goal, chain.slice(0, -1).concat(goal), () => {}); } catch (e) { if (!(e instanceof Failure)) throw e; }
-    if (other && other.i?.origin !== i.origin && (without === "others" || other.isOwn)) warn(`TS9053 ${i.name} is used, not ${other.name}`);
+    if (other && !isSameInstance(other.i, i) && (without === "others" || other.isOwn)) warn(`TS9053 ${i.name} is used, not ${other.name}`);
     known = before; without = undefined; steps = had;
   }
   return {

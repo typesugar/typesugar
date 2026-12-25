@@ -1,7 +1,7 @@
 // Counts the instances that have no `@impl` tag, by their declarations: a constant whose type annotation is a typeclass
 // applied to one type (0.5.0 uses it as an instance), and a generic function that takes only instances and returns one for
-// more than a bare `A`. `differs`: a long tag that doesn't agree with the annotation (agrees.mjs).
-// With `--long`, every long tag on a constant is listed too, with what is written beside it.
+// more than a bare `A`. `differs`: a long tag that doesn't agree with the value's type (agrees.mjs).
+// With `--long`, every long tag on a constant is listed too, with the annotation and the answer.
 //   node untagged.mjs <typesugar repo> [--list] <label>=<directory or file>...
 // A typeclass is an interface with a `@typeclass` tag, or one in a package's `typeclasses` directory, resolved through the
 // checker: never a name. In a .md file, each TypeScript code block is a file of its own.
@@ -80,8 +80,8 @@ for (const [file, label] of groupOf) {
       else if (isDerived(node)) n.derived++;
       else if (tc) say(depth ? "in a block" : "constants", node, `${node.name.text}: ${node.type.getText().replace(/\s+/g, " ")}`);
       const said = tag && ts.getTextOfJSDocComment(tag.comment)?.trim(), written = node.type?.getText().replace(/\s+/g, " ");
-      if (said && long && !/["'(]/.test(said.replace(/import\([^)]*\)/g, ""))) console.log(`long  ${path.relative(root, file)}  ${node.name.text}  ${said}  ${written ? `: ${written}  ${agrees(said, node.type, statement) ? "agrees" : "DIFFERS"}` : "nothing written"}`);
-      if (said && written && !agrees(said, node.type, statement)) say("differs", node, `${node.name.text}: ${written} is tagged ${said}`);
+      if (said && long && !/["'(]/.test(said.replace(/import\([^)]*\)/g, ""))) console.log(`long  ${path.relative(root, file)}  ${node.name.text}  ${said}  : ${written ?? "no annotation"}  ${agrees(said, checker.getTypeAtLocation(node.name), statement)}`);
+      if (said && agrees(said, checker.getTypeAtLocation(node.name), statement) === "differs") say("differs", node, `${node.name.text}: ${written} is tagged ${said}`);
     } else if (ts.isFunctionDeclaration(node) && node.name && node.body && applied(node.type) && node.typeParameters?.length && !node.typeParameters.some((p) => p.name.text === node.type.typeArguments[0].getText()) && node.parameters.every((p) => applied(p.type))) {
       if (tags(node, "impl").length) n.tagged++; else say("functions", node, `${node.name.text}: ${node.type.getText().replace(/\s+/g, " ")}`);
     }

@@ -18,15 +18,19 @@ if ls cases/"$only"*.ts > /dev/null 2>&1; then
   cat ./*.log | sed "s|$(pwd -P)/||g"
 fi
 if wants goals; then
-  all=$(ls goals-*.ts | sed 's/goals-//; s/\.ts//'); tagged="eqSet eqMap eqRecord eqArray hashMap hashSet hashArray ordArray cloneArray jsonArray"
-  for goals in $all; do node match.mjs "goals-$goals.ts" $tagged > "$goals.goals" 2>&1 & done; wait
+  all=$(ls goals-*.ts | sed 's/goals-//; s/\.ts//')
+  # The goals see the packages as they are once std has its tags: a copy, for one copy of each typeclass in the program.
+  tagged="$work/tagged/node_modules"; mkdir -p "$tagged"; for m in "$modules"/*; do ln -s "$m" "$tagged/"; done; rm "$tagged/typesugar" "$tagged/@typesugar"
+  cp -R "$modules/typesugar" "$modules/@typesugar" "$tagged/"; rm node_modules; ln -s "$tagged" node_modules; node tag-std.mjs "$tagged"
+  for goals in $all; do node match.mjs "goals-$goals.ts" > "$goals.goals" 2>&1 & done; wait
   for goals in $all; do echo "######## goals-$goals"; cat "$goals.goals"; done
   echo "######## goals-kit: std can't be imported, kit can"
   store=$(mktemp -d); project=$(mktemp -d); trap 'rm -rf "$work" "$store" "$project"' EXIT
-  mkdir -p "$store/node_modules" "$project/node_modules"; cp -R kit/package "$store/node_modules/kit"; ln -s "$modules/@typesugar" "$store/node_modules/@typesugar"
+  mkdir -p "$store/node_modules" "$project/node_modules"; cp -R kit/package "$store/node_modules/kit"; ln -s "$tagged/@typesugar" "$store/node_modules/@typesugar"
   ln -s "$store/node_modules/kit" "$project/node_modules/kit"; cp kit/goals-kit.ts package.json "$project"
-  node match.mjs "$project/goals-kit.ts" $tagged || true
+  node match.mjs "$project/goals-kit.ts" || true
   echo "######## built-in-base"; node built-in-base.mjs built-in-base.ts
+  rm node_modules; ln -s "$modules" node_modules
 fi
 if wants output; then
   echo "######## The proposed output, type-checked with --strict, then run; and two files that import each other"
