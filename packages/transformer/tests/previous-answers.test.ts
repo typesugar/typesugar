@@ -106,6 +106,21 @@ describe("summon and implicit()", () => {
     `);
   });
 
+  it.each(["/** @impl */ ", ""])(
+    "%sone that only covers the type, more specific as it is",
+    (tag) => {
+      const code = `enum Color { Red, Green }
+${tag}const eqNums: Eq<number[]> = ${EQ};
+export const eq = summon<Eq<Color[]>>();`;
+      const [warning, ...others] = said(code);
+      expect(others).toEqual([]);
+      expect(warning.split("\n")[0]).toBe(
+        "warning: [TS9054] This Eq<Color[]> is now eqArray(eqNumber). typesugar 0.5 used eqNums"
+      );
+      expect(warning).toContain("eqArray is for A[]. The best match wins");
+    }
+  );
+
   it("an instance with a tag that isn't the best match any more", () => {
     const code = `interface Pair<A, B> { a: A; b: B }
 interface Row<A, B> { a: A; b: B }

@@ -175,6 +175,9 @@ function winsWithTag(
 ): boolean {
   const fit = fitOf(ctx, sought, previous);
   if (!fit) return false;
+  // `choose` compares instances that fit equally well: an `Eq<number[]>` for a `Color[]` isn't
+  // more specific than `eqArray`, which is for the type itself.
+  if (fit !== now.fit) return fit > now.fit;
   const { best, tie } = choose(ctx, [{ instance: previous, fit }, now]);
   return !tie && best.instance === previous;
 }
