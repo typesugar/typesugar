@@ -400,9 +400,11 @@ describe("?. before an extension call is the ?. of JavaScript", () => {
       "compared with false": `if (it?.isLed() !== true) return [it?.name]; return it.boss.name;`,
       "after another link": `const o = it && { in: it }; return o?.in.isLed() ? o.in.boss.name : 0;`,
       "an assertion": `it?.mustBeLed(); return it?.boss;`,
+      // Only without `strictNullChecks`, where TypeScript narrows after the `?.` too.
+      "an assertion that narrows": `it?.mustBeLed(); return it.led;`,
     })
-  )("a type guard: %s", async (_name, body) => {
-    const led = `type Led = User & { boss: User };\n`;
+  )("a type guard: %s", async (name, body) => {
+    const led = `type Led = User & { boss: User; led?: 1 };\n`;
     const ordinary = `${METHODS.replace(
       /\n}\nconst user/,
       `
@@ -416,10 +418,13 @@ function isLed(self: User): self is Led { return say("isLed", !!self.boss); }
 /** @extension */
 function mustBeLed(self: User): asserts self is Led { if (!self.boss) throw new RangeError(); }
 ${both(body)}`;
-    expect(errorsOf(programOf({ [MAIN]: ordinary }, base), MAIN)).toEqual([]);
-    const { code, errors, strictErrors } = expand({ [MAIN]: extended });
-    expect(await outOf(code)).toEqual(await outOf(ordinary));
-    expect([errors, strictErrors]).toEqual([[], []]);
+    for (const strict of name === "an assertion that narrows" ? [false] : [true, false]) {
+      const options = { ...base, strict };
+      expect(errorsOf(programOf({ [MAIN]: ordinary }, options), MAIN)).toEqual([]);
+      const { code, errors, strictErrors } = expand({ [MAIN]: extended }, { strict });
+      expect(await outOf(code)).toEqual(await outOf(ordinary));
+      expect([errors, strictErrors]).toEqual([[], []]);
+    }
   });
 
   /** Extensions of types that no class can be. */

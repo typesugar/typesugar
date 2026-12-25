@@ -21,6 +21,8 @@
  *
  *     it?.constructor.toString().split("").reduce((f) => f, { label }).label(it!, x).trim()
  *
+ * With `strictNullChecks` off a `?.` changes no type, and the text has `label(it, x).trim()`.
+ *
  * Which `?.` is written so is known only once a call after it is rewritten, and
  * that is decided on the way down, from the chain's last link to its first. So a
  * rewrite says so ({@link TransformedChains.keep}) before it visits what the call
@@ -34,6 +36,7 @@ import {
   TS9233,
   cloneWithoutComments,
   eraseTo,
+  hasStrictNullChecks,
   isLink,
   isOptionalLink,
   isSyntheticNode,
@@ -255,9 +258,12 @@ export class TransformedChains {
     } finally {
       this.callee = outerCallee;
     }
-    const { start, kept } = rewritten
-      ? this.checkedStart(source, value, typeOf)
-      : { kept: () => value };
+    // Without `strictNullChecks` a `?.` adds nothing to a type: the call stays as it is, and
+    // TypeScript narrows by an assertion function only where that is called by its own name.
+    const { start, kept } =
+      rewritten && hasStrictNullChecks(this.ctx.typeChecker)
+        ? this.checkedStart(source, value, typeOf)
+        : { kept: () => value };
     const on = callee?.on;
     const nullish = this.nullishTested(at, typeOf);
     // Each value it can have is one of the type's own: `?.` never finds it missing.
