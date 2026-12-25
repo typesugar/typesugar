@@ -1320,6 +1320,7 @@ split(101, [50, 50]); // throws PostconditionError
 
 Write the contract with the function, from what the function is for. One added later tends to be read
 off the code, faults included. Leave out what the types already say, and what repeats the line below it.
+(Some one-line examples above, such as `double`, do repeat it, to show the syntax.)
 
 ### Do
 
