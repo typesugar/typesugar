@@ -23,7 +23,6 @@ import {
   declarationsWithCode,
   extractTypeArgumentsContent,
   bindingOf,
-  isMadeAtRunTime,
   isSyntheticNode,
 } from "@typesugar/core";
 import {
@@ -886,7 +885,7 @@ export function mayBeInstance(expression: ts.Expression, depth = MAX_RESOLUTION_
   if (ts.isObjectLiteralExpression(named)) return true;
   // Only a factory without parameters can be read (resolveInstanceObjectLiteral).
   if (ts.isCallExpression(named)) return named.arguments.length === 0;
-  if (ts.isPropertyAccessExpression(named)) return !isMadeAtRunTime(named);
+  if (ts.isPropertyAccessExpression(named)) return true;
   if (!ts.isIdentifier(named)) return false;
   const binding = bindingOf(named);
   if (!binding || ts.isImportSpecifier(binding) || ts.isImportClause(binding)) return true;

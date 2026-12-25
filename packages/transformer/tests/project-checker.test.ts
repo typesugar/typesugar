@@ -13,12 +13,15 @@ import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import * as ts from "typescript";
 import { isTypeNodeNameableAt } from "@typesugar/core";
 import { createPipeline, type TransformationPipeline } from "../src/pipeline.js";
 import { type Api, startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
 import { Failures } from "../src/project-checker/failure.js";
+import { projectProgramMaker } from "../src/project-checker/index.js";
 import { type Opened, openProgram } from "../src/project-checker/open.js";
 import { createProjectHost, inProject, runnableTypeScript } from "../src/project-typescript.js";
 import { readTsConfig } from "../src/tsconfig-utils.js";
@@ -332,6 +335,32 @@ export const run: string = comptime(() => 1 + 1);
 staticAssert(1 + 1 === 2, 5);
 `;
 
+  /** Functions that are called by another name, and those that copy or freeze a refined value. */
+  const ROUTES = `import "typesugar/required";
+import { freeze, type Frozen, type Positive, type Refined, Vec } from "@typesugar/type-system";
+type Bounds = { lo: number; hi: number };
+/** @refinement $.lo <= $.hi */
+type Interval = Frozen<Refined<Bounds, "Interval">>;
+declare const i: Interval;
+declare const any: any;
+declare const pos: Positive;
+declare function take(x: Positive): void;
+const clone = structuredClone<Interval>;
+export const c = clone(i);
+type CloneFn = typeof structuredClone;
+interface Cloner extends CloneFn {}
+declare const cloner: Cloner;
+export const d = cloner(i);
+const frost = freeze<number[]>;
+export const e: Frozen<number[]> = frost(any);
+(take.call)(null, any);
+class Rows extends Array<any> {}
+export const rows: Positive[] = new Rows(3);
+const Arr = Array<any>;
+export const arr: Positive[] = new Arr(3);
+export const v = Vec.from<number, 3>([1, 2, 3]);
+`;
+
   it.concurrent.each<[string, () => Record<string, string>, number]>([
     [
       "the check corpus",
@@ -355,6 +384,8 @@ staticAssert(1 + 1 === 2, 5);
         "default.ts": DEFAULT,
         "fields.ts": FIELDS,
         "kinds.d.ts": KINDS,
+        ...filesOf("packages/transformer/tests/fixtures/names", "names"),
+        "routes.ts": ROUTES,
         "of-kinds.ts": `import { derived, type Eq } from "typesugar";
 import type { Later } from "./kinds";
 export const eqLater = derived<Eq<Later>>();
@@ -485,6 +516,46 @@ export interface User { id: Id; name: string }
       expect(added.messages).toBeLessThan(first.messages);
       expect(changed.messages).toBeLessThan(first.messages);
     });
+  });
+
+  it("doesn't keep the programs from before an edit, nor their expanded ones", async () => {
+    const text = (n: number) => `export const n = [${n}];\n`;
+    const dir = makeProject({ "main.ts": text(0) });
+    const configFile = path.join(dir, "tsconfig.json");
+    const main = path.join(dir, "src/main.ts");
+    const before: WeakRef<ts.Program>[] = [];
+    const { options, fileNames } = readTsConfig(configFile);
+    const api = inProject(configFile, () => startApi(runnableTypeScript(configFile) as never, dir));
+    const makeExpanded = projectProgramMaker(configFile)!;
+    let last: { program: ts.Program; as: Opened } | undefined;
+    const edit = (n: number) =>
+      inProject(configFile, () => {
+        fs.writeFileSync(main, text(n));
+        const host = createProjectHost(options);
+        const program = ts.createProgram(fileNames, options, host, last?.program);
+        const as = openProgram(program, configFile, api as Api, last?.as) as Opened;
+        const failures = new Failures(api as Api);
+        const given = { before: last?.program };
+        const checker = createChecker(program, api as Api, as.program7, failures, given);
+        checker.getTypeAtLocation(program.getSourceFile(main)!.statements[0]);
+        const { program: expanded } = makeExpanded({
+          ...{ program, options, host, rootNames: fileNames, reuse: undefined },
+          expandedText: () => undefined,
+          withoutDirectives: () => false,
+        });
+        expect(expanded.getSemanticDiagnostics()).toEqual([]);
+        before.push(new WeakRef(program), new WeakRef(expanded));
+        last = { program, as };
+      });
+    for (let n = 1; n <= 5; n++) {
+      edit(n);
+      await new Promise((resolve) => setImmediate(resolve)); // what a WeakRef gave is kept until then
+    }
+    setFlagsFromString("--expose-gc");
+    runInNewContext("gc")();
+    // Those of the last two edits can still be needed.
+    expect(before.slice(0, 6).filter((ref) => ref.deref())).toHaveLength(0);
+    expect(last?.program.getSourceFile(main)?.text).toBe(text(5));
   });
 
   it("asks about the values of shorthand properties together", () => {

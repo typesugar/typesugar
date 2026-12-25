@@ -1,6 +1,6 @@
 import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
-import { bindingOf, forEachDescendant, isMadeAtRunTime } from "@typesugar/core";
+import { bindingOf, forEachDescendant, isLocalVariable } from "@typesugar/core";
 
 /** A program of `main.ts` and what it imports. */
 function programOf(files: Record<string, string>): ts.Program {
@@ -122,26 +122,22 @@ describe("bindingOf", () => {
   });
 });
 
-describe("isMadeAtRunTime", () => {
+describe("isLocalVariable", () => {
   it.each([
     ["function f(p: any) { const it = p; }"],
-    ["function f({ a: [q] }: any) { const it = q.x.y; }"],
+    ["function f({ a: [q] }: any) { const it = q; }"],
     ["for (const x of []) { const it = x; }"],
-    ["const made = make(1); const it = made.part;"],
-    ["const it = new Thing();"],
     ["let later; const it = later;"],
-    ["const c = [1].map(f); const { length } = c; const it = length;"],
-  ])("%s", (code) => expect(isMadeAtRunTime(valueIn(code))).toBe(true));
+    ['import type { a } from "./other"; const a = 1; const it = a;'],
+  ])("%s", (code) => expect(isLocalVariable(valueIn(code))).toBe(true));
 
   it.each([
     ['import { a } from "./other"; const it = a;'],
     ['import * as ns from "./other"; const it = ns.a;'],
-    ['import * as ns from "./other"; const { a } = ns; const it = a;'],
-    ['import * as ns from "./other"; const alias = (ns as any)!; const it = alias.a;'],
-    ['const ns = await import("./other"); const it = ns.a;'],
-    ['const ns = require("./other"); const it = ns.a;'],
-    ['import { a } from "./other"; const either = Math ? a : [1]; const it = either;'],
+    ["function f(ns: any) { const it = ns.a; }"],
+    ["const it = make().a;"],
+    ["export const a = make(); const it = a;"],
     ["const it = someGlobal;"],
     ["function f() {} const it = f;"],
-  ])("not %s", (code) => expect(isMadeAtRunTime(valueIn(code))).toBe(false));
+  ])("not %s", (code) => expect(isLocalVariable(valueIn(code))).toBe(false));
 });

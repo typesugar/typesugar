@@ -9,6 +9,7 @@
 import * as ts from "typescript";
 import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import * as contracts from "@typesugar/contracts";
+import { contractsReportFor } from "@typesugar/core";
 import { ContractProject } from "./helpers/contract-project.js";
 
 const HEADER = `import "@typesugar/contracts/syntax";
@@ -238,6 +239,7 @@ const REJECTED: Record<string, [statement: string, message: RegExp]> = {
   "an array of any as an iterable": ["export const v: Iterable<Positive> = anys;", ANY],
   "a set of any": ["export const v = new Set<Positive>(any);", ANY],
   "any through call": ["take.call(null, any);", ANY],
+  "any through call, in parentheses": ["(take.call)(null, any);", ANY],
   "any through bind": ["take.bind(null, any)();", ANY],
   "widen from a module exported by name": ["export const v = Again.widen<Positive>(neg);", WIDEN],
   "widen by its string name": ['export const v = TS["widen"]<Positive>(neg);', WIDEN],
@@ -343,6 +345,8 @@ export function f(x: number): Positive | undefined { return Positive.is(x) ? x :
     "export const f = (raw: any) => { const { level } = raw; if (Positive.is(level)) take(level); };",
   "a new array":
     "export const v: Positive[] = new Array(3); export const w: Positive[] = new Array(); export const x: Positive[] = Array(3).fill(pos);",
+  "a new array by another name":
+    "class Rows extends Array<any> {} export const v: Positive[] = new Rows(3); const Arr = Array<any>; export const w: Positive[] = new Arr(3);",
   "destructuring of refined values":
     "[current] = [pos]; ({ level: current } = holder); [(current as Positive)] = [pos];",
   "a stream of refined values":
@@ -472,6 +476,47 @@ describe("the programs with no error", () => {
       .map((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n"));
     expect(wrong).toEqual([]);
   });
+});
+
+it("is found through a package that is installed twice, of which TypeScript reads one copy", () => {
+  const manifest = (name: string) =>
+    `{ "name": "${name}", "version": "1.0.0", "types": "index.d.ts" }`;
+  const a = {
+    "package.json": manifest("a"),
+    "index.d.ts": `export * from "./impl.js";`,
+    "impl.d.ts": `import type { Positive } from "@typesugar/type-system";
+export declare function take(x: Positive): void;
+`,
+  };
+  const texts: Record<string, string> = {
+    "app/node_modules/b/package.json": manifest("b"),
+    "app/node_modules/b/index.d.ts": `export * from "a";`,
+    "app/one.ts": `import { take } from "a"; take(JSON.parse("1"));`,
+    "app/two.ts": `import { take } from "b"; take(JSON.parse("1"));`,
+  };
+  for (const [name, text] of Object.entries(a)) {
+    texts[`app/node_modules/a/${name}`] = text;
+    texts[`app/node_modules/b/node_modules/a/${name}`] = text;
+  }
+  const twice = new ContractProject(texts);
+  const errors = ["app/one.ts", "app/two.ts"].map((file) => twice.transform(file).errors);
+  twice.dispose();
+  expect(errors).toEqual([[expect.stringMatching(ANY)], [expect.stringMatching(ANY)]]);
+});
+
+it("lists `Vec.from` without a check in the report, whatever it is called by", () => {
+  const code = `import { Vec } from "@typesugar/type-system";
+const of3 = Vec.from<number, 3>;
+type From = typeof Vec.from;
+interface Make extends From {}
+declare const make: Make;
+export const v = [of3([1]), make<number, 3>([1])];
+`;
+  const one = new ContractProject({ "a.ts": code });
+  one.transform("a.ts");
+  const { uncheckedRoutes } = contractsReportFor(one.program);
+  one.dispose();
+  expect(uncheckedRoutes.map((r) => r.route)).toEqual(["Vec.from", "Vec.from"]);
 });
 
 describe("unsafeRefine", () => {

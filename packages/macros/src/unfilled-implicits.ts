@@ -246,8 +246,6 @@ export function hasImplicitDefaults({
 }: Pick<MacroContext, "program" | "typeChecker">): boolean {
   return getOrCreateWeak(programsWithImplicits, program, () => {
     const files = program.getSourceFiles().filter((file) => !file.isDeclarationFile);
-    // Whatever it is imported as, the name is written where it is imported or called.
-    if (!files.some(mentionsImplicit)) return false;
     return files.some((file) =>
       keepFor(program)("implicit() defaults", file.fileName, () =>
         defaultsWithCalls(file).some(
@@ -258,10 +256,6 @@ export function hasImplicitDefaults({
     );
   });
 }
-
-const mentions = new WeakMap<ts.SourceFile, boolean>();
-const mentionsImplicit = (file: ts.SourceFile): boolean =>
-  getOrCreateWeak(mentions, file, () => file.text.includes("implicit"));
 
 const callingDefaults = new WeakMap<ts.SourceFile, readonly ts.Expression[]>();
 

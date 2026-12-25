@@ -135,7 +135,10 @@ function moduleFile(
     ): ts.ResolvedModuleWithFailedLookupLocations | undefined;
   };
   const found = resolve(specifier, file)?.resolvedModule;
-  return found && program.getSourceFile(found.resolvedFileName);
+  const target = found && program.getSourceFile(found.resolvedFileName);
+  // Of a package that is installed twice, TypeScript reads one copy, and has only its imports.
+  const { redirectInfo } = (target ?? {}) as { redirectInfo?: { redirectTarget: ts.SourceFile } };
+  return redirectInfo?.redirectTarget ?? target;
 }
 
 /** Does a script declare a module `name`, or one with a `*` in it that can be that? */
@@ -1049,8 +1052,7 @@ function placesIn(pattern: ts.Expression): readonly ts.Expression[] {
 function isNewArray(program: ts.Program, node: ts.Expression): boolean {
   if (!ts.isNewExpression(node) && !ts.isCallExpression(node)) return false;
   const checker = program.getTypeChecker();
-  const { symbol } = checker.getTypeAtLocation(node.expression);
-  if (symbol?.name !== "ArrayConstructor") return false;
+  if (functionCalled(checker, node) !== undefined) return false;
   const called = checker.getResolvedSignature(node)?.declaration;
   const args = node.arguments ?? [];
   return (
@@ -1184,16 +1186,25 @@ const isLiteral = (node: ts.Expression): boolean =>
   node.kind === ts.SyntaxKind.NullKeyword;
 
 /**
- * The name of the function that `call` calls, where it is declared; undefined when it may be one of
- * several. Which of its signatures a call has is a question of its own for every call, and only a
- * few functions are of interest here. A function has one name of its own, whatever it is
+ * The name of the function that `call` calls, where it is declared; undefined when the type of the
+ * callee doesn't say. Which of its signatures a call has is a question of its own for every call,
+ * and only a few functions are of interest here. A function has one name of its own, whatever it is
  * called by; what it is is then read from the signature's declaration.
  */
-function functionCalled(checker: ts.TypeChecker, call: ts.CallExpression): string | undefined {
+function functionCalled(
+  checker: ts.TypeChecker,
+  call: ts.CallExpression | ts.NewExpression
+): string | undefined {
   const type = checker.getTypeAtLocation(call.expression);
-  return type.isUnionOrIntersection() || type.flags & BOUNDED
-    ? undefined
-    : (type.symbol?.name ?? "");
+  if (type.isUnionOrIntersection() || type.flags & BOUNDED) return undefined;
+  const { symbol } = type;
+  if (!symbol) return "";
+  // These can have the signatures of a function with another name: `f<number>`, and
+  // `interface I extends TypeOfF {}`.
+  const hasOthers =
+    symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.Class) ||
+    symbol.escapedName === ts.InternalSymbolName.InstantiationExpression;
+  return hasOthers ? undefined : symbol.name;
 }
 
 /** By {@link functionCalled}: what {@link copierOf} and {@link freezerOf} tell apart further. */
@@ -1385,8 +1396,10 @@ const namesIn = (name: ts.BindingName): readonly ts.Identifier[] =>
 
 /** Is `call` a call of the lib's `Function.prototype.call` or `bind`? */
 function isCallOrBind(program: ts.Program, call: ts.CallExpression): boolean {
-  if (!ts.isPropertyAccessExpression(call.expression)) return false;
-  if (!/^(call|bind)$/.test(call.expression.name.text)) return false;
+  const callee = unwrap(call.expression);
+  if (!ts.isPropertyAccessExpression(callee) || !/^(call|bind)$/.test(callee.name.text)) {
+    return false;
+  }
   const called = program.getTypeChecker().getResolvedSignature(call)?.declaration;
   const name = called && !ts.isJSDocSignature(called) && ts.getNameOfDeclaration(called);
   return (

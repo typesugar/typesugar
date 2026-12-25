@@ -46,6 +46,15 @@ describe("hasImplicitDefaults", () => {
     expect(has(files)).toBe(true);
   });
 
+  it("under a name that a package's declarations give it", () => {
+    const files = {
+      "sugar.d.ts": SUGAR,
+      "lib.d.ts": `export { implicit as given } from "typesugar";`,
+      "a.ts": `import { given } from "./lib"; export function f(x = given()) {}`,
+    };
+    expect(has(files)).toBe(true);
+  });
+
   it.each([
     ["none", `function f(x = g()) {} function g() { return 1; }`],
     ["the name only", `// implicit()\nfunction f(implicit = 1) {}`],

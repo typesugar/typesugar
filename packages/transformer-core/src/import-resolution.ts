@@ -13,7 +13,7 @@ import {
   globalRegistry,
   type MacroDefinition,
   type MacroRegistry,
-  isMadeAtRunTime,
+  isLocalVariable,
   isSyntheticNode,
   type StandaloneExtensionInfo,
   receiverMatchesFirstParam,
@@ -1207,7 +1207,7 @@ export function resolveMacroFromSymbol(
     return fallbackNameLookupWithImports(sourceFile, macroName, kind);
   }
   if (!globalRegistry.hasKind(kind)) return undefined;
-  if (kind !== "type" && isMadeAtRunTime(node)) return undefined;
+  if (kind !== "type" && isLocalVariable(node)) return undefined;
   let symbol: ts.Symbol | undefined;
   try {
     symbol = typeChecker.getSymbolAtLocation(node);

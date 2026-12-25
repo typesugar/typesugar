@@ -53,8 +53,10 @@ function bindingAmong(
   const isUsable = declared && usableFor(name);
   if (!isUsable) return undefined;
   for (let node: ts.Node = name.parent; node; node = node.parent) {
-    const found = declared.find(({ scope, binding }) => scope === node && isUsable(binding));
-    if (found) return found.binding;
+    const found = declared.filter(({ scope, binding }) => scope === node && isUsable(binding));
+    // `import type { X }` beside `const X`: the file's own is what the name is used as.
+    const own = found.find(({ binding }) => !isImported(binding)) ?? found[0];
+    if (own) return own.binding;
     // Another block of the namespace can have the name, and an enum its members. A decorator
     // doesn't see what the declaration it is on does.
     if (ts.isModuleBlock(node) || ts.isEnumDeclaration(node) || ts.isDecorator(node)) break;
@@ -66,52 +68,17 @@ function bindingAmong(
 const isJavaScript = (file: ts.SourceFile): boolean => /\.[cm]?jsx?$/.test(file.fileName);
 
 /**
- * Is `expression` a value that the code makes while it runs, or a member of one: a parameter's,
- * an element of a list, what a call returns? Then it is no macro and no namespace of macros.
+ * Is `name` a variable or a parameter that only this file has? Then it is no macro: those are
+ * imported, or are a member of something, `m.comptime`, where `m` can be any value that holds a
+ * module (a parameter, what `await` gives, `{ ...macros }`).
  */
-export function isMadeAtRunTime(expression: ts.Node, depth = 0): boolean {
-  if (depth > 32 || isSyntheticNode(expression)) return false;
-  const follow = (e: ts.Node) => isMadeAtRunTime(e, depth + 1);
-  if (ts.isIdentifier(expression)) {
-    const binding = bindingOf(expression);
-    return !!binding && isVariableOfRunTime(binding, follow);
-  }
-  if (
-    ts.isPropertyAccessExpression(expression) ||
-    ts.isElementAccessExpression(expression) ||
-    ts.isAwaitExpression(expression) ||
-    ts.isParenthesizedExpression(expression) ||
-    ts.isNonNullExpression(expression) ||
-    ts.isAssertionExpression(expression) ||
-    ts.isSatisfiesExpression(expression)
-  ) {
-    return follow(expression.expression);
-  }
-  if (ts.isCallExpression(expression)) return !loadsModule(expression);
-  if (ts.isConditionalExpression(expression)) {
-    return follow(expression.whenTrue) && follow(expression.whenFalse);
-  }
-  if (ts.isBinaryExpression(expression)) return follow(expression.left) && follow(expression.right);
-  return ts.isExpression(expression);
+export function isLocalVariable(name: ts.Node): boolean {
+  const binding = ts.isIdentifier(name) && bindingOf(name);
+  if (!binding) return false;
+  const isVariable =
+    ts.isVariableDeclaration(binding) || ts.isParameter(binding) || ts.isBindingElement(binding);
+  return isVariable && (ts.getCombinedModifierFlags(binding) & ts.ModifierFlags.Export) === 0;
 }
-
-function isVariableOfRunTime(
-  binding: ts.NamedDeclaration,
-  follow: (e: ts.Expression) => boolean
-): boolean {
-  const variable = ts.isBindingElement(binding)
-    ? ts.walkUpBindingElementsAndPatterns(binding)
-    : binding;
-  if (ts.isParameter(variable)) return true;
-  return (
-    ts.isVariableDeclaration(variable) && (!variable.initializer || follow(variable.initializer))
-  );
-}
-
-/** `import("x")` and `require("x")`. */
-const loadsModule = ({ expression }: ts.CallExpression): boolean =>
-  expression.kind === ts.SyntaxKind.ImportKeyword ||
-  (ts.isIdentifier(expression) && expression.text === "require");
 
 /** Which declarations `name` can stand for where it is. Undefined where it isn't a use of one. */
 function usableFor(name: ts.Identifier): ((binding: Binding) => boolean) | undefined {
