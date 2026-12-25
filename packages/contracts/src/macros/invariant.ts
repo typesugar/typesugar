@@ -70,6 +70,7 @@ export const invariantAttribute = defineAttributeMacro({
       ctx.program,
       args[0],
       reportTo(ctx),
+      "invariant",
       selfSubject(ctx.program, target, args[0])
     );
 
@@ -132,11 +133,11 @@ export const invariantAttribute = defineAttributeMacro({
     // any `return` — and also instrumented static methods, where `this` is
     // the class and the check always threw (deep review 2026-10, #9).
     //
-    // The method's leading `requires:`/`ensures:` blocks stay first, outside
-    // the try: @contract (or the labels' auto-detection) expands the method
+    // The method's `requires:`/`ensures:` blocks, wherever in it they are, go
+    // first, outside the try: @contract (or the labels' auto-detection) expands the method
     // AFTER this class macro, and only reads contract blocks that are
     // top-level statements of the body. Wrapped inside the try they were
-    // left behind, and old() in them was an error. Kept first, the method
+    // left behind, and old() in them was an error. With them first, the method
     // checks its preconditions, runs the (invariant-checked) body, then its
     // postconditions. What a label is comes from the file's imports
     // (PEP-066 §6), as for parseContractBlocks.
@@ -144,13 +145,10 @@ export const invariantAttribute = defineAttributeMacro({
       const kindOf = contractLabelKindIn(ctx);
       const threw = ctx.generateUniqueName("threw");
       const err = ctx.generateUniqueName("e");
-      let lead = 0;
-      while (lead < body.statements.length && isContractBlock(body.statements[lead], kindOf)) {
-        lead++;
-      }
+      const isContract = (stmt: ts.Statement): boolean => isContractBlock(stmt, kindOf);
       return ctx.factory.createBlock(
         [
-          ...body.statements.slice(0, lead),
+          ...body.statements.filter(isContract),
           ctx.factory.createVariableStatement(
             undefined,
             ctx.factory.createVariableDeclarationList(
@@ -166,7 +164,10 @@ export const invariantAttribute = defineAttributeMacro({
             )
           ),
           ctx.factory.createTryStatement(
-            ctx.factory.createBlock(body.statements.slice(lead), true),
+            ctx.factory.createBlock(
+              body.statements.filter((stmt) => !isContract(stmt)),
+              true
+            ),
             ctx.factory.createCatchClause(
               err,
               ctx.factory.createBlock(

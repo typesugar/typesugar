@@ -240,6 +240,7 @@ export function unsafeCoerce<A, B>(a: A): B {
 // Legacy Compatibility (deprecated, will be removed)
 // ============================================================================
 
+// remove-in 1.0.0: ArrayHKT
 /**
  * @deprecated Use `ArrayF` instead. Legacy HKT brand for Array.
  */
@@ -247,6 +248,7 @@ export interface ArrayHKT {
   readonly _brand: "ArrayHKT";
 }
 
+// remove-in 1.0.0: PromiseHKT
 /**
  * @deprecated Use `PromiseF` instead. Legacy HKT brand for Promise.
  */

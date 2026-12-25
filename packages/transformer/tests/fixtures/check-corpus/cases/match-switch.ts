@@ -30,3 +30,30 @@ export function g(v: string | Date): number {
       return 0;
   }
 }
+
+// A member of the class around it changes how TypeScript words the error
+// ("Did you mean the instance member …", TS2663; the static one, TS2662).
+// The pattern's name is still the case's; any other name is still an error.
+export class Scale {
+  static w = 2;
+  r = 3;
+  _ = 4;
+  size(s: Shape): number {
+    match: switch (s) {
+      case { kind: "circle", r }:
+        return r * 2 + this.r;
+      case _ && s.kind === "rect" && s.w > 9:
+        return this._;
+      case { kind: "rect", w: w, h: height }:
+        return w * height;
+    }
+  }
+  other(s: Shape): number {
+    match: switch (s) {
+      case { kind: "circle", r: radius }:
+        return radius;
+      case { kind: "rect", h: height }:
+        return height + /*!TS2663*/r;
+    }
+  }
+}

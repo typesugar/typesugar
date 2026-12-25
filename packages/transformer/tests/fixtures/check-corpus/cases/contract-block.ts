@@ -14,3 +14,15 @@ export function halves(ns: readonly number[]): { value: number }[] {
   ensures: { result.every((half) => half./*!TS2339*/size >= 0); }
   return ns.map((n) => ({ value: Math.abs(n) / 2 }));
 }
+
+// The same where the class has a member `result`, which TypeScript suggests
+// (TS2663). In `requires:` there is no result.
+
+export class Counter {
+  result = 1;
+  next(n: number): number {
+    requires: { /*!TS2663*/result > n; }
+    ensures: { result > n; }
+    return n + this.result;
+  }
+}

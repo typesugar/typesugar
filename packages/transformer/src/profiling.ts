@@ -1,3 +1,4 @@
+// remove-in 1.0.0: this file, and the `./profiling` export in package.json
 /**
  * @deprecated Moved to `@typesugar/core` in PEP-056 Wave 3 (shared by both
  * the CLI/legacy pipeline and `@typesugar/transformer-core`, not just this

@@ -215,7 +215,10 @@ function rewrittenConstInitializer(
     while (ts.isParenthesizedExpression(e)) e = e.expression;
     if (chainBinary(e)) return e;
     if (!ts.isIdentifier(e) || isSyntheticNode(e)) return undefined;
-    const sym = ctx.typeChecker.getSymbolAtLocation(e);
+    // `{ total }` reads the variable: the name's own symbol is the property's.
+    const sym = ts.isShorthandPropertyAssignment(e.parent)
+      ? ctx.typeChecker.getShorthandAssignmentValueSymbol(e.parent)
+      : ctx.typeChecker.getSymbolAtLocation(e);
     const decl = sym?.valueDeclaration;
     if (
       !decl ||

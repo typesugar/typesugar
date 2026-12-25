@@ -204,6 +204,8 @@ summon<Debug<User>>().debug(new User(1, "Alice"));
 // "User { id: 1, name: \"Alice\" }"
 ```
 
+Fields are printed as JSON. A `Set` is printed as an array of its elements and a `Map` as an array of its `[key, value]` pairs.
+
 ### Hash — Hash Code Generation
 
 Produces a consistent integer hash from all fields. Enables use in `HashSet` and `HashMap`. Don't store the hashes: they can change between versions of typesugar.
@@ -259,6 +261,43 @@ const user = summon<Json<User>>().fromJson({ id: 1, name: "Alice" });
 
 summon<Json<User>>().fromJson({}); // throws: Missing required field id
 ```
+
+JSON has no form for a `Set`, a `Map` or a `Date`, so the derive converts them, wherever in the type they are:
+
+| Type        | `toJson` gives                                             | `fromJson` takes                                |
+| ----------- | ---------------------------------------------------------- | ----------------------------------------------- |
+| `Set<T>`    | an array of its elements                                   | that array                                      |
+| `Map<K, V>` | an array of `[key, value]` pairs                           | those pairs                                     |
+| `Date`      | the `Date`, which `JSON.stringify` writes as an ISO string | a string that `Date.parse` accepts, or a `Date` |
+
+```typescript
+/** @derive(Json) */
+interface Post {
+  id: number;
+  tags: Set<string>;
+  votes: Map<string, number>;
+}
+
+const text = JSON.stringify(
+  summon<Json<Post>>().toJson({ id: 1, tags: new Set(["a"]), votes: new Map([["x", 2]]) })
+);
+// {"id":1,"tags":["a"],"votes":[["x",2]]}
+
+summon<Json<Post>>().fromJson(JSON.parse(text)).tags.has("a"); // true
+summon<Json<Post>>().fromJson({ id: 1, tags: {}, votes: [] });
+// throws: Field tags must be Set<string>, written as an array
+```
+
+Of the other values inside a field, `fromJson` checks only what it has to convert: an array's elements and a nested object's fields are taken as they are. The other built-ins that JSON can't hold, such as a `RegExp`, an `Error` or a `Uint8Array`, aren't converted. Nor is a `Date` in a union with `string`: `string | Date` is read back as the string. `Pick<Set<string>, "has">` is an object with a `has` function, not a `Set`. In an array, tuple, `Set` or `Map` that is converted, JSON's `null` is read as `undefined` if the type has `undefined` and not `null`.
+
+`fromJson` has to know what to read back, so `@derive(Json)` is an error ([TS9106](/errors/TS9106)) where the JSON doesn't say:
+
+- a `Set`, `Map` or `Date` in a union of object types, such as `Set<string> | string[]`, unless a required field has a literal of its own in each member (`{ ok: true; tags: Set<string> } | { ok: false; error: string }` is fine)
+- a class or interface that extends `Set`, `Map` or `Date`, and a class that extends `Array` with one of them in it; one with a `toJSON` of its own is left alone
+- one of these, or an array with one in it, that has other fields: `Set<string> & { label: string }` (a brand is fine)
+- a tuple of varying length, or index signatures of different types, with one of them in it
+- a type with a number index and a `length`, whose value may be an array: `{ [i: number]: Date; length: number }`
+- a type that grows without end, such as `interface Grow<T> { tags: Set<string>; next?: Grow<T[]> }`
 
 ### Show — User-Facing Display
 

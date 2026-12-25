@@ -97,7 +97,8 @@ export function extractConditionsFromBlock(
   return conditions;
 }
 
-function expressionToCondition(
+/** The condition that one expression is, with its message if it has one. */
+export function expressionToCondition(
   expr: ts.Expression,
   onDiagnostic?: ContractBlockDiagnostic
 ): ContractCondition {

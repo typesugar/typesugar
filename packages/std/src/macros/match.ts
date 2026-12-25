@@ -1352,8 +1352,12 @@ function checkExhaustiveness(
  * @internal shared with the `match:` switch (match-switch.ts)
  */
 export type MatchCoverage =
-  /** `unanalysed`: the type couldn't be analysed, so nothing is reported — and nothing proven. */
-  | { kind: "complete"; unanalysed?: true }
+  /**
+   * `unanalysed`: the type couldn't be analysed, so nothing is reported — and nothing proven.
+   * `exceptNulls`: without strictNullChecks, complete only by counting object patterns on
+   * fields. A null there matches none of them, and the types can't say whether one can be.
+   */
+  | { kind: "complete"; unanalysed?: true; exceptNulls?: true }
   | {
       kind: "missing";
       what: "cases" | "variants";
@@ -1378,6 +1382,26 @@ export function findMissingCases(
    * untested arm after them wouldn't type-check (strictOutput).
    */
   nestedObjects = true
+): MatchCoverage {
+  const coverage = missingCases(ctx, scrutinee, patterns, nestedObjects);
+  if (
+    nestedObjects &&
+    coverage.kind === "complete" &&
+    !coverage.unanalysed &&
+    !typesShowNull(ctx.typeChecker) &&
+    missingCases(ctx, scrutinee, patterns, false).kind !== "complete"
+  ) {
+    return { kind: "complete", exceptNulls: true };
+  }
+  return coverage;
+}
+
+/** {@link findMissingCases} by the types alone. */
+function missingCases(
+  ctx: MacroContext,
+  scrutinee: ts.Expression,
+  patterns: readonly PatternInfo[],
+  nestedObjects: boolean
 ): MatchCoverage {
   if (patterns.some(patternCoversAll)) return { kind: "complete" };
   // A product extractor (`@destructure always -> x, y`) whose bindings bind
@@ -1846,10 +1870,12 @@ function objectPatternsCoverMember(
   member: ts.Type
 ): boolean {
   const checker = ctx.typeChecker;
-  // Without strictNullChecks a field's type doesn't say it can't be null, so
-  // an object pattern never covers it (review of #121).
+  // Without strictNullChecks the checker drops null from every type (from one
+  // written `| null` too), so a null here is outside the type as far as anyone
+  // can tell: the pattern covers the member, as TypeScript's own checks have
+  // it, and findMissingCases marks the result `exceptNulls` so that no test is
+  // dropped on the strength of it.
   const options = ctx.program.getCompilerOptions();
-  if (!typesShowNull(checker)) return false;
   if (!alwaysPlainObject(checker, member)) return false;
   const fieldType = (key: string): ts.Type | undefined => {
     const prop = checker.getPropertyOfType(member, key);
@@ -1860,8 +1886,8 @@ function objectPatternsCoverMember(
     // `undefined` (`T | undefined`, `unknown`, `any`, `void`; a class
     // implementing the type may leave it unset) unless it is declared where
     // it is always set, or one declared without an initializer where nothing
-    // checks that it is assigned (fieldMayBeMissing).
-    return fieldMayBeMissing(checker, prop, t, options) ? undefined : t;
+    // checks that it is assigned (fieldTypeAdmitsMissing).
+    return fieldTypeAdmitsMissing(checker, prop, t, options) ? undefined : t;
   };
   // A field "holds" for this member when its pattern matches every value of
   // the field's type here: a catch-all, or a test the member's type already
@@ -1895,15 +1921,11 @@ const typesShowNull = (checker: ts.TypeChecker): boolean =>
   !checker.isTypeAssignableTo(checker.getNullType(), checker.getStringType());
 
 /**
- * May a required property `prop` (of type `t`) be missing at run time? When
- * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
- * `void`; a class implementing the type may leave it unset) unless it is
- * declared where it is always set (a parameter property, an initialized
- * field), when it is declared without an initializer where nothing checks
- * that it is assigned (declarationMayBeUnset), or when it has a setter and no getter (reading it
- * gives `undefined`). Without strictNullChecks a type never rules out null or
- * undefined, so every field may be missing. Shared by the fluent coverage
- * check and `match: switch`'s destructure-only fields (reviews of #121).
+ * May a required property `prop` (of type `t`) be missing at run time?
+ * Without strictNullChecks a type never rules out null or undefined, so every
+ * field may be. Otherwise as its declaration says ({@link
+ * fieldTypeAdmitsMissing}). For `match: switch`'s destructure-only fields,
+ * which drop a test when the answer is no (reviews of #121).
  */
 export function fieldMayBeMissing(
   checker: ts.TypeChecker,
@@ -1911,7 +1933,33 @@ export function fieldMayBeMissing(
   t: ts.Type,
   options: ts.CompilerOptions
 ): boolean {
-  if (!typesShowNull(checker)) return true;
+  return !typesShowNull(checker) || fieldTypeAdmitsMissing(checker, prop, t, options);
+}
+
+/** Types that take `undefined` even as they are written without strictNullChecks. */
+const ADMITS_MISSING =
+  ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Void | ts.TypeFlags.Undefined;
+
+/**
+ * Does the declaration of a required property `prop` (of type `t`) allow it to
+ * be missing at run time? When
+ * `undefined` is assignable to its type (`T | undefined`, `unknown`, `any`,
+ * `void`; a class implementing the type may leave it unset) unless it is
+ * declared where it is always set (a parameter property, an initialized
+ * field), when it is declared without an initializer where nothing checks
+ * that it is assigned (declarationMayBeUnset), or when it has a setter and no getter (reading it
+ * gives `undefined`). Without strictNullChecks `undefined` is assignable to
+ * every type, so only a type in ADMITS_MISSING counts there, and
+ * strictPropertyInitialization checks nothing. Used by the coverage check
+ * (reviews of #121).
+ */
+function fieldTypeAdmitsMissing(
+  checker: ts.TypeChecker,
+  prop: ts.Symbol,
+  t: ts.Type,
+  options: ts.CompilerOptions
+): boolean {
+  const strictNulls = typesShowNull(checker);
   const decls = prop.declarations ?? [];
   if (decls.some(ts.isSetAccessorDeclaration) && !decls.some(ts.isGetAccessorDeclaration)) {
     return true;
@@ -1919,8 +1967,12 @@ export function fieldMayBeMissing(
   const alwaysSet =
     decls.length > 0 &&
     decls.every((d) => ts.isParameter(d) || (ts.isPropertyDeclaration(d) && !!d.initializer));
-  if (!alwaysSet && checker.isTypeAssignableTo(checker.getUndefinedType(), t)) return true;
-  return decls.some((d) => declarationMayBeUnset(d, options));
+  const admitsUndefined = strictNulls
+    ? checker.isTypeAssignableTo(checker.getUndefinedType(), t)
+    : (t.isUnion() ? t.types : [t]).some((m) => (m.flags & ADMITS_MISSING) !== 0);
+  if (!alwaysSet && admitsUndefined) return true;
+  const inForce = strictNulls ? options : { ...options, strictPropertyInitialization: false };
+  return decls.some((d) => declarationMayBeUnset(d, inForce));
 }
 
 /**

@@ -312,6 +312,7 @@ function vecFrom<A extends readonly unknown[] | []>(
 ): Vec<A[number], A["length"]>;
 function vecFrom<A extends readonly unknown[]>(arr: A): Vec<A[number], number>;
 function vecFrom<T, N extends number>(arr: readonly T[], length: N): Vec<T, N>;
+// remove-in 1.0.0: this overload
 /**
  * @deprecated Explicit `Vec.from<T, N>(arr)` is an UNCHECKED assertion that
  * `arr.length === N` (nothing at runtime can know `N`). Use `Vec.from(tuple)`

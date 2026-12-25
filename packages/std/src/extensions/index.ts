@@ -16,15 +16,14 @@
  * type-check on built-in types (Number, String, Array, etc.) without
  * TS2339 errors. The transformer rewrites these calls to function calls.
  *
- * Legacy: NumberExt, StringExt, etc. namespaces are still exported; import one
+ * The NumberExt, StringExt, etc. namespaces hold the members of one type; import one
  * with a JSDoc `@extension` tag to use its members as methods (PEP-064).
  */
 
 // Global type augmentations for built-in interfaces (PEP-012 Wave 8)
 import "./global-augmentations";
 
-// Legacy extension namespace objects (deprecated, use direct imports instead)
-//
+// The methods of one type as an object, for `/** @extension */ import { NumberExt }` (PEP-064)
 export { NumberExt } from "./number";
 export { StringExt } from "./string";
 export { ArrayExt } from "./array";

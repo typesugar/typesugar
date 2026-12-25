@@ -56,7 +56,7 @@ export const ensuresMacro = defineExpressionMacro({
 
     // Checked before stripping: a condition with effects changes what the
     // program does when it is stripped.
-    checkConditionPurity(ctx.program, args[0], reportTo(ctx));
+    checkConditionPurity(ctx.program, args[0], reportTo(ctx), "call");
 
     // If stripping is enabled, remove the call entirely
     const emitted = shouldEmitCheck("postcondition");

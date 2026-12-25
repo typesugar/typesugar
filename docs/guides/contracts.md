@@ -58,6 +58,13 @@ Rules for the block form:
   braces: `requires: amount > 0;`.
 - `requires:` and `ensures:` belong at the top level of the function body. Inside another block
   (an `if`, a loop) they are a compile error; use [`assert:`](#assertions-assert) there.
+- A condition of `requires:` or `ensures:` that uses anything declared in the function (a variable, a
+  function, a class or an enum) is a compile error. `requires:` is checked before the function's own
+  statements run and `ensures:` once it has its result, so neither has it. Write the condition with the
+  parameters (and the result), declare the function it calls outside, or use `assert:` after the
+  declaration.
+- In a function with an `ensures:`, a `var` that declares a parameter again (`var n = n - 1`) is a compile
+  error. Assign to the parameter instead.
 - Blocks are supported in function declarations and methods (including
   `async` ones — postconditions see the awaited value). In arrow functions,
   function expressions, constructors and accessors the labels are a compile
@@ -1284,10 +1291,48 @@ Zero runtime overhead.
 
 ## Best Practices
 
+### State what must be true
+
+A contract states what a correct result is, not how the code gets to it. One that repeats the code
+holds when the code is wrong, and fails when someone fixes it.
+
+This function splits an amount in cents by percentage. Its contract repeats the rounding in its body:
+
+```typescript
+function split(cents: number, percents: readonly number[]): number[] {
+  ensures: {
+    result.every((part, i) => part === Math.round((cents * percents[i]) / 100));
+  }
+  return percents.map((p) => Math.round((cents * p) / 100));
+}
+
+split(101, [50, 50]); // [51, 51]: a cent too many, and the contract holds
+```
+
+What must be true is that the parts add up to the amount:
+
+```typescript
+function split(cents: number, percents: readonly number[]): number[] {
+  requires: {
+    percents.reduce((sum, p) => sum + p, 0) === 100;
+  }
+  ensures: {
+    result.reduce((sum, part) => sum + part, 0) === cents;
+  }
+  return percents.map((p) => Math.round((cents * p) / 100));
+}
+
+split(101, [50, 50]); // throws PostconditionError
+```
+
+Write the contract with the function, from what the function is for. One added later tends to be read
+off the code, faults included. Leave out what the types already say, and what repeats the line below it.
+(Some one-line examples above, such as `double`, do repeat it, to show the syntax.)
+
 ### Do
 
-- Use `requires:` for all public function inputs
-- Use `ensures:` for complex algorithms
+- Use `requires:` for what a public function needs that its parameter types don't say
+- Use `ensures:` for a rule the result must meet however the body computes it
 - Use `@invariant` for data integrity
 - Disable in production after thorough testing
 

@@ -1071,9 +1071,89 @@ export const mk = (inner: unknown) => new C("a", inner as { x: number });
       { strict: false }
     );
     expect(loose.errors).toEqual([]);
+    // The default takes the null the types can't show, so it isn't unreachable.
+    expect(loose.warnings).toEqual([]);
     const mk = loose.exports.mk as (i: unknown) => unknown;
     expect((loose.exports.f as (c: unknown) => string)(mk(null))).toBe("other");
     expect((loose.exports.f as (c: unknown) => string)(mk({ x: 2 }))).toBe("x 2");
+  });
+
+  // A union matched by its variants' fields is complete without
+  // strictNullChecks too, as TypeScript's own switch check has it. The cases
+  // keep their tests, so a null field takes no case.
+  describe("nested object patterns without strictNullChecks", () => {
+    const COND = `
+type Cond =
+  | { op: "is"; value: { kind: "text"; text: string } | { kind: "none" } }
+  | { op: "between"; value: { low: number; high: number } };
+`;
+    const loose = { strict: false } as const;
+
+    it("cover the variant, and a null field takes no case", () => {
+      const r = transformAndRun(
+        `${ACTIVATE}${COND}
+export function show(c: Cond): string {
+  let out = "no case";
+  match: switch (c) {
+    case { op: "is", value: { kind: "text", text } }:
+      out = "is " + text;
+      break;
+    case { op: "between", value: { low, high } }:
+      out = low + ".." + high;
+      break;
+    case { op: "is", value: { kind: "none" } }:
+      out = "is none";
+      break;
+  }
+  return out;
+}
+`,
+        loose
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.warnings).toEqual([]);
+      const show = r.exports.show as (c: unknown) => string;
+      expect(show({ op: "is", value: { kind: "text", text: "x" } })).toBe("is x");
+      expect(show({ op: "is", value: { kind: "none" } })).toBe("is none");
+      expect(show({ op: "between", value: { low: 1, high: 2 } })).toBe("1..2");
+      // The last case binds nothing; it must not become the default.
+      expect(show({ op: "is", value: null })).toBe("no case");
+      expect(show({ op: "between", value: null })).toBe("no case");
+    });
+
+    it("a missing case is still reported", () => {
+      const r = transformAndRun(
+        `${ACTIVATE}${COND}
+export function show(c: Cond): string {
+  match: switch (c) {
+    case { op: "is", value: { kind: "text", text } }:
+      return "is " + text;
+    case { op: "between", value: { low, high } }:
+      return low + ".." + high;
+  }
+}
+`,
+        loose
+      );
+      expect(r.errors).toEqual([expect.stringContaining('missing variants: "is" (')]);
+    });
+
+    it("a field that may be missing by its declaration still needs a default", () => {
+      const r = transformAndRun(
+        `${ACTIVATE}
+type A = { k: "a"; inner?: { x: number } } | { k: "b" };
+type B = { k: "a"; inner: any } | { k: "b" };
+class C { readonly k = "a" as const; inner: { x: number }; }
+class D { readonly k = "b" as const; }
+export function a(v: A) { match: switch (v) { case { k: "a", inner: { x } }: return x; case { k: "b" }: return 0; } }
+export function b(v: B) { match: switch (v) { case { k: "a", inner: { x } }: return x; case { k: "b" }: return 0; } }
+export function c(v: C | D) { match: switch (v) { case { k: "a", inner: { x } }: return x; case { k: "b" }: return 0; } }
+`,
+        // strictPropertyInitialization does nothing without strictNullChecks.
+        { compilerOptions: { strict: true, strictNullChecks: false } }
+      );
+      expect(r.errors.filter((e) => /Non-exhaustive/.test(e))).toHaveLength(3);
+    });
   });
 
   // Review of #121, round 8: strictPropertyInitialization checks only

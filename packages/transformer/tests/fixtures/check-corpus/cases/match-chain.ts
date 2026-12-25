@@ -21,3 +21,17 @@ export function area(s: Shape): number {
     .case({ kind: "rect", w, h }).then(w * h)
     .case({ kind: "tri", b, h }).then((b * h) / 2);
 }
+
+// A member of the class around it changes how TypeScript words the error
+// ("Did you mean the instance member …", TS2663; the static one, TS2662).
+// The pattern's name is still the arm's; any other name is still an error.
+export class Scale {
+  static w = 2;
+  r = 3;
+  size(s: Shape): number {
+    return match(s)
+      .case({ kind: "circle", r }).then(r * 2 + this.r)
+      .case({ kind: "rect", w: w, h: height }).then(w * height)
+      .case({ kind: "tri" }).then(/*!TS2663*/r);
+  }
+}

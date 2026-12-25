@@ -47,6 +47,7 @@ import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.
 import { denotesGlobal } from "../prover/predicate-scope.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
 import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
+import { checkRedeclaresNoParameter, checkUsesNothingOwn } from "../parser/own-declarations.js";
 import type { ContractCondition } from "../parser/predicate.js";
 
 export const contractAttribute = defineAttributeMacro({
@@ -113,14 +114,34 @@ export const contractAttribute = defineAttributeMacro({
     const areAllPure = (conditions: readonly ContractCondition[], result?: string): boolean => {
       const subject = resultSubject(ctx.program, fn, result);
       return conditions
-        .map((c) => checkConditionPurity(ctx.program, c.expression, report, subject))
+        .map((c) => checkConditionPurity(ctx.program, c.expression, report, "block", subject))
         .every(Boolean);
     };
     // The block form's implicit `result` must not hijack a parameter that is
     // itself called `result`: then `result` keeps meaning the parameter.
     const boundName = (e: (typeof parsed.ensures)[number]): string | undefined =>
       e.implicitResult && paramNames.has("result") ? undefined : e.resultParam;
+    // Nor is anything when a condition uses what it doesn't have, which gets no check
+    // either: the check would throw a ReferenceError at every call.
+    let hasAllItUses = true;
+    const checkable = (
+      label: "requires" | "ensures",
+      conditions: readonly ContractCondition[],
+      result?: string
+    ): ContractCondition[] =>
+      conditions.filter((c) => {
+        const isFine = checkUsesNothingOwn(ctx.program, label, c.expression, report, result);
+        hasAllItUses &&= isFine;
+        return isFine;
+      });
+    if (parsed.ensures.length > 0) checkRedeclaresNoParameter(ctx.program, fn, report);
+    const requires = checkable("requires", parsed.requires);
+    const ensures = parsed.ensures.map((e) => ({
+      ...e,
+      conditions: checkable("ensures", e.conditions, boundName(e)),
+    }));
     const pure = [
+      hasAllItUses,
       areAllPure(parsed.requires),
       ...parsed.ensures.map((e) => areAllPure(e.conditions, boundName(e))),
       ...[...assertBlocks.values()].map((conditions) => areAllPure(conditions)),
@@ -139,7 +160,7 @@ export const contractAttribute = defineAttributeMacro({
     // --- Precondition checks (entry state: parameter facts are valid) ---
     const preChecks: ts.Statement[] = [];
     const preconditions: HeldCondition[] = [];
-    for (const condition of parsed.requires) {
+    for (const condition of requires) {
       const { check, held } = generateConditionCheck(ctx, condition, "precondition", fn, {
         prove,
         proveInBody: () => bodyFacts?.provePrecondition(condition.expression),
@@ -186,7 +207,7 @@ export const contractAttribute = defineAttributeMacro({
     const postBlocks: ts.Statement[] = [];
     const resultVar = ctx.generateUniqueName("result");
 
-    for (const ensuresBlock of parsed.ensures) {
+    for (const ensuresBlock of ensures) {
       const bindName = boundName(ensuresBlock);
       const exclude = new Set(unstableParams);
       if (bindName) exclude.add(bindName);

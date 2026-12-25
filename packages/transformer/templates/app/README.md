@@ -38,7 +38,7 @@ src/
 ## Next Steps
 
 1. Add more models with `@derive()`
-2. Use `@typesugar/contracts` for validation
+2. Use `@typesugar/contracts` to state what a function needs and what it promises
 3. Add `@typesugar/fp` for functional utilities
 4. Set up testing with Vitest
 
