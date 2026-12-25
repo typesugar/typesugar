@@ -759,9 +759,11 @@ Common causes:
 
 Solutions:
 - Use a concrete field type, or add @derive({typeclass}) / an @impl to the field's type
-- For a container field (Set, Map, Record), declare its instance with the function the
-  typeclass's package has for it. The help gives the line to add, such as
+- For a container field (Set, Map, Record) and Eq, declare its instance with the function
+  @typesugar/std has for it. The help gives the line to add, such as
   /** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
+- Ord, Hash and Show use no instance of a field's type: for a type with an object in it,
+  write the instance by hand
 - Write the {typeclass} instance by hand with /** @impl {typeclass}<{type}> */`,
   seeAlso: "https://typesugar.org/errors/TS9106",
 };
@@ -1589,8 +1591,8 @@ Reasons:
 - The instance is only visible as a declaration (it comes from a package's
   .d.ts, passed explicitly or found by = implicit()), so its method bodies
   can't be inlined. For a hot path, declare the instance in your own source.
-  A call that makes an instance from others, such as eqSet(eqString), runs
-  once and is not warned about.
+  A call that makes an instance from others, such as eqSet(eqString), is not
+  warned about outside a function, where it runs once.
 - The function is imported: only a function declared in the same file is
   specialized, since its body could use helpers private to its own module.
 - The function body can't be resolved: declare the function as a const arrow

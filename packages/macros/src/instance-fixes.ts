@@ -34,7 +34,11 @@ import {
 } from "@typesugar/core";
 import { suggestedInstanceName } from "./derived-in-place.js";
 import { mayCaptureOtherTypes } from "./instance-capture.js";
-import { findShippedInstance, findShippedInstanceFunction } from "./instance-resolver.js";
+import {
+  findShippedInstance,
+  findShippedInstanceFunction,
+  type ShippedInstance,
+} from "./instance-resolver.js";
 import { resolveTypeclassNameAt } from "./typeclass-identity.js";
 
 type DerivableDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;
@@ -101,6 +105,13 @@ export type TryDerive = (
   declaration: DerivableDeclaration
 ) => readonly (ts.Type | undefined)[] | undefined;
 
+/** What `missingInstancesFix` asks the derivation of the typeclass. */
+export interface DeriveForFix {
+  tryDerive: TryDerive;
+  /** The instance `summon` finds for the type from this file, as written there: undefined for none. */
+  instanceInScope(type: ts.Type): string | undefined;
+}
+
 /**
  * What to do about instances of `typeclass` missing for `types` (the field
  * types a derivation stopped at), as a help line and, where possible, a fix:
@@ -117,18 +128,17 @@ export function missingInstancesFix(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   types: readonly (ts.Type | undefined)[],
-  tryDerive: TryDerive | undefined
+  derive: DeriveForFix | undefined
 ): { help?: string; fix?: DiagnosticFix } {
-  if (!tryDerive) return {};
+  if (!derive) return {};
   const byModule = new Map<string, Set<string>>();
   let captures = false;
   const lines = new Set<string>();
-  const containers = new Map<string, ReadonlyArray<readonly [name: string, module: string]>>();
+  const containers = containerInstances(ctx, typeclass, derive);
   for (const type of types) {
     const shipped = type && findShippedInstance(ctx, typeclass, type);
     if (!shipped) {
-      const made = type && containerInstance(ctx, typeclass, type);
-      if (made) containers.set(made.declaration, made.imports);
+      if (type) containers.add(type);
       continue;
     }
     captures ||= mayCaptureOtherTypes(ctx, typeclass, type, "file");
@@ -140,18 +150,10 @@ export function missingInstancesFix(
         `import { ${shipped.name} } from "${shipped.module}"`
     );
   }
-  if (containers.size > 0) {
-    const names = new Map<string, Set<string>>();
-    for (const [name, module] of [...containers.values()].flat()) {
-      names.set(module, (names.get(module) ?? new Set()).add(name));
-    }
-    const them = containers.size === 1 ? "an instance" : "instances";
-    lines.add(`Declare ${them} below the types named, or in a file this one imports:`);
-    for (const [m, own] of names) lines.add(`import { ${[...own].join(", ")} } from "${m}";`);
-    for (const declaration of containers.keys()) lines.add(declaration);
-  }
+  for (const line of containers.lines()) lines.add(line);
   const help = [...lines].join("\n    ") || undefined;
-  if (byModule.size === 0) return { help, fix: addDeriveFix(ctx, typeclass, types, tryDerive) };
+  if (byModule.size === 0)
+    return { help, fix: addDeriveFix(ctx, typeclass, types, derive.tryDerive) };
 
   const taken = topLevelNames(ctx.sourceFile);
   const edits: FixEdit[] = [];
@@ -179,31 +181,181 @@ export function missingInstancesFix(
 }
 
 /**
- * The declaration of an instance for a container type with the function a
- * package ships for it: `Eq<Set<string>>` from `eqSet` and the instance for
- * `string`, named when a package ships that too, else found by `summon`.
+ * Collects the declarations to write for container types that lack an instance:
+ * `Eq<Set<string>>` from the function a package ships for the container
+ * (`eqSet`) and an instance for each of its parts. That is one a package ships
+ * (`eqString`), one that `summon` finds here, or for a container again a call
+ * of its function. A type is left out unless all of this is known to work where
+ * the lines are pasted: the help then says nothing about it.
  */
-function containerInstance(
+function containerInstances(ctx: MacroContext, typeclass: TypeclassRef, derive: DeriveForFix) {
+  const checker = ctx.typeChecker;
+  const taken = topLevelNames(ctx.sourceFile);
+  const here = resolveTypeclassNameAt(checker, typeclass.name, ctx.sourceFile, ctx.program);
+  const inScope = !!here && sameTypeclassRef(here, typeclass);
+  const seen = new Set<ts.Type>();
+  const imports = new Map<string, Set<string>>();
+  const underived = new Set<string>();
+  const declarations: string[] = [];
+
+  /** Is `type` one of this file's that only lacks the `@derive`? */
+  const canDerive = (type: ts.Type): boolean => {
+    const decl = ownedDeclaration(ctx, type);
+    return decl?.getSourceFile() === ctx.sourceFile && derive.tryDerive(type, decl) === undefined;
+  };
+  /**
+   * The expression for an instance of `type`, adding to `needed` the imports it
+   * takes, and to `needsDerive` the types to put a `@derive` on.
+   */
+  const instanceFor = (
+    type: ts.Type,
+    needed: ShippedInstance[],
+    needsDerive: string[]
+  ): string | undefined => {
+    const { Any, Unknown, Never, TypeParameter } = ts.TypeFlags;
+    if (type.flags & (Any | Unknown | Never | TypeParameter)) return undefined;
+    const own = derive.instanceInScope(type);
+    const shipped =
+      findShippedInstance(ctx, typeclass, type) ??
+      (own ? undefined : literalsInstance(ctx, typeclass, type));
+    if (shipped && (!own || own === shipped.name)) {
+      needed.push(shipped);
+      return shipped.name;
+    }
+    if (own || canDerive(type)) {
+      const text = typeTextAt(ctx, type);
+      if (text && !own) needsDerive.push(text);
+      needed.push({ name: "summon", module: "typesugar" });
+      return text && `summon<${typeclass.name}<${text}>>()`;
+    }
+    return made(type, needed, needsDerive);
+  };
+  const made = (
+    type: ts.Type,
+    needed: ShippedInstance[],
+    needsDerive: string[]
+  ): string | undefined => {
+    const fn = findShippedInstanceFunction(ctx, typeclass, type);
+    if (!fn) return undefined;
+    needed.push(fn);
+    const parts = fn.parts.map((part) => instanceFor(part, needed, needsDerive));
+    return parts.includes(undefined) ? undefined : `${fn.name}(${parts.join(", ")})`;
+  };
+
+  return {
+    add(type: ts.Type): void {
+      if (!inScope || seen.has(type)) return;
+      seen.add(type);
+      const needed: ShippedInstance[] = [];
+      const needsDerive: string[] = [];
+      const value = made(type, needed, needsDerive);
+      const text = value && typeTextAt(ctx, type);
+      if (!text) return;
+      const missing = needed.filter((i) => !isImported(ctx, i));
+      if (missing.some((i) => taken.has(i.name) || !canImport(ctx, i.module))) return;
+      for (const { name, module } of missing) {
+        imports.set(module, (imports.get(module) ?? new Set()).add(name));
+      }
+      for (const t of needsDerive) underived.add(t);
+      const base = suggestedInstanceName(typeclass.name, text);
+      let name = base;
+      for (let n = 2; taken.has(name); n++) name = `${base}${n}`;
+      taken.add(name);
+      declarations.push(
+        `/** @impl */ export const ${name}: ${typeclass.name}<${text}> = ${value};`
+      );
+    },
+    lines(): string[] {
+      if (declarations.length === 0) return [];
+      const them = declarations.length === 1 ? "an instance" : "instances";
+      return [
+        `Declare ${them} below the types named, or in a file this one imports:`,
+        ...[...imports].map(([m, names]) => `import { ${[...names].join(", ")} } from "${m}";`),
+        ...declarations,
+        ...[...underived].map((t) => `${t} needs @derive(${typeclass.name}) for this too.`),
+      ];
+    },
+  };
+}
+
+function canImport(ctx: MacroContext, module: string): boolean {
+  return !!resolveModuleFileName(ctx.program, module, ctx.sourceFile);
+}
+
+/** Does this file import `name` of `module` already, under that name? */
+function isImported(ctx: MacroContext, { name, module }: ShippedInstance): boolean {
+  const checker = ctx.typeChecker;
+  const target = (s: ts.Symbol | undefined): ts.Symbol | undefined =>
+    s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
+  const local = checker.resolveName(name, ctx.sourceFile, ts.SymbolFlags.Value, false);
+  const entry = local && resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
+  const exports = entry && checker.getSymbolAtLocation(entry);
+  const exported = exports && checker.getExportsOfModule(exports).find((s) => s.name === name);
+  return !!exported && target(local) === target(exported);
+}
+
+/**
+ * For a literal type or a union of them (`"read" | "write"`, an enum), the
+ * instance shipped for `string` or `number`: it serves them when the typeclass
+ * only takes values of its type, and never gives one back.
+ */
+function literalsInstance(
   ctx: MacroContext,
   typeclass: TypeclassRef,
   type: ts.Type
-): { declaration: string; imports: Array<readonly [name: string, module: string]> } | undefined {
-  const made = findShippedInstanceFunction(ctx, typeclass, type);
-  if (!made) return undefined;
-  const text = (t: ts.Type): string => ctx.typeChecker.typeToString(t);
-  const imports: Array<readonly [string, string]> = [[made.name, made.module]];
-  const parts = made.parts.map((part) => {
-    const shipped = findShippedInstance(ctx, typeclass, part);
-    imports.push(shipped ? [shipped.name, shipped.module] : ["summon", "typesugar"]);
-    return shipped?.name ?? `summon<${typeclass.name}<${text(part)}>>()`;
-  });
-  const name = suggestedInstanceName(typeclass.name, text(type));
-  return {
-    declaration:
-      `/** @impl */ export const ${name}: ${typeclass.name}<${text(type)}> = ` +
-      `${made.name}(${parts.join(", ")});`,
-    imports,
+): ShippedInstance | undefined {
+  const all = (flags: ts.TypeFlags): boolean =>
+    (type.isUnion() ? type.types : [type]).every((t) => (t.flags & flags) !== 0);
+  const base = all(ts.TypeFlags.StringLiteral)
+    ? ctx.typeChecker.getStringType()
+    : all(ts.TypeFlags.NumberLiteral)
+      ? ctx.typeChecker.getNumberType()
+      : undefined;
+  return base && onlyTakes(typeclass) ? findShippedInstance(ctx, typeclass, base) : undefined;
+}
+
+/** Is the parameter of `typeclass` only the type of what its methods take (`Eq`, `Hash`)? */
+function onlyTakes(typeclass: TypeclassRef): boolean {
+  const [decl, ...others] = typeclass.symbol?.declarations ?? [];
+  if (!decl || others.length > 0 || !ts.isInterfaceDeclaration(decl)) return false;
+  const [param, ...more] = decl.typeParameters ?? [];
+  if (!param || more.length > 0 || decl.heritageClauses) return false;
+  let ok = true;
+  const visit = (node: ts.Node, taken: boolean): void => {
+    if (ts.isIdentifier(node) && node.text === param.name.text && !taken) ok = false;
+    const flips = ts.isFunctionLike(node) ? new Set<ts.Node>(node.parameters) : undefined;
+    ts.forEachChild(node, (child) => visit(child, flips?.has(child) ? !taken : taken));
   };
+  for (const member of decl.members) visit(member, false);
+  return ok;
+}
+
+/**
+ * `type` as this file can write it at its top level: undefined when it names
+ * something the file doesn't import, or a type parameter.
+ */
+function typeTextAt(ctx: MacroContext, type: ts.Type): string | undefined {
+  const { typeChecker: checker, sourceFile } = ctx;
+  const node = checker.typeToTypeNode(type, sourceFile, ts.NodeBuilderFlags.NoTruncation);
+  if (!node) return undefined;
+  let ok = true;
+  const visit = (n: ts.Node): void => {
+    if (ts.isImportTypeNode(n)) ok = false;
+    const name = ts.isTypeReferenceNode(n)
+      ? n.typeName
+      : ts.isTypeQueryNode(n)
+        ? n.exprName
+        : undefined;
+    if (name) {
+      let root: ts.EntityName = name;
+      while (ts.isQualifiedName(root)) root = root.left;
+      const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Namespace | ts.SymbolFlags.Value;
+      if (!checker.resolveName(root.text, sourceFile, meaning, false)) ok = false;
+    }
+    if (ok) ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return ok ? printFixNode(node, sourceFile).replace(/\s*\n\s*/g, " ") : undefined;
 }
 
 function addDeriveFix(

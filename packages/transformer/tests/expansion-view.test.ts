@@ -69,6 +69,23 @@ ${REST}`);
     ).toBe(NOTHING);
   });
 
+  it.each([
+    ["a leading |", `type T =\n  | "a"\n  | "b";`, `type T = "a" | "b";`],
+    ["a parameter without parentheses", `const f = async x => x;`, `const f = async (x) => x;`],
+    ["a number's separators", `const n = 1_000;`, `const n = 1000;`],
+    ["a type parameter's comma", `const f = <T,>(a: T) => a;`, `const f = <T>(a: T) => a;`],
+  ])("%s, which the printer drops or adds, is no change", (_name, source, printed) => {
+    expect(show(source, printed)).toBe(NOTHING);
+    expect(formatExpansions({ original: source, code: printed })).toBe("No changes.");
+  });
+
+  it("doesn't say that all is well when there were errors", () => {
+    const same = { original: "f();", code: "f();\n" };
+    expect(formatChangedStatements(same, "a.ts", true)).toBe(
+      "// Nothing changed: see the errors above."
+    );
+  });
+
   it("a changed keyword or operator is a change", () => {
     expect(show("let a = -1;", "const a = -1;")).toContain("const a = -1;");
     expect(show("let a = -b;", "let a = +b;")).toContain("let a = +b;");
@@ -164,6 +181,8 @@ describe.skipIf(!fs.existsSync(cliPath))("typesugar expand", () => {
   });
 
   it("gives an error's line and column", () => {
-    expect(expand("src/bad.ts").stderr).toMatch(/bad\.ts\(4,18\): error: .*TS9106/);
+    const { stdout, stderr } = expand("src/bad.ts");
+    expect(stderr).toMatch(/bad\.ts\(4,18\): error: .*TS9106/);
+    expect(stdout).toBe("// Nothing changed: see the errors above.\n");
   });
 });

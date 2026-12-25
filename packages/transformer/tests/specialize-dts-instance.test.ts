@@ -104,6 +104,15 @@ export const eqStock: Eq<Record<string, number>> = eqRecord(eqId);
     expect(r.code).toContain("eqSet(eqString)");
   });
 
+  it("still warns in a function, which makes the instance at each call", () => {
+    const r = expand(`import { eqSet, eqString } from "@typesugar/std";
+export function sameTags(a: Set<string>, b: Set<string>): boolean {
+  return eqSet(eqString).equals(a, b);
+}
+`);
+    expect(r.warnings.map((w) => w.message)).toEqual([expect.stringContaining("TS9602")]);
+  });
+
   it("still warns when an ordinary call passes the instance", () => {
     const r = expand(`import { eqString, type Eq } from "@typesugar/std";
 function same<A>(a: A, b: A, E: Eq<A>): boolean { return E.equals(a, b); }

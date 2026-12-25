@@ -63,15 +63,119 @@ describe("TS9106 for container fields", () => {
     expect(run(after.code, "main.ts", { "@typesugar/std": std }).same).toEqual([true, false]);
   });
 
-  it("suggests nothing for a type no package has a function for", () => {
-    const t = transformAll({
-      "main.ts": `import type { Eq } from "typesugar";
+  const MODEL = {
+    "model.ts": `import { Eq } from "typesugar";
+export enum Color { Red = "red", Blue = "blue" }
 /** @derive(Eq) */
-export interface Cache { seen: WeakMap<object, string> }
+export interface Size { width: number }
+export interface Tagged { colors: Set<Color> }
 `,
+  };
+
+  /** The help for the types in \`source\`, and the errors left once it is pasted below them. */
+  function helpFor(source: string): { help: string[] | undefined; left: string[] } {
+    const main = `import { Eq } from "typesugar";\n${source}`;
+    const errors = transformErrors(transformAll({ ...MODEL, "main.ts": main }))["main.ts"] ?? [];
+    expect(errors.join("\n")).toContain("TS9106");
+    const help = errors.map(declarationsIn).find((d) => d !== undefined);
+    const lines = help?.split("\n").filter((l) => l.startsWith("/**"));
+    const values = lines?.map((l) => l.replace(/^\/\*\* @impl \*\/ export const /, ""));
+    if (help === undefined) return { help: values, left: [] };
+    const after = transformAll({ ...MODEL, "main.ts": `${main}\n${help}\n` });
+    return { help: values, left: [...after.diagnostics["main.ts"], ...typecheck(after.code)] };
+  }
+
+  const field = (type: string) => `/** @derive(Eq) */\nexport interface S { a: ${type} }\n`;
+
+  it.each<[name: string, source: string, help: string[]]>([
+    [
+      "a named union of literals, which the instance for string serves",
+      `type Role = "read" | "write";\n${field("Set<Role>")}`,
+      [`eqSetRole: Eq<Set<Role>> = eqSet(eqString);`],
+    ],
+    [
+      "an enum",
+      `import { Color as Hue } from "./model";\n${field("Map<Hue, 1 | 2>")}`,
+      [`eqMapHue12: Eq<Map<Hue, 1 | 2>> = eqMap(eqString, eqNumber);`],
+    ],
+    [
+      "containers and arrays inside a container",
+      field("Map<string, Set<string[]>>"),
+      [
+        `eqMapStringSetString: Eq<Map<string, Set<string[]>>> = eqMap(eqString, eqSet(eqArray(eqString)));`,
+      ],
+    ],
+    ["booleans", field("Set<boolean>"), [`eqSetBoolean: Eq<Set<boolean>> = eqSet(eqBoolean);`]],
+    [
+      "a derived type of another file",
+      `import { Size } from "./model";\n${field("Set<Size>")}`,
+      [`eqSetSize: Eq<Set<Size>> = eqSet(summon<Eq<Size>>());`],
+    ],
+    [
+      "the type itself",
+      `/** @derive(Eq) */\nexport interface Tree { kids: Map<string, Tree> }`,
+      [`eqMapStringTree: Eq<Map<string, Tree>> = eqMap(eqString, summon<Eq<Tree>>());`],
+    ],
+    [
+      "an alias of a container",
+      `type Ids = Set<string>;\n${field("Ids")}`,
+      [`eqIds: Eq<Ids> = eqSet(eqString);`],
+    ],
+    [
+      "two types with one name for their instance, one of them in use",
+      `const eqSetString = 1;\n/** @derive(Eq) */
+export interface S { a: Set<string>; b: Set<string[]>; c: number }\nexport const n = eqSetString;`,
+      [
+        `eqSetString2: Eq<Set<string>> = eqSet(eqString);`,
+        `eqSetString3: Eq<Set<string[]>> = eqSet(eqArray(eqString));`,
+      ],
+    ],
+    [
+      "an instance the file declares, before the shipped one",
+      `/** @impl */ export const anyCase: Eq<string> = {
+  equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+  notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+};\n${field("Set<string>")}`,
+      [`eqSetString: Eq<Set<string>> = eqSet(summon<Eq<string>>());`],
+    ],
+    [
+      "functions the file imports already",
+      `import { eqSet, eqNumber } from "@typesugar/std";\n${field("Set<number>")}
+export const eqNumbers = eqSet(eqNumber);`,
+      [`eqSetNumber: Eq<Set<number>> = eqSet(eqNumber);`],
+    ],
+  ])("gives code that compiles for %s", (_name, source, help) => {
+    const { help: given, left } = helpFor(source);
+    expect(given).toEqual(help);
+    expect(left).toEqual([]);
+  });
+
+  it("names a type of the file that needs the derive first", () => {
+    const plain = "export interface Plain { n: number }\n";
+    const { diagnostics } = transformAll({
+      "main.ts": `import { Eq } from "typesugar";\n${plain}${field("Set<Plain>")}`,
     });
-    const errors = transformErrors(t)["main.ts"] ?? [];
-    expect(errors).toHaveLength(1);
-    expect(declarationsIn(errors[0])).toBeUndefined();
+    expect(diagnostics["main.ts"].join("\n")).toContain("Plain needs @derive(Eq) for this too.");
+    const { help, left } = helpFor(`/** @derive(Eq) */\n${plain}${field("Set<Plain>")}`);
+    expect(help).toEqual([`eqSetPlain: Eq<Set<Plain>> = eqSet(summon<Eq<Plain>>());`]);
+    expect(left).toEqual([]);
+  });
+
+  it.each<[name: string, source: string]>([
+    ["a type no package has a function for", field("WeakMap<object, string>")],
+    ["contents that can be null", field("Map<string, number | null>")],
+    ["contents of an unknown type", field("Map<string, unknown>")],
+    ["contents without an instance", `interface Plain { at: Date }\n${field("Set<Plain>")}`],
+    ["a type parameter", `/** @derive(Eq) */\nexport interface Box<T> { a: Set<T> }`],
+    [
+      "a type the file doesn't import",
+      `import type { Tagged } from "./model";\n/** @derive(Eq) */\nexport interface S extends Tagged { n: number }`,
+    ],
+    [
+      "a function whose name is taken",
+      `const eqSet = 1;\n${field("Set<string>")}\nexport { eqSet };`,
+    ],
+  ])("gives no code for %s", (_name, source) => {
+    expect(helpFor(source).help).toBeUndefined();
   });
 });

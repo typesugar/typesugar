@@ -1529,7 +1529,13 @@ export function findShippedInstanceFunction(
     const [signature, ...others] = fn.getCallSignatures();
     if (!signature?.typeParameters || others.length > 0) return undefined;
     const made = instanceOf(signature.getReturnType());
-    if (!made || !isSameTypeIdentity(checker, forType, made)) return undefined;
+    if (!made) return undefined;
+    // `type Ids = Set<string>` has a name of its own: compare what it stands for.
+    const renamed = !!forType.aliasSymbol && !forType.aliasTypeArguments && !made.aliasSymbol;
+    const same = renamed
+      ? !!forType.symbol && forType.symbol === made.symbol
+      : isSameTypeIdentity(checker, forType, made);
+    if (!same) return undefined;
     const names = made.aliasTypeArguments ?? typeArgumentsOf(checker, made);
     const args = forType.aliasTypeArguments ?? typeArgumentsOf(checker, forType);
     const parts = signature.parameters.map((p) => {

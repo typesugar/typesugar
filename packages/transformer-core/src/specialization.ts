@@ -1626,12 +1626,20 @@ function isTypeclassType(ctx: MacroContextImpl, type: ts.Type): boolean {
 }
 
 /**
- * Does `call` make an instance from other instances (`eqSet(eqString)`)? It
- * runs once, when the module loads, and is how an instance for a container
- * type is written, so TS9602 on a package's function would only be noise.
+ * Does `call` make an instance from other instances (`eqSet(eqString)`) once,
+ * when the module loads? That is how an instance for a container type is
+ * written, so TS9602 on a package's function would only be noise. Inside a
+ * function the call makes a new one each time, which is worth the warning.
  */
 function makesInstance(ctx: MacroContextImpl, call: ts.CallExpression): boolean {
   if (isSyntheticNode(call)) return false;
+  for (let node: ts.Node = call; node.parent; node = node.parent) {
+    // A field's initial value is computed for each object, unless it is static.
+    const isField =
+      ts.isPropertyDeclaration(node) &&
+      !(ts.getCombinedModifierFlags(node) & ts.ModifierFlags.Static);
+    if (isField || ts.isFunctionLike(node)) return false;
+  }
   try {
     return isTypeclassType(ctx, ctx.typeChecker.getTypeAtLocation(call));
   } catch (error) {

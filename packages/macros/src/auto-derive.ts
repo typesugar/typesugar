@@ -101,7 +101,7 @@ import {
   type TypeclassRef,
 } from "./typeclass-identity.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import type { TryDerive } from "./instance-fixes.js";
+import type { DeriveForFix } from "./instance-fixes.js";
 import {
   DISCRIMINANT_HELP,
   nullsHidden,
@@ -638,17 +638,38 @@ export function tryDeriveViaGeneric(
 }
 
 /**
- * Can `typeclass` be derived for a declared type? For `missingInstancesFix`.
- * Undefined when its strategy reads no field instances from scope (Show, Ord,
- * Hash): giving a field's type one would not help.
+ * What {@link missingInstancesFix} asks: can `typeclass` be derived for a
+ * declared type, and which instance is in scope for a type. Undefined when its
+ * strategy reads no field instances from scope (Show, Ord, Hash): giving a
+ * field's type one would not help.
  */
-export function tryDeriveForFix(ctx: MacroContext, typeclass: TypeclassArg): TryDerive | undefined {
-  if (!getGenericDerivation(typeclassRefOf(typeclass))?.probeField) return undefined;
-  return (_type, { name }) => {
-    if (!name) return [];
-    const symbol = ctx.typeChecker.getSymbolAtLocation(name);
-    const result = tryDeriveViaGeneric(ctx, typeclass, name.text, undefined, undefined, symbol);
-    return result.expression ? undefined : (result.failedFieldTypes ?? []);
+export function tryDeriveForFix(
+  ctx: MacroContext,
+  typeclass: TypeclassArg
+): DeriveForFix | undefined {
+  const ref = typeclassRefOf(typeclass);
+  const strategy = getGenericDerivation(ref);
+  const fieldTypeclass = strategy?.probeField && strategy.fieldTypeclass;
+  if (!fieldTypeclass) return undefined;
+  return {
+    tryDerive: (_type, { name }) => {
+      if (!name) return [];
+      const symbol = ctx.typeChecker.getSymbolAtLocation(name);
+      const result = tryDeriveViaGeneric(ctx, typeclass, name.text, undefined, undefined, symbol);
+      return result.expression ? undefined : (result.failedFieldTypes ?? []);
+    },
+    instanceInScope: (type) => {
+      const outer = derivingTypeclass;
+      const outerPassedOver = deriveState.passedOver;
+      derivingTypeclass = ref;
+      deriveState.passedOver = [];
+      try {
+        return fieldInstanceRef(ctx, fieldTypeclass, type, true, true);
+      } finally {
+        derivingTypeclass = outer;
+        deriveState.passedOver = outerPassedOver;
+      }
+    },
   };
 }
 

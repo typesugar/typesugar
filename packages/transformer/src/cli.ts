@@ -1835,7 +1835,8 @@ function expand(options: CliOptions): void {
   } else if (options.full) {
     console.log(result.code);
   } else {
-    console.log(formatChangedStatements(result, filePath));
+    const failed = result.diagnostics.some((d) => d.severity === "error");
+    console.log(formatChangedStatements(result, filePath, failed));
   }
 }
 

@@ -76,7 +76,7 @@ same way as the `num.add(a, b)` it stands for.
   The call keeps dictionary passing, which is correct, and warns
   [TS9602](/errors/TS9602) so the
   cost is visible. A call that makes an instance from others
-  (`const eqTags = eqSet(eqString)`) doesn't warn: it runs once, when the module loads. For a hot path, declare the instance in your own source
+  (`const eqTags = eqSet(eqString)`) doesn't warn outside a function: it runs once, when the module loads. For a hot path, declare the instance in your own source
   (`/** @impl Ord<number> */ const numberOrd = { ... }`, or
   `derived<Eq<Point>>()` for a type you don't own).
 
@@ -293,7 +293,7 @@ with the warning, when the function has a parameter whose type the copy can't be
 
 It also warns TS9602 when the instance itself is only a declaration (from a
 package's `.d.ts`; see [Which instances are recognized](#which-instances-are-recognized)),
-unless the call makes an instance itself (`eqSet(eqString)`).
+unless the call makes an instance itself (`eqSet(eqString)`) and isn't in a function.
 
 Result-returning functions get one extra trick: **return-type-driven
 specialization** rewrites `ok()`/`err()` constructors when a function returning

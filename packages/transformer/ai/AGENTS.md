@@ -60,8 +60,10 @@ a === b; // the same, in a file with `import "@typesugar/std/syntax/eq/ops";`
 
 - An instance is found when it is declared in the file or imported into it. There is no
   global registry.
-- `Set`, `Map` and `Record` fields need an instance of their own, as above: `eqSet`,
-  `eqMap`, `eqRecord`, and the same for `show` and `hash`. `Date` and arrays need none.
+- `Eq` needs an instance for a `Set`, `Map` or `Record` field, as above (`eqSet`, `eqMap`,
+  `eqRecord`), and `import { eqDate } from "@typesugar/std"` for a `Date`. Arrays need none.
+- `Ord`, `Show` and `Hash` derive only from fields such as `string`, `number` and `boolean`.
+  For a type with an object in it, write the instance by hand.
 - A tag such as `@derive` goes at the start of a comment line and takes only literals.
 
 ```ts

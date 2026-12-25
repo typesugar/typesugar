@@ -2,9 +2,10 @@
  * What the macros changed in a file, statement by statement, for `typesugar expand`.
  *
  * The expanded text comes from TypeScript's printer, which re-indents and
- * re-wraps every line, so the two texts can't be compared line by line. Their
- * statements are compared by their tokens instead, which layout and comments
- * don't touch.
+ * re-wraps every line and rewrites some of the code (`x => x` in parentheses,
+ * `1_000` as `1000`), so the two texts can't be compared as they are. Each
+ * statement is printed the same way on both sides, and compared by its tokens,
+ * which layout and comments don't touch.
  */
 
 import * as ts from "typescript";
@@ -27,8 +28,18 @@ interface View {
   readonly changes: readonly Change[];
 }
 
-/** The tokens of `node`, without what the printer adds and drops: `;` and trailing commas. */
-function tokensOf(node: ts.Node, sf: ts.SourceFile): string {
+const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
+
+const print = (statement: ts.Statement, sf: ts.SourceFile): string =>
+  printer.printNode(ts.EmitHint.Unspecified, statement, sf);
+
+const parse = (text: string, fileName: string): ts.SourceFile =>
+  ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true);
+
+/** The tokens of a statement, printed, without what only a layout adds: `;` and trailing commas. */
+function tokensOf(statement: ts.Statement, sf: ts.SourceFile): string {
+  const node = parse(print(statement, sf), sf.fileName);
+  sf = node;
   const out: string[] = [];
   const visit = (n: ts.Node): void => {
     if (ts.isJSDoc(n)) return;
@@ -39,7 +50,7 @@ function tokensOf(node: ts.Node, sf: ts.SourceFile): string {
     if (children.length > 0) return children.forEach(visit);
     const text = ts.isStringLiteral(n) ? JSON.stringify(n.text) : n.getText(sf);
     if (text === "") return;
-    if (/^[)\]}]$/.test(text) && out[out.length - 1] === ",") out.pop();
+    if (/^[)\]}>]$/.test(text) && out[out.length - 1] === ",") out.pop();
     out.push(text);
   };
   visit(node);
@@ -47,10 +58,8 @@ function tokensOf(node: ts.Node, sf: ts.SourceFile): string {
 }
 
 function viewOf({ original, code }: Expanded, fileName: string): View {
-  const parse = (text: string): ts.SourceFile =>
-    ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, /*setParentNodes*/ true);
-  const source = parse(original);
-  const expanded = parse(code);
+  const source = parse(original, fileName);
+  const expanded = parse(code, fileName);
   const keys = (sf: ts.SourceFile): string[] => sf.statements.map((s) => tokensOf(s, sf));
 
   const changes: Change[] = [];
@@ -109,8 +118,14 @@ function linesOf(sf: ts.SourceFile, statements: readonly ts.Statement[]): string
  * that says which source lines it is for. Statements left as written are
  * counted, not printed, and an import that only lost names (a macro's own) is
  * not shown.
+ *
+ * @param failed - The expansion reported errors, so "nothing changed" may be their doing
  */
-export function formatChangedStatements(result: Expanded, fileName: string): string {
+export function formatChangedStatements(
+  result: Expanded,
+  fileName: string,
+  failed: boolean = false
+): string {
   const { source, expanded, changes } = viewOf(result, fileName);
   const imported = new Set(source.statements.filter(ts.isImportDeclaration).flatMap(bindingsOf));
   const parts: string[] = [];
@@ -131,7 +146,11 @@ export function formatChangedStatements(result: Expanded, fileName: string): str
           : "added at the start";
     parts.push([`// ${where}`, ...made.map((s) => s.getText(expanded))].join("\n"));
   }
-  if (parts.length === 0) return "// The macros changed nothing in this file.";
+  if (parts.length === 0) {
+    return failed
+      ? "// Nothing changed: see the errors above."
+      : "// The macros changed nothing in this file.";
+  }
   return `${parts.join("\n\n")}\n\n// The rest is as written. For the whole file: --full`;
 }
 
@@ -150,13 +169,12 @@ export function formatExpansions(
 ): string {
   const { source, expanded, changes } = viewOf(result, fileName);
   if (changes.length === 0) return "No changes.";
-  const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed, removeComments: true });
-  const print = (statements: readonly ts.Statement[], sf: ts.SourceFile): string[] =>
-    statements.flatMap((s) => printer.printNode(ts.EmitHint.Unspecified, s, sf).split("\n"));
+  const linesFor = (statements: readonly ts.Statement[], sf: ts.SourceFile): string[] =>
+    statements.flatMap((s) => print(s, sf).split("\n"));
 
   return changes
     .map(({ from, to, after }) => {
-      const lines = diffLines(print(from, source), print(to, expanded));
+      const lines = diffLines(linesFor(from, source), linesFor(to, expanded));
       const where =
         from.length > 0
           ? linesOf(source, from)
