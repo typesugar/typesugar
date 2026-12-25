@@ -273,18 +273,28 @@ class TagReader {
     if (type.symbol && (type.symbol === symbol || this.resultOf(type.symbol) === symbol)) {
       const own = (type as Partial<ts.TypeReference>).target?.typeParameters ?? [];
       const args = argumentsOf(checker, type);
-      const areDefaults = own.slice(given.length).map((p, i) => {
-        const decl = p.symbol.declarations?.find(ts.isTypeParameterDeclaration);
-        const missing = args[given.length + i];
-        return !!decl?.default && checker.getTypeFromTypeNode(decl.default) === missing;
-      });
-      return all([fit(args), ...areDefaults]);
+      const areLeftOut = own
+        .slice(given.length)
+        .map((p, i) => this.canLeaveOut(p, args[given.length + i]));
+      return all([fit(args), ...areLeftOut]);
     }
     if (given.length === 0 && symbol.flags & ts.SymbolFlags.Type) {
       if (isSameLiteral(checker.getDeclaredTypeOfSymbol(symbol), type)) return true;
     }
     const alias = symbol.declarations.find(ts.isTypeAliasDeclaration);
     return alias ? this.names(alias.type, type, this.inAlias(alias, node, scope)) : false;
+  }
+
+  /**
+   * What a tag says by leaving out an argument: the default, or, without one,
+   * any type. So `FlatMap<Box>` names `FlatMap<Box<unknown>>`, and `Eq<Box>`
+   * doesn't name `Eq<Box<number>>`, which can't compare every `Box`.
+   */
+  private canLeaveOut(parameter: ts.TypeParameter, type: ts.Type): boolean {
+    const decl = parameter.symbol.declarations?.find(ts.isTypeParameterDeclaration);
+    const said = decl?.default ?? decl?.constraint;
+    if (said && this.checker.getTypeFromTypeNode(said) === type) return true;
+    return !decl?.default && (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) !== 0;
   }
 
   /**

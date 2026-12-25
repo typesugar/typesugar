@@ -109,12 +109,13 @@ Calling `eqSet(eqString)` by hand still works. A function has to have its return
 
 The **long tag**, `/** @impl Eq<Point> */`, stays valid. Docs use it only where the bare one can't say it: for a constant without an annotation, or a type constructor (`@impl Functor<Option>`). It has to agree with the checker's type of what is beside it: the annotation, or the value if there is none. Names are compared by what they declare, and aliases are followed. Only where that type isn't a typeclass applied to something does the tag decide alone. A tag with syntax that the check can't follow, such as a conditional type, is never refused, because a false TS9012 would stop a build that works:
 
-| Tag               | Beside it                                                                                  |                                                                                                   |
-| ----------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `Eq<A>`           | `Eq<B>`, an alias of it (`type ItemEq = Eq<B>`), or no annotation and a value of that type | TS9012                                                                                            |
-| `Functor<Option>` | `Functor<OptionF>`                                                                         | Agree. TypeScript can't write `Functor<Option>`, and `OptionF` declares its `_` as an `Option<…>` |
-| `Monad<OptionF>`  | `OptionMonad`, a type of its own, or an object literal without an annotation               | Nothing to compare, so the tag decides. 34 of our 70 long tags are like this, most of them in fp  |
-| `FlatMap<Task>`   | `FlatMap<_TaskTag>`, where `_TaskTag` is `{ _tag: "Task" }`                                | TS9012: only a text links the two. Write one of them                                              |
+| Tag               | Beside it                                                                                  |                                                                                                                                      |
+| ----------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `Eq<A>`           | `Eq<B>`, an alias of it (`type ItemEq = Eq<B>`), or no annotation and a value of that type | TS9012                                                                                                                               |
+| `Functor<Option>` | `Functor<OptionF>`                                                                         | Agree. TypeScript can't write `Functor<Option>`, and `OptionF` declares its `_` as an `Option<…>`                                    |
+| `FlatMap<Box>`    | `FlatMap<Box<unknown>>`                                                                    | Agree. An argument that the tag leaves out is its default or, without one, any type. So `Eq<Box>` beside `Eq<Box<number>>` is TS9012 |
+| `Monad<OptionF>`  | `OptionMonad`, a type of its own, or an object literal without an annotation               | Nothing to compare, so the tag decides. 34 of our 70 long tags are like this, most of them in fp                                     |
+| `FlatMap<Task>`   | `FlatMap<_TaskTag>`, where `_TaskTag` is `{ _tag: "Task" }`                                | TS9012: only a text links the two. Write one of them                                                                                 |
 
 Only two tags of ours have the last form, both in `effect`. They get the type function that the package already has: `/** @impl FlatMap<EffectF> */ … : FlatMap<EffectF>`. So type constructors need no rule of their own.
 

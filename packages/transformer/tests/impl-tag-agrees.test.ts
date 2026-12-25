@@ -24,6 +24,7 @@ enum One { Only }
 interface Functor<F> { readonly map: (fa: unknown, f: unknown) => F | undefined }
 interface TypeFunction { readonly __kind__: unknown; readonly _: unknown }
 class Real<T> { value!: T }
+class Row<T extends object> { row!: T }
 interface RealF extends TypeFunction { readonly _: Real<this["__kind__"]> }
 interface RowF extends TypeFunction { readonly _: this["__kind__"][] }
 interface MaybeF extends TypeFunction { readonly _: Maybe<this["__kind__"]> }
@@ -77,6 +78,10 @@ describe("a long tag and the type beside it", () => {
     ["Functor<Array>", "Functor<RowF>"],
     ["Functor<Maybe>", "Functor<MaybeF>"],
     ["Functor<Either<string>>", "Functor<EitherF<string>>"],
+    // An argument that the tag leaves out, and that has no default, is any type.
+    ["Functor<Real>", "Functor<Real<unknown>>"],
+    ["Functor<Real>", "Functor<Real<any>>"],
+    ["Functor<Row>", "Functor<Row<object>>"],
     // TypeScript reports the missing type.
     ["Eq<Undeclared>", "Eq<Undeclared>"],
     // Nothing to compare: the tag decides.
@@ -103,6 +108,9 @@ describe("a long tag and the type beside it", () => {
     ["Eq<P>", "POther"],
     ["Eq<Mistyped>", "Eq<P>"],
     ["Functor<Real>", "Functor<OtherF>"],
+    ["Functor<Real>", "Functor<Real<string>>"],
+    ["Eq<Real>", "Eq<Real<string>>"],
+    ["Eq<Box<number>>", "Eq<Box<number, unknown>>"],
     // Only a text, "Real", links the two.
     ["Functor<Real>", "Functor<RealTag>"],
   ])("differ: @impl %s beside %s", (tag, type) => {
