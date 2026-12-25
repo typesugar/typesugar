@@ -115,15 +115,16 @@ export function checkRedeclaresNoParameter(
   onDiagnostic: ContractBlockDiagnostic
 ): void {
   const checker = program.getTypeChecker();
+  // A type can have the parameter's name as well, and is then part of the same symbol.
+  const isVariable = (d: ts.Declaration): boolean =>
+    ts.isVariableDeclaration(ts.isBindingElement(d) ? ts.walkUpBindingElementsAndPatterns(d) : d);
   const visit = (name: ts.BindingName): void => {
     if (!ts.isIdentifier(name)) {
       for (const e of name.elements) if (ts.isBindingElement(e)) visit(e.name);
       return;
     }
     if (isSyntheticNode(name)) return;
-    const again = checker
-      .getSymbolAtLocation(name)
-      ?.declarations?.find((d) => !ts.findAncestor(d, ts.isParameter));
+    const again = checker.getSymbolAtLocation(name)?.declarations?.find(isVariable);
     if (!again) return;
     onDiagnostic(
       again,
