@@ -12,7 +12,7 @@ export const later = seq: {
   n << Promise.resolve(3);
 } yield: Box(n);
 export const laterBox: Promise<Box<number>> = later;
-export const /*!TS2322@expanded*/laterText: Promise<Box<string>> = later;
+export const /*!TS2322*/laterText: Promise<Box<string>> = later;
 
 export const duration = (job: Job) =>
   match(job)

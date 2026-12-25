@@ -10,6 +10,7 @@ import {
   createComprehensionBlockRule,
   createJSDocDeriveImportRule,
   createExtensionImportRule,
+  createDerivedDeclarationReferenceRule,
 } from "./diagnostic-suppression-rules.js";
 import { registerTypeclassMacros } from "./typeclass.js";
 import {
@@ -17,6 +18,7 @@ import {
   globalResolutionScope,
   defineLabeledBlockMacro,
   defineAttributeMacro,
+  type DiagnosticSuppressionRule,
 } from "@typesugar/core";
 
 // PEP-066 §6: a label means a macro only through the file's imports, resolved
@@ -543,6 +545,299 @@ export const bad2 = U("x");
       "TS2322: export const bad1: UserId = 42;",
       'TS2345: export const bad2 = U("x");',
     ]);
+  });
+});
+
+describe("a bound name that TypeScript has more to say about than TS2304", () => {
+  // "Cannot find name" has a form for each thing the name resembles: `progress`
+  // is TS2552 ("Did you mean 'onprogress'?") with the DOM's types, `module` and
+  // `test` are TS2591 and TS2593 without Node's and a test runner's. Only the
+  // plain form was known, so `.case({ progress })` failed the check.
+  it("covers every form this TypeScript has, but the one about `await`", () => {
+    const messages = (ts as unknown as { Diagnostics: Record<string, ts.DiagnosticMessage> })
+      .Diagnostics;
+    const forms = Object.values(messages)
+      .filter((m) => m.message.startsWith("Cannot find name '{0}'"))
+      .map((m) => m.code)
+      .filter((code) => code !== 2311);
+    expect(forms.length).toBeGreaterThan(10);
+    for (const rule of [
+      createMacroCallChainRule(),
+      createMatchSwitchRule(),
+      createContractBlockRule(),
+      createComprehensionBlockRule(),
+      createDerivedDeclarationReferenceRule(),
+    ]) {
+      expect(rule.errorCodes, rule.name).toEqual(expect.arrayContaining(forms));
+    }
+  });
+
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const std = path.resolve(here, "../../std/src");
+
+  /**
+   * The errors of `code`, written next to `std/src/index.ts`, whose message has
+   * `about` in it: their codes, and the text of those `rule` lets through.
+   */
+  function check(rule: DiagnosticSuppressionRule, code: string, about = /find name/) {
+    const fileName = path.join(std, "__resembling_name_probe__.ts");
+    const options: ts.CompilerOptions = {
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      target: ts.ScriptTarget.ES2022,
+      module: ts.ModuleKind.ESNext,
+      moduleResolution: ts.ModuleResolutionKind.Bundler,
+      types: [],
+    };
+    const host = ts.createCompilerHost(options);
+    const orig = { getSourceFile: host.getSourceFile, fileExists: host.fileExists };
+    host.getSourceFile = (fn, lv, ...rest) =>
+      fn === fileName
+        ? ts.createSourceFile(fn, code, lv, true)
+        : orig.getSourceFile.call(host, fn, lv, ...rest);
+    host.fileExists = (fn) => fn === fileName || orig.fileExists.call(host, fn);
+    const program = ts.createProgram([fileName], options, host);
+    const sf = program.getSourceFile(fileName)!;
+    const diags = program
+      .getSemanticDiagnostics(sf)
+      .filter((d) => about.test(ts.flattenDiagnosticMessageText(d.messageText, "\n")));
+    return {
+      codes: [...new Set(diags.map((d) => d.code))].sort((a, b) => a - b),
+      reported: diags
+        .filter((d) => !rule.shouldSuppress(d, program.getTypeChecker(), sf, { program }))
+        .map((d) => code.slice(d.start!, d.start! + d.length!)),
+    };
+  }
+
+  const JOB = `type Job = { kind: "run"; progress: number; module: string; test: string } | { kind: "idle" };
+`;
+
+  it("suppresses them for the names an arm of match() binds, and no others", () => {
+    expect(
+      check(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+${JOB}export const f = (job: Job) =>
+  match(job)
+    .case({ kind: "run", progress, module, test })
+    .then(\`\${progress} \${module} \${test}\`)
+    .case({ kind: "idle" })
+    .then(\`\${progress} \${module} \${test}\`);
+`
+      )
+    ).toEqual({ codes: [2552, 2591, 2593], reported: ["progress", "module", "test"] });
+  });
+
+  it("suppresses them for the names a case of a match: switch binds, and no others", () => {
+    expect(
+      check(
+        createMatchSwitchRule(),
+        `import "./syntax/match.js";
+${JOB}export function f(job: Job): string {
+  match: switch (job) {
+    case { kind: "run", progress, module, test }:
+      return \`\${progress} \${module} \${test}\`;
+    case { kind: "idle" }:
+      return \`\${progress} \${module} \${test}\`;
+  }
+}
+`
+      )
+    ).toEqual({ codes: [2552, 2591, 2593], reported: ["progress", "module", "test"] });
+  });
+
+  it("suppresses them for the names a comprehension binds, and no others", () => {
+    expect(
+      check(
+        createComprehensionBlockRule(),
+        `import "./syntax/do.js";
+declare function load(): Promise<string>;
+export function f() {
+  let: {
+    progress << load();
+    module << load();
+    test << load();
+  }
+  yield: progress + module + test;
+}
+export const g = () => progress + module + test;
+`
+      )
+    ).toEqual({ codes: [2552, 2591, 2593], reported: ["progress", "module", "test"] });
+  });
+
+  it("suppresses them for a pattern's wildcard `_`, and nowhere else", () => {
+    expect(
+      check(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+export const f = (x: [string, number]) => match(x).case([_, n]).then(n).else(0);
+export const g = (n: number) => match(n).case(0).then(_).case(_).then(1);
+`
+      )
+    ).toEqual({ codes: [2304], reported: ["_"] });
+    expect(
+      check(
+        createMatchSwitchRule(),
+        `import "./syntax/match.js";
+${JOB}export function f(job: Job): unknown {
+  match: switch (job) {
+    case { kind: "run", progress: _ }:
+      return _;
+    case _ && job.kind === "idle":
+      return 0;
+  }
+}
+`
+      )
+    ).toEqual({ codes: [2304], reported: ["_"] });
+  });
+
+  it("takes `_` in a shorthand property for a name, which it binds", () => {
+    expect(
+      check(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+export const f = (x: { _: number }) => match(x).case({ _ }).then(_).else(0);
+export const g = _;
+`,
+        /find name|No value exists/
+      )
+    ).toEqual({ codes: [2304, 18004], reported: ["_"] });
+  });
+
+  it("suppresses what is said of a name that is a type, and nowhere else", () => {
+    const types = `import type { Destructure } from "./typeclasses/destructure.js";
+type Job = { number: number; string: string; Destructure: string };
+`;
+    const code = (rule: DiagnosticSuppressionRule, body: string) =>
+      check(rule, types + body, /only refers to a type|import type|No value exists/);
+    expect(
+      code(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+export const f = (j: Job) => match(j).case({ number, string, Destructure }).then([number, string, Destructure]).else([]);
+export const g = () => [number, string];
+`
+      )
+    ).toMatchObject({ reported: ["number", "string"] });
+    expect(
+      code(
+        createMatchSwitchRule(),
+        `import "./syntax/match.js";
+export function f(j: Job): unknown {
+  match: switch (j) {
+    case { number, string, Destructure }:
+      return [number, string, Destructure];
+  }
+}
+export const g = () => [number, string];
+`
+      )
+    ).toMatchObject({ reported: ["number", "string"] });
+  });
+
+  const IMPLICIT = /implicitly has/;
+
+  it("suppresses an untyped callback parameter that gets its type from a bound name, and no other", () => {
+    expect(
+      check(
+        createComprehensionBlockRule(),
+        `import { match } from "./macros/match-runtime.js";
+import "./syntax/match.js";
+type Block = { kind: "table"; rows: string[][] } | { kind: "text"; text: string };
+declare function call(f: unknown): string[];
+export const f = (b: Block) =>
+  match(b)
+    .case({ kind: "table", rows })
+    .then(rows.map((fluent) => fluent.map((inner) => inner)))
+    .case({ kind: "text", text })
+    .then(call((passed) => text));
+export const g = (b: Block) => match(b).case({ kind: "table" }).as(all).then(all.rows.map((whole) => whole)).else([]);
+export function h(b: Block): unknown {
+  match: switch (b) {
+    case { kind: "table", rows }:
+      return rows.map((inSwitch) => inSwitch);
+    case { kind: "text" }:
+      return call((other) => other);
+  }
+}
+export function i(b: Block) {
+  const found = match(b).case({ kind: "table", rows }).then(rows).else([]);
+  return found.map((ofValue) => ofValue);
+}
+declare const loose: any;
+export const j = (b: Block) =>
+  match(b)
+    .case({ kind: "table", rows })
+    .then(call(loose.each((rows) => rows.map((shadowed) => shadowed))))
+    .else([]);
+`,
+        IMPLICIT
+      )
+    ).toEqual({ codes: [7006], reported: ["passed", "other", "rows", "shadowed"] });
+  });
+
+  it("suppresses 'referenced in its own initializer' for a declaration that has a bound name", () => {
+    expect(
+      check(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+type Block = { kind: "table"; rows: string[][] } | { kind: "code"; run: () => string };
+export function f(b: Block) {
+  const rows = match(b).case({ kind: "table", rows }).then(rows).else([]);
+  return rows.length;
+}
+export function run(b: Block) {
+  return match(b).case({ kind: "code", run }).then(run()).else("");
+}
+export const circular = [circular];
+`,
+        IMPLICIT
+      )
+    ).toEqual({ codes: [7022, 7023], reported: ["circular"] });
+  });
+
+  it("suppresses it for every way the cycle can go through a bound name", () => {
+    expect(
+      check(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+import "./syntax/match.js";
+type Block = { kind: "table"; rows: string[][] } | { kind: "text"; text: string };
+export function pattern(b: Block) {
+  const { rows } = match(b).case({ kind: "table", rows }).then({ rows }).else({ rows: [] });
+  return rows;
+}
+export function loop(b: Block) {
+  for (const rows of match(b).case({ kind: "table", rows }).then(rows).else([])) console.log(rows);
+}
+export function called(b: Block) {
+  const describe = (block: Block) => match(block).case({ kind: "text", text }).then(text).else("");
+  const text = describe(b);
+  return text;
+}
+export function inSwitch(b: Block) {
+  const text = (() => {
+    match: switch (b) {
+      case { kind: "text", text }:
+        return text;
+      default:
+        return "";
+    }
+  })();
+  return text;
+}
+export function real() {
+  const one = () => two();
+  const two = () => one();
+  return one;
+}
+`,
+        IMPLICIT
+      ).reported
+    ).toEqual(["one", "two"]);
   });
 });
 
