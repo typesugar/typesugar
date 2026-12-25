@@ -406,12 +406,11 @@ error TS9001: No instance found for `Eq<Item>`
   = help: Add /** @impl */ above it
 ```
 
-| In scope for that type                               | The message                                                        | `typesugar fix`              |
-| ---------------------------------------------------- | ------------------------------------------------------------------ | ---------------------------- |
-| One value without a tag                              | As above                                                           | Adds the bare tag            |
-| Two or more                                          | Names them all: "Tag the one to use"                               | None: the author chooses     |
-| A tag that is one slip from `@impl`: `@imp`, `@Impl` | "The tag on eqTags says @imp"                                      | Corrects it                  |
-| A value from an installed package                    | "Declare it here: `/** @impl */ const itemEq: Eq<Item> = eqItem;`" | None: packages aren't edited |
+| In scope for that type            | The message                                                        | `typesugar fix`              |
+| --------------------------------- | ------------------------------------------------------------------ | ---------------------------- |
+| One value without a tag           | As above                                                           | Adds the bare tag            |
+| Two or more                       | Names them all: "Tag the one to use"                               | None: the author chooses     |
+| A value from an installed package | "Declare it here: `/** @impl */ const itemEq: Eq<Item> = eqItem;`" | None: packages aren't edited |
 
 **A library built with 0.5.0 or earlier** has such values in its `.d.ts`: constants that its author annotated and didn't tag, and every `derived<…>()`. The line in the last row makes one the default for a file. To share it, export that constant from a module of the project and import it by name. What the library itself does isn't affected, because it is already compiled. Its next build has the tags of its `derived` constants, and its author adds the others.
 
@@ -601,7 +600,7 @@ Wave 2's instances for containers:
 
 - **An instance is chosen that the reader didn't expect.** TS9053 reports the case that nobody asked for. `typesugar expand` and the variable's name show the rest.
 - **`Eq` on large containers is slow if keys aren't found by `has()`.** A derive hides that. The guide points to the `Hash`-based sets in `collections`.
-- **A forgotten tag can be silent.** Someone writes `const caseless: Eq<string>` without it, and a derive uses std's `eqString`. TS9054 only catches this in the release that brings the rule. After that it is what "no tag, no automatic use" means, and `typesugar expand` shows which instance was used. A misspelt tag is the same: a message names it only where nothing else is found.
+- **A forgotten tag can be silent.** Someone writes `const caseless: Eq<string>` without it, and a derive uses std's `eqString`. TS9054 only catches this in the release that brings the rule. After that it is what "no tag, no automatic use" means, and `typesugar expand` shows which instance was used. A misspelt tag is no tag, so it is the same.
 - **A wrong long tag beside a type such as `OptionMonad`, or an object literal without an annotation, registers a wrong instance, with no message.** There is nothing to compare it with. 0.5.0 has the same gap.
 - **`Eq` and `Hash` can disagree.** TS9109 sees a derived pair. It doesn't see a hand-written `Eq<Money>` beside a derived `Hash<Money>`. The guide says to write both.
 - **The prototype isn't the engine.** It finds, matches and chooses, for fields too, on TypeScript 5.9's checker. The output was written by hand and run. `watch`, a built `.d.ts` and the TypeScript 7 layer weren't tried.
