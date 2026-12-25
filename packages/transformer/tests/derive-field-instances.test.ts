@@ -190,7 +190,7 @@ export const shapes = [
     expect(exports.shapes).toEqual([0, 1, -1]);
   });
 
-  it("Hash and Show, also for an array or a brand that they refuse without one", () => {
+  it("Hash and Show, also for an array or a tuple that they refuse without one", () => {
     const { exports } = runs(
       main(`import type { Hash, Show } from "@typesugar/std";
 ${CENTS}
@@ -211,6 +211,34 @@ export const shown = summon<Show<S>>().show({ price: 150 as Cents, all: [1 as Ce
     expect(exports.same).toEqual([true, false, true]);
     expect(exports.shown).toBe(
       `S(price = $1.5, all = [$0.01], more = undefined, pair = [$0.02, "s"], n = 3)`
+    );
+  });
+
+  it("Ord, Hash and Show use std's for a literal, a brand or an enum, which they refused", () => {
+    const { exports } = runs(
+      main(`import type { Hash, Ord, Show } from "@typesugar/std";
+type Sku = string & { readonly __brand: "Sku" };
+type Names = string[];
+enum Color { Red, Green }
+/** @derive(Ord) */ interface O { size: "l" | "s" | null; sku: Sku; color: Color; sizes: (1 | 2)[] }
+/** @derive(Hash) */ interface H { size: "l" | "s"; sku?: Sku; color: Color }
+/** @derive(Show) */ interface S { size: "l" | "s"; sku: Sku | null; color: Color; sizes: ("l" | "s")[]; names: Names }
+/** @derive(Hash) */ type U = { kind: "a"; size: "l" | "s" } | { kind: "b"; color: Color };
+const o: O = { size: "s", sku: "x" as Sku, color: Color.Red, sizes: [1] };
+const cmp = (other: Partial<O>) => summon<Ord<O>>().compare(o, { ...o, ...other });
+export const order = [cmp({}), cmp({ size: "l" }), cmp({ size: null }), cmp({ sku: "y" as Sku }), cmp({ color: Color.Green }), cmp({ sizes: [2] })];
+const h = (v: H) => summon<Hash<H>>().hash(v);
+const hu = (v: U) => summon<Hash<U>>().hash(v);
+export const same = [
+  h({ size: "l", color: 0 }) === h({ size: "l", color: 0 }), h({ size: "l", color: 0 }) === h({ size: "s", color: 0 }),
+  h({ size: "l", color: 0 }) === h({ size: "l", color: 1 }), hu({ kind: "a", size: "l" }) === hu({ kind: "a", size: "s" }),
+];
+export const shown = summon<Show<S>>().show({ size: "s", sku: null, color: Color.Green, sizes: ["l"], names: ["n"] });`)
+    );
+    expect(exports.order).toEqual([0, 1, 1, -1, -1, -1]);
+    expect(exports.same).toEqual([true, false, false, false]);
+    expect(exports.shown).toBe(
+      `S(size = "s", sku = null, color = 1, sizes = ["l"], names = ["n"])`
     );
   });
 
@@ -308,6 +336,44 @@ export const errors = [errorOf({ ...written, price: undefined }), errorOf({ ...w
       "not cents: 1",
       "Field all must be an array",
     ]);
+  });
+
+  // Wave 2 of PEP-073 looks up both. Until then `all` and `m` are in one format.
+  it("Json and Debug not yet for a type of the project, nor for the elements of an array of it", () => {
+    const { exports } = runs(
+      main(`import type { Debug, Json } from "@typesugar/std";
+interface Money { cents: number }
+/** @impl */ const jsonMoney: Json<Money> = { toJson: (a) => "$" + a.cents, fromJson: () => ({ cents: 0 }) };
+/** @impl */ const debugMoney: Debug<Money> = { debug: (a) => "$" + a.cents };
+/** @derive(Json, Debug) */ interface T { all: Money[]; m: Money }
+const t: T = { all: [{ cents: 1 }], m: { cents: 2 } };
+export const json = summon<Json<T>>().toJson(t);
+export const read = summon<Json<T>>().fromJson({ all: [{ cents: 1 }], m: { cents: 2 } });
+export const text = summon<Debug<T>>().debug(t);`)
+    );
+    expect(exports.json).toEqual({ all: [{ cents: 1 }], m: { cents: 2 } });
+    expect(exports.read).toEqual({ all: [{ cents: 1 }], m: { cents: 2 } });
+    expect(exports.text).toBe(`T { all: [{"cents":1}], m: {"cents":2} }`);
+  });
+
+  it("Json and Debug for an array of such a type, as the field is an array", () => {
+    const { exports } = runs(
+      main(`import type { Debug, Json } from "@typesugar/std";
+interface Money { cents: number }
+/** @impl */ const jsonAll: Json<Money[]> = {
+  toJson: (a) => a.map((m) => m.cents),
+  fromJson: (json) => (json as number[]).map((cents) => ({ cents })),
+};
+/** @impl */ const debugAll: Debug<Money[]> = { debug: (a) => a.length + " coins" };
+/** @derive(Json, Debug) */ interface T { all: Money[]; m: Money }
+export const t: T = { all: [{ cents: 1 }], m: { cents: 2 } };
+export const json = summon<Json<T>>().toJson(t);
+export const read = summon<Json<T>>().fromJson(json);
+export const text = summon<Debug<T>>().debug(t);`)
+    );
+    expect(exports.json).toEqual({ all: [1], m: { cents: 2 } });
+    expect(exports.read).toEqual(exports.t);
+    expect(exports.text).toBe(`T { all: 1 coins, m: {"cents":2} }`);
   });
 
   it("Default, Semigroup, Monoid and TypeGuard", () => {

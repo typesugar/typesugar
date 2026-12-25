@@ -105,6 +105,8 @@ import {
   settleTie,
   UndecidableField,
   usesOwn,
+  noteFirstDerived,
+  primitiveKindOf,
   withFieldUses,
   type AmbiguousField,
   type FieldUse,
@@ -297,9 +299,8 @@ export interface GenericDerivation {
   probeField?(ctx: MacroContext, fieldType: ts.Type): boolean;
 
   /**
-   * As `probeField`, for a field that has an instance of its own somewhere in
-   * it ({@link usesOwn}): for a strategy that builds other fields by the text of
-   * their type alone. @internal
+   * As `probeField`, for a strategy that looks up instances only for primitives,
+   * arrays and tuples: a field of any other type is refused by its text. @internal
    */
   probeOwnField?(ctx: MacroContext, fieldType: ts.Type): boolean;
 
@@ -983,12 +984,8 @@ function deriveViaGeneric(
       if (ref) via = ` (instance ${ref})`;
     }
     if (!hasInstance && fieldTsType && strategy.probeOwnField) {
-      hasInstance = inField(
-        fieldName,
-        () =>
-          usesOwn(ctx, fieldTypeclassRef(tc), fieldTsType) &&
-          strategy.probeOwnField!(ctx, fieldTsType)
-      );
+      hasInstance = inField(fieldName, () => strategy.probeOwnField!(ctx, fieldTsType));
+      if (hasInstance) noteFirstDerived();
     }
     genericMetaAttempt.children!.push({
       step: "field-check",
@@ -2602,9 +2599,9 @@ registerBuiltinDerivation("Ord", {
       }
       refuseUnwrittenOrder(ctx, vt);
       const fields = variantFields(ctx, vt, disc);
-      const unordered = fields.find(
-        (f) => !isOrderedPrimitive(splitNullable(ctx, f.type).base) && !hasOwnOrd(ctx, f)
-      );
+      const others = fields.filter((f) => !isOrderedPrimitive(splitNullable(ctx, f.type).base));
+      if (others.length > 0) noteFirstDerived();
+      const unordered = others.find((f) => !hasOwnOrd(ctx, f));
       if (unordered) {
         throw new DerivationRefused(
           `Ord can't order the values of field '${unordered.name}' of ${v.typeName}, whose type ` +
@@ -2687,6 +2684,9 @@ registerBuiltinDerivation("Hash", {
           hashExprOf(ctx, f.type, accessField("(a as any)", f), { optional })
         );
         if (!e) return null;
+        if (!primitiveHashExpr(ctx.typeChecker.typeToString(f.type), "a", false)) {
+          noteFirstDerived();
+        }
         steps.push(`h = ((h << 5) + h) ^ (${e})`);
       }
       cases.push(
@@ -4674,7 +4674,7 @@ function ordersInPlace(ctx: MacroContext, t: ts.Type): boolean {
 function isOrdered(ctx: MacroContext, t: ts.Type): boolean {
   if (ownInstance(ctx, fieldTypeclassRef(STD_ORD), t, { probe: true })) return true;
   const element = arrayElementType(ctx, splitNullable(ctx, t).base);
-  return element ? isOrdered(ctx, element) : ORDERED_TEXTS(ctx.typeChecker.typeToString(t));
+  return element ? isOrdered(ctx, element) : ordersInPlace(ctx, t);
 }
 
 function hasOwnOrd(ctx: MacroContext, { name, type, optional }: DataProperty): boolean {
@@ -4848,9 +4848,33 @@ function showExprOf(
     call: (ref, x) => `${ref}.show(${x})`,
     nothing: (x) => `String(${x})`,
     list: (x, each) => `"[" + ${x}.map(${each}).join(", ") + "]"`,
-    inPlace: (u, x) => showFieldExpr(u === t ? text : ctx.typeChecker.typeToString(u), x),
+    inPlace: (u, x) =>
+      showFieldExpr(u === t ? text : ctx.typeChecker.typeToString(u), x) ?? showPlain(ctx, u, x),
   };
   return ownExpr(ctx, form, t, x, options);
+}
+
+/**
+ * {@link showFieldExpr} for a type whose text doesn't say that it is a string or
+ * a number, or an array of them: a literal, a brand, an enum, an alias. std's
+ * `Show<string>` serves those too.
+ */
+function showPlain(ctx: MacroContext, t: ts.Type, x: string): string | null {
+  const { base, nullable } = splitNullable(ctx, t);
+  const element = ctx.typeChecker.isArrayType(base) ? arrayElementType(ctx, base) : undefined;
+  let shown: string | null;
+  if (element) {
+    const e = `__e${deriveState.lambdaDepth++}`;
+    const each = showPlain(ctx, element, e);
+    deriveState.lambdaDepth--;
+    shown = each && `"[" + ${x}.map((${e}) => ${each}).join(", ") + "]"`;
+  } else {
+    const fn = primitiveShowExpr(primitiveKindOf(base));
+    shown = fn && `${fn}(${x})`;
+  }
+  // The cache's key has the field's text, which doesn't say this.
+  deriveState.structureDependence++;
+  return shown && nullable ? `(${x} == null ? String(${x}) : ${shown})` : shown;
 }
 
 // ============================================================================
@@ -4885,12 +4909,20 @@ function hashExprOf(
     tc: STD_HASH,
     call: (ref, x) => `${ref}.hash(${x})`,
     nothing: () => "0",
-    inPlace: (u, x) =>
-      primitiveHashExpr(
-        u === t ? text : ctx.typeChecker.typeToString(u),
-        x,
-        nullsHidden(ctx) || options.optional === true
-      ),
+    inPlace: (u, x) => {
+      const maybeNull = nullsHidden(ctx) || options.optional === true;
+      const written = u === t ? text : ctx.typeChecker.typeToString(u);
+      const hash = primitiveHashExpr(written, x, maybeNull);
+      if (hash) return hash;
+      // A literal, a brand or an enum: std's `Hash<string>` serves it too.
+      const { base, nullable } = splitNullable(ctx, u);
+      // The cache's key has the field's text, which doesn't say this.
+      deriveState.structureDependence++;
+      const kind = primitiveKindOf(base);
+      // `Array.from` doesn't see that a brand of `string` is iterable.
+      const inner = primitiveHashExpr(kind, kind === "string" ? `String(${x})` : x, false);
+      return inner && (maybeNull || nullable) ? `(${x} == null ? 0 : ${inner})` : inner;
+    },
   };
   return ownExpr(ctx, form, t, x, options);
 }

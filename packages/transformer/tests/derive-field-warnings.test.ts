@@ -1,0 +1,291 @@
+/**
+ * What a derive says of the instances its fields use (PEP-073 Wave 0): TS9052,
+ * TS9053, TS9054 and TS9109, with the text of each: the instances, the step
+ * that decided, and the way out.
+ */
+import { describe, it, expect } from "vitest";
+import { transformAll, type Files } from "./external-types-harness.js";
+
+/** The diagnostics of `main.ts`, without the `[TS…]` of hints that aren't about this. */
+function said(code: string, others: Files = {}): string[] {
+  const files = { ...others, "main.ts": `import { derive } from "typesugar";\n${code}` };
+  return transformAll(files).diagnostics["main.ts"];
+}
+
+const STD = `import type { Clone, Eq, Hash, Json } from "@typesugar/std";`;
+const EQ = "{ equals: () => true, notEquals: () => false }";
+const CASELESS = `const caseless: Eq<string> = ${EQ};`;
+
+describe("TS9054: a field now uses an instance that 0.5 ignored", () => {
+  it("names the fields and the instance, once for the type", () => {
+    expect(
+      said(`${STD}
+/** @impl */ ${CASELESS}
+/** @derive(Eq) */ interface One { name: string }
+/** @derive(Eq) */ interface All { name: string; tags: string[]; size: "s" | "m"; n: number }`)
+    ).toEqual([
+      `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
+  = help: To keep the new comparison, do nothing. This warning goes in a later release
+  = help: To go back to ===, remove the @impl tag from caseless`,
+      `warning: [TS9054] \`name\`, \`tags\` and \`size\` are now compared by caseless. typesugar 0.5 ignored it
+  = help: To keep the new comparison, do nothing. This warning goes in a later release
+  = help: To go back to ===, remove the @impl tag from caseless`,
+    ]);
+  });
+
+  it("names a second instance in a note", () => {
+    expect(
+      said(`${STD}
+/** @impl */ ${CASELESS}
+/** @impl */ const eqBag: Eq<number[]> = ${EQ};
+/** @derive(Eq) */ interface T { name: string; bag: number[] }`)
+    ).toEqual([
+      `warning: [TS9054] \`name\` is now compared by caseless. typesugar 0.5 ignored it
+  = note: \`bag\` is now compared by eqBag, which it ignored too
+  = help: To keep the new comparison, do nothing. This warning goes in a later release
+  = help: To go back to ===, remove the @impl tag from caseless
+  = help: To go back to comparing each element, remove the @impl tag from eqBag`,
+    ]);
+  });
+
+  it("says for Json what is at stake", () => {
+    expect(
+      said(`${STD}
+type Cents = number & { readonly __brand: "Cents" };
+/** @impl */ const jsonCents: Json<Cents> = { toJson: String, fromJson: (j) => Number(j) as Cents };
+/** @derive(Json) */ interface Item { price: Cents }`)
+    ).toEqual([
+      `warning: [TS9054] \`price\` is now written by jsonCents. typesugar 0.5 ignored it
+  = note: JSON stored by an earlier version may no longer be read back
+  = help: To keep the new form, do nothing. This warning goes in a later release
+  = help: To go back to the old form, remove the @impl tag from jsonCents`,
+    ]);
+  });
+
+  it("gives another way back where the tag is a package's", () => {
+    const library = {
+      "node_modules/old-library/index.d.ts": `import type { Eq } from "@typesugar/std";
+/** @impl */ export declare const looseEq: Eq<string>;`,
+      "node_modules/old-library/package.json": `{"name":"old-library","version":"1.0.0","types":"index.d.ts"}`,
+    };
+    expect(
+      said(
+        `${STD}
+import { looseEq } from "old-library";
+/** @derive(Eq) */ interface T { name: string }
+export { looseEq };`,
+        library
+      )
+    ).toEqual([
+      `warning: [TS9054] \`name\` is now compared by looseEq. typesugar 0.5 ignored it
+  = help: To keep the new comparison, do nothing. This warning goes in a later release
+  = help: To go back to ===, import { eqString } from "@typesugar/std" and declare: /** @impl */ const myEqString: Eq<string> = eqString;`,
+    ]);
+  });
+
+  it("says nothing for an untagged instance, std's own, or a constant that only names it", () => {
+    expect(
+      said(`${STD}
+import { eqNumber, eqString } from "@typesugar/std";
+const close: Eq<number> = ${EQ};
+/** @impl */ const eqText: Eq<string> = eqString;
+/** @derive(Eq, Hash) */ interface T { name: string; n: number }
+export { close, eqNumber };`)
+    ).toEqual([]);
+  });
+
+  it("says nothing for a type that 0.5 refused to derive", () => {
+    expect(
+      said(`${STD}
+import type { Ord, Show } from "@typesugar/std";
+/** @impl */ const ordAny: Ord<string> = { ...null! };
+/** @impl */ const showAny: Show<string> = { show: String };
+/** @impl */ const hashAny: Hash<string> = { hash: () => 1 };
+/** @derive(Ord) */ interface A { size: "s" | "m"; name: string }
+/** @derive(Show) */ interface B { pair: [string, number]; name: string }
+/** @derive(Hash) */ interface C { size: "s" | "m"; name: string }
+/** @derive(Hash) */ type D = { kind: "a"; size: "s" | "m" } | { kind: "b"; name: string };`)
+    ).toEqual([]);
+    expect(
+      said(`import type { Ord } from "@typesugar/std";
+/** @impl */ const ordAny: Ord<string> = { ...null! };
+/** @derive(Ord) */ type T = { kind: "a"; size: "s" | "m" } | { kind: "b"; n: number };`)
+    ).toHaveLength(1);
+  });
+
+  it("says nothing for an array whose elements 0.5 looked up", () => {
+    expect(
+      said(`${STD}
+interface Coin { cents: number }
+/** @impl */ const eqCoin: Eq<Coin> = ${EQ};
+/** @derive(Eq) */ interface Purse { coin: Coin; coins: Coin[] }`)
+    ).toEqual([]);
+  });
+});
+
+describe("TS9053: an instance that came with an import of something else", () => {
+  const BAG = {
+    "bag.ts": `import type { Eq } from "@typesugar/std";
+export const helper = 1;
+/** @impl */ export const eqPair: Eq<[string, number]> = ${EQ};
+/** @impl */ export const loose: Eq<string> = ${EQ};`,
+  };
+
+  it("where the derive would compare in place without it", () => {
+    expect(
+      said(
+        `${STD}
+import { helper } from "./bag.js";
+/** @derive(Eq) */ interface T { pair: [string, number]; name: string }
+export { helper };`,
+        BAG
+      )
+    ).toEqual([
+      `warning: [TS9053] \`pair\` compares with eqPair, which "./bag.js" also exports, not element by element
+  = note: A derive uses the instance in scope for a field, however it was imported
+  = help: To keep it, import eqPair by name`,
+      `warning: [TS9053] \`name\` compares with loose, which "./bag.js" also exports, not with eqString
+  = note: A derive uses the instance in scope for a field, however it was imported
+  = help: To keep it, import loose by name
+  = help: To use eqString, import it by name`,
+    ]);
+  });
+
+  it("where it is a better match than the file's own", () => {
+    expect(
+      said(
+        `${STD}
+import { type Size } from "./size.js";
+import { helper } from "./more.js";
+/** @impl */ ${CASELESS}
+/** @derive(Eq) */ interface T { size: Size }
+export { helper };`,
+        {
+          "size.ts": `export type Size = "s" | "m";`,
+          "more.ts": `import type { Eq } from "@typesugar/std";
+import type { Size } from "./size.js";
+export const helper = 1;
+/** @impl */ export const eqSize: Eq<Size> = ${EQ};`,
+        }
+      )
+    ).toEqual([
+      `warning: [TS9053] \`size\` compares with eqSize, which "./more.js" also exports, not with caseless
+  = note: eqSize is for exactly Size. The best match wins, however it was imported
+  = help: To keep it, import eqSize by name
+  = help: To use caseless, declare: /** @impl */ const eqSize: Eq<Size> = caseless;`,
+    ]);
+  });
+
+  it("the way back in its help ends it", () => {
+    expect(
+      said(
+        `${STD}
+import { eqString } from "@typesugar/std";
+import { helper } from "./bag.js";
+/** @derive(Eq) */ interface T { name: string }
+export { helper, eqString };`,
+        BAG
+      )
+    ).toEqual([]);
+  });
+
+  it("not where it is imported by name, or comes with its own type", () => {
+    const codes = said(
+      `${STD}
+import { eqPair } from "./bag.js";
+import { type Sku } from "./sku.js";
+/** @derive(Eq) */ interface T { pair: [string, number]; sku: Sku }
+export { eqPair };`,
+      {
+        ...BAG,
+        "sku.ts": `import type { Eq } from "@typesugar/std";
+export type Sku = string & { readonly __brand: "Sku" };
+/** @impl */ export const eqSku: Eq<Sku> = ${EQ};`,
+      }
+    ).filter((d) => d.includes("TS9053"));
+    expect(codes).toEqual([]);
+  });
+});
+
+describe("TS9052: two instances that fit equally well", () => {
+  const BAGS = {
+    "bag.ts": `import type { Eq } from "@typesugar/std";
+export const helper = 1;
+/** @impl */ export const eqBag: Eq<string[]> = ${EQ};`,
+    "bag-too.ts": `import type { Eq } from "@typesugar/std";
+export const helperToo = 1;
+/** @impl */ export const eqBagToo: Eq<string[]> = ${EQ};`,
+  };
+
+  it("both came with an import of something else", () => {
+    expect(
+      said(
+        `${STD}
+import { helper } from "./bag.js";
+import { helperToo } from "./bag-too.js";
+/** @derive(Eq) */ interface T { tags: string[] }
+export { helper, helperToo };`,
+        BAGS
+      )
+    ).toEqual([
+      `error: [TS9052] Two instances fit Eq<string[]> equally well
+  = note: The field is \`tags\`
+  = note: eqBag ("./bag.js") and eqBagToo ("./bag-too.js") are both for string[], and both came with an import of something else
+  = help: Import the one to use by name`,
+    ]);
+  });
+
+  it("the nearer one is used, so an import by name or a declaration ends it", () => {
+    const codes = said(
+      `${STD}
+import { eqBag } from "./bag.js";
+import { helperToo } from "./bag-too.js";
+/** @derive(Eq) */ interface T { tags: string[] }
+export { eqBag, helperToo };`,
+      BAGS
+    );
+    expect(codes).toHaveLength(1);
+    expect(codes[0]).toContain("`tags` is now compared by eqBag");
+  });
+
+  it("two for an object, which 0.5 called a missing one", () => {
+    expect(
+      said(`${STD}
+interface Coin { cents: number }
+const eqA: Eq<Coin> = ${EQ};
+const eqB: Eq<Coin> = ${EQ};
+/** @derive(Eq) */ interface T { coins: Coin[] }`)
+    ).toEqual([
+      `error: [TS9052] Two instances fit Eq<Coin> equally well
+  = note: The field is \`coins\`
+  = note: eqA (main.ts:4) and eqB (main.ts:5) are both for Coin, and both are in this file
+  = help: Add /** @impl */ above the one to use`,
+    ]);
+  });
+});
+
+describe("TS9109: Eq uses an instance for a field, and Hash doesn't", () => {
+  it("for each such field, in a type that derives both", () => {
+    const text = (d: string): string => d.split("\n")[0];
+    expect(
+      said(`${STD}
+/** @impl */ ${CASELESS}
+/** @derive(Eq, Hash) */ interface Key { name: string; n: number }
+/** @derive(Hash, Eq) */ interface Other { name: string }`).map(text)
+    ).toEqual([
+      "warning: [TS9054] `name` is now compared by caseless. typesugar 0.5 ignored it",
+      "warning: [TS9109] `name` is compared by caseless, but hashed as if by ===",
+      "warning: [TS9054] `name` is now compared by caseless. typesugar 0.5 ignored it",
+      "warning: [TS9109] `name` is compared by caseless, but hashed as if by ===",
+    ]);
+  });
+
+  it("not when Hash uses one as well, or the type derives only Eq", () => {
+    const codes = said(`${STD}
+/** @impl */ ${CASELESS}
+/** @impl */ const hashCaseless: Hash<string> = { hash: (a) => a.length };
+/** @derive(Eq, Hash) */ interface Key { name: string }
+/** @derive(Eq) */ interface Only { name: string }`);
+    expect(codes.filter((d) => d.includes("TS9109"))).toEqual([]);
+  });
+});

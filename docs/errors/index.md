@@ -27,7 +27,9 @@ compiler.
 | [TS9011](./TS9011.md) | Error | `derived<{typeclass}<{type}>>(): instances for generic types are not supported yet` |
 | [TS9050](./TS9050.md) | Error | `` Conflicting instance of `{typeclass}` for type `{type}` `` |
 | [TS9051](./TS9051.md) | Warning | ``Instance of `{typeclass}` for `{type}` shadows imported instance`` |
-| [TS9052](./TS9052.md) *(reserved)* | Error | `` Ambiguous instance resolution for `{typeclass}<{type}>` `` |
+| [TS9052](./TS9052.md) | Error | `{count} instances fit {typeclass}<{type}> equally well` |
+| [TS9053](./TS9053.md) | Warning | `` `{field}` {uses} {instance}, which {module} also exports, not {instead} `` |
+| [TS9054](./TS9054.md) | Warning | `{subject} now {answer}. typesugar 0.5 {before}` |
 | [TS9060](./TS9060.md) | Warning | ``Typeclass `{name}` is not in scope`` |
 | [TS9062](./TS9062.md) *(reserved)* | Error | `` Method `{method}` does not exist on type `{type}` `` |
 | [TS9063](./TS9063.md) *(reserved)* | Info | ``Did you mean to import `{symbol}` from `{module}`?`` |
@@ -80,6 +82,7 @@ compiler.
 | [TS9105](./TS9105.md) *(reserved)* | Warning | `@derive(Builder) is not applicable to sum types` |
 | [TS9106](./TS9106.md) | Error | `Cannot derive {typeclass} for '{type}'` |
 | [TS9107](./TS9107.md) | Error | ``Cannot derive {typeclass}<{type}>: field `{field}` has type `{fieldType}`, which has no {typeclass} instance and can't be derived`` |
+| [TS9109](./TS9109.md) | Warning | `` `{field}` is compared by {instance}, but hashed as if by === `` |
 
 ## Higher-Kinded Types
 

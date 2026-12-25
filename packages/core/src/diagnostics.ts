@@ -131,7 +131,7 @@ export interface RichDiagnostic {
   /** Additional notes (not attached to spans) */
   notes: string[];
 
-  /** Help text (actionable suggestion in prose) */
+  /** Help text (actionable suggestion in prose); see {@link helpLines} */
   help?: string;
 
   /** Machine-applicable code suggestions */
@@ -224,10 +224,11 @@ export class DiagnosticBuilder {
   }
 
   /**
-   * Add help text (actionable suggestion in prose).
+   * Set the help text (actionable suggestion in prose): one line for each of
+   * several ways out.
    */
-  help(message: string): this {
-    this.diagnostic.help = message;
+  help(...messages: string[]): this {
+    this.diagnostic.help = messages.join("\n");
     return this;
   }
 
@@ -547,22 +548,64 @@ export const TS9052: DiagnosticDescriptor = {
   code: 9052,
   severity: "error",
   category: DiagnosticCategory.TypeclassResolution,
-  messageTemplate: "Ambiguous instance resolution for `{typeclass}<{type}>`",
-  explanation: `Multiple instances are equally valid for this typeclass and type.
+  messageTemplate: "{count} instances fit {typeclass}<{type}> equally well",
+  explanation: `A field of a derived type has more than one instance to use, and nothing decides
+between them. The notes name them and say where each comes from.
 
-This differs from a conflict: both instances have the same priority,
-so typesugar cannot determine which to use.
+A derive chooses in this order:
+1. The best match: an instance for the type itself, before one for a wider type,
+   such as \`Eq<string>\` for a field of type \`"s" | "m"\`
+2. The nearest: the file's own, then those it imports by name, then the others
+   that come from a module it imports, then those of the typeclass's own package
 
-Common causes:
-1. Two @derive tags on the same type for the same typeclass
-2. Two imported libraries both provide instances with the same priority
-3. Overlapping generic instances (e.g., Show<Array<T>> vs Show<Array<number>>)
-
-To fix:
-- Make one instance more specific (higher priority)
-- Remove one of the instances
-- Use explicit \`summon<TC>(moduleName)\` to disambiguate`,
+To choose one:
+- Import the one to use by name, if they come from modules that the file imports
+  for something else
+- Or declare it in the file, which is nearer than any import:
+  /** @impl */ const eqNames: Eq<string[]> = eqBag;
+- For two in the file itself, remove the \`@impl\` tag from one`,
   seeAlso: "https://typesugar.org/errors/TS9052",
+};
+
+export const TS9053: DiagnosticDescriptor = {
+  code: 9053,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "`{field}` {uses} {instance}, which {module} also exports, not {instead}",
+  explanation: `The file imports a module for something else, and the module also exports an
+instance that a derive now uses for this field. Without that import, the derived
+code would do something else. The warning names both.
+
+To keep the instance, import it by name: \`typesugar fix\` does that. To use the
+other one, declare it in the file, as the help shows.
+
+An instance that comes with its own type is expected: no warning for \`eqColor\` when
+\`import { Color } from "./color.js"\` brings both.`,
+  seeAlso: "https://typesugar.org/errors/TS9053",
+};
+
+// remove-in 0.7.0: TS9054 for derived fields (`field-changes.ts` in @typesugar/macros), and its page
+export const TS9054: DiagnosticDescriptor = {
+  code: 9054,
+  severity: "warning",
+  category: DiagnosticCategory.TypeclassResolution,
+  messageTemplate: "{subject} now {answer}. typesugar 0.5 {before}",
+  explanation: `The code does something else than it did with typesugar 0.5. This warning is for the
+upgrade only, and goes in a later release.
+
+A derive now uses the instance in scope for a field that is a primitive, a literal,
+an enum, a brand, an array or a tuple. In 0.5 it compared, copied or wrote these
+itself, whatever was in scope:
+
+  /** @impl */ const caseless: Eq<string> = { ... };
+  /** @derive(Eq) */ interface User { name: string }   // 0.5: a.name === b.name
+
+To keep the new behavior, do nothing. To go back, remove the \`@impl\` tag from the
+instance, or declare another one in the file, as the help shows.
+
+With an instance of \`Json\`, the stored form changes too: JSON that an earlier
+version wrote may no longer be read back.`,
+  seeAlso: "https://typesugar.org/errors/TS9054",
 };
 
 // ============================================================================
@@ -763,8 +806,8 @@ Solutions:
 - For a container field (Set, Map, Record) and Eq, declare its instance with the function
   @typesugar/std has for it. The help gives the line to add, such as
   /** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
-- Ord, Hash and Show use no instance of a field's type: for a type with an object or a
-  union of literals in it, write the instance by hand
+- Ord, Hash and Show look up an instance only for a primitive, an array or a tuple: for a
+  type with another object in it, write the instance by hand
 - Write the {typeclass} instance by hand with /** @impl {typeclass}<{type}> */`,
   seeAlso: "https://typesugar.org/errors/TS9106",
 };
@@ -792,6 +835,27 @@ or derive one for it first (\`derived<{typeclass}<FieldType>>()\`, or \`@derive\
 a type you own), or write the whole instance by hand with
 \`/** @impl {typeclass}<{type}> */\`.`,
   seeAlso: "https://typesugar.org/errors/TS9107",
+};
+
+export const TS9109: DiagnosticDescriptor = {
+  code: 9109,
+  severity: "warning",
+  category: DiagnosticCategory.DeriveFailed,
+  messageTemplate: "`{field}` is compared by {instance}, but hashed as if by ===",
+  explanation: `The type derives \`Eq\` and \`Hash\`. Its \`Eq\` uses an instance of the project for
+this field, and its \`Hash\` doesn't. Two values can then be equal and have different
+hashes, and a \`HashMap\` or \`HashSet\` doesn't find one by the other.
+
+Write the \`Hash\` that agrees with the \`Eq\`: equal values must give equal hashes.
+
+  /** @impl */ const caseless: Eq<string> = {
+    equals: (a, b) => a.toLowerCase() === b.toLowerCase(),
+    notEquals: (a, b) => a.toLowerCase() !== b.toLowerCase(),
+  };
+  /** @impl */ const hashCaseless: Hash<string> = {
+    hash: (a) => hashString.hash(a.toLowerCase()),
+  };`,
+  seeAlso: "https://typesugar.org/errors/TS9109",
 };
 
 // ============================================================================
@@ -1970,6 +2034,8 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9050, TS9050],
   [9051, TS9051],
   [9052, TS9052],
+  [9053, TS9053],
+  [9054, TS9054],
 
   // Import Suggestions (9060-9069)
   [9060, TS9060],
@@ -1985,6 +2051,7 @@ export const DIAGNOSTIC_CATALOG: Map<number, DiagnosticDescriptor> = new Map([
   [9105, TS9105],
   [9106, TS9106],
   [9107, TS9107],
+  [9109, TS9109],
 
   // Macro Syntax (9200-9299)
   [9201, TS9201],
@@ -2080,6 +2147,11 @@ export function getDiagnosticsByCategory(category: DiagnosticCategory): Diagnost
 
 import type { MacroDiagnostic } from "./types.js";
 
+/** The ways out that a diagnostic's help gives. An indented line goes on with the one before. */
+export function helpLines(help: string): string[] {
+  return help.split(/\n(?=\S)/);
+}
+
 /**
  * Convert a RichDiagnostic to the legacy MacroDiagnostic format.
  * Used for backward compatibility.
@@ -2092,7 +2164,9 @@ export function richToLegacyDiagnostic(rich: RichDiagnostic): MacroDiagnostic {
   }
 
   if (rich.help) {
-    message += `\n  = help: ${rich.help}`;
+    message += helpLines(rich.help)
+      .map((line) => `\n  = help: ${line}`)
+      .join("");
   }
 
   return {
@@ -2331,7 +2405,9 @@ export function renderDiagnosticCLI(
 
   // Help
   if (diagnostic.help) {
-    lines.push(`   ${color("= help:", "bold", "green")} ${diagnostic.help}`);
+    for (const line of helpLines(diagnostic.help)) {
+      lines.push(`   ${color("= help:", "bold", "green")} ${line}`);
+    }
   }
 
   // Suggestions

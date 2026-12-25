@@ -53,8 +53,6 @@ export interface FieldInstance {
   readonly place: Place;
   /** It has an `@impl` tag, or a derive makes it. */
   readonly tagged: boolean;
-  /** A derive makes it, so it does what a derive does in place. */
-  readonly derived: boolean;
   /** The declaration it stands for: `eqString`'s, for `const eqText: Eq<string> = eqString`. */
   readonly identity: ts.Node | string;
   /** The typeclass's own package declares it. */
@@ -124,20 +122,13 @@ function fieldInstance(
     !!node && typeof node === "object" && packageNameOfSourceFile(node.getSourceFile()) === home;
   const place =
     source === "local-scope" ? 1 : source === "explicit-import" ? 2 : isOfHome(origin) ? 4 : 3;
-  const isScanned = "detectedVia" in resolved;
   return {
     resolved,
     place,
-    tagged: isScanned && isTagged(resolved),
-    derived: isScanned && isMadeByDerive(resolved),
+    tagged: "detectedVia" in resolved && isTagged(resolved),
     identity,
     isStd: isOfHome(identity),
   };
-}
-
-function isMadeByDerive({ detectedVia, exportName }: ScopeInstance): boolean {
-  // In a `.d.ts`, a derive's companion has a tag of its own.
-  return detectedVia === "derived" || detectedVia === "derived-call" || exportName.includes(".");
 }
 
 // ============================================================================
@@ -172,6 +163,11 @@ function membersOf(t: ts.Type): readonly ts.Type[] {
 function kindOf(t: ts.Type): PrimitiveKind | undefined {
   if (t.isIntersection()) return t.types.map(kindOf).find((kind) => kind !== undefined);
   return KINDS.find(([, flags]) => t.flags & flags)?.[0];
+}
+
+/** What `typeof` says of every value of `t`, if it is the same for all. */
+export function primitiveKindOf(t: ts.Type): PrimitiveKind | undefined {
+  return oneKind(membersOf(t));
 }
 
 /** The one {@link kindOf} the members, if they have one. */
@@ -314,10 +310,17 @@ export interface FieldUse {
   readonly field: string;
   readonly type: ts.Type;
   readonly instance: FieldInstance;
-  /** 0.5.0 handled the field in place, whatever was in scope. */
+  /** The instance is for `type` itself, not for a type that covers it. */
+  readonly isExact: boolean;
+  /** 0.5.0 derived the type, and handled this field in place, whatever was in scope. */
   readonly isNew: boolean;
   /** What would be used without the imports made for something else, if it isn't this one (TS9053). */
-  readonly instead?: FieldInstance | "in place";
+  readonly instead?: InsteadOf | "in place";
+}
+
+export interface InsteadOf {
+  readonly instance: FieldInstance;
+  readonly isExact: boolean;
 }
 
 /**
@@ -327,19 +330,29 @@ export interface FieldUse {
 const progress = sharedAcrossBuilds("fieldInstances@1", () => ({
   field: "",
   uses: [] as FieldUse[],
+  /** 0.5.0 refused to derive the type ({@link noteFirstDerived}). */
+  isFirst: false,
   /** Above 0, only what the derive does in place is asked for. */
   inPlaceOnly: 0,
 }));
 
 /** Runs a derivation, and gives the instances that its fields used. */
 export function withFieldUses<T>(derivation: () => T): { result: T; uses: readonly FieldUse[] } {
-  const { field, uses } = progress;
-  Object.assign(progress, { field: "", uses: [] });
+  const { field, uses, isFirst } = progress;
+  Object.assign(progress, { field: "", uses: [], isFirst: false });
   try {
-    return { result: derivation(), uses: progress.uses };
+    const result = derivation();
+    const isNew = !progress.isFirst;
+    return { result, uses: progress.uses.map((u) => ({ ...u, isNew: u.isNew && isNew })) };
   } finally {
-    Object.assign(progress, { field, uses });
+    Object.assign(progress, { field, uses, isFirst });
   }
+}
+
+// remove-in 0.7.0: this, its calls and `isNew`, which only TS9054 reads
+/** Says that 0.5.0 refused the type, for one of its fields: then no field of it has changed. */
+export function noteFirstDerived(): void {
+  progress.isFirst = true;
 }
 
 /** Runs `generate`, which makes the code for the field `name`. */
@@ -496,7 +509,9 @@ export function ownInstance(
   if (!found) return undefined;
   const { instance } = found;
   if (!probe) {
-    record({ type: t, instance, isNew: true, instead: instead(found, present, inPlace) });
+    if (!inPlace()) noteFirstDerived();
+    const [isNew, isExact] = [true, found.fit === 3];
+    record({ type: t, instance, isExact, isNew, instead: instead(found, present, inPlace) });
   }
   // With `exactOptionalPropertyTypes`, only `optional` says that the field can be absent.
   const isForAll = !optional && (whole ? written : present).length === all.length;
@@ -532,7 +547,8 @@ export function ownKinds(
     if (!found) return [];
     const { instance } = found;
     if (!probe) {
-      record({ type: t, instance, isNew: true, instead: instead(found, goal, () => true) });
+      const [isNew, isExact] = [true, found.fit === 3];
+      record({ type: t, instance, isExact, isNew, instead: instead(found, goal, () => true) });
     }
     return { kind, resolved: instance.resolved };
   });
@@ -589,14 +605,11 @@ function instead(
   const isExpected = (i: FieldInstance): boolean => comesWithItsType(i, goal);
   const expected = isExpected(instance);
   const rest = all.filter(({ instance: i }) => i.place !== 3 || (!expected && isExpected(i)));
-  const other = rest.length > 0 ? choose(rest) : undefined;
-  if (other?.tie) return undefined;
-  if (expected) {
-    const isForIt = rest.some((f) => f.instance === other?.best && f.fit === 3);
-    return isForIt && other!.best.identity !== instance.identity ? other!.best : undefined;
-  }
-  if (!other) return inPlace() ? "in place" : undefined;
-  return other.best.identity === instance.identity ? undefined : other.best;
+  if (rest.length === 0) return !expected && inPlace() ? "in place" : undefined;
+  const { best, tie } = choose(rest);
+  if (tie || best.identity === instance.identity) return undefined;
+  const isExact = rest.some((f) => f.instance === best && f.fit === 3);
+  return expected && !isExact ? undefined : { instance: best, isExact };
 }
 
 /** Does the file that declares the instance declare the type it is for as well? */
@@ -661,16 +674,15 @@ export function recordFound(
   inPlace: boolean
 ): void {
   const instance = asFieldInstance(ctx, tc, resolved);
+  const fitOfType = (own: ts.Type): Fit => (isItself(ctx, [t], [own]) ? 3 : 1);
+  const isExact = fitOfType(resolved.declaredFor ?? resolved.forType) === 3;
   let other: FieldUse["instead"];
   if (instance.place === 3) {
     const all = instancesInScope(ctx, tc)
       .filter((i) => isTypeMatch(ctx.typeChecker, t, i.forType, scanWarnings(ctx)))
       .filter((i) => isWorkingInstance(ctx, i))
-      .map((i) => {
-        const fit: Fit = isItself(ctx, [t], [i.forType]) ? 3 : 1;
-        return { instance: fieldInstance(ctx, tc, i), fit };
-      });
+      .map((i) => ({ instance: fieldInstance(ctx, tc, i), fit: fitOfType(i.forType) }));
     other = instead({ instance, all }, [t], () => inPlace);
   }
-  record({ type: t, instance, isNew: false, instead: other });
+  record({ type: t, instance, isExact, isNew: false, instead: other });
 }

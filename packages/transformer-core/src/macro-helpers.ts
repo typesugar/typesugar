@@ -12,6 +12,7 @@ import {
   tryExpandGenericDerive,
   tryExtractSumType,
   describeSumTypeProblem,
+  reportFieldUses,
   reportUnionProblem,
   type SumType,
   instanceScanner,
@@ -1114,6 +1115,7 @@ export function expandDeriveDecorator(
         // Registering it here makes it visible to a LATER use site in the same
         // file (e.g. `p1 === p2` after `@derive(Eq) class Point`).
         if (typeInfo.type) {
+          reportFieldUses(ctx, at, typeclass, typeInfo.type, genericExpansion.fieldUses);
           instanceScanner.registerSynthesized(ctx.program, ctx.sourceFile.fileName, {
             typeclassName: typeclass.name,
             typeclass: typeclass.symbol,

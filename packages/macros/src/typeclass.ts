@@ -96,6 +96,8 @@ import {
   type ResolutionTrace,
 } from "@typesugar/core";
 import type { DerivationResult } from "./auto-derive.js";
+import type { AmbiguousField, FieldUse } from "./field-instances.js";
+import { reportAmbiguousField, reportFieldUses } from "./field-warnings.js";
 import { declareInstanceFix, missingInstancesFix, summonToDerivedFix } from "./instance-fixes.js";
 import {
   globalResolutionScope,
@@ -2554,7 +2556,15 @@ export function summonInstanceExpression(
     });
   }
 
+  if (derivationResult.ambiguous) {
+    reportAmbiguousField(ctx, errorNode, typeclass, derivationResult.ambiguous);
+    return undefined;
+  }
   if (derivationResult.expression) {
+    if (!isSyntheticNode(innerType)) {
+      const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
+      reportFieldUses(ctx, errorNode, typeclass, type, derivationResult.fieldUses ?? []);
+    }
     // Deprecated (TS9009): summon will find instances only. The instance
     // belongs in a declaration, `derived<TC<T>>()`, which other files find.
     const derived = derivationResult.expression;
@@ -3133,7 +3143,13 @@ function derivedInstanceExpression(
     subject.concrete,
     subject.symbol
   );
+  if (result.ambiguous) {
+    reportAmbiguousField(ctx, callExpr, typeclass, result.ambiguous);
+    return undefined;
+  }
   if (result.expression) {
+    const type = ctx.typeChecker.getTypeFromTypeNode(innerType);
+    reportFieldUses(ctx, callExpr, typeclass, type, result.fieldUses ?? []);
     // As @derive's companion const: the initializer needs no parentheses.
     let expr = result.expression;
     while (ts.isParenthesizedExpression(expr)) expr = expr.expression;
@@ -3543,7 +3559,9 @@ export class GenericDeriveError extends Error {
     /** The fields that hold a function, when they are why (TS9101). */
     readonly functionFields?: DerivationResult["functionFields"],
     /** Why nothing tells the union's members apart, when that is why (TS9103). */
-    readonly unionProblem?: string
+    readonly unionProblem?: string,
+    /** The field that two instances fit equally well, when that is why (TS9052). */
+    readonly ambiguous?: AmbiguousField
   ) {
     super(
       `cannot derive ${typeclass} for '${typeName}'.\n` + traceNotes.map((n) => `  ${n}`).join("\n")
@@ -3573,6 +3591,10 @@ export function reportGenericDeriveFailure(
       reportUnionProblem(ctx, node, error.typeclass, error.typeName, error.unionProblem);
       return;
     }
+    if (error.ambiguous) {
+      reportAmbiguousField(ctx, node, { name: error.typeclass }, error.ambiguous);
+      return;
+    }
     const builder = ctx
       .diagnostic(TS9106)
       .at(node)
@@ -3594,6 +3616,8 @@ export interface GenericDeriveExpansion {
   /** Statements to insert (may include companion const + namespace). */
   statements: ts.Statement[];
   registryEntry: InstanceInfo;
+  /** The instances that the fields use, for {@link reportFieldUses}. */
+  fieldUses: readonly FieldUse[];
 }
 
 /**
@@ -3645,7 +3669,8 @@ export function tryExpandGenericDerive(
       notes,
       remedy,
       result.functionFields,
-      result.unionProblem
+      result.unionProblem,
+      result.ambiguous
     );
   }
 
@@ -3819,6 +3844,7 @@ export function tryExpandGenericDerive(
       companionPath: `${typeName}.${deriveName}`,
       derived: true,
     },
+    fieldUses: result.fieldUses ?? [],
   };
 }
 
