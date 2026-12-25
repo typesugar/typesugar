@@ -26,6 +26,7 @@ import {
   deriveNamesOf,
   isSyntheticNode,
   keepFor,
+  fileOfModule,
 } from "@typesugar/core";
 import { hasGenericDerivation } from "./auto-derive.js";
 import {
@@ -441,7 +442,7 @@ export class InstanceScanner {
         // `export * as Ns from "..."`: the alias's target is a module (its
         // declaration is the source file), not a value or a type.
         if (!(target.flags & ts.SymbolFlags.ValueModule)) continue;
-        if (!target.declarations?.some(ts.isSourceFile) || visited.has(target)) continue;
+        if (!fileOfModule(target) || visited.has(target)) continue;
         visited.add(target);
         const path = `${prefix}${sym.getName()}.`;
         for (const member of typeChecker.getExportsOfModule(target)) {

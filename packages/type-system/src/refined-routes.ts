@@ -44,6 +44,7 @@ import {
   recordUncheckedRoute,
   refinedBrandOf,
   type MacroContext,
+  getOrCreateWeak,
 } from "@typesugar/core";
 
 const TYPE_SYSTEM = "@typesugar/type-system";
@@ -1199,16 +1200,24 @@ function functionCalled(checker: ts.TypeChecker, call: ts.CallExpression): strin
 const COPIERS: ReadonlySet<string> = new Set(["assign", "structuredClone"]);
 const FREEZERS: ReadonlySet<string> = new Set(["freeze", "frozen"]);
 
+const withCopiers = new WeakMap<ts.SourceFile, boolean>();
+/** By its text, as a library file is large and isn't parsed before something reads its syntax. */
+const mayDeclareCopier = (file: ts.SourceFile): boolean =>
+  getOrCreateWeak(withCopiers, file, () => /\b(assign|structuredClone)\b/.test(file.text));
+
 /** The standard function that `call` runs, if it is one that copies a value and keeps its type. */
 function copierOf(
   program: ts.Program,
   call: ts.CallExpression
 ): "Object.assign" | "structuredClone" | undefined {
   const checker = program.getTypeChecker();
-  const called = checker.getResolvedSignature(call)?.declaration;
+  const signature = checker.getResolvedSignature(call);
+  const file = signature && declaringFileOf(signature);
+  if (!file || !mayDeclareCopier(file)) return undefined;
+  const called = signature.declaration;
   if (!called || ts.isJSDocSignature(called)) return undefined;
-  const { fileName } = called.getSourceFile();
-  const isLibrary = program.isSourceFileDefaultLibrary(called.getSourceFile());
+  const { fileName } = file;
+  const isLibrary = program.isSourceFileDefaultLibrary(file);
   const name = called.name && ts.isIdentifier(called.name) ? called.name.text : undefined;
   if (name === "structuredClone") {
     // A global of the DOM's types and of Node's.

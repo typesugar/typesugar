@@ -43,6 +43,7 @@ import {
   isLabelValueWrapper,
   packageNameOfFile,
   packageOfSpecifier,
+  declaringFiles,
 } from "@typesugar/core";
 import { getTypeclassesForMethod } from "./typeclass.js";
 import {
@@ -323,9 +324,9 @@ function enclosingLiteralArgument(fn: ts.Expression): ts.Expression {
 
 /** Is every declaration of `prop` inside a `declare global { ... }` block (std's stubs)? */
 function isGlobalAugmentationStubSymbol(prop: ts.Symbol): boolean {
-  const decls = prop.getDeclarations();
-  if (!decls || decls.length === 0) return false;
-  return decls.every((d) => {
+  const files = declaringFiles(prop);
+  if (files.length === 0 || !files.every((f) => /\bglobal\b/.test(f.text))) return false;
+  return prop.getDeclarations()!.every((d) => {
     for (let n: ts.Node | undefined = d.parent; n; n = n.parent) {
       if (ts.isModuleDeclaration(n) && (n.flags & ts.NodeFlags.GlobalAugmentation) !== 0)
         return true;

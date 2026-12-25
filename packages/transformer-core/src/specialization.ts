@@ -1559,6 +1559,9 @@ function bareDefaultInstantiation(
   location: ts.Node
 ): ts.TypeNode | undefined {
   const sym = t.aliasSymbol ?? t.symbol;
+  // `Array<T>` has none: that is known without its declaration, in a large file of the library.
+  const [first] = (!t.aliasSymbol && (t as ts.TypeReference).target?.localTypeParameters) || [];
+  if (first && !checker.getDefaultFromTypeParameter(first)) return undefined;
   const decl = sym?.declarations?.find(
     (d): d is ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration =>
       (ts.isInterfaceDeclaration(d) || ts.isTypeAliasDeclaration(d) || ts.isClassDeclaration(d)) &&
@@ -1685,18 +1688,14 @@ function isDeclarationOnlyTypeclassInstance(
     const files = sym ? declaringFiles(sym) : [];
     if (files.length === 0 || !files.every((f) => f.isDeclarationFile)) return false;
     if (isDeclaredOnlyInDefaultLib(sym!)) return false;
-    // Marked as an instance in its declaration (`/** @impl Schema<...> */`
-    // survives into the emitted .d.ts) ...
+    // Typed as a known typeclass (`Functor<OptionF>`) ...
+    const type = isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e);
+    if (isTypeclassType(ctx, type)) return true;
+    // ... or marked as an instance in its declaration (`/** @impl Schema<...> */`
+    // survives into the emitted .d.ts).
     const isMarked = (d: ts.Declaration) =>
       ts.getJSDocTags(d).some((t) => t.tagName.text === "impl");
-    if (files.some((f) => f.text.includes("@impl")) && sym!.declarations!.some(isMarked)) {
-      return true;
-    }
-    // ... or typed as a known typeclass (`Functor<OptionF>`).
-    return isTypeclassType(
-      ctx,
-      isSyntheticNode(e) ? checker.getTypeOfSymbol(sym!) : checker.getTypeAtLocation(e)
-    );
+    return files.some((f) => f.text.includes("@impl")) && sym!.declarations!.some(isMarked);
   } catch (error) {
     warnCheckerFailure(ctx, arg, "auto-specialization (declaration-only instance check)", error);
     return false;

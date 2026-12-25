@@ -28,6 +28,7 @@ import {
   packageNameOfSourceFile,
   resolveModuleInProgram,
   TS9001,
+  declaringFiles,
 } from "@typesugar/core";
 import { getDerivedCallCheck } from "./derived-call-check.js";
 import {
@@ -579,6 +580,8 @@ export function resolveDictionaryInScope(
           ts.SymbolFlags.FunctionScopedVariable | ts.SymbolFlags.BlockScopedVariable
         )
         .filter((s) => {
+          // Most are globals.
+          if (!declaringFiles(s).includes(sourceFile)) return false;
           const d = s.valueDeclaration;
           return (
             !!d &&

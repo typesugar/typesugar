@@ -76,7 +76,9 @@ export function createChecker(
     [],
     // An import is often followed to its end, through the files that export it again.
     (_, next) => {
-      const things = (next as (Symbol7 | undefined)[]).filter((s) => s && isA(s, SymbolFlags.Alias));
+      const things = (next as (Symbol7 | undefined)[]).filter(
+        (s) => s && isA(s, SymbolFlags.Alias)
+      );
       aliases.add({ sort: "behind names", things: things as Symbol7[] });
     }
   );
@@ -250,7 +252,13 @@ export function createChecker(
 
   const checker: Shape = {
     // Of a node
-    getSymbolAtLocation: (node) => symbolAt("getSymbolAtLocation", node),
+    getSymbolAtLocation(node) {
+      const written = ts.getParseTreeNode(node);
+      if (!written || !ts.isSourceFile(written)) return symbolAt("getSymbolAtLocation", node);
+      // Not by its node, for which 7 would send the whole file's syntax.
+      const isKnown = program.getSourceFile(written.fileName) === written;
+      return isKnown ? objects.symbol(ask("getSymbolOfSourceFile", written.fileName)) : undefined;
+    },
     getTypeAtLocation: (node) => typeAt("getTypeAtLocation", node) ?? errorType(),
     getTypeFromTypeNode: (node) => typeAt("getTypeFromTypeNode", node) ?? errorType(),
     getResolvedSignature(node, candidates, argumentCount) {
