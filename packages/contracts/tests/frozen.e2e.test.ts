@@ -226,6 +226,11 @@ describe("a value with a type that says it is frozen, and that nothing froze", (
     "export const { a: c } = { a: Object.assign({}, i, { hi: -5 }) };",
     "export const [c] = raw.lo ? [i] : [...[structuredClone(i)]];",
     "export const { f } = { f: () => structuredClone(i) };",
+    // by another name
+    "const copy = structuredClone; export const c = copy(i);",
+    "const kit = { copy: structuredClone }; export const c = kit.copy(i);",
+    "const { assign: put } = Object; export const c = put({}, i, { hi: -5 });",
+    "declare const either: typeof structuredClone & { x: 1 }; export const c = either(i);",
     // `satisfies` compares the types, and leaves the copy's as it is
     "export const c = { f: () => structuredClone(i) } satisfies { f: () => Bounds };",
     "export const c = { f() { return structuredClone(i); } } satisfies { f(): Bounds };",

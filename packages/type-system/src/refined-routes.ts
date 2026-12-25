@@ -820,7 +820,7 @@ export function checkRefinedRoutes(ctx: MacroContext): void {
 
   /** `structuredClone(v)` and `Object.assign({}, v)`. */
   const copyingCall = (call: ts.CallExpression, called: string | undefined): void => {
-    if (!called || !COPIERS.has(called)) return;
+    if (called !== undefined && !COPIERS.has(called)) return;
     const by = copierOf(ctx.program, call);
     if (by === "structuredClone") copied(call, by);
     // It returns its target, and what the others hold is still what it was.
