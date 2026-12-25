@@ -326,8 +326,7 @@ export const cloneFeature = (() => {
 
 - **The const is the instance.** You don't write an `@impl` tag: the initializer
   says what the instance is, and the output and the `.d.ts` get the tag. If you
-  add one, it must name the same typeclass and type
-  ([TS9012](/errors/TS9012)).
+  add one, it must agree with that ([TS9012](/errors/TS9012)).
 - **Field instances come from scope.** A field whose type has an instance
   where `derived` is written goes through it, so a hand-written
   `Clone<GeoJsonProperties>` (say, a deep copy) declared above

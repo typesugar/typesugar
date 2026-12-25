@@ -1438,6 +1438,8 @@ function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
   );
 }
 
+const onOneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
+
 /**
  * Report a tag that names another instance than the type beside it: the
  * constant's annotation, or the type of its value if it has none (TS9012).
@@ -1448,6 +1450,10 @@ function tagDisagrees(
   typeclass: TypeclassRef,
   decl: ts.VariableDeclaration
 ): boolean {
+  // The tag and the type beside it are read at one place, so one text is one
+  // type, also where the checker has another for it than was written.
+  const written = decl.type ?? derivedCallOf(decl)?.typeArguments?.[0];
+  if (written && onOneLine(getNodeText(written)) === onOneLine(tag)) return false;
   let type: ts.Type;
   try {
     type = ctx.typeChecker.getTypeAtLocation(decl);
@@ -1461,9 +1467,8 @@ function tagDisagrees(
     return false;
   }
   // As it is written, where it is.
-  const written = decl.type ?? derivedCallOf(decl)?.typeArguments?.[0];
   const typeText = written
-    ? getNodeText(written).replace(/\s+/g, " ").trim()
+    ? onOneLine(getNodeText(written))
     : ctx.typeChecker.typeToString(type, decl, ts.TypeFormatFlags.NoTruncation);
   const name = getNodeText(decl.name);
   ctx

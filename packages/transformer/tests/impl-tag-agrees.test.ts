@@ -8,7 +8,7 @@ import * as std from "@typesugar/std";
 import { run, transformAll, transformErrors } from "./external-types-harness.js";
 
 const HEAD = `import { derived, summon } from "typesugar";
-import type { Eq, Ord } from "@typesugar/std";
+import type { Eq, Monoid, Ord, Semigroup } from "@typesugar/std";
 import * as geo from "./geo";
 import type { Point as Pt, POther } from "./geo";
 interface P { a: string }
@@ -33,6 +33,9 @@ interface EitherF<E> extends TypeFunction { readonly _: Either<E, this["__kind__
 interface OtherF extends TypeFunction { readonly _: Box<this["__kind__"]> }
 interface RealTag { readonly _tag: "Real" }
 interface FunctorOfReal { readonly map: Functor<RealF>["map"] }
+interface OrdOfP extends Ord<P> { readonly name: string }
+interface Keyed<K, V> extends Ord<V> { readonly key: K }
+interface Listed<T> extends Eq<T[]> { readonly list: T }
 `;
 /** Its `P` is another type than main.ts's. */
 const GEO = `import type { Eq } from "@typesugar/std";
@@ -73,6 +76,17 @@ describe("a long tag and the type beside it", () => {
     ['import("@typesugar/std").Eq<P>', "Eq<P>"],
     ['Eq<"a" | 1 | true>', 'Eq<1 | true | "a">'],
     ['Eq<string | "a">', "Eq<string>"],
+    ["Eq<`a`>", 'Eq<"a">'],
+    ["Eq<0x10 | 1_000>", "Eq<16 | 1000>"],
+    ["Eq<-1 | 0x10n | -2n>", "Eq<-1 | 16n | -2n>"],
+    // The type extends the typeclass of the tag, so it is an instance of that too.
+    ["Semigroup<number>", "Monoid<number>"],
+    ["Eq<P>", "Ord<P>"],
+    ["Eq<P>", "OrdOfP"],
+    ["Ord<P>", "OrdOfP"],
+    ["Eq<P>", "Keyed<Q, P>"],
+    // What it extends isn't read further, so the tag decides.
+    ["Eq<P[]>", "Listed<P>"],
     ["Functor<Real>", "Functor<RealF>"],
     ["Functor<RealF>", "Functor<RealF>"],
     ["Functor<Array>", "Functor<RowF>"],
@@ -98,6 +112,14 @@ describe("a long tag and the type beside it", () => {
     ["Eq<P>", "Eq<Q>"],
     ["Eq<P>", "QEq"],
     ["Ord<P>", "Eq<P>"],
+    ["Semigroup<string>", "Monoid<number>"],
+    ["Eq<Q>", "Ord<P>"],
+    ["Eq<Q>", "OrdOfP"],
+    ["Eq<Q>", "Keyed<Q, P>"],
+    ["Eq<`b`>", 'Eq<"a">'],
+    ["Eq<1>", "Eq<-1>"],
+    ["Eq<1>", "Eq<1n>"],
+    ["Eq<false>", "Eq<true>"],
     ["Eq<Partial<R>>", "Eq<R>"],
     ["Eq<() => string>", "Eq<R>"],
     ["Eq<boolean | number>", "Eq<P | boolean>"],
@@ -165,6 +187,61 @@ export const same = summon<Eq<P>>().equals({ a: "x" }, { a: "y" });`,
     });
     expect(transformErrors(t)).toEqual({});
     expect((run(t.code, "main.ts", { "@typesugar/std": std }) as any).same).toBe(true);
+  });
+});
+
+describe("a tag that names a typeclass which the constant's own extends", () => {
+  const results = (source: string): unknown => {
+    const t = transformAll({ "geo.ts": GEO, "main.ts": HEAD + source });
+    expect(transformErrors(t)).toEqual({});
+    return (run(t.code, "main.ts", { "@typesugar/std": std }) as any).results;
+  };
+
+  it("makes it an instance of that one, for summon and for a field", () => {
+    expect(
+      results(`/** @impl Semigroup<number> */
+const product: Monoid<number> = { empty: () => 1, combine: (a, b) => a * b };
+/** @derive(Semigroup) */ interface Area { size: number }
+export const results = [
+  summon<Semigroup<number>>().combine(3, 2), summon<Semigroup<Area>>().combine({ size: 3 }, { size: 2 }),
+];`)
+    ).toEqual([6, { size: 6 }]);
+  });
+
+  it("and not of its own: that is another tag", () => {
+    const found = diagnose(`interface Coin { cents: number; at: unknown }
+/** @impl Eq<Coin> */ export declare const byCents: Ord<Coin>;
+export const eq = summon<Eq<Coin>>();
+export const ord = summon<Ord<Coin>>();`);
+    expect(found.map((d) => d.split("\n")[0])).toEqual([
+      "error: [TS9001] No instance found for `Ord<Coin>`",
+    ]);
+  });
+});
+
+describe("a tag that says what is beside it, where the checker has another type", () => {
+  it("for a type declared in a generic function", () => {
+    expect(
+      diagnose(`export function f<T>(value: T) {
+  interface One { x: number }
+  class Two { value = value; }
+  /** @impl Eq<One> */ const eqOne: Eq<One> = null!;
+  /** @impl Eq<Two[]> */ const eqTwos: Eq<Array<Two>> = null!;
+  /** @impl Eq<Two> */ const eqOther: Eq<One> = null!;
+  return [eqOne, eqTwos, eqOther];
+}`)
+    ).toEqual([expect.stringContaining("it says Eq<Two>, but the type of eqOther is Eq<One>")]);
+  });
+
+  it("for null and undefined without strictNullChecks", () => {
+    const code = `${HEAD}/** @impl Eq<P | undefined> */ export declare const a: Eq<P | undefined>;
+/** @impl Eq<undefined | P> */ export declare const b: Eq<P | undefined>;
+/** @impl Eq<Maybe<P>[]> */ export declare const c: Eq<Array<P | null>>;
+/** @impl Eq<Q | null> */ export declare const wrong: Eq<P | null>;`;
+    const files = { "geo.ts": GEO, "main.ts": code };
+    expect(
+      transformErrors(transformAll(files, undefined, { strictNullChecks: false }))["main.ts"]
+    ).toEqual([expect.stringContaining("the type of wrong is Eq<P | null>")]);
   });
 });
 

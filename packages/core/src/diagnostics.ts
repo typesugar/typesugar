@@ -517,7 +517,9 @@ type beside it, a bare tag says nothing, so either write the type, or name the
 instance in the tag: \`/** @impl Eq<Money> */\`.
 
 The two are compared as types. Another spelling of one type agrees with it:
-\`Eq<Array<number>>\` and \`Eq<number[]>\`, or an alias and what it stands for.`,
+\`Eq<Array<number>>\` and \`Eq<number[]>\`, or an alias and what it stands for. A tag may
+also name a typeclass that the constant's own extends, such as \`Eq<Money>\` above an
+\`Ord<Money>\`: the constant is then an instance of \`Eq\` only.`,
   seeAlso: "https://typesugar.org/errors/TS9012",
 };
 

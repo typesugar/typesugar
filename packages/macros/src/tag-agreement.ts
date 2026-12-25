@@ -12,8 +12,9 @@
 
 import * as ts from "typescript";
 import { resolveModuleInProgram } from "@typesugar/core";
-import { typeclassArguments } from "./type-arguments.js";
+import { mentions, typeclassArguments } from "./type-arguments.js";
 import type { TypeclassRef } from "./typeclass-identity.js";
+import { nullsHidden } from "./union-members.js";
 
 /** "nothing": the type isn't a typeclass applied to something, so the tag decides alone. */
 export type TagAgreement = "agrees" | "differs" | "unknown" | "nothing";
@@ -66,7 +67,8 @@ export function tagAgreement(
   at: ts.Node
 ): TagAgreement {
   const checker = program.getTypeChecker();
-  const args = typeclassArguments(checker, type, typeclass);
+  const args = argumentsFor(checker, type, typeclass);
+  if (!args) return "unknown";
   if (args.length === 0) return isAppliedTypeclass(checker, type) ? "differs" : "nothing";
   // Parsed to read the names in it. No code is made from it.
   const file = ts.createSourceFile("tag.ts", `type X = ${tag}`, ts.ScriptTarget.Latest, true);
@@ -77,6 +79,35 @@ export function tagAgreement(
   const reader = new TagReader(program, checker);
   const answer = all(given.map((n, i) => reader.names(n, args[i], { tag: file, node: at })));
   return answer === undefined ? "unknown" : answer ? "agrees" : "differs";
+}
+
+/**
+ * What `type` applies `typeclass` to, itself or by what it extends: `number`
+ * for `Semigroup` in `Monoid<number>`, which is a `Semigroup<number>` too.
+ * Undefined if it can't be read: an interface that extends `Ord<A[]>`.
+ */
+function argumentsFor(
+  checker: ts.TypeChecker,
+  type: ts.Type,
+  typeclass: TypeclassRef
+): readonly ts.Type[] | undefined {
+  const own = typeclassArguments(checker, type, typeclass);
+  if (own.length > 0) return own;
+  const { target = type } = type as ts.TypeReference;
+  if (!target.isClassOrInterface()) return own;
+  const given = argumentsOf(checker, type);
+  for (const base of checker.getBaseTypes(target)) {
+    const found = argumentsFor(checker, base, typeclass);
+    if (found?.length === 0) continue;
+    // In terms of the parameters of `type`, which stand for what it is applied to.
+    const filled = found?.map((t) => {
+      const i = target.typeParameters?.findIndex((p) => p === t) ?? -1;
+      if (i >= 0) return given[i];
+      return mentions(checker, t, ts.TypeFlags.TypeParameter) ? undefined : t;
+    });
+    return filled?.every((t) => t !== undefined) ? filled : undefined;
+  }
+  return own;
 }
 
 function isAppliedTypeclass(checker: ts.TypeChecker, type: ts.Type): boolean {
@@ -115,7 +146,11 @@ class TagReader {
   constructor(
     private readonly program: ts.Program,
     private readonly checker: ts.TypeChecker
-  ) {}
+  ) {
+    this.hidesNulls = nullsHidden({ typeChecker: checker });
+  }
+  /** `T | null` is `T` to the checker, without `strictNullChecks`. */
+  private readonly hidesNulls: boolean;
 
   /** Does `written` name `type`? */
   names(written: ts.TypeNode, type: ts.Type, scope: Scope): Answer {
@@ -158,11 +193,26 @@ class TagReader {
     return undefined;
   }
 
-  private isLiteral({ literal }: ts.LiteralTypeNode, type: ts.Type): Answer {
+  /** By its value: `"a"`, `'a'` and `` `a` `` are one type, and so are `16` and `0x10`. */
+  private isLiteral({ literal }: ts.LiteralTypeNode, type: ts.Type): boolean {
+    const { checker } = this;
     if (literal.kind === ts.SyntaxKind.NullKeyword) return (type.flags & ts.TypeFlags.Null) !== 0;
-    if (type.isStringLiteral()) return ts.isStringLiteral(literal) && literal.text === type.value;
-    if (type.isNumberLiteral()) return Number(literal.getText()) === type.value;
-    return this.checker.typeToString(type) === literal.getText();
+    if (literal.kind === ts.SyntaxKind.TrueKeyword)
+      return isSameLiteral(checker.getTrueType(), type);
+    if (literal.kind === ts.SyntaxKind.FalseKeyword) {
+      return isSameLiteral(checker.getFalseType(), type);
+    }
+    if (ts.isStringLiteralLike(literal))
+      return type.isStringLiteral() && type.value === literal.text;
+    const isNegative = ts.isPrefixUnaryExpression(literal);
+    const number = isNegative ? literal.operand : literal;
+    if (ts.isNumericLiteral(number)) {
+      return type.isNumberLiteral() && type.value === Number(number.text) * (isNegative ? -1 : 1);
+    }
+    if (!ts.isBigIntLiteral(number) || !(type.flags & ts.TypeFlags.BigIntLiteral)) return false;
+    const { negative, base10Value } = (type as ts.BigIntLiteralType).value;
+    const value = BigInt(base10Value) * (negative ? -1n : 1n);
+    return value === BigInt(number.text.replace(/n$/, "")) * (isNegative ? -1n : 1n);
   }
 
   private isArrayOf(element: ts.TypeNode, name: string, type: ts.Type, scope: Scope): Answer {
@@ -227,7 +277,8 @@ class TagReader {
 
   /**
    * Both have the same members, in any order. `string | "a"` is `string` to
-   * the checker, so a literal may be missing there, and so may `never`.
+   * the checker, so a literal may be missing there, and so may `never`. Without
+   * `strictNullChecks`, so may `null` and `undefined`.
    */
   private sameMembers(written: readonly Member[], type: ts.Type | readonly ts.Type[]): Answer {
     const types = "flags" in type ? membersOf(type) : type;
@@ -240,6 +291,7 @@ class TagReader {
     const isAbsorbed = (m: Member) =>
       "node" in m &&
       (m.node.kind === ts.SyntaxKind.NeverKeyword ||
+        (this.hidesNulls && isNothing(m.node)) ||
         (ts.isLiteralTypeNode(m.node) && types.some((t) => t.flags & absorbs)));
     const is = (m: Member, t: ts.Type): Answer =>
       "node" in m ? this.names(m.node, t, m.scope) : isSameLiteral(m.type, t);
@@ -272,8 +324,10 @@ class TagReader {
       return true;
     }
     if (type.symbol && (type.symbol === symbol || this.resultOf(type.symbol) === symbol)) {
-      const own = (type as Partial<ts.TypeReference>).target?.typeParameters ?? [];
-      const args = argumentsOf(checker, type);
+      // A type in a generic function has that function's parameters too, first, and no name gives them.
+      const { outerTypeParameters = [], localTypeParameters: own = [] } =
+        (type as Partial<ts.TypeReference>).target ?? {};
+      const args = argumentsOf(checker, type).slice(outerTypeParameters.length);
       const areLeftOut = own
         .slice(given.length)
         .map((p, i) => this.canLeaveOut(p, args[given.length + i]));
@@ -367,6 +421,14 @@ class TagReader {
       this.unalias(checker.resolveName(first, scope.node, meaning, false))
     );
   }
+}
+
+/** Is `node` `null` or `undefined`? */
+function isNothing(node: ts.TypeNode): boolean {
+  return (
+    node.kind === ts.SyntaxKind.UndefinedKeyword ||
+    (ts.isLiteralTypeNode(node) && node.literal.kind === ts.SyntaxKind.NullKeyword)
+  );
 }
 
 /** One type, though a literal of an enum or a `const` can have a fresh and a regular object. */
