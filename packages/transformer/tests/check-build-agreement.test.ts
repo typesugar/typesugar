@@ -1347,3 +1347,109 @@ export function k(u: U): string {
     });
   }
 });
+
+// "Cannot find name 'radius'. Did you mean 'radii'?" (TS2552) is the same
+// error as TS2304, worded by what else is in scope. It was reported on names
+// that the expansion declares. Not in the check corpus: TypeScript suggests a
+// spelling only for the first ten unknown names of a program.
+describe.skipIf(!hasBuild)(
+  "a name the expansion declares: with a similar name in scope, and used as a type",
+  () => {
+    let dir: string;
+    beforeAll(() => {
+      dir = makeProject({
+        "src/chain.ts": `import { match } from "@typesugar/std";
+type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
+const radiuss = [1, 2];
+export const size = (s: Shape): number =>
+  match(s).case({ kind: "circle", radius }).then(radius * radiuss.length).case({ kind: "square", side }).then(side);
+console.log(size({ kind: "circle", radius: 3 }));
+`,
+        "src/switch.ts": `import "@typesugar/std/syntax/match";
+type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
+const radiuss = [1, 2];
+export function size(s: Shape): number {
+  match: switch (s) {
+    case { kind: "circle", radius }:
+      return radius * radiuss.length;
+    case { kind: "square", side }:
+      return side;
+  }
+}
+console.log(size({ kind: "circle", radius: 3 }));
+`,
+        "src/contract.ts": `import "@typesugar/contracts/syntax";
+const results = [1, 2];
+export function next(n: number): number {
+  ensures: { result > n; }
+  return n + results.length;
+}
+console.log(next(4));
+`,
+        "src/derived.ts": `import type { Destructure } from "@typesugar/std";
+const Circles = [1, 2];
+/** @derive(Destructure) */
+export type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
+export const c = Circle(Circles.length);
+console.log(c.kind);
+`,
+      });
+      dirs.push(dir);
+      // A program of its own, for the suggestions the first one uses up.
+      wrong = makeProject({
+        "src/wrong.ts": `import "@typesugar/std/syntax/match";
+import "@typesugar/contracts/syntax";
+type Shape = { kind: "circle"; radius: number } | { kind: "square"; side: number };
+const radiuss = [1, 2];
+const results = [1, 2];
+export function size(s: Shape): number {
+  requires: { result > 0; }
+  match: switch (s) {
+    case { kind: "circle" }:
+      return radius;
+    case { kind: "square", side }:
+      return side + radiuss.length + results.length;
+  }
+}
+`,
+      });
+      // A derived constructor is a value. As a type it was hidden (TS2304).
+      asType = makeProject({
+        "src/type.ts": `import type { Destructure } from "@typesugar/std";
+interface Circled { z: 1 }
+/** @derive(Destructure) */
+export type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
+export function area(c: Circle): number { return c.r; }
+export class Box implements Square {}
+export const size = (c: Circled) => c.z;
+`,
+      });
+      dirs.push(wrong, asType);
+    });
+    let wrong: string;
+    let asType: string;
+
+    it("a constructor used as a type is reported", () => {
+      const { output } = cli(asType, "check");
+      const reported = [...output.matchAll(/type\.ts(\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
+      expect(reported, output).toEqual(["(5,25): error TS2552", "(6,29): error TS2304"]);
+    });
+
+    it("valid code is clean in check and build, and runs", () => {
+      expect(cli(dir, "check").output).not.toMatch(/error TS/);
+      expect(cli(dir, "build").output).not.toMatch(/error TS/);
+      const printed = ["chain.js", "switch.js", "contract.js", "derived.js"].map((f) =>
+        run(dir, f).output.trim()
+      );
+      expect(printed).toEqual(["6", "6", "6", "circle"]);
+    });
+
+    it("a name that nothing declares is still reported", () => {
+      const { output } = cli(wrong, "check");
+      const reported = [...output.matchAll(/wrong\.ts(\(\d+,\d+\): error TS\d+)/g)].map(
+        (m) => m[1]
+      );
+      expect(reported.sort()).toEqual(["(10,14): error TS2552", "(7,15): error TS2552"]);
+    });
+  }
+);
