@@ -13,6 +13,18 @@ const cliPath = path.join(pkgRoot, "dist", "cli.js");
 /** Build first: `pnpm --filter @typesugar/transformer build`. */
 export const hasBuild = fs.existsSync(cliPath);
 
+/** This repo's packages in `dir`, with TypeScript 7.1 as the one that the project has. */
+export function linkPackagesWith7(dir: string): void {
+  const [own, shared] = [pkgRoot, path.resolve(pkgRoot, "../..")].map((d) => `${d}/node_modules`);
+  const linked = path.join(dir, "node_modules");
+  fs.mkdirSync(linked, { recursive: true });
+  for (const name of fs.readdirSync(shared)) {
+    if (name.startsWith(".")) continue;
+    const target = name === "typescript" ? `${own}/typescript-7` : `${shared}/${name}`;
+    fs.symlinkSync(target, path.join(linked, name), "junction");
+  }
+}
+
 /** Makes a test file's projects, by name, with this repo's packages, and removes them after it. */
 export function cliProjects() {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-cli-")));

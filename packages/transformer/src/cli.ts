@@ -40,7 +40,12 @@ import {
   withoutMacroReferencedImports,
 } from "./unused-import-diagnostics.js";
 import { CrossFileEmitter } from "./cross-file-emit.js";
-import { expandedCheckRegions, filterExpandedDiagnostics, inBlindSpot } from "./strict-check.js";
+import {
+  expandedCheckRegions,
+  filterByRules,
+  filterExpandedDiagnostics,
+  inBlindSpot,
+} from "./strict-check.js";
 import {
   collectDiagnosticSets,
   serializeDiagnostic,
@@ -63,7 +68,7 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
-import { hasInlineMap, isSourceMap, mapInlineThrough, mapThrough } from "./output-maps.js";
+import { outputsOf, writeOutput, writeOutputs } from "./project-output.js";
 import {
   type OutputOf7,
   type ProgramOf7,
@@ -678,6 +683,17 @@ function stopIfUnanswered(...programs: ts.Program[]): void {
   }
 }
 
+/** TS9706. */
+const unanswered = ({ message }: ProjectCheckerError): ts.Diagnostic => ({
+  category: ts.DiagnosticCategory.Error,
+  code: TS9706.code,
+  source: "typesugar",
+  file: undefined,
+  start: undefined,
+  length: undefined,
+  messageText: message,
+});
+
 /** A file's TS9224 first: label syntax that isn't activated causes TypeScript errors all over. */
 function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
   const isCause = (d: ts.Diagnostic) => d.code === TS9224.code && isTypesugar(d);
@@ -689,64 +705,6 @@ function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
     seen.add(file);
     return isCause(d) ? first : [...first, d];
   });
-}
-
-/** The JavaScript of the program that was checked, with maps to the text as written. */
-function javaScriptOf(
-  program7: ProgramOf7,
-  expanded: ReadonlyMap<string, ExpandedCheckFile>,
-  texts: WrittenTexts
-): OutputOf7[] {
-  const outputs = program7.javaScript((f) => expanded.get(path.resolve(f))?.erased?.text);
-  return outputs.map((output) => {
-    const { fileName, text, sourceFileName: source } = output;
-    const [isMap, isMapped] = [isSourceMap(fileName), hasInlineMap(text)];
-    if (!source || !(isMap || isMapped)) return output;
-    const file = expanded.get(path.resolve(source));
-    const written = texts.of(source);
-    if (!file && !written) return output;
-    const layers = [
-      (file?.erased ?? file)?.map() ?? null,
-      ...(written?.layers ?? []).map((l) => l.map),
-    ];
-    const original = written?.text ?? program7.request.program.getSourceFile(source)?.text ?? "";
-    const through = isMap ? mapThrough : mapInlineThrough;
-    return { ...output, text: through(text, layers, original) };
-  });
-}
-
-/** The errors about those that couldn't be written. */
-const writeOutputs = (
-  host: ts.CompilerHost,
-  bom: boolean,
-  outputs: readonly OutputOf7[]
-): ts.Diagnostic[] =>
-  outputs.flatMap(({ fileName, text }) => writeOutput(host, fileName, text, bom));
-
-function writeOutput(
-  host: ts.CompilerHost,
-  ...[file, text, bom, , ...rest]: Parameters<ts.WriteFileCallback>
-): ts.Diagnostic[] {
-  const unwritten: ts.Diagnostic[] = [];
-  const onError = (reason: string) => void unwritten.push(couldNotWrite(file, reason));
-  try {
-    host.writeFile(file, text, bom, onError, ...rest);
-  } catch (error) {
-    onError(error instanceof Error ? error.message : String(error));
-  }
-  return unwritten;
-}
-
-/** The error `tsc` reports for an output it can't write (TS5033). */
-function couldNotWrite(file: string, reason: string): ts.Diagnostic {
-  return {
-    category: ts.DiagnosticCategory.Error,
-    code: 5033,
-    file: undefined,
-    start: undefined,
-    length: undefined,
-    messageText: `Could not write file '${file}': ${reason}.`,
-  };
 }
 
 /**
@@ -797,7 +755,7 @@ function build(options: CliOptions): void {
   // Register built-in diagnostic suppression rules (same as language service
   // for consistency). The expanded check registers none: it reads them only
   // for A's errors in code a macro discarded (policy 8), and registers them
-  // then (rulesFilter below).
+  // then (filterByRules).
   if (!expandedMode) registerCliDiagnosticSuppressionRules();
 
   // A tsconfig with `noEmit` makes `build` a check: program.emit() would be a
@@ -1015,15 +973,6 @@ function build(options: CliOptions): void {
 
   stopIfUnanswered(...programs);
 
-  // The rules, for A's diagnostics in code a macro discarded (policy 8) and,
-  // in the source mode, for the expanded program's own.
-  const rulesFilter = (ds: readonly ts.Diagnostic[], p: ts.Program): readonly ts.Diagnostic[] => {
-    if (ds.length === 0) return ds;
-    if (getDiagnosticSuppressionRules().length === 0) registerCliDiagnosticSuppressionRules();
-    ensureTypeRewriteProviders();
-    return filterDiagnostics(ds, p.getTypeChecker(), (fn) => p.getSourceFile(fn), { program: p });
-  };
-
   if (options.emitExpanded) {
     writeExpandedSources(
       options.emitExpanded,
@@ -1043,11 +992,6 @@ function build(options: CliOptions): void {
   let expandedResult: CheckExpandedProgramResult | undefined;
   /** Program B of the project's own TypeScript, which writes the output too. */
   let program7: ProgramOf7 | undefined;
-  const writeWith = (made: ProgramOf7): ts.Diagnostic[] =>
-    writeOutputs(host, projectOptions.emitBOM === true, [
-      ...(emitDeclarations ? made.declarations() : []),
-      ...(declarationOnly ? [] : javaScriptOf(made, expandedSources, texts)),
-    ]);
   const declarationDiagnostics: ts.Diagnostic[] = [];
   const emitDeclarationsUnless = (hasErrors: boolean): void => {
     // `.d.ts` from the expanded program. Its diagnostics (declaration-emit
@@ -1087,7 +1031,7 @@ function build(options: CliOptions): void {
       key: (f) => path.resolve(f),
       written: (k) => texts.of(k),
       macroDiagnostics,
-      filterDiscarded: (ds) => rulesFilter(ds, program),
+      filterDiscarded: (ds) => filterByRules(ds, program),
       makeProgram: makeProgram && ((request) => (program7 = makeProgram(request))),
     });
     if (program7) programs.push(program7.program);
@@ -1104,7 +1048,9 @@ function build(options: CliOptions): void {
     else if (!noEmit && !(projectOptions.noEmitOnError && hasErrors)) {
       stopIfUnanswered(...programs);
       profiler.start("cli.build.emit");
-      emitGlobal.push(...writeWith(program7));
+      const kinds = { declarations: emitDeclarations, javaScript: !declarationOnly };
+      const outputs = outputsOf(program7, kinds, expandedSources, texts);
+      emitGlobal.push(...writeOutputs(host, projectOptions.emitBOM === true, outputs));
       profiler.end("cli.build.emit");
     }
     allDiagnostics = dedupeDiagnostics([
@@ -1286,7 +1232,6 @@ function watch(options: CliOptions): void {
   if (options.showSuppressedDiagnostics) {
     setDiagnosticSuppressionAuditMode(true);
   }
-  registerCliDiagnosticSuppressionRules();
 
   const configPath = ts.findConfigFile(
     path.dirname(path.resolve(options.project)),
@@ -1300,6 +1245,9 @@ function watch(options: CliOptions): void {
   }
 
   loadProjectConfig(configPath);
+  // As in `build`: the project's TypeScript 7.1 checks the expanded code, and writes the output.
+  const makeProgram = projectProgramMaker(configPath);
+  if (!makeProgram) registerCliDiagnosticSuppressionRules();
 
   // Create shared transformer state - reused across rebuilds for efficiency
   const transformerState = new TransformerState({
@@ -1533,6 +1481,81 @@ function watch(options: CliOptions): void {
     return rewrite.source;
   }
 
+  /** The output as last written, by file. */
+  const outputs = new Map<string, string>();
+  /** A cycle in a project with TypeScript 7.1: what `build` does, with the last cycle's program changed. */
+  const checkWith7 = (
+    builder: ts.BuilderProgram,
+    transformerFactory: ts.TransformerFactory<ts.SourceFile>
+  ): ts.Diagnostic[] => {
+    const program = builder.getProgram();
+    const projectOptions = program.getCompilerOptions();
+    const kinds = {
+      declarations: wantsDeclarations(projectOptions),
+      javaScript: projectOptions.emitDeclarationOnly !== true,
+    };
+    const transformers = [
+      forgetExpansion,
+      ...crossFileEmitter.around(transformerFactory),
+      captureExpandedSource(program, expandedSources, {
+        javaScript: !projectOptions.noEmit && kinds.javaScript,
+      }),
+    ];
+    crossFileEmitter.expand(
+      builder,
+      (file) => ts.transform(file, transformers, projectOptions).dispose(),
+      ({ fileName }) => expandedSources.has(path.resolve(fileName))
+    );
+    const isLive = ([name]: [string, unknown]) => program.getSourceFile(name) !== undefined;
+    const expanded = new Map([...expandedSources].filter(isLive));
+    let program7: ProgramOf7 | undefined;
+    const startedAt = performance.now();
+    const expandedHost = createProjectHost(projectOptions);
+    expandedHost.readFile = (f) => program.getSourceFile(f)?.text ?? watchSystem.readFile(f);
+    const result = checkExpandedProgram({
+      program,
+      host: expandedHost,
+      expanded,
+      key: (f) => path.resolve(f),
+      written: (k) => texts.of(k),
+      macroDiagnostics: crossFileEmitter.diagnostics(),
+      filterDiscarded: (ds) => filterByRules(ds, program),
+      makeProgram: (request) => (program7 = makeProgram!(request)),
+    });
+    if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
+    const found = causesFirst(
+      dedupeDiagnostics([
+        ...builder.getConfigFileParsingDiagnostics(),
+        ...texts.labelDiagnostics(program),
+        ...texts.diagnostics(labelExpressionHints(program, options.verbose)),
+        ...result.diagnostics,
+      ])
+    );
+    const hasErrors = found.some((d) => d.category === ts.DiagnosticCategory.Error);
+    if (projectOptions.noEmit || (holdsOutput && hasErrors)) return found;
+    const changed = outputsOf(program7!, kinds, expanded, texts).filter(
+      ({ fileName, text }) => outputs.get(fileName) !== text
+    );
+    const unwritten = changed.flatMap((output) => {
+      const errors = writeOutputs(expandedHost, projectOptions.emitBOM === true, [output]);
+      if (errors.length === 0) outputs.set(output.fileName, output.text);
+      return errors;
+    });
+    return [...found, ...unwritten];
+  };
+  const cycleWith7 = (...given: Parameters<typeof checkWith7>): void => {
+    let errors: number;
+    try {
+      errors = reportDiagnostics(checkWith7(...given), given[0].getProgram());
+    } catch (error) {
+      if (!(error instanceof ProjectCheckerError)) throw error;
+      errors = reportDiagnostics([unanswered(error)]);
+    }
+    saySummary(errors);
+  };
+  const saySummary = (errors: number): void =>
+    console.log(`🧊 Found ${errors} error${errors === 1 ? "" : "s"}. Watching for file changes.`);
+
   const host = ts.createWatchCompilerHost(
     configPath,
     {},
@@ -1596,7 +1619,7 @@ function watch(options: CliOptions): void {
         const n = reportedErrors;
         reportedErrors = 0;
         if (n === 0 || !holdsOutput) writeHeld();
-        console.log(`🧊 Found ${n} error${n === 1 ? "" : "s"}. Watching for file changes.`);
+        saySummary(n);
         return;
       }
       const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n");
@@ -1651,6 +1674,10 @@ function watch(options: CliOptions): void {
       };
     };
     currentTransformerFactory = transformerFactory;
+    if (makeProgram) {
+      cycleWith7(builderProgram, transformerFactory);
+      return;
+    }
 
     const origEmit = builderProgram.emit;
     builderProgram.emit = (
@@ -2305,15 +2332,7 @@ main().catch((err) => {
     process.exit(1);
   }
   if (err instanceof ProjectCheckerError) {
-    const diagnostic: ts.Diagnostic = {
-      category: ts.DiagnosticCategory.Error,
-      code: TS9706.code,
-      source: "typesugar",
-      file: undefined,
-      start: undefined,
-      length: undefined,
-      messageText: err.message,
-    };
+    const diagnostic = unanswered(err);
     jsonRun()?.failed([diagnostic]);
     reportDiagnostics([diagnostic]);
     process.exit(1);

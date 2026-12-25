@@ -9,6 +9,7 @@
  * (`pnpm build`).
  */
 
+import { linkPackagesWith7 } from "./cli-project.js";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
@@ -498,6 +499,17 @@ describe.skipIf(!hasBuild)("the errors of erased code", () => {
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
+  /** The same project, with TypeScript 7.1. */
+  const with7 = () => {
+    const project = path.join(root, "seven");
+    if (fs.existsSync(project)) return project;
+    linkPackagesWith7(project);
+    for (const name of ["src", "package.json", "tsconfig.json"]) {
+      fs.cpSync(path.join(root, name), path.join(project, name), { recursive: true });
+    }
+    return project;
+  };
+
   const check = (cwd: string, ...args: string[]) => {
     const r = spawnSync(process.execPath, [cliPath, "check", ...args], { cwd, encoding: "utf-8" });
     const output = r.stdout + r.stderr;
@@ -508,25 +520,19 @@ describe.skipIf(!hasBuild)("the errors of erased code", () => {
   };
 
   it("typesugar check --check=expanded", { timeout: 120_000 }, () =>
-    check(root, "--check=expanded"));
+    check(root, "--check=expanded")
+  );
 
-  it("typesugar check in a project with TypeScript 7.1", { timeout: 120_000 }, () => {
-    const project = path.join(root, "seven");
-    const modules = path.join(project, "node_modules");
-    fs.mkdirSync(modules, { recursive: true });
-    for (const name of ["src", "package.json", "tsconfig.json"]) {
-      fs.cpSync(path.join(root, name), path.join(project, name), { recursive: true });
-    }
-    for (const name of fs.readdirSync(path.join(repoRoot, "node_modules"))) {
-      const from = name === "typescript" ? pkgRoot : repoRoot;
-      const target = path.join(from, "node_modules", name === "typescript" ? "typescript-7" : name);
-      fs.symlinkSync(target, path.join(modules, name), "junction");
-    }
-    check(project);
-  });
+  it("typesugar check in a project with TypeScript 7.1", { timeout: 120_000 }, () =>
+    check(with7())
+  );
 
-  it("a bundler plugin's strict check", { timeout: 120_000 }, () => {
-    const pipeline = createPipeline(path.join(root, "tsconfig.json"), { strict: true });
+  it.each([
+    ["this repo's TypeScript", () => root],
+    ["TypeScript 7.1", () => with7()],
+  ])("a bundler plugin's strict check, with %s", { timeout: 120_000 }, (_, project) => {
+    const src = (name: string) => path.join(project(), "src", name);
+    const pipeline = createPipeline(path.join(project(), "tsconfig.json"), { strict: true });
     const at = (name: string, text: ts.SourceFileLike, start: number, code: number) => {
       const { line, character } = ts.getLineAndCharacterOfPosition(text, start);
       return `${name}(${line + 1},${character + 1}) TS${code}`;

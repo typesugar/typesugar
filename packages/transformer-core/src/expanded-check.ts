@@ -1387,13 +1387,38 @@ function suppressedByDirective(st: DirectiveState, d: ts.Diagnostic): boolean {
  */
 type DiscardedSpan = [number, number, boolean];
 
+/** The module of `st` if there is none, or else the names that it doesn't export. */
+function unresolvedIn(A: ts.Program, sf: ts.SourceFile, st: ts.ImportDeclaration): ts.Node[] {
+  const { moduleSpecifier, importClause } = st;
+  if (!ts.isStringLiteral(moduleSpecifier)) return [];
+  const { getResolvedModule } = A as unknown as {
+    getResolvedModule(
+      file: ts.SourceFile,
+      name: string,
+      mode: ts.ResolutionMode
+    ): { resolvedModule?: ts.ResolvedModule } | undefined;
+  };
+  const checker = A.getTypeChecker();
+  const mode = A.getModeForUsageLocation(sf, moduleSpecifier);
+  if (!getResolvedModule(sf, moduleSpecifier.text, mode)?.resolvedModule) {
+    // `declare module "name"` needs no file.
+    return checker.getSymbolAtLocation(moduleSpecifier) ? [] : [moduleSpecifier];
+  }
+  const names = importClause?.namedBindings;
+  if (!names || !ts.isNamedImports(names)) return [];
+  return names.elements.filter(({ name }) => {
+    const alias = checker.getSymbolAtLocation(name);
+    return alias && !checker.getAliasedSymbol(alias).declarations?.length;
+  });
+}
+
 /**
  * Policy 8: per expanded file (keys), the spans of A's text a macro dropped
  * from its output: an argument or type argument of a tagged call, the body
  * of a tagged labeled statement, or a whole statement (not an import),
  * none of whose tokens the expansion's map covers and which holds an
- * identifier; and a decorator outside every invocation that the printer
- * dropped (plain).
+ * identifier; and, plain, a decorator outside every invocation that the
+ * printer dropped, and what leads nowhere in an import that went.
  */
 function discardedSpans(
   A: ts.Program,
@@ -1453,7 +1478,12 @@ function discardedSpans(
       if (isStatementList(n)) {
         const statements = (n as { statements?: ts.NodeArray<ts.Statement> }).statements ?? [];
         for (const st of statements) {
-          if (ts.isImportDeclaration(st) || ts.isImportEqualsDeclaration(st)) continue;
+          if (ts.isImportDeclaration(st)) {
+            if (covered(st.getStart(sf), st.end)) continue;
+            for (const n of unresolvedIn(A, sf, st)) spans.push([n.getStart(sf), n.end, true]);
+            continue;
+          }
+          if (ts.isImportEqualsDeclaration(st)) continue;
           if (ts.isInterfaceDeclaration(st) || ts.isTypeAliasDeclaration(st)) {
             considerDecorators(st);
             continue;

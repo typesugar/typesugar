@@ -36,7 +36,11 @@ import { commonDirectory } from "./macro-loader.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
 import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
+import { type ProgramOf7, projectProgramMaker } from "./project-checker/index.js";
+import { filterByRules } from "./strict-check.js";
+import { WrittenTexts } from "./written-texts.js";
 import {
+  checkExpandedProgram,
   ensureTypeRewriteProviders,
   type ExpandedCheckFile,
   type OriginSpan,
@@ -306,7 +310,6 @@ function emitProjectDeclarations(
   }
 
   config.load({ searchFrom: configDir });
-  registerAllDiagnosticSuppressionRules();
 
   const declarationDir = opts.declarationDir
     ? path.resolve(cwd, opts.declarationDir)
@@ -318,7 +321,8 @@ function emitProjectDeclarations(
   }
 
   const jsOptions = withoutDeclarations({ ...parsed.options, noEmit: true }, configDir);
-  const host = createPreprocessingHost(jsOptions);
+  const kinds = new Map<string, string>();
+  const host = createPreprocessingHost(jsOptions, kinds);
   const program = ts.createProgram(parsed.fileNames, jsOptions, host);
 
   const macroDiagnostics: ts.Diagnostic[] = [];
@@ -327,6 +331,65 @@ function emitProjectDeclarations(
     onDiagnostic: (d) => macroDiagnostics.push(d),
   });
 
+  const options = { ...parsed.options, declarationDir };
+  if (!options.composite) {
+    options.rootDir ??= commonDirectory(
+      program
+        .getSourceFiles()
+        .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf))
+        .map((sf) => path.resolve(sf.fileName))
+    );
+  }
+  const files: string[] = [];
+  const declarationsBySource = new Map<string, string>();
+  const write = (fileName: string, text: string, bom: boolean, source: string | undefined) => {
+    ts.sys.writeFile(fileName, text, bom);
+    files.push(path.resolve(fileName));
+    if (/\.d\.[cm]?ts$/.test(fileName) && source !== undefined) {
+      declarationsBySource.set(path.resolve(source), path.resolve(fileName));
+    }
+  };
+  const resultOf = (diagnostics: ts.Diagnostic[]): EmitDeclarationsResult => {
+    const isError = (d: ts.Diagnostic) => d.category === ts.DiagnosticCategory.Error;
+    return {
+      files,
+      declarationsBySource,
+      diagnostics,
+      errorCount: diagnostics.filter(isError).length,
+    };
+  };
+
+  // As `typesugar build`: a project's TypeScript 7.1 checks the expanded code, and writes.
+  const makeProgram = projectProgramMaker(project, {
+    declaration: true,
+    declarationDir,
+    ...(options.rootDir !== undefined && { rootDir: options.rootDir }),
+  });
+  if (makeProgram) {
+    const expanded = expandProgramSources(program, transformerFactory);
+    let program7: ProgramOf7 | undefined;
+    const texts = new WrittenTexts(new Map(), kinds, (f) => path.resolve(f));
+    const { diagnostics } = checkExpandedProgram({
+      program,
+      host,
+      rootNames: parsed.fileNames,
+      options: jsOptions,
+      expanded,
+      key: (f) => path.resolve(f),
+      written: (k) => texts.of(k),
+      macroDiagnostics,
+      filterDiscarded: (ds) => filterByRules(ds, program),
+      makeProgram: (request) => (program7 = makeProgram(request)),
+    });
+    const result = resultOf(diagnostics);
+    if (result.errorCount > 0) return result;
+    for (const { fileName, text, sourceFileName } of program7!.declarations()) {
+      write(fileName, text, options.emitBOM === true, sourceFileName);
+    }
+    return result;
+  }
+
+  registerAllDiagnosticSuppressionRules();
   let sourceDiagnostics: readonly ts.Diagnostic[] = ts.getPreEmitDiagnostics(program);
   if (jsOptions.rootDir === undefined) {
     // TypeScript 6 takes the tsconfig's folder and rejects a source outside it
@@ -347,53 +410,35 @@ function emitProjectDeclarations(
 
   const expanded = expandProgramSources(program, transformerFactory);
   const diagnostics = [...withoutUsedDirectives(sourceDiagnostics), ...macroDiagnostics];
-  const errorsBefore = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error);
-  if (errorsBefore.length > 0) {
-    return {
-      files: [],
-      declarationsBySource: new Map(),
-      diagnostics,
-      errorCount: errorsBefore.length,
-    };
-  }
-
-  const files: string[] = [];
-  const declarationsBySource = new Map<string, string>();
-  const options = { ...parsed.options, declarationDir };
-  if (!options.composite) {
-    options.rootDir ??= commonDirectory(
-      program
-        .getSourceFiles()
-        .filter((sf) => !sf.isDeclarationFile && !program.isSourceFileFromExternalLibrary(sf))
-        .map((sf) => path.resolve(sf.fileName))
-    );
-  }
-  const result = emitExpandedDeclarations({
+  const result = resultOf(diagnostics);
+  if (result.errorCount > 0) return result;
+  const emitted = emitExpandedDeclarations({
     rootNames: parsed.fileNames,
     options,
     host,
     expanded,
-    writeFile: (fileName, text, bom, _onError, sourceFiles) => {
-      ts.sys.writeFile(fileName, text, bom);
-      files.push(path.resolve(fileName));
-      if (/\.d\.[cm]?ts$/.test(fileName) && sourceFiles?.length === 1) {
-        declarationsBySource.set(path.resolve(sourceFiles[0].fileName), path.resolve(fileName));
-      }
-    },
+    writeFile: (fileName, text, bom, _onError, sources) =>
+      write(fileName, text, bom, sources?.length === 1 ? sources[0].fileName : undefined),
   });
-  diagnostics.push(...result.diagnostics);
-  const errorCount = diagnostics.filter((d) => d.category === ts.DiagnosticCategory.Error).length;
-  return { files, declarationsBySource, diagnostics, errorCount };
+  return resultOf([...diagnostics, ...emitted.diagnostics]);
 }
 
-/** A compiler host that applies the HKT `F<_>` preprocessing, as `typesugar build` does. */
-function createPreprocessingHost(options: ts.CompilerOptions): ts.CompilerHost {
+/**
+ * A compiler host that applies the HKT `F<_>` preprocessing, as `typesugar build` does. The text
+ * as written of the files it changes is added to `written`.
+ */
+function createPreprocessingHost(
+  options: ts.CompilerOptions,
+  written: Map<string, string>
+): ts.CompilerHost {
   const host = createProjectHost(options);
   const readFile = host.readFile.bind(host);
   host.readFile = (fileName) => {
     const text = readFile(fileName);
     if (text === undefined) return text;
-    return preprocessHKTForProgram(fileName, text) ?? text;
+    const rewritten = preprocessHKTForProgram(fileName, text);
+    if (rewritten !== undefined) written.set(path.resolve(fileName), text);
+    return rewritten ?? text;
   };
   return host;
 }

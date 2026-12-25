@@ -15,6 +15,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
+import { linkPackagesWith7 } from "./cli-project.js";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPath = path.join(pkgRoot, "dist", "cli.js");
@@ -77,10 +78,15 @@ let dir: string;
 const at = (name: string): string => path.join(dir, "src", name);
 const write = (name: string, text: string): void => fs.writeFileSync(at(name), text);
 
-function begin(options: Record<string, unknown>, proveAtCompileTime = true): void {
+/** Without `with7`, on this repo's TypeScript. */
+function begin(
+  options: Record<string, unknown>,
+  { proveAtCompileTime = true, with7 = false } = {}
+): void {
   dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ts-watch-errors-")));
   const nodeModules = path.resolve(pkgRoot, "..", "..", "node_modules");
-  fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
+  if (with7) linkPackagesWith7(dir);
+  else fs.symlinkSync(nodeModules, path.join(dir, "node_modules"), "dir");
   const compilerOptions = {
     target: "ES2022",
     module: "ESNext",
@@ -200,7 +206,7 @@ const outputs = (): Record<string, string> => {
   return Object.fromEntries(names.map((f) => [f, fs.readFileSync(path.join(out, f), "utf8")]));
 };
 
-const MODES: Array<[string, Record<string, unknown>, string[]]> = [
+const MODES: Array<[string, Record<string, unknown>, string[], { with7: true }?]> = [
   ["that emits", {}, []],
   ["with isolatedModules", { isolatedModules: true }, []],
   ["with noEmit", { noEmit: true }, []],
@@ -209,13 +215,16 @@ const MODES: Array<[string, Record<string, unknown>, string[]]> = [
   ["with incremental", { incremental: true, tsBuildInfoFile: "info.json" }, []],
   ["with --check=expanded", {}, ["--check=expanded"]],
   ["with --check=expanded and noEmitOnError", { noEmitOnError: true }, ["--check=expanded"]],
+  ["with TypeScript 7.1", { declaration: true }, [], { with7: true }],
+  ["with TypeScript 7.1 and noEmit", { noEmit: true }, [], { with7: true }],
+  ["with TypeScript 7.1 and noEmitOnError", { noEmitOnError: true }, [], { with7: true }],
 ];
 
 describe.runIf(hasBuild)("typesugar watch reports what check would", () => {
-  it.each([[[]], [["--strict"]]])(
+  it.each([{ args: [] }, { args: ["--strict"] }, { args: [], with7: true }])(
     "in the source of a linked package: %j",
-    async (args: string[]) => {
-      begin({ noUnusedLocals: true });
+    async ({ args, with7 }: { args: string[]; with7?: boolean }) => {
+      begin({ noUnusedLocals: true }, { with7 });
       for (const name of Object.keys(FILES)) fs.rmSync(at(name));
       const lib = path.join(dir, "lib");
       fs.mkdirSync(lib);
@@ -252,8 +261,8 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
 
   it.each(MODES)(
     "in a project %s",
-    async (_, options, args) => {
-      begin(options);
+    async (_, options, args, typescript) => {
+      begin(options, typescript);
       watch = new Watch(...args);
       let before = outputs();
       const step = async (expected: string[]): Promise<void> => {
@@ -310,7 +319,7 @@ export const isSame = summon<Eq<Point>>().equals(origin, origin);
   it.each([true, false])(
     "in a process that goes on from a .tsbuildinfo (contracts proved: %s)",
     async (proved) => {
-      begin({ incremental: true, tsBuildInfoFile: "info.json" }, proved);
+      begin({ incremental: true, tsBuildInfoFile: "info.json" }, { proveAtCompileTime: proved });
       for (const _ of [1, 2]) {
         watch = new Watch();
         const report = await watch.settled();

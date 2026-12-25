@@ -10,7 +10,7 @@ import * as ts from "typescript";
 import { config } from "@typesugar/core";
 import type { ExpandedProgramRequest } from "@typesugar/transformer-core";
 import { hasNewerTypeScript, runnableTypeScript } from "../project-typescript.js";
-import { messageOf, startApi, stopApi } from "./api.js";
+import { type Api, messageOf, startApi, stopApi } from "./api.js";
 export type { OutputOf7, ProgramOf7 } from "./expanded-program.js";
 export { ProjectCheckerError } from "./failure.js";
 import { createChecker } from "./checker.js";
@@ -57,27 +57,43 @@ export function useProjectChecker(
  * What makes the program that the expanded code is checked with, for a project that has
  * TypeScript 7.1 or later: the project's own. Undefined for a project with an older one, and for
  * one whose TypeScript can't be asked, which `warn` is told. `options` are for those that the
- * command line changes.
+ * command line changes. Each program is made by changing the last one, which can't be asked
+ * anything after that.
  */
 export function projectProgramMaker(
   configPath: string,
-  options: Pick<ts.CompilerOptions, "declaration" | "declarationDir"> = {},
+  options: Pick<ts.CompilerOptions, "declaration" | "declarationDir" | "rootDir"> = {},
   warn: (message: string) => void = warnOnce
 ): ((request: ExpandedProgramRequest) => ProgramOf7) | undefined {
   const configFile = path.resolve(configPath);
   if (!hasNewerTypeScript(configFile)) return undefined;
-  const typescript = runnableTypeScript(configFile);
-  const api =
-    typeof typescript === "string" ? typescript : startApi(typescript, path.dirname(configFile));
+  const start = () => {
+    const typescript = runnableTypeScript(configFile);
+    return typeof typescript === "string"
+      ? typescript
+      : startApi(typescript, path.dirname(configFile));
+  };
+  let api = start();
   if (typeof api === "string") {
     warn(`Checking with TypeScript ${ts.version}: the project has ${api}.`);
     return undefined;
   }
+  let last: ProgramOf7 | undefined;
   return (request) => {
-    const failures = new Failures(api.version, () => stopApi(api), CHECK);
-    const made = new ProgramOf7(request, configFile, api, failures, options as OptionsOf7);
+    if (last && unansweredByProject(last.program)) {
+      // Its process may have ended.
+      last = undefined;
+      const again = start();
+      if (typeof again !== "string") api = again;
+    }
+    const running = api as Api;
+    const failures = new Failures(running.version, () => stopApi(running), CHECK);
+    const before = last;
+    last = undefined; // unless this one can be made
+    const given = options as OptionsOf7;
+    const made = new ProgramOf7(request, configFile, running, failures, given, before);
     failuresOf.set(made.program, failures);
-    return made;
+    return (last = made);
   };
 }
 

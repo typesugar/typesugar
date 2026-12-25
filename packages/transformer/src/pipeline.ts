@@ -86,6 +86,7 @@ import {
   checkerKey,
   checkerKeyOf,
   ProjectCheckerError,
+  projectProgramMaker,
   unansweredByProject,
   useProjectChecker,
 } from "./project-checker/index.js";
@@ -1408,6 +1409,8 @@ export class TransformationPipeline {
     | undefined;
   /** Cache for incremental strict typechecking */
   private strictCache = emptyStrictCache();
+  /** See {@link programMaker}. */
+  private maker: { readonly with7: ReturnType<typeof projectProgramMaker> } | undefined;
 
   constructor(
     private compilerOptions: ts.CompilerOptions,
@@ -2075,15 +2078,47 @@ export class TransformationPipeline {
    * - `"incremental"`: Only re-check files whose expanded output changed
    * - `false`/`undefined`: Returns empty (caller should not call in this case)
    *
+   * A project with TypeScript 7.1 is checked by that, which checks every file again.
+   *
    * @returns Array of diagnostics from typechecking expanded code
    */
   strictTypecheck(): ts.Diagnostic[] {
     const mode = this.options.strict;
     if (!mode) return [];
 
-    return this.withProjectConfig(() =>
-      mode === "incremental" ? this.incrementalStrictTypecheck() : this.fullStrictTypecheck()
-    );
+    return this.withProjectConfig(() => {
+      if (mode !== "incremental") return this.fullStrictTypecheck();
+      const installed = this.renewIfInstalledChanged();
+      if (!this.programMaker()) return this.incrementalStrictTypecheck(installed);
+      const diagnostics = this.fullStrictTypecheck();
+      this.strictCache.installed = this.installedTexts(installed);
+      return diagnostics;
+    });
+  }
+
+  /** Makes the program that is checked by the project's own TypeScript 7.1: the last one, changed. */
+  private programMaker(): ReturnType<typeof projectProgramMaker> {
+    const { configFilePath } = this.compilerOptions;
+    this.maker ??= {
+      with7: typeof configFilePath === "string" ? projectProgramMaker(configFilePath) : undefined,
+    };
+    return this.maker.with7;
+  }
+
+  /**
+   * The files of installed packages can be behind the types of any other, and nobody reports a
+   * change in them. A Program would take over from an older one where its imports lead.
+   * @returns their texts, to be kept once the check is done
+   */
+  private renewIfInstalledChanged(): Map<string, string | undefined> {
+    const installed = this.installedTexts();
+    const { installed: last } = this.strictCache;
+    if ([...last].some(([f, text]) => installed.has(f) && installed.get(f) !== text)) {
+      this.resetProgram();
+      this.oldProgram = null;
+      this.strictCache = emptyStrictCache();
+    }
+    return installed;
   }
 
   /**
@@ -2173,6 +2208,7 @@ export class TransformationPipeline {
       unerasable: (k) => input.unerasable.get(k),
       files,
       reuse: this.strictCache.expandedProgram ?? program,
+      makeProgram: this.programMaker(),
     });
     return { program: result.program, diagnostics: result.diagnostics };
   }
@@ -2200,18 +2236,10 @@ export class TransformationPipeline {
    * transitive dependents. Checks every file on the first run, and when a file
    * came into the program or left it, or an installed package has changed.
    */
-  private incrementalStrictTypecheck(): ts.Diagnostic[] {
+  private incrementalStrictTypecheck(
+    installed: ReadonlyMap<string, string | undefined>
+  ): ts.Diagnostic[] {
     profiler.start("strictTypecheck");
-
-    // Its files can be behind the types of any other, and nobody reports a change in
-    // them. A Program would take over from an older one where its imports lead.
-    const installed = this.installedTexts();
-    const { installed: last } = this.strictCache;
-    if ([...last].some(([f, text]) => installed.has(f) && installed.get(f) !== text)) {
-      this.resetProgram();
-      this.oldProgram = null;
-      this.strictCache = emptyStrictCache();
-    }
 
     // 1. Transform all files, collect expanded code + effective hashes
     const input = this.expandedCheckInput();

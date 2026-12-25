@@ -12,13 +12,14 @@
  * The CLI cases spawn the BUILT CLI (`pnpm --filter @typesugar/transformer build`).
  */
 
-import { describe, it, expect, afterAll } from "vitest";
+import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { fileURLToPath } from "url";
 import { emitDeclarations } from "../src/declarations.js";
+import { linkPackagesWith7 } from "./cli-project.js";
 
 const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(pkgRoot, "..", "..");
@@ -43,6 +44,9 @@ export function area(shape: Shape) {
 export const label = (k: "a" | "b") => match(k).case("a").then("Alpha").case("b").then("Beta");
 `;
 
+/** Do the projects have TypeScript 7.1, or this repo's? */
+let has7 = false;
+
 const dirs: string[] = [];
 afterAll(() => {
   for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
@@ -51,7 +55,8 @@ afterAll(() => {
 function makeProject(compilerOptions: Record<string, unknown>, files: Record<string, string>) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "typesugar-dts-"));
   dirs.push(dir);
-  fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
+  if (has7) linkPackagesWith7(dir);
+  else fs.symlinkSync(path.join(repoRoot, "node_modules"), path.join(dir, "node_modules"), "dir");
   fs.writeFileSync(
     path.join(dir, "tsconfig.json"),
     JSON.stringify({
@@ -109,152 +114,6 @@ function buildInfo(dir: string): string[] {
   return files.filter((f) => f.endsWith(".tsbuildinfo"));
 }
 
-describe.skipIf(!hasBuild)("typesugar build: declarations from the expanded program", () => {
-  it("declaration: true declares the expanded types, and still emits the JS", () => {
-    const dir = makeProject({ declaration: true, outDir: "out" }, { "src/index.ts": LIBRARY });
-    const { status, output } = runCli(["build", "-p", "tsconfig.json"], dir);
-    expect(output).toBe("");
-    expect(status).toBe(0);
-    expectLibraryDeclarations(read(dir, "out/index.d.ts"));
-    expect(read(dir, "out/index.js")).toContain('k === "a" ? "Alpha" : "Beta"');
-  });
-
-  it("--emitDeclarationOnly --declarationDir writes only .d.ts files there", () => {
-    const dir = makeProject({ noEmit: true }, { "src/index.ts": LIBRARY });
-    const { status, output } = runCli(
-      ["build", "-p", "tsconfig.json", "--emitDeclarationOnly", "--declarationDir", "types"],
-      dir
-    );
-    expect(output).toBe("");
-    expect(status).toBe(0);
-    expect(fs.readdirSync(path.join(dir, "types"))).toEqual(["index.d.ts"]);
-    expectLibraryDeclarations(read(dir, "types/index.d.ts"));
-  });
-
-  it("--emitDeclarationOnly without an output directory is an error, not .d.ts beside the source", () => {
-    const dir = makeProject({}, { "src/index.ts": LIBRARY });
-    const { status, output } = runCli(["build", "--emitDeclarationOnly"], dir);
-    expect(status).toBe(1);
-    expect(output).toContain("--declarationDir");
-    expect(fs.existsSync(path.join(dir, "src/index.d.ts"))).toBe(false);
-  });
-
-  it("declares the expanded types of a match: switch, and drops its activation import", () => {
-    const dir = makeProject(
-      { declaration: true, outDir: "out", allowUnusedLabels: false },
-      {
-        "src/index.ts": `import "@typesugar/std/syntax/match";
-export type Geometry =
-  | { type: "Point"; coordinates: number[] }
-  | { type: "LineString"; coordinates: number[][] };
-export function size(geom: Geometry) {
-  match: switch (geom) {
-    case { type: "Point", coordinates: [x, y] }:
-      return x + y;
-    case { type: "LineString", coordinates }:
-      return coordinates.length;
-  }
-}
-`,
-      }
-    );
-    const { status, output } = runCli(["build"], dir);
-    expect(output).toBe("");
-    expect(status).toBe(0);
-    expect(read(dir, "out/index.d.ts")).toContain(
-      "export declare function size(geom: Geometry): number;"
-    );
-    const js = read(dir, "out/index.js");
-    expect(js).toContain("const [x, y] = geom.coordinates;");
-    expect(js).not.toContain("typesugar");
-  });
-
-  it.each([
-    [{ declaration: true, incremental: true }],
-    [{ composite: true }],
-    [{ composite: true, incremental: true }],
-    [{ incremental: true }],
-  ])("writes no build info with %j", (options) => {
-    const dir = makeProject({ ...options, outDir: "out" }, { "src/index.ts": LIBRARY });
-    expect(runCli(["check"], dir)).toEqual({ status: 0, output: "" });
-    expect(runCli(["build"], dir).status).toBe(0);
-    expect(fs.existsSync(path.join(dir, "out/index.js"))).toBe(true);
-    expect(buildInfo(dir)).toEqual([]);
-  });
-
-  it("noEmitOnError: a real type error writes no declarations", () => {
-    const dir = makeProject(
-      { declaration: true, emitDeclarationOnly: true, outDir: "out", noEmitOnError: true },
-      { "src/index.ts": LIBRARY + `export const bad: number = "nope";\n` }
-    );
-    const { status, output } = runCli(["build"], dir);
-    expect(status).toBe(1);
-    expect(output).toContain("TS2322");
-    expect(fs.existsSync(path.join(dir, "out/index.d.ts"))).toBe(false);
-  });
-});
-
-describe("emitDeclarations() API", () => {
-  it("writes the expanded declarations and reports no phantom errors", () => {
-    const dir = makeProject({}, { "src/index.ts": LIBRARY });
-    const result = emitDeclarations({ cwd: dir, declarationDir: "dts" });
-    expect(result.diagnostics.map((d) => d.code)).toEqual([]);
-    expect(result.errorCount).toBe(0);
-    expect(result.files).toEqual([path.join(dir, "dts", "index.d.ts")]);
-    expectLibraryDeclarations(read(dir, "dts/index.d.ts"));
-  });
-
-  it("starts the layout at the sources' folder without a rootDir", () => {
-    const dir = makeProject(
-      { rootDir: undefined, outDir: "out", types: [] },
-      { "src/index.ts": LIBRARY, "src/lib/other.ts": "export const n = 1;\n" }
-    );
-    const result = emitDeclarations({ cwd: dir });
-    expect(result.diagnostics.map((d) => d.code)).toEqual([]);
-    expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
-      ["index.d.ts", "lib/other.d.ts"].map((f) => path.join("out", f))
-    );
-  });
-
-  it("includes a source from outside the tsconfig's folder without a rootDir", () => {
-    const { include, compilerOptions } = JSON.parse(read(makeProject({}, {}), "tsconfig.json"));
-    delete compilerOptions.rootDir;
-    const dir = makeProject(
-      {},
-      {
-        "app/tsconfig.json": JSON.stringify({ include, compilerOptions }),
-        "app/src/index.ts": `export { n } from "../../shared/n.js";\n`,
-        "shared/n.ts": "export const n = 1;\n",
-      }
-    );
-    const project = "app/tsconfig.json";
-    const result = emitDeclarations({ cwd: dir, project, declarationDir: "out" });
-    expect(result.diagnostics.map((d) => d.code)).toEqual([]);
-    expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
-      ["app/src/index.d.ts", "shared/n.d.ts"].map((f) => path.join("out", f))
-    );
-  });
-
-  it("leaves the build info of an incremental project alone", () => {
-    const dir = makeProject({ incremental: true, outDir: "out" }, { "src/index.ts": LIBRARY });
-    const result = emitDeclarations({ cwd: dir });
-    expect(result.files).toEqual([path.join(dir, "out", "index.d.ts")]);
-    expect(buildInfo(dir)).toEqual([]);
-  });
-
-  it("returns errors (and writes nothing) for a real type error", () => {
-    const dir = makeProject(
-      { outDir: "out" },
-      { "src/index.ts": LIBRARY + `export const bad: number = "nope";\n` }
-    );
-    const result = emitDeclarations({ cwd: dir });
-    expect(result.errorCount).toBe(1);
-    expect(result.diagnostics.map((d) => d.code)).toEqual([2322]);
-    expect(result.files).toEqual([]);
-    expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
-  });
-});
-
 /**
  * An `@opaque` type is erased in the expanded program (`Some(3)` → `3`), so a
  * declaration whose type was inferred lost it: `declare const a = 3;`,
@@ -303,24 +162,179 @@ function expectOpaqueDeclarations(dts: string, unnamed: string): void {
   expect(unnamed).toContain('export declare const z: import("@typesugar/fp").Option<boolean>;');
 }
 
-describe("declarations keep an @opaque type the source infers", () => {
-  it.skipIf(!hasBuild)("typesugar build", () => {
-    const dir = makeProject(
-      { declaration: true, outDir: "out" },
-      { "src/index.ts": OPAQUE, "src/unnamed.ts": OPAQUE_UNNAMED }
-    );
-    const { status, output } = runCli(["build"], dir);
-    expect(output).toBe("");
-    expect(status).toBe(0);
-    expectOpaqueDeclarations(read(dir, "out/index.d.ts"), read(dir, "out/unnamed.d.ts"));
-    // The JavaScript is still erased.
-    expect(read(dir, "out/index.js")).toContain("export const a = 3;");
+describe.each([
+  ["this repo's TypeScript", false],
+  ["TypeScript 7.1", true],
+])("in a project with %s", (_, isWith7) => {
+  beforeAll(() => {
+    has7 = isWith7;
   });
 
-  it("emitDeclarations() (tsup's withTypesugar dts)", () => {
-    const dir = makeProject({}, { "src/index.ts": OPAQUE, "src/unnamed.ts": OPAQUE_UNNAMED });
-    const result = emitDeclarations({ cwd: dir, declarationDir: "dts" });
-    expect(result.diagnostics.map((d) => d.code)).toEqual([]);
-    expectOpaqueDeclarations(read(dir, "dts/index.d.ts"), read(dir, "dts/unnamed.d.ts"));
+  describe.skipIf(!hasBuild)("typesugar build: declarations from the expanded program", () => {
+    it("declaration: true declares the expanded types, and still emits the JS", () => {
+      const dir = makeProject({ declaration: true, outDir: "out" }, { "src/index.ts": LIBRARY });
+      const { status, output } = runCli(["build", "-p", "tsconfig.json"], dir);
+      expect(output).toBe("");
+      expect(status).toBe(0);
+      expectLibraryDeclarations(read(dir, "out/index.d.ts"));
+      expect(read(dir, "out/index.js")).toContain('k === "a" ? "Alpha" : "Beta"');
+    });
+
+    it("--emitDeclarationOnly --declarationDir writes only .d.ts files there", () => {
+      const dir = makeProject({ noEmit: true }, { "src/index.ts": LIBRARY });
+      const { status, output } = runCli(
+        ["build", "-p", "tsconfig.json", "--emitDeclarationOnly", "--declarationDir", "types"],
+        dir
+      );
+      expect(output).toBe("");
+      expect(status).toBe(0);
+      expect(fs.readdirSync(path.join(dir, "types"))).toEqual(["index.d.ts"]);
+      expectLibraryDeclarations(read(dir, "types/index.d.ts"));
+    });
+
+    it("--emitDeclarationOnly without an output directory is an error, not .d.ts beside the source", () => {
+      const dir = makeProject({}, { "src/index.ts": LIBRARY });
+      const { status, output } = runCli(["build", "--emitDeclarationOnly"], dir);
+      expect(status).toBe(1);
+      expect(output).toContain("--declarationDir");
+      expect(fs.existsSync(path.join(dir, "src/index.d.ts"))).toBe(false);
+    });
+
+    it("declares the expanded types of a match: switch, and drops its activation import", () => {
+      const dir = makeProject(
+        { declaration: true, outDir: "out", allowUnusedLabels: false },
+        {
+          "src/index.ts": `import "@typesugar/std/syntax/match";
+export type Geometry =
+  | { type: "Point"; coordinates: number[] }
+  | { type: "LineString"; coordinates: number[][] };
+export function size(geom: Geometry) {
+  match: switch (geom) {
+    case { type: "Point", coordinates: [x, y] }:
+      return x + y;
+    case { type: "LineString", coordinates }:
+      return coordinates.length;
+  }
+}
+`,
+        }
+      );
+      const { status, output } = runCli(["build"], dir);
+      expect(output).toBe("");
+      expect(status).toBe(0);
+      expect(read(dir, "out/index.d.ts")).toContain(
+        "export declare function size(geom: Geometry): number;"
+      );
+      const js = read(dir, "out/index.js");
+      expect(js).toContain("const [x, y] = geom.coordinates;");
+      expect(js).not.toContain("typesugar");
+    });
+
+    it.each([
+      [{ declaration: true, incremental: true }],
+      [{ composite: true }],
+      [{ composite: true, incremental: true }],
+      [{ incremental: true }],
+    ])("writes no build info with %j", (options) => {
+      const dir = makeProject({ ...options, outDir: "out" }, { "src/index.ts": LIBRARY });
+      expect(runCli(["check"], dir)).toEqual({ status: 0, output: "" });
+      expect(runCli(["build"], dir).status).toBe(0);
+      expect(fs.existsSync(path.join(dir, "out/index.js"))).toBe(true);
+      expect(buildInfo(dir)).toEqual([]);
+    });
+
+    it("noEmitOnError: a real type error writes no declarations", () => {
+      const dir = makeProject(
+        { declaration: true, emitDeclarationOnly: true, outDir: "out", noEmitOnError: true },
+        { "src/index.ts": LIBRARY + `export const bad: number = "nope";\n` }
+      );
+      const { status, output } = runCli(["build"], dir);
+      expect(status).toBe(1);
+      expect(output).toContain("TS2322");
+      expect(fs.existsSync(path.join(dir, "out/index.d.ts"))).toBe(false);
+    });
+  });
+
+  describe("emitDeclarations() API", () => {
+    it("writes the expanded declarations and reports no phantom errors", () => {
+      const dir = makeProject({}, { "src/index.ts": LIBRARY });
+      const result = emitDeclarations({ cwd: dir, declarationDir: "dts" });
+      expect(result.diagnostics.map((d) => d.code)).toEqual([]);
+      expect(result.errorCount).toBe(0);
+      expect(result.files).toEqual([path.join(dir, "dts", "index.d.ts")]);
+      expectLibraryDeclarations(read(dir, "dts/index.d.ts"));
+    });
+
+    it("starts the layout at the sources' folder without a rootDir", () => {
+      const dir = makeProject(
+        { rootDir: undefined, outDir: "out", types: [] },
+        { "src/index.ts": LIBRARY, "src/lib/other.ts": "export const n = 1;\n" }
+      );
+      const result = emitDeclarations({ cwd: dir });
+      expect(result.diagnostics.map((d) => d.code)).toEqual([]);
+      expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
+        ["index.d.ts", "lib/other.d.ts"].map((f) => path.join("out", f))
+      );
+    });
+
+    it("includes a source from outside the tsconfig's folder without a rootDir", () => {
+      const { include, compilerOptions } = JSON.parse(read(makeProject({}, {}), "tsconfig.json"));
+      delete compilerOptions.rootDir;
+      const dir = makeProject(
+        {},
+        {
+          "app/tsconfig.json": JSON.stringify({ include, compilerOptions }),
+          "app/src/index.ts": `export { n } from "../../shared/n.js";\n`,
+          "shared/n.ts": "export const n = 1;\n",
+        }
+      );
+      const project = "app/tsconfig.json";
+      const result = emitDeclarations({ cwd: dir, project, declarationDir: "out" });
+      expect(result.diagnostics.map((d) => d.code)).toEqual([]);
+      expect(result.files.map((f) => path.relative(dir, f)).sort()).toEqual(
+        ["app/src/index.d.ts", "shared/n.d.ts"].map((f) => path.join("out", f))
+      );
+    });
+
+    it("leaves the build info of an incremental project alone", () => {
+      const dir = makeProject({ incremental: true, outDir: "out" }, { "src/index.ts": LIBRARY });
+      const result = emitDeclarations({ cwd: dir });
+      expect(result.files).toEqual([path.join(dir, "out", "index.d.ts")]);
+      expect(buildInfo(dir)).toEqual([]);
+    });
+
+    it("returns errors (and writes nothing) for a real type error", () => {
+      const dir = makeProject(
+        { outDir: "out" },
+        { "src/index.ts": LIBRARY + `export const bad: number = "nope";\n` }
+      );
+      const result = emitDeclarations({ cwd: dir });
+      expect(result.errorCount).toBe(1);
+      expect(result.diagnostics.map((d) => d.code)).toEqual([2322]);
+      expect(result.files).toEqual([]);
+      expect(fs.existsSync(path.join(dir, "out"))).toBe(false);
+    });
+  });
+
+  describe("declarations keep an @opaque type the source infers", () => {
+    it.skipIf(!hasBuild)("typesugar build", () => {
+      const dir = makeProject(
+        { declaration: true, outDir: "out" },
+        { "src/index.ts": OPAQUE, "src/unnamed.ts": OPAQUE_UNNAMED }
+      );
+      const { status, output } = runCli(["build"], dir);
+      expect(output).toBe("");
+      expect(status).toBe(0);
+      expectOpaqueDeclarations(read(dir, "out/index.d.ts"), read(dir, "out/unnamed.d.ts"));
+      // The JavaScript is still erased.
+      expect(read(dir, "out/index.js")).toContain("export const a = 3;");
+    });
+
+    it("emitDeclarations() (tsup's withTypesugar dts)", () => {
+      const dir = makeProject({}, { "src/index.ts": OPAQUE, "src/unnamed.ts": OPAQUE_UNNAMED });
+      const result = emitDeclarations({ cwd: dir, declarationDir: "dts" });
+      expect(result.diagnostics.map((d) => d.code)).toEqual([]);
+      expectOpaqueDeclarations(read(dir, "dts/index.d.ts"), read(dir, "dts/unnamed.d.ts"));
+    });
   });
 });

@@ -32,12 +32,13 @@ export interface OutputOf7 {
 
 export class ProgramOf7 implements ExpandedProgram {
   readonly program: ts.Program;
-  /** Where the text differs from the disk. */
-  private readonly texts = new Map<string, string>();
+  /** Where 7 doesn't read the disk. What it was once given stays, whatever the disk has. */
+  private readonly texts: Map<string, string>;
   private readonly options: OptionsOf7;
   private readonly names: readonly string[];
   private readonly byName = new Map<string, string>();
   private readonly files = new Map<string, ts.SourceFile | undefined>();
+  private readonly snapshot: Sync.Snapshot;
   private readonly seven: Sync.Program;
   private diagnostics: Map<string, ts.Diagnostic[]> | undefined;
   private checker: ts.TypeChecker | undefined;
@@ -48,51 +49,120 @@ export class ProgramOf7 implements ExpandedProgram {
     private readonly api: Api,
     private readonly failures: Failures,
     /** From the command line. */
-    given: OptionsOf7 = {}
+    private readonly given: OptionsOf7 = {},
+    /** The project's program before an edit. This one is made by changing it, which ends it. */
+    last?: ProgramOf7
   ) {
     const { program: A } = request;
-    for (const file of A.getSourceFiles()) {
-      if (!file.fileName.includes("node_modules")) this.serve(file.fileName);
-    }
-    const { options } = this.ask("reading the options", () =>
-      api.process.parseConfigFile(configFile)
+    const isReshaped = !last || !hasSameFiles(last.request, request);
+    this.options = isReshaped ? this.readOptions() : last.options;
+    this.texts = new Map(last?.texts);
+    const removedPaths = [...this.texts.keys()].filter(
+      (name) => !A.getSourceFile(name) && request.host.readFile(name) === undefined
     );
-    this.options = { ...options, ...given };
+    for (const name of removedPaths) this.texts.delete(name);
+
+    const before = last ? last.textOf : readDisk;
+    const others = (names: Iterable<string>) =>
+      [...names].flatMap((name): [string, string][] => {
+        const text = this.textFor(name);
+        return text === undefined || text === before(name) ? [] : [[name, text]];
+      });
+    let changed = others(A.getSourceFiles().map((file) => file.fileName));
+    const created = { rootFiles: request.rootNames, compilerOptions: this.options };
+    const fileSystem = this.api.fs.createFileSystemLayer(changed, { removedPaths });
+    let snapshot = this.ask("opening the expanded program", () =>
+      last
+        ? last.snapshot.update({
+            fileSystem,
+            ensurePrograms: true,
+            ...(isReshaped && {
+              reconfigurePrograms: [{ id: last.seven.id as Sync.SyntheticProjectId, ...created }],
+              fileNotifications: { invalidateAll: true },
+            }),
+          })
+        : api.process.createSnapshot({ createPrograms: [created], fileSystem })
+    );
+    const isKnown = new Set<string>();
     for (;;) {
-      this.seven = this.open(this.options, this.texts);
-      this.names = this.seven.getSourceFileNames();
+      for (const [name, text] of changed) this.texts.set(name, text);
+      this.names = snapshot.getProjects()[0].program.getSourceFileNames();
       // A macro can add an import of a file that A doesn't have.
-      const added = this.names.filter((name) => !A.getSourceFile(name) && !this.texts.has(name));
-      if (added.filter((name) => this.serve(name)).length === 0) break;
+      const added = this.names.filter((name) => !A.getSourceFile(name) && !isKnown.has(name));
+      for (const name of added) isKnown.add(name);
+      changed = others(added);
+      if (changed.length === 0) break;
+      const incomplete = snapshot;
+      snapshot = this.changed(incomplete, changed);
+      incomplete.dispose();
     }
+    this.snapshot = snapshot;
+    this.seven = snapshot.getProjects()[0].program;
     for (const name of this.names) this.byName.set(canonical(name), name);
-    this.program = this.facade();
+    this.program = this.facade(last);
+    last?.snapshot.dispose();
   }
 
   private ask<T>(what: string, question: () => T): T {
     return this.failures.ask(what, question);
   }
 
-  /** Has 7 read the text that the program is to have, unless the disk has it. Undefined if so. */
-  private serve(fileName: string): string | undefined {
-    const { request, texts } = this;
-    const expanded = request.expandedText(fileName);
-    let text = expanded ?? request.program.getSourceFile(fileName)?.text;
-    text ??= fileName.includes("node_modules") ? undefined : request.host.readFile(fileName);
-    if (text === undefined || (expanded === undefined && text === readDisk(fileName))) return;
-    if (request.withoutDirectives(fileName)) text = withoutDirectives(this.parse(fileName, text));
-    texts.set(fileName, text);
-    return text;
+  private readOptions(): OptionsOf7 {
+    const { options } = this.ask("reading the options", () =>
+      this.api.process.parseConfigFile(this.configFile)
+    );
+    return { ...options, ...this.given };
   }
 
-  private open(options: OptionsOf7, texts: ReadonlyMap<string, string>) {
-    const { api, request } = this;
-    const created = { rootFiles: request.rootNames, compilerOptions: options };
-    const fileSystem = api.fs.createFileSystemLayer([...texts]);
-    const snapshot = this.ask("opening the expanded program", () =>
-      api.process.createSnapshot({ createPrograms: [created], fileSystem })
+  /** The text that the program is to have. Undefined for an installed file, which 7 reads. */
+  private textFor(fileName: string): string | undefined {
+    const { request } = this;
+    const expanded = request.expandedText(fileName);
+    if (expanded === undefined && fileName.includes("node_modules")) return undefined;
+    const text =
+      expanded ?? request.program.getSourceFile(fileName)?.text ?? request.host.readFile(fileName);
+    return text?.includes(DIRECTIVE) && request.withoutDirectives(fileName)
+      ? withoutDirectives(this.parse(fileName, text))
+      : text;
+  }
+
+  /** The text that the program has. */
+  private readonly textOf = (fileName: string): string | undefined =>
+    this.texts.get(fileName) ?? this.file(fileName)?.text;
+
+  /** `snapshot` with other texts, and other options. */
+  private changed(
+    snapshot: Sync.Snapshot,
+    texts: Iterable<readonly [string, string]>,
+    options?: OptionsOf7
+  ): Sync.Snapshot {
+    const { id } = snapshot.getProjects()[0].program;
+    const rootFiles = this.request.rootNames;
+    return this.ask("changing the expanded program", () =>
+      snapshot.update({
+        fileSystem: this.api.fs.createFileSystemLayer([...texts]),
+        ...(options && {
+          reconfigurePrograms: [
+            { id: id as Sync.SyntheticProjectId, rootFiles, compilerOptions: options },
+          ],
+        }),
+        ensurePrograms: true,
+      })
     );
-    return snapshot.operation.createdPrograms[0] as Sync.Program;
+  }
+
+  /** What `use` finds in the program with other texts, and other options. */
+  private inChanged<T>(
+    texts: ReadonlyMap<string, string>,
+    use: (program: Sync.Program) => T,
+    options?: OptionsOf7
+  ): T {
+    const snapshot = this.changed(this.snapshot, texts, options);
+    try {
+      return use(snapshot.getProjects()[0].program);
+    } finally {
+      snapshot.dispose();
+    }
   }
 
   private parse(fileName: string, text: string): ts.SourceFile {
@@ -100,26 +170,32 @@ export class ProgramOf7 implements ExpandedProgram {
     return ts.createSourceFile(fileName, text, target, true);
   }
 
-  /** A's SourceFile where the text is the same. */
-  private file(name: string): ts.SourceFile | undefined {
+  /** A's SourceFile, or the last program's, where the text is the same. */
+  private file(name: string, last?: ProgramOf7): ts.SourceFile | undefined {
     const known = this.byName.get(canonical(name));
     if (this.files.has(known ?? name)) return this.files.get(known ?? name);
     const inA = known === undefined ? undefined : this.request.program.getSourceFile(known);
     const served = this.texts.get(known ?? name);
     const text = served ?? (inA ? undefined : readDisk(name));
-    const file = text === undefined || text === inA?.text ? inA : this.parse(known ?? name, text);
+    const old = last?.files.get(known ?? name);
+    const file =
+      text === undefined || text === inA?.text
+        ? inA
+        : old?.text === text
+          ? old
+          : this.parse(known ?? name, text);
     this.files.set(known ?? name, file);
     return file;
   }
 
-  private facade(): ts.Program {
+  private facade(last?: ProgramOf7): ts.Program {
     const { request, seven } = this;
     const { program: A } = request;
-    const files = this.names.map((name) => this.file(name)!);
+    const files = this.names.map((name) => this.file(name, last)!);
     const all = new Set(files);
+    const library = A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName;
     const isLibrary = (file: ts.SourceFile) =>
-      path.dirname(file.fileName) ===
-      path.dirname(A.getSourceFiles().find((f) => A.isSourceFileDefaultLibrary(f))?.fileName ?? "");
+      path.dirname(file.fileName) === path.dirname(library ?? "");
     const program: Partial<ts.Program> & {
       getSourceFileByPath(path: ts.Path): ts.SourceFile | undefined;
     } = {
@@ -189,20 +265,20 @@ export class ProgramOf7 implements ExpandedProgram {
    * `erased` gives that text where it isn't the one that was checked.
    */
   javaScript(erased: (fileName: string) => string | undefined): OutputOf7[] {
-    const texts = new Map(this.texts);
-    const others = this.written().filter((name) => {
+    const texts = new Map<string, string>();
+    const same: string[] = [];
+    for (const name of this.written()) {
       const text = erased(name);
-      if (text !== undefined) texts.set(name, text);
-      return text !== undefined;
-    });
-    const same = this.written().filter((name) => erased(name) === undefined);
+      if (text === undefined) same.push(name);
+      else texts.set(name, text);
+    }
     const write = (program: Sync.Program, files: string[]) =>
       files.length === 0
         ? []
         : this.output(this.ask("writing JavaScript", () => program.getJavaScriptEmit(files)));
     return [
       ...write(this.seven, same),
-      ...(others.length > 0 ? write(this.open(this.options, texts), others) : []),
+      ...(texts.size > 0 ? this.inChanged(texts, (other) => write(other, [...texts.keys()])) : []),
     ];
   }
 
@@ -258,7 +334,7 @@ export class ProgramOf7 implements ExpandedProgram {
       const file = member.getSourceFile();
       edits.set(file, [...(edits.get(file) ?? []), ...editsForOptional(member)]);
     }
-    const texts = new Map(this.texts);
+    const texts = new Map<string, string>();
     for (const file of files) {
       if (commentDirectives(file).length > 0) texts.set(file.fileName, withoutDirectives(file));
     }
@@ -266,12 +342,11 @@ export class ProgramOf7 implements ExpandedProgram {
       list.sort((a, b) => a.start - b.start);
       texts.set(file.fileName, edited(texts.get(file.fileName) ?? file.text, list));
     }
-    const C = this.open(
-      { ...this.options, strict: this.options.strict, strictNullChecks: false },
-      texts
-    );
-    const found = this.ask("checking how erased values are used", () =>
-      C.getSemanticDiagnostics(files.map((file) => file.fileName))
+    const names = files.map((file) => file.fileName);
+    const found = this.inChanged(
+      texts,
+      (C) => this.ask("checking how erased values are used", () => C.getSemanticDiagnostics(names)),
+      { ...this.options, strictNullChecks: false }
     );
     return found.map((d) => {
       const converted = this.convert(d);
@@ -281,6 +356,27 @@ export class ProgramOf7 implements ExpandedProgram {
       return { ...converted, start, length: before(list, d.end) - start };
     });
   };
+}
+
+/**
+ * Whether only the texts of the project's own files differ between the two. Otherwise an import can
+ * lead somewhere else, or an installed file, which 7 reads itself, is another.
+ */
+function hasSameFiles(before: ExpandedProgramRequest, now: ExpandedProgramRequest): boolean {
+  const [old, A] = [before.program, now.program];
+  const isSame = (file: ts.SourceFile) => {
+    const was = old.getSourceFile(file.fileName);
+    // With the same text, it is another file because it is read in another way.
+    const isEdited =
+      was && was.text !== file.text && !A.isSourceFileFromExternalLibrary(file) && was !== file;
+    return was === file || isEdited;
+  };
+  return (
+    old.getCompilerOptions() === A.getCompilerOptions() &&
+    before.rootNames.join("\0") === now.rootNames.join("\0") &&
+    old.getSourceFiles().length === A.getSourceFiles().length &&
+    A.getSourceFiles().every(isSame)
+  );
 }
 
 /** `text` in place of what is from `start` to `end`. */
