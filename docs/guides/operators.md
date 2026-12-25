@@ -43,7 +43,7 @@ typed `number` by TypeScript (`product.num` is an error in the editor): annotate
 `const product: Rational = a * b`. So is the result of a callback with no return type,
 and `[a, b].map((x) => x * x)` is an error: write `(x): Rational => x * x`. So is a
 literal TypeScript types before it meets the declared type, as in
-`const line: Line = s ? { total: a * b } : other`: annotate it, or use a `return`.
+`const line: Line = s ? { total: a * b } : other`: return it from a function instead.
 
 The activation modules are
 `@typesugar/std/syntax/<typeclass>/ops` for `eq` (`===`, `!==`, `==`, `!=`), `ord`, `semigroup`,
