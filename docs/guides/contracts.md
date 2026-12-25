@@ -58,6 +58,13 @@ Rules for the block form:
   braces: `requires: amount > 0;`.
 - `requires:` and `ensures:` belong at the top level of the function body. Inside another block
   (an `if`, a loop) they are a compile error; use [`assert:`](#assertions-assert) there.
+- A condition of `requires:` or `ensures:` that uses anything declared in the function (a variable, a
+  function, a class or an enum) is a compile error. `requires:` is checked before the function's own
+  statements run and `ensures:` once it has its result, so neither has it. Write the condition with the
+  parameters (and the result), declare the function it calls outside, or use `assert:` after the
+  declaration.
+- In a function with an `ensures:`, a `var` that declares a parameter again (`var n = n - 1`) is a compile
+  error. Assign to the parameter instead.
 - Blocks are supported in function declarations and methods (including
   `async` ones — postconditions see the awaited value). In arrow functions,
   function expressions, constructors and accessors the labels are a compile
