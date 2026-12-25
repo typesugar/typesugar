@@ -236,6 +236,10 @@ function canRun({ tsc, owner }: NewerTypeScript): boolean {
 /** The TypeScript of a project, for a program that asks its API (`project-checker/`). */
 export type RunnableTypeScript = Pick<NewerTypeScript, "manifest" | "name" | "version" | "tsc">;
 
+/** Is the project's TypeScript version 7 or later? */
+export const hasNewerTypeScript = (configPath: string): boolean =>
+  newerTypeScript(configPath) !== undefined;
+
 /** The project's TypeScript if it is version 7 or later and its `tsc` can be run; else what there is, in words. */
 export function runnableTypeScript(configPath: string): RunnableTypeScript | string {
   const newer = newerTypeScript(configPath);

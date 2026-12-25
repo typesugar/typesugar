@@ -498,16 +498,31 @@ describe.skipIf(!hasBuild)("the errors of erased code", () => {
   });
   afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  it("typesugar check --check=expanded", { timeout: 120_000 }, () => {
-    const r = spawnSync(process.execPath, [cliPath, "check", "--check=expanded"], {
-      cwd: root,
-      encoding: "utf-8",
-    });
+  const check = (cwd: string, ...args: string[]) => {
+    const r = spawnSync(process.execPath, [cliPath, "check", ...args], { cwd, encoding: "utf-8" });
     const output = r.stdout + r.stderr;
     const errors = output.matchAll(/([\w-]+\.ts)(\(\d+,\d+\)): error (TS\d+)/g);
     expect(sorted([...errors].map((m) => `${m[1]}${m[2]} ${m[3]}`)), output).toEqual(
       sorted(expected)
     );
+  };
+
+  it("typesugar check --check=expanded", { timeout: 120_000 }, () =>
+    check(root, "--check=expanded"));
+
+  it("typesugar check in a project with TypeScript 7.1", { timeout: 120_000 }, () => {
+    const project = path.join(root, "seven");
+    const modules = path.join(project, "node_modules");
+    fs.mkdirSync(modules, { recursive: true });
+    for (const name of ["src", "package.json", "tsconfig.json"]) {
+      fs.cpSync(path.join(root, name), path.join(project, name), { recursive: true });
+    }
+    for (const name of fs.readdirSync(path.join(repoRoot, "node_modules"))) {
+      const from = name === "typescript" ? pkgRoot : repoRoot;
+      const target = path.join(from, "node_modules", name === "typescript" ? "typescript-7" : name);
+      fs.symlinkSync(target, path.join(modules, name), "junction");
+    }
+    check(project);
   });
 
   it("a bundler plugin's strict check", { timeout: 120_000 }, () => {

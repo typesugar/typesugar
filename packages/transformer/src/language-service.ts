@@ -1229,14 +1229,14 @@ function init(modules: { typescript: typeof ts }) {
       answered: Set<ts.Diagnostic>
     ): ts.Diagnostic[] {
       if (!program) return [];
-      return survivingMemberDiagnostics(
-        getPipeline().getProgram(fileName),
-        program,
-        (f) => path.normalize(f) === fileName,
+      return survivingMemberDiagnostics({
+        A: getPipeline().getProgram(fileName),
+        B: program,
+        inScope: (f) => path.normalize(f) === fileName,
         reported,
-        (f) => programResult(f)?.checked?.erasedReads,
-        answered
-      );
+        erasedReads: (f) => programResult(f)?.checked?.erasedReads,
+        answered,
+      });
     }
 
     proxy.getSemanticDiagnostics = (fileName: string): ts.Diagnostic[] => {

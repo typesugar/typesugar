@@ -28,7 +28,9 @@
  *    error (core's `acceptsError`) is used, in every file.
  * 5. Unused bindings: B's unused-binding errors are dropped for a binding the
  *    source as written references (resolved through A's checker).
- * 6. Syntax errors come from A; a file with one gets no B diagnostics.
+ * 6. Syntax errors come from A; a file with one gets no B diagnostics. Where
+ *    the project's own TypeScript makes B, a file the macros left alone has its
+ *    syntax errors from there: it can know syntax that TypeScript 6 doesn't.
  * 7. Duplicates (same code, span and message once mapped) collapse to one.
  * 8. Discarded code: where a macro dropped user code from its output, A's
  *    semantic diagnostics inside that code are reported (through
@@ -58,6 +60,7 @@ import {
 import { copyCompilerOptions } from "./compiler-options.js";
 import { decodeSourceMap } from "./source-map-utils.js";
 import type { OriginSpan } from "./origin-tags.js";
+import type { ErrorsIfOptional } from "./structural-uses.js";
 import { survivingMemberDiagnostics } from "./surviving-members.js";
 
 /** One expanded file: its printed text and how to map it back. */
@@ -68,6 +71,8 @@ export interface ExpandedCheckFile {
   readonly map: () => RawSourceMap | null;
   /** The printed span of each macro output root (origin-tags.ts), made on demand. */
   readonly origins?: () => readonly OriginSpan[];
+  /** The TypeScript that the JavaScript is written from, where that isn't `text`: what is erased is gone. */
+  readonly erased?: { readonly text: string; readonly map: () => RawSourceMap | null };
   /** Which of its member reads the JavaScript doesn't have (core's erased-expression.ts). */
   readonly erasedReads?: () => ErasedReads | undefined;
   /**
@@ -150,6 +155,8 @@ export interface CheckExpandedProgramParams {
   readonly mapPositions?: boolean;
   /** The program B reuses SourceFiles and resolutions from (default: `program`). */
   readonly reuse?: ts.Program;
+  /** Makes program B. Default: with TypeScript 6. */
+  readonly makeProgram?: (request: ExpandedProgramRequest) => ExpandedProgram;
 }
 
 export interface CheckExpandedProgramResult {
@@ -167,6 +174,33 @@ export interface CheckExpandedProgramResult {
    * filter (`keepAtProgramPosition`) and `filterRaw` are not counted here.
    */
   readonly unaccounted: readonly ts.Diagnostic[];
+}
+
+/** What program B is made from. */
+export interface ExpandedProgramRequest {
+  /** Program A. */
+  readonly program: ts.Program;
+  readonly rootNames: readonly string[];
+  readonly options: ts.CompilerOptions;
+  /** Serves the expanded text over A's. */
+  readonly host: ts.CompilerHost;
+  /** The expanded text of a file; undefined for one the macros left alone. */
+  readonly expandedText: (fileName: string) => string | undefined;
+  /**
+   * Whether `@ts-ignore` and `@ts-expect-error` are to do nothing in this file. Policy 4: the
+   * printer keeps such a comment, but not always on the line above the code it was written over,
+   * so B would apply it to the wrong line. It is applied as written instead.
+   */
+  readonly withoutDirectives: (fileName: string) => boolean;
+  /** The program that SourceFiles and resolutions can be taken from. */
+  readonly reuse: ts.Program | undefined;
+}
+
+/** Program B: TypeScript 6's, or an equivalent that the project's own TypeScript answers. */
+export interface ExpandedProgram {
+  readonly program: ts.Program;
+  /** See {@link ErrorsIfOptional}. Default: TypeScript 6 is asked. */
+  readonly errorsIfOptional?: ErrorsIfOptional;
 }
 
 /** B's unused-binding codes that policy 5 reads. */
@@ -369,6 +403,29 @@ export function reusableSourceFile(
 /** TypeScript's CommentDirectiveType.ExpectError. */
 const EXPECT_ERROR = 0;
 
+/** Program B by TypeScript 6. Only changed files are parsed and bound again. */
+function makeProgram(request: ExpandedProgramRequest): ExpandedProgram {
+  const { host: base, reuse } = request;
+  const host: ts.CompilerHost = Object.create(base);
+  host.getSourceFile = (fileName, languageVersionOrOptions, onError, shouldCreate) => {
+    const text = base.readFile(fileName);
+    if (text === undefined) {
+      // A host that makes SourceFiles it can't read as text (an in-memory
+      // host's empty lib files).
+      return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
+    }
+    const old = reuse && reusableSourceFile(reuse, fileName);
+    if (old?.text === text) return old;
+    const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
+    // On a SourceFile made here, never on one that A owns.
+    if (request.withoutDirectives(fileName) && commentDirectives(sf).length > 0) {
+      (sf as unknown as { commentDirectives?: unknown }).commentDirectives = undefined;
+    }
+    return sf;
+  };
+  return { program: ts.createProgram(request.rootNames, request.options, host, reuse) };
+}
+
 /**
  * Type-check the expanded program and report its diagnostics at the source
  * as written, through the policy above.
@@ -397,37 +454,16 @@ export function checkExpandedProgram(
   Object.assign(host, {
     fileExists: (f: string) => lookup(f) !== undefined || base.fileExists(f),
     readFile,
-    getSourceFile: (
-      fileName: string,
-      languageVersionOrOptions: ts.ScriptTarget | ts.CreateSourceFileOptions,
-      onError?: (message: string) => void,
-      shouldCreate?: boolean
-    ): ts.SourceFile | undefined => {
-      const text = readFile(fileName);
-      if (text === undefined) {
-        // A host that makes SourceFiles it can't read as text (an in-memory
-        // host's empty lib files).
-        return base.getSourceFile(fileName, languageVersionOrOptions, onError, shouldCreate);
-      }
-      const old = reuse && reusableSourceFile(reuse, fileName);
-      if (old?.text === text) return old;
-      const sf = ts.createSourceFile(fileName, text, languageVersionOrOptions, true);
-      // Policy 4: the printer keeps a directive comment but not always on
-      // the line above the code it was written over, so B would apply it to
-      // the wrong line. B's own directives are cleared (a SourceFile made
-      // here, never one A owns) and policy 4 applies them as written.
-      if (mapPositions && lookup(fileName) !== undefined && commentDirectives(sf).length > 0) {
-        (sf as unknown as { commentDirectives?: unknown }).commentDirectives = undefined;
-      }
-      return sf;
-    },
   });
-  const B = ts.createProgram(
-    params.rootNames ?? A.getRootFileNames(),
-    copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
+  const { program: B, errorsIfOptional } = (params.makeProgram ?? makeProgram)({
+    program: A,
+    rootNames: params.rootNames ?? A.getRootFileNames(),
+    options: copyCompilerOptions(params.options ?? A.getCompilerOptions(), { noEmit: true }),
     host,
-    reuse
-  );
+    expandedText: lookup,
+    withoutDirectives: (f) => mapPositions && lookup(f) !== undefined,
+    reuse,
+  });
 
   const dropped: Array<{ diagnostic: ts.Diagnostic; reason: ExpandedDropReason }> = [];
   const generated = new Set<ts.Diagnostic>();
@@ -438,6 +474,7 @@ export function checkExpandedProgram(
   const aSyntax: ts.Diagnostic[] = [];
   for (const sf of A.getSourceFiles()) {
     if (sf.isDeclarationFile || !inScope(sf.fileName)) continue;
+    if (params.makeProgram && lookup(sf.fileName) === undefined) continue;
     const ds = A.getSyntacticDiagnostics(sf);
     if (ds.length > 0) {
       syntaxBroken.add(key(sf.fileName));
@@ -478,7 +515,15 @@ export function checkExpandedProgram(
   const unbroken = (fileName: string) => inScope(fileName) && !syntaxBroken.has(key(fileName));
   const erasedReads = (fileName: string) => params.expanded.get(key(fileName))?.erasedReads?.();
   const answered = new Set<ts.Diagnostic>();
-  const left = survivingMemberDiagnostics(A, B, unbroken, raw, erasedReads, answered);
+  const left = survivingMemberDiagnostics({
+    A,
+    B,
+    inScope: unbroken,
+    reported: raw,
+    erasedReads,
+    answered,
+    errorsIfOptional,
+  });
   raw = [...raw.filter((d) => !answered.has(d)), ...left];
 
   if (!mapPositions) {

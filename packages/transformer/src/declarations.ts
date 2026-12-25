@@ -34,6 +34,7 @@ import { hasHKTPatterns, isHKTSource, rewriteHKTTypeReferences } from "./hkt-rew
 import { annotateInlinedCallTypes } from "./declaration-annotations.js";
 import { commonDirectory } from "./macro-loader.js";
 import { createProjectHost, inProject } from "./project-typescript.js";
+import { bareWriteTargets } from "./write-targets.js";
 import { parseTsConfig, tsConfigErrorText } from "./tsconfig-utils.js";
 import {
   ensureTypeRewriteProviders,
@@ -110,7 +111,9 @@ export function createExpandedHost(
  */
 export function captureExpandedSource(
   program: ts.Program,
-  expanded: Map<string, ExpandedCheckFile>
+  expanded: Map<string, ExpandedCheckFile>,
+  /** With the text for another TypeScript to write the JavaScript from. */
+  options: { javaScript?: boolean } = {}
 ): ts.TransformerFactory<ts.SourceFile> {
   const printer = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed });
   return () => (sourceFile) => {
@@ -119,7 +122,7 @@ export function captureExpandedSource(
     // The source's types of declarations with an inlined call are written as
     // annotations on the printed copy (declaration-annotations.ts).
     const annotated = original
-      ? annotateInlinedCallTypes(program, original, sourceFile)
+      ? stillModule(original, annotateInlinedCallTypes(program, original, sourceFile))
       : sourceFile;
     const kept = withKeptForms(annotated);
     const printed = kept?.file ?? annotated;
@@ -133,14 +136,41 @@ export function captureExpandedSource(
         : null;
       return (made = { map, origins });
     };
+    let erased: ExpandedCheckFile["erased"];
+    if (options.javaScript) {
+      const [bare] = ts.transform(annotated, [bareWriteTargets()]).transformed;
+      const written = kept || bare !== annotated ? printer.printFile(bare) : text;
+      const map = () =>
+        original ? generateASTSourceMap(original.text, bare, written, original.fileName) : null;
+      if (written !== text) erased = { text: written, map };
+    }
     expanded.set(path.resolve(sourceFile.fileName), {
       text,
+      erased,
       map: () => make().map,
       origins: () => make().origins,
       erasedReads: kept?.erasedReads,
     });
     return sourceFile;
   };
+}
+
+/**
+ * `expanded` with an `export {}` if all that made `original` a module is gone, the imports of
+ * macros. In a script, its variables would be those of every other script.
+ */
+function stillModule(original: ts.SourceFile, expanded: ts.SourceFile): ts.SourceFile {
+  const isModuleSyntax = (s: ts.Statement) =>
+    ts.isImportDeclaration(s) ||
+    ts.isExportDeclaration(s) ||
+    ts.isExportAssignment(s) ||
+    ts.isImportEqualsDeclaration(s) ||
+    (ts.canHaveModifiers(s) &&
+      ts.getModifiers(s)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+  if (!ts.isExternalModule(original) || expanded.statements.some(isModuleSyntax)) return expanded;
+  const { factory } = ts;
+  const nothing = factory.createExportDeclaration(undefined, false, factory.createNamedExports([]));
+  return factory.updateSourceFile(expanded, [...expanded.statements, nothing]);
 }
 
 /**
@@ -157,13 +187,18 @@ export function expandProgramSources(
   transformerFactory: ts.TransformerFactory<ts.SourceFile>,
   options: {
     print?: boolean;
+    /** See {@link captureExpandedSource}. */
+    javaScript?: boolean;
     include?: (file: ts.SourceFile) => boolean;
     after?: readonly ts.TransformerFactory<ts.SourceFile>[];
   } = {}
 ): Map<string, ExpandedCheckFile> {
   const expanded = new Map<string, ExpandedCheckFile>();
   const transformers = [transformerFactory, ...(options.after ?? [])];
-  if (options.print !== false) transformers.push(captureExpandedSource(program, expanded));
+  if (options.print !== false) {
+    const { javaScript } = options;
+    transformers.push(captureExpandedSource(program, expanded, { javaScript }));
+  }
   for (const sourceFile of program.getSourceFiles()) {
     if (!isProjectSource(program, sourceFile) || options.include?.(sourceFile) === false) continue;
     ts.transform(sourceFile, transformers, program.getCompilerOptions()).dispose();

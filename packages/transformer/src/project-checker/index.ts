@@ -8,11 +8,14 @@
 import * as path from "node:path";
 import * as ts from "typescript";
 import { config } from "@typesugar/core";
-import { runnableTypeScript } from "../project-typescript.js";
+import type { ExpandedProgramRequest } from "@typesugar/transformer-core";
+import { hasNewerTypeScript, runnableTypeScript } from "../project-typescript.js";
 import { messageOf, startApi, stopApi } from "./api.js";
+export type { OutputOf7, ProgramOf7 } from "./expanded-program.js";
 export { ProjectCheckerError } from "./failure.js";
 import { createChecker } from "./checker.js";
-import { Failures, ProjectCheckerError } from "./failure.js";
+import { type OptionsOf7, ProgramOf7 } from "./expanded-program.js";
+import { CHECK, Failures, ProjectCheckerError } from "./failure.js";
 import { openProgram } from "./open.js";
 
 /** Programs that have asked for the project's checker, and got it. */
@@ -47,6 +50,34 @@ export function useProjectChecker(
     warn(`\`checker: "project"\` can't be used: ${opened}. Macros ask TypeScript 6's checker.`);
     program.getTypeChecker = ownChecker;
     return ownChecker();
+  };
+}
+
+/**
+ * What makes the program that the expanded code is checked with, for a project that has
+ * TypeScript 7.1 or later: the project's own. Undefined for a project with an older one, and for
+ * one whose TypeScript can't be asked, which `warn` is told. `options` are for those that the
+ * command line changes.
+ */
+export function projectProgramMaker(
+  configPath: string,
+  options: Pick<ts.CompilerOptions, "declaration" | "declarationDir"> = {},
+  warn: (message: string) => void = warnOnce
+): ((request: ExpandedProgramRequest) => ProgramOf7) | undefined {
+  const configFile = path.resolve(configPath);
+  if (!hasNewerTypeScript(configFile)) return undefined;
+  const typescript = runnableTypeScript(configFile);
+  const api =
+    typeof typescript === "string" ? typescript : startApi(typescript, path.dirname(configFile));
+  if (typeof api === "string") {
+    warn(`Checking with TypeScript ${ts.version}: the project has ${api}.`);
+    return undefined;
+  }
+  return (request) => {
+    const failures = new Failures(api.version, () => stopApi(api), CHECK);
+    const made = new ProgramOf7(request, configFile, api, failures, options as OptionsOf7);
+    failuresOf.set(made.program, failures);
+    return made;
   };
 }
 

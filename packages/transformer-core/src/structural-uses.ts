@@ -37,6 +37,19 @@ import type { ErasedType } from "./surviving-members.js";
 /** TypeScript's "Property '{0}' is optional in type '{1}' but required in type '{2}'." */
 const OPTIONAL_BUT_REQUIRED = 2327;
 
+/** "No overload matches this call." The reasons with it can be of some overloads only. */
+const NO_OVERLOAD = 2769;
+
+/**
+ * The errors in `files` of a program like B, but where `members`, of interfaces of B's, are
+ * optional, and no directive hides one. A read of such a member is to have the type it has in B.
+ * Each error is where it would be in B's text. Only those that the marks can cause need to be there.
+ */
+export type ErrorsIfOptional = (
+  members: readonly ts.TypeElement[],
+  files: readonly ts.SourceFile[]
+) => readonly ts.Diagnostic[];
+
 /** One use: `at` is given to `target`, which requires `member` of an erased value. */
 export interface StructuralUse {
   readonly fileName: string;
@@ -71,6 +84,8 @@ export interface StructuralUseParams {
   readonly files: readonly ts.SourceFile[];
   /** B's errors: what TypeScript rejects anyway isn't reported again. */
   readonly reported: readonly ts.Diagnostic[];
+  /** Default: TypeScript 6 is asked. */
+  readonly errorsIfOptional?: ErrorsIfOptional;
 }
 
 export function structuralUses(params: StructuralUseParams): StructuralUse[] {
@@ -89,22 +104,9 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
   });
   if (lost.length === 0) return [];
 
-  // The files that declare them get SourceFiles of C's own.
-  const own = new Map(
-    lost.flatMap((l) => l.declarations.map((d) => [d.getSourceFile(), []] as const))
-  );
-  // And those with `@ts-expect-error`: whether one is used is for the caller to say.
-  for (const f of files) if (directivesOf(f).commentDirectives?.length) own.set(f, []);
-  const C = programWithInsertions(B, own);
-  for (const f of own.keys()) {
-    const file = C.getSourceFile(f.fileName);
-    if (file && file !== f) directivesOf(file).commentDirectives = undefined;
-  }
-  markOptional(C, lost, own);
-
-  // From here on, B's nodes and types.
   const checker = B.getTypeChecker();
-  const owners = new Map<ts.Node, { type: ErasedType; always: boolean }>();
+  /** The marked members. */
+  const owners = new Map<ts.TypeElement, { type: ErasedType; always: boolean }>();
   for (const { type, names, declarations } of lost) {
     const always = new Map(names.map((n) => [n.name, n.always]));
     for (const m of declarations.flatMap((d) => [...d.members])) {
@@ -115,7 +117,9 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
   /** The erased type that `t` has `member` from, if a value of `t` lacks it. */
   const lostFrom = (t: ts.Type, member: string): ErasedType | undefined => {
     const declarations = checker.getPropertyOfType(t, member)?.declarations ?? [];
-    const found = declarations.map((d) => owners.get(d)).find((o) => o !== undefined);
+    const found = declarations
+      .map((d) => owners.get(d as ts.TypeElement))
+      .find((o) => o !== undefined);
     if (!found) return undefined;
     // One that some type arguments give the member has to be seen without it.
     const isLost = found.always || params.hasAtRunTime(checker, t, member) === false;
@@ -124,26 +128,31 @@ export function structuralUses(params: StructuralUseParams): StructuralUse[] {
   const confirmed = (n: ts.Node, member: string): ErasedType | undefined =>
     confirm(checker, n, member, (t) => lostFrom(t, member));
 
+  const names = new Set([...owners.keys()].map(memberName));
   const uses: StructuralUse[] = [];
-  for (const file of files) {
-    const inC = C.getSourceFile(file.fileName);
-    if (!inC) continue;
-    const known = params.reported.filter((d) => d.file === file);
+  const known = new Map(files.map((f) => [f, params.reported.filter((d) => d.file === f)]));
+  const ask = params.errorsIfOptional ?? errorsIfOptional(B);
+  for (const d of ask([...owners.keys()], files)) {
+    const file = d.file && B.getSourceFile(d.file.fileName);
+    const knownHere = file && known.get(file);
+    if (d.start === undefined || !knownHere) continue;
+    const reason = optionalButRequired(d.messageText);
+    if (!reason && d.code !== NO_OVERLOAD) continue;
     const isKnown = (start: number, end: number): boolean =>
-      known.some((d) => d.start === start && d.start + (d.length ?? 0) === end);
-    for (const d of C.getSemanticDiagnostics(inC)) {
-      const reason = optionalButRequired(d.messageText);
-      if (!reason || d.start === undefined || d.file !== inC) continue;
-      const { member, target } = reason;
-      // The two files have the same text.
-      const node = nodeOver(file, d.start, d.start + (d.length ?? 0));
-      if (isTypeOnly(node)) continue;
+      knownHere.some((k) => k.start === start && k.start + (k.length ?? 0) === end);
+    if (isKnown(d.start, d.start + (d.length ?? 0))) continue;
+    const node = nodeOver(file, d.start, d.start + (d.length ?? 0));
+    if (isTypeOnly(node)) continue;
+    for (const member of reason ? [reason.member] : names) {
       const at = valueOf(node, (n) => confirmed(n, member) !== undefined);
       const [start, end] = [at.getStart(file), at.end];
-      if (isKnown(start, end) || isKnown(d.start, d.start + (d.length ?? 0))) continue;
-      const type = confirmed(at, member);
-      if (type)
-        uses.push({ fileName: file.fileName, start, end, member, type, targetText: target });
+      const type = isKnown(start, end) ? undefined : confirmed(at, member);
+      // Without a reason, it is what the overload that B takes asks for.
+      const given = !reason && ts.isExpression(at) ? checker.getContextualType(at) : undefined;
+      const targetText = reason?.target ?? (given && checker.typeToString(given));
+      if (!type || targetText === undefined) continue;
+      uses.push({ fileName: file.fileName, start, end, member, type, targetText });
+      break;
     }
   }
   return uses;
@@ -312,35 +321,47 @@ function memberName(m: ts.TypeElement): string {
   return m.name && (ts.isIdentifier(m.name) || ts.isStringLiteral(m.name)) ? m.name.text : "";
 }
 
+/** {@link ErrorsIfOptional}, of TypeScript 6: from another program with B's text. */
+function errorsIfOptional(B: ts.Program): ErrorsIfOptional {
+  return (members, files) => {
+    // The files that declare them get SourceFiles of C's own.
+    const own = new Map(members.map((m) => [m.getSourceFile(), []] as const));
+    // And those with `@ts-expect-error`: whether one is used is for the caller to say.
+    for (const f of files) if (directivesOf(f).commentDirectives?.length) own.set(f, []);
+    const C = programWithInsertions(B, own);
+    for (const f of own.keys()) {
+      const file = C.getSourceFile(f.fileName);
+      if (file && file !== f) directivesOf(file).commentDirectives = undefined;
+    }
+    markOptional(C, members, own);
+    return files.flatMap((file) => {
+      const inC = C.getSourceFile(file.fileName);
+      return inC ? C.getSemanticDiagnostics(inC).filter((d) => d.file === inC) : [];
+    });
+  };
+}
+
 /**
- * Mark the lost members optional in C, by symbol. Their types are resolved
+ * Mark members optional in C, by symbol. Their types are resolved
  * first: TypeScript adds `undefined` to an optional method's when it first
  * asks for it, and a read of the member has to give what it gives in B.
  */
 function markOptional(
   C: ts.Program,
-  lost: readonly {
-    names: readonly { name: string }[];
-    declarations: readonly ts.InterfaceDeclaration[];
-  }[],
+  members: readonly ts.TypeElement[],
   own: ReadonlyMap<ts.SourceFile, unknown>
 ): void {
   const checker = C.getTypeChecker();
   const ownNames = new Set([...own.keys()].map((f) => f.fileName));
   const symbols: ts.Symbol[] = [];
-  for (const { names, declarations } of lost) {
-    const marked = new Set(names.map((n) => n.name));
-    for (const inB of declarations) {
-      const file = C.getSourceFile(inB.getSourceFile().fileName);
-      const there = file && nodeOver(file, inB.getStart(), inB.end, ts.isInterfaceDeclaration);
-      if (!there || !ts.isInterfaceDeclaration(there)) continue;
-      for (const m of there.members) {
-        const symbol = marked.has(memberName(m)) && checker.getSymbolAtLocation(m.name!);
-        // Never a symbol that B has too.
-        if (symbol && symbol.declarations?.every((d) => ownNames.has(d.getSourceFile().fileName))) {
-          symbols.push(symbol);
-        }
-      }
+  for (const member of members) {
+    const file = C.getSourceFile(member.getSourceFile().fileName);
+    const there = file && nodeOver(file, member.getStart(), member.end, ts.isTypeElement);
+    if (!there || !ts.isTypeElement(there) || !there.name) continue;
+    const symbol = checker.getSymbolAtLocation(there.name);
+    // Never a symbol that B has too.
+    if (symbol?.declarations?.every((d) => ownNames.has(d.getSourceFile().fileName))) {
+      symbols.push(symbol);
     }
   }
   for (const s of symbols) checker.getTypeOfSymbol(s);

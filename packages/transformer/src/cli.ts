@@ -63,8 +63,12 @@ import {
   useProjectLibs,
   withProjectDefaults,
 } from "./project-typescript.js";
+import { hasInlineMap, isSourceMap, mapInlineThrough, mapThrough } from "./output-maps.js";
 import {
+  type OutputOf7,
+  type ProgramOf7,
   ProjectCheckerError,
+  projectProgramMaker,
   unansweredByProject,
   useProjectChecker,
 } from "./project-checker/index.js";
@@ -687,6 +691,52 @@ function causesFirst(diagnostics: readonly ts.Diagnostic[]): ts.Diagnostic[] {
   });
 }
 
+/** The JavaScript of the program that was checked, with maps to the text as written. */
+function javaScriptOf(
+  program7: ProgramOf7,
+  expanded: ReadonlyMap<string, ExpandedCheckFile>,
+  texts: WrittenTexts
+): OutputOf7[] {
+  const outputs = program7.javaScript((f) => expanded.get(path.resolve(f))?.erased?.text);
+  return outputs.map((output) => {
+    const { fileName, text, sourceFileName: source } = output;
+    const [isMap, isMapped] = [isSourceMap(fileName), hasInlineMap(text)];
+    if (!source || !(isMap || isMapped)) return output;
+    const file = expanded.get(path.resolve(source));
+    const written = texts.of(source);
+    if (!file && !written) return output;
+    const layers = [
+      (file?.erased ?? file)?.map() ?? null,
+      ...(written?.layers ?? []).map((l) => l.map),
+    ];
+    const original = written?.text ?? program7.request.program.getSourceFile(source)?.text ?? "";
+    const through = isMap ? mapThrough : mapInlineThrough;
+    return { ...output, text: through(text, layers, original) };
+  });
+}
+
+/** The errors about those that couldn't be written. */
+const writeOutputs = (
+  host: ts.CompilerHost,
+  bom: boolean,
+  outputs: readonly OutputOf7[]
+): ts.Diagnostic[] =>
+  outputs.flatMap(({ fileName, text }) => writeOutput(host, fileName, text, bom));
+
+function writeOutput(
+  host: ts.CompilerHost,
+  ...[file, text, bom, , ...rest]: Parameters<ts.WriteFileCallback>
+): ts.Diagnostic[] {
+  const unwritten: ts.Diagnostic[] = [];
+  const onError = (reason: string) => void unwritten.push(couldNotWrite(file, reason));
+  try {
+    host.writeFile(file, text, bom, onError, ...rest);
+  } catch (error) {
+    onError(error instanceof Error ? error.message : String(error));
+  }
+  return unwritten;
+}
+
 /** The error `tsc` reports for an output it can't write (TS5033). */
 function couldNotWrite(file: string, reason: string): ts.Diagnostic {
   return {
@@ -716,12 +766,6 @@ function build(options: CliOptions): void {
     setDiagnosticSuppressionAuditMode(true);
   }
 
-  // Register built-in diagnostic suppression rules (same as language service
-  // for consistency). The expanded check registers none: it reads them only
-  // for A's errors in code a macro discarded (policy 8), and registers them
-  // then (rulesFilter below).
-  if (options.check !== "expanded") registerCliDiagnosticSuppressionRules();
-
   profiler.start("cli.build.total");
 
   profiler.start("cli.build.readTsConfig");
@@ -742,8 +786,19 @@ function build(options: CliOptions): void {
   // the expanded program.
   const diagnosticSetsFile = process.env.TYPESUGAR_DIAGNOSTIC_SETS || undefined;
   const measureSkipSourceCheck = process.env.TYPESUGAR_MEASURE_SKIP_SOURCE_CHECK === "1";
-  if (measureSkipSourceCheck) options = { ...options, check: "expanded" };
+  // A project with TypeScript 7.1 is checked by that, which only sees the expanded code.
+  const makeProgram = projectProgramMaker(options.project, {
+    ...(options.emitDeclarationOnly ? { declaration: true } : {}),
+    ...(options.declarationDir ? { declarationDir: path.resolve(options.declarationDir) } : {}),
+  });
+  if (measureSkipSourceCheck || makeProgram) options = { ...options, check: "expanded" };
   const expandedMode = options.check === "expanded";
+
+  // Register built-in diagnostic suppression rules (same as language service
+  // for consistency). The expanded check registers none: it reads them only
+  // for A's errors in code a macro discarded (policy 8), and registers them
+  // then (rulesFilter below).
+  if (!expandedMode) registerCliDiagnosticSuppressionRules();
 
   // A tsconfig with `noEmit` makes `build` a check: program.emit() would be a
   // no-op, the macro transformer would never run, and nothing would be
@@ -909,8 +964,8 @@ function build(options: CliOptions): void {
   // Import bindings only the expansion references, whose unused-import
   // diagnostics are dropped (unused-import-diagnostics.ts).
   const macroReferenced = new Map<string, ReadonlySet<string>>();
-  if (noEmit || declarationOnly) {
-    // `check`: program.emit() is a no-op under noEmit, so the macro
+  if (noEmit || declarationOnly || makeProgram) {
+    // `check`, or the project's TypeScript writes: program.emit() is a no-op under noEmit, so the macro
     // transformer would never run and macro errors would go unreported.
     // Run it explicitly over every file emit would have transformed, and
     // keep the printed result.
@@ -926,7 +981,9 @@ function build(options: CliOptions): void {
       diagnosticSetsFile !== undefined ||
       expandedCheckRegions(suppressed, program).size > 0;
     const after = [captureMacroReferencedImports(program, macroReferenced)];
-    for (const [f, file] of expandProgramSources(program, transformerFactory, { print, after })) {
+    const javaScript = !noEmit && !declarationOnly;
+    const expansion = { print, after, javaScript };
+    for (const [f, file] of expandProgramSources(program, transformerFactory, expansion)) {
       expandedSources.set(f, file);
     }
     profiler.end("cli.build.checkExpand");
@@ -984,6 +1041,13 @@ function build(options: CliOptions): void {
 
   let allDiagnostics: ts.Diagnostic[];
   let expandedResult: CheckExpandedProgramResult | undefined;
+  /** Program B of the project's own TypeScript, which writes the output too. */
+  let program7: ProgramOf7 | undefined;
+  const writeWith = (made: ProgramOf7): ts.Diagnostic[] =>
+    writeOutputs(host, projectOptions.emitBOM === true, [
+      ...(emitDeclarations ? made.declarations() : []),
+      ...(declarationOnly ? [] : javaScriptOf(made, expandedSources, texts)),
+    ]);
   const declarationDiagnostics: ts.Diagnostic[] = [];
   const emitDeclarationsUnless = (hasErrors: boolean): void => {
     // `.d.ts` from the expanded program. Its diagnostics (declaration-emit
@@ -1024,18 +1088,25 @@ function build(options: CliOptions): void {
       written: (k) => texts.of(k),
       macroDiagnostics,
       filterDiscarded: (ds) => rulesFilter(ds, program),
+      makeProgram: makeProgram && ((request) => (program7 = makeProgram(request))),
     });
+    if (program7) programs.push(program7.program);
     profiler.end("cli.build.expandedCheck");
     expandedResult = result;
     if (options.verbose) reportExpandedCheckSummary(result, performance.now() - startedAt);
     // A's emit diagnostics that are not about a source position (a file it
     // couldn't write); positioned ones are A's checks, which B replaces.
     const emitGlobal = emitDiagnostics.filter((d) => !d.file);
-    emitDeclarationsUnless(
-      [...result.diagnostics, ...preprocessorErrors, ...emitGlobal].some(
-        (d) => d.category === ts.DiagnosticCategory.Error
-      )
+    const hasErrors = [...result.diagnostics, ...preprocessorErrors, ...emitGlobal].some(
+      (d) => d.category === ts.DiagnosticCategory.Error
     );
+    if (!program7) emitDeclarationsUnless(hasErrors);
+    else if (!noEmit && !(projectOptions.noEmitOnError && hasErrors)) {
+      stopIfUnanswered(...programs);
+      profiler.start("cli.build.emit");
+      emitGlobal.push(...writeWith(program7));
+      profiler.end("cli.build.emit");
+    }
     allDiagnostics = dedupeDiagnostics([
       ...preprocessorErrors,
       ...result.diagnostics,
@@ -1114,15 +1185,7 @@ function build(options: CliOptions): void {
   stopIfUnanswered(...programs);
   let errorCount = reportDiagnostics(allDiagnostics, program);
   if (holdEmit && errorCount === 0) {
-    const unwritten: ts.Diagnostic[] = [];
-    for (const [file, text, bom, , ...rest] of heldWrites) {
-      const onError = (reason: string) => void unwritten.push(couldNotWrite(file, reason));
-      try {
-        host.writeFile(file, text, bom, onError, ...rest);
-      } catch (error) {
-        onError(error instanceof Error ? error.message : String(error));
-      }
-    }
+    const unwritten = heldWrites.flatMap((written) => writeOutput(host, ...written));
     errorCount += reportDiagnostics(unwritten);
     allDiagnostics.push(...unwritten);
   }
