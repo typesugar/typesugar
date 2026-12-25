@@ -10,6 +10,7 @@ import * as ts from "typescript";
 
 import {
   tryExpandGenericDerive,
+  type DeriveMember,
   tryExtractSumType,
   describeSumTypeProblem,
   builtinUnder,
@@ -971,12 +972,18 @@ function setSourceMapRangeDeep<T extends ts.Node>(node: T, original: ts.Node): T
   return node;
 }
 
+/**
+ * Expand `@derive(...args)` on `node`: the statements to put after it. The
+ * instances derived for a type in a function go to `members` instead, which the
+ * caller writes with `withDeriveMembers`, once for all the type's derives.
+ */
 export function expandDeriveDecorator(
   ctx: MacroContextImpl,
   verbose: boolean,
   decorator: ts.Decorator,
   node: ts.Node,
-  args: ts.Expression[]
+  args: ts.Expression[],
+  members: DeriveMember[]
 ): ts.Statement[] | undefined {
   if (
     !ts.isInterfaceDeclaration(node) &&
@@ -1109,6 +1116,10 @@ export function expandDeriveDecorator(
         }
         for (const stmt of genericExpansion.statements) {
           statements.push(setSourceMapRangeDeep(stmt, decorator));
+        }
+        const { member } = genericExpansion;
+        if (member) {
+          members.push({ ...member, value: setSourceMapRangeDeep(member.value, decorator) });
         }
         // Same-pass fix (PEP-052/task #30): the companion is
         // `${typeName}.${deriveName}` (see tryExpandGenericDerive), spliced

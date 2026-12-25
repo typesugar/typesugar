@@ -3615,9 +3615,92 @@ export function reportGenericDeriveFailure(
 export interface GenericDeriveExpansion {
   /** Statements to insert (may include companion const + namespace). */
   statements: ts.Statement[];
+  /**
+   * For a type declared in a function or a block, in place of `statements`: a
+   * `namespace` isn't allowed there (TS1235). {@link withDeriveMembers} writes
+   * the members of all the type's derives together.
+   */
+  member?: DeriveMember;
   registryEntry: InstanceInfo;
   /** The instances that the fields use, for {@link reportFieldUses}. */
   fieldUses: readonly FieldUse[];
+}
+
+/** An instance derived for a type in a function: `Local.Eq` is `name` "Eq" and its value. */
+export interface DeriveMember {
+  name: string;
+  value: ts.Expression;
+}
+
+/** Whether `node` is declared where TypeScript allows no `namespace`: in a function or a block. */
+function isInFunctionOrBlock(node: ts.Node): boolean {
+  const { parent } = ts.getOriginalNode(node);
+  return !!parent && !ts.isSourceFile(parent) && !ts.isModuleBlock(parent);
+}
+
+/**
+ * Write the instances derived for `target`, the type `name` in a function or a
+ * block, so that `Local.Eq` reads them, as it reads the `namespace` of a type
+ * at the top level. A class gets static members (`static readonly Eq = { ... }`).
+ * An interface or an alias gets a constant (`const Local = { Eq: { ... } }`),
+ * or, where a derive wrote a function of that name (`Destructure`),
+ * properties of it (`Local.Eq = { ... }`). `extras` has what the derives
+ * wrote; the result is the target and the extras to use.
+ */
+export function withDeriveMembers(
+  target: ts.Node,
+  name: string,
+  members: readonly DeriveMember[],
+  extras: readonly ts.Statement[]
+): { target: ts.Node; extras: ts.Statement[] } {
+  const f = ts.factory;
+  if (ts.isClassDeclaration(target)) {
+    const keywords = [ts.SyntaxKind.StaticKeyword, ts.SyntaxKind.ReadonlyKeyword] as const;
+    const statics = members.map((m) =>
+      f.createPropertyDeclaration(
+        keywords.map((kind) => f.createModifier(kind)),
+        m.name,
+        undefined,
+        undefined,
+        m.value
+      )
+    );
+    const { modifiers, typeParameters, heritageClauses } = target;
+    const all = [...target.members, ...statics];
+    return {
+      target: f.updateClassDeclaration(
+        target,
+        modifiers,
+        target.name,
+        typeParameters,
+        heritageClauses,
+        all
+      ),
+      extras: [...extras],
+    };
+  }
+  const isFunction = (s: ts.Statement) => ts.isFunctionDeclaration(s) && s.name?.text === name;
+  if (extras.some(isFunction)) {
+    const assignments = members.map((m) =>
+      f.createExpressionStatement(
+        f.createAssignment(
+          f.createPropertyAccessExpression(f.createIdentifier(name), m.name),
+          m.value
+        )
+      )
+    );
+    return { target, extras: [...extras, ...assignments] };
+  }
+  const value = f.createObjectLiteralExpression(
+    members.map((m) => f.createPropertyAssignment(m.name, m.value)),
+    true
+  );
+  const declaration = f.createVariableDeclaration(name, undefined, undefined, value);
+  const constant = f.createVariableStatement(
+    undefined,
+    f.createVariableDeclarationList([declaration], ts.NodeFlags.Const)
+  );
+  return { target, extras: [constant, ...extras] };
 }
 
 /**
@@ -3703,6 +3786,8 @@ export function tryExpandGenericDerive(
   const typeAnnotation = undefined;
 
   const statements: ts.Statement[] = [];
+  // A member of an object or a class shadows nothing, so nothing is hoisted.
+  const isMember = !!node && isInFunctionOrBlock(node);
   const isExported =
     node?.modifiers?.some((m: ts.ModifierLike) => m.kind === ts.SyntaxKind.ExportKeyword) ?? false;
   const nsModifiers = isExported
@@ -3764,7 +3849,11 @@ export function tryExpandGenericDerive(
         : visited;
     };
     expr = bindValue(expr) as ts.Expression;
+  }
 
+  if (isMember) {
+    // The caller writes it, with the type's other derives.
+  } else if (hasSelfRef) {
     // Hoist: const _PointEq = { ... Eq.number ... };
     //        namespace Point { export const Eq = _PointEq; }
     const hoistedName = `_${typeName}${deriveName}`;
@@ -3837,6 +3926,7 @@ export function tryExpandGenericDerive(
 
   return {
     statements,
+    member: isMember ? { name: deriveName, value: expr } : undefined,
     registryEntry: {
       typeclassName: deriveName,
       forType: typeName,

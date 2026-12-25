@@ -103,6 +103,8 @@ export {
   isExtendFallbackCall,
   resolveFieldInstance,
   tryExpandGenericDerive,
+  withDeriveMembers,
+  type DeriveMember,
   reportGenericDeriveFailure,
   reportUnionProblem,
   GenericDeriveError,
