@@ -363,7 +363,7 @@
           prop: "One function declaration at the top of the module, used by every call in the file with the same instance and types: 2.0 ns.",
           inputs: "The function, the instances passed and the types.",
           outputs:
-            "A <code>const</code> that bundlers can drop if it isn't used. It is part of the file's output, so caches need nothing new (PEP-075).",
+            "A function declaration that bundlers can drop if it isn't used. It is part of the file's output, so caches need nothing new (PEP-075).",
           decisions: "None.",
           checks:
             "Two calls in two functions give one copy. A call above the function's declaration works.",

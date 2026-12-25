@@ -220,15 +220,8 @@
   <body>
     <header>
       <h1>PEP-075: from a file to its output, with one cache</h1>
-      <p>
-        What is looked up, what is recorded and what is kept. Click a box to compare today with the
-        proposal.
-      </p>
-      <div class="legend">
-        <span style="background: var(--today)">Today, unchanged</span
-        ><span style="background: var(--w3)">Changed in Wave 2</span
-        ><span style="background: var(--w5)">Removed in Wave 1</span>
-      </div>
+      <p>What is looked up, what is recorded and what is kept. Click a box to compare today with the proposal.</p>
+      <div class="legend"><span style="background: var(--today)">Today, unchanged</span><span style="background: var(--w3)">Changed in Wave 2</span><span style="background: var(--w5)">Removed in Wave 1</span></div>
     </header>
     <main>
       <svg
@@ -257,142 +250,128 @@
     </main>
     <script>
       const N = [
-        {
-          id: "file",
-          x: 250,
-          y: 20,
-          w: 300,
-          h: 54,
-          fill: "--today",
-          title: "A file to expand",
-          tag: "run, a bundler, or a dev server",
-          wave: "Input",
-          today:
-            "<code>typesugar run --cache</code> and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
-          prop: "The same. Whether <code>run</code> looks without being asked is a question for when Wave 2 has been in a release.",
-          inputs: "A path and its text.",
-          outputs: "A lookup.",
-          decisions: "D3: <code>run</code> doesn't use it by default yet. D4: the others never do.",
-          checks: "<code>--no-cache</code> turns it off.",
-        },
-        {
-          id: "key",
-          x: 250,
-          y: 125,
-          w: 300,
-          h: 54,
-          fill: "--w3",
-          title: "Is there a result for this text and key?",
-          tag: "version, format, compiler options, checker",
-          wave: "Changed in Wave 2 (M)",
-          today:
-            "The key also lists some settings one by one. One that isn't listed is missed: <code>TYPESUGAR_CFG_*</code> is.",
-          prop: "Only what applies to every file. Settings are recorded where they are read.",
-          inputs: "The file's text, typesugar's version, the compiler options.",
-          outputs: "A stored result, or none.",
-          decisions: "None.",
-          checks: "A new version of typesugar uses none of the old results.",
-        },
-        {
-          id: "record",
-          x: 250,
-          y: 230,
-          w: 300,
-          h: 54,
-          fill: "--w3",
-          title: "Does its record still hold?",
-          tag: "files, imports, packages, macros, settings",
-          wave: "Changed in Wave 2 (M)",
-          today:
-            "Files, imports and directly imported packages are compared. Twelve of sixteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and a variable that <code>comptime</code> reads.",
-          prop: "Everything that the expansion read is compared, by one function for all hosts. A file that read the clock, or anything else that can't be recorded, has no stored result.",
-          inputs: "The record beside the result.",
-          outputs: "Yes, or expand again.",
-          decisions:
-            "D2: a run with the cache gives what a run without it gives, so a file with <code>comptime(() => new Date().toISOString())</code> is expanded each time.",
-          checks:
-            "The clock and random numbers. Sixteen changes, each followed by a run with the cache and one without: the same output.",
-        },
-        {
-          id: "result",
-          x: 250,
-          y: 480,
-          w: 300,
-          h: 54,
-          fill: "--today",
-          title: "The output",
-          tag: "code, source map, errors and warnings",
-          wave: "Unchanged",
-          today: "The expanded file, with its diagnostics.",
-          prop: "The same. Copies (PEP-074) and generic instances (PEP-073) are inside it.",
-          inputs: "A stored result, or a new one.",
-          outputs:
-            "What the host needs. An unchanged <code>fp</code> takes 149 ms instead of 1906.",
-          decisions: "None.",
-          checks: "The same output with the cache and without it.",
-        },
-        {
-          id: "expand",
-          x: 600,
-          y: 230,
-          w: 240,
-          h: 54,
-          fill: "--w3",
-          title: "Expand it",
-          tag: "and record each read",
-          wave: "Changed in Wave 2 (M)",
-          today:
-            "Three separate records: files that macros read, facts from other files, and imports.",
-          prop: "One record, written where the read happens. If one is of the clock or a random number, the result is returned and not stored.",
-          inputs: "The file, in its program.",
-          outputs: "A result, and its record if it is stored.",
-          decisions: "None.",
-          checks:
-            "A setting read by <code>cfg()</code> or <code>config.when</code> is in the record.",
-        },
-        {
-          id: "memory",
-          x: 600,
-          y: 370,
-          w: 240,
-          h: 54,
-          fill: "--today",
-          title: "Answers in memory",
-          tag: "for one program, by declaration",
-          wave: "Unchanged",
-          today:
-            "About 135 <code>WeakMap</code>s. 39 places saved 1 ms or more in the programs measured.",
-          prop: "The same. A new cache says in its pull request what it saves. With TypeScript 7.1, answers live as long as its snapshot.",
-          inputs: "A question about a declaration.",
-          outputs: "The answer, until the program is replaced.",
-          decisions: "None.",
-          checks: "None.",
-        },
-        {
-          id: "gone",
-          x: 20,
-          y: 370,
-          w: 200,
-          h: 60,
-          fill: "--w5",
-          title: "Three unused caches",
-          tag: "macro results, derives, a text layer",
-          wave: "Removed in Wave 1 (S)",
-          today:
-            "<code>MacroExpansionCache</code>, the derive cache's disk level, and a layer of preprocessed text. Nothing uses them.",
-          prop: "Gone, with <code>cacheable</code> and <code>cacheDir</code>.",
-          inputs: "None.",
-          outputs: "None.",
-          decisions: "D1: removed from the API. <code>typesugar fix</code> deletes the lines.",
-          checks: "Every test and example gives the same output.",
-        },
-      ];
-      const E = [
-        ["file", "key"],
-        ["key", "record", "yes"],
-        ["record", "result", "yes"],
-      ];
-      const byId = Object.fromEntries(N.map((n) => [n.id, n]));
+ {
+  "id": "file",
+  "x": 250,
+  "y": 20,
+  "w": 300,
+  "h": 54,
+  "fill": "--today",
+  "title": "A file to expand",
+  "tag": "run, a bundler, or a dev server",
+  "wave": "Input",
+  "today": "<code>typesugar run --cache</code> and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
+  "prop": "The same. Whether <code>run</code> looks without being asked is a question for when Wave 2 has been in a release.",
+  "inputs": "A path and its text.",
+  "outputs": "A lookup.",
+  "decisions": "D3: <code>run</code> doesn't use it by default yet. D4: the others never do.",
+  "checks": "<code>--no-cache</code> turns it off."
+ },
+ {
+  "id": "key",
+  "x": 250,
+  "y": 125,
+  "w": 300,
+  "h": 54,
+  "fill": "--w3",
+  "title": "Is there a result for this text and key?",
+  "tag": "version, format, compiler options, checker",
+  "wave": "Changed in Wave 2 (M)",
+  "today": "The key also lists some settings one by one. One that isn't listed is missed: <code>TYPESUGAR_CFG_*</code> is.",
+  "prop": "Only what applies to every file. Settings are recorded where they are read.",
+  "inputs": "The file's text, typesugar's version, the compiler options.",
+  "outputs": "A stored result, or none.",
+  "decisions": "None.",
+  "checks": "A new version of typesugar uses none of the old results."
+ },
+ {
+  "id": "record",
+  "x": 250,
+  "y": 230,
+  "w": 300,
+  "h": 54,
+  "fill": "--w3",
+  "title": "Does its record still hold?",
+  "tag": "files, imports, packages, macros, settings",
+  "wave": "Changed in Wave 2 (M)",
+  "today": "Files, imports and directly imported packages are compared. Twelve of sixteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and a variable that <code>comptime</code> reads.",
+  "prop": "Everything that the expansion read is compared, by one function for all hosts. A file that read the clock, or anything else that can't be recorded, has no stored result.",
+  "inputs": "The record beside the result.",
+  "outputs": "Yes, or expand again.",
+  "decisions": "D2: a run with the cache gives what a run without it gives, so a file with <code>comptime(() => new Date().toISOString())</code> is expanded each time.",
+  "checks": "The clock and random numbers. Sixteen changes, each followed by a run with the cache and one without: the same output."
+ },
+ {
+  "id": "result",
+  "x": 250,
+  "y": 480,
+  "w": 300,
+  "h": 54,
+  "fill": "--today",
+  "title": "The output",
+  "tag": "code, source map, errors and warnings",
+  "wave": "Unchanged",
+  "today": "The expanded file, with its diagnostics.",
+  "prop": "The same. Copies (PEP-074) and generic instances (PEP-073) are inside it.",
+  "inputs": "A stored result, or a new one.",
+  "outputs": "What the host needs. An unchanged <code>fp</code> takes 149 ms instead of 1906.",
+  "decisions": "None.",
+  "checks": "The same output with the cache and without it."
+ },
+ {
+  "id": "expand",
+  "x": 600,
+  "y": 230,
+  "w": 240,
+  "h": 54,
+  "fill": "--w3",
+  "title": "Expand it",
+  "tag": "and record each read",
+  "wave": "Changed in Wave 2 (M)",
+  "today": "Three separate records: files that macros read, facts from other files, and imports.",
+  "prop": "One record, written where the read happens. If one is of the clock or a random number, the result is returned and not stored.",
+  "inputs": "The file, in its program.",
+  "outputs": "A result, and its record if it is stored.",
+  "decisions": "None.",
+  "checks": "A setting read by <code>cfg()</code> or <code>config.when</code> is in the record."
+ },
+ {
+  "id": "memory",
+  "x": 600,
+  "y": 370,
+  "w": 240,
+  "h": 54,
+  "fill": "--today",
+  "title": "Answers in memory",
+  "tag": "for one program, by declaration",
+  "wave": "Unchanged",
+  "today": "About 135 <code>WeakMap</code>s. 39 places saved 1 ms or more in the programs measured.",
+  "prop": "The same. A new cache says in its pull request what it saves. With TypeScript 7.1, answers live as long as its snapshot.",
+  "inputs": "A question about a declaration.",
+  "outputs": "The answer, until the program is replaced.",
+  "decisions": "None.",
+  "checks": "None."
+ },
+ {
+  "id": "gone",
+  "x": 20,
+  "y": 370,
+  "w": 200,
+  "h": 60,
+  "fill": "--w5",
+  "title": "Three unused caches",
+  "tag": "macro results, derives, a text layer",
+  "wave": "Removed in Wave 1 (S)",
+  "today": "<code>MacroExpansionCache</code>, the derive cache's disk level, and a layer of preprocessed text. Nothing uses them.",
+  "prop": "Gone, with <code>cacheable</code> and <code>cacheDir</code>.",
+  "inputs": "None.",
+  "outputs": "None.",
+  "decisions": "D1: removed from the API. <code>typesugar fix</code> deletes the lines.",
+  "checks": "Every test and example gives the same output."
+ }
+];
+const E = [["file", "key"], ["key", "record", "yes"], ["record", "result", "yes"]];
+const byId = Object.fromEntries(N.map((n) => [n.id, n]));
       const ns = "http://www.w3.org/2000/svg";
       const edges = document.getElementById("edges"),
         nodes = document.getElementById("nodes");
@@ -429,16 +408,11 @@
       const side = (d, dashed) =>
         el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
       const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
-      side("M550,152 H720 V226");
-      label(560, 146, "no");
-      side("M550,257 H596");
-      label(560, 251, "no");
-      side("M700,284 V366");
-      side("M740,370 V288", true);
-      label(750, 330, "asks");
-      side("M600,275 H576 V507 H554");
-      label(470, 440, "stores, if it can");
-      const panel = document.getElementById("panel");
+      side("M550,152 H720 V226"); label(560, 146, "no");
+side("M550,257 H596"); label(560, 251, "no");
+side("M700,284 V366"); side("M740,370 V288", true); label(750, 330, "asks");
+side("M600,275 H576 V507 H554"); label(470, 440, "stores, if it can");
+const panel = document.getElementById("panel");
       const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
       function show(id) {
         const n = byId[id];
