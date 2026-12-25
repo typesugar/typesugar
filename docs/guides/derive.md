@@ -576,6 +576,8 @@ To see what `@derive` generates:
 npx typesugar expand src/models.ts
 ```
 
+It prints the statements that changed. `--full` prints the whole file.
+
 ## Performance
 
 Derived instances are generated at compile time with optimal code:

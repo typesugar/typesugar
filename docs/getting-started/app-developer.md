@@ -246,7 +246,8 @@ To see what your macros expand to:
 npx typesugar expand src/main.ts
 ```
 
-Or with a diff:
+That prints the statements the macros changed (`--full` for the whole file). Or as a diff
+against the source:
 
 ```bash
 npx typesugar expand src/main.ts --diff
