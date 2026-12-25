@@ -36,6 +36,8 @@ function makeProject(files: Record<string, string>): string {
         strict: true,
         skipLibCheck: true,
         types: [],
+        jsx: "react",
+        jsxFactory: "h",
         outDir: "out",
         rootDir: "src",
       },
@@ -72,12 +74,27 @@ const b = rational(1n, 3n);
 const c = rational(1n, 4n);
 `;
 
+/** Components, with a JSX factory of their own. */
+const JSX = `
+interface Row { name: string; amount: Rational }
+declare function h(...parts: unknown[]): unknown;
+declare namespace h {
+  namespace JSX { interface Element {} interface ElementChildrenAttribute { children: {} } }
+}
+declare function C(p: { v: Rational }): h.JSX.Element;
+declare function Child(p: { children: Rational }): h.JSX.Element;
+declare function R(p: { r: Row }): h.JSX.Element;
+declare function Titled(p: { r: Row; title: string }): h.JSX.Element;
+declare function Kid(p: { children: Row }): h.JSX.Element;
+`;
+
 describe.skipIf(!hasBuild)("typesugar check: rewritten *, /, - and their results", () => {
   let good: string;
   let bad: string;
   let args: string;
   let numeric: string;
   let overloads: string;
+  let places: string;
 
   beforeAll(() => {
     good = makeProject({
@@ -136,6 +153,101 @@ export const ok3 = \`\${rationalToString(a * b)}\`;
 console.log(a * b, String(a + b));
 `,
     });
+    // Everywhere a value can go, not only a const, a `return` and an argument.
+    places = makeProject({
+      "src/fits.ts": `${HEADER}
+interface Line { amount: Rational; note?: string; nested?: { share: Rational } }
+declare function take(l: Line): void;
+declare function each(rs: Rational[]): void;
+declare function lazy(f: () => Rational): void;
+export const field: Line = { amount: a * b, nested: { share: a / b } };
+export function returned(): Line { return { amount: a - b }; }
+export const arrow = (x: Rational): Rational => x * x;
+export const toObject = (x: Rational): Line => ({ amount: (x * x) });
+export const typed: (x: Rational) => Rational = (x) => x * x;
+export const later = async (x: Rational): Promise<Rational> => x * x;
+export const list: Rational[] = [a * b, a];
+export const pair: [Rational, string] = [a * b, "x"];
+export const either: Rational = a === b ? a * b : a;
+export const oneOf = (x: Rational): Rational => (x === a ? a : x * x);
+export class Total { sum: Rational = a * b; add(x: Rational = a * b): Rational { return x; } }
+const amount = a * b;
+export const short: Line = { amount };
+export function* all(): Generator<Rational> { yield a * b; }
+export let assigned: Line;
+assigned = { amount: a * b };
+take({ amount: a * b });
+each([a * b]);
+lazy(() => a * b);
+export const squares: Rational[] = [a, b].map((x): Rational => x * x);
+declare const maybe: Rational | undefined;
+export const orElse: Rational = maybe ?? a * b;
+export function orReturned(): Rational { return maybe || a * b; }
+export function byDefault({ x = a * b }: { x?: Rational }): Rational { return x; }
+declare function one(r: Rational): void;
+declare function sum(...rs: Rational[]): void;
+declare function two(r: Rational, l: Line): void;
+declare function both(r: Rational, rs: Rational[], f: () => Rational): void;
+one(a === b ? a * b : a);
+sum(a, a * b);
+two(a * b, { amount: a * b });
+both(a * b, [a * b], () => a * b);
+`,
+      "src/jsx.tsx": `${HEADER}${JSX}
+export const attribute = <C v={a * b} />;
+export const child = <Child>{a * b}</Child>;
+export const field = <R r={{ name: "x", amount: a * b }} />;
+`,
+      "src/wrong.ts": `${HEADER}
+interface Row { name: string; amount: Rational; count: number }
+export const r1: Row = { name: a * b, amount: 5, count: 1 };
+export const r2: Row = { name: "x", amount: a * b, count: a * b };
+export const f1 = (x: Rational): string => x * x;
+export const f2 = (x: Rational): number => x * x;
+export const l1: string[] = [a * b];
+export const c1: Rational = a === b ? a * b : "no";
+export const f3 = (): Rational => 5;
+const count = a * b;
+export const o1: { count: string } = { count };
+`,
+      // TypeScript stops at the first part of a literal or a call that doesn't
+      // fit. Once that is a rewritten value, the next error has to be found.
+      "src/rest.ts": `${HEADER}
+interface Row { name: string; amount: Rational }
+declare function take(r: { amount: Rational }, n: string): void;
+declare function lazy(f: () => Rational, n: string): void;
+export const missing: Row = { amount: a * b };
+export const extra: Row = { name: "x", amount: a * b, more: 1 };
+export const short: [Rational, string] = [a * b];
+export const long: [Rational] = [a * b, 5];
+export const spread: Row = { ...{ name: 5 }, amount: a * b };
+export const nested: { r: Row } = { r: { amount: a * b } };
+export function returned(): Row { return { amount: a * b }; }
+export const arrow = (): Row => ({ amount: a * b });
+take({ amount: a * b }, 5);
+lazy(() => a * b, 5);
+export const either: { v: Rational; w: string } | { v: string; w: number } = { v: a * b, w: 1 };
+declare const maybe: string | undefined;
+export const left: Rational = maybe ?? a * b;
+declare function two(r: Rational, l: Row): void;
+two(a * b, { amount: a * b, name: 5 });
+export function byDefault({ row = { amount: a * b } }: { row?: Row }): string { return row.name; }
+export const [first = { amount: a * b }]: Row[] = [];
+declare function base(r: Row): new () => object;
+export class Sub extends base({ amount: a * b }) {}
+declare function tag(t: TemplateStringsArray, ...x: [{ amount: Rational }, string]): Row;
+export const tagged = tag\`\${{ amount: a * b }} \${5}\`;
+const products = [a * b];
+export const otherBranch: Rational | number[] = a === b ? a * b : products;
+export function otherReturned(): Rational | number[] { return a === b ? a * b : products; }
+`,
+      "src/restjsx.tsx": `${HEADER}${JSX}
+export const attribute = <R r={{ amount: a * b }} />;
+export const other = <Titled r={{ name: "x", amount: a * b }} />;
+export const child = <Kid>{{ amount: a * b }}</Kid>;
+export const spread = <R {...{ r: { amount: a * b } }} />;
+`,
+    });
     // With overloads, the contextual type is the overload TypeScript chose for
     // the `number` it sees; another may take the rewritten Rational (review 7).
     overloads = makeProject({
@@ -159,7 +271,7 @@ console.log(rationalToString(s3), s4);
   });
 
   afterAll(() => {
-    for (const d of [good, bad, args, numeric, overloads]) {
+    for (const d of [good, bad, args, numeric, overloads, places]) {
       if (d) fs.rmSync(d, { recursive: true, force: true });
     }
   });
@@ -208,6 +320,45 @@ console.log(rationalToString(s3), s4);
     expect(r.output).toMatch(/numeric\.ts\(13,11\): error TS2345: Argument of type 'Rational'/);
     expect(r.output).toMatch(/rewritten by typesugar/);
     expect(errors, r.output).toHaveLength(6);
+  });
+
+  it("a field, an arrow body, an element: an error where the result, or what is around it, doesn't fit", () => {
+    const { output } = check(places);
+    const errors = [...output.matchAll(/(\w+\.tsx?\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
+    expect(errors, output).toEqual([
+      "rest.ts(23,14): error TS2322",
+      "restjsx.tsx(22,24): error TS2322",
+      "wrong.ts(9,26): error TS2322",
+      "wrong.ts(9,39): error TS2322",
+      "wrong.ts(10,52): error TS2322",
+      "wrong.ts(11,44): error TS2322",
+      "wrong.ts(12,44): error TS2322",
+      "wrong.ts(13,30): error TS2322",
+      "wrong.ts(14,14): error TS2322",
+      "wrong.ts(15,35): error TS2322",
+      "wrong.ts(17,40): error TS2322",
+      "rest.ts(11,14): error TS2741",
+      "rest.ts(12,55): error TS2353",
+      "rest.ts(13,14): error TS2322",
+      "rest.ts(14,14): error TS2322",
+      "rest.ts(15,14): error TS2322",
+      "rest.ts(16,37): error TS2741",
+      "rest.ts(17,35): error TS2741",
+      "rest.ts(18,34): error TS2741",
+      "rest.ts(19,25): error TS2345",
+      "rest.ts(20,19): error TS2345",
+      "rest.ts(21,14): error TS2322",
+      "rest.ts(25,29): error TS2322",
+      "rest.ts(26,29): error TS2741",
+      "rest.ts(27,15): error TS2741",
+      "rest.ts(29,31): error TS2345",
+      "rest.ts(31,50): error TS2345",
+      "rest.ts(33,14): error TS2322",
+      "rest.ts(34,81): error TS2322",
+      "restjsx.tsx(19,29): error TS2741",
+      "restjsx.tsx(20,23): error TS2741",
+      "restjsx.tsx(21,27): error TS2741",
+    ]);
   });
 
   it("an overloaded callee: an error only when no overload takes the rewritten value", () => {
