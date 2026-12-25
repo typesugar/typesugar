@@ -17,10 +17,14 @@ const isRef = (t) => !!(t.flags & T.Object) && !!(t.objectFlags & O.Reference);
 const text = (t) => checker.typeToString(t);
 const tags = (d, name) => ts.getJSDocTags(d).filter((t) => t.tagName.text === name);
 const show = ({ tc, arg }) => `${tc.name}<${text(arg)}>`;
-const isPackage = (d) => d.getSourceFile().fileName.includes("/node_modules/");
+/** The package a file is in, by its folder in node_modules: undefined for the project's own. */
+const packageOf = (d) => d.getSourceFile().fileName.match(/.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//)?.[1];
+const fileOf = (module) => module.declarations?.find(ts.isSourceFile);
 const some = (node, test) => test(node) || !!ts.forEachChild(node, (c) => some(c, test) || undefined);
 
-// ---- instances in scope: the file is near 1, a name it imports 2, another export of a module it imports 3
+// ---- instances in scope: the file is near 1, a name it imports 2, another export of a module it imports 3, and the
+// typeclass's own package 4 (D2). `isDirect`: the import that brings it names a package, so it is ready before the file
+// runs. Through a module of the project, which may import the file, it might not be, wherever it was declared.
 const instances = [], generics = [];
 const applied = (t) => (isRef(t) && t.symbol && tags(t.symbol.declarations[0], "typeclass").length ? { tc: t.symbol, arg: checker.getTypeArguments(t)[0] } : undefined);
 const mentions = (t, p) => t === p || (t.aliasTypeArguments ?? []).some((a) => mentions(a, p)) || (isRef(t) && checker.getTypeArguments(t).some((a) => a !== t && mentions(a, p)));
@@ -43,7 +47,7 @@ function declarationFault(head, params, needs) {
 }
 function scan(sym, near, module) {
   for (const d of unalias(sym).declarations ?? []) {
-    const from = { name: sym.name, near, module, isPackage: isPackage(d) };
+    const from = { name: sym.name, near, module, isDirect: !!packageOf(fileOf(module) ?? module), home: packageOf(d), origin: d };
     if (ts.isVariableDeclaration(d) && d.type) {
       const head = applied(checker.getTypeFromTypeNode(d.type));
       if (head) instances.push({ ...from, ...head });
@@ -53,17 +57,28 @@ function scan(sym, near, module) {
       const params = signature.getTypeParameters() ?? [];
       const needs = signature.getParameters().map((p) => applied(checker.getTypeOfSymbol(p)));
       const fault = declarationFault(head, params, needs);
-      if (fault) console.log(`TS9012 ${sym.name}: ${fault}`);
+      if (fault) near === 1 && console.log(`TS9012 ${sym.name}: ${fault}`); // reported where it is declared
       else generics.push({ ...from, params, needs, ...head });
     }
   }
 }
+const searched = new Set();
 for (const s of checker.getSymbolsInScope(sf.endOfFileToken, S.Value)) if (s.declarations?.some((d) => d.getSourceFile() === sf && !ts.isImportSpecifier(d))) scan(s, 1, sf);
 for (const st of sf.statements) if (ts.isImportDeclaration(st)) {
   const m = checker.getSymbolAtLocation(st.moduleSpecifier);
   const bindings = st.importClause?.namedBindings;
   const named = new Set(bindings && ts.isNamedImports(bindings) ? bindings.elements.map((e) => (e.propertyName ?? e.name).text) : []);
   if (m) for (const e of checker.getExportsOfModule(m)) scan(e, named.has(e.name) ? 2 : 3, m);
+  if (m) searched.add(m);
+}
+/** Reads the package that declares the typeclass, unless the file imports it. */
+function searchHome(tc) {
+  const home = packageOf(tc.declarations[0]);
+  const entry = home && ts.resolveModuleName(home, sf.fileName, options, ts.sys, undefined, undefined, ts.ModuleKind.ESNext).resolvedModule?.resolvedFileName;
+  const m = entry && checker.getSymbolAtLocation(program.getSourceFile(entry));
+  if (!m || searched.has(m)) return;
+  searched.add(m);
+  for (const e of checker.getExportsOfModule(m)) scan(e, 4, m);
 }
 
 // ---- one-way matching of a head to a goal
@@ -120,6 +135,10 @@ const LIMIT = 32;
 const known = new Map();
 let steps = 0;
 const scopeOf = (d) => { for (let n = d.parent; n; n = n.parent) if (ts.isBlock(n) || ts.isSourceFile(n)) return n; };
+function isTypeDirect(symbol, d) {
+  const via = sf.statements.filter(ts.isImportDeclaration).map((st) => checker.getSymbolAtLocation(st.moduleSpecifier)).find((m) => m && checker.getExportsOfModule(m).some((e) => unalias(e) === symbol));
+  return !!packageOf(via ? fileOf(via) : d);
+}
 function nearest(found, chain) {
   const best = found.filter((f) => (f.g ?? f).near === Math.min(...found.map((x) => (x.g ?? x).near)));
   if (best.length > 1) fail(`TS9052 ${best.map((b) => (b.g ?? b).name).join(" and ")} both fit`, chain);
@@ -138,7 +157,7 @@ function resolve(goal, chain, warn) {
 }
 function call(name, needs, own, chain, warn) {
   const args = needs.map((n) => resolve(n, chain, warn));
-  return { text: `${name}(${args.map((a) => a.text).join(", ")})`, isPackage: own.isPackage && args.every((a) => a.isPackage), scopes: [...own.scopes, ...args.flatMap((a) => a.scopes)], isBuilt: true };
+  return { text: `${name}(${args.map((a) => a.text).join(", ")})`, isDirect: own.isDirect && args.every((a) => a.isDirect), scopes: [...own.scopes, ...args.flatMap((a) => a.scopes)], isBuilt: true, uses: args.flatMap((a) => a.uses ?? []) };
 }
 function find(goal, chain, warn) {
   const { tc, arg } = goal;
@@ -150,32 +169,57 @@ function find(goal, chain, warn) {
     const own = generic.find((f) => f.g.near === 1 && c.near > 1);
     if (own) fail(`TS9052 ${own.g.name} and ${c.name} both fit`, chain);
     const other = generic.find((f) => f.g.module !== c.module);
-    if (c.near === 3 && other) warn(`TS9053 ${c.name} is used, not ${other.g.name}`);
-    return { text: c.name, isPackage: c.isPackage, scopes: [] };
+    const instead = other?.g.name ?? instances.find((i) => i.near === 4 && i.tc === tc && isOne(i.arg) && i.origin !== c.origin)?.name;
+    if (c.near === 3 && instead) warn(`TS9053 ${c.name} is used, not ${instead}`);
+    return { text: c.name, isDirect: c.isDirect, scopes: [], uses: [c] };
   }
   // The companion a derive makes, found from the type's declaration: one requirement for each type parameter, in order.
   const symbol = arg.aliasSymbol ?? arg.symbol;
   for (const d of symbol?.declarations ?? []) for (const tag of tags(d, "derive")) for (const name of ts.getTextOfJSDocComment(tag.comment)?.match(/\w+/g) ?? []) {
     if (unalias(checker.resolveName(name, d, S.Type | S.Alias, false)) !== tc) continue;
-    const own = { isPackage: isPackage(d), scopes: [scopeOf(d)] };
+    const own = { isDirect: isTypeDirect(symbol, d), scopes: [scopeOf(d)] };
     const args = arg.aliasSymbol ? (arg.aliasTypeArguments ?? []) : isRef(arg) ? checker.getTypeArguments(arg).slice(0, d.typeParameters?.length ?? 0) : [];
     return args.length ? call(`${symbol.name}.${tc.name}`, args.map((a) => ({ tc, arg: a })), own, chain, warn) : { text: `${symbol.name}.${tc.name}`, ...own };
   }
   if (generic.length) {
     const { g, bound } = nearest(generic, chain);
-    return call(g.name, g.needs.map((n) => ({ tc: n.tc, arg: bound.get(n.arg) })), { isPackage: g.isPackage, scopes: [] }, chain, warn);
+    return call(g.name, g.needs.map((n) => ({ tc: n.tc, arg: bound.get(n.arg) })), { isDirect: g.isDirect, scopes: [] }, chain, warn);
   }
   const primitive = primitiveOf(arg);
   if (primitive && !(arg.flags & primitive) && onlyTakes(tc)) {
     const same = instances.filter((i) => i.tc === tc && i.arg.flags & primitive);
-    if (same.length) { const i = nearest(same, chain); return { text: i.name, isPackage: i.isPackage, scopes: [] }; }
+    if (same.length) { const i = nearest(same, chain); return { text: i.name, isDirect: i.isDirect, scopes: [], uses: [i] }; }
   }
   fail("no instance", chain);
+}
+
+// ---- a derive's fields (D6). A primitive is compared in place, in an array or tuple too, unless the array or tuple has an
+// instance of its own. A type may not also use another instance for that primitive.
+const nameOf = (flag) => Object.keys(T).find((k) => T[k] === flag).toLowerCase();
+function fields(d, tc) {
+  const inPlace = new Map(), others = new Map();
+  const visit = (t, field) => {
+    t = checker.getNonNullableType(t);
+    const primitive = primitiveOf(t);
+    if (primitive) return void inPlace.set(primitive, inPlace.get(primitive) ?? field);
+    const isList = checker.isArrayType(t) || checker.isTupleType(t);
+    if (isList && !instances.some((i) => i.tc === tc && i.arg === t)) return checker.getTypeArguments(t).forEach((e) => visit(e, field));
+    for (const i of resolve({ tc, arg: t }, [], () => {}).uses ?? []) if (i.home !== packageOf(tc.declarations[0]) && primitiveOf(i.arg)) others.set(primitiveOf(i.arg), [field, i.name]);
+  };
+  const said = [];
+  for (const p of checker.getPropertiesOfType(checker.getTypeAtLocation(d))) visit(checker.getTypeOfSymbol(p), p.name);
+  for (const [flag, field] of inPlace) {
+    if (others.has(flag)) return `TS9106 ${field} compares its ${nameOf(flag)} with ===, ${others.get(flag).join(" with ")}`;
+    const ignored = instances.find((i) => i.tc === tc && i.arg.flags & flag && i.near <= 2 && i.home !== packageOf(tc.declarations[0]));
+    if (ignored) said.push(`TS9108 ${ignored.name} is not used for ${field}`);
+  }
+  return said.join(" | ") || "derived";
 }
 
 // ---- the goals
 const goals = [];
 some(sf, (n) => { if (ts.isInterfaceDeclaration(n) && n.name.text === "Goals") goals.push(...n.members); return false; });
+for (const m of goals) if (applied(checker.getTypeFromTypeNode(m.type))) searchHome(applied(checker.getTypeFromTypeNode(m.type)).tc);
 const scanned = calls, start = process.hrtime.bigint();
 let wrong = 0;
 for (const m of goals) {
@@ -184,13 +228,20 @@ for (const m of goals) {
   try {
     const a = resolve(applied(checker.getTypeFromTypeNode(m.type)), [], (w) => warnings.push(w));
     const inner = a.scopes.filter((s) => !ts.isSourceFile(s)).sort((x, y) => y.pos - x.pos)[0];
-    answer = a.text + (a.isBuilt ? (a.isPackage ? " | constant" : ` | first use${inner ? `, in ${inner.parent.name.text}()` : ""}`) : "");
+    answer = a.text + (a.isBuilt ? (a.isDirect ? " | constant" : ` | first use${inner ? `, in ${inner.parent.name.text}()` : ""}`) : "");
   } catch (e) { if (!(e instanceof Failure)) throw e; answer = e.message; }
   answer = [answer, ...warnings].join(" | ");
   const want = sf.text.slice(m.end, sf.text.indexOf("\n", m.end)).split("// => ")[1];
   const ok = want === undefined || want.trim() === answer;
   if (!ok) wrong++;
   console.log(ok ? "ok   " : "WRONG", m.type.getText().padEnd(44), answer, ok ? "" : `\n      expected ${want}`);
+}
+for (const d of sf.statements) if (ts.isInterfaceDeclaration(d) && tags(d, "derive").length) {
+  const want = sf.text.slice(d.end, sf.text.indexOf("\n", d.end)).split("// => ")[1]?.trim();
+  if (!want) continue;
+  const answer = fields(d, unalias(checker.resolveName("Eq", d, S.Type | S.Alias, false)));
+  if (want !== answer) wrong++;
+  console.log(want === answer ? "ok   " : "WRONG", `@derive(Eq) ${d.name.text}`.padEnd(44), answer, want === answer ? "" : `\n      expected ${want}`);
 }
 const ms = (Number(process.hrtime.bigint() - start) / 1e6).toFixed(0);
 console.log(`${goals.length} goals, ${wrong} wrong, ${steps} steps; matching: ${ms} ms, ${calls - scanned} checker calls; reading instances: ${scanned} calls`);

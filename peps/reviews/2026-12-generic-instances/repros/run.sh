@@ -18,17 +18,18 @@ if ls cases/"$only"*.ts > /dev/null 2>&1; then
   cat ./*.log | sed "s|$(pwd -P)/||g"
 fi
 if wants goals; then
-  for goals in std other refused scanned named own; do
+  for goals in std other refused scanned named own barrel home derived; do
     node match.mjs "goals-$goals.ts" eqSet eqMap eqRecord eqArray hashMap hashArray ordArray cloneArray jsonArray > "$goals.goals" 2>&1 &
   done; wait
-  for goals in std other refused scanned named own; do echo "######## goals-$goals"; cat "$goals.goals"; done
+  for goals in std other refused scanned named own barrel home derived; do echo "######## goals-$goals"; cat "$goals.goals"; done
   echo "######## built-in-base"; node built-in-base.mjs built-in-base.ts
 fi
 if wants output; then
   echo "######## The proposed output, type-checked with --strict, then run; and two files that import each other"
-  node_modules/.bin/tsc --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck --rootDir . --outDir out emitted.ts literal.ts cycle/*/*.ts
+  node_modules/.bin/tsc --strict --target es2022 --module nodenext --moduleResolution nodenext --skipLibCheck --rootDir . --outDir out emitted.ts literal.ts $(find cycle -name '*.ts')
   cp cycle/run.mjs out/cycle/; node out/emitted.js
   for kind in eager first-use; do for end in a b; do echo -n "$kind, "; node out/cycle/run.mjs "./$kind" $end; done; done
+  for kind in constant first-use; do echo "through a barrel, $kind: $(node "out/cycle/barrel/$kind/main.js" 2>&1 | grep -E '^(true|false|[A-Za-z]*Error)')"; done
 fi
 if wants strict; then
   echo "######## strict-install: only typesugar and typescript can be imported"

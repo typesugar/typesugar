@@ -58,21 +58,29 @@ Each goes through `typesugar check` and `typesugar expand`.
 | `47-local-type`               | A derive on an interface in a function writes a `namespace` there. `build` works; `check --strict` gives TS1235                                                          |
 | `48-primitive-scanned`        | An `Eq<string>` from a module imported for something else, with `Eq` from `@typesugar/std`: `summon<Eq<string>>()` is ambiguous (TS9999); a derived `string` field works |
 | `48b-primitive-scanned-alone` | The same with `Eq` from `typesugar`: `summon` uses the other module's instance, with no message                                                                          |
+| `49-order`                    | `summon<Eq<Tree>>()` above `Tree`, whose `Eq` is derived: a copy in place, with TS9009. Inside a function, or below, it is `Tree.Eq`                                     |
+| `50-unused-parameter`         | `@derive(Eq)` on `Tagged<Tag> { value: number }`: accepted, and `Tagged.Eq.equals(x, x)` works                                                                           |
+| `51-clone-containers`         | Derived `Clone` copies `Set`, `Map` and `Record` fields in place, with `cloneDate` for the dates in them                                                                 |
+| `52-hash-disagrees`           | `hashArray` differs for two arrays that an order-free `Eq<string[]>` calls equal, and `hashString` for "A" and "a", also in `hashSet`                                    |
+| `53-order-uses`               | Above `Tree`, `===` gives TS9001 and `implicit()` derives a copy, with TS9009                                                                                            |
+| `54-order-const`              | `summon` above a hand-written `const eqM` passes `check`. Loading the module throws `ReferenceError: Cannot access 'eqM' before initialization`                          |
 
 `repros/strict-install/` is a project that can import only `typesugar`, as with pnpm. `summon<Eq<Date>>()` gives TS9001 there, and in a project where `@typesugar/std` resolves it works (`25-date-home`).
 
 ## Prototype
 
-- `match.mjs`: finds concrete and generic instances among a file's own declarations and the exports of the modules it imports, matches them to goals through TypeScript's checker, chooses, and prints the expression, which of the two forms it is emitted in, and the function it belongs in. std's functions don't have the tag yet, so their names are given on the command line. Each goal in the `goals-*.ts` files has its expected answer beside it. All 55 match.
+- `match.mjs`: finds concrete and generic instances among a file's own declarations and the exports of the modules it imports, matches them to goals through TypeScript's checker, chooses, and prints the expression, which of the two forms it is emitted in, and the function it belongs in. std's functions don't have the tag yet, so their names are given on the command line. Each goal in the `goals-*.ts` files has its expected answer beside it. All 58 match, and so do the seven types of `goals-derived.ts`.
 - `goals-std.ts`, `goals-other.ts`: std's containers and narrower primitives; fp's `Option` and `Either`, tuples, derived companions, overlapping instances and types local to a function.
 - `goals-refused.ts`: seven declarations that must give TS9012, and types with no end.
 - `goals-scanned.ts`, `goals-named.ts`, `goals-own.ts`: an instance that comes with an import made for something else, the same one imported by name, and a file with instances of its own.
+- `goals-barrel.ts`: std's `eqSet` through a module of the project, so filled on first use. `goals-home.ts`: std's instances with `Eq` imported from `typesugar`, one of them replaced by an instance from another module (TS9053).
+- `goals-derived.ts`: which derived types warn (TS9108) and which are refused, in a file with its own `Eq<string>`.
 - `built-in-base.mjs`, `built-in-base.ts`: the test that refuses a derive on a type with a `Set`, `Map` or the like underneath, on 14 types.
 - `emitted.ts`: the output the PEP proposes, written by hand. It type-checks under `--strict` and prints `true false` six times, as it should.
-- `cycle/`: two files whose types hold sets of each other, with constants (`eager/`) and with variables filled on first use (`first-use/`). Loaded from either end, the first throws `TypeError: Cannot read properties of undefined (reading 'Eq')` and the second prints `true false`.
+- `cycle/`: two files whose types hold sets of each other, with constants (`eager/`) and with variables filled on first use (`first-use/`). Loaded from either end, the first throws `TypeError: Cannot read properties of undefined (reading 'Eq')` and the second prints `true false`. `cycle/barrel/` is the same for `eqSet` through a barrel that re-exports the file that uses it: the constant throws at the first comparison.
 - `literal.ts`: which instances for `string` TypeScript lets stand in for a literal union, a branded string and a template string. `Eq`, `Hash`, `Ord`, `Show` and `Debug` can; `Clone` and `Json` can't.
 
-`match.mjs` asks the checker for `getSymbolsInScope`, `getSymbolAtLocation`, `getAliasedSymbol`, `getExportsOfModule`, `getTypeOfSymbol`, `getTypeFromTypeNode`, `getSignatureFromDeclaration`, `getReturnTypeOfSignature`, `getTypeArguments`, `getIndexInfosOfType`, `isTypeAssignableTo`, `isTupleType`, `resolveName` and `typeToString`. `built-in-base.mjs` adds `getDeclaredTypeOfSymbol` and `getBaseTypes`.
+`match.mjs` asks the checker for `getSymbolsInScope`, `getSymbolAtLocation`, `getAliasedSymbol`, `getExportsOfModule`, `getTypeOfSymbol`, `getTypeFromTypeNode`, `getSignatureFromDeclaration`, `getReturnTypeOfSignature`, `getTypeArguments`, `getIndexInfosOfType`, `isTypeAssignableTo`, `isTupleType`, `resolveName`, `getPropertiesOfType`, `getTypeAtLocation`, `getNonNullableType`, `isArrayType` and `typeToString`. `built-in-base.mjs` adds `getDeclaredTypeOfSymbol` and `getBaseTypes`.
 
 ## Measurements
 

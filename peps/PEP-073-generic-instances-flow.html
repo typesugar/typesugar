@@ -270,13 +270,13 @@
           wave: "Input",
           today:
             "<code>@derive(Eq)</code> asks for one for each field; <code>summon</code> and <code>= implicit()</code> ask for the type written. The goal fails: TS9106 or TS9001. On <code>===</code> nothing is said, and references are compared.",
-          prop: "The same goals, and they succeed. A derive asks for <code>string</code> and <code>string[]</code> fields too, and still compares in place when it finds std's own instance. <code>===</code> on containers follows in Wave 5, after a release that warns.",
+          prop: "The same goals, and they succeed. A derive also asks for array and tuple fields, and still compares them in place when nothing in scope is made for them. A <code>string</code> field compares with <code>===</code>, as today. <code>===</code> on containers follows in Wave 5, after a release that warns.",
           inputs: "<code>tags: Set&lt;string&gt;</code> in a type with <code>@derive(Eq)</code>.",
           outputs: "A typeclass and a type, both from the checker.",
           decisions:
-            "D4: <code>===</code> on containers. D6: a file's own <code>Eq&lt;string&gt;</code> in derived fields.",
+            "D4: <code>===</code> on containers. D6: a file's own <code>Eq&lt;string&gt;</code> doesn't change a derived <code>string</code> field; TS9108 warns.",
           checks:
-            "A derived field, <code>summon</code> and <code>implicit()</code> give the same instance for the same type.",
+            "A derived container field, <code>summon</code> and <code>implicit()</code> give the same instance for the same type.",
         },
         {
           id: "concrete",
@@ -290,7 +290,7 @@
           wave: "Today, unchanged",
           today:
             "Looks in the file, then at names it imports, then at every export of the modules it imports. An instance written for exactly <code>Set&lt;string&gt;</code> is found.",
-          prop: "The same, and first. A generic instance is used only when this finds nothing. If the one found is only among the exports of a module imported for something else, and a generic one fits, TS9053 warns.",
+          prop: "The same, and first. A generic instance is used only when this finds nothing. TS9053 warns if the one found is only among the exports of a module imported for something else, and another would be used without that import.",
           inputs: "The goal.",
           outputs: "The instance's name, with or without a warning, or nothing.",
           decisions:
@@ -353,7 +353,7 @@
           outputs: "What each type parameter stands for, or no match.",
           decisions: "None.",
           checks:
-            "The prototype gives the expected answer on 55 goals. It makes no new types, so it can run on TypeScript 7.1's checker.",
+            "The prototype gives the expected answer on 58 goals. It makes no new types, so it can run on TypeScript 7.1's checker.",
         },
         {
           id: "choose",
@@ -385,7 +385,7 @@
           tag: "Eq<A> with A = string: Eq<string>",
           wave: "Wave 1 (L)",
           today: "The user passes them by hand: <code>eqSet(eqString)</code>.",
-          prop: 'Each requirement becomes a goal, resolved where the instance is used. <code>Eq&lt;string&gt;</code> gives <code>eqString</code>, and so does <code>Eq&lt;"s" | "m"&gt;</code>. For <code>Tree { children: Set&lt;Tree&gt; }</code> it is <code>Tree.Eq</code>, the one being derived.',
+          prop: 'Each requirement becomes a goal, resolved where the instance is used. <code>Eq&lt;string&gt;</code> gives <code>eqString</code>, and so does <code>Eq&lt;"s" | "m"&gt;</code>. For <code>Tree { children: Set&lt;Tree&gt; }</code> it is <code>Tree.Eq</code>, the one being derived. Above a companion that is not ready, <code>summon</code>, <code>implicit()</code> and operators give TS9001.',
           inputs: "The requirements, with the type parameters filled in.",
           outputs: "An instance for each.",
           decisions: "None.",
@@ -404,12 +404,12 @@
           wave: "Wave 1 (L)",
           today:
             "The user writes <code>const eqTags: Eq&lt;Set&lt;string&gt;&gt; = eqSet(eqString)</code> for each type, and gets two warnings.",
-          prop: "From packages only: a <code>/*#__PURE__*/</code> constant after the imports. From anything in the project: <code>let eqSet_B</code>, filled on first use as <code>(eqSet_B ??= eqSet(B.Eq))</code>, in the innermost block that declares what it uses. Neither is exported.",
+          prop: "From packages only, each imported directly: a <code>/*#__PURE__*/</code> constant after the imports. From anything in the project, or through it: <code>let eqSet_B</code>, filled on first use as <code>(eqSet_B ??= eqSet(B.Eq))</code>, in the innermost block that declares what it uses. Neither is exported.",
           inputs: "The instance and its requirements.",
           outputs: "One variable, shared by every use.",
           decisions: "None.",
           checks:
-            "Two files whose types hold sets of each other load from either end. With constants, both ends throw. The two forms cost the same at run time, within the noise.",
+            "Two files whose types hold sets of each other load from either end. With constants, both ends throw. So does a constant made from <code>eqSet</code> through a barrel that re-exports the file. The two forms cost the same at run time, within the noise.",
         },
         {
           id: "out",
@@ -440,7 +440,7 @@
           tag: "TS9001, TS9106, with the chain",
           wave: "Wave 1 (L)",
           today: '"Set<string> lacks Eq", with no way out.',
-          prop: "For <code>Map&lt;string, Set&lt;Money&gt;&gt;</code>: which instance was used at each level, that <code>Eq&lt;Money&gt;</code> is missing at the end, and one thing to add.",
+          prop: "For <code>Map&lt;string, Set&lt;Money&gt;&gt;</code>: which instance was used at each level, that <code>Eq&lt;Money&gt;</code> is missing at the end, and one thing to add. A type whose <code>string</code> field and <code>Set&lt;string&gt;</code> field would compare strings differently is refused too, naming both.",
           inputs: "The goals from the first to the one that failed.",
           outputs: "An error, with a fix where one is safe.",
           decisions: "None.",
@@ -528,9 +528,9 @@
           .querySelectorAll(".node")
           .forEach((g) => g.classList.toggle("selected", g.dataset.id === id));
         panel.innerHTML = `<h2>${esc(n.title)}</h2><div class="wave">${n.wave}</div>
-    <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
-    <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
-    <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
+      <div class="cols"><div><h3>Today</h3>${n.today}</div><div><h3>This PEP</h3>${n.prop}</div></div>
+      <dl><dt>Inputs</dt><dd>${n.inputs}</dd><dt>Outputs</dt><dd>${n.outputs}</dd>
+      <dt>Decisions</dt><dd>${n.decisions}</dd><dt>Checks</dt><dd>${n.checks}</dd></dl>`;
       }
       for (const n of N) {
         const g = el(
