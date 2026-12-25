@@ -397,7 +397,23 @@ typesugar explain          # list every code
 
 ### expand
 
-Show macro-expanded output for a file. Similar to Rust's `cargo expand`.
+Show what the macros made of a file. Similar to Rust's `cargo expand`. It prints the
+statements they changed or added, each with its place in the source:
+
+```typescript
+// added after line 7
+export namespace Point {
+  /** @impl import("@typesugar/std").Eq<Point> */
+  export const Eq = {
+    equals: (a: Point, b: Point): boolean => a.x === b.x,
+    notEquals: (a: Point, b: Point): boolean => !(a.x === b.x),
+  };
+}
+
+// The rest is as written. For the whole file: --full
+```
+
+An import the macros removed isn't listed; one they added is.
 
 ```bash
 typesugar expand <file> [options]
@@ -410,7 +426,9 @@ typesugar expand <file> [options]
 **Options:**
 
 - `-p, --project <path>` — Path to tsconfig.json
-- `--diff` — Show unified diff between original and expanded
+- `--full` — Show the whole file as expanded, not only the statements that changed
+- `--diff` — Show the changed statements as a diff against the source. Both sides are
+  formatted alike, so a line differs only where the code does
 - `--ast` — Show expanded AST as JSON
 - `--js` — Show the transpiled JavaScript instead of expanded TypeScript
 - `-v, --verbose` — Enable verbose logging
@@ -418,8 +436,11 @@ typesugar expand <file> [options]
 **Examples:**
 
 ```bash
-# Show expanded code
+# Show the statements the macros changed or added
 typesugar expand src/main.ts
+
+# Show the whole expanded file
+typesugar expand src/main.ts --full
 
 # Show diff
 typesugar expand src/main.ts --diff
