@@ -275,6 +275,19 @@ function aliasNamedBy(
   return all.length === given.length ? { symbol: named, args: all } : named;
 }
 
+/**
+ * Is `alias` declared where a type parameter of something else is in scope? In
+ * `function make<T>() { type Local = { v: T } }`, a use of `Local` doesn't say
+ * what its `T` is, so two of them can be two types.
+ */
+function isInGeneric(alias: ts.Symbol): boolean {
+  const isOpen = (node: ts.Node | undefined): boolean =>
+    !!node &&
+    (("typeParameters" in node && (node.typeParameters as unknown[] | undefined) !== undefined) ||
+      isOpen(node.parent));
+  return alias.declarations?.some((d) => isOpen(d.parent)) ?? false;
+}
+
 /** The arguments of the first alias that both types are a use of. */
 function sharedAlias(
   checker: ts.TypeChecker,
@@ -285,7 +298,8 @@ function sharedAlias(
   const theirs = aliasUsesOf(checker, b).uses;
   for (const { symbol, args } of aliasUsesOf(checker, a).uses) {
     const other = theirs.find((u) => u.symbol === symbol);
-    if (other && other.args.length === args.length) return [args, other.args];
+    if (other && other.args.length === args.length && !isInGeneric(symbol))
+      return [args, other.args];
   }
   return undefined;
 }

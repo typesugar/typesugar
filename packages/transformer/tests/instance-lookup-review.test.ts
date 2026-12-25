@@ -6,6 +6,11 @@ import { describe, expect, it } from "vitest";
 import { transformAll, type Files } from "./external-types-harness.js";
 
 const SAME = "{ equals: () => true, notEquals: () => false }";
+const B = 'export { loose as b } from "./a.js";';
+const D = `import type { Eq } from "@typesugar/std";
+/** @impl */ const own: Eq<string> = ${SAME};
+export default own;
+`;
 const HEAD = `import { summon } from "typesugar";
 import type { Eq } from "@typesugar/std";
 `;
@@ -221,6 +226,16 @@ export const it = summon<${type}>();
   ])("counts %s", (_, own, type) => {
     expect(asked(`/** @impl */ const other: ${own} = null!;`, type).said).toContain("[TS9001]");
   });
+
+  it("isn't another type that a generic function gives the same name", () => {
+    const { said } = asked(
+      `function make<T>(v: T) { type Local = { v: T }; return null! as Local; }
+const [one, two] = [make<string>(null!), make<{ by: string }>(null!)];
+/** @impl */ const eqOne: Eq<typeof one> = ${SAME};`,
+      "Eq<typeof two>"
+    );
+    expect(said).toContain("[TS9001]");
+  });
 });
 
 it("a name for a plain index signature is served by eqRecord", () => {
@@ -348,4 +363,66 @@ ${HEAD}export const eq = summon<Eq<Map<string, Late>>>();
 `,
   });
   expect(said).toContain("Late.Eq is made at");
+});
+
+it("a type parameter that comes up twice is one type", () => {
+  const { code } = mainOf({
+    "main.ts": `${HEAD}interface Pair<A, B> { a: A; b: B }
+/** @impl */ function eqSame<A>(E: Eq<A>): Eq<Pair<A, A>> { return ${SAME}; }
+/** @impl */ function eqBoth<A, B>(E: Eq<A>, F: Eq<B>): Eq<Pair<A, B>> { return ${SAME}; }
+export const one = summon<Eq<Pair<string, string>>>();
+export const two = summon<Eq<Pair<string, number>>>();
+`,
+  });
+  expect(code).toMatch(/one = .*\beqSame\(eqString\)/);
+  expect(code).toMatch(/two = .*\beqBoth\(eqString, eqNumber\)/);
+});
+
+describe("what a module exports, read without a question to the checker for each name", () => {
+  const LOOSE = `/** @impl */ export const loose: Eq<string> = ${SAME};\n`;
+  const TYPES = 'import type { Eq } from "@typesugar/std";\n';
+  const own = `/** @impl */ const own: Eq<string> = ${SAME};\n`;
+
+  it.each<[string, Files]>([
+    ["a name of the file's own", { "by.ts": `${TYPES}${own}export { own as loose };` }],
+    ["an import", { "by.ts": 'import { loose } from "./a.js";\nexport { loose };' }],
+    [
+      "an import with the name of something in it",
+      {
+        "by.ts": `import { loose as own } from "./a.js";\nnamespace inner { export const loose = 1; }\nexport { own as loose, inner };`,
+      },
+    ],
+    ["two renames", { "by.ts": 'export { b as loose } from "./b.js";', "b.ts": B }],
+    [
+      "a name that something else has where it comes from",
+      {
+        "by.ts": 'export { own as loose, loose as other } from "./c.js";',
+        "c.ts": `${TYPES}${own}const loose = 1;\nexport { own, loose };`,
+      },
+    ],
+    ["everything", { "by.ts": 'export * from "./a.js";' }],
+    ["a default", { "by.ts": 'export { default as loose } from "./d.js";', "d.ts": D }],
+  ])("%s", (_, files) => {
+    const { said, code } = mainOf({
+      "a.ts": TYPES + LOOSE,
+      ...files,
+      "main.ts": `${HEAD}import * as by from "./by.js";
+export const asked = summon<Eq<string>>();
+export { by };
+`,
+    });
+    expect(code).toMatch(/asked = (by\.)?loose/);
+    expect(said).toContain("[TS9053]");
+  });
+
+  it("names that go round are none", () => {
+    const { said } = mainOf({
+      "a.ts": 'export { loose } from "./b.js";\n',
+      "b.ts": 'export { loose } from "./a.js";\n',
+      "main.ts": `${HEAD}import "./a.js";
+export const asked = summon<Eq<string>>();
+`,
+    });
+    expect(said).toBe("");
+  });
 });

@@ -471,6 +471,8 @@ export class InstanceScanner {
     const walk = (mod: ts.Symbol, prefix: string, depth: number): void => {
       for (const sym of typeChecker.getExportsOfModule(mod)) {
         if (!(sym.flags & ts.SymbolFlags.Alias)) continue;
+        const specifier = exportSpecifierOf(this.reexported(typeChecker, sym));
+        if (specifier && exportedOfItsFile(specifier)) continue;
         const target = this.targetOf(typeChecker, sym);
         // `export * as Ns from "..."`: the alias's target is a module (its
         // declaration is the source file), not a value or a type.
@@ -551,11 +553,45 @@ export class InstanceScanner {
     );
   }
 
-  /** What each re-export stands for. A symbol belongs to one program's checker. */
+  /** What each alias stands for. A symbol belongs to one program's checker. */
   private targets = new WeakMap<ts.Symbol, ts.Symbol>();
+  /** What the modules that re-exports name export, by name. */
+  private exportsByName = new WeakMap<ts.Symbol, ReadonlyMap<string, ts.Symbol>>();
+  private modulesNamed = new WeakMap<ts.Node, ts.Symbol>();
 
   private targetOf(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
-    return getOrCreateWeak(this.targets, alias, () => checker.getAliasedSymbol(alias));
+    const end = this.reexported(checker, alias);
+    if (!(end.flags & ts.SymbolFlags.Alias)) return end;
+    return getOrCreateWeak(this.targets, end, () => checker.getAliasedSymbol(end));
+  }
+
+  /**
+   * What `alias` stands for, as far as `export { … } from "…"` says: something
+   * that a module declares, or another alias. It is read from the exports of the
+   * modules named, so a package that exports hundreds of names takes a question
+   * to the checker for each module, not for each name.
+   */
+  private reexported(checker: ts.TypeChecker, alias: ts.Symbol): ts.Symbol {
+    const seen = new Set<ts.Symbol>();
+    let end = alias;
+    while (end.flags & ts.SymbolFlags.Alias) {
+      const specifier = exportSpecifierOf(end);
+      const from = specifier?.parent.parent.moduleSpecifier;
+      if (!specifier || !from) return end;
+      if (seen.has(end)) return alias; // They go round: the checker says what that is.
+      seen.add(end);
+      const module = this.modulesNamed.get(from) ?? checker.getSymbolAtLocation(from);
+      if (!module) return end;
+      this.modulesNamed.set(from, module);
+      const named = getOrCreateWeak(
+        this.exportsByName,
+        module,
+        () => new Map(checker.getExportsOfModule(module).map((e) => [e.name, e]))
+      ).get(nameExported(specifier));
+      if (!named) return end;
+      end = named;
+    }
+    return end;
   }
 
   /**
@@ -572,9 +608,14 @@ export class InstanceScanner {
 
     // Follow aliased symbols (re-exports) to their original declarations
     let resolvedSym = sym;
+    let declarations: readonly ts.Declaration[] | undefined;
     if (resolvedSym.flags & ts.SymbolFlags.Alias) {
       try {
-        resolvedSym = this.targetOf(typeChecker, resolvedSym);
+        const specifier = exportSpecifierOf(this.reexported(typeChecker, sym));
+        declarations = specifier && exportedOfItsFile(specifier);
+        // A type or a namespace can have more declarations, in other files.
+        if (!declarations?.every(isFunctionOrVariable)) declarations = undefined;
+        if (!declarations) resolvedSym = this.targetOf(typeChecker, sym);
       } catch (error) {
         // Can't resolve alias — use original symbol
         const decl = sym.declarations?.[0];
@@ -583,7 +624,7 @@ export class InstanceScanner {
       }
     }
 
-    const declarations = resolvedSym.getDeclarations();
+    declarations ??= resolvedSym.getDeclarations();
     if (!declarations || declarations.length === 0) return results;
 
     for (const decl of declarations) {
@@ -715,11 +756,12 @@ export class InstanceScanner {
       const sameTypeclass =
         !!typeResult && isSameTypeclass(typeResult, instanceTypeclassRef(implResult));
       // `Conv<string, number>` on `const c: FromString<number>` names two
-      // arguments: the alias's one is not the type the instance is for.
-      const oneArgument = !implResult.tagArguments || implResult.tagArguments.length === 1;
+      // arguments. If the alias's own couldn't be read, its one isn't the first of them.
+      const isRead =
+        (implResult.tagArguments?.length ?? 1) === (typeResult?.tagArguments?.length ?? 1);
       const written = typeResult?.forType;
       const named = implResult.forType;
-      if (written && sameTypeclass && oneArgument) {
+      if (written && sameTypeclass && isRead) {
         if (named && isTypeConstructor(typeChecker, named)) implResult.writtenType = written;
         else if (!named || !(written.flags & ts.TypeFlags.Any)) implResult.forType = written;
       }
@@ -830,32 +872,8 @@ export class InstanceScanner {
     ) {
       return null;
     }
-    let forType: ts.Type | undefined;
-    let forTypeString: string;
-    try {
-      forType = typeChecker.getTypeFromTypeNode(typeArg.typeArguments[0]);
-      forTypeString = typeChecker.typeToString(forType);
-    } catch (error) {
-      forTypeString = typeArg.typeArguments[0].getText();
-      this.checkerFailed(
-        typeArg.typeArguments[0],
-        error,
-        `the type of the derived instance '${exportName}'`
-      );
-    }
-    const tc = this.typeclassOfTypeName(typeChecker, typeArg.typeName, exportName);
-    if (!tc || (!tc.symbol && !tc.module)) return null;
-    return {
-      typeclassName: tc.name,
-      typeclass: tc.symbol,
-      typeclassModule: tc.module,
-      forTypeString,
-      forType,
-      exportName,
-      sourceModule: resolvedPath,
-      detectedVia: "derived-call",
-      origin: decl,
-    };
+    const read = this.readApplied(typeChecker, typeArg, exportName, resolvedPath);
+    return read && { ...read, detectedVia: "derived-call", origin: decl };
   }
 
   /**
@@ -1089,29 +1107,24 @@ export class InstanceScanner {
     const typeNode = decl.type;
     if (!ts.isTypeReferenceNode(typeNode)) return null;
 
-    const { typeName, typeArguments: typeArgs = [] } = typeNode;
     if (!implTagOf(decl)) {
       // Without a tag, only what looks like a typeclass applied to a type.
+      const { typeName, typeArguments: typeArgs = [] } = typeNode;
       if (!ts.isIdentifier(typeName) || typeArgs.length !== 1) return null;
       if (!/^[A-Z][a-zA-Z0-9]*$/.test(typeName.text)) return null;
     }
+    const read = this.readApplied(typeChecker, typeNode, exportName, resolvedPath);
+    return read && { ...read, detectedVia: "type-annotation" };
+  }
 
-    let resolvedType: ts.Type | undefined;
-    let forTypeStr = "";
-    try {
-      if (typeArgs.length > 0) {
-        resolvedType = typeChecker.getTypeFromTypeNode(typeArgs[0]);
-        forTypeStr = typeChecker.typeToString(resolvedType);
-      }
-    } catch (error) {
-      forTypeStr = typeArgs[0].getText();
-      this.checkerFailed(
-        typeArgs[0],
-        error,
-        `the type of the instance '${exportName}' (matched by name only)`
-      );
-    }
-
+  /** What `applied`, a typeclass applied to its types or an alias of that, says that `exportName` is. */
+  private readApplied(
+    typeChecker: ts.TypeChecker,
+    applied: ts.TypeReferenceNode,
+    exportName: string,
+    resolvedPath: string
+  ): Omit<ScannedInstance, "detectedVia"> | null {
+    const { typeName, typeArguments: typeArgs = [] } = applied;
     // A name that is no type here (nor an import the host can't resolve) is
     // not a typeclass: never matched by its spelling.
     const tc = this.typeclassOfTypeName(typeChecker, typeName, exportName);
@@ -1119,16 +1132,16 @@ export class InstanceScanner {
     // An alias (`type ShowList<A> = Show<A[]>`) and a defaulted parameter give
     // the typeclass other arguments than the one that is written.
     let all: readonly ts.Type[] = [];
+    let resolvedType: ts.Type | undefined;
+    let forTypeStr = "";
     try {
-      if (resolvedType || typeArgs.length === 0) {
-        all = typeclassArguments(typeChecker, typeChecker.getTypeFromTypeNode(typeNode), tc);
-      }
+      all = typeclassArguments(typeChecker, typeChecker.getTypeFromTypeNode(applied), tc);
+      resolvedType = all[0] ?? (typeArgs[0] && typeChecker.getTypeFromTypeNode(typeArgs[0]));
+      if (resolvedType) forTypeStr = typeChecker.typeToString(resolvedType);
     } catch (error) {
-      this.checkerFailed(typeNode, error, `the type arguments of the instance '${exportName}'`);
-    }
-    if (all.length > 0 && all[0] !== resolvedType) {
-      resolvedType = all[0];
-      forTypeStr = typeChecker.typeToString(resolvedType);
+      forTypeStr = typeArgs[0]?.getText() ?? "";
+      const what = `the type of the instance '${exportName}' (matched by name only)`;
+      this.checkerFailed(typeArgs[0] ?? applied, error, what);
     }
     // `const x: Something`: no typeclass applied to a type (TS9012, where it is).
     if (!resolvedType && typeArgs.length === 0) return null;
@@ -1141,9 +1154,49 @@ export class InstanceScanner {
       tagArguments: all.length > 1 ? all : undefined,
       exportName,
       sourceModule: resolvedPath,
-      detectedVia: "type-annotation",
     };
   }
+}
+
+/** `alias` as a name in `export { … }`, if that is all it is. */
+function exportSpecifierOf({ declarations }: ts.Symbol): ts.ExportSpecifier | undefined {
+  const [only] = declarations ?? [];
+  return declarations?.length === 1 && ts.isExportSpecifier(only) ? only : undefined;
+}
+
+/** The name that `export { a as b }` takes from where it exports: `a`. */
+function nameExported({ propertyName, name }: ts.ExportSpecifier): string {
+  return (propertyName ?? name).text;
+}
+
+const declaredIn = new WeakMap<ts.SourceFile, ReadonlyMap<string, readonly ts.Declaration[]>>();
+
+function isFunctionOrVariable(decl: ts.Declaration): boolean {
+  return ts.isFunctionDeclaration(decl) || ts.isVariableDeclaration(decl);
+}
+
+/**
+ * What the file itself declares by the name that `export { … }` exports, as a
+ * bundled `.d.ts` exports all it has. Read from the file, without the checker.
+ * Undefined for an import.
+ */
+function exportedOfItsFile(specifier: ts.ExportSpecifier): readonly ts.Declaration[] | undefined {
+  const statement = specifier.parent.parent;
+  if (statement.moduleSpecifier || !ts.isSourceFile(statement.parent)) return undefined;
+  const file = statement.parent;
+  return getOrCreateWeak(declaredIn, file, () => {
+    const byName = new Map<string, ts.Declaration[]>();
+    const add = (name: ts.Node | undefined, decl: ts.Declaration): void => {
+      if (name && ts.isIdentifier(name)) {
+        byName.set(name.text, [...(byName.get(name.text) ?? []), decl]);
+      }
+    };
+    for (const s of file.statements) {
+      if (ts.isVariableStatement(s)) s.declarationList.declarations.forEach((d) => add(d.name, d));
+      else if (ts.isDeclarationStatement(s) && !ts.isImportEqualsDeclaration(s)) add(s.name, s);
+    }
+    return byName;
+  }).get(nameExported(specifier));
 }
 
 /**

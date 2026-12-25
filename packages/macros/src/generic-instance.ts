@@ -42,10 +42,13 @@ function instanceTypeOf(checker: ts.TypeChecker, type: ts.Type): InstanceType | 
   return args.length === 1 ? { typeclass, type: args[0] } : undefined;
 }
 
-/** Does `node` name one of the type parameters `params`? */
+/** Does `node` name one of the type parameters `params`? Asks the checker only for a name that could. */
 function namesOne(checker: ts.TypeChecker, node: ts.Node, params: readonly ts.Type[]): boolean {
   return (
-    (ts.isIdentifier(node) && params.some((p) => checker.getSymbolAtLocation(node) === p.symbol)) ||
+    (ts.isIdentifier(node) &&
+      params.some(
+        ({ symbol }) => symbol.name === node.text && checker.getSymbolAtLocation(node) === symbol
+      )) ||
     !!ts.forEachChild(node, (child) => namesOne(checker, child, params) || undefined)
   );
 }
