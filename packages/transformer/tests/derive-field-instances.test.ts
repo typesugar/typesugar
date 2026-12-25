@@ -161,3 +161,186 @@ export const answers = [
     expect(exports.answers).toEqual([false, true]);
   });
 });
+
+describe("the other derives use an instance of the file as Eq does", () => {
+  const CENTS = "type Cents = number & { readonly __brand: 'Cents' };";
+
+  it("Ord, for a field, the elements of an array, a brand, and a union's member", () => {
+    const { exports } = runs(
+      main(`import type { Ord } from "@typesugar/std";
+type Sku = string & { readonly __brand: "Sku" };
+const byLengthOnly = { compare: (a: string, b: string) => (a.length < b.length ? -1 : a.length > b.length ? 1 : 0) };
+/** @impl */ const byLength: Ord<string> = byLengthOnly as Ord<string>;
+/** @derive(Ord) */ interface T { name: string; tags: string[]; sku: Sku; note?: string | null }
+const order = summon<Ord<T>>();
+const t: T = { name: "b", tags: ["b"], sku: "b" as Sku, note: "b" };
+const than = (other: Partial<T>) => order.compare(t, { ...t, ...other });
+export const answers = [
+  than({ name: "a" }), than({ name: "aa" }), than({ tags: ["a"] }), than({ tags: ["aa"] }), than({ sku: "a" as Sku }),
+  than({ sku: "" as Sku }), than({ note: "a" }), than({ note: undefined }), than({ note: null }), than({ note: "aa" }),
+];
+/** @derive(Ord) */ type Shape = { kind: "named"; name: string } | { kind: "marked"; sku: Sku | null };
+export const shapes = [
+  summon<Ord<Shape>>().compare({ kind: "named", name: "b" }, { kind: "named", name: "a" }),
+  summon<Ord<Shape>>().compare({ kind: "marked", sku: "bb" as Sku }, { kind: "marked", sku: "a" as Sku }),
+  summon<Ord<Shape>>().compare({ kind: "marked", sku: null }, { kind: "marked", sku: "a" as Sku }),
+];`)
+    );
+    expect(exports.answers).toEqual([0, -1, 0, -1, 0, 1, 0, 1, 1, -1]);
+    expect(exports.shapes).toEqual([0, 1, -1]);
+  });
+
+  it("Hash and Show, also for an array or a brand that they refuse without one", () => {
+    const { exports } = runs(
+      main(`import type { Hash, Show } from "@typesugar/std";
+${CENTS}
+/** @impl */ const hashText: Hash<string> = { hash: (a) => a.length };
+/** @impl */ const hashList: Hash<number[]> = { hash: (a) => a.length * 100 };
+/** @impl */ const showCents: Show<Cents> = { show: (a) => "$" + a / 100 };
+/** @derive(Hash) */ interface H { name: string; list: number[]; note?: string }
+/** @derive(Hash) */ type U = { kind: "a"; name: string } | { kind: "b"; n: number };
+/** @derive(Show) */ interface S { price: Cents; all: Cents[]; more?: Cents; pair: [Cents, string]; n: number }
+const h = (v: H) => summon<Hash<H>>().hash(v);
+export const same = [
+  h({ name: "ab", list: [1] }) === h({ name: "ba", list: [2] }),
+  h({ name: "ab", list: [1] }) === h({ name: "abc", list: [1] }),
+  summon<Hash<U>>().hash({ kind: "a", name: "x" }) === summon<Hash<U>>().hash({ kind: "a", name: "y" }),
+];
+export const shown = summon<Show<S>>().show({ price: 150 as Cents, all: [1 as Cents], pair: [2 as Cents, "s"], n: 3 });`)
+    );
+    expect(exports.same).toEqual([true, false, true]);
+    expect(exports.shown).toBe(
+      `S(price = $1.5, all = [$0.01], more = undefined, pair = [$0.02, "s"], n = 3)`
+    );
+  });
+
+  it("Clone, only one for the type itself: a copy of a string gives a string, not a brand", () => {
+    const { exports, code } = runs(
+      main(`import type { Clone } from "@typesugar/std";
+type Sku = string & { readonly __brand: "Sku" };
+/** @impl */ const cloneText: Clone<string> = { clone: (a) => a + "!" };
+/** @impl */ const cloneBits: Clone<boolean[]> = { clone: (a) => [...a, true] };
+interface Address { street: string; lines: string[] }
+/** @derive(Clone) */ interface T {
+  name: string; tags: string[]; sku: Sku; bits: boolean[]; address: Address; more?: string; pair: [string, number];
+  rest: [number, ...string[]]; one: string | number;
+}
+const t: T = {
+  name: "a", tags: ["b"], sku: "c" as Sku, bits: [], address: { street: "d", lines: ["e"] }, pair: ["f", 1],
+  rest: [1, "g"], one: "h",
+};
+export const copy = summon<Clone<T>>().clone(t);`)
+    );
+    expect(code).not.toContain("cloneText.clone(a.sku)");
+    expect(exports.copy).toEqual({
+      name: "a!",
+      tags: ["b!"],
+      sku: "c",
+      bits: [true],
+      address: { street: "d!", lines: ["e!"] },
+      pair: ["f!", 1],
+      rest: [1, "g!"],
+      one: "h!",
+    });
+  });
+
+  it("Debug, in the text that it prints for the other fields", () => {
+    const { exports } = runs(
+      main(`import type { Debug } from "@typesugar/std";
+${CENTS}
+/** @impl */ const debugCents: Debug<Cents> = { debug: (a) => a + "c" };
+/** @derive(Debug) */ interface T { price: Cents; all: Cents[]; more?: Cents; mixed: [Cents, string, Set<number>]; s: Set<string> }
+/** @derive(Debug) */ type U = { kind: "priced"; price: Cents; note?: string; more?: Cents } | { kind: "free"; reason: string };
+export const texts = [
+  summon<Debug<T>>().debug({ price: 1 as Cents, all: [2 as Cents], mixed: [3 as Cents, "x", new Set([4])], s: new Set(["y"]) }),
+  summon<Debug<U>>().debug({ kind: "priced", price: 5 as Cents }),
+  summon<Debug<U>>().debug({ kind: "free", reason: "z" }),
+];`)
+    );
+    expect(exports.texts).toEqual([
+      `T { price: 1c, all: [2c], more: undefined, mixed: [3c,"x",[4]], s: ["y"] }`,
+      `U_priced({"kind":"priced","price":5c})`,
+      `U_free({"kind":"free","reason":"z"})`,
+    ]);
+  });
+
+  it("Json, both ways, with the check for a missing field", () => {
+    const { exports } = runs(
+      main(`import type { Json } from "@typesugar/std";
+${CENTS}
+/** @impl */ const jsonCents: Json<Cents> = {
+  toJson: (a) => "$" + a,
+  fromJson: (json) => {
+    if (typeof json !== "string") throw new Error("not cents: " + json);
+    return Number(json.slice(1)) as Cents;
+  },
+};
+/** @derive(Json) */ interface T { price: Cents; all: Cents[]; more?: Cents; none: Cents | null; gaps: (Cents | undefined)[]; n: number }
+/** @derive(Json) */ type U = { kind: "priced"; price: Cents; more?: Cents } | { kind: "free"; days: Set<string> };
+const t: T = { price: 1 as Cents, all: [2 as Cents], none: null, gaps: [3 as Cents, undefined], n: 4 };
+const us: U[] = [{ kind: "priced", price: 5 as Cents }, { kind: "free", days: new Set(["z"]) }];
+const json = summon<Json<T>>();
+const sent = (value: unknown) => JSON.parse(JSON.stringify(value));
+export const written = sent(json.toJson(t));
+export const read = json.fromJson(written);
+export const wantRead = t;
+export const writtenUs = us.map((u) => sent(summon<Json<U>>().toJson(u)));
+export const readUs = writtenUs.map((u) => summon<Json<U>>().fromJson(u));
+export const wantUs = us;
+const errorOf = (value: unknown) => { try { json.fromJson(value); return "none"; } catch (e) { return (e as Error).message; } };
+export const errors = [errorOf({ ...written, price: undefined }), errorOf({ ...written, price: 1 }), errorOf({ ...written, all: 1 })];`)
+    );
+    expect(exports.written).toEqual({
+      price: "$1",
+      all: ["$2"],
+      none: null,
+      gaps: ["$3", null],
+      n: 4,
+    });
+    expect(exports.read).toEqual(exports.wantRead);
+    expect(exports.writtenUs).toEqual([
+      { kind: "priced", price: "$5" },
+      { kind: "free", days: ["z"] },
+    ]);
+    expect(exports.readUs).toEqual(exports.wantUs);
+    expect(exports.errors).toEqual([
+      "Missing required field price",
+      "not cents: 1",
+      "Field all must be an array",
+    ]);
+  });
+
+  it("Default, Semigroup, Monoid and TypeGuard", () => {
+    const { exports } = runs(
+      main(`import type { Default, Monoid, Semigroup, TypeGuard } from "@typesugar/std";
+/** @impl */ const one: Default<number> = { default: () => 1 };
+/** @impl */ const times: Semigroup<number> = { combine: (a, b) => a * b };
+/** @impl */ const product: Monoid<number> = { empty: () => 1, combine: (a, b) => a * b };
+/** @impl */ const firstOnly: Semigroup<string[]> = { combine: (a) => a };
+/** @impl */ const isShort: TypeGuard<string> = { is: (v) => typeof v === "string" && v.length < 3 };
+/** @derive(Default) */ interface D { n: number; list: number[]; more?: number }
+/** @derive(Semigroup) */ interface S { n: number; tags: string[]; more?: number }
+/** @derive(Monoid) */ interface M { n: number; s: string }
+/** @derive(TypeGuard) */ interface G { name: string; tags: string[]; more?: string; pair: [string, number] }
+const is = (value: unknown) => summon<TypeGuard<G>>().is(value);
+const g = { name: "ab", tags: ["cd"], pair: ["ef", 1] };
+export const answers = [
+  summon<Default<D>>().default(),
+  summon<Semigroup<S>>().combine({ n: 2, tags: ["a"], more: 3 }, { n: 4, tags: ["b"] }),
+  summon<Semigroup<S>>().combine({ n: 2, tags: ["a"], more: 3 }, { n: 4, tags: ["b"], more: 5 }),
+  summon<Monoid<M>>().combine(summon<Monoid<M>>().empty(), { n: 3, s: "x" }),
+];
+export const guards = [
+  is(g), is({ ...g, name: "abc" }), is({ ...g, tags: ["abc"] }), is({ ...g, tags: "cd" }), is({ ...g, more: "abc" }),
+  is({ ...g, pair: ["abc", 1] }), is({ ...g, pair: ["ab", "1"] }),
+];`)
+    );
+    expect(exports.answers).toEqual([
+      { n: 1, list: [], more: undefined },
+      { n: 8, tags: ["a"], more: 3 },
+      { n: 8, tags: ["a"], more: 15 },
+      { n: 3, s: "x" },
+    ]);
+    expect(exports.guards).toEqual([true, false, false, false, false, false, false]);
+  });
+});
