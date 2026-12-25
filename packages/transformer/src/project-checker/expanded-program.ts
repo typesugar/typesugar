@@ -16,7 +16,7 @@ import type {
 import type { Api, Sync } from "./api.js";
 import { createChecker } from "./checker.js";
 import type { Failures } from "./failure.js";
-import { canonical, readDisk } from "./open.js";
+import { canonical, isInstalled, readDisk } from "./open.js";
 
 /** What 7.1 finds in the options. It gives their place in the tsconfig only for a program made from one. */
 const OPTION_ERRORS = { from: 5000, to: 5999 };
@@ -121,7 +121,7 @@ export class ProgramOf7 implements ExpandedProgram {
   private textFor(fileName: string): string | undefined {
     const { request } = this;
     const expanded = request.expandedText(fileName);
-    if (expanded === undefined && fileName.includes("node_modules")) return undefined;
+    if (expanded === undefined && isInstalled(fileName)) return undefined;
     const text =
       expanded ?? request.program.getSourceFile(fileName)?.text ?? request.host.readFile(fileName);
     return text?.includes(DIRECTIVE) && request.withoutDirectives(fileName)
@@ -129,9 +129,10 @@ export class ProgramOf7 implements ExpandedProgram {
       : text;
   }
 
-  /** The text that the program has. */
+  /** The text that the program has. Undefined for a file that it doesn't have. */
   private readonly textOf = (fileName: string): string | undefined =>
-    this.texts.get(fileName) ?? this.file(fileName)?.text;
+    this.texts.get(fileName) ??
+    (this.byName.has(canonical(fileName)) ? this.file(fileName)?.text : undefined);
 
   /** `snapshot` with other texts, and other options. */
   private changed(
@@ -430,8 +431,7 @@ function hasSameFiles(before: ExpandedProgramRequest, now: ExpandedProgramReques
     const was = old.getSourceFile(file.fileName);
     if (!was) return false;
     // With the same text, it is another file because it is read in another way.
-    const isEdited =
-      was.text !== file.text && !A.isSourceFileFromExternalLibrary(file) && was !== file;
+    const isEdited = was.text !== file.text && !isInstalled(file.fileName);
     return (was === file || isEdited) && importsOf(old, was) === importsOf(A, file);
   };
   return (
