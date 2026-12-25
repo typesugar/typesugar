@@ -633,7 +633,10 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
           );
         }
         if (UNRESOLVED_NAME_CODES.includes(diagnostic.code)) {
-          return generatedValueNames(checker, sourceFile, false).has(node.text);
+          // A constructor is a value: `(c: Circle)` names no type, expanded or not.
+          return (
+            !isTypeName(node) && generatedValueNames(checker, sourceFile, false).has(node.text)
+          );
         }
         const spec = node.parent;
         if (!spec || (!ts.isImportSpecifier(spec) && !ts.isExportSpecifier(spec))) return false;
@@ -658,6 +661,19 @@ export function createDerivedDeclarationReferenceRule(): DiagnosticSuppressionRu
       }
     },
   };
+}
+
+/** Is `id` written where a type goes (`c: Circle`, `implements Circle`)? By syntax. */
+function isTypeName(id: ts.Identifier): boolean {
+  let p: ts.Node = id.parent;
+  while (ts.isQualifiedName(p)) p = p.parent;
+  if (ts.isTypeReferenceNode(p)) return true;
+  return (
+    ts.isExpressionWithTypeArguments(p) &&
+    ts.isHeritageClause(p.parent) &&
+    (p.parent.token === ts.SyntaxKind.ImplementsKeyword ||
+      ts.isInterfaceDeclaration(p.parent.parent))
+  );
 }
 
 type DerivableDeclaration = ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration;

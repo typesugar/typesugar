@@ -1413,9 +1413,27 @@ export function size(s: Shape): number {
 }
 `,
       });
-      dirs.push(wrong);
+      // A derived constructor is a value. As a type it was hidden (TS2304).
+      asType = makeProject({
+        "src/type.ts": `import type { Destructure } from "@typesugar/std";
+interface Circled { z: 1 }
+/** @derive(Destructure) */
+export type Shape = { kind: "circle"; r: number } | { kind: "square"; side: number };
+export function area(c: Circle): number { return c.r; }
+export class Box implements Square {}
+export const size = (c: Circled) => c.z;
+`,
+      });
+      dirs.push(wrong, asType);
     });
     let wrong: string;
+    let asType: string;
+
+    it("a constructor used as a type is reported", () => {
+      const { output } = cli(asType, "check");
+      const reported = [...output.matchAll(/type\.ts(\(\d+,\d+\): error TS\d+)/g)].map((m) => m[1]);
+      expect(reported, output).toEqual(["(5,25): error TS2552", "(6,29): error TS2304"]);
+    });
 
     it("valid code is clean in check and build, and runs", () => {
       expect(cli(dir, "check").output).not.toMatch(/error TS/);
