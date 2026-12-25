@@ -243,7 +243,7 @@ export function emitExpandedDeclarations(params: {
     options,
     createExpandedHost(params.host, params.expanded)
   );
-  const dropped = options.removeComments ? droppedTags(program) : undefined;
+  const dropped = droppedTags(program, options);
   const result = program.emit(
     undefined,
     (fileName, ...rest) => {
@@ -254,18 +254,22 @@ export function emitExpandedDeclarations(params: {
     undefined,
     true
   );
-  return dropped ? { ...result, diagnostics: [...result.diagnostics, dropped] } : result;
+  return { ...result, diagnostics: [...result.diagnostics, ...dropped] };
 }
 
 /**
  * TS9013: `removeComments` also drops the comments of the `.d.ts` files, and
  * with them the `@impl` tags by which another project finds an instance. One
- * warning for the build, with the number of exported instances. Undefined if
- * there are none.
+ * warning for the build, with the number of exported instances. None if there
+ * are none, or if the comments stay.
  *
  * It reads the expanded program, which has the instances that a derive wrote.
  */
-function droppedTags(program: ts.Program): ts.Diagnostic | undefined {
+export function droppedTags(
+  program: ts.Program,
+  { removeComments }: ts.CompilerOptions
+): ts.Diagnostic[] {
+  if (!removeComments) return [];
   const checker = program.getTypeChecker();
   const names: string[] = [];
   const collect = (container: ts.Symbol, file: ts.SourceFile, prefix: string): void => {
@@ -290,10 +294,10 @@ function droppedTags(program: ts.Program): ts.Diagnostic | undefined {
     const module = isProjectSource(program, file) ? checker.getSymbolAtLocation(file) : undefined;
     if (module) collect(module, file, "");
   }
-  if (names.length === 0) return undefined;
+  if (names.length === 0) return [];
   const count = `${names.length} exported instance${names.length === 1 ? "" : "s"}`;
   const message = TS9013.messageTemplate.replace("{count}", count).replace("{first}", names[0]);
-  return {
+  const warning: ts.Diagnostic = {
     file: undefined,
     start: undefined,
     length: undefined,
@@ -306,6 +310,7 @@ function droppedTags(program: ts.Program): ts.Diagnostic | undefined {
     code: TS9013.code,
     source: "typesugar",
   };
+  return [warning];
 }
 
 // ---------------------------------------------------------------------------
@@ -439,7 +444,7 @@ function emitProjectDeclarations(
     for (const { fileName, text, sourceFileName } of program7!.declarations()) {
       write(fileName, text, false, sourceFileName);
     }
-    return result;
+    return resultOf([...diagnostics, ...droppedTags(program7!.program, options)]);
   }
 
   registerAllDiagnosticSuppressionRules();
