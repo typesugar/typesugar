@@ -479,6 +479,7 @@ describe("tryEraseOpaqueConstantRef", () => {
 // ---------------------------------------------------------------------------
 
 describe("tryRewriteOpaqueMethodCall", () => {
+  const none = () => undefined;
   function registerOptionWithMethods(): void {
     provideTypeRewrite({
       typeName: "Option",
@@ -508,7 +509,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
       `declare const x: Option<number>;\nx.map((n: number) => n + 1);`,
       (ctx, last, visit) => {
         const expr = (last as ts.ExpressionStatement).expression as ts.CallExpression;
-        return tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, expr);
+        return tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, expr);
       }
     );
     expect(result).toBeDefined();
@@ -525,7 +526,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
         const stmt = sf.statements[0] as ts.ExpressionStatement;
         const asExpr = stmt.expression as ts.AsExpression;
         const call = asExpr.expression as ts.CallExpression;
-        return tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, call);
+        return tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, call);
       },
       "consumer.ts"
     );
@@ -541,7 +542,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
       `class Option { map(f: (n: number) => number) { return f(1); } }\ndeclare const x: Option;\nx.map((n: number) => n + 1);`,
       (ctx, sf, visit) => {
         const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
-        return tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, expr);
+        return tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, expr);
       },
       "consumer.ts"
     );
@@ -554,7 +555,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
       `declare function map(o: unknown, f: (n: number) => number): unknown;\nmap(null, (n) => n + 1);`,
       (ctx, sf, visit) => {
         const expr = (sf.statements[1] as ts.ExpressionStatement).expression as ts.CallExpression;
-        return tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, expr);
+        return tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, expr);
       },
       "consumer.ts"
     );
@@ -567,7 +568,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
       `declare type Option<A> = A | null;\ndeclare const x: Option<number>;\n(x as any).bogus();`,
       (ctx, sf, visit) => {
         const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
-        return tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, expr);
+        return tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, expr);
       },
       "consumer.ts"
     );
@@ -581,7 +582,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
       `declare type Option<A> = A | null;\ndeclare const x: Option<number>;\nx.map((n: number) => n + 1);`,
       (ctx, sf, visit) => {
         const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
-        return tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, expr);
+        return tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, expr);
       },
       "typesugar/fp/data/option.ts"
     );
@@ -617,7 +618,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
         const stmts = sf.statements;
         const expr = (stmts[stmts.length - 1] as ts.ExpressionStatement)
           .expression as ts.CallExpression;
-        const rewritten = tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, expr);
+        const rewritten = tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, expr);
         const pendingImports = ctx.fileBindingCache.getPendingImports();
         return { rewritten, pendingImports };
       }
@@ -647,7 +648,7 @@ describe("tryRewriteOpaqueMethodCall", () => {
         // not the literal `fileName` passed to withContext below).
         globalResolutionScope.addOptedOutFeature(sf.fileName, "extensions");
         const expr = (sf.statements[2] as ts.ExpressionStatement).expression as ts.CallExpression;
-        return tryRewriteOpaqueMethodCall(ctx, false, visit, () => undefined, expr);
+        return tryRewriteOpaqueMethodCall(ctx, false, visit, none, none, expr);
       },
       "opted-out-consumer.ts"
     );

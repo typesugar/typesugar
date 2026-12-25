@@ -21,6 +21,7 @@ import {
   getOpMapForTypeclass,
   derivedTypeclassesOf,
   type ResolvedInstance,
+  type MethodCall,
 } from "@typesugar/macros";
 
 import {
@@ -170,7 +171,7 @@ export function tryResolveTypeclassMethod(
   // from (docs start #3).
   if (!ctx.isTypeReliable(receiverType)) {
     receiverType =
-      inferSugaredExpressionType(ctx, resolveExtensionFromImports, receiver, 0) ?? receiverType;
+      inferSugaredExpressionType(ctx, resolveExtensionFromImports, receiver) ?? receiverType;
   }
   if (!ctx.isTypeReliable(receiverType)) {
     return undefined;
@@ -338,26 +339,18 @@ export function tryResolveTypeclassMethod(
  * its instance type, by the same {@link receiverViews} as the rewrite. Anything
  * else (other return types, ambiguity) is not inferred.
  *
- * Quiet by design: it reports nothing, because the call it inspects is itself
- * rewritten (and diagnosed) on its own visit. Only original nodes reach the
- * checker (via {@link inferSugaredExpressionType}).
+ * `call` is a node of the program, and `receiverType` the type of its receiver,
+ * recovered when that is sugar too ({@link inferSugaredExpressionType}). Quiet
+ * by design: it reports nothing, because the call it inspects is itself
+ * rewritten (and diagnosed) on its own visit.
  */
 export function inferMethodSugarCallType(
   ctx: MacroContextImpl,
-  resolveExtensionFromImports: ResolveExtensionFn,
-  call: ts.CallExpression,
-  depth: number
+  call: MethodCall,
+  receiverType: ts.Type
 ): ts.Type | undefined {
-  if (isSyntheticNode(call) || !ts.isPropertyAccessExpression(call.expression)) return undefined;
   const methodName = call.expression.name.text;
   const receiver = call.expression.expression;
-  const receiverType = inferSugaredExpressionType(
-    ctx,
-    resolveExtensionFromImports,
-    receiver,
-    depth + 1
-  );
-  if (!receiverType || !ctx.isTypeReliable(receiverType)) return undefined;
   if (receiverType.getProperty(methodName)) return undefined;
 
   const sfn = ctx.sourceFile.fileName;

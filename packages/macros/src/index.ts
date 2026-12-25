@@ -320,6 +320,12 @@ export {
   type ExtensionImportEnv,
   type ImportedExtensionMatch,
 } from "./extension-imports.js";
+export {
+  sugaredType,
+  type MethodCall,
+  type SugaredType,
+  type SugaredTypeHost,
+} from "./sugared-types.js";
 export { isDefaultLibMember } from "./default-lib-member.js";
 export {
   getOpMapForTypeclass,

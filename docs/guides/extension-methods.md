@@ -456,11 +456,23 @@ parameters at their constraints: the shape is kept (an array, an object) and the
 type is not. Among overloads, only those taking the rewritten call's argument count are
 considered, so a library's data-last overload is not mistaken for the data-first one.
 
-If the next call in the chain then matches neither a member nor an imported extension (an
+The same goes for what is read from such a result before the next call: a property, an element,
+an awaited promise, or what a method of its own returns.
+
+```typescript
+[3, 1, 2]
+  .sortBy((n) => n)
+  .slice(1)
+  .chunk(2); // → chunk(sortBy([3, 1, 2], (n) => n).slice(1), 2)
+```
+
+If the next call in the chain then matches neither a member nor an extension (an
 extension that needs `number[]` after a call whose result is known only as an array), the
-transformer reports an error instead of leaving a call that would fail at run time. A result
-known only as `unknown` or `{}` (remeda's `First<T>`) is not reported: `names.first()?.trim()`
-calls the value's own method. Call that step as a function, or annotate a variable:
+transformer reports an error instead of leaving a call that would fail at run time. Where it can't
+tell the type at all, it leaves the call, since the value may have a method of that name:
+`names.first()?.trim()` calls the value's own method. It warns when an extension of that name is
+in scope. That is the case for one element of a generic result (`users.sortBy(byScore)[0]`), a
+destructured variable or a loop variable. Call that step as a function, or annotate a variable:
 
 ```typescript
 const sorted: number[] = scores.sortBy((s) => s);

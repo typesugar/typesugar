@@ -263,17 +263,25 @@ function isSuppliedMember(host: RewriteCheckHost, access: ts.PropertyAccessExpre
 
 /**
  * Is `receiver`, which TypeScript has no type for, what a supplied member
- * returned (`const d = (3).plus(1); d.plus(n)`)? The transformer finds out its
- * type and rewrites the member (transformer-core's `inferSugaredExpressionType`).
+ * returned (`const d = (3).plus(1); d.plus(n)`), or a part of it (`d.parts[0]`)?
+ * The transformer finds out its type and rewrites the member ({@link sugaredType}).
  */
 function isMadeWithSugar(host: RewriteCheckHost, receiver: ts.Expression, depth = 0): boolean {
   if (depth > 32 || isSyntheticNode(receiver)) return false;
-  if (ts.isParenthesizedExpression(receiver)) {
+  if (
+    ts.isParenthesizedExpression(receiver) ||
+    ts.isNonNullExpression(receiver) ||
+    ts.isAwaitExpression(receiver) ||
+    ts.isPropertyAccessExpression(receiver) ||
+    ts.isElementAccessExpression(receiver)
+  ) {
     return isMadeWithSugar(host, receiver.expression, depth + 1);
   }
   if (ts.isCallExpression(receiver)) {
     const callee = receiver.expression;
-    return ts.isPropertyAccessExpression(callee) && isSuppliedMember(host, callee);
+    return ts.isPropertyAccessExpression(callee)
+      ? isSuppliedMember(host, callee)
+      : isMadeWithSugar(host, callee, depth + 1);
   }
   if (!ts.isIdentifier(receiver)) return false;
   const decl = host.typeChecker.getSymbolAtLocation(receiver)?.valueDeclaration;
