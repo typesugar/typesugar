@@ -401,6 +401,11 @@ function enclosingMatchChain(node: ts.Node): ts.CallExpression | undefined {
  * written), so without these the expansion's wrong result type went
  * unreported: `return match(u).case({ kind: "user", name: n }).then(n)...`
  * in a function returning `number`.
+ *
+ * Where nothing declares the type (`const rows = match(b)...`, a function
+ * without a return type), the variable or function is `any` as written, and so
+ * is all that is made from it: then its whole scope ({@link scopeOf}). What
+ * another file makes of an exported one is not covered.
  */
 function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> {
   const sinks: Array<[number, number]> = [];
@@ -410,6 +415,8 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
     if (ts.isReturnStatement(p)) {
       const start = p.getStart(sf);
       sinks.push([start, start + "return".length]);
+      const fn = enclosingFunction(p);
+      if (fn && !fn.type) sinks.push(scopeOf(fn, sf));
       break;
     }
     if (
@@ -417,6 +424,11 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
       p.initializer === n
     ) {
       sinks.push(nameSpan(p.name));
+      if (!p.type) sinks.push(scopeOf(p, sf));
+      break;
+    }
+    if (ts.isForOfStatement(p) && p.expression === n) {
+      sinks.push([p.getStart(sf), p.end]);
       break;
     }
     if (ts.isPropertyAssignment(p) && p.initializer === n) {
@@ -446,6 +458,22 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
   }
   return sinks;
 }
+
+function enclosingFunction(node: ts.Node): ts.SignatureDeclaration | undefined {
+  let n: ts.Node | undefined = node.parent;
+  while (n && !ts.isFunctionLike(n)) n = n.parent;
+  return n;
+}
+
+/** The span of the statements in which what `declaration` declares can be used. */
+function scopeOf(declaration: ts.Node, sf: ts.SourceFile): [number, number] {
+  let n = declaration.parent;
+  while (n.parent && !statementsOf(n)) n = n.parent;
+  return [n.getStart(sf), n.end];
+}
+
+/** A cycle through a name an arm binds: the declaration is `any` as written (MacroCallChain). */
+const SELF_REFERENCE_CODES = new Set([7022, 7023, 7024]);
 
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
@@ -519,7 +547,9 @@ export function blindSpotRegions(
       const key = path.resolve(sf.fileName);
       const list = regions.get(key) ?? [];
       const chain = enclosingMatchChain(deepestNodeAt(sf, d.start));
-      if (chain) {
+      if (SELF_REFERENCE_CODES.has(d.code)) {
+        list.push(scopeOf(deepestNodeAt(sf, d.start), sf));
+      } else if (chain) {
         list.push([chain.getStart(sf), chain.end], ...chainSinks(chain, sf));
       } else {
         list.push([d.start, d.start + Math.max(d.length ?? 0, 1)]);
@@ -562,6 +592,11 @@ export function blindSpotRegions(
     const key = path.resolve(sf.fileName);
     const list = regions.get(key) ?? [];
     list.push([first.getStart(sf), last.end]);
+    if (rule === "MatchSwitch") {
+      // A `return` in a case is the function's value, as in chainSinks.
+      const fn = enclosingFunction(labeled);
+      if (fn && !fn.type) list.push(scopeOf(fn, sf));
+    }
     regions.set(key, list);
   }
   return regions;

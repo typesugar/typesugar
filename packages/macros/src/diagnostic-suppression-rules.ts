@@ -1514,7 +1514,7 @@ const MATCH_CHAIN_METHODS = new Set(["case", "or", "as", "if", "then", "else"]);
  *
  * - TS2339 on a chain method itself (`.case`, `.then`, ... on `never`), which
  *   the macro consumes;
- * - "Cannot find name" (UNRESOLVED_NAME_CODES) only for a name the arm's own
+ * - "Cannot find name" (UNBOUND_NAME_CODES) only for a name the arm's own
  *   pattern binds (`.case({ kind: "circle", r })`,
  *   `.case([p, ...rest])`, `.case(Some(x))`, `.as(name)`), used in that arm's
  *   pattern, `.as`, `.if` or `.then`. The transformer emits `const r = ...`
@@ -1555,7 +1555,7 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       ...new Set([
         2339,
         NOT_CALLABLE_CLASS,
-        ...UNRESOLVED_NAME_CODES,
+        ...UNBOUND_NAME_CODES,
         ...POSSIBLY_NULLISH_CODES,
         ...SHADOWED_NAME_CODES,
         ...RESULT_TYPE_CODES,
@@ -1566,7 +1566,8 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
     shouldSuppress(
       diagnostic: ts.Diagnostic,
       checker: ts.TypeChecker,
-      sourceFile: ts.SourceFile
+      sourceFile: ts.SourceFile,
+      context?: DiagnosticSuppressionContext
     ): boolean {
       if (diagnostic.start === undefined) return false;
 
@@ -1574,13 +1575,7 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       if (!node || isSyntheticNode(node)) return false;
 
       if (SELF_REFERENCE_CODES.includes(diagnostic.code)) {
-        const names = (n: ts.Node): boolean =>
-          (ts.isIdentifier(n) &&
-            ts.isIdentifier(node) &&
-            n.text === node.text &&
-            armThatBinds(n, checker, sourceFile) !== undefined) ||
-          ts.forEachChild(n, names) === true;
-        return names(node.parent);
+        return !!context?.program && isCycleThroughBoundName(node, context.program);
       }
 
       if (diagnostic.code === 2339 && isMatchChainMethodName(node, checker, sourceFile)) {
@@ -1615,7 +1610,7 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       // check (strict-check.ts BLIND_SPOT_RULES), so `typesugar check` and
       // `build` check the uses in the expansion, against the binding. Same
       // approach as ComprehensionBlock's shadowed names.
-      const subjects = UNRESOLVED_NAME_CODES.includes(diagnostic.code)
+      const subjects = UNBOUND_NAME_CODES.includes(diagnostic.code)
         ? ts.isIdentifier(node)
           ? [node]
           : []
@@ -1623,7 +1618,7 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
       for (const subject of subjects) {
         if (armThatBinds(subject, checker, sourceFile)) return true;
         if (
-          UNRESOLVED_NAME_CODES.includes(diagnostic.code) &&
+          UNBOUND_NAME_CODES.includes(diagnostic.code) &&
           isArmWildcard(subject, checker, sourceFile)
         ) {
           return true;
@@ -1642,9 +1637,47 @@ export function createMacroCallChainRule(): DiagnosticSuppressionRule {
 
 /**
  * "'rows' implicitly has type 'any' because it … is referenced … in its own
- * initializer", and the same for a function and its return type.
+ * initializer", and the same for the return type of a function, with a name or
+ * without.
  */
-const SELF_REFERENCE_CODES: readonly number[] = [7022, 7023];
+const SELF_REFERENCE_CODES: readonly number[] = [7022, 7023, 7024];
+
+/**
+ * Does the cycle TypeScript reports at `node` go through a name that a `match`
+ * arm binds, which it reads as an outer declaration of the same name? Either
+ * the declaration at `node` has such a use in it (`const rows =
+ * match(b).case({ kind: "table", rows }).then(rows)`), or a function it calls
+ * has one of it. The cycle may be real all the same: the scope of `node` is
+ * checked again in the expansion (strict-check.ts `blindSpotRegions`).
+ */
+function isCycleThroughBoundName(node: ts.Node, program: ts.Program): boolean {
+  let owner = node;
+  while (
+    owner.parent &&
+    !ts.isVariableDeclaration(owner) &&
+    !ts.isFunctionLike(owner) &&
+    !ts.isPropertyDeclaration(owner)
+  ) {
+    owner = owner.parent;
+  }
+  // `for (const rows of match(b)…)`: the value is beside the declaration.
+  if (ts.isVariableDeclaration(owner) && ts.isForOfStatement(owner.parent.parent)) {
+    owner = owner.parent.parent;
+  }
+  const checker = program.getTypeChecker();
+  const goesThrough = (n: ts.Node): boolean => {
+    if (ts.isIdentifier(n)) {
+      const outer = declarationNamedBy(n, checker);
+      return (
+        outer !== undefined &&
+        (isWithin(n, owner) || isWithin(outer, owner)) &&
+        isBoundByMatch(n, outer, program)
+      );
+    }
+    return ts.forEachChild(n, goesThrough) === true;
+  };
+  return goesThrough(node.getSourceFile());
+}
 
 /**
  * "Not assignable" and its variants: what a wrong type of a whole value is
@@ -1779,6 +1812,23 @@ function isValueReference(id: ts.Identifier): boolean {
  */
 const UNRESOLVED_NAME_CODES: readonly number[] = [
   2304, 2552, 2580, 2581, 2582, 2583, 2584, 2591, 2592, 2593, 2662, 2663, 2867, 2868, 18004,
+];
+
+/**
+ * All TypeScript says of a name with no value where a `match` arm binds it.
+ * Besides the above, it may be the name of a type (`number`, `Set` under an old
+ * `lib`), of a type-only import or export, of a UMD global (`_`, with lodash's
+ * types) or of a namespace.
+ */
+const UNBOUND_NAME_CODES: readonly number[] = [
+  ...UNRESOLVED_NAME_CODES,
+  1361,
+  1362,
+  2585,
+  2686,
+  2690,
+  2693,
+  2708,
 ];
 
 /**
@@ -1937,9 +1987,14 @@ function armBindingsAt(links: readonly MatchChainLink[]): Set<string> {
 
 /** Syntactically collect the variable names a match pattern binds. */
 function collectPatternBindings(pattern: ts.Expression, out: Set<string>): void {
-  for (const { text } of patternNames(pattern)) {
-    if (text !== "_" && text !== "undefined") out.add(text);
+  for (const id of patternNames(pattern)) {
+    if (!isWildcard(id) && id.text !== "undefined") out.add(id.text);
   }
+}
+
+/** Is `id`, one of a pattern's names, the wildcard `_`? The shorthand `{ _ }` binds a property `_`. */
+function isWildcard(id: ts.Identifier): boolean {
+  return id.text === "_" && !ts.isShorthandPropertyAssignment(id.parent);
 }
 
 /**
@@ -1966,7 +2021,7 @@ function patternNames(pattern: ts.Expression): ts.Identifier[] {
 
 /** Is `id` the wildcard `_` of `pattern`? */
 function isWildcardOf(id: ts.Identifier, pattern: ts.Expression): boolean {
-  return id.text === "_" && patternNames(pattern).includes(id);
+  return isWildcard(id) && patternNames(pattern).includes(id);
 }
 
 /** Is `node` the name of a chain method (`.case`, `.then`, ...) of a typesugar match chain? */
@@ -2502,7 +2557,7 @@ function isGuardedLabelArtifact(node: ts.Node, code: number, act: MatchActivatio
  * a `match: switch` is expanded by the macro, so the checker's view of the
  * unexpanded switch has errors the expansion removes:
  *
- * - "Cannot find name" (UNRESOLVED_NAME_CODES) for a name a case's pattern binds
+ * - "Cannot find name" (UNBOUND_NAME_CODES) for a name a case's pattern binds
  *   (`case { type: "Point", coordinates: [x, y] }:`), used in that case's
  *   pattern or its own statements. The expansion declares exactly those
  *   names, in a block around exactly those statements. A name bound by one
@@ -2545,7 +2600,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
     name: "MatchSwitch",
     errorCodes: [
       ...new Set([
-        ...UNRESOLVED_NAME_CODES,
+        ...UNBOUND_NAME_CODES,
         7028,
         2366,
         7030,
@@ -2614,7 +2669,7 @@ export function createMatchSwitchRule(): DiagnosticSuppressionRule {
       // switch is a blind spot of the source check, so `typesugar check` and
       // `build` check the uses in the expansion, against the binding (as the
       // MacroCallChain rule does for the fluent chain).
-      if (UNRESOLVED_NAME_CODES.includes(diagnostic.code)) {
+      if (UNBOUND_NAME_CODES.includes(diagnostic.code)) {
         return ts.isIdentifier(node) && (!!caseThatBinds(node, act) || isCaseWildcard(node, act));
       }
       const subjects = RESULT_TYPE_CODES.includes(diagnostic.code)

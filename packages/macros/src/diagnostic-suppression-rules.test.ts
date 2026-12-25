@@ -579,7 +579,7 @@ describe("a bound name that TypeScript has more to say about than TS2304", () =>
    * The errors of `code`, written next to `std/src/index.ts`, whose message has
    * `about` in it: their codes, and the text of those `rule` lets through.
    */
-  function check(rule: DiagnosticSuppressionRule, code: string, about = "find name") {
+  function check(rule: DiagnosticSuppressionRule, code: string, about = /find name/) {
     const fileName = path.join(std, "__resembling_name_probe__.ts");
     const options: ts.CompilerOptions = {
       strict: true,
@@ -601,9 +601,9 @@ describe("a bound name that TypeScript has more to say about than TS2304", () =>
     const sf = program.getSourceFile(fileName)!;
     const diags = program
       .getSemanticDiagnostics(sf)
-      .filter((d) => ts.flattenDiagnosticMessageText(d.messageText, "\n").includes(about));
+      .filter((d) => about.test(ts.flattenDiagnosticMessageText(d.messageText, "\n")));
     return {
-      codes: [...new Set(diags.map((d) => d.code))].sort(),
+      codes: [...new Set(diags.map((d) => d.code))].sort((a, b) => a - b),
       reported: diags
         .filter((d) => !rule.shouldSuppress(d, program.getTypeChecker(), sf, { program }))
         .map((d) => code.slice(d.start!, d.start! + d.length!)),
@@ -694,7 +694,51 @@ ${JOB}export function f(job: Job): unknown {
     ).toEqual({ codes: [2304], reported: ["_"] });
   });
 
-  const IMPLICIT = "implicitly has";
+  it("takes `_` in a shorthand property for a name, which it binds", () => {
+    expect(
+      check(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+export const f = (x: { _: number }) => match(x).case({ _ }).then(_).else(0);
+export const g = _;
+`,
+        /find name|No value exists/
+      )
+    ).toEqual({ codes: [2304, 18004], reported: ["_"] });
+  });
+
+  it("suppresses what is said of a name that is a type, and nowhere else", () => {
+    const types = `import type { Destructure } from "./typeclasses/destructure.js";
+type Job = { number: number; string: string; Destructure: string };
+`;
+    const code = (rule: DiagnosticSuppressionRule, body: string) =>
+      check(rule, types + body, /only refers to a type|import type|No value exists/);
+    expect(
+      code(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+export const f = (j: Job) => match(j).case({ number, string, Destructure }).then([number, string, Destructure]).else([]);
+export const g = () => [number, string];
+`
+      )
+    ).toMatchObject({ reported: ["number", "string"] });
+    expect(
+      code(
+        createMatchSwitchRule(),
+        `import "./syntax/match.js";
+export function f(j: Job): unknown {
+  match: switch (j) {
+    case { number, string, Destructure }:
+      return [number, string, Destructure];
+  }
+}
+export const g = () => [number, string];
+`
+      )
+    ).toMatchObject({ reported: ["number", "string"] });
+  });
+
+  const IMPLICIT = /implicitly has/;
 
   it("suppresses an untyped callback parameter that gets its type from a bound name, and no other", () => {
     expect(
@@ -753,6 +797,47 @@ export const circular = [circular];
         IMPLICIT
       )
     ).toEqual({ codes: [7022, 7023], reported: ["circular"] });
+  });
+
+  it("suppresses it for every way the cycle can go through a bound name", () => {
+    expect(
+      check(
+        createMacroCallChainRule(),
+        `import { match } from "./macros/match-runtime.js";
+import "./syntax/match.js";
+type Block = { kind: "table"; rows: string[][] } | { kind: "text"; text: string };
+export function pattern(b: Block) {
+  const { rows } = match(b).case({ kind: "table", rows }).then({ rows }).else({ rows: [] });
+  return rows;
+}
+export function loop(b: Block) {
+  for (const rows of match(b).case({ kind: "table", rows }).then(rows).else([])) console.log(rows);
+}
+export function called(b: Block) {
+  const describe = (block: Block) => match(block).case({ kind: "text", text }).then(text).else("");
+  const text = describe(b);
+  return text;
+}
+export function inSwitch(b: Block) {
+  const text = (() => {
+    match: switch (b) {
+      case { kind: "text", text }:
+        return text;
+      default:
+        return "";
+    }
+  })();
+  return text;
+}
+export function real() {
+  const one = () => two();
+  const two = () => one();
+  return one;
+}
+`,
+        IMPLICIT
+      ).reported
+    ).toEqual(["one", "two"]);
   });
 });
 

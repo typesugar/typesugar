@@ -1063,6 +1063,11 @@ match(shape)
   .then(w * h);
 ```
 
+A variable that holds such a match without a type of its own (`const rows = match(b)…`), or a
+function that returns one, is `any` before expansion. What the rest of that scope does with it is
+checked in the expansion too. Another file's use of it isn't: declare the type of what you export,
+or run `typesugar check --check=expanded`, which checks the whole expansion.
+
 A pattern variable that is also the name of an outer declaration (the enclosing function,
 a variable of yours, a DOM global such as `name`) is that declaration to TypeScript before
 expansion: in `function len(s: Seg) { return match(s).case({ kind: "line", len }).then(len + 1)… }`,
