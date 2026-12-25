@@ -491,7 +491,9 @@ export function all(x: Set<number>): Set<number> {
     async (typescript) => {
       begin({}, typescript);
       for (const name of Object.keys(FILES)) fs.rmSync(at(name));
-      const base = (more: string): string => `${GUARD}import type { Kind } from "@typesugar/type-system";
+      const base = (
+        more: string
+      ): string => `${GUARD}import type { Kind } from "@typesugar/type-system";
 /** @typeclass */
 export interface Base<F> {
   of<A>(a: A): Kind<F, A>;${more}
@@ -525,6 +527,35 @@ export const arrays = { of: <A>(a: A): A[] => [a] };
     },
     60_000
   );
+
+  // The contracts package stays loaded, and only a name that some macro has would say so.
+  it("after an edit that drops the import of a macro an inlined method uses", async () => {
+    begin();
+    for (const name of Object.keys(FILES)) fs.rmSync(at(name));
+    const rest = `/** @typeclass */
+interface Add<A> {
+  add(a: A, b: A): A;
+}
+class Money {
+  constructor(readonly cents: number) {}
+}
+/** @impl Add<Money> */
+const addMoney: Add<Money> = {
+  add: (a, b) => {
+    requires(b.cents > 0, "nothing to add");
+    return new Money(a.cents + b.cents);
+  },
+};
+export const total = (a: Money, b: Money) => addMoney.add(a, b);
+`;
+    write("money.ts", `${GUARD}import { requires } from "@typesugar/contracts";\n${rest}`);
+    watch = new Watch();
+    expect(codes(await watch.settled())).toEqual([]);
+    write("money.ts", `${GUARD}${rest}`);
+    const [report, fresh] = await Promise.all([watch.settled(), check()]);
+    expect(report).toEqual(fresh);
+    expect(codes(report)).toEqual(["money.ts TS2552"]);
+  }, 60_000);
 
   it.each([true, false])(
     "in a process that goes on from a .tsbuildinfo (contracts proved: %s)",

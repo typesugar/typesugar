@@ -165,7 +165,8 @@ function failed(_node: ts.Node, message: string): never {
  * Is `callee` a macro: a name (or a namespace's member) that the file imports,
  * under its own name or another, from a macro's package? Without
  * `host.isMacro`: one that stands for an export named like a registered
- * expression or tagged-template macro, and is not declared in the project. A
+ * expression or tagged-template macro, and is not declared in the project. So is
+ * a name that nothing declares, whatever is registered. A
  * false positive only costs an inlining.
  */
 function isMacro(
@@ -177,6 +178,9 @@ function isMacro(
   if (isSyntheticNode(callee)) return ts.isIdentifier(callee) && isMacroName(name.text);
   const checker = host.typeChecker;
   const symbol = checker.getSymbolAtLocation(name);
+  // A name that nothing declares (an import left out) is an error where the body is written. A
+  // copy would repeat it at each call, or not, by which macro packages other files had loaded.
+  if (!symbol && ts.isIdentifier(callee)) return true;
   const isAlias = symbol !== undefined && (symbol.flags & ts.SymbolFlags.Alias) !== 0;
   if (!isAlias && !isMacroName(name.text)) return false;
   if (host.isMacro) return host.isMacro(callee, name.text);
