@@ -163,10 +163,12 @@ function expectOpaqueDeclarations(dts: string, unnamed: string): void {
   expect(unnamed).toContain('export declare const z: import("@typesugar/fp").Option<boolean>;');
 }
 
-describe.each([
+const COMPILERS = [
   ["this repo's TypeScript", false],
   ["TypeScript 7.1", true],
-])("in a project with %s", (_, isWith7) => {
+] as const;
+
+describe.each(COMPILERS)("in a project with %s", (_, isWith7) => {
   beforeAll(() => {
     has7 = isWith7;
   });
@@ -340,7 +342,11 @@ export function size(geom: Geometry) {
   });
 });
 
-describe("removeComments and the @impl tags of the .d.ts files (TS9013)", () => {
+describe.each(COMPILERS)("removeComments and the @impl tags (TS9013), with %s", (_, isWith7) => {
+  beforeAll(() => {
+    has7 = isWith7;
+  });
+
   const INSTANCES = {
     "src/a.ts": `import type { Clone, Eq } from "@typesugar/std";
 import { derived } from "typesugar";

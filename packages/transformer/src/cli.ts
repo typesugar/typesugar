@@ -25,6 +25,7 @@ import * as os from "os";
 import { rewriteHKTTypeReferences, hasHKTPatterns } from "./hkt-rewriter.js";
 import {
   captureExpandedSource,
+  droppedTags,
   emitExpandedDeclarations,
   expandProgramSources,
   preprocessHKTForProgram as preprocessForProgram,
@@ -1057,6 +1058,9 @@ function build(options: CliOptions): void {
       const kinds = { declarations: emitDeclarations, javaScript: !declarationOnly };
       const outputs = outputsOf(program7, kinds, expandedSources, texts);
       emitGlobal.push(...writeOutputs(host, outputs));
+      if (emitDeclarations) {
+        declarationDiagnostics.push(...droppedTags(program7.program, projectOptions));
+      }
       profiler.end("cli.build.emit");
     }
     allDiagnostics = dedupeDiagnostics([
