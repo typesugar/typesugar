@@ -82,11 +82,13 @@ export function impl(..._args: unknown[]): PropertyDecorator & ClassDecorator & 
   return () => {};
 }
 
+// remove-in 1.0.0: `instance`, with what TS9232 still recovers
 /**
  * @deprecated Removed: write an `@impl` tag (TS9232). The name stays so that `typesugar fix` can rename it.
  */
 export const instance: typeof impl = impl;
 
+// remove-in 1.0.0: `deriving`, with what TS9232 still recovers
 /**
  * @deprecated Removed: write a `@derive(Show, Eq, Ord)` tag (TS9232). The name stays so that `typesugar fix` can rename it.
  *
@@ -212,6 +214,7 @@ export function extend<T>(_value: T): T & Record<string, (...args: any[]) => any
 // Implicit Parameter Resolution Stub
 // ============================================================================
 
+// remove-in never: not on its way out. Editors strike it through where typesugar isn't set up
 /**
  * Marker for implicit typeclass parameter resolution.
  *

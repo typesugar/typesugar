@@ -435,6 +435,7 @@ Incorrect:
   seeAlso: "https://typesugar.org/errors/TS9008",
 };
 
+// remove-in 1.0.0: TS9009, and the derivation in place by `summon` and `implicit()` that it warns about
 export const TS9009: DiagnosticDescriptor = {
   code: 9009,
   severity: "warning",
@@ -1388,6 +1389,7 @@ Fix one of:
   seeAlso: "https://typesugar.org/errors/TS9231",
 };
 
+// remove-in 1.0.0: TS9232, `reportRetiredForm` and what the old names still do after it
 export const TS9232: DiagnosticDescriptor = {
   code: 9232,
   severity: "error",
