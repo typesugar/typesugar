@@ -132,6 +132,65 @@ console.log(outer(1), outer(2), outer(0));
     expect(printed(code, ["main.js"])).toEqual(["true false true"]);
   });
 
+  // `ReturnType` and `typeof` bring a type out of the block that declares it.
+  it("goes around the use, for a type of a block that it is used outside of", () => {
+    const code = expand({
+      "main.ts": `import { implicit, summon, type Eq } from "typesugar";
+function make(tag: string) {
+  type Tags = Set<string>;
+  const tags: Tags = new Set([tag]);
+  return { tags };
+}
+class Shop {
+  parts() {
+    interface Part { n: number }
+    const parts: Map<string, Part[]> = new Map();
+    return parts;
+  }
+}
+function same<A>(a: A, b: A, eq: Eq<A> = implicit()): boolean { return eq.equals(a, b); }
+/** @derive(Eq) */
+export interface Row { tags: ReturnType<typeof make>["tags"] }
+const [x, y] = [make("a"), make("b")];
+console.log(summon<Eq<typeof x.tags>>().equals(x.tags, y.tags), same(x.tags, make("a").tags), Row.Eq.equals(x, y));
+function inside(): boolean {
+  const z = make("a");
+  return summon<Eq<typeof z.tags>>().equals(x.tags, z.tags);
+}
+console.log(inside());
+`,
+    });
+    expect(declared(code["main.ts"])).toEqual(["var eqSet_eqString: Eq<Set<string>> | undefined;"]);
+    expect(printed(code, ["main.js"])).toEqual(["false true false\ntrue"]);
+  });
+
+  it("isn't there if only another block can write the type", () => {
+    const code = expand({
+      "main.ts": `import { summon, type Eq } from "typesugar";
+function make(n: number) {
+  /** @impl */ function eqPart(): Eq<Part> { return { equals: (a, b) => a.n === b.n, notEquals: (a, b) => a.n !== b.n }; }
+  interface Part { n: number }
+  void eqPart;
+  return new Set<{ part: Part } | null>([{ part: { n } }]);
+}
+function part(n: number) {
+  interface Part { n: number }
+  const one: Part = { n };
+  return one;
+}
+/** @impl */ const eqHeld: Eq<{ part: { n: number } }> = { equals: (a, b) => a.part.n === b.part.n, notEquals: (a, b) => a.part.n !== b.part.n };
+/** @derive(Eq) */
+export interface Row { set: ReturnType<typeof make> }
+/** @derive(Eq) */
+export interface Other { set: Set<{ part: ReturnType<typeof part> } | null> }
+const other = (n: number): Other => ({ set: new Set([{ part: part(n) }, null]) });
+console.log(Row.Eq.equals({ set: make(1) }, { set: make(1) }), Row.Eq.equals({ set: make(1) }, { set: make(2) }));
+console.log(Other.Eq.equals(other(1), other(1)), Other.Eq.equals(other(1), other(2)));
+`,
+    });
+    expect(printed(code, ["main.js"])).toEqual(["true false\ntrue false"]);
+  });
+
   it("isn't there for a type of a switch clause without braces", () => {
     const code = expand({
       "main.ts": `import { summon, type Eq } from "typesugar";

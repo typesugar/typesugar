@@ -426,6 +426,7 @@ export function typeclassKeyOf(tc: TypeclassRef | TypeclassKey): TypeclassKey | 
  *   uses, by what it calls them. Optional for the same reason.
  * - `cloneGen`: the state of the `Clone` derivation in progress.
  * - `at`: the declaration with the `@derive` in progress, for a warning.
+ * - `within`: what the code of the derivation in progress is written in or next to.
  */
 const derivationStore = sharedAcrossBuilds("derivations@4", () => ({
   strategies: new Map<string, GenericDerivation>(),
@@ -437,6 +438,7 @@ const derivationStore = sharedAcrossBuilds("derivations@4", () => ({
   instanceNames: undefined as Map<string, ResolvedInstance> | undefined,
   cloneGen: undefined as CloneGen | undefined,
   at: undefined as ts.Node | undefined,
+  within: undefined as ts.Node | undefined,
 }));
 const genericDerivations = derivationStore.strategies;
 
@@ -642,6 +644,8 @@ function declKey(sym: ts.Symbol | undefined, typeName: string): string {
  *   a type declared in a function, or reached as `ns.T`, is not found that way,
  *   and an outer type of the same name is found instead. Callers with a type
  *   node pass it.
+ * @param within - What the code will be written in or next to ({@link UseSite}): the declaration,
+ *   or the call that asks for it.
  * @returns DerivationResult with expression (if successful) and trace (always)
  */
 export function tryDeriveViaGeneric(
@@ -650,13 +654,14 @@ export function tryDeriveViaGeneric(
   typeName: string,
   node?: ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration,
   concreteType?: ts.Type,
-  knownSymbol?: ts.Symbol
+  knownSymbol?: ts.Symbol,
+  within: ts.Node | undefined = node
 ): DerivationResult {
   const outer = derivingTypeclass;
-  const { passedOver: outerPassedOver, at: outerAt } = deriveState;
+  const { passedOver: outerPassedOver, at: outerAt, within: outerWithin } = deriveState;
   const ref = typeclassRefOf(typeclass);
   derivingTypeclass = ref;
-  Object.assign(deriveState, { passedOver: [], at: node });
+  Object.assign(deriveState, { passedOver: [], at: node, within });
   const trace: ResolutionAttempt[] = [];
   const derive = (): DerivationResult => {
     try {
@@ -692,7 +697,7 @@ export function tryDeriveViaGeneric(
     return result;
   } finally {
     derivingTypeclass = outer;
-    Object.assign(deriveState, { passedOver: outerPassedOver, at: outerAt });
+    Object.assign(deriveState, { passedOver: outerPassedOver, at: outerAt, within: outerWithin });
   }
 }
 
@@ -2042,7 +2047,7 @@ function printRef(e: ts.Expression | ts.TypeNode): string {
 function refText(ctx: MacroContext, found: Found, probe = false): string {
   if (probe) return foundText(found);
   deriveState.scopeDependence++;
-  const code = buildFound(ctx, found);
+  const code = buildFound(ctx, found, { within: deriveState.within });
   const { instanceNames } = deriveState;
   const note = (part: Part): void => {
     if (isTakenApart(part)) return;
@@ -2245,8 +2250,11 @@ function eqExpr(
   t: ts.Type,
   x: string,
   y: string,
-  /** `probe`: only check that a comparison can be built: no import injected. */
-  options: Omit<OwnLookup, "inPlace"> = {}
+  /**
+   * `probe`: only check that a comparison can be built: no import injected.
+   * `isAny`: `x` and `y` are `any` in the code, so nothing gives a callback's parameters a type.
+   */
+  { isAny = false, ...options }: Omit<OwnLookup, "inPlace"> & { isAny?: boolean } = {}
 ): string | null {
   const { probe = false, optional = false } = options;
   const { base, nullable: isNullable } = splitNullable(ctx, t);
@@ -2291,26 +2299,31 @@ function eqExpr(
     const elem = elems.length === 1 ? elems[0] : undefined;
     const ref = fieldTypeclassRef(STD_EQ);
     const byType = !elems.every(isPrimitiveLike) || elems.some((el) => usesOwn(ctx, ref, el));
-    const element = (el: ts.Type, a: string, b: string, optional: boolean): string | null =>
-      inPart(ctx, ref, base, el, () => eqExpr(ctx, el, a, b, { probe, optional }));
+    const element = (
+      el: ts.Type,
+      a: string,
+      b: string,
+      more: { optional: boolean; isAny: boolean }
+    ): string | null => inPart(ctx, ref, base, el, () => eqExpr(ctx, el, a, b, { probe, ...more }));
     // Inside the callback, TypeScript no longer narrows a nullable `y` by the
     // `!= null` guard around it.
     const yi = `${nullable ? `${y}!` : y}[__i${deriveState.lambdaDepth}]`;
     const d = deriveState.lambdaDepth++;
     try {
       const e = elem
-        ? element(elem, `__e${d}`, yi, hasOptionalElement(ctx, base))
+        ? element(elem, `__e${d}`, yi, { optional: hasOptionalElement(ctx, base), isAny })
         : !byType
           ? `__e${d} === ${yi}`
           : ctx.typeChecker.isTupleType(base) || elems.every(isPrimitiveLike)
             ? elementCode(ctx, base, `__i${d}`, `${x}.length`, (el, optional) =>
-                element(el, `(__e${d} as any)`, `(${yi} as any)`, optional)
+                element(el, `(__e${d} as any)`, `(${yi} as any)`, { optional, isAny: true })
               )
             : null;
+      const params = isAny ? `__e${d}: any, __i${d}: number` : `__e${d}, __i${d}`;
       inner =
         e === null
           ? null
-          : `(${x}.length === ${y}.length && ${x}.findIndex((__e${d}, __i${d}) => !(${e})) === -1)`;
+          : `(${x}.length === ${y}.length && ${x}.findIndex((${params}) => !(${e})) === -1)`;
     } finally {
       deriveState.lambdaDepth--;
     }
@@ -2338,7 +2351,7 @@ function eqApart(ctx: MacroContext, t: ts.Type): TakenApart["apart"] | Failure |
   }
   return (isTyped) =>
     writeApart(ctx, STD_EQ, () => {
-      const code = eqExpr(ctx, t, "a", "b");
+      const code = eqExpr(ctx, t, "a", "b", { isAny: !isTyped });
       const params = isTyped ? "(a, b)" : "(a: any, b: any)";
       return `({ equals: ${params} => ${code}, notEquals: ${params} => !(${code}) })`;
     });
@@ -2933,6 +2946,8 @@ interface CloneGen {
   depth: number;
   /** Warnings already reported (each once). */
   warned: Set<string>;
+  /** What is copied is `any` in the code, so nothing gives a callback's parameters a type. */
+  isAny?: boolean;
   /** Type symbols visible in the user's file, by name (lazily computed). */
   scopeTypes?: Map<string, ts.Symbol>;
 }
@@ -2998,7 +3013,7 @@ function cloneLambda(g: CloneGen, elem: ts.Type, path: string, whole: ts.Type): 
   for (const helper of g.helperNames.values()) {
     if (body === `${helper}(${p})`) return helper;
   }
-  return `(${p}) => ${body.startsWith("{") ? `(${body})` : body}`;
+  return `(${p}${g.isAny ? ": any" : ""}) => ${body.startsWith("{") ? `(${body})` : body}`;
 }
 
 /** `typeof x` when `x` can be named in a type query, else the type's path text. */
@@ -3688,7 +3703,7 @@ function cloneApart(ctx: MacroContext, t: ts.Type): TakenApart["apart"] | undefi
   const outer = deriveState.cloneGen;
   if (!outer || holdsFunction(ctx, t)) return undefined;
   return (isTyped) => {
-    const g: CloneGen = { ...outer, ...freshHelpers() };
+    const g: CloneGen = { ...outer, ...freshHelpers(), isAny: !isTyped };
     const type = writtenType(ctx, t, ctx.sourceFile);
     const path = type ? printRef(type) : "any";
     return writeApart(ctx, STD_CLONE, () => {

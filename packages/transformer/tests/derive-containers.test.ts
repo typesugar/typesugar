@@ -48,6 +48,21 @@ export const same = [product(1, "c", "b"), product(2, "b", "c"), product(1, "b")
     expect(run(t.code, "main.ts", { "@typesugar/std": std }).same).toEqual([true, false, false]);
   });
 
+  // The elements of a tuple of different types are read as `any`, so nothing types a callback there.
+  it("type-checks an array in a tuple in an array", () => {
+    const t = transformAll({
+      "main.ts": `import { Eq } from "typesugar";
+/** @derive(Eq) */
+export interface S { a: [string[], Date]; b: [string, number[][]][]; c: Set<[string[], Date][]> }
+const s = (n: number, at = 0): S => ({ a: [["a"], new Date(at)], b: [["b", [[1], [n]]]], c: new Set([[[["c"], new Date(0)] as [string[], Date]]]) });
+export const same = [S.Eq.equals(s(1), s(1)), S.Eq.equals(s(1), s(2)), S.Eq.equals(s(1), s(1, 1))];
+`,
+    });
+    expect(t.diagnostics["main.ts"]).toEqual([]);
+    expect(typecheck(t.code)).toEqual([]);
+    expect(run(t.code, "main.ts", { "@typesugar/std": std }).same).toEqual([true, false, false]);
+  });
+
   it.each<[name: string, source: string, instance: string]>([
     [
       "a named union of literals, which the instance for string serves",

@@ -2661,7 +2661,7 @@ export function summonInstanceExpression(
       reportOtherInstance(ctx, errorNode, { typeclass, wanted, result, known, ...options });
       if (result.reference) return result.reference();
       if (found) {
-        return buildFound(ctx, found, errorNode);
+        return buildFound(ctx, found, { at: errorNode, within: errorNode });
       }
       const asked = { typeclass, type: forType, rest };
       // What follows derives for the type that is written, which an alias can change.
@@ -2706,7 +2706,8 @@ export function summonInstanceExpression(
       typeName,
       undefined,
       defaultedGenericType(ctx, innerType),
-      isInstantiation ? undefined : typeSymbolOfReference(ctx, innerType)
+      isInstantiation ? undefined : typeSymbolOfReference(ctx, innerType),
+      errorNode
     );
   } catch {
     derivationResult = {
@@ -2958,7 +2959,8 @@ function derivedCallSucceeds(ctx: MacroContext, decl: ts.VariableDeclaration): b
         subject.typeName,
         undefined,
         subject.concrete,
-        subject.symbol
+        subject.symbol,
+        decl
       ).expression !== null;
   } catch (e) {
     // Visible degrade (CLAUDE.md): keep the instance; its expansion reports.
@@ -3161,7 +3163,8 @@ function derivedInstanceExpression(
     subject.typeName,
     undefined,
     subject.concrete,
-    subject.symbol
+    subject.symbol,
+    callExpr
   );
   if (result.ambiguous) {
     reportAmbiguousField(ctx, callExpr, typeclass, result.ambiguous);

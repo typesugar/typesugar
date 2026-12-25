@@ -939,7 +939,7 @@ export function transformImplicitsCall(
       ({ failure, unread = [] } = result);
       // Hygienic at the call: a parameter or local named like the instance
       // must not capture the fill-in (PR #119 review).
-      if (found) instanceExpr = buildFound(ctx, found, callExpr);
+      if (found) instanceExpr = buildFound(ctx, found, { at: callExpr, within: callExpr });
       else instanceExpr = result.reference?.();
     } catch (e) {
       ctx.reportWarning(
@@ -969,7 +969,8 @@ export function transformImplicitsCall(
       concreteType,
       undefined,
       undefined,
-      declaredTypeSymbol(ctx.typeChecker, concreteTsType)
+      declaredTypeSymbol(ctx.typeChecker, concreteTsType),
+      callExpr
     );
     if (derivationResult.ambiguous) {
       reportAmbiguousField(ctx, callExpr, typeclass, derivationResult.ambiguous);
