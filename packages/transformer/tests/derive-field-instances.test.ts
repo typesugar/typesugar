@@ -435,6 +435,15 @@ ${code}/** @derive(Eq) */ export interface T { field: ${field} }`)
     expect(errors("string[]", own("c", "string"))).toBe("{}");
   });
 
+  it("the names that Debug's own code uses begin with two underscores", () => {
+    const t = transformAll(
+      main(`import type { Debug } from "@typesugar/std";
+/** @impl */ const s: Debug<string> = { debug: () => "it" };
+/** @derive(Debug) */ export interface T { list: (string | null)[] }`)
+    );
+    expect(transformErrors(t)).toEqual({});
+  });
+
   it("the message for an imported one gives an import under another name", () => {
     const error = (imports: string, taken = "") =>
       JSON.stringify(

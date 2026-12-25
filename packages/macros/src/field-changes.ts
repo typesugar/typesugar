@@ -70,12 +70,14 @@ function declareAbove(
   const isBelow =
     source === "local-scope" && !!origin && !isSyntheticNode(derive) && derive.pos < origin.pos;
   if (!isBelow) return undefined;
-  const type = ts.findAncestor(
-    derive,
-    (n): n is ts.InterfaceDeclaration | ts.ClassDeclaration | ts.TypeAliasDeclaration =>
-      ts.isInterfaceDeclaration(n) || ts.isClassDeclaration(n) || ts.isTypeAliasDeclaration(n)
-  );
-  const used = type?.name ? `\`${type.name.text}.${name}\`` : "the derived instance";
+  // `at` is the name of the type with the derive, or a call: a class around that isn't what is derived.
+  const { parent } = derive;
+  const isTypeName =
+    (ts.isInterfaceDeclaration(parent) ||
+      ts.isClassDeclaration(parent) ||
+      ts.isTypeAliasDeclaration(parent)) &&
+    parent.name === derive;
+  const used = isTypeName ? `\`${parent.name.text}.${name}\`` : "the derived instance";
   return `If ${used} is used while this file loads, declare \`${nameOf(instance)}\` above it`;
 }
 

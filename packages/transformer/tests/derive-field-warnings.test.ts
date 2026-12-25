@@ -94,6 +94,16 @@ ${below}`);
   = help: If \`T.Eq\` is used while this file loads, declare \`caseless\` above it
   = help: To go back to ===, remove the @impl tag from caseless`,
     ]);
+    // A class around the call isn't the type that is derived.
+    expect(
+      said(`${STD}
+import { summon } from "typesugar";
+interface T { name: string }
+export class Shelf { static readonly eq = summon<Eq<T>>(); }
+/** @impl */ ${CASELESS}`).filter((d) => d.includes("TS9054"))
+    ).toEqual([
+      expect.stringContaining("If the derived instance is used while this file loads, declare"),
+    ]);
   });
 
   it("says it once for a type, however often it is derived", () => {

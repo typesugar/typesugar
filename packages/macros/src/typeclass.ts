@@ -1440,6 +1440,14 @@ function implTagOf(target: ts.Node): ts.JSDocTag | undefined {
 
 const onOneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
+/** `text` without the spaces and comments between its tokens. Those inside a string literal stay. */
+function tokensOf(text: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, undefined, text);
+  const tokens: string[] = [];
+  while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) tokens.push(scanner.getTokenText());
+  return tokens.join("\n");
+}
+
 /**
  * Report a tag that names another instance than the type beside it: the
  * constant's annotation, or the type of its value if it has none (TS9012).
@@ -1453,7 +1461,7 @@ function tagDisagrees(
   // The tag and the type beside it are read at one place, so one text is one
   // type, also where the checker has another for it than was written.
   const written = decl.type ?? derivedCallOf(decl)?.typeArguments?.[0];
-  if (written && onOneLine(getNodeText(written)) === onOneLine(tag)) return false;
+  if (written && tokensOf(getNodeText(written)) === tokensOf(tag)) return false;
   let type: ts.Type;
   try {
     type = ctx.typeChecker.getTypeAtLocation(decl);

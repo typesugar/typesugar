@@ -455,7 +455,6 @@ interface User {
 - **An element** is looked up where a field of its type is. `Json`, `Debug`, `Ord`, `Hash` and `Show` don't use an instance for an object, so they don't use one for the elements of a `Money[]` either.
 - **`Json` changes what is stored.** With a `Json<string>` of your own in scope, a derived `Json` writes its strings with it.
 - **`Eq` and `Hash` have to agree.** With `caseless` and no matching `Hash<string>`, deriving both gives [TS9109](/errors/TS9109).
-
 - **Declare the instance above the type** if the file uses the derived instance while it loads. [TS9054](/errors/TS9054#an-instance-below-the-type) says so when it stands below.
 
 typesugar 0.5 ignored these instances. [TS9054](/errors/TS9054) names each type whose derived code changes.

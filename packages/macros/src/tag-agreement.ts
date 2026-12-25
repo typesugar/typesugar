@@ -67,47 +67,53 @@ export function tagAgreement(
   at: ts.Node
 ): TagAgreement {
   const checker = program.getTypeChecker();
-  const args = argumentsFor(checker, type, typeclass);
-  if (!args) return "unknown";
-  if (args.length === 0) return isAppliedTypeclass(checker, type) ? "differs" : "nothing";
+  const applied = argumentsFor(checker, type, typeclass);
+  if (applied.length === 0) return isAppliedTypeclass(checker, type) ? "differs" : "nothing";
   // Parsed to read the names in it. No code is made from it.
   const file = ts.createSourceFile("tag.ts", `type X = ${tag}`, ts.ScriptTarget.Latest, true);
   const said = (file.statements[0] as ts.TypeAliasDeclaration).type;
   if (!ts.isTypeReferenceNode(said) && !ts.isImportTypeNode(said)) return "unknown";
   const given = said.typeArguments ?? [];
-  if (given.length > args.length) return "differs";
   const reader = new TagReader(program, checker);
-  const answer = all(given.map((n, i) => reader.names(n, args[i], { tag: file, node: at })));
+  const answer = any(
+    applied.map((args) => {
+      if (!args) return undefined;
+      if (given.length > args.length) return false;
+      return all(given.map((n, i) => reader.names(n, args[i], { tag: file, node: at })));
+    })
+  );
   return answer === undefined ? "unknown" : answer ? "agrees" : "differs";
 }
 
 /**
  * What `type` applies `typeclass` to, itself or by what it extends: `number`
- * for `Semigroup` in `Monoid<number>`, which is a `Semigroup<number>` too.
- * Undefined if it can't be read: an interface that extends `Ord<A[]>`.
+ * for `Semigroup` in `Monoid<number>`, which is a `Semigroup<number>` too. An
+ * interface can extend `Eq<P>` and `Eq<Q>`, so there may be several. Undefined
+ * stands for one that can't be read: an interface that extends `Ord<A[]>`.
  */
 function argumentsFor(
   checker: ts.TypeChecker,
   type: ts.Type,
   typeclass: TypeclassRef
-): readonly ts.Type[] | undefined {
+): readonly (readonly ts.Type[] | undefined)[] {
   const own = typeclassArguments(checker, type, typeclass);
-  if (own.length > 0) return own;
+  if (own.length > 0) return [own];
   const { target = type } = type as ts.TypeReference;
-  if (!target.isClassOrInterface()) return own;
+  if (!target.isClassOrInterface()) return [];
   const given = argumentsOf(checker, type);
-  for (const base of checker.getBaseTypes(target)) {
-    const found = argumentsFor(checker, base, typeclass);
-    if (found?.length === 0) continue;
-    // In terms of the parameters of `type`, which stand for what it is applied to.
-    const filled = found?.map((t) => {
-      const i = target.typeParameters?.findIndex((p) => p === t) ?? -1;
-      if (i >= 0) return given[i];
-      return mentions(checker, t, ts.TypeFlags.TypeParameter) ? undefined : t;
+  // In terms of the parameters of `type`, which stand for what it is applied to.
+  const fill = (t: ts.Type): ts.Type | undefined => {
+    const i = target.typeParameters?.findIndex((p) => p === t) ?? -1;
+    if (i >= 0) return given[i];
+    return mentions(checker, t, ts.TypeFlags.TypeParameter) ? undefined : t;
+  };
+  return checker
+    .getBaseTypes(target)
+    .flatMap((base) => argumentsFor(checker, base, typeclass))
+    .map((found) => {
+      const filled = found?.map(fill);
+      return filled?.every((t) => t !== undefined) ? filled : undefined;
     });
-    return filled?.every((t) => t !== undefined) ? filled : undefined;
-  }
-  return own;
 }
 
 function isAppliedTypeclass(checker: ts.TypeChecker, type: ts.Type): boolean {

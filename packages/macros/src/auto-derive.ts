@@ -4333,7 +4333,7 @@ function debugForm(g: DebugGen): OwnForm {
     call: (ref, x) => `${ref}.debug(${x})`,
     nothing: (x) => `String(${x})`,
     // `JSON.stringify` prints a hole, and an element that it has no text for, as `null`.
-    list: (x, each) => `"[" + [...${x}.map(${each})].map((s) => s ?? "null").join(",") + "]"`,
+    list: (x, each) => `"[" + [...${x}.map(${each})].map((__s) => __s ?? "null").join(",") + "]"`,
     inPlace: (t, x) => debugInPlace(g, t, x),
   };
   const element: OwnForm = { ...form, nothing: () => `"null"` };
