@@ -144,6 +144,26 @@ export interface S { a: Set<string>; b: Set<string[]>; c: number }\nexport const
 export const eqNumbers = eqSet(eqNumber);`,
       [`eqSetNumber: Eq<Set<number>> = eqSet(eqNumber);`],
     ],
+    [
+      "a container that can be missing",
+      field("Set<string> | null | undefined"),
+      [`eqSetString: Eq<Set<string>> = eqSet(eqString);`],
+    ],
+    [
+      "containers in an array",
+      field("Map<string, number>[]"),
+      [`eqMapStringNumber: Eq<Map<string, number>> = eqMap(eqString, eqNumber);`],
+    ],
+    [
+      "a field and a container of one type, imported once",
+      `/** @derive(Eq) */\nexport interface S { at?: Date; seen: Set<Date> }`,
+      [`eqSetDate: Eq<Set<Date>> = eqSet(eqDate);`],
+    ],
+    [
+      "a type whose instance would have the name of an import",
+      `type String = Set<string>;\n${field("String")}`,
+      [`eqString2: Eq<String> = eqSet(eqString);`],
+    ],
   ])("gives code that compiles for %s", (_name, source, help) => {
     const { help: given, left } = helpFor(source);
     expect(given).toEqual(help);
@@ -161,6 +181,22 @@ export const eqNumbers = eqSet(eqNumber);`,
     expect(left).toEqual([]);
   });
 
+  it.each(["at?: Date", "at: Date | null", "at: Date[]", "at?: readonly (Date | null)[]"])(
+    "only names the import for the field `%s`",
+    (field) => {
+      const source = `/** @derive(Eq) */\nexport interface S { ${field} }\n`;
+      const main = `import { Eq } from "typesugar";\n${source}`;
+      const [error, ...more] = transformErrors(transformAll({ "main.ts": main }))["main.ts"] ?? [];
+      expect(more).toEqual([]);
+      const line = `import { eqDate } from "@typesugar/std"`;
+      expect(error).toContain(`@typesugar/std has an instance for Eq<Date>: ${line}`);
+      expect(error).not.toContain("@impl");
+      const after = transformAll({ "main.ts": `${line};\n${main}` });
+      expect(after.diagnostics["main.ts"]).toEqual([]);
+      expect(typecheck(after.code)).toEqual([]);
+    }
+  );
+
   it.each<[name: string, source: string]>([
     ["a type no package has a function for", field("WeakMap<object, string>")],
     ["contents that can be null", field("Map<string, number | null>")],
@@ -174,6 +210,14 @@ export const eqNumbers = eqSet(eqNumber);`,
     [
       "a function whose name is taken",
       `const eqSet = 1;\n${field("Set<string>")}\nexport { eqSet };`,
+    ],
+    [
+      "a function imported as a type",
+      `import type { eqSet } from "@typesugar/std";\n${field("Set<string>")}\nexport type F = typeof eqSet;`,
+    ],
+    [
+      "contents of a generic type, whose own derive fails",
+      `/** @derive(Eq) */\nexport interface Box<T> { v: T }\n${field("Set<Box<number>>")}`,
     ],
   ])("gives no code for %s", (_name, source) => {
     expect(helpFor(source).help).toBeUndefined();

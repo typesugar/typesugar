@@ -113,8 +113,8 @@ export interface DeriveForFix {
 }
 
 /**
- * What to do about instances of `typeclass` missing for `types` (the field
- * types a derivation stopped at), as a help line and, where possible, a fix:
+ * What to do about instances of `typeclass` missing for `types` (the types a
+ * derivation found none for in its fields), as a help line and, where possible, a fix:
  *
  * - an instance an installed package exports for one of them: import it. The
  *   rest, if any, are reported again, with their own fix, once it is there.
@@ -133,7 +133,7 @@ export function missingInstancesFix(
   if (!derive) return {};
   const byModule = new Map<string, Set<string>>();
   let captures = false;
-  const lines = new Set<string>();
+  const shippedLines = new Map<string, ShippedInstance>();
   const containers = containerInstances(ctx, typeclass, derive);
   for (const type of types) {
     const shipped = type && findShippedInstance(ctx, typeclass, type);
@@ -145,13 +145,19 @@ export function missingInstancesFix(
     const names = byModule.get(shipped.module);
     if (names) names.add(shipped.name);
     else byModule.set(shipped.module, new Set([shipped.name]));
-    lines.add(
+    shippedLines.set(
       `${shipped.module} has an instance for ${typeclass.name}<${ctx.typeChecker.typeToString(type)}>: ` +
-        `import { ${shipped.name} } from "${shipped.module}"`
+        `import { ${shipped.name} } from "${shipped.module}"`,
+      shipped
     );
   }
-  for (const line of containers.lines()) lines.add(line);
-  const help = [...lines].join("\n    ") || undefined;
+  const imported = new Set([...byModule.values()].flatMap((names) => [...names]));
+  const help =
+    [
+      // The declarations for the containers come with the imports they need.
+      ...[...shippedLines].filter(([, i]) => !containers.imports(i)).map(([line]) => line),
+      ...containers.lines(imported),
+    ].join("\n    ") || undefined;
   if (byModule.size === 0)
     return { help, fix: addDeriveFix(ctx, typeclass, types, derive.tryDerive) };
 
@@ -196,7 +202,7 @@ function containerInstances(ctx: MacroContext, typeclass: TypeclassRef, derive: 
   const seen = new Set<ts.Type>();
   const imports = new Map<string, Set<string>>();
   const underived = new Set<string>();
-  const declarations: string[] = [];
+  const declarations: { text: string; value: string }[] = [];
 
   /** Is `type` one of this file's that only lacks the `@derive`? */
   const canDerive = (type: ts.Type): boolean => {
@@ -214,7 +220,9 @@ function containerInstances(ctx: MacroContext, typeclass: TypeclassRef, derive: 
   ): string | undefined => {
     const { Any, Unknown, Never, TypeParameter } = ts.TypeFlags;
     if (type.flags & (Any | Unknown | Never | TypeParameter)) return undefined;
-    const own = derive.instanceInScope(type);
+    const found = derive.instanceInScope(type);
+    // `Box.Eq` of a generic `Box<T>` isn't there: `@derive` on a generic type fails.
+    const own = found?.includes(".") && isGeneric(type) ? undefined : found;
     const shipped =
       findShippedInstance(ctx, typeclass, type) ??
       (own ? undefined : literalsInstance(ctx, typeclass, type));
@@ -257,37 +265,65 @@ function containerInstances(ctx: MacroContext, typeclass: TypeclassRef, derive: 
         imports.set(module, (imports.get(module) ?? new Set()).add(name));
       }
       for (const t of needsDerive) underived.add(t);
-      const base = suggestedInstanceName(typeclass.name, text);
-      let name = base;
-      for (let n = 2; taken.has(name); n++) name = `${base}${n}`;
-      taken.add(name);
-      declarations.push(
-        `/** @impl */ export const ${name}: ${typeclass.name}<${text}> = ${value};`
-      );
+      declarations.push({ text, value });
     },
-    lines(): string[] {
+    /** Do the declarations come with an import of `instance`? */
+    imports({ name, module }: ShippedInstance): boolean {
+      return !!imports.get(module)?.has(name);
+    },
+    /** The help, with names for the instances that are neither in use, nor imported, nor `reserved`. */
+    lines(reserved: ReadonlySet<string>): string[] {
       if (declarations.length === 0) return [];
+      const used = new Set([
+        ...taken,
+        ...reserved,
+        ...[...imports.values()].flatMap((n) => [...n]),
+      ]);
+      const nameFor = (text: string): string => {
+        const base = suggestedInstanceName(typeclass.name, text);
+        let name = base;
+        for (let n = 2; used.has(name); n++) name = `${base}${n}`;
+        used.add(name);
+        return name;
+      };
       const them = declarations.length === 1 ? "an instance" : "instances";
       return [
         `Declare ${them} below the types named, or in a file this one imports:`,
         ...[...imports].map(([m, names]) => `import { ${[...names].join(", ")} } from "${m}";`),
-        ...declarations,
+        ...declarations.map(
+          ({ text, value }) =>
+            `/** @impl */ export const ${nameFor(text)}: ${typeclass.name}<${text}> = ${value};`
+        ),
         ...[...underived].map((t) => `${t} needs @derive(${typeclass.name}) for this too.`),
       ];
     },
   };
 }
 
+/** Is `type` declared with type parameters? */
+function isGeneric(type: ts.Type): boolean {
+  return [type.symbol, type.aliasSymbol].some((s) =>
+    s?.declarations?.some(
+      (d) =>
+        (ts.isInterfaceDeclaration(d) ||
+          ts.isClassDeclaration(d) ||
+          ts.isTypeAliasDeclaration(d)) &&
+        !!d.typeParameters?.length
+    )
+  );
+}
+
 function canImport(ctx: MacroContext, module: string): boolean {
   return !!resolveModuleFileName(ctx.program, module, ctx.sourceFile);
 }
 
-/** Does this file import `name` of `module` already, under that name? */
+/** Does this file import `name` of `module` already, under that name and as a value? */
 function isImported(ctx: MacroContext, { name, module }: ShippedInstance): boolean {
   const checker = ctx.typeChecker;
   const target = (s: ts.Symbol | undefined): ts.Symbol | undefined =>
     s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s;
   const local = checker.resolveName(name, ctx.sourceFile, ts.SymbolFlags.Value, false);
+  if (local?.declarations?.some(ts.isTypeOnlyImportOrExportDeclaration)) return false;
   const entry = local && resolveModuleInProgram(ctx.program, module, ctx.sourceFile);
   const exports = entry && checker.getSymbolAtLocation(entry);
   const exported = exports && checker.getExportsOfModule(exports).find((s) => s.name === name);

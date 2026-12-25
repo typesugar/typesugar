@@ -762,8 +762,8 @@ Solutions:
 - For a container field (Set, Map, Record) and Eq, declare its instance with the function
   @typesugar/std has for it. The help gives the line to add, such as
   /** @impl */ export const eqTags: Eq<Set<string>> = eqSet(eqString);
-- Ord, Hash and Show use no instance of a field's type: for a type with an object in it,
-  write the instance by hand
+- Ord, Hash and Show use no instance of a field's type: for a type with an object or a
+  union of literals in it, write the instance by hand
 - Write the {typeclass} instance by hand with /** @impl {typeclass}<{type}> */`,
   seeAlso: "https://typesugar.org/errors/TS9106",
 };

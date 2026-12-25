@@ -63,7 +63,7 @@ a === b; // the same, in a file with `import "@typesugar/std/syntax/eq/ops";`
 - `Eq` needs an instance for a `Set`, `Map` or `Record` field, as above (`eqSet`, `eqMap`,
   `eqRecord`), and `import { eqDate } from "@typesugar/std"` for a `Date`. Arrays need none.
 - `Ord`, `Show` and `Hash` derive only from fields such as `string`, `number` and `boolean`.
-  For a type with an object in it, write the instance by hand.
+  For a type with an object or a union of literals in it, write the instance by hand.
 - A tag such as `@derive` goes at the start of a comment line and takes only literals.
 
 ```ts
