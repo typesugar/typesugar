@@ -635,11 +635,14 @@ export function isImportExtensionInScopeAt(
   if (!sf) return true;
   const rootName = ext.qualifier ?? ext.methodName;
   // Cheap first: only a non-import declaration of that name somewhere in the
-  // file can shadow the import (a scope query copies every global).
+  // file can shadow the import.
   if (!nonImportDeclaredNames(sf).has(rootName)) return true;
-  const sym = checker
-    .getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-    .find((s) => s.getName() === rootName);
+  const sym = checker.resolveName(
+    rootName,
+    location,
+    ts.SymbolFlags.Value | ts.SymbolFlags.Alias,
+    false
+  );
   return (
     sym?.declarations?.some(
       (d) => ts.isImportSpecifier(d) || ts.isImportClause(d) || ts.isNamespaceImport(d)
@@ -932,7 +935,6 @@ export function findLocalExtensionMatches(
   const { hasNativeMember, hasNativeMethod } = receiverOwnMember(env, methodName, receiverType);
   if (hasNativeMethod) return [];
   const { checker } = env;
-  let inScope: ts.Symbol[] | undefined;
   const matches: LocalExtensionMatch[] = [];
   for (const d of candidates) {
     if (d.isObject && hasNativeMember) continue;
@@ -947,8 +949,8 @@ export function findLocalExtensionMatches(
       );
       if (!ext) continue;
       if (ext.qualifier !== undefined && (hasNativeMember || isFunctionValue(d, checker))) continue;
-      inScope ??= checker.getSymbolsInScope(location, ts.SymbolFlags.Value | ts.SymbolFlags.Alias);
-      const bound = inScope.find((s) => s.getName() === d.name.text);
+      const meaning = ts.SymbolFlags.Value | ts.SymbolFlags.Alias;
+      const bound = checker.resolveName(d.name.text, location, meaning, false);
       if (!bound?.declarations?.includes(d.declaration)) continue;
       matches.push({ ext, declaration: d, target: extensionTarget(env, d.name, ext) });
     } catch (error) {

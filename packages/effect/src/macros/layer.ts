@@ -100,7 +100,7 @@ function isTypeOnlyReference(checker: ts.TypeChecker, name: ts.Identifier): bool
   // (that is TS1361); the file's scope still has the alias itself.
   let symbol =
     checker.getSymbolAtLocation(name) ??
-    checker.getSymbolsInScope(name, ts.SymbolFlags.Alias).find((s) => s.name === name.text);
+    checker.resolveName(name.text, name, ts.SymbolFlags.Alias, false);
   const seen = new Set<ts.Symbol>();
   while (symbol && symbol.flags & ts.SymbolFlags.Alias && !seen.has(symbol)) {
     seen.add(symbol);

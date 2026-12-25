@@ -624,9 +624,12 @@ function inferExtensionCallType(
     const rootName = ext.qualifier ?? ext.methodName;
     // `Alias` too: an import binding is an alias symbol, which a plain
     // `Value` scope query leaves out.
-    const sym = checker
-      .getSymbolsInScope(call, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === rootName);
+    const sym = checker.resolveName(
+      rootName,
+      call,
+      ts.SymbolFlags.Value | ts.SymbolFlags.Alias,
+      false
+    );
     if (!sym) return undefined;
     // The overload choice is shared with the ExtensionImport rule.
     return extensionCallReturnType(
@@ -1699,9 +1702,7 @@ function resolveReferencedSymbol(
       if (original !== node && ts.isIdentifier(original) && isProgramNode(original)) {
         sym = checker.getSymbolAtLocation(original);
       } else {
-        sym = checker
-          .getSymbolsInScope(ctx.sourceFile, meaning)
-          .find((s) => s.getName() === node.text);
+        sym = checker.resolveName(node.text, ctx.sourceFile, meaning, false);
       }
     }
     return sym ? skipAlias(checker, sym) : undefined;
@@ -1868,9 +1869,7 @@ function resolveImportBinding(ctx: MacroContextImpl, ident: ts.Identifier): ts.S
   const location = isProgramNode(ident) ? ident : ctx.sourceFile;
   const checker = ctx.typeChecker;
   try {
-    const binding = checker
-      .getSymbolsInScope(location, ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === ident.text);
+    const binding = checker.resolveName(ident.text, location, ts.SymbolFlags.Alias, false);
     return binding ? skipAlias(checker, binding) : undefined;
   } catch (error) {
     ctx.reportWarning(

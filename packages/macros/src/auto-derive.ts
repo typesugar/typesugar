@@ -545,26 +545,16 @@ function findTypeSymbol(
     const sym = typeChecker.getSymbolAtLocation(node.name);
     if (sym) return sym;
   }
-  const symbols = typeChecker.getSymbolsInScope(
-    ctx.sourceFile,
-    ts.SymbolFlags.Type | ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.Alias
-  );
-  for (let sym of symbols) {
-    if (sym.name !== typeName) continue;
-    if (sym.flags & ts.SymbolFlags.Alias) {
-      try {
-        sym = typeChecker.getAliasedSymbol(sym);
-      } catch {
-        continue;
-      }
+  const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
+  let sym = typeChecker.resolveName(typeName, ctx.sourceFile, meaning, false);
+  if (sym && sym.flags & ts.SymbolFlags.Alias) {
+    try {
+      sym = typeChecker.getAliasedSymbol(sym);
+    } catch {
+      return undefined;
     }
-    if (sym.flags & ts.SymbolFlags.Type) return sym;
-    // `export class Box` in this file: the local symbol is only the export's
-    // stand-in (ExportValue/ExportType); the type is on the export symbol.
-    const exported = typeChecker.getExportSymbolOfSymbol(sym);
-    if (exported !== sym && exported.flags & ts.SymbolFlags.Type) return exported;
   }
-  return undefined;
+  return sym && sym.flags & ts.SymbolFlags.Type ? sym : undefined;
 }
 
 /** Stable identity of a type declaration for cache keys. */

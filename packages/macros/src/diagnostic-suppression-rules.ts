@@ -750,9 +750,7 @@ export function generatedValueNames(
 function declaredSymbolOf(checker: ts.TypeChecker, id: ts.Identifier): ts.Symbol | undefined {
   let symbol =
     checker.getSymbolAtLocation(id) ??
-    checker
-      .getSymbolsInScope(id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
-      .find((s) => s.name === id.text);
+    checker.resolveName(id.text, id, ts.SymbolFlags.Type | ts.SymbolFlags.Alias, false);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   return symbol;
 }

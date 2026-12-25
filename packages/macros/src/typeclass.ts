@@ -3895,9 +3895,9 @@ function importOfTypeName(
   if (isSyntheticNode(site)) return undefined;
   let decl: ts.ImportSpecifier | ts.ImportClause | undefined;
   try {
-    const sym = ctx.typeChecker
-      .getSymbolsInScope(site, ts.SymbolFlags.Type | ts.SymbolFlags.Alias)
-      .find((s) => s.name === name);
+    // An import: never a global.
+    const meaning = ts.SymbolFlags.Type | ts.SymbolFlags.Alias;
+    const sym = ctx.typeChecker.resolveName(name, site, meaning, true);
     decl = sym?.declarations?.find(
       (d): d is ts.ImportSpecifier | ts.ImportClause =>
         ts.isImportSpecifier(d) || (ts.isImportClause(d) && d.name !== undefined)

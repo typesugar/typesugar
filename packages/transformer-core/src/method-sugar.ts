@@ -774,9 +774,7 @@ function fileBindsName(
   const checker = ctx.typeChecker;
   try {
     const at = isSyntheticNode(location) ? ctx.sourceFile : location;
-    const sym = checker
-      .getSymbolsInScope(at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias)
-      .find((s) => s.getName() === name);
+    const sym = checker.resolveName(name, at, ts.SymbolFlags.Value | ts.SymbolFlags.Alias, false);
     if (!sym) return false;
     const boundHere = (sym.getDeclarations() ?? []).some(
       (d) => d.getSourceFile().fileName === ctx.sourceFile.fileName
