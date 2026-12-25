@@ -51,9 +51,30 @@ export function openProgram(
     changed(program, last.snapshot, api.fs.createFileSystemLayer(texts));
   for (const snapshot of [...last.others, last.snapshot]) snapshot.dispose();
   // An edit can lead a `/// <reference>` elsewhere, or turn a module into a script.
-  if (!opened || otherFiles(opened.program7, program)) return openAnew(program, configFile, api);
+  const mayHaveOthers = !hasSameReferences(last.program, program);
+  if (!opened || (mayHaveOthers && otherFiles(opened.program7, program))) {
+    return openAnew(program, configFile, api);
+  }
   opened.known.takeFrom(last.known, unaffected(last.program, program));
   return opened;
+}
+
+/** Does each file still name what it named, in the same order? Then 7 loads what it loaded. */
+function hasSameReferences(before: ts.Program, now: ts.Program): boolean {
+  const referencesOf = (file: ts.SourceFile) => {
+    const { referencedFiles, typeReferenceDirectives, libReferenceDirectives } = file;
+    const directives = [referencedFiles, typeReferenceDirectives, libReferenceDirectives];
+    return JSON.stringify([
+      ts.isExternalModule(file),
+      isForOthers(file),
+      [...importsOf(file), ...augmentationsOf(file)].map((name) => name.text),
+      directives.map((of) => of.map((to) => [to.fileName, to.resolutionMode])),
+    ]);
+  };
+  return now.getSourceFiles().every((file) => {
+    const was = before.getSourceFile(file.fileName);
+    return was === file || (was && referencesOf(was) === referencesOf(file));
+  });
 }
 
 /** With the same files: those that can't see one that has another text. */

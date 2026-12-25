@@ -19,7 +19,7 @@ import { createPipeline, type TransformationPipeline } from "../src/pipeline.js"
 import { type Api, startApi, stopApis } from "../src/project-checker/api.js";
 import { createChecker } from "../src/project-checker/checker.js";
 import { Failures } from "../src/project-checker/failure.js";
-import { openProgram } from "../src/project-checker/open.js";
+import { type Opened, openProgram } from "../src/project-checker/open.js";
 import { createProjectHost, inProject, runnableTypeScript } from "../src/project-typescript.js";
 import { readTsConfig } from "../src/tsconfig-utils.js";
 
@@ -436,6 +436,84 @@ export interface User { id: Id; name: string }
       return { program, checker, failures, file };
     });
   }
+
+  it("asks again about what it was asked before an edit, in one message", () => {
+    const uses = Array.from({ length: 40 }, (_, i) => `export const v${i} = Math.max(${i}, 1);`);
+    const main = (added = "", first = uses[0]) => [first, ...uses.slice(1), added].join("\n");
+    const dir = makeProject({ "main.ts": main(), "other.ts": "export const other = 1;\n" });
+    const configFile = path.join(dir, "tsconfig.json");
+    inProject(configFile, () => {
+      const { options, fileNames } = readTsConfig(configFile);
+      const api = startApi(runnableTypeScript(configFile) as never, dir) as Api;
+      const failures = new Failures(api);
+      const ask = vi.spyOn(failures, "ask");
+      let last: { program: ts.Program; as: Opened } | undefined;
+      /** Asks about one place in each statement. */
+      const askedAfter = (text: string): { types: string[]; messages: number } => {
+        fs.writeFileSync(path.join(dir, "src/main.ts"), text);
+        const host = createProjectHost(options);
+        const { getSourceFile } = host;
+        host.getSourceFile = (name, ...rest) => {
+          const old = last?.program.getSourceFile(name);
+          return old && old.text === host.readFile(name) ? old : getSourceFile(name, ...rest);
+        };
+        const program = ts.createProgram(fileNames, options, host, last?.program);
+        const as = openProgram(program, configFile, api, last?.as) as Opened;
+        const before = last?.program;
+        const checker = createChecker(program, api, as.program7, failures, { before });
+        last = { program, as };
+        ask.mockClear();
+        const file = program.getSourceFile(path.join(dir, "src/main.ts"))!;
+        const six = program.getTypeChecker();
+        const types = file.statements.filter(ts.isVariableStatement).flatMap((statement, i) => {
+          const { name, initializer } = statement.declarationList.declarations[0];
+          const node = i % 4 ? name : (initializer as ts.CallExpression).arguments[0];
+          const type = checker.typeToString(checker.getTypeAtLocation(node));
+          expect(type).toBe(six.typeToString(six.getTypeAtLocation(node)));
+          return type;
+        });
+        const about = ask.mock.calls.filter(([what]) => /AtLocation|about a file/.test(what));
+        return { types, messages: about.length };
+      };
+      const first = askedAfter(main());
+      const more = "export const more = Math.min(1, 2);";
+      const added = askedAfter(main(more));
+      const changed = askedAfter(main(more, `export const text = String("a");`));
+      expect(first.types).toHaveLength(40);
+      expect(added.types).toHaveLength(41);
+      expect(changed.types[0]).toBe('"a"');
+      expect(added.messages).toBeLessThan(first.messages);
+      expect(changed.messages).toBeLessThan(first.messages);
+    });
+  });
+
+  it("sees what an edit makes global: a script's names, and those of a `declare global`", () => {
+    const using = "export const shared: Shared = { id: 1 };\n";
+    const versions = [
+      { "a.ts": "export interface Shared { no: 1 }\n" },
+      { "a.ts": "interface Shared { id: number }\n" }, // A script: its names are global.
+      { "a.ts": "interface Shared { id: string }\n" },
+      { "a.ts": "export {};\ndeclare global { interface Shared { id: boolean } }\n" },
+    ];
+    const dir = makeProject({ "main.ts": using, "a.ts": versions[0]["a.ts"] });
+    const configFile = path.join(dir, "tsconfig.json");
+    inProject(configFile, () => {
+      const { options, fileNames } = readTsConfig(configFile);
+      const api = startApi(runnableTypeScript(configFile) as never, dir) as Api;
+      let last: Opened | undefined;
+      const seen = versions.map((version) => {
+        fs.writeFileSync(path.join(dir, "src/a.ts"), version["a.ts"]);
+        const program = ts.createProgram(fileNames, options, createProjectHost(options));
+        last = openProgram(program, configFile, api, last) as Opened;
+        const checker = createChecker(program, api, last.program7, new Failures(api));
+        const { statements } = program.getSourceFile(path.join(dir, "src/main.ts"))!;
+        const [{ name }] = (statements[0] as ts.VariableStatement).declarationList.declarations;
+        const id = checker.getTypeAtLocation(name).getProperty("id");
+        return id && checker.typeToString(checker.getTypeOfSymbol(id));
+      });
+      expect(seen).toEqual([undefined, "number", "string", "boolean"]);
+    });
+  });
 
   it("describes types, symbols and signatures as TypeScript 6's does", () => {
     const { program, checker, file } = open({

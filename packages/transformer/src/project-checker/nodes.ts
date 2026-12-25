@@ -5,6 +5,7 @@
  */
 
 import * as ts from "typescript";
+import { getOrCreateWeak } from "@typesugar/core";
 import type { Api, Node7, Sync } from "./api.js";
 import type { Failures } from "./failure.js";
 import { isParsed } from "./lazy-file.js";
@@ -33,10 +34,31 @@ interface Pairs {
 /** For the whole process: after an edit, both programs have most files as they were. */
 const pairsOfFiles = new WeakMap<ts.SourceFile, Pairs>();
 
+/** By the `ast` of a TypeScript 7. */
+const kindsOf = new WeakMap<Api["ast"], ReturnType<typeof numbersOfKinds>>();
+
+function numbersOfKinds(ast: Api["ast"]) {
+  const kinds6 = new Map<number, ts.SyntaxKind>();
+  const kinds7 = new Map<ts.SyntaxKind, number>();
+  const heritage = new Map<ts.SyntaxKind, number>();
+  const six = ts.SyntaxKind as unknown as Record<string, number>;
+  for (const [name, kind] of Object.entries(ast.SyntaxKind)) {
+    if (typeof kind !== "number" || /^(First|Last)[A-Z]/.test(name)) continue;
+    const kind6 = six[RENAMED[name] ?? name];
+    if (kind6 === undefined) continue;
+    kinds6.set(kind, kind6);
+    kinds7.set(kind6, kind);
+  }
+  for (const [kind6, name] of Object.entries(HERITAGE)) {
+    heritage.set(Number(kind6), (ast.SyntaxKind as never)[name]);
+  }
+  return { kinds6, kinds7, heritage };
+}
+
 export class Nodes {
-  private readonly kinds6 = new Map<number, ts.SyntaxKind>();
-  private readonly kinds7 = new Map<ts.SyntaxKind, number>();
-  private readonly heritage = new Map<ts.SyntaxKind, number>();
+  private readonly kinds6: ReadonlyMap<number, ts.SyntaxKind>;
+  private readonly kinds7: ReadonlyMap<ts.SyntaxKind, number>;
+  private readonly heritage: ReadonlyMap<ts.SyntaxKind, number>;
   private readonly files = new Map<ts.SourceFile, Pairs>();
 
   constructor(
@@ -45,17 +67,11 @@ export class Nodes {
     ast: Api["ast"],
     private readonly failures: Failures
   ) {
-    const six = ts.SyntaxKind as unknown as Record<string, number>;
-    for (const [name, kind] of Object.entries(ast.SyntaxKind)) {
-      if (typeof kind !== "number" || /^(First|Last)[A-Z]/.test(name)) continue;
-      const kind6 = six[RENAMED[name] ?? name];
-      if (kind6 === undefined) continue;
-      this.kinds6.set(kind, kind6);
-      this.kinds7.set(kind6, kind);
-    }
-    for (const [kind6, name] of Object.entries(HERITAGE)) {
-      this.heritage.set(Number(kind6), (ast.SyntaxKind as never)[name]);
-    }
+    ({
+      kinds6: this.kinds6,
+      kinds7: this.kinds7,
+      heritage: this.heritage,
+    } = getOrCreateWeak(kindsOf, ast, () => numbersOfKinds(ast)));
     // As TypeScript 6 does when it makes a checker: a macro can read a `parent` before it asks
     // anything, and the parser sets only a few. A file that isn't parsed yet is bound when it is.
     program
