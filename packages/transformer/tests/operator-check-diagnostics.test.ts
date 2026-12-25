@@ -235,6 +235,11 @@ export function byDefault({ row = { amount: a * b } }: { row?: Row }): string { 
 export const [first = { amount: a * b }]: Row[] = [];
 declare function base(r: Row): new () => object;
 export class Sub extends base({ amount: a * b }) {}
+declare function tag(t: TemplateStringsArray, ...x: [{ amount: Rational }, string]): Row;
+export const tagged = tag\`\${{ amount: a * b }} \${5}\`;
+const products = [a * b];
+export const otherBranch: Rational | number[] = a === b ? a * b : products;
+export function otherReturned(): Rational | number[] { return a === b ? a * b : products; }
 `,
       "src/restjsx.tsx": `${HEADER}${JSX}
 export const attribute = <R r={{ amount: a * b }} />;
@@ -347,6 +352,9 @@ console.log(rationalToString(s3), s4);
       "rest.ts(26,29): error TS2741",
       "rest.ts(27,15): error TS2741",
       "rest.ts(29,31): error TS2345",
+      "rest.ts(31,50): error TS2345",
+      "rest.ts(33,14): error TS2322",
+      "rest.ts(34,81): error TS2322",
       "restjsx.tsx(19,29): error TS2741",
       "restjsx.tsx(20,23): error TS2741",
       "restjsx.tsx(21,27): error TS2741",

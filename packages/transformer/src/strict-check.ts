@@ -335,7 +335,7 @@ export function mapExpandedDiagnostics(
  * `ensures:` block's `result`, a fluent `match()` chain's patterns), so every
  * use of those names is unchecked as written; and RewrittenOperatorResult,
  * which hides the one error TypeScript gives for a literal or a call
- * (rewrittenValueRegions). Matched by rule name, the registry's key.
+ * (rewrittenValueRegion). Matched by rule name, the registry's key.
  *
  * A fluent `match()` reads a scrutinee TypeScript has narrowed at its
  * declared type (std's match.ts `scrutineeReading`), so its expansion
@@ -425,16 +425,6 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
       sinks.push(nameSpan(p.name));
       break;
     }
-    // A destructuring default (`{ row = ... }: Opts`), and a JSX attribute.
-    if (ts.isBindingElement(p) && p.initializer === n) {
-      sinks.push(nameSpan(p.name));
-      break;
-    }
-    if (ts.isJsxExpression(p)) continue;
-    if (ts.isJsxAttribute(p)) {
-      sinks.push(nameSpan(p.name));
-      break;
-    }
     if (ts.isPropertyAssignment(p) && p.initializer === n) {
       sinks.push(nameSpan(p.name));
       continue;
@@ -465,69 +455,21 @@ function chainSinks(chain: ts.Node, sf: ts.SourceFile): Array<[number, number]> 
 
 /**
  * What the source check leaves unchecked around a rewritten operator's value
- * whose error the RewrittenOperatorResult rule hid. In an object or array
- * literal, an arrow function's body or an argument, TypeScript reports the
- * one part that doesn't fit and stops: `{ amount: a * b }` with `name`
- * missing is an error on `amount` only, and a wrong later argument of the
- * call isn't mentioned. So: the outermost of those around the value, and
- * where that one's own value meets a type (chainSinks). In JSX, the element:
- * a missing attribute is reported on its tag. None when the value
- * is directly what is assigned or returned: the rule judged the whole of it.
- *
- * Where the literal or call is somewhere not known here, the whole statement:
- * a place left out would let a real error through without a word.
+ * whose error the RewrittenOperatorResult rule hid: the innermost statement
+ * around it, or a class member or a parameter, to leave out the rest of its
+ * class or function. TypeScript reports the one part of a literal, a call, a
+ * JSX element or a template that doesn't fit and stops: `{ amount: a * b }`
+ * with `name` missing is an error on `amount` only, and a wrong later argument
+ * isn't mentioned. A conditional's other branch may have a type that depends
+ * on a rewritten operator too. The next error can be anywhere in the
+ * statement; listing the places it can be let real errors through.
  */
-function rewrittenValueRegions(node: ts.Node, sf: ts.SourceFile): Array<[number, number]> {
-  // On a field, the error is on its name.
-  const isField = (n: ts.Node | undefined): n is ts.Node =>
-    n !== undefined && (ts.isPropertyAssignment(n) || ts.isShorthandPropertyAssignment(n));
-  const from = isField(node.parent) ? node.parent : node;
-  let outermost: ts.Node | undefined;
-  let end: ts.Node | undefined;
-  for (let n = from, p = n.parent; p; n = p, p = p.parent) {
-    end = p;
-    if (isJsxPart(p)) continue;
-    if (ts.isJsxElement(p) || ts.isJsxSelfClosingElement(p) || ts.isJsxFragment(p)) {
-      // An element's type doesn't depend on what is in it.
-      return [[p.getStart(sf), p.end]];
-    }
-    if (ts.isArrowFunction(p) && p.body !== n) break;
-    if (!ts.isExpression(p) && !isField(p) && !ts.isSpreadAssignment(p)) break;
-    if (
-      ts.isObjectLiteralExpression(p) ||
-      ts.isArrayLiteralExpression(p) ||
-      ts.isArrowFunction(p) ||
-      ts.isCallExpression(p) ||
-      ts.isNewExpression(p)
-    ) {
-      outermost = p;
-    }
-  }
-  if (!outermost) return [];
-  if (end && !endsValue(end)) {
-    const statement = ts.findAncestor(end, ts.isStatement) ?? sf;
-    return [[statement.getStart(sf), statement.end]];
-  }
-  return [[outermost.getStart(sf), outermost.end], ...chainSinks(from, sf)];
+function rewrittenValueRegion(node: ts.Node, sf: ts.SourceFile): [number, number] {
+  const around =
+    ts.findAncestor(node, (n) => ts.isStatement(n) || ts.isClassElement(n) || ts.isParameter(n)) ??
+    sf;
+  return [around.getStart(sf), around.end];
 }
-
-/** Between a value in JSX and the element it is in: `{...}`, an attribute, `{...spread}`, an opening tag. */
-const isJsxPart = (n: ts.Node): boolean =>
-  ts.isJsxExpression(n) ||
-  ts.isJsxAttribute(n) ||
-  ts.isJsxSpreadAttribute(n) ||
-  ts.isJsxAttributes(n) ||
-  ts.isJsxOpeningElement(n);
-
-/** Is a value directly under `n` checked against no type, or against one at a place chainSinks finds? */
-const endsValue = (n: ts.Node): boolean =>
-  ts.isStatement(n) ||
-  ts.isVariableDeclaration(n) ||
-  ts.isPropertyDeclaration(n) ||
-  ts.isParameter(n) ||
-  ts.isBindingElement(n) ||
-  ts.isArrowFunction(n) ||
-  ts.isTemplateSpan(n);
 
 /** An implicit `any` parameter (the ComprehensionBlock rule hides it on an untyped callback). */
 const IMPLICIT_ANY_PARAMETER_CODES = new Set([7006, 7019, 7031]);
@@ -570,7 +512,7 @@ function statementsOf(node: ts.Node): readonly ts.Statement[] | undefined {
  * outermost labeled statement around it, with its comprehension's
  * continuation (or, for a continuation, its block); for MacroCallChain, the
  * outermost fluent `match()` chain around it; for RewrittenOperatorResult, the
- * literal or call around it (rewrittenValueRegions). The
+ * statement around it (rewrittenValueRegion). The
  * expanded check reports only what lies in these spans: elsewhere the source
  * check already saw the code, and the expansion may differ from it in ways
  * that are not errors in what the user wrote.
@@ -583,11 +525,9 @@ export function blindSpotRegions(
     if (!BLIND_SPOT_RULES.has(rule) || !d.file || d.start === undefined) continue;
     const sf = d.file;
     if (rule === "RewrittenOperatorResult") {
-      const spans = rewrittenValueRegions(deepestNodeAt(sf, d.start), sf);
-      if (spans.length > 0) {
-        const key = path.resolve(sf.fileName);
-        regions.set(key, [...(regions.get(key) ?? []), ...spans]);
-      }
+      const key = path.resolve(sf.fileName);
+      const region = rewrittenValueRegion(deepestNodeAt(sf, d.start), sf);
+      regions.set(key, [...(regions.get(key) ?? []), region]);
       continue;
     }
     if (rule === "MacroCallChain") {
