@@ -62,6 +62,7 @@ The following capabilities are blocked by default but can be explicitly enabled:
 - **Network requests** — Planned, not available yet (there is no network access at all today)
 
 `new Date()` and `Date.now()` need no permission, so a `comptime` value can include the build time.
+A file with such a value is [never taken from the cache](../PERFORMANCE.md#files-that-are-never-kept).
 
 ### Not Supported
 
@@ -90,7 +91,7 @@ comptime({ fs: "write" }, () => {
 
 Available `fs` operations: `readFileSync`, `existsSync`, `readdirSync`, `statSync`, `writeFileSync`, `mkdirSync`. Paths must be relative and stay inside the project root (the `tsconfig.json` directory, see below). `readFileSync` without an encoding returns a `Uint8Array` (with a `toString(encoding)` helper) rather than a Node `Buffer`; `statSync` / `readdirSync({ withFileTypes: true })` return plain objects with `isFile()` / `isDirectory()` / `isSymbolicLink()`.
 
-A file read with `readFileSync` becomes a dependency of the calling file: when it changes, the bundler plugin, `typesugar watch` and the editor re-expand the `comptime` call. The editor sees the change once the file is saved. Directory listings and `existsSync` / `statSync` results are not tracked.
+A file read with `readFileSync` becomes a dependency of the calling file: when it changes, the bundler plugin, `typesugar watch` and the editor re-expand the `comptime` call. The editor sees the change once the file is saved. For directory listings and `existsSync` / `statSync`, only the [cache](../PERFORMANCE.md#caching-architecture) looks whether the answer is still the same: a running `typesugar watch`, dev server or editor doesn't notice.
 
 ### Environment Variables
 

@@ -106,7 +106,7 @@ import {
   leadToTheSame,
   manifestOf,
   packageOf,
-  restsOnMoreThanFiles,
+  apartFromDependencies,
   type CurrentState,
   type ResultRecord,
   type LeadsTo,
@@ -712,10 +712,12 @@ export interface TransformResult {
    * program.
    */
   readFiles?: Set<string>;
+  /** The files of the project's own macro packages, and linked ones, that were loaded. */
+  macroFiles?: Set<string>;
   /**
-   * The expansion also rests on something that isn't one of `dependencies`, such as an
-   * environment variable or the time. A host that keeps results and compares only files
-   * asks again for this one.
+   * The expansion also rests on something that is in neither `dependencies` nor
+   * `macroFiles`, such as an environment variable or the time. A host that keeps results
+   * and compares only files asks again for this one.
    */
   restsOnMoreThanFiles?: boolean;
   /** Individual expansion records (populated when trackExpansions is enabled) */
@@ -1322,7 +1324,10 @@ export class TransformationPipeline {
   private projectFacts = new Map<string, FileFacts>();
   /** The key and the project as the Program holds them. */
   private held: { readonly key: string; readonly project: ProjectState } | undefined;
-  /** What `comptime` and other macros load once in a process: its bytes, asked for once. */
+  /**
+   * The hashes of macro packages' files, asked for once: a process loads a macro once, so
+   * expanding again after an edit to it would give the same.
+   */
   private readonly bytes = new Map<string, string>();
   /** Whose checker the disk cache's entries are made with ({@link checkerKey}). */
   private checkerInKey: string | undefined;
@@ -1509,7 +1514,7 @@ export class TransformationPipeline {
               .filter(([, hash]) => hash.startsWith(READ_FILE_HASH_PREFIX))
               .map(([file]) => file)
           ),
-          ...(restsOnMoreThanFiles(record) ? { restsOnMoreThanFiles: true } : {}),
+          ...apartFromDependencies(record),
           ...(diskCached.expectedErrors ? { expectedErrors: diskCached.expectedErrors } : {}),
           ...(diskCached.unerasable ? { unerasable: diskCached.unerasable } : {}),
         };
@@ -1782,7 +1787,7 @@ export class TransformationPipeline {
       diagnostics: compDiagnostics.length > 0 ? [...compDiagnostics, ...diagnostics] : diagnostics,
       dependencies,
       readFiles: macroReadFiles,
-      ...(restsOnMoreThanFiles(record) ? { restsOnMoreThanFiles: true } : {}),
+      ...apartFromDependencies(record),
       expansions,
       ...(expectedErrors.length > 0 ? { expectedErrors } : {}),
       ...(unerasable ? { unerasable } : {}),

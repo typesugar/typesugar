@@ -12,7 +12,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import type * as ts from "typescript";
-import { hashFileOnDisk, type Question, type RecordedAnswer } from "@typesugar/core";
+import { answerNow, hashFileOnDisk, type Question, type RecordedAnswer } from "@typesugar/core";
 
 /** An import: the file it is in, its specifier, the file it leads to, if any, and its module format. */
 export type ResolvedImport = readonly [
@@ -89,13 +89,25 @@ export function stillHolds(record: ResultRecord, contentHash: string, now: Curre
 }
 
 /**
- * Does the result rest on something that isn't one of its files, so that a host
- * which only watches or compares files can't tell when it is out of date?
+ * What the result rests on apart from its dependencies, for a host that keeps results and
+ * compares only files, such as webpack: the linked macro packages' own files, and whether
+ * there is anything that isn't a file. A macro file that has changed since it was loaded
+ * counts as such: the host would note the new text beside the old macro's output.
  */
-export function restsOnMoreThanFiles(record: ResultRecord): boolean {
-  return (
-    record.notCacheable.length > 0 || record.answers.length > 0 || record.projectTexts !== undefined
-  );
+export function apartFromDependencies(record: ResultRecord): {
+  macroFiles?: Set<string>;
+  restsOnMoreThanFiles?: true;
+} {
+  const macroFiles = new Set<string>();
+  let more = record.notCacheable.length > 0 || record.projectTexts !== undefined;
+  for (const [question, name, answer] of record.answers) {
+    if (question === "bytes" && answerNow(question, name) === answer) macroFiles.add(name);
+    else more = true;
+  }
+  return {
+    ...(macroFiles.size > 0 ? { macroFiles } : {}),
+    ...(more ? { restsOnMoreThanFiles: true } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------

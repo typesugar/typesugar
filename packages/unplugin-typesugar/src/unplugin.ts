@@ -653,7 +653,10 @@ export const unpluginFactory: UnpluginFactory<TypesugarPluginOptions | undefined
 
       for (const configFile of configTexts.keys()) this?.addWatchFile?.(configFile);
       const result = view.pipeline.transform(file);
-      if (isWebpack && result.restsOnMoreThanFiles) neverKeep(this);
+      if (isWebpack) {
+        for (const macroFile of result.macroFiles ?? []) watch(this, macroFile);
+        if (result.restsOnMoreThanFiles) neverKeep(this);
+      }
 
       // Re-run when anything this file's expansion depends on changes.
       for (const dep of result.dependencies ?? []) {

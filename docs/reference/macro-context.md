@@ -408,6 +408,24 @@ const text = fs.readFileSync(absolutePath, "utf8");
 
 `includeStr`, `includeBytes`, `includeJson` and comptime's `fs.readFileSync` call it for you.
 
+### doNotCache
+
+```typescript
+ctx.doNotCache(reason: string): void
+```
+
+Say that the expansion rests on something that can differ on the next run and isn't a file: the
+time, a random number, the answer of another program. The file that calls the macro is then
+expanded on every run, and its result isn't stored on disk, nor by webpack or Rspack. The reason is shown with `--verbose`.
+
+```typescript
+ctx.doNotCache("the current git commit");
+const commit = execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
+```
+
+`comptime` calls it for you when it reads the clock or a random number. A macro that reads neither
+files nor anything else outside the program needs neither function.
+
 ## Example Usage
 
 ```typescript
