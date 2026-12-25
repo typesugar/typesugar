@@ -793,13 +793,16 @@ instance for {type}. The notes show the resolution trace: which step failed and 
 Common causes:
 1. A field's type has no {typeclass} instance (e.g. \`unknown\`, a function type, or a
    type with no @derive/@impl of its own)
-2. The type is generic (e.g. \`Box<T>\`): deriving for generic types is not yet supported
+2. The type is generic (e.g. \`Box<T>\`): deriving for generic types is not yet supported.
+   Declare an instance for one use of it: derived<{typeclass}<Box<number>>>()
 3. The type's shape could not be read (no fields, or an unsupported type form)
 4. The type can't be built field by field at all, and the note says why: a built-in
    type from TypeScript's lib (Array, Map, Date: use a library's instance; the lib's
    utility types such as Readonly<T>, Partial<T> and Record<K, V> over an ordinary
-   object type do derive; over a built-in, as in Readonly<Map<K, V>>, they are built-ins too), or Clone of
-   a class with #private members or one that extends a built-in such as Map
+   object type do derive; over a built-in, as in Readonly<Map<K, V>>, they are built-ins too),
+   or Clone of a class that has #private members or extends Error
+5. A built-in container is underneath the type, as in interface Tags extends Set<string>:
+   only its methods reach what it holds. Make it a field, { items: Set<string> }
 
 Solutions:
 - Use a concrete field type, or add @derive({typeclass}) / an @impl to the field's type

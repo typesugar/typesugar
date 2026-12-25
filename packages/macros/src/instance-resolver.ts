@@ -63,7 +63,7 @@ import {
   type ScannerCheckerFailure,
 } from "./instance-scanner.js";
 import { isBuiltinObjectType } from "./derived-in-place.js";
-import { isOneType, whyNotServed } from "./one-type.js";
+import { isOneType, isOtherUse, isSameReference, whyNotServed } from "./one-type.js";
 import {
   instanceArgumentFits,
   withDefaultArguments,
@@ -281,7 +281,9 @@ function sameType(checker: ts.TypeChecker, a: ts.Type, b: ts.Type): boolean {
  * object, or the same declaring symbol (alias, class, interface) after
  * import-alias resolution. Compared by symbol, not by name (CLAUDE.md
  * "Deciding what a type is"): `class UserId` and `class Email` with the same
- * fields are mutually assignable, but they are different symbols.
+ * fields are mutually assignable, but they are different symbols. Two uses of
+ * one generic type share a symbol, and are told apart by their arguments, also
+ * where no field has them: `Page<string>` isn't `Page<User>`.
  */
 function isSameTypeIdentity(
   checker: ts.TypeChecker,
@@ -289,9 +291,13 @@ function isSameTypeIdentity(
   candidateType: ts.Type | undefined
 ): boolean {
   if (!candidateType) return false;
-  if (fieldType === candidateType) return true;
+  if (isSameReference(checker, fieldType, candidateType)) return true;
   const a = typeSymbol(checker, fieldType);
-  return a !== undefined && a === typeSymbol(checker, candidateType);
+  return (
+    a !== undefined &&
+    a === typeSymbol(checker, candidateType) &&
+    !isOtherUse(checker, fieldType, candidateType)
+  );
 }
 
 function typeSymbol(checker: ts.TypeChecker, t: ts.Type): ts.Symbol | undefined {

@@ -37,7 +37,7 @@ import {
   type ScopeInstance,
 } from "./instance-resolver.js";
 import { derivedTypeclassesOf } from "./instance-scanner.js";
-import { isOneType } from "./one-type.js";
+import { isOneType, isSameReference } from "./one-type.js";
 import { sameTypeclassRef, type TypeclassRef } from "./typeclass-identity.js";
 
 // ============================================================================
@@ -627,6 +627,11 @@ function comesWithItsType({ resolved }: FieldInstance, goal: Goal): boolean {
 // Lookups of other types, which 0.5.0 made too
 // ============================================================================
 
+/** Is an instance for `own` one for `t` itself, not only for a type with the same fields? */
+function isFor(ctx: MacroContext, t: ts.Type, own: ts.Type): boolean {
+  return isItself(ctx, [t], [own]) || isSameReference(ctx.typeChecker, t, own);
+}
+
 /** The {@link FieldInstance} for what `resolveInstance` found. */
 function asFieldInstance(
   ctx: MacroContext,
@@ -652,12 +657,14 @@ export function settleTie(
   candidates: AmbiguousInstances["candidates"],
   fallback: boolean
 ): ResolvedInstance | undefined {
-  const all = candidates.map((c) => asFieldInstance(ctx, tc, c));
-  const near = all.filter((i) => i.place !== 4);
-  const tagged = near.filter((i) => i.tagged);
+  const all = candidates.map((c) => ({
+    instance: asFieldInstance(ctx, tc, c),
+    fit: isFor(ctx, t, c.declaredFor ?? c.forType) ? 3 : 1,
+  }));
+  const near = all.filter((f) => f.instance.place !== 4);
+  const tagged = near.filter((f) => f.instance.tagged);
   if (fallback && tagged.length === 0) return undefined;
-  const found = tagged.length > 0 ? tagged : near.length > 0 ? near : all;
-  const { best, tie } = choose(found.map((instance) => ({ instance, fit: 1 })));
+  const { best, tie } = choose(tagged.length > 0 ? tagged : near.length > 0 ? near : all);
   if (tie) {
     const covers = !candidates.some((c) => c.sameTypeIdentity);
     throw new AmbiguousField(progress.field, t, tie, covers);
@@ -674,7 +681,7 @@ export function recordFound(
   inPlace: boolean
 ): void {
   const instance = asFieldInstance(ctx, tc, resolved);
-  const fitOfType = (own: ts.Type): Fit => (isItself(ctx, [t], [own]) ? 3 : 1);
+  const fitOfType = (own: ts.Type): Fit => (isFor(ctx, t, own) ? 3 : 1);
   const isExact = fitOfType(resolved.declaredFor ?? resolved.forType) === 3;
   let other: FieldUse["instead"];
   if (instance.place === 3) {

@@ -131,7 +131,12 @@ import {
   unwrittenMembers,
 } from "./union-members.js";
 import { fieldsAsWritten } from "./field-order.js";
-import { builtinUnder, isBuiltinObjectSymbol, isBuiltinObjectType } from "./derived-in-place.js";
+import {
+  builtinUnder,
+  isBuiltinObjectSymbol,
+  isBuiltinObjectType,
+  suggestedInstanceName,
+} from "./derived-in-place.js";
 
 /**
  * Parse cached/generated derivation text (the string cache contract — see the
@@ -779,6 +784,16 @@ function deriveViaGeneric(
     target: typeclassName,
     result: "found",
   });
+
+  const parameter = concreteType ? undefined : node?.typeParameters?.[0]?.name.text;
+  if (parameter) {
+    const instance = suggestedInstanceName(typeclassName, `${typeName}<string>`);
+    throw new DerivationRefused(
+      `${typeName} is generic, and one instance can't serve every ${parameter}. Declare one for ` +
+        `each type that you use, such as export const ${instance} = ` +
+        `derived<${typeclassName}<${typeName}<string>>>(), or write it by hand`
+    );
+  }
 
   const caches = cachesFor(ctx.program);
   // The type's structure always comes from its declaration, through the
