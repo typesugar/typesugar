@@ -240,7 +240,6 @@ export {
   recordAnswer,
   recordProjectRead,
   recordNotCacheable,
-  haveSameAnswers,
   answerNow,
   collectFileDependencies,
   type ExpansionReads,

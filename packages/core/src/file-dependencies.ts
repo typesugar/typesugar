@@ -10,7 +10,7 @@
  *
  * Some reads aren't of a file's text: whether a file is there, what a folder
  * holds, an environment variable. Their answers are recorded, and a kept
- * expansion is used again only while they are the same ({@link answersNow}).
+ * expansion is used again only while they are the same ({@link answerNow}).
  * One that can't be asked again, such as the time, is recorded as such
  * ({@link recordNotCacheable}), and the expansion isn't kept.
  *
@@ -72,11 +72,6 @@ export function answerNow(question: Question, name: string): string {
     answer = { failed: (error as { code?: unknown }).code ?? String(error) };
   }
   return crypto.createHash("sha256").update(JSON.stringify(answer)).digest("hex").slice(0, 16);
-}
-
-/** Does each question still have the answer that was recorded? */
-export function haveSameAnswers(recorded: readonly RecordedAnswer[]): boolean {
-  return recorded.every(([question, name, answer]) => answerNow(question, name) === answer);
 }
 
 /** What the macros read during one transform. */
