@@ -21,6 +21,7 @@ import * as ts from "typescript";
 import {
   type ContractCondition,
   type ContractBlockDiagnostic,
+  expressionToCondition,
   extractConditionsFromBlock,
 } from "./predicate.js";
 
@@ -173,7 +174,7 @@ function parseEnsuresBlock(
       const resultParam = p && ts.isIdentifier(p.name) ? p.name.text : undefined;
       const conditions = ts.isBlock(expr.body)
         ? extractConditionsFromBlock(expr.body, onDiagnostic)
-        : extractConditionsFromBlock(ts.factory.createExpressionStatement(expr.body), onDiagnostic);
+        : [expressionToCondition(expr.body, onDiagnostic)];
       return { conditions, resultParam };
     }
   }
