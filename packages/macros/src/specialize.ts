@@ -36,9 +36,9 @@
  * 3. **Type narrowing** — `Kind<F, A>` in the signature is replaced with the
  *    concrete type (e.g., `Array<A>`, `Option<A>`).
  *
- * Specialization only skips a call when it can't prove the inlining is sound
- * (e.g. the function body has a loop or try/catch) — the fallback is always
- * the code you wrote, semantically unchanged. Use `// @no-specialize` on a
+ * A method whose body can't be an expression (a loop, try/catch) is called, not
+ * inlined, and a call that can't be specialized soundly keeps passing the
+ * instance: the code you wrote, semantically unchanged. Use `// @no-specialize` on a
  * call to opt it out explicitly.
  *
  * @module
@@ -2575,8 +2575,8 @@ function isEffectFreeArgument(e: ts.Expression): boolean {
 /**
  * Can control reach the end of this statement list? Conservative: true
  * unless it ends in a `return`/`throw`, a block that can't complete, an `if`
- * whose branches both can't, or a `try` whose `try` and `catch` can't (or
- * whose `finally` can't).
+ * whose branches both can't, a `try` whose `try` and `catch` can't (or
+ * whose `finally` can't), or an endless loop without a `break`.
  */
 function canCompleteNormally(statements: readonly ts.Statement[]): boolean {
   const last = statements[statements.length - 1];
@@ -2597,7 +2597,19 @@ function canCompleteNormally(statements: readonly ts.Statement[]): boolean {
       (!!last.catchClause && canCompleteNormally(last.catchClause.block.statements))
     );
   }
-  return true;
+  const isEndless =
+    (ts.isForStatement(last) && !last.condition) ||
+    (ts.isWhileStatement(last) && last.expression.kind === ts.SyntaxKind.TrueKeyword);
+  return !isEndless || hasBreakOut(last.statement);
+}
+
+/** Has the body of a loop a `break` that may end the loop, and not only a `switch` or loop in it? */
+function hasBreakOut(node: ts.Node, isNested = false): boolean {
+  if (ts.isBreakStatement(node)) return !isNested || !!node.label;
+  if (ts.isExpression(node) || ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
+  const nested =
+    isNested || ts.isSwitchStatement(node) || ts.isIterationStatement(node, /*labels*/ false);
+  return !!ts.forEachChild(node, (child) => hasBreakOut(child, nested));
 }
 
 /** How {@link inlineMethod} may bind a value it must not compute twice. */
@@ -3186,32 +3198,6 @@ function hasUsing(node: ts.Node): boolean {
   if (ts.isFunctionLike(node) || ts.isClassLike(node)) return false;
   if (ts.isVariableDeclarationList(node)) return (node.flags & ts.NodeFlags.Using) !== 0;
   return ts.forEachChild(node, hasUsing) ?? false;
-}
-
-/**
- * Get help text for a given inline failure reason.
- */
-export function getInlineFailureHelp(reason: InlineFailureReason): string {
-  switch (reason) {
-    case "early return":
-      return "Extract early-return logic into a helper; use single-expression body";
-    case "early return (flattenable)":
-      return "Body can be flattened to a ternary expression automatically";
-    case "try/catch":
-      return "Move error handling outside the specialized function";
-    case "loop":
-      return "Use Array methods or a recursive helper instead of loops";
-    case "mutable variable":
-      return "Use const bindings or fold/reduce pattern";
-    case "throw statement":
-      return "Use Result type instead of throwing, or move throws outside";
-    case "no return statement":
-      return "Add a return statement or use an expression body";
-    case "expression statement":
-      return "Move side effects outside the inlined function or use IIFE";
-    default:
-      return "";
-  }
 }
 
 // ============================================================================
