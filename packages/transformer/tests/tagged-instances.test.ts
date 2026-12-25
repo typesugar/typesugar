@@ -28,6 +28,20 @@ export const text = price.show();
     expect(run(transformAll(files(tag)).code, "main.ts").text).toBe("$2.5");
   });
 
+  it("made by derived<…>(), as in its published .d.ts", () => {
+    const derived = {
+      "point.ts": `import { derived } from "typesugar";
+import type { Eq } from "@typesugar/std";
+export class Point { constructor(readonly x: number) {} }
+export const eqPoint = derived<Eq<Point>>();
+`,
+      "main.ts": `import { eqPoint, Point } from "./point.js";
+export const same = new Point(1).equals(new Point(1));
+`,
+    };
+    expect(transformAll(derived).code["main.ts"]).toContain("eqPoint.equals(new Point(1), ");
+  });
+
   it("not without a tag", () => {
     expect(transformAll(files("")).code["main.ts"]).toContain("price.show()");
   });
