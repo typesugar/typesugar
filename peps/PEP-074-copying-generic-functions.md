@@ -1,6 +1,6 @@
 # PEP-074: What typesugar Copies When It Specializes a Call
 
-**Status:** Accepted. Dean decided the four [questions](#decisions) on 26 December 2026. Wave 1 is built (#320)
+**Status:** Accepted. Dean decided the four [questions](#decisions) on 26 December 2026. Waves 1 and 2 are built (#320, #325)
 **Date:** 2026-12-25
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-053](PEP-053-always-on-specialization.md) (specialization is automatic), [PEP-055](PEP-055-macro-package-discovery.md) (which packages are trusted), [PEP-073](PEP-073-generic-instances.md) (generic instances), [PEP-075](PEP-075-one-cache.md) (caching)
@@ -30,7 +30,7 @@ contains_number(ids, 7);
 Where it doesn't, `typesugar expand` and the editor usually say why (TS9602). This PEP settles which of those are worth copying:
 
 1. **The copies made today are repaired**: one can give a wrong answer, and one for a call inside a function is slower than no copy.
-2. **Functions with loops, `try`, `throw` and `let` are copied.** They are refused by a check that isn't needed any more.
+2. **Functions with loops, `try`, `throw` and `let` are copied.** A check refused them that wasn't needed any more.
 3. **A package's code is never copied**, whether the package ships `.ts` or `.d.ts`. A call that passes a package's instance stays as it is written. The one exception is [typesugar's own](#is-binding-at-compile-time-right-for-javascript) `===` and the like for primitives.
 4. **Functions from other files are left alone.**
 
@@ -179,7 +179,11 @@ A copy is a function declaration at the top of the module, so it exists before a
 
 ### 4. Loops and other statements are copied
 
-A check refuses them today, but the copy is a function with a body, where they are as good as anywhere. With the check removed, `for`, `while`, `for await`, `switch`, labels, `try`/`catch`/`finally`, `throw`, `let` and closures in loops all gave the same output as the original. All tests of the engine and the macros passed, except the one that expects the message. Generators and functions that use `this` are still left as they are.
+A check refused them, but the copy is a function with a body, where they are as good as anywhere. Without the check, each kind of statement gives the same output as the original: loops, `for await`, `switch`, labels, `try`/`catch`/`finally`, `throw`, `let` and closures in loops. Generators and functions that use `this` are still left as they are.
+
+One thing had to be added for them. A copy of `let r = M.empty()` says `let r = { kind: "none" } as Shape`: without the type, `r` would be a `{ kind: string }`, and the check of the expanded code would fail. The type is the one that the call `M.empty()` has at that place. It is written on the value of a variable and wherever nothing else gives the code its type, and left out for a plain `number`, `string` or `boolean`, and in a JavaScript file.
+
+Of the 670 example and package files in the repository, one gets a new copy: `examples/implicits/basic.ts`, whose `findFirst` has a loop. No other file's code changed.
 
 ### What isn't built
 
