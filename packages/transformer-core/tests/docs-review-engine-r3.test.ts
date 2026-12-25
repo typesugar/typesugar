@@ -540,14 +540,14 @@ describe("auto-specialization of a .d.ts-only instance says why it was skipped",
   it.each([
     ["any", "declare function log(...xs: any[]): void;", "log(prettyNum);"],
     ["unknown", "declare function log(x: unknown): void;", "log(prettyNum);"],
-    ["T", "declare function id<T>(x: T): T;", "id(prettyNum);"],
+    ["T", "declare function log<T>(x: T): void;", "log(prettyNum);"],
     ["object", "", "Object.hasOwn(prettyNum, 'pretty');"],
     ["optional", "declare function log(x?: unknown): void;", "log(prettyNum);"],
-    ["T, with a body", "function id<T>(x: T): T { for (;;) return x; }", "id(prettyNum);"],
+    ["T, with a body", "function log<T>(x: T): void { for (;;) x; }", "log(prettyNum);"],
     [
       "T, with a body and an instance in source",
-      "const own: Pretty<number> = { pretty: String }; function id<T>(x: T): T { for (;;) return x; }",
-      "id(own);",
+      "const own: Pretty<number> = { pretty: (a) => `${a}` }; function log<T>(x: T): void { for (;;) x; }",
+      "log(own);",
     ],
   ])("reports nothing for a parameter that takes no instance: %s", (_, declaration, call) => {
     const code = `import { prettyNum, type Pretty } from "fakeinst";\n${declaration}\n${call}`;

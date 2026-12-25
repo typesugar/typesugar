@@ -353,25 +353,27 @@ export const names = fieldNames<{ id: number; name: string }>();
 const max = <A>(a: A, b: A, O: Ord<A>): A => (O.compare(a, b) < 0 ? b : a);
 export const m = ${call};
 `;
-  const about = (ds: readonly ts.Diagnostic[]) => ds.filter((d) => d.code === 9602);
+  /** The category and the text of each TS9602 (not the diagnostic: printing its file runs out of memory). */
+  const about = (ds: readonly ts.Diagnostic[]) =>
+    ds
+      .filter((d) => d.code === 9602)
+      .map((d) => [d.category, code.slice(d.start!, d.start! + d.length!)]);
+  const hint = [ts.DiagnosticCategory.Suggestion, call];
 
   it("is a suggestion at the call as written, and no warning", () => {
     const { proxy } = createProject(new Map([[file, code]]));
     expect(about(proxy.getSemanticDiagnostics(file))).toEqual([]);
-    const [hint, ...rest] = about(proxy.getSuggestionDiagnostics(file));
-    expect(rest).toEqual([]);
-    expect(hint.category).toBe(ts.DiagnosticCategory.Suggestion);
-    expect(code.slice(hint.start!, hint.start! + hint.length!)).toBe(call);
+    expect(about(proxy.getSuggestionDiagnostics(file))).toEqual([hint]);
   });
 
   it("is there whichever is asked for first, from one transform", () => {
     const { proxy, logger } = createProject(new Map([[file, code]]));
     const transforms = () =>
       logger.info.mock.calls.filter(([m]) => /\] Transformed .*skipped\.ts/.test(m)).length;
-    expect(about(proxy.getSuggestionDiagnostics(file))).toHaveLength(1);
+    expect(about(proxy.getSuggestionDiagnostics(file))).toEqual([hint]);
     expect(transforms()).toBe(1);
     proxy.getSemanticDiagnostics(file);
-    expect(about(proxy.getSuggestionDiagnostics(file))).toHaveLength(1);
+    expect(about(proxy.getSuggestionDiagnostics(file))).toEqual([hint]);
     expect(transforms()).toBe(1);
   });
 });
