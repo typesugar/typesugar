@@ -68,6 +68,20 @@ export class A {
   fine(k: number): number { const was = this.n; requires: k < cap; this.n = k; ensures: result >= 1; return k * was; }
 }
 `,
+  "again.ts": `${HEADER}
+export function fin(n: number): number { ensures: n > 0; var n = n - 10; return n; }
+export function opt(n: number | undefined): number { ensures: result > 0; var n: number | undefined = n ?? 7; return n; }
+export function nested({ xs: [n] }: { xs: number[] }): number { ensures: result > 0; for (var n = 1; n < 3; n++); return n; }
+`,
+  "renamed.ts": `import { requires as pre, ensures as post } from "@typesugar/contracts/syntax";
+export function variable(n: number): number { const own = 1; pre: n > own; return n; }
+export function helper(n: number): number { post: isMine(result); return n;
+  /** @pure */ function isMine(x: number): boolean { return x > 0; }
+}
+`,
+  "leading.ts": `${HEADER}
+export function own(n: number): number { const least = 1; ensures: (r) => function (x: number) { return x > least; }(r); return n; }
+`,
   "fine.ts": `${HEADER}
 const limit = 10;
 type Point = { x: number };
@@ -86,6 +100,8 @@ export function nested(limit: number): (n: number) => number {
 export function typed(n: unknown): number { interface Own { n: number } requires: typeof (n as Own) === "number"; return 1; }
 export function asserted(n: number): number { const twice = n * 2; assert: twice > 0; return n; }
 export function param(n: number, result = 1): number { ensures: result > 0; return n; }
+export function again(n: number): number { requires: n > 0; var n = n - 1; return n; }
+export function hidden(n: number): number { ensures: n > 0; { const n = 0; if (n) return n; } return [1].map((n) => { var n = n; return n; })[0]; }
 `,
 };
 
@@ -142,6 +158,24 @@ describe("a contract that uses what its function declares", () => {
     expect(() => new A().fine(-1)).toThrow("Invariant failed");
   });
 
+  it("is an error for a `var` that declares a parameter again, used in the condition or not", () => {
+    const { errors } = project.transform("again.ts");
+    expect(errors).toHaveLength(3);
+    for (const message of errors) {
+      expect(message).toContain("This `var` declares the parameter `n` again");
+    }
+  });
+
+  it("is an error in an arrow whose expression starts with `function`", () => {
+    // TypeScript adds parentheses there, which have no place in the file.
+    expect(uses("leading.ts")).toEqual(["ensures least"]);
+  });
+
+  it("calls the block what the file calls it", () => {
+    const { errors } = project.transform("renamed.ts");
+    expect(errors.map((e) => e.split(" ")[1])).toEqual(["`pre:`", "`post:`"]);
+  });
+
   it("says when the block is checked and what to write instead", () => {
     const [requires] = project.transform("requires.ts").errors;
     expect(requires).toBe(
@@ -187,5 +221,7 @@ describe("a contract that only shares a name with something of its function", ()
     expect(() => fine.typed("")).toThrow(PreconditionError);
     expect(() => fine.asserted(0)).toThrow("Assertion failed: twice > 0");
     expect(() => fine.param(1, 0)).toThrow(PostconditionError);
+    expect(fine.again(5)).toBe(4);
+    expect(() => fine.hidden(0)).toThrow(PostconditionError);
   });
 });

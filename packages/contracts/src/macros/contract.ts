@@ -47,7 +47,7 @@ import { recordOutcome, STATICALLY_TRUE, type ConditionOutcome } from "./report.
 import { denotesGlobal } from "../prover/predicate-scope.js";
 import { isImmutablePrimitive, namesAssignedIn } from "../prover/stability.js";
 import { checkConditionPurity, reportTo, resultSubject } from "../parser/purity.js";
-import { checkUsesNothingOwn } from "../parser/own-declarations.js";
+import { checkRedeclaresNoParameter, checkUsesNothingOwn } from "../parser/own-declarations.js";
 import type { ContractCondition } from "../parser/predicate.js";
 
 export const contractAttribute = defineAttributeMacro({
@@ -134,6 +134,7 @@ export const contractAttribute = defineAttributeMacro({
         hasAllItUses &&= isFine;
         return isFine;
       });
+    if (parsed.ensures.length > 0) checkRedeclaresNoParameter(ctx.program, fn, report);
     const requires = checkable("requires", parsed.requires);
     const ensures = parsed.ensures.map((e) => ({
       ...e,

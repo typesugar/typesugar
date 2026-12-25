@@ -63,6 +63,8 @@ Rules for the block form:
   statements run and `ensures:` once it has its result, so neither has it. Write the condition with the
   parameters (and the result), declare the function it calls outside, or use `assert:` after the
   declaration.
+- In a function with an `ensures:`, a `var` that declares a parameter again (`var n = n - 1`) is a compile
+  error. Assign to the parameter instead.
 - Blocks are supported in function declarations and methods (including
   `async` ones — postconditions see the awaited value). In arrow functions,
   function expressions, constructors and accessors the labels are a compile

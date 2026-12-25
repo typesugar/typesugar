@@ -9,3 +9,5 @@ A `requires:` that calls a function declared in its function worked before, if t
 The error for an impure condition no longer suggests to compute the value before the contract, which led to this.
 
 In a method of an `@invariant` class, a `requires:` or `ensures:` no longer has to be its first statement.
+
+A `var` that declares a parameter again is an error in a function with an `ensures:`. The function's statements run in a function of their own there, so the `var` started as `undefined` instead of the parameter's value: `ensures: n > 0; var n = n - 10; return n;` returned `NaN` and passed.

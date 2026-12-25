@@ -44,7 +44,14 @@ export function checkUsesNothingOwn(
   result?: string
 ): boolean {
   const reported = new Set<string>();
-  for (const { name, isVariable } of ownNames(program, condition, result)) {
+  // From the condition, not from the function that is being expanded: `@invariant` may have
+  // given that a new body, with the statements that the user wrote inside it.
+  const block = ts.findAncestor(condition, ts.isLabeledStatement);
+  const body = block && enclosingBody(block);
+  if (!body) return true; // Made by a macro: it has no place in the program to resolve names from.
+  // As the file imports it: `import { requires as pre }`.
+  const written = block.label.text;
+  for (const { name, isVariable } of ownNames(program, condition, block, body, result)) {
     if (reported.has(name.text)) continue;
     reported.add(name.text);
     const own = `\`${name.text}\`, which the function declares`;
@@ -52,8 +59,8 @@ export function checkUsesNothingOwn(
     onDiagnostic(
       name,
       isVariable
-        ? `\`${label}:\` is checked ${runs}, so it can't use ${own}. ${instead(name.text)}`
-        : `\`${label}:\` is checked outside the function's own statements, so it can't use ` +
+        ? `\`${written}:\` is checked ${runs}, so it can't use ${own}. ${instead(name.text)}`
+        : `\`${written}:\` is checked outside the function's own statements, so it can't use ` +
             `${own}. Declare \`${name.text}\` outside the function.`,
       "error"
     );
@@ -64,13 +71,10 @@ export function checkUsesNothingOwn(
 function ownNames(
   program: ts.Program,
   condition: ts.Expression,
+  block: ts.LabeledStatement,
+  body: ts.Node,
   result: string | undefined
 ): Array<{ name: ts.Identifier; isVariable: boolean }> {
-  // From the condition, not from the function that is being expanded: `@invariant` may have
-  // given that a new body, with the statements that the user wrote inside it.
-  const block = ts.findAncestor(condition, ts.isLabeledStatement);
-  const body = block && enclosingBody(block);
-  if (!body) return []; // Made by a macro: it has no place in the program to resolve names from.
   const checker = program.getTypeChecker();
   const found: Array<{ name: ts.Identifier; isVariable: boolean }> = [];
 
@@ -97,6 +101,40 @@ function ownNames(
   };
   visit(condition);
   return found;
+}
+
+/**
+ * Report each `var` in the body of `fn` that declares a parameter again, which
+ * is one variable to JavaScript. With an `ensures:` the body becomes a function
+ * of its own, where the `var` is another variable: it would start without the
+ * parameter's value, and what is assigned to it wouldn't reach the condition.
+ */
+export function checkRedeclaresNoParameter(
+  program: ts.Program,
+  fn: ts.FunctionLikeDeclaration,
+  onDiagnostic: ContractBlockDiagnostic
+): void {
+  const checker = program.getTypeChecker();
+  const visit = (name: ts.BindingName): void => {
+    if (!ts.isIdentifier(name)) {
+      for (const e of name.elements) if (ts.isBindingElement(e)) visit(e.name);
+      return;
+    }
+    if (isSyntheticNode(name)) return;
+    const again = checker
+      .getSymbolAtLocation(name)
+      ?.declarations?.find((d) => !ts.findAncestor(d, ts.isParameter));
+    if (!again) return;
+    onDiagnostic(
+      again,
+      `This \`var\` declares the parameter \`${name.text}\` again, which doesn't work in a ` +
+        `function with a postcondition: its statements run in a function of their own, where ` +
+        `\`${name.text}\` would be another variable, without the parameter's value. Assign to ` +
+        `\`${name.text}\` without \`var\`, or use another name.`,
+      "error"
+    );
+  };
+  fn.parameters.forEach((p) => visit(p.name));
 }
 
 /** The body of the function that `block` is a contract of. */
