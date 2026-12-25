@@ -296,6 +296,7 @@ Of the other values inside a field, `fromJson` checks only what it has to conver
 - a class or interface that extends `Set`, `Map` or `Date`, and a class that extends `Array` with one of them in it; one with a `toJSON` of its own is left alone
 - one of these, or an array with one in it, that has other fields: `Set<string> & { label: string }` (a brand is fine)
 - a tuple of varying length, or index signatures of different types, with one of them in it
+- a type that grows without end, such as `interface Grow<T> { tags: Set<string>; next?: Grow<T[]> }`
 
 ### Show — User-Facing Display
 

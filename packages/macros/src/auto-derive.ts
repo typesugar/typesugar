@@ -3158,7 +3158,9 @@ interface JsonGen {
   /** The functions for the types in it, and the name of each. */
   readonly helpers: Array<{ name: string; fn: string }>;
   readonly helperNames: Map<ts.Type, string>;
-  /** The types whose code is being generated. */
+  /** Makes the code of each function that is called but not yet written. */
+  readonly unwritten: Array<() => void>;
+  /** The containers whose code is being generated, each inside the one before. */
   readonly open: ts.Type[];
   /** Whether a type has a part that needs converting. */
   readonly converts: Map<ts.Type, boolean>;
@@ -3166,7 +3168,10 @@ interface JsonGen {
   depth: number;
 }
 
-/** Types looked through for a Set, Map or Date before giving up (a type that grows without end). */
+/**
+ * Types looked through for a Set, Map or Date, and functions made to convert
+ * them, before giving up: a type that grows without end.
+ */
 const MAX_JSON_TYPES = 1000;
 
 function jsonGen(
@@ -3181,6 +3186,7 @@ function jsonGen(
     root,
     helpers,
     helperNames: new Map(),
+    unwritten: [],
     open: [],
     converts: new Map(),
     depth: 0,
@@ -3236,7 +3242,11 @@ function jsonContainer(ctx: MacroContext, t: ts.Type): JsonContainer | undefined
   }
   // Before `isLibType`, which can't see through every mapped type (`DeepPartial<Map<K, V>>`).
   const source = mappedTypeSource(t);
-  if (source) return jsonContainer(ctx, source);
+  if (source) {
+    const found = jsonContainer(ctx, source);
+    // `Pick<Map<K, V>, "size">` is an object with a `size`, not a Map.
+    return found && t.getProperty(found.kind === "date" ? "getTime" : "forEach") && found;
+  }
   const typeArguments = (): readonly ts.Type[] => checker.getTypeArguments(t as ts.TypeReference);
   if (checker.isArrayType(t)) return { kind: "array", parts: typeArguments(), type: t };
   if (checker.isTupleType(t)) return { kind: "tuple", parts: typeArguments(), type: t };
@@ -3252,13 +3262,18 @@ function jsonContainer(ctx: MacroContext, t: ts.Type): JsonContainer | undefined
     if (!found) continue;
     if (found.kind !== "array" && found.kind !== "tuple") return { ...found, extended: true };
     // `interface Rows extends Array<Row> {}` is an array to `Array.isArray`, unlike a class of one.
+    const extended = found.extended || own.isClass();
+    // The types in `found` have the type parameters of `own` in them, those of `t`'s members don't.
+    if (found.kind === "tuple") {
+      const items = found.parts.map((_, i) => t.getProperty(String(i)));
+      return {
+        ...found,
+        parts: items.flatMap((p) => (p ? checker.getTypeOfSymbol(p) : [])),
+        extended,
+      };
+    }
     const element = checker.getIndexTypeOfType(t, ts.IndexKind.Number);
-    return {
-      kind: "array",
-      parts: element ? [element] : [],
-      type: found.type,
-      extended: found.extended || own.isClass(),
-    };
+    return { ...found, parts: element ? [element] : [], extended };
   }
   return undefined;
 }
@@ -3308,9 +3323,11 @@ function jsonConverts(g: JsonGen, t: ts.Type): boolean {
   const known = g.converts.get(t);
   if (known !== undefined) return known;
   const seen = new Set<ts.Type>();
+  // Breadth first: a type that grows without end can't hide what is beside the part that grows.
   const left = [t];
   let found = false;
-  for (let next = left.pop(); next && !found; next = left.pop()) {
+  for (const next of left) {
+    if (found) break;
     if (seen.has(next) || g.converts.get(next) === false) continue;
     seen.add(next);
     if (seen.size > MAX_JSON_TYPES) {
@@ -3441,17 +3458,17 @@ function jsonPart(
       return g.dir === "write" ? object : jsonChecked(object, within, typeText(g, t));
     });
   }
-  const inline = (value: string, path: JsonPath, type: string): string =>
-    jsonContained(g, t, container, value, path, type);
+  const asFunction = (): string =>
+    jsonCall(g, t, x, at, (within) => jsonContained(g, t, container, "v", within, typeText(g, t)));
   // In a function if it has several parts, or (`type Tree = Map<string, Tree>`) contains itself.
-  if (container.kind === "tuple" || g.helperNames.has(t) || g.open.includes(t)) {
-    return jsonCall(g, t, x, at, (within) => inline("v", within, typeText(g, t)));
+  if (container.kind === "tuple" || g.helperNames.has(t) || g.open.includes(t)) return asFunction();
+  if (g.open.length >= MAX_CLONE_DEPTH) {
+    jsonRefuse(g, t, at, `it is inside more than ${MAX_CLONE_DEPTH} other containers`);
   }
   g.open.push(t);
-  const code = inline(x, at, what);
+  const code = jsonContained(g, t, container, x, at, what);
   g.open.pop();
-  if (!g.helperNames.has(t)) return code;
-  return jsonCall(g, t, x, at, (within) => inline("v", within, typeText(g, t)));
+  return g.helperNames.has(t) ? asFunction() : code;
 }
 
 function typeText(g: JsonGen, t: ts.Type): string {
@@ -3472,36 +3489,29 @@ function jsonCall(
 ): string {
   let name = g.helperNames.get(t);
   if (!name) {
+    if (g.helperNames.size >= MAX_JSON_TYPES) {
+      jsonRefuse(g, t, at, `there are more than ${MAX_JSON_TYPES} other types to convert`);
+    }
     name = jsonHelperName(g, t, at);
     g.helperNames.set(t, name);
-    // A type that is being generated inline becomes a function when that is done.
-    if (!g.open.includes(t)) jsonDefine(g, t, name, at, body);
-  } else if (!g.open.includes(t) && !g.helpers.some((h) => h.name === name)) {
-    jsonDefine(g, t, name, at, body);
+    const helper = { name, fn: "" };
+    g.helpers.push(helper);
+    g.unwritten.push(() => {
+      const code = lambdaBody(body({ shown: at.shown, after: "" }));
+      helper.fn = `(v: any${g.dir === "read" ? ", at: string" : ""}): any => ${code}`;
+    });
   }
   return g.dir === "write" ? `${name}(${x})` : `${name}(${x}, ${pathCode(at)})`;
 }
 
-function jsonDefine(
-  g: JsonGen,
-  t: ts.Type,
-  name: string,
-  at: JsonPath,
-  body: (at: JsonPath) => string
-): void {
-  if (g.open.length >= MAX_CLONE_DEPTH) {
-    jsonRefuse(g, t, at, `it is inside more than ${MAX_CLONE_DEPTH} other types`);
-  }
-  const { depth } = g;
-  // In its place before it is known, so that the functions are in the order of the types.
-  const helper = { name, fn: "" };
-  g.helpers.push(helper);
-  g.open.push(t);
-  g.depth = 0;
-  const code = lambdaBody(body({ shown: at.shown, after: "" }));
-  helper.fn = `(v: any${g.dir === "read" ? ", at: string" : ""}): any => ${code}`;
-  g.depth = depth;
-  g.open.pop();
+/**
+ * Write the functions that the code made so far calls, and those that these
+ * call. One after another, not each inside the code that calls it: types can
+ * lead to each other in chains of any length.
+ */
+function writeJsonHelpers(g: JsonGen): void {
+  for (const write of g.unwritten) write();
+  g.unwritten.length = 0;
 }
 
 /** `writePart`, by the type's name, or else by the field that has it. */
@@ -3871,18 +3881,19 @@ registerBuiltinDerivation("Json", {
       from: string,
       place: (optional: boolean) => JsonPlace
     ): Array<string | undefined> => {
-      const g = types && jsonGen(ctx, dir, types.self, helpers);
-      return meta.fieldNames!.map(
-        (name, i) =>
-          g &&
-          jsonValue(
-            g,
-            types.fieldTypes[i],
-            access(from, name),
-            { shown: name },
-            place(types.optional[i])
-          )
+      if (!types) return meta.fieldNames!.map(() => undefined);
+      const g = jsonGen(ctx, dir, types.self, helpers);
+      const codes = meta.fieldNames!.map((name, i) =>
+        jsonValue(
+          g,
+          types.fieldTypes[i],
+          access(from, name),
+          { shown: name },
+          place(types.optional[i])
+        )
       );
+      writeJsonHelpers(g);
+      return codes;
     };
     const written = convert("write", "a", (optional) => ({ undef: optional ? "also" : undefined }));
     const read = convert("read", "obj", () => ({ undef: "never", checked: true }));
@@ -3935,13 +3946,17 @@ registerBuiltinDerivation("Json", {
       .join(", ");
     const types = mirrorTypes.get(meta);
     const helpers: JsonGen["helpers"] = [];
-    const convert = (dir: JsonGen["dir"], from: string): string | undefined =>
-      types &&
-      jsonValue(jsonGen(ctx, dir, types.self, helpers), types.self, from, { shown: typeName });
+    const convert = (dir: JsonGen["dir"], from: string): string | undefined => {
+      if (!types) return undefined;
+      const g = jsonGen(ctx, dir, types.self, helpers);
+      const code = jsonValue(g, types.self, from, { shown: typeName });
+      writeJsonHelpers(g);
+      return code;
+    };
     const written = convert("write", "a");
     const read = convert("read", "obj");
     return withJsonHelpers(
-      `({ toJson: (a: ${typeName}): unknown => ({ ...${written ?? "a"} }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${read ? "any" : "unknown"}>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return ${read ?? "obj"} as unknown as ${typeName}; } })`,
+      `({ toJson: (a: ${typeName}): unknown => ({ ...${written ?? "a"} }), fromJson: (json: unknown): ${typeName} => { if (typeof json !== "object" || json === null) throw new Error("Expected object"); const obj = json as Record<string, ${read ? "any" : "unknown"}>; if (typeof ${d} !== "string") throw new Error("Missing discriminant"); if (![${validTags}].includes(${d} as string)) throw new Error("Invalid tag"); return ${read ? `(${read})` : "obj"} as unknown as ${typeName}; } })`,
       read !== undefined,
       helpers
     );

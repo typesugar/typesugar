@@ -410,6 +410,67 @@ describe("Json of a type with a Set, Map or Date", () => {
     expect(size(20)).toBeLessThan(size(10) * 2.5);
   });
 
+  it("takes a part of a built-in for the object that it is", () => {
+    const json = derive(`class Store extends Map<string, number> { label = "x" }
+      interface Named extends Array<string> { title: string; by: Set<string> }
+      export interface T {
+        size: Pick<Map<string, number>, "size">;
+        sizes: { [K in keyof Pick<Set<string>, "size">]: string };
+        label: Omit<Store, keyof Map<string, number>>;
+        named: Pick<Named, "title" | "by">;
+        time: Pick<Date, "toJSON">[];
+      }`);
+    const value = {
+      size: { size: 3 },
+      sizes: { size: "big" },
+      label: { label: "y" },
+      named: { title: "t", by: new Set(["a"]) },
+      time: [],
+    };
+    expect(json.instance.toJson(value)).toEqual({ ...value, named: { title: "t", by: ["a"] } });
+    expect(sent(json, value)).toEqual(value);
+  });
+
+  it("keeps the positions of a tuple that an interface extends", () => {
+    const json = derive(`type Pair<A> = [string, A];
+      interface Named<A> extends Pair<A> {}
+      export interface T { at: Named<Date>; tags: Named<Set<string>> }`);
+    const value = {
+      at: ["2026", new Date("2026-12-25T00:00:00.000Z")],
+      tags: ["a", new Set(["b"])],
+    };
+    expect(sent(json, value)).toEqual(value);
+  });
+
+  it("converts types that lead to each other in a chain of any length", () => {
+    const count = 60;
+    const types = Array.from({ length: count }, (_, i) => {
+      const links = [i + 1 < count ? `next?: M${i + 1};` : "", i > 0 ? `prev?: M${i - 1};` : ""];
+      return `interface M${i} { id: number; at: Date; ${links.join(" ")} }`;
+    });
+    const json = derive(`${types.join("\n")}\nexport interface T { m: M0 }`);
+    const at = new Date("2026-12-25T00:00:00.000Z");
+    const chain = Array.from({ length: count }).reduceRight<object>(
+      (next, _, id) => ({ id, at, ...(id + 1 < count && { next }) }),
+      {}
+    );
+    expect(sent(json, { m: chain })).toEqual({ m: chain });
+  });
+
+  it("refuses a type that grows without end, wherever in it the Set is", () => {
+    const refused = (source: string): string => derive(source).refused;
+    const more = "there are more than 1000 other types to convert";
+    expect(
+      refused(`interface G<A> { tags: Set<string>; next?: G<A[]> }\nexport interface T { g: G<1> }`)
+    ).toContain(more);
+    expect(
+      refused(`interface G<A> { next?: G<A[]>; tags: Set<string> }\nexport interface T { g: G<1> }`)
+    ).toContain(more);
+    expect(refused(`type G<A> = Map<string, G<A[]>>;\nexport interface T { g: G<1> }`)).toContain(
+      "it is inside more than 32 other containers"
+    );
+  });
+
   it("refuses a type whose JSON doesn't say what to read back", () => {
     const why = (type: string): string => {
       const { code, refused } = derive(`
@@ -433,6 +494,14 @@ describe("Json of a type with a Set, Map or Date", () => {
       "index signatures that have different types"
     );
     expect(why("Set<string> | string[]")).toContain("/** @impl Json<T> */");
+  });
+
+  it("type-checks a derived union without strictNullChecks", () => {
+    const json = derive(`export type T = { t: "x"; at: Date } | { t: "y"; n: number };`, "Json", {
+      strictNullChecks: false,
+    });
+    const value = { t: "x", at: new Date("2026-12-25T00:00:00.000Z") };
+    expect(sent(json, value)).toEqual(value);
   });
 
   it("accepts null without strictNullChecks where a type can't say it", () => {
