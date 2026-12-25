@@ -1,6 +1,6 @@
 # PEP-075: One Cache, and One Record of What a Result Depends On
 
-**Status:** Accepted. Dean decided the four [questions](#decisions) on 26 December 2026. Waves 1 and 2 are built (#321, #PRNUM)
+**Status:** Accepted. Dean decided the four [questions](#decisions) on 26 December 2026. Waves 1 and 2 are built (#321, #323)
 **Date:** 2026-12-25
 **Author:** Claude (with Dean Povey)
 **Related:** [PEP-072](PEP-072-macros-on-typescript-7.md) (TypeScript 7.1's checker), [PEP-074](PEP-074-copying-generic-functions.md) (specialized copies), [PEP-055](PEP-055-macro-package-discovery.md) (macro packages)
