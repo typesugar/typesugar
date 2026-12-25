@@ -1536,6 +1536,7 @@ export const awaited = async (u?: User) => (await u)?.label().length + 1;
 export const found = (us: User[]) => us.find((u) => u.name)?.label().length + 1;
 export const further = (u?: User) => u?.chief()?.label().length + 1;
 export const tagged = (u?: User) => u?.tag("a", "b");
+export const written = (us: User[]) => us.find((u) => u.name)?.tag("a", "b");
 `,
     });
     dirs.push(dir);
@@ -1546,6 +1547,7 @@ export const tagged = (u?: User) => u?.tag("a", "b");
       ["12", "38", "TS2532"],
       ["13", "38", "TS2532"],
       ["14", "40", "TS2769"],
+      ["15", "64", "TS2769"],
     ]);
   });
 });

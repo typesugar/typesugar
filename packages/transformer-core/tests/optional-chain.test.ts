@@ -583,10 +583,6 @@ ${both(body)}`;
       `export const f = (find: () => User | undefined, u?: User) => (u?.boss ?? find())?.label(u.name);`,
     ],
     [
-      "a wrong assignment in a condition",
-      `export const f = (u?: User, v?: User) => { let w: User; return (v || (w = u))?.label(); };`,
-    ],
-    [
       "a wrong assignment in a condition that narrows nothing",
       `export const f = (find: () => User | undefined, u?: User) => { let w: User; return (((w = u) && u) || find())?.label(); };`,
     ],
@@ -606,9 +602,16 @@ ${both(body)}`;
     const expected = errorsOf(programOf({ [MAIN]: METHODS + body }, { ...base, ...more }), MAIN);
     expect(expected).toHaveLength(1);
     const { strictErrors } = expand({ [MAIN]: EXTENSIONS + body }, more);
-    // The checked text can have what is assigned twice. At one place, so it is printed once.
-    const codes = new Set(strictErrors.map((e) => e.replace(/ .*/, "")));
-    expect([...codes]).toEqual([expected[0].replace(/ .*/, "")]);
+    expect(strictErrors.map((e) => e.replace(/ .*/, ""))).toEqual([expected[0].replace(/ .*/, "")]);
+  });
+
+  it("an error: a wrong assignment in a condition", () => {
+    const body = `export const f = (u?: User, v?: User) => { let w: User; return (v || (w = u))?.label(); };`;
+    const [expected] = errorsOf(programOf({ [MAIN]: METHODS + body }, base), MAIN);
+    const { strictErrors } = expand({ [MAIN]: EXTENSIONS + body });
+    // The checked text has the condition twice. The two errors are at one place, so one is printed.
+    expect(strictErrors).toHaveLength(2);
+    expect(new Set(strictErrors)).toEqual(new Set([expected]));
   });
 
   it("an error: a member that only one side of a ??= has", () => {
