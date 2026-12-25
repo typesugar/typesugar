@@ -138,6 +138,82 @@ const cases = {
       ),
     () => ({ TYPESUGAR_CFG_PROBE: "1" }),
   ],
+  "a setting in the config file, read by config.when()": [
+    (d) => {
+      project(
+        d,
+        `import "typesugar/required";\nimport { config } from "typesugar";\nconsole.log(config.when("features.x", "on", "off"));\n`
+      );
+      write(`${d}/.typesugarrc.json`, { features: { x: false } });
+    },
+    (d) => write(`${d}/.typesugarrc.json`, { features: { x: true } }),
+  ],
+  "a TYPESUGAR_* variable, read by config.when()": [
+    (d) =>
+      project(
+        d,
+        `import "typesugar/required";\nimport { config } from "typesugar";\nconsole.log(config.when("features.x", "on", "off"));\n`
+      ),
+    () => ({ TYPESUGAR_FEATURES__X: "1" }),
+  ],
+  "an installed package's types, patched at the same version": [
+    (d) => {
+      project(d, eq(`import type { Base } from "dep";\n`));
+      pkg(`${d}/node_modules/dep`, "dep", "export interface Base { a: number }");
+    },
+    (d) => write(`${d}/node_modules/dep/index.d.ts`, `export ${deep}`),
+  ],
+  "a dependency of a macro package, with a new version": [
+    (d) => {
+      project(
+        d,
+        `import "typesugar/required";\nimport { answer } from "sib-macros";\nconsole.log(answer());\n`
+      );
+      const m = `${d}/node_modules/sib-macros`;
+      pkg(
+        m,
+        "sib-macros",
+        "export declare function answer(): number;",
+        "export const answer = () => 0;",
+        { typesugar: { macros: "./macros" } }
+      );
+      write(`${m}/macros.cjs`, macro("require('answer-dep')"));
+      write(`${m}/node_modules/answer-dep/package.json`, {
+        name: "answer-dep",
+        version: "1.0.0",
+        main: "./index.js",
+      });
+      write(`${m}/node_modules/answer-dep/index.js`, "module.exports = 1;");
+      fs.symlinkSync(
+        fs.realpathSync(`${repo}/node_modules/typescript`),
+        `${m}/node_modules/typescript`
+      );
+      write(`${d}/.typesugarrc.json`, { security: { allowedMacroPackages: ["sib-macros"] } });
+    },
+    (d) => {
+      const m = `${d}/node_modules/sib-macros/node_modules/answer-dep`;
+      write(`${m}/package.json`, { name: "answer-dep", version: "1.0.1", main: "./index.js" });
+      write(`${m}/index.js`, "module.exports = 2;");
+    },
+  ],
+  "a new file in the project that adds to a global type": [
+    (d) => {
+      project(
+        d,
+        `import "typesugar/required";\nimport { derived, type Eq } from "typesugar";\nconst e = derived<Eq<Glob>>();\nconst p = (b: number) => ({ a: 1, b } as unknown as Glob);\nconsole.log(e.equals(p(1), p(2)));\n`
+      );
+      write(`${d}/src/glob.d.ts`, "interface Glob { a: number }");
+    },
+    (d) => write(`${d}/src/more.d.ts`, "interface Glob { b: number }"),
+  ],
+  "a file that comptime looked for, now there": [
+    (d) =>
+      project(
+        d,
+        `import "typesugar/required";\nimport { comptime } from "typesugar";\ndeclare const fs: any;\nconst v = comptime({ fs: "read" }, () => fs.existsSync("./late.txt"));\nconsole.log(v);\n`
+      ),
+    (d) => write(`${d}/src/late.txt`, "x"),
+  ],
 };
 const run = (d, cache, env) => {
   const r = spawnSync(

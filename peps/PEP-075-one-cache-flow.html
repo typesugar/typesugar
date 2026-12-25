@@ -227,7 +227,6 @@
       <div class="legend">
         <span style="background: var(--today)">Today, unchanged</span
         ><span style="background: var(--w3)">Changed in Wave 2</span
-        ><span style="background: var(--w4)">Changed in Wave 3</span
         ><span style="background: var(--w5)">Removed in Wave 1</span>
       </div>
     </header>
@@ -270,7 +269,7 @@
           wave: "Input",
           today:
             "<code>typesugar run --cache</code> and the bundler plugins' <code>diskCache</code> look on disk. <code>check</code>, <code>build</code> and <code>watch</code> don't.",
-          prop: "The same. <code>run</code> looks without being asked in Wave 4.",
+          prop: "The same. <code>run</code> looks without being asked in Wave 3.",
           inputs: "A path and its text.",
           outputs: "A lookup.",
           decisions: "D3: <code>run</code> uses the cache by default. D4: the others never do.",
@@ -305,14 +304,14 @@
           tag: "files, imports, packages, macros, settings",
           wave: "Changed in Wave 2 (M)",
           today:
-            "Files, imports and directly imported packages are compared. Four kinds of change are missed: a package's own dependency, a linked package's macro, a variable read by <code>comptime</code>, and a <code>cfg()</code> variable.",
+            "Files, imports and directly imported packages are compared. Ten of fourteen kinds of change are missed, among them a package's own dependency, a linked package's macro, and every variable or setting that a macro reads.",
           prop: "Everything that the expansion read is compared, by one function for all hosts.",
           inputs: "The record beside the result.",
           outputs: "Yes, or expand again.",
           decisions:
             "D2: the time isn't recorded. <code>comptime(new Date())</code> keeps the time of the expansion.",
           checks:
-            "Eight changes, each followed by a run with the cache and one without: the same output.",
+            "Fourteen changes, each followed by a run with the cache and one without: the same output.",
         },
         {
           id: "result",
@@ -357,17 +356,17 @@
           y: 370,
           w: 240,
           h: 54,
-          fill: "--w4",
+          fill: "--today",
           title: "Answers in memory",
           tag: "for one program, by declaration",
-          wave: "Changed in Wave 3 (M)",
+          wave: "Unchanged",
           today:
-            "About 155 <code>WeakMap</code>s in several forms. 26 of them saved 1 ms or more in one of seven packages.",
-          prop: "One form. Records stay. A cache that saves nothing goes. With TypeScript 7.1, answers live as long as its snapshot.",
+            "About 135 <code>WeakMap</code>s. 39 places saved 1 ms or more in the programs measured.",
+          prop: "The same. A new cache says in its pull request what it saves. With TypeScript 7.1, answers live as long as its snapshot.",
           inputs: "A question about a declaration.",
           outputs: "The answer, until the program is replaced.",
           decisions: "None.",
-          checks: "The time of each package before and after.",
+          checks: "None.",
         },
         {
           id: "gone",
@@ -384,7 +383,7 @@
           prop: "Gone, with <code>cacheable</code> and <code>cacheDir</code>.",
           inputs: "None.",
           outputs: "None.",
-          decisions: "D1: removed from the API without a deprecation.",
+          decisions: "D1: removed from the API. <code>typesugar fix</code> deletes the lines.",
           checks: "Every test and example gives the same output.",
         },
       ];

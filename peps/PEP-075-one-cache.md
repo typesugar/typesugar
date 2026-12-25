@@ -9,12 +9,12 @@
 
 ## Summary
 
-typesugar keeps two kinds of results: on disk between runs, and in memory during one. This PEP proposes to
+typesugar keeps results on disk between runs, and in memory during one. This PEP proposes to
 
 1. **remove three caches that nothing uses**;
-2. **keep one cache on disk**, the expanded file. It makes `typesugar run` on an example take 0.6 s instead of 5.0 s;
-3. **fix the four cases where it gives an old result**, by recording everything an expansion reads in one place;
-4. **keep a cache in memory only if it was measured to help**, all in one form.
+2. **keep one cache on disk**, of expanded files. It makes `typesugar run` on an example take 0.6 s instead of 5.0 s;
+3. **fix the ten kinds of change after which it gives an old result**, by recording everything an expansion reads in one place;
+4. **leave the caches in memory as they are**, with one rule for new ones.
 
 ## The disk cache can be wrong
 
@@ -27,9 +27,15 @@ A project ran with `typesugar run --cache`, one thing changed, and it ran again.
 | A linked sibling package's `.d.ts`, same version                | Yes     |
 | A file that `comptime` reads                                    | Yes     |
 | A package that only another package imports, with a new version | **No**  |
+| An installed package's types, patched at the same version       | **No**  |
 | The macro of a linked sibling package                           | **No**  |
+| A dependency of a macro package, with a new version             | **No**  |
+| A new file in the project that adds to a global type            | **No**  |
+| A file that `comptime` looked for and didn't find, now there    | **No**  |
 | An environment variable that `comptime` reads                   | **No**  |
 | A `TYPESUGAR_CFG_*` variable that `cfg()` reads                 | **No**  |
+| A setting in the config file that `config.when()` reads         | **No**  |
+| A `TYPESUGAR_*` variable that `config.when()` reads             | **No**  |
 
 For example, this prints `staging` after the variable has changed to `production`:
 
@@ -38,7 +44,7 @@ const target = comptime({ env: "read" }, () => process.env.TARGET);
 console.log(target);
 ```
 
-The cache is off by default, so only projects that turned it on are affected.
+The cache is off by default, so only projects that turned it on are affected. The [reference](../docs/reference/config.md) tells users to delete it after an edit to the config file; it says nothing about the others.
 
 ## It is worth having
 
@@ -68,18 +74,19 @@ With the type check that follows expansion (`strict`), an unchanged `fp` takes 1
 
 ### In memory
 
-| Cache                                                                       | Holds                                                 | Out of date when                                          | Measured                                                                               | Verdict                                                            |
-| --------------------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| Files (`TransformCache`)                                                    | The same as on disk, for the editor and dev servers   | The same test as on disk                                  | Not separately                                                                         | **Keep**, sharing the disk cache's test                            |
-| Its layer of preprocessed text                                              | Text after the higher-kinded types are rewritten      |                                                           | No callers. `virtual-host.ts` has the one in use                                       | **Remove**                                                         |
-| `watch`: the last output and reads of each file                             | Diagnostics, and what each file read in others        | A file it read changed                                    | Not separately                                                                         | **Keep.** Its record of reads is the start of the one below        |
-| Indexes for a program: opaque types, typeclasses, bound names, constructors | What a scan of all files found                        | The program is replaced                                   | The first two take 2 to 13 ms to build and are asked 363 to 26,237 times for a package | **Keep**                                                           |
-| About 22 more, for a program, a file or a declaration                       | Answers derived from a declaration                    | The program is replaced                                   | 1 to 1,000 ms for a package, except one that saves about 6 s on `fp`                   | **Keep**                                                           |
-| About 130 other `WeakMap`s                                                  | Mixed: caches, and records such as "already reported" | The program or node is gone                               | Under 1 ms in each of the seven packages measured                                      | **Go through them**: a record stays, a cache that never helps goes |
-| Macro packages, `package.json` files, hashes of files                       | What was read, by path                                | Some never in a process. Hashes: the file's time and size | Not measured                                                                           | **Keep**, with the path resolved                                   |
-| TypeScript 7.1's answers ([PEP-072](PEP-072-macros-on-typescript-7.md))     | Each answer of the 7.1 checker, for one snapshot      | Every edit makes a new snapshot                           | Without it the layer uses 2.35 times the CPU of PEP-071 Wave 2; with it, 1.33          | **Keep**                                                           |
+| Cache                                                                   | Holds                                                 | Out of date when                                          | Measured                                                                      | Verdict                                                     |
+| ----------------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------- |
+| Files (`TransformCache`)                                                | The same as on disk, for the bundler plugins          | The same test as on disk                                  | Not separately                                                                | **Keep**, sharing the disk cache's test                     |
+| Its layer of preprocessed text                                          | Text after the higher-kinded types are rewritten      |                                                           | No callers. `virtual-host.ts` has the one in use                              | **Remove**                                                  |
+| Files, in the editor plugin and in the playground                       | Each has its own, by file                             | The version of the file or of one it depends on           | Not measured                                                                  | **Keep.** An editor asks about versions, not hashes         |
+| `watch`: the last output and reads of each file                         | Diagnostics, and what each file read in others        | What it read there says something else                    | Not separately                                                                | **Keep.** Its record of reads is the start of the one below |
+| Two indexes of a program: opaque types and typeclasses                  | What a scan of all files found                        | The program is replaced                                   | They take 2 to 60 ms to build and are asked 363 to 26,237 times               | **Keep**                                                    |
+| About 35 more `WeakMap`s, for a program, a file or a declaration        | Answers derived from a declaration                    | The program is replaced                                   | 1 ms to 6 s each, in seven packages and 77 example files                      | **Keep**                                                    |
+| The other `WeakMap`s, of about 135 in the source                        | Mixed: caches, and records such as "already reported" | The program or node is gone                               | Under 1 ms each in those programs, which may not use them much                | **Keep**                                                    |
+| Macro packages, `package.json` files, hashes of files                   | What was read, by path                                | Some never in a process. Hashes: the file's time and size | Not measured                                                                  | **Keep**                                                    |
+| TypeScript 7.1's answers ([PEP-072](PEP-072-macros-on-typescript-7.md)) | Each answer of the 7.1 checker, for one snapshot      | Every edit makes a new snapshot                           | Without it the layer uses 2.35 times the CPU of PEP-071 Wave 2; with it, 1.33 | **Keep**                                                    |
 
-The time a `WeakMap` saves is its hits times the mean cost of a miss, so large numbers are extrapolations, not measured times.
+The time a `WeakMap` saves is its hits times the mean cost of a miss, so these figures are extrapolations, not measured times.
 
 [docs/PERFORMANCE.md](../docs/PERFORMANCE.md) describes four layers. The first and the fourth are the ones that nothing uses.
 
@@ -93,48 +100,50 @@ A specialized copy ([PEP-074](PEP-074-copying-generic-functions.md)) and a built
 
 ### 2. One record of what an expansion read
 
-Today there are three: files that macros read (`file-dependencies.ts`), facts read in other files (`cross-file-facts.ts`), and the imports that the pipeline follows. Each host combines them in its own way. They become one record, with these kinds:
+Today there are three: files that macros read (`file-dependencies.ts`), facts read in other files (`cross-file-facts.ts`), and the imports that the pipeline follows. They become one record. The entries in bold fix the ten cases.
 
-| Kind                          | Recorded when                                        | Compared by                                                                           |
-| ----------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| File                          | An import leads to it, or a macro reads it           | Its hash                                                                              |
-| Import                        | It is followed                                       | Where it leads now                                                                    |
-| Installed package             | **The program loaded any file of it**                | The name and version in its `package.json`                                            |
-| Macro module                  | **A macro of it ran**                                | The package's version if installed. The hash of its files if linked or in the project |
-| Environment variable, setting | **`comptime`, `cfg()` or `config.when` asks for it** | Its value's hash, so that no secret is written to disk by the record                  |
+| Kind                                        | Recorded when                                                                    | Still holds if                                                                                                                                                 |
+| ------------------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| File                                        | An import leads to it, a macro reads it, or it declares something for every file | Its hash is the same                                                                                                                                           |
+| Import                                      | It is followed                                                                   | It leads to the same file                                                                                                                                      |
+| **Looking for a file, or listing a folder** | `comptime` does so                                                               | The answer is the same                                                                                                                                         |
+| **The project's list of files**             | Always                                                                           | It is the same, or the new files declare nothing for every file                                                                                                |
+| **Installed packages**                      | Always                                                                           | The package manager's own list of what is installed is the same (`node_modules/.pnpm/lock.yaml`, `node_modules/.package-lock.json`). Without one, the lockfile |
+| **A linked or project macro package**       | A macro of it ran                                                                | The hashes of the files it loaded are the same                                                                                                                 |
+| **Environment variable or setting**         | `comptime`, `cfg()` or `config.when()` asks for it                               | Its value has the same hash                                                                                                                                    |
 
-The three kinds in bold fix the four cases. Every host, `watch` and the bundler plugins included, asks one function whether a record still holds.
+- **One list covers all installed packages**: those that only packages import, patches made with `pnpm patch`, and a macro package's dependencies. The price is that installing anything empties the cache once.
+- **`watch` keeps its finer test.** It has the program, so it compares what a file declares instead of its hash, and an edit inside a function doesn't reach the files that import it.
+- **The key** then has only what applies to every file: typesugar's version, the format's version, the compiler options and the checker. The settings listed one by one in the key today become recorded reads, so a new setting can't be forgotten.
+- **Diagnostics** are stored with their severity, as today. A release that changes a severity also changes the version, so an old one isn't shown.
 
-**The key** then has only what applies to every file: typesugar's version, the format's version, the compiler options and the checker. The settings that are listed one by one in the key today become recorded reads, so a new setting can't be forgotten there.
+Two gaps remain, and the guide will name them: a file in `node_modules` edited by hand, and a macro that reads the world some other way than through `ctx` or `comptime`, for example with its own `fs` import. For both, delete the cache. Work on typesugar itself doesn't change its version either; use `--no-cache` there.
 
-An error or warning is stored with its severity, as today. A release that changes a severity also changes the version, so the old one isn't shown.
+### 3. In memory: a rule for new caches only
 
-**A macro that reads the world some other way** isn't covered, for example with its own `fs` import. The macro guide says to read through `ctx` or `comptime`.
+A new cache is a `WeakMap` from the program, then from a declaration's symbol or node (CLAUDE.md's rule already), and its pull request says what it saves on a program that uses it. The script here measures that.
 
-### 3. In memory: for one program, by declaration
-
-Every cache has the same form: a `WeakMap` from the program, then from a declaration's symbol or node. That is CLAUDE.md's rule already. One helper makes them, and a test counts hits in the same way as the script here. A new cache says in its pull request what it saves.
+Converting the ones there are to one form would touch about 70 files and make nothing faster.
 
 ### 4. TypeScript 7.1
 
-A 7.1 snapshot takes the place of the program: its answers live as long as it does. An edit starts with none, and PEP-072 found that this makes some edits slower than they are on TypeScript 6. Carrying answers over is PEP-072's Wave 4, and the record above doesn't make it safe: an answer can depend on files that no expansion names.
+A 7.1 snapshot takes the place of the program: its answers live as long as it does. An edit starts with none, and PEP-072 found that this makes some edits slower than they are on TypeScript 6. Carrying answers over is PEP-072's Wave 4. The record above doesn't make that safe, because an answer can depend on files that no expansion names.
 
 ## Plan
 
-| Wave                           | Size | Work                                                                                                                                                                                                                                                                                                       | Stop if                                                                                                                        |
-| ------------------------------ | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| **1. Remove**                  | S    | The macro cache with `cacheable`, `cacheDir`, `ctx.expansionCache` and its exports; the derive cache's disk level; the unused layer and helpers. The docs that describe them. CLAUDE.md's entry for `transformer.ts`, and half of the one for `auto-derive.ts`, which allow code to be parsed from strings | A package on npm sets `cacheable: true` and measures a gain                                                                    |
-| **2. The record**              | M    | The three new kinds, and one record for all hosts. The eight cases above as tests                                                                                                                                                                                                                          | Checking the record makes an unchanged `fp` take more than twice its 149 ms. Then installed packages go by the lockfile's hash |
-| **3. The caches in memory**    | M    | The helper, and the 130 or so that saved nothing. Measured before and after                                                                                                                                                                                                                                | A package gets slower by more than the noise. Then that cache stays                                                            |
-| **4. `run` caches by default** | S    | After a release with Wave 2, if [D3](#decisions) is yes                                                                                                                                                                                                                                                    | Anyone reports an old result from Wave 2's cache                                                                               |
+| Wave                           | Size | Work                                                                                                                                                                                                                                                                                                       | Stop if                                                                     |
+| ------------------------------ | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| **1. Remove**                  | S    | The macro cache with `cacheable`, `cacheDir`, `ctx.expansionCache` and its exports; the derive cache's disk level; the unused layer and helpers. The docs that describe them. CLAUDE.md's entry for `transformer.ts`, and part of the one for `auto-derive.ts`, which allow code to be parsed from strings | A package on npm sets `cacheable: true` and measures a gain                 |
+| **2. The record**              | M    | The new kinds, and one function that checks a record. The fourteen cases above as tests                                                                                                                                                                                                                    | Checking the record makes an unchanged `fp` take more than twice its 149 ms |
+| **3. `run` caches by default** | S    | In the release after Wave 2's, if [D3](#decisions) is yes                                                                                                                                                                                                                                                  | Anyone reports an old result from Wave 2's cache                            |
 
 Wave 2 fixes wrong output, and is worth doing even if the rest isn't.
 
 ## Decisions
 
-| Question                                                                       | Recommendation             | Example                                                                                                                                                       |
-| ------------------------------------------------------------------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **D1.** Remove `cacheable`, `cacheDir` and `MacroExpansionCache` from the API? | Yes, with no deprecation   | `defineExpressionMacro({ name: "sql", cacheable: true, … })` becomes a type error. Delete the line: the file's cache covers it                                |
-| **D2.** What does a cached file do with the time?                              | Keep the time of expansion | `const BUILT = comptime(new Date().toISOString())` stays the same until the file or something it read changes. The other choice is never to cache such a file |
-| **D3.** Does `typesugar run` use the cache without being asked, after Wave 2?  | Yes, one release later     | `typesugar run script.ts` a second time: 0.6 s instead of 5.0 s, and a `.typesugar-cache` folder. `--no-cache` turns it off. The bundler plugins stay opt-in  |
-| **D4.** Do `check`, `build` and `watch` stay without a disk cache?             | Yes                        | `typesugar check` twice in a row does the same work twice. Most of it is TypeScript's own, which this cache can't save                                        |
+| Question                                                                                           | Recommendation                         | Example                                                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **D1.** Remove `cacheable`, `cacheDir` and `MacroExpansionCache` from the API?                     | Yes. `typesugar fix` deletes the lines | `defineExpressionMacro({ name: "sql", cacheable: false, … })` becomes a type error. `false` is the likelier one to meet: it is in more than 30 of our own macros, which authors copy. It never changed anything            |
+| **D2.** What does a cached file do with the time?                                                  | Keep the time of expansion             | `const BUILT = comptime(new Date().toISOString())` stays the same until the file or something it read changes. The other choice is never to cache such a file                                                              |
+| **D3.** Does `typesugar run` use the cache without being asked, once Wave 2 has been in a release? | Yes                                    | `typesugar run script.ts` a second time: 0.6 s instead of 5.0 s. `--no-cache` turns it off. The expanded files, with any value that `comptime` read into them, stay in `.typesugar-cache`. The bundler plugins stay opt-in |
+| **D4.** Do `check`, `build` and `watch` stay without a disk cache?                                 | Yes                                    | `typesugar check` twice in a row does the same work twice. Most of it is TypeScript's own, which this cache can't save                                                                                                     |

@@ -228,14 +228,15 @@
         <span style="background: var(--today)">Today, unchanged</span
         ><span style="background: var(--w3)">Changed in Wave 1</span
         ><span style="background: var(--w2)">Changed in Wave 2</span
+        ><span style="background: var(--w4)">New in Wave 3</span
         ><span style="background: var(--w5)">The instance is passed</span>
       </div>
     </header>
     <main>
       <svg
-        viewBox="0 0 870 660"
+        viewBox="0 0 870 700"
         role="img"
-        aria-label="Flow from a call that passes an instance, through four questions, to a shared copy in the module or to the call as written"
+        aria-label="Flow from a call that passes an instance, through three questions, to a copy that has the instance written in or names it, in the module, or to the call as written"
       >
         <defs>
           <marker
@@ -260,9 +261,9 @@
       const N = [
         {
           id: "call",
-          x: 250,
+          x: 190,
           y: 20,
-          w: 300,
+          w: 320,
           h: 54,
           fill: "--today",
           title: "A call passes an instance",
@@ -277,46 +278,27 @@
         },
         {
           id: "fn",
-          x: 250,
+          x: 190,
           y: 120,
-          w: 300,
-          h: 54,
-          fill: "--today",
-          title: "Is the function in this file?",
-          tag: "an imported one is not copied",
-          wave: "Unchanged",
-          today: "A function from another file isn't copied.",
-          prop: "The same. The copy would need the other file's private names, and bundlers transform one file at a time. Three calls in this repository would gain.",
-          inputs: "The function's declaration.",
-          outputs: "Its body.",
-          decisions: "D3: functions from another file of the project aren't copied.",
-          checks: "<code>expand</code> and the editor say why (TS9602).",
-        },
-        {
-          id: "pkg",
-          x: 250,
-          y: 220,
-          w: 300,
+          w: 320,
           h: 54,
           fill: "--w3",
-          title: "Is the instance from the project?",
-          tag: "not reached by a package name",
+          title: "Is the function in this file, and fixed?",
+          tag: "not imported, and never replaced",
           wave: "Changed in Wave 1 (M)",
           today:
-            "An instance in a <code>.d.ts</code> isn't copied. One from a package that ships <code>.ts</code> is.",
-          prop: "An instance reached by a package name isn't copied, whatever its extension. <code>isSourceFileFromExternalLibrary</code> answers it.",
-          inputs: "How the import resolves.",
-          outputs: "Yes, or the call as written.",
-          decisions:
-            "D1: the package's name is the line. D4: a copy that only names a package's instance isn't built now.",
-          checks:
-            "A linked <code>.ts</code> package, an installed one, a <code>.d.ts</code> and <code>paths</code>.",
+            "A function from another file isn't copied. A <code>let</code> is, even if it is replaced later, and then the call runs the old function.",
+          prop: "A function that is replaced isn't copied. One from another file still isn't: the copy would need that file's private names, and bundlers transform one file at a time.",
+          inputs: "The function's declaration.",
+          outputs: "Its body.",
+          decisions: "D4: functions from another file of the project aren't copied.",
+          checks: "A <code>let</code> that is assigned to between two calls.",
         },
         {
           id: "body",
-          x: 250,
-          y: 320,
-          w: 300,
+          x: 190,
+          y: 220,
+          w: 320,
           h: 54,
           fill: "--w2",
           title: "Can the body be copied?",
@@ -325,33 +307,70 @@
           today: "No, if it has a loop, <code>try</code>, <code>throw</code> or <code>let</code>.",
           prop: "Those are copied. Generators and functions that use <code>this</code> aren't.",
           inputs: "The function's body.",
-          outputs: "A body with the instance's methods written in.",
+          outputs: "A body without its instance parameter.",
           decisions: "D2: loops and other statements are copied.",
           checks: "Each kind of statement, run with and without copies: the same output.",
         },
         {
           id: "types",
-          x: 250,
-          y: 420,
-          w: 300,
+          x: 190,
+          y: 320,
+          w: 320,
           h: 54,
           fill: "--w3",
-          title: "Can its types and names be written there?",
+          title: "Can the module name what it needs?",
           tag: "A[] becomes number[]",
           wave: "Changed in Wave 1 (M)",
           today:
             "<code>const kept: A[]</code> is copied as it is, and the check of the expanded code reports TS2304.",
-          prop: "<code>const kept: number[]</code>. If a type or a name can't be written in the module, there is no copy.",
+          prop: "<code>const kept: number[]</code>. If the function, the instance or a type is declared inside a function, there is no copy.",
           inputs: "The types of the call.",
-          outputs: "A body that type-checks.",
+          outputs: "A body that type-checks at the top of the module.",
           decisions: "None.",
           checks: "<code>check --check=expanded</code> on every example.",
         },
         {
-          id: "copy",
-          x: 250,
-          y: 520,
+          id: "own",
+          x: 30,
+          y: 440,
           w: 300,
+          h: 60,
+          fill: "--w3",
+          title: "The project's instance: written in",
+          tag: "xs.some((y) => y === x)",
+          wave: "Changed in Wave 1 (M)",
+          today:
+            "The methods are written in if the compiler sees the instance's source, also when that is another package's.",
+          prop: "Only if the instance's file is under the same <code>package.json</code> as the call.",
+          inputs: "The bodies of the instance's methods.",
+          outputs: "A body without calls to the instance.",
+          decisions: "D1: a package's code stays in the package.",
+          checks:
+            "A linked <code>.ts</code> package, an installed one, a <code>.d.ts</code> and <code>paths</code>.",
+        },
+        {
+          id: "pkg",
+          x: 370,
+          y: 440,
+          w: 300,
+          h: 60,
+          fill: "--w4",
+          title: "A package's instance: named",
+          tag: "xs.some((y) => eqNumber.equals(y, x))",
+          wave: "New in Wave 3 (M)",
+          today: "No copy if the instance is in a <code>.d.ts</code>.",
+          prop: "A copy of your function that calls the imported instance. A new version, a patch or a mock of the package works as before.",
+          inputs: "The name that the file imports.",
+          outputs: "A body that calls the instance by name.",
+          decisions: "D3: such copies are made.",
+          checks:
+            "<code>find</code> with std's <code>eqNumber</code> and <code>eqString</code> is at least twice as fast.",
+        },
+        {
+          id: "copy",
+          x: 190,
+          y: 580,
+          w: 320,
           h: 54,
           fill: "--w3",
           title: "One copy in the module",
@@ -359,37 +378,40 @@
           wave: "Changed in Wave 1 (M)",
           today:
             "For a call inside a function, the copy is created each time that function runs: 5.8 ns, against 2.1 ns with the instance passed.",
-          prop: "One copy beside the function, used by every call in the file with the same instance: 2.0 ns.",
-          inputs: "The function, and the instances passed.",
+          prop: "One copy after the imports, used by every call in the file with the same instance and types: 2.0 ns.",
+          inputs: "The function, the instances passed and the types.",
           outputs:
             "A <code>const</code> that bundlers can drop if it isn't used. It is part of the file's output, so caches need nothing new (PEP-075).",
           decisions: "None.",
-          checks: "Two calls in two functions give one copy.",
+          checks:
+            "Two calls in two functions give one copy. A call above the function's declaration works.",
         },
         {
           id: "pass",
-          x: 640,
-          y: 270,
-          w: 210,
+          x: 680,
+          y: 220,
+          w: 170,
           h: 60,
           fill: "--w5",
           title: "The call as written",
           tag: "contains(ids, 7, eqId)",
           wave: "No copy",
-          today: "The instance is passed. TS9602 says why.",
-          prop: "The same, and always correct. Hot, it is as fast as a copy when the function is used with one type. With two, copies were 1.0 to 1.3 times faster at the median, and 4 to 6 times for <code>lift2</code>.",
+          today: "The instance is passed. TS9602 usually says why.",
+          prop: "The same, and always correct. It is as fast as a copy when the function is used with one type. With <code>number</code> and another type, a copy of a loop was 5 to 7 times as fast.",
           inputs: "A call for which a question was answered with no.",
           outputs: "The user's own code.",
-          decisions: "For a hot path with a package's instance, declare your own.",
+          decisions: "None.",
           checks: "The output is the call, unchanged.",
         },
       ];
       const E = [
         ["call", "fn"],
-        ["fn", "pkg", "yes"],
-        ["pkg", "body", "yes"],
+        ["fn", "body", "yes"],
         ["body", "types", "yes"],
-        ["types", "copy", "yes"],
+        ["types", "own", "yes"],
+        ["types", "pkg", "yes"],
+        ["own", "copy"],
+        ["pkg", "copy"],
       ];
       const byId = Object.fromEntries(N.map((n) => [n.id, n]));
       const ns = "http://www.w3.org/2000/svg";
@@ -428,14 +450,12 @@
       const side = (d, dashed) =>
         el("path", { d, class: "edge" + (dashed ? " dashed" : "") }, edges);
       const label = (x, y, t) => (el("text", { class: "elabel", x, y }, edges).textContent = t);
-      side("M550,147 H745 V266");
-      label(560, 141, "no");
-      side("M550,247 H600 V290 H636");
-      label(560, 241, "no");
-      side("M550,347 H600 V310 H636");
-      label(560, 361, "no");
-      side("M550,447 H745 V334");
-      label(560, 441, "no");
+      side("M510,147 H765 V216");
+      label(520, 141, "no");
+      side("M510,247 H676");
+      label(520, 241, "no");
+      side("M510,347 H765 V284");
+      label(520, 341, "no");
       const panel = document.getElementById("panel");
       const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
       function show(id) {
@@ -474,7 +494,7 @@
           }
         });
       }
-      show("pkg");
+      show("types");
     </script>
   </body>
 </html>

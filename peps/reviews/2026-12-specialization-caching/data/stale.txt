@@ -8,3 +8,9 @@
 | a file read by comptime | one | two | two | yes |
 | an environment variable read by comptime | one | one | two | **no** |
 | TYPESUGAR_CFG_PROBE, read by cfg() | off | off | on | **no** |
+| a setting in the config file, read by config.when() | off | off | on | **no** |
+| a TYPESUGAR_* variable, read by config.when() | off | off | on | **no** |
+| an installed package's types, patched at the same version | true | true | false | **no** |
+| a dependency of a macro package, with a new version | 1 | 1 | 2 | **no** |
+| a new file in the project that adds to a global type | true | true | false | **no** |
+| a file that comptime looked for, now there | false | false | true | **no** |

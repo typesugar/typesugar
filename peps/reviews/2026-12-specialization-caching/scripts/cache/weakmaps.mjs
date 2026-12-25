@@ -36,7 +36,7 @@ for (const d of process.argv.length > 3
       `${here}/disk.mjs`,
       repo,
       "one",
-      `${repo}/${d}`,
+      path.resolve(repo, d),
       "off",
       "-",
       "0",

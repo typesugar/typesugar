@@ -1,7 +1,3 @@
-NOTICE from the coordinator (Wed 23 Dec, 18:25 AEST):
-- Two heavy slots, first come, first served. Short lane: `LIMIT_QUICK=1 .../limit.sh <command>`, one at a time, stopped after 90 seconds.
-- Split a suite into parts that don't depend on each other and run them side by side. No watch modes. Don't raise the cap.
-- One worktree per thread. Rebuild a package after changing it: tests in other packages use its dist.
 v22.23.2, load 10.3, 3 rounds; ms to expand all files: median (range), and CPU ms
 | project | files (changed by macros) | check afterwards | off | cold | warm | one edit | same output |
 |---|--:|---|--:|--:|--:|--:|---|
