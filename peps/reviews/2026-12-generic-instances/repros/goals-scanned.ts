@@ -1,8 +1,8 @@
-// The concrete instance comes only from the exports of a module imported for something else.
+// The file imports `eqSet` by name, so it is nearer than the concrete instance among the exports of another import.
 import { eqSet, type Eq } from "@typesugar/std";
 import { helper } from "./scope/tags.js";
 interface Goals {
-  a: Eq<Set<string>>; // => eqTags | TS9053 eqTags is used, not eqSet
+  a: Eq<Set<string>>; // => eqSet(eqString) | constant
   b: Eq<Set<number>>; // => eqSet(eqNumber) | constant
 }
 export const used = [helper, eqSet];

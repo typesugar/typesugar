@@ -24,7 +24,7 @@ interface Goals {
   c: Eq<[string, number]>; // => eqTuple(eqString, eqNumber) | first use
   d: Eq<[key: string, count: number]>; // => eqTuple(eqString, eqNumber) | first use
   e: Eq<Case<number>>; // => eqCase(eqNumber) | first use
-  f: Eq<Case<Set<number>>>; // => TS9052 eqCase and eqCaseSet both fit: Eq<Case<Set<number>>>
+  f: Eq<Case<Set<number>>>; // => eqCaseSet(eqNumber) | first use
   g: Eq<Named<"x">>; // => eqNamed() | first use
   h: Eq<Set<string>>; // => eqTags
   i: Eq<Same<string, string>>; // => eqSame(eqString) | first use
@@ -35,7 +35,7 @@ interface Goals {
   n: Eq<Set<number>>; // => eqSet(eqNumber) | constant
   o: Eq<Set<Tree>>; // => eqSet(Tree.Eq) | first use
   p: Eq<Box<Set<number>>>; // => Box.Eq(eqSet(eqNumber)) | first use
-  q: Eq<Tagged<"km", number>>; // => Tagged.Eq(eqString, eqNumber) | first use
+  q: Eq<Tagged<"km", number>>; // => Tagged.Eq(eqNumber) | first use
 }
 export function inside(): void {
   /** @derive(Eq) */ interface Local { a: string }
