@@ -59,6 +59,7 @@
 
 import * as ts from "typescript";
 import { forEachDescendant, isSyntheticNode } from "./ast-utils.js";
+import { getOrCreateWeak } from "./weak-cache.js";
 
 // =============================================================================
 // Known Globals (Tier 0)
@@ -223,6 +224,12 @@ export interface ImportBinding {
   importedName?: string;
 }
 
+interface OnceDeclaration {
+  readonly name: string;
+  /** Undefined while it is being made. */
+  statement?: ts.Statement;
+}
+
 /**
  * Per-file cache of bindings for reference hygiene.
  *
@@ -297,6 +304,10 @@ export class FileBindingCache {
    * transformer when it finishes the file.
    */
   private moduleAliases = new Map<ts.Symbol, { alias: string; symbol: ts.Symbol; at?: ts.Node }>();
+  /** What {@link declareOnce} made, for each block. */
+  private readonly onceDeclarations = new WeakMap<ts.Node, Map<string, OnceDeclaration>>();
+  /** How often {@link declareOnce} was asked: an expansion that did can't be used from a cache. */
+  onceUses = 0;
 
   /** Optional verbose logging */
   private verbose: boolean;
@@ -780,6 +791,58 @@ export class FileBindingCache {
     isReferenced?: (localName: string) => boolean
   ): Array<{ alias: string; symbol: ts.Symbol; at?: ts.Node }> {
     return [...this.moduleAliases.values()].filter((e) => !isReferenced || isReferenced(e.alias));
+  }
+
+  /** The implementation of `MacroContext.declareOnce` (see there). */
+  declareOnce(
+    container: ts.Node,
+    key: string,
+    label: string,
+    declare: (name: string) => ts.Statement
+  ): ts.Identifier {
+    this.onceUses++;
+    const entries = getOrCreateWeak(
+      this.onceDeclarations,
+      container,
+      () => new Map<string, OnceDeclaration>()
+    );
+    let entry = entries.get(key);
+    if (!entry) {
+      let name = label;
+      for (let n = 2; this.isNameBound(name); n++) name = `${label}_${n}`;
+      this.claimedNames.set(name, `\0once\0${name}`);
+      // Known before it is made: a declaration can refer to itself.
+      entries.set(key, (entry = { name }));
+      try {
+        entry.statement = declare(name);
+      } catch (e) {
+        entries.delete(key);
+        throw e;
+      }
+    }
+    return ts.factory.createIdentifier(entry.name);
+  }
+
+  /**
+   * What {@link declareOnce} made for `container`, without what the output no
+   * longer uses. `namesIn` gives the names that some statements refer to.
+   */
+  getOnceDeclarations(
+    container: ts.Node,
+    statements: readonly ts.Statement[],
+    namesIn: (statements: readonly ts.Statement[]) => (name: string) => boolean
+  ): ts.Statement[] {
+    const entries = this.onceDeclarations.get(container);
+    if (!entries) return [];
+    const used = new Set<OnceDeclaration>();
+    // One can be used by another only.
+    for (let added = statements; added.length > 0; ) {
+      const isNamed = namesIn(added);
+      const next = [...entries.values()].filter((e) => !used.has(e) && isNamed(e.name));
+      for (const entry of next) used.add(entry);
+      added = next.flatMap((e) => e.statement ?? []);
+    }
+    return [...entries.values()].flatMap((e) => (used.has(e) && e.statement ? [e.statement] : []));
   }
 
   /**

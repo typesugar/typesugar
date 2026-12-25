@@ -1245,6 +1245,15 @@ export class MacroContextImpl implements MacroContext {
     return this.fileBindingCache.ensureImport(symbol, from);
   }
 
+  declareOnce(
+    container: ts.Node,
+    key: string,
+    label: string,
+    declare: (name: string) => ts.Statement
+  ): ts.Identifier {
+    return this.fileBindingCache.declareOnce(container, key, label, declare);
+  }
+
   referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined {
     return this.fileBindingCache.referenceModuleBinding(
       this.typeChecker,

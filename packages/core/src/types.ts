@@ -222,6 +222,20 @@ export interface MacroContext {
   referenceModuleBinding(name: string, at: ts.Node | undefined): ts.Identifier | undefined;
 
   /**
+   * The name of something declared once at the start of `container`, a block
+   * of this file or the file itself: a variable that several expansions share,
+   * or a function. `declare` makes it the first time that `key` is asked for
+   * in that container. The name is `label`, with a number if the file uses it
+   * for something else. Left out of the output if nothing there uses it.
+   */
+  declareOnce(
+    container: ts.Node,
+    key: string,
+    label: string,
+    declare: (name: string) => ts.Statement
+  ): ts.Identifier;
+
+  /**
    * What `label` means in this file: the label macro the file's imports bind
    * it to, and the label's own name (`seq` for `doSeq:` after
    * `import { seq as doSeq }`); undefined when the file does not import that

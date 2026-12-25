@@ -131,6 +131,7 @@ describe("expansion cache: opt-in `cacheable: true`", () => {
   let expandCount = 0;
   const NAME = "__testCacheablePure";
   const IMPURE = "__testCacheableImpure";
+  const DECLARES = "__testCacheableDeclares";
 
   beforeEach(() => {
     expandCount = 0;
@@ -157,6 +158,23 @@ describe("expansion cache: opt-in `cacheable: true`", () => {
             expandCount++;
             ctx.reportWarning(call, "side effect");
             return ctx.factory.createNumericLiteral(1);
+          },
+        })
+      );
+      globalRegistry.register(
+        defineExpressionMacro({
+          name: DECLARES,
+          module: "test-macros",
+          description: "cacheable but declares something beside the call (a side effect)",
+          cacheable: true,
+          expand(ctx) {
+            expandCount++;
+            return ctx.declareOnce(
+              ctx.sourceFile,
+              "one",
+              "one",
+              (name) => ctx.parseStatements(`var ${name} = 1;`)[0]
+            );
           },
         })
       );
@@ -190,6 +208,17 @@ describe("expansion cache: opt-in `cacheable: true`", () => {
     });
     transformFile(program, "/a/y.ts", cache);
     transformFile(program, "/a/y.ts", cache);
+    expect(expandCount).toBe(2);
+  });
+
+  it("an expansion that uses `declareOnce` is never cached", () => {
+    const cache = new MacroExpansionCache(cacheDir);
+    const program = createProgram({
+      "/a/z.ts": `import { ${DECLARES} } from "test-macros";\nexport const a = ${DECLARES}();`,
+    });
+    const first = transformFile(program, "/a/z.ts", cache).code;
+    expect(first).toContain("var one = 1;");
+    expect(transformFile(program, "/a/z.ts", cache).code).toBe(first);
     expect(expandCount).toBe(2);
   });
 

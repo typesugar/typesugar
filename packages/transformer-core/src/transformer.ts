@@ -284,11 +284,17 @@ class MacroTransformer {
   }
 
   /** Snapshot of same-pass side-effect counters, taken before an expansion. */
-  private sideEffectSnapshot(): { diagnostics: number; pendingImports: number } {
-    return {
-      diagnostics: this.ctx.getDiagnostics().length,
-      pendingImports: this.ctx.fileBindingCache.getPendingImports().length,
-    };
+  private sideEffectSnapshot(): readonly number[] {
+    return [
+      this.ctx.getDiagnostics().length,
+      this.ctx.fileBindingCache.getPendingImports().length,
+      this.ctx.fileBindingCache.onceUses,
+    ];
+  }
+
+  /** Has nothing that {@link sideEffectSnapshot} counts happened since `before`? */
+  private isPureSince(before: readonly number[]): boolean {
+    return this.sideEffectSnapshot().every((count, i) => count === before[i]);
   }
 
   private computeCallSiteCacheKey(
@@ -408,6 +414,15 @@ class MacroTransformer {
     } finally {
       this.implicitScopeStack.pop();
     }
+  }
+
+  /** What `ctx.declareOnce` made for `container`, whose statements are `statements`. */
+  private onceDeclarations(
+    container: ts.Node,
+    statements: readonly ts.Statement[]
+  ): ts.Statement[] {
+    const original = ts.getOriginalNode(container);
+    return this.ctx.fileBindingCache.getOnceDeclarations(original, statements, referencedNames);
   }
 
   /**
@@ -1350,6 +1365,10 @@ class MacroTransformer {
     const collapsed = collapseLabelValues(this.ctx.factory, newStatements);
     if (collapsed !== newStatements) modified = true;
 
+    const onceDeclared = this.onceDeclarations(node, [
+      ...collapsed,
+      ...this.specCache.getHoistedDeclarations(),
+    ]);
     let cleanedStatements = ts.isSourceFile(node)
       ? cleanupMacroImports(
           this.ctx.factory,
@@ -1358,7 +1377,8 @@ class MacroTransformer {
           this.verbose,
           this.appliedTagNames,
           (decl, macros) =>
-            runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros)
+            runsReexportingFile(this.ctx.typeChecker, this.ctx.program, decl, macros),
+          onceDeclared
         )
       : collapsed;
     // `import "typesugar/required";` did its job: this file was transformed.
@@ -1381,7 +1401,7 @@ class MacroTransformer {
     }
 
     if (ts.isSourceFile(node)) {
-      const hoistedDecls = this.specCache.getHoistedDeclarations();
+      const hoistedDecls = [...onceDeclared, ...this.specCache.getHoistedDeclarations()];
       const pendingImports = this.ctx.fileBindingCache.hasPendingImports()
         ? this.ctx.fileBindingCache.getPendingImports(
             referencedNames([...cleanedStatements, ...hoistedDecls])
@@ -1424,9 +1444,7 @@ class MacroTransformer {
             );
           }
           if (hoistedDecls.length > 0) {
-            console.log(
-              `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to local scope`
-            );
+            console.log(`[typesugar] Hoisted ${hoistedDecls.length} declaration(s) to local scope`);
           }
         }
 
@@ -1434,7 +1452,7 @@ class MacroTransformer {
       }
       cleanedStatements = this.insertModuleAliases(cleanedStatements, hoistedDecls);
     } else {
-      const hoistedDecls = this.specCache.getHoistedDeclarations();
+      const hoistedDecls = [...onceDeclared, ...this.specCache.getHoistedDeclarations()];
       if (hoistedDecls.length > 0) {
         // Keep a function body's own "use strict" prologue first.
         let prologueEnd = 0;
@@ -1451,9 +1469,7 @@ class MacroTransformer {
         ];
 
         if (this.verbose) {
-          console.log(
-            `[typesugar] Hoisted ${hoistedDecls.length} specialized function(s) to local scope`
-          );
+          console.log(`[typesugar] Hoisted ${hoistedDecls.length} declaration(s) to local scope`);
         }
       }
     }
@@ -2157,14 +2173,8 @@ class MacroTransformer {
             );
           }
         }
-        if (cacheKey && before && !argsChanged) {
-          const after = this.sideEffectSnapshot();
-          if (
-            after.diagnostics === before.diagnostics &&
-            after.pendingImports === before.pendingImports
-          ) {
-            this.cacheExpression(cacheKey, result);
-          }
+        if (cacheKey && before && !argsChanged && this.isPureSince(before)) {
+          this.cacheExpression(cacheKey, result);
         }
         return preserveSourceMap(result, node);
       }
@@ -2194,18 +2204,11 @@ class MacroTransformer {
       //
       // A cache hit replays only the printed text, never side effects, so do
       // not store an expansion that (a) reported a diagnostic, (b) queued an
-      // import, or (c) had its subtree rewritten while visiting -- a nested
+      // import or used `declareOnce`, or (c) had its subtree rewritten while visiting -- a nested
       // macro / extension / implicit rewrite in the arguments may depend on
       // types or state that the call-site text does not capture.
-      if (cacheKey && before) {
-        const after = this.sideEffectSnapshot();
-        const pure =
-          visited === result &&
-          after.diagnostics === before.diagnostics &&
-          after.pendingImports === before.pendingImports;
-        if (pure) {
-          this.cacheExpression(cacheKey, visited);
-        }
+      if (cacheKey && before && visited === result && this.isPureSince(before)) {
+        this.cacheExpression(cacheKey, visited);
       }
 
       return preserveSourceMap(visited, node);
