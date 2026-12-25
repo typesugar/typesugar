@@ -270,7 +270,7 @@ const r = isUnique([1, 2], eqId);
 ```
 
 ```
-main.ts(8,11): info: [typesugar] [TS9602] Auto-specialization of isUnique skipped — the body needs the instance itself, not only its methods' code; falling back to dictionary passing.
+main.ts(8,11): info: [typesugar] [TS9602] Auto-specialization of isUnique skipped — the body needs the instance itself, or calls a method whose code can't take its place; falling back to dictionary passing.
 ```
 
 Common reasons for skipping:

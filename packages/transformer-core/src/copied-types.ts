@@ -11,6 +11,7 @@ import * as ts from "typescript";
 import {
   canonicalSymbol,
   cloneNodeDeep,
+  isSyntheticNode,
   isTypeNodeNameableAt,
   leftmostIdentifier,
   symbolOfPrintedName,
@@ -392,36 +393,97 @@ export function typeArgumentFor(
   return type && cloneNodeDeep(type);
 }
 
+/** Types that an expression has whether or not they are written: `n + 1` is a `number`. */
+const PLAIN_TYPES = new Set([
+  ts.SyntaxKind.BooleanKeyword,
+  ts.SyntaxKind.NumberKeyword,
+  ts.SyntaxKind.StringKeyword,
+  ts.SyntaxKind.BigIntKeyword,
+  ts.SyntaxKind.SymbolKeyword,
+  ts.SyntaxKind.VoidKeyword,
+  ts.SyntaxKind.UndefinedKeyword,
+  ts.SyntaxKind.UnknownKeyword,
+  ts.SyntaxKind.AnyKeyword,
+]);
+
 /**
- * The type that the variables of `declaration` get from its initializer, as a
- * copy writes it. `let r = M.empty()` has the type `A`, but with the instance's
- * code in place `let r = { kind: "none" }` would get `{ kind: string }`.
- * Undefined when it can't be written at the top of the module.
+ * Does what `e` is returned from or passed to say its type? A variable doesn't, also when its
+ * type is written: `const r: Shape = { kind: "none" }` narrows `r` to that value.
  */
-export function initializerTypeInCopy(
+function hasTypeFromContext(checker: ts.TypeChecker, e: ts.Node): boolean {
+  const parent = e.parent;
+  if (
+    ts.isParenthesizedExpression(parent) ||
+    (ts.isConditionalExpression(parent) && parent.condition !== e)
+  ) {
+    return hasTypeFromContext(checker, parent);
+  }
+  if (ts.isPropertyDeclaration(parent)) return !!parent.type;
+  if (ts.isAsExpression(parent) || ts.isExpressionStatement(parent)) return true;
+  if (ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === e)) {
+    const fn = ts.findAncestor(parent, ts.isFunctionLike);
+    return !!fn?.type;
+  }
+  if (ts.isCallExpression(parent) && parent.expression !== e) {
+    // A generic function's parameter takes its type from the argument.
+    const callee = checker.getResolvedSignature(parent)?.declaration;
+    return !!callee && !callee.typeParameters?.length;
+  }
+  return false;
+}
+
+/**
+ * The type to write on the instance's code that replaces `call` in a copy.
+ * `M.empty()` has the type `A`, but its code `{ kind: "none" }` would have the
+ * type `{ kind: string }`. Undefined when the code has the type without it, when
+ * the type can't be written at the top of the module, and in a JavaScript file.
+ */
+export function callTypeInCopy(
   ctx: MacroContext,
-  declaration: ts.VariableDeclaration & { initializer: ts.Expression },
+  call: ts.Expression,
+  /** For an operator that becomes a call: the instance parameter it uses, and its method. */
+  operator: { binding: string; method: string } | undefined,
   typeArguments: ReadonlyMap<ts.Symbol, ts.TypeNode>
 ): ts.TypeNode | undefined {
   const { typeChecker: checker, program } = ctx;
-  // A variable's type is the wide one: `number` for `let n = 0`.
-  const type = checker.getTypeAtLocation(
-    ts.isIdentifier(declaration.name) ? declaration.name : declaration.initializer
-  );
-  const source = declaration.getSourceFile();
-  const node = typeToPortableTypeNode(program, checker, source, type, declaration);
+  if (isSyntheticNode(call) || /\.[cm]?jsx?$/.test(ctx.sourceFile.fileName)) return undefined;
+  if (hasTypeFromContext(checker, call)) return undefined;
+  const type = operator
+    ? resultOfMethod(checker, call, operator.binding, operator.method)
+    : checker.getTypeAtLocation(call);
+  const node = type && typeToPortableTypeNode(program, checker, call.getSourceFile(), type, call);
   if (!node) return undefined;
   const visit = (n: ts.Node): ts.Node => {
     if (ts.isTypeReferenceNode(n) && ts.isIdentifier(n.typeName) && !n.typeArguments) {
       // TypeScript 6 prints a type parameter without its symbol, and only a name that means it here.
       const symbol =
         symbolOfPrintedName(n.typeName) ??
-        checker.resolveName(n.typeName.text, declaration, ts.SymbolFlags.Type, false);
+        checker.resolveName(n.typeName.text, call, ts.SymbolFlags.Type, false);
       const atCall = symbol && typeArguments.get(symbol);
       if (atCall) return cloneNodeDeep(atCall);
     }
     return ts.visitEachChild(n, visit, undefined);
   };
   const written = visit(node) as ts.TypeNode;
+  if (PLAIN_TYPES.has(written.kind)) return undefined;
   return isTypeNodeNameableAt(checker, written, ctx.sourceFile) ? written : undefined;
+}
+
+/** What `binding.method(...)` returns at `at`. */
+function resultOfMethod(
+  checker: ts.TypeChecker,
+  at: ts.Node,
+  binding: string,
+  method: string
+): ts.Type | undefined {
+  const symbol = checker.resolveName(binding, at, ts.SymbolFlags.Value, false);
+  const member =
+    symbol && checker.getPropertyOfType(checker.getTypeOfSymbolAtLocation(symbol, at), method);
+  const signatures =
+    member &&
+    checker.getSignaturesOfType(
+      checker.getTypeOfSymbolAtLocation(member, at),
+      ts.SignatureKind.Call
+    );
+  return signatures?.length === 1 ? checker.getReturnTypeOfSignature(signatures[0]) : undefined;
 }

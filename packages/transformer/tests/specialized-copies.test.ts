@@ -728,6 +728,8 @@ const monNull: Mon<number | null> = { empty: () => null, combine: (a, b) => a ??
       "a pattern",
       `let [r, n] = [M.empty(), 0]; for (const x of xs) { r = M.combine(r, x); n++; } return r;`,
     ],
+    ["a declared type", `const r: A = M.empty(); return M.combine(M.combine(xs[0], r), r);`],
+    ["an assignment", `let r = xs[0]; r = M.empty(); return M.combine(xs[0], r);`],
     [
       "a function",
       `const get = () => M.empty(); let r = get(); for (const x of xs) r = M.combine(r, x); return r;`,
@@ -744,4 +746,83 @@ export const all = [
     expect(copies(r.code)).toHaveLength(4);
     expect(r.exports.all).toEqual([{ kind: "one", n: 1 }, "green", [1], 2]);
   });
+
+  it.each([
+    ["a nested function's result", `function get() { return M.empty(); } let r = get();`],
+    ["a field", `class Box { v = M.empty(); } let r = new Box().v;`],
+    ["a property", `const box = { v: M.empty(), xs }; let r = box.v;`],
+    [
+      "next to a type of a nested generic function",
+      `const pair = <B>(b: B) => { const t = { b, e: M.empty() }; return t; }; let r = pair(1).e;`,
+    ],
+    ["a generic function's argument", `const id = <B>(b: B) => ({ b }); let r = id(M.empty()).b;`],
+  ])("through %s", (_, body) => {
+    const r = expand(`${MONOID}
+function fold<A>(xs: A[], M: Mon<A>): A { ${body} for (const x of xs) r = M.combine(r, x); return r; }
+export const all = [fold<Shape>([{ kind: "one", n: 1 }], monShape), fold<Light>(["green"], monLight)];`);
+    expect(copies(r.code)).toHaveLength(2);
+    expect(r.exports.all).toEqual([{ kind: "one", n: 1 }, "green"]);
+  });
+
+  // A type on the variable would stop TypeScript from narrowing through it, or from widening it.
+  it.each([
+    [
+      "a const that narrows",
+      `A[]`,
+      `const out: A[] = [];
+       for (const y of xs) { const same = x !== null && E.equals(x, y); if (same) out.push(x); }
+       return out;`,
+      [2],
+    ],
+    [
+      "a const whose literal widens",
+      `string`,
+      `const first = E.equals(xs[0], xs[1]) ? "yes" : "no";
+       let s = first;
+       const state = { found: first };
+       for (const y of xs) if (x !== null && E.equals(y, x)) { s = "maybe"; state.found = s; }
+       return state.found;`,
+      "maybe",
+    ],
+  ])("%s", (_, result, body, expected) => {
+    const r = expand(`/** @typeclass */
+interface Same<A> { equals(a: A, b: A): boolean }
+/** @impl Same<number> */
+const sameNumber: Same<number> = { equals: (a, b) => a === b };
+function f<A>(xs: A[], x: A | null, E: Same<A>): ${result} { ${body} }
+export const all = f([1, 2], 2, sameNumber);`);
+    expect(copies(r.code)).toHaveLength(1);
+    expect(r.exports.all).toEqual(expected);
+  });
+});
+
+it("an enum in the function that has the name of one the method uses", () => {
+  const r = expand(`enum Color { Red = 1 }
+/** @typeclass */
+interface Cost<A> { of(a: A): number }
+/** @impl Cost<number> */
+const cost: Cost<number> = { of: (a) => a + Color.Red };
+function total<A>(xs: A[], C: Cost<A>): number {
+  enum Color { Red = 100 }
+  let n = Color.Red as number;
+  for (const x of xs) n += C.of(x);
+  return n;
+}
+export const all = total([1, 2], cost);`);
+  expect(r.exports.all).toBe(105);
+});
+
+it("a method that tries again until it returns", () => {
+  const r = expand(`/** @typeclass */
+interface Retry<A> { run(k: () => A): A }
+/** @impl Retry<number> */
+const retry: Retry<number> = {
+  run: (k) => { for (let n = 0; ; n++) { try { return k(); } catch (e) { if (n > 2) throw e; } } },
+};
+let calls = 0;
+const flaky = (): number => { if (++calls < 3) throw new Error("no"); return calls; };
+function attempt<A>(k: () => A, R: Retry<A>): A { return R.run(k); }
+export const all = attempt(flaky, retry);`);
+  expect(copies(r.code)).toHaveLength(1);
+  expect(r.exports.all).toBe(3);
 });

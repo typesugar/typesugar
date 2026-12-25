@@ -63,7 +63,7 @@ import {
   isDeclaredInside,
   typeArgumentFor,
   typesOfCopy,
-  initializerTypeInCopy,
+  callTypeInCopy,
   type CopiedTypes,
 } from "./copied-types.js";
 import { isTypeOnlyBinding, resolveMacroFromSymbol } from "./import-resolution.js";
@@ -1110,8 +1110,6 @@ export function rewriteDictCallsForAutoSpec(
   }
 
   const factory = ctx.factory;
-  /** How many calls have an instance's code in their place so far. */
-  let inlinedCalls = 0;
 
   /** A call's arguments with their dictionary calls and operators rewritten. */
   function visitArguments(args: readonly ts.Expression[]): ts.Expression[] {
@@ -1123,7 +1121,9 @@ export function rewriteDictCallsForAutoSpec(
     dictMethods: DictMethodMap,
     methodName: string,
     args: ts.Expression[],
-    site: ts.Node
+    site: ts.Expression,
+    /** When `site` is an operator: the instance parameter that it uses. */
+    binding?: string
   ): ts.Expression | undefined {
     const method = dictMethods.methods.get(methodName);
     if (!method) return undefined;
@@ -1145,40 +1145,25 @@ export function rewriteDictCallsForAutoSpec(
     // the call's when it was declared in terms of its type parameters.
     const reexpressed =
       inlined && reexpressInlinedTypes(ctx, inlined, method, location, site)?.expr;
-    if (reexpressed) inlinedCalls++;
-    return reexpressed ? preserveSourceMap(reexpressed, site) : undefined;
-  }
-
-  /** `let r = M.empty()`, with the type `r` has in the source. */
-  function visitInitialized(n: ts.VariableDeclaration): ts.Node {
-    const before = inlinedCalls;
-    const visited = ts.visitEachChild(n, visit, ctx.transformContext);
-    if (inlinedCalls === before || !typeArguments || !visited.initializer) return visited;
-    const type = initializerTypeInCopy(
-      ctx,
-      n as typeof n & { initializer: ts.Expression },
-      typeArguments
-    );
-    if (!type) return visited;
-    const { initializer } = visited;
-    const operand = ts.isLeftHandSideExpression(initializer)
-      ? initializer
-      : factory.createParenthesizedExpression(initializer);
-    return factory.updateVariableDeclaration(
-      visited,
-      visited.name,
-      visited.exclamationToken,
-      visited.type,
-      factory.createAsExpression(operand, type)
+    if (!reexpressed) return undefined;
+    // `let r = M.empty()` becomes `let r = { kind: "none" } as Shape`.
+    const type =
+      typeArguments &&
+      callTypeInCopy(
+        ctx,
+        site,
+        binding ? { binding, method: methodName } : undefined,
+        typeArguments
+      );
+    return preserveSourceMap(
+      type ? factory.createAsExpression(reexpressed, type) : reexpressed,
+      site
     );
   }
 
   function visit(n: ts.Node): ts.Node {
     const type = typeArgumentFor(ctx.typeChecker, n, typeArguments);
     if (type) return type;
-    if (ts.isVariableDeclaration(n) && n.initializer && !n.type && !isSyntheticNode(n)) {
-      return visitInitialized(n);
-    }
     if (ts.isReturnStatement(n)) {
       const block = inlineReturnedCall(n);
       if (block) return block;
@@ -1227,7 +1212,7 @@ export function rewriteDictCallsForAutoSpec(
         const mapped =
           dispatch.nullable || !dictMethods
             ? undefined
-            : inlineDictCall(dictMethods, dispatch.method, args, n);
+            : inlineDictCall(dictMethods, dispatch.method, args, n, dispatch.binding);
         return (
           mapped ??
           factory.createCallExpression(
@@ -1404,7 +1389,7 @@ function copyParameter(
   );
 }
 
-/** Every binding name (variables, parameters, function/class names, catch vars) declared within `node`. */
+/** Every binding name (variables, parameters, function/class/enum names, catch vars) declared within `node`. */
 function collectBindingNames(node: ts.Node, out: Set<string>): void {
   const addName = (name: ts.BindingName | undefined): void => {
     if (!name) return;
@@ -1417,7 +1402,10 @@ function collectBindingNames(node: ts.Node, out: Set<string>): void {
   const visit = (n: ts.Node): void => {
     if (ts.isVariableDeclaration(n) || ts.isParameter(n) || ts.isBindingElement(n)) addName(n.name);
     else if (
-      (ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isClassLike(n)) &&
+      (ts.isFunctionDeclaration(n) ||
+        ts.isFunctionExpression(n) ||
+        ts.isClassLike(n) ||
+        ts.isEnumDeclaration(n)) &&
       n.name &&
       ts.isIdentifier(n.name)
     ) {
@@ -2085,7 +2073,9 @@ export function tryAutoSpecialize(
       // Type arguments are dropped: the copy has no type parameters.
       return ctx.factory.createCallExpression(hoistedIdent, undefined, remainingArgs);
     } else {
-      return skipped("the body needs the instance itself, not only its methods' code");
+      return skipped(
+        "the body needs the instance itself, or calls a method whose code can't take its place"
+      );
     }
   } catch (error) {
     if (!isQuiet()) {

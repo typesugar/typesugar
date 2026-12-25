@@ -2575,8 +2575,8 @@ function isEffectFreeArgument(e: ts.Expression): boolean {
 /**
  * Can control reach the end of this statement list? Conservative: true
  * unless it ends in a `return`/`throw`, a block that can't complete, an `if`
- * whose branches both can't, or a `try` whose `try` and `catch` can't (or
- * whose `finally` can't).
+ * whose branches both can't, a `try` whose `try` and `catch` can't (or
+ * whose `finally` can't), or an endless loop without a `break`.
  */
 function canCompleteNormally(statements: readonly ts.Statement[]): boolean {
   const last = statements[statements.length - 1];
@@ -2597,7 +2597,10 @@ function canCompleteNormally(statements: readonly ts.Statement[]): boolean {
       (!!last.catchClause && canCompleteNormally(last.catchClause.block.statements))
     );
   }
-  return true;
+  const isEndless =
+    (ts.isForStatement(last) && !last.condition) ||
+    (ts.isWhileStatement(last) && last.expression.kind === ts.SyntaxKind.TrueKeyword);
+  return !isEndless || !!findStatement(last.statement, ts.isBreakStatement);
 }
 
 /** How {@link inlineMethod} may bind a value it must not compute twice. */
