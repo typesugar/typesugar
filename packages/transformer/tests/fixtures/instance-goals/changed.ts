@@ -14,7 +14,7 @@ interface Goals {
   money: Eq<Money>; // => Money.Eq | TS9054 0.5.0 used eqMine
   color: Eq<Color>; // => eqNumber | TS9054 0.5.0 used close
   word: Eq<Word>; // => eqString
-  literal: Eq<"s" | "m">; // => eqString
+  literal: Eq<"s" | "m">; // => eqString // implicit: eqString | TS9054 0.5.0 used caseless
   pin: Eq<Pin>; // => eqPin
   spot: Eq<Spot>; // => eqPin | TS9054 0.5.0 used eqVec
   lone: Eq<Lone>; // => no instance: Eq<Lone> | no @impl on eqPair

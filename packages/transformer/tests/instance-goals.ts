@@ -5,6 +5,7 @@
  * and the comment after it is the answer: `// => eqSet(eqString)`. A goal
  * becomes a `summon` or an `implicit()` call where the interface is, and what
  * the call became is read back from the output, in the words of the comments.
+ * `// => a // implicit: b` is for a goal where the two differ.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -59,7 +60,9 @@ function callsFor(text: string, use: Use): { goals: Goal[]; code: string } {
         const type = member.type!.getText();
         const name = `goal${goals.length}`;
         const line = text.slice(member.end, text.indexOf("\n", member.end));
-        goals.push({ name, type, expected: line.split("// => ")[1].trim() });
+        const [forSummon, forImplicit = forSummon] = line.split("// => ")[1].split("// implicit: ");
+        const expected = (use === "summon" ? forSummon : forImplicit).trim();
+        goals.push({ name, type, expected });
         const [, typeclass, of] = /^(\w+)<(.*)>$/s.exec(type)!;
         const call = use === "summon" ? `summon<${type}>()` : `asked${typeclass}<${of}>()`;
         typeclasses.add(typeclass);
