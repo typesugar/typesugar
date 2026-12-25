@@ -469,7 +469,9 @@
           prop: "<p>7.1 reads them once. TypeScript 6 parses one only when something reads its syntax.</p>",
           inputs: [],
           outputs: ["Declarations"],
-          decisions: ["Wave 3: whole-program scans ask for facts about a file, not its syntax"],
+          decisions: [
+            "Wave 3 (built): whole-program scans ask for facts about a file, not its syntax",
+          ],
           checks: [
             "16 files: making program A took 2.2–2.5 s of CPU, and 0.2 s this way, plus about 1 s later for the files that something reads",
             "The prototype still parsed 256 of 469, nearly all for those scans",
@@ -498,7 +500,9 @@
             "Declaration files",
           ],
           outputs: ["File list, module resolution and file facts", "Symbols, types and signatures"],
-          decisions: ["D3: start <code>tsc</code> with <code>GOGC=200</code>"],
+          decisions: [
+            "D3: start <code>tsc</code> with <code>GOGC=200</code> and, since Wave 4, <code>GOMAXPROCS=4</code>",
+          ],
           checks: [
             "Peak memory of <code>tsc</code>, 16 files: 301 MB against 156 MB. Node: 535 MB against 625 MB",
             "If <code>tsc</code> stops, expansion fails with that message",
@@ -512,11 +516,11 @@
           inputs: ["Parsed source files", "7.1's file list"],
           outputs: ["<code>ctx.program</code>"],
           decisions: [
-            "Wave 3 builds this. Until then the layer works with a full TypeScript 6 program",
+            "Built in Wave 3. In Wave 2 the layer worked with a full TypeScript 6 program",
           ],
           checks: [
             "Same code and source maps on all 24 projects, same diagnostics on 23",
-            "The corpus gets four extra warnings until the <code>@opaque</code> probe asks 7.1 too (Wave 3)",
+            "In the prototype the corpus got four extra warnings. Since Wave 3 the <code>@opaque</code> probe asks 7.1, and the diagnostics are the same",
           ],
         },
         checker6: {
@@ -553,10 +557,10 @@
           title: "Answers so far",
           kind: "Part of the layer",
           today: "<p>TypeScript 6's checker remembers its own answers.</p>",
-          prop: "<p>Each answer is kept until the next snapshot. One message asks the usual questions about a file before it is expanded. Names in scope and a type's properties are fetched as lists.</p>",
+          prop: "<p>Each answer is kept until an edit that its file can see. One message asks the usual questions about a file before it is expanded. Names in scope and a type's properties are fetched as lists.</p>",
           inputs: ["Answers from 7.1"],
           outputs: ["The same answer, without a message"],
-          decisions: ["Wave 4: carry answers over an edit, if that can be shown to be safe"],
+          decisions: ["Wave 4 (built): answers are carried over an edit that their file can't see"],
           checks: [
             "Messages on 16 files: 129,428 with nothing remembered, 24,459 remembered, 8,930 with every step",
           ],
@@ -570,7 +574,7 @@
           outputs: ["New nodes", "Warnings and errors"],
           decisions: [
             "Wave 1: internals move into one module",
-            "Wave 4: the refined-types check asks only where a refined type can be the target",
+            "Wave 4 (built): the refined-types check asks only where a refined type can be the target",
           ],
           checks: [
             "With that check off in both engines: <code>contracts</code> 0.88 and <code>fp</code> 0.89 of PEP-071 Wave 2's CPU, instead of 1.07 and 1.13",
@@ -606,7 +610,7 @@
           prop: "<p>The snapshot that answered the macros is updated with the expanded text, in the same process.</p>",
           inputs: ["Expanded text"],
           outputs: ["7.1's errors"],
-          decisions: ["Wave 4 joins the two"],
+          decisions: ["Wave 4 (built) joins the two"],
           checks: ["16 files: 0.5 billion instructions against 3.2"],
         },
         errors: {
@@ -624,12 +628,12 @@
           kind: "watch and the editor",
           today:
             "<p>The changed file is expanded and checked again. TypeScript 6 reuses its other files.</p>",
-          prop: "<p>The same, on a new snapshot. Nothing is remembered from the last one yet, so the questions are asked again.</p>",
+          prop: "<p>The same, on an update of the last snapshot. Answers about files that can't see the change are kept.</p>",
           inputs: ["The changed file"],
           outputs: ["A new snapshot"],
           decisions: [
-            "Wave 3: <code>watch</code> starts using the layer",
-            "Wave 4: one <code>tsc</code> for <code>watch</code>, and answers carried over if that is safe",
+            "Wave 3 (built): <code>watch</code> uses the layer",
+            "Wave 4 (built): one <code>tsc</code> for <code>watch</code>. When a file is added, removed or resolves elsewhere, everything is asked again",
           ],
           checks: [
             "After the first edit, CPU is higher on nine of 24 projects and wall time on 13, by up to about 0.14 s at the median. 16 files: 0.38 s against 0.29 s",

@@ -122,7 +122,7 @@ export default defineConfig({ checker: "project" });
   TypeScript 6 has them first.
 - **A declaration can keep a type as you wrote it** where TypeScript 6 works it out: `(...a: Parameters<typeof load>)`
   stays, instead of `(id: number)`. It means the same.
-- **It applies to `typesugar build`, `check`, `fix` and `expand`.** `watch`, bundler plugins, the Node
+- **It applies to `typesugar build`, `check`, `watch`, `fix` and `expand`.** Bundler plugins, the Node
   loader and editors always use TypeScript 6's.
 - **TypeScript 6 still parses your files,** so syntax newer than 6.0 doesn't work in a file that uses a macro.
 - **A question TypeScript 7 can't answer is an error,** [TS9706](../errors/TS9706.md), and the command
@@ -132,9 +132,12 @@ export default defineConfig({ checker: "project" });
 - **`is<T>()` and its like refuse some generic types** they accept with TypeScript 6's: a mapped type
   whose `as` clause mentions a type parameter of the function, where the keys don't depend on it.
 - **If the project's TypeScript can't be used,** typesugar prints why and macros ask TypeScript 6's:
-  the project is on 6 or 7.0, for example, or sets `moduleResolution: "node10"`, which 7.1 has removed.
+  the project is on 6 or 7.0, for example.
 
-The process gets `GOGC=200`, which saves CPU for up to 50 MB more memory, unless you set `GOGC` yourself.
+typesugar starts the project's TypeScript with `GOGC=200`, which saves CPU for up to 50 MB more memory. On a
+machine with more than four cores it also sets `GOMAXPROCS=4`, because more threads cost CPU and save no time here.
+Set either variable yourself to use another value. Both also apply to the check of the expanded code, whatever
+`checker` is.
 
 ### Reading config from code
 
