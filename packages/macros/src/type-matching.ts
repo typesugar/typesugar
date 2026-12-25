@@ -79,8 +79,9 @@ export function primitiveKindOf(t: ts.Type): PrimitiveKind | undefined {
 /**
  * Does the typeclass only take values of its type, and never give one back?
  * Then an instance for `string` also serves a literal, a brand or an enum of
- * strings: `Eq`, `Ord`, `Hash`, `Show`, `Debug`. Read from the declaration, by
- * the few forms in which that shows ({@link whereItIs}). A type that no member
+ * strings: `Eq`, `Ord`, `Hash`, `Show`, `Debug`. Of a typeclass that is applied
+ * to several types, this is about the first. Read from the declaration, by the
+ * few forms in which that shows ({@link whereItIs}). A type that no member
  * mentions (`TypeGuard`'s) is not taken either.
  */
 export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): boolean {
@@ -90,9 +91,8 @@ export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): bo
   const seen = new Set<Where>();
   const read = (from: ts.Symbol | undefined, depth: number): void => {
     const [decl, ...others] = from?.declarations ?? [];
-    const [param, ...more] =
-      decl && ts.isInterfaceDeclaration(decl) ? (decl.typeParameters ?? []) : [];
-    if (!param || more.length > 0 || others.length > 0 || depth > 10) {
+    const [param] = decl && ts.isInterfaceDeclaration(decl) ? (decl.typeParameters ?? []) : [];
+    if (!param || others.length > 0 || depth > 10) {
       seen.add("given");
       return;
     }
@@ -101,9 +101,10 @@ export function onlyTakes(checker: ts.TypeChecker, { symbol }: TypeclassRef): bo
     for (const member of members) whereItIs(checker, own, member, "given", seen);
     // `Ord<A> extends Eq<A>`: the base's members as well.
     for (const base of heritageClauses?.flatMap((h) => h.types) ?? []) {
-      const { typeArguments = [] } = base;
-      if (!typeArguments.some((arg) => mentions(checker, own, arg))) continue;
-      if (typeArguments.length > 1 || !isNamed(checker, own, typeArguments[0])) {
+      const { typeArguments: [first, ...rest] = [] } = base;
+      const isIn = (arg: ts.Node): boolean => mentions(checker, own, arg);
+      if (!first || !(isIn(first) || rest.some(isIn))) continue;
+      if (!isNamed(checker, own, first) || rest.some(isIn)) {
         seen.add("given");
         return;
       }

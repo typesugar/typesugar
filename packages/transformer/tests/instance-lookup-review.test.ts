@@ -621,3 +621,46 @@ class Money { constructor(readonly cents: number) {} }
     expect(derive("Money[]")).toContain(`: ${tc}<Money[]> = …`);
   });
 });
+
+describe("a typeclass of several types", () => {
+  const MERGE = `import { implicit, summon } from "typesugar";
+/** @typeclass */ export interface Merge<A, B> { m(a: A, b: B): string }
+export type Size = "s" | "m";
+`;
+
+  it("asks for a wider first type only if the typeclass takes that, whatever the second is", () => {
+    const { code, said } = mainOf({
+      "main.ts": `${MERGE}/** @impl */ export const strings: Merge<string, string> = { m: () => "" };
+const ask = (M: Merge<Size, Size> = implicit()) => M;
+export const summoned = summon<Merge<Size, Size>>();
+export const asked = ask();
+`,
+    });
+    expect(said).not.toMatch(/warning|error/);
+    expect(code).toContain("summoned = strings");
+    expect(code).toContain("asked = ask(strings)");
+  });
+
+  it("compares both types, so that neither decides alone", () => {
+    const { said } = mainOf({
+      "main.ts": `${MERGE}/** @impl */ export const first: Merge<Size, string> = { m: () => "" };
+/** @impl */ export const second: Merge<string, Size> = { m: () => "" };
+export const summoned = summon<Merge<Size, Size>>();
+`,
+    });
+    expect(said).toContain("[TS9052] Two instances fit Merge<Size, Size> equally well");
+  });
+
+  it.each([
+    ["is served", "n(b: B): string", "summoned = one"],
+    ["isn't, if it gives the type", "n(): A", "summon<"],
+  ])("through the base that takes both types, it %s", (_, member, expected) => {
+    const { code } = mainOf({
+      "main.ts": `${MERGE}/** @typeclass */ export interface Sub<A, B> extends Merge<A, B> { ${member} }
+/** @impl */ export const one: Sub<string, string> = null!;
+export const summoned = summon<Sub<Size, Size>>();
+`,
+    });
+    expect(code).toContain(expected);
+  });
+});
